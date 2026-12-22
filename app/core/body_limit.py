@@ -55,6 +55,7 @@ import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional, Sequence, Tuple
 
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 
 from app.core import link_terminal, live_session
@@ -429,7 +430,10 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         if length is not None and length > limit:
-            # Refused on the declaration: nothing is read, and the server discards the rest.
+            # Refused on the declaration: nothing is read, and the server discards the rest. For a person at a
+            # terminal the first piece is asked for, so that the refusal gets through to them.
+            if rule.line is not None and link_terminal.waits_to_send(Headers(scope=scope)):
+                await link_terminal.take_the_first(receive)
             await _refuse_too_large(send, limit, rule)
             return
         if rule.stream:

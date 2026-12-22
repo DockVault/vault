@@ -139,11 +139,13 @@ def test_the_password_is_typed_and_no_other_program_sees_it(receive, tmp_path):
 
 def test_a_wrong_password_is_told_before_a_large_file_is_sent(receive, tmp_path):
     link = receive(secret_kind="password", password=PASSWORD)
-    (tmp_path / "large.bin").write_bytes(os.urandom(9_500_000))
+    with open(tmp_path / "large.bin", "wb") as large:
+        large.truncate(300_000_000)
     for user, line in (("", "This link needs a password. Add: -u link (wget: --user=link --ask-password)"),
                        ("-u link:guess", "Wrong password.")):
         said = bash(f"curl -s {user} -w '%{{size_upload}}' -F file=@large.bin {link.url}", tmp_path)
-        assert said.code == 0 and said.out == line + "\n0", said.out
+        told, _, sent = said.out.partition("\n")
+        assert said.code == 0 and told == line and int(sent) < 30_000_000, said.out
     assert link.files() == {} and link.open() == (0, 0, 0)
 
 

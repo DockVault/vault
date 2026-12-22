@@ -22177,6 +22177,7 @@ async def upload_from_a_terminal(token: str, request: Request, db: Session = Dep
     not whole, or was refused, leaves nothing. Every answer is one line of plain text. A browser is refused, before
     anything is read: its page is this address opened with GET."""
     from starlette.requests import ClientDisconnect
+    begun = False
     try:
         link_terminal.refuse_a_browser(request.headers)
         if _publiclink_is_speculative(request):
@@ -22186,9 +22187,13 @@ async def upload_from_a_terminal(token: str, request: Request, db: Session = Dep
         admitted = await _receiver_admit(token, password, request, db, via=link_terminal.VIA)
         receiver_id = admitted.receiver.id
         _release_db_before_streaming(db)            # no connection is held while the sender sends
+        begun = True
         await form.open()
         return await _receiver_take_the_form(token, form, admitted, receiver_id, request, db)
     except HTTPException as refused:
+        if not begun and link_terminal.waits_to_send(request.headers):
+            _release_db_before_streaming(db)
+            await link_terminal.take_the_first(request.receive)
         return link_terminal.refusal(refused, upload=True)
     except ClientDisconnect:
         return link_terminal.answer(400, link_terminal.UNREADABLE_FORM)      # nobody reads it; the access log says so

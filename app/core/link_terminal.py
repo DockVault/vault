@@ -48,6 +48,8 @@ FORM_ROOM = 64 * 1024
 PIECE = 8 * MiB
 # How long a sender may send nothing.
 SILENCE_SECONDS = 120
+# How long a refusal waits for the first of the file (take_the_first).
+FIRST_SECONDS = 5
 # The most the form may hold before the file's first byte: its first line and the part's headers.
 HEAD_MAX = 8 * 1024
 # The longest body of a download: ``get`` or a file's id.
@@ -186,6 +188,21 @@ def received(size: int, reference: str, made_name: Optional[str] = None) -> str:
 def name_for_text(now: Optional[datetime] = None) -> str:
     """The name of what was sent without one, piped text most of all: the time (UTC) it came."""
     return (now or datetime.utcnow()).strftime("text-%Y%m%d-%H%M.txt")
+
+
+def waits_to_send(headers: Mapping[str, str]) -> bool:
+    """Whether the sender holds the file back until it is told to go on, as curl does with more than 1 MB."""
+    return headers.get("expect", "").strip().lower() == "100-continue"
+
+
+async def take_the_first(receive) -> None:
+    """Take the first of a file that will be refused, from a sender that waits to be told to go on. Asking for it is
+    what tells it so. Traefik loses most answers of a server that refuses without having asked, and curl then says
+    "Empty reply from server" where it should say what was wrong. curl stops sending when it reads the refusal."""
+    try:
+        await asyncio.wait_for(receive(), FIRST_SECONDS)
+    except asyncio.TimeoutError:
+        pass
 
 
 class FormFile:

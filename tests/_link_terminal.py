@@ -19,7 +19,7 @@ class Request:
     def __init__(self, body=b"", headers=None, address="192.0.2.10"):
         self.headers = Headers(headers or {})
         self.pieces = [body] if isinstance(body, bytes) else body
-        self.address, self.read = address, False
+        self.address, self.read, self.first_taken = address, False, False
 
     async def stream(self):
         self.read = True
@@ -38,7 +38,11 @@ class Request:
         return False
 
     async def receive(self):
-        await asyncio.Event().wait()
+        """The first of the body, asked for before a refusal; a sender without one sends nothing, ever."""
+        self.first_taken = True
+        if not self.pieces:
+            await asyncio.Event().wait()
+        return {"type": "http.request", "body": self.pieces[0], "more_body": len(self.pieces) > 1}
 
 
 class Redis:

@@ -339,6 +339,46 @@ def test_a_wrong_password_is_answered_before_the_file_is_read(upload):
     assert upload(token, headers=basic(RIGHT)).status_code == 429 and upload.pieces == []
 
 
+# curl holds a file of more than 1 MB back until it is told to go on.
+WAITS = {"expect": "100-continue"}
+
+
+def test_a_refusal_first_takes_a_piece_from_a_sender_that_waits_to_send(upload):
+    """Traefik loses the answer of a server that refuses without having asked for the file."""
+    token = _make(upload.links, "upload", secret_kind="password", password=RIGHT)["token"]
+    held = []
+    receive = Request.receive
+
+    async def taken(self):
+        held.append(upload.db.in_transaction())
+        return await receive(self)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Request, "receive", taken)
+        for link, headers, said in ((token, basic("a-guess"), "Wrong password."),
+                                    ("no-such-link", {}, "This link is not available."),
+                                    (token, {"content-type": "text/plain"}, link_terminal.NOT_A_FORM)):
+            answer = upload(link, headers={**headers, **WAITS})
+            assert line(answer) == said and upload.request.first_taken and not upload.request.read
+    assert held == [False] * 3, "no connection is held while the sender is waited for"
+    upload(token, headers=basic("a-guess"))
+    assert not upload.request.first_taken, "nothing is waited for where the sender did not ask"
+
+
+def test_a_file_that_is_taken_is_read_once(upload):
+    token = _make(upload.links, "upload")["token"]
+    assert upload(token, form(b"x" * 5000), headers=WAITS).status_code == 200
+    assert not upload.request.first_taken and upload.finish.bytes == b"x" * 5000
+    body, headers = form(filename='')                      # refused once its first lines were read
+    assert upload(token, (body, headers), headers=WAITS).status_code == 400 and not upload.request.first_taken
+
+
+def test_a_sender_that_then_sends_nothing_is_answered_all_the_same(upload, monkeypatch):
+    monkeypatch.setattr(link_terminal, "FIRST_SECONDS", 0.01)
+    answer = upload("no-such-link", sent=[], headers={**form()[1], **WAITS})
+    assert answer.status_code == 404 and upload.request.first_taken
+    assert link_terminal.waits_to_send({"expect": "100-Continue"}) and not link_terminal.waits_to_send({})
+
+
 def test_the_right_password_opens_it(upload):
     token = _make(upload.links, "upload", secret_kind="password", password=RIGHT)["token"]
     assert upload(token, headers=basic(RIGHT)).status_code == 200
@@ -547,7 +587,7 @@ def test_the_lists_know_the_route():
 
 def _too_large(headers, body=()):
     """The body limit's own answer for POST /u/a-token: (status, content type, the body)."""
-    answers, left = [], list(body)
+    answers, left, _too_large.asked = [], list(body), 0
 
     async def app(scope, receive, send):
         while (await receive())["more_body"]:
@@ -556,6 +596,7 @@ def _too_large(headers, body=()):
         await send({"type": "http.response.body", "body": b"stored"})
 
     async def receive():
+        _too_large.asked += 1
         data = left.pop(0) if left else b""
         return {"type": "http.request", "body": data, "more_body": bool(left)}
 
@@ -571,7 +612,9 @@ def test_too_large_is_said_in_plain_text(monkeypatch):
     said = (413, b"text/plain; charset=utf-8",
             b"Too large for one command (1 GB). Use the page: open the link in a browser.\n")
     limit = body_limit.rule_for("POST", "/u/a-token").limit
-    assert _too_large([(b"content-length", str(limit + 1).encode())]) == said
+    assert _too_large([(b"content-length", str(limit + 1).encode())]) == said and _too_large.asked == 0
+    waits = [(b"content-length", str(limit + 1).encode()), (b"expect", b"100-continue")]
+    assert _too_large(waits) == said and _too_large.asked == 1
     assert _too_large([(b"content-length", b"6")], [b"abc", b"def"])[0] == 200
 
 
