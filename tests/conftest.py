@@ -1370,7 +1370,7 @@ METRICS_PER_PROCESS = ("ADMIN_SURFACE=on_demand: the monitoring metrics are answ
                        "process, which counts the transfers it serves, and the test's downloads are served by the "
                        "web process")
 EXTRAS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: a person's extras (zero-knowledge vaults, public links) are set from "
-                    "the host and are off by default, so the account the test acts as has no zero-knowledge vaults")
+                    "the host and are off by default, so the account the test acts as has none of them")
 SCENARIO_ON_THE_USER_SURFACE = ("ADMIN_SURFACE=on_demand: the scenario runs an administrator's step in a process of "
                                 "the web container, which serves the user surface, where an administrator acts as a "
                                 "person, so the step is refused (403 Access denied); there the administration's own "
@@ -2205,6 +2205,14 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_whats_new.py::test_your_account_opens_on_the_tab_a_highlight_is_about"
     "[chromium-your-ssh-keys-SFTP]": NO_SSH_KEYS,
+    "tests/test_ui_whats_new_pointer.py::test_rooms_are_pointed_at_with_a_room_open": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_whats_new_pointer.py::test_a_call_that_rings_is_reached_and_declined_by_keyboard":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_whats_new_pointer.py::test_a_call_that_is_taken_ends_the_pointing": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_whats_new_pointer.py::test_a_press_on_the_words_leaves_the_menu_open[chromium-ssh-keys]":
+        NO_SSH_KEYS,
+    "tests/test_ui_whats_new_pointer.py::test_no_show_me_for_an_upload_link_where_no_type_of_link_is_theirs":
+        EXTRAS_FROM_HOST,
     "tests/test_ui_skin_switch.py::test_console_nav_sections_still_work": SECTIONS_AT_TWO_ADDRESSES,
     "tests/test_ui_temp_cred_modal.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_temp_creds_sections.py": NO_TEMPORARY_CREDENTIALS,
@@ -2459,6 +2467,9 @@ ADMINISTRATION_PAGES = {
     "sign_in": "Activity",
     "tests/test_ui_sign_out_replaces_the_page.py::test_an_answer_that_comes_after_the_sign_out_does_nothing_on_the_"
     "page": "Settings",
+    "tests/test_ui_whats_new_pointer.py::test_the_advanced_settings_are_hidden_again_unless_the_setting_was_used":
+        "Settings",
+    "tests/test_ui_whats_new_pointer.py::test_on_a_low_window_the_words_leave_a_settings_name_in_sight": "Settings",
     "tests/test_ui_sso_admin_requests.py": "Users",
     "tests/test_ui_users_sign_in_pause.py": "Users",
     "tests/test_ui_widths.py::test_every_settings_page_fits_the_screen": "Settings",
