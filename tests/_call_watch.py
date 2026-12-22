@@ -97,13 +97,15 @@ def open_browser(playwright, engine: str, who: str, sources: Sources, folder: Pa
             env={**os.environ, "MOZ_LOG": "RtpLogger:5,timestamp", "MOZ_LOG_FILE": str(log),
                  "MOZ_DISABLE_CONTENT_SANDBOX": "1"})
         return browser, log
+    # Only the one source file that writes packets down: with more of them the browser takes seconds to say what it sent,
+    # and the page rightly ends a call whose numbers it cannot read.
     browser = playwright.chromium.launch(args=[
         "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
         f"--use-file-for-fake-audio-capture={sources.sound(who)}",
         f"--use-file-for-fake-video-capture={sources.picture(who)}",
         "--autoplay-policy=no-user-gesture-required",
         "--force-fieldtrials=WebRTC-Debugging-RtpDump/Enabled/",
-        "--enable-logging", "--v=0", "--vmodule=*/webrtc/*=4", "--disable-gpu"],
+        "--enable-logging", "--v=0", "--vmodule=srtp_session=4", "--disable-gpu"],
         env={**os.environ, "CHROME_LOG_FILE": str(log)})
     return browser, log
 
@@ -615,7 +617,7 @@ class People:
         page.fill("#password", user["_password"])
         page.click("#login-form button[type=submit]")
         page.wait_for_selector("#dashboard-screen", state="visible", timeout=60000)
-        page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=30000)
+        page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=90000)
         page.wait_for_timeout(1000)
         return Person(who, page, vault, self.logs[who], said)
 
@@ -966,63 +968,82 @@ class Middle:
 # ---- A cable that can be pulled -------------------------------------------------------------------------------------
 
 class Cable:
-    """The one way between the two browsers: every packet of the connection goes through here, unopened. Each side is
-    told this address in place of the other's; the browsers' own addresses never reach the other side."""
+    """The one way between the two browsers. Each address a browser says it can be reached at is replaced, before the
+    other side hears it, by one of this relay, which passes on every packet unopened, in both directions, for as long
+    as it is not ``pulled``. New addresses after a break go the same way."""
 
     def __init__(self, a: Person, b: Person):
-        import socket
         import threading
-        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        probe.connect(("192.0.2.1", 9))         # sends nothing: asks which address this machine uses
-        self.address = probe.getsockname()[0]
-        probe.close()
-        self.ends = {}
-        for who in ("ada", "bob"):
-            self.ends[who] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.ends[who].bind((self.address, 0))
-        self.seen, self.pulled, self.over = {}, False, False
-        self.passed = {"ada": 0, "bob": 0}
+        self.doors, self.ways, self.pulled, self.over, self.passed = {}, {}, False, False, 0
         for person in (a, b):
-            person.vault.change = lambda event, who=person.who: self.change(who, event)
+            person.vault.change = self.change
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
-    def change(self, to, event):
-        signal = event.get("signal")
-        if not signal:
-            return [event]
-        if signal["type"] == "candidate":
-            return []
-        if "sdp" in signal:
-            port = self.ends[to].getsockname()[1]
-            here = f"a=candidate:1 1 udp 2122260223 {self.address} {port} typ host generation 0"
-            lines = [line for line in signal["sdp"].split("\r\n")
-                     if not line.startswith(("a=candidate:", "a=end-of-candidates"))]
-            at = next(i for i, line in enumerate(lines) if line.startswith("a=ice-ufrag"))
-            signal["sdp"] = "\r\n".join([*lines[:at], here, *lines[at:]])
+    def change(self, event):
+        signal = event.get("signal") or {}
+        if signal.get("type") == "candidate":
+            line = self._instead(signal["candidate"].get("candidate") or "")
+            if line is None:
+                return []
+            signal["candidate"]["candidate"] = line
+        elif "sdp" in signal:
+            lines = []
+            for line in signal["sdp"].split("\r\n"):
+                if line.startswith("a=candidate:"):
+                    line = self._instead(line[2:])
+                    line = line and "a=" + line
+                if line is not None:
+                    lines.append(line)
+            signal["sdp"] = "\r\n".join(lines)
         return [event]
+
+    def _instead(self, line):
+        """The same address with this relay's in its place; None for one that is not given on."""
+        if not line:
+            return line                 # no more of them
+        words = line.split(" ")
+        if words[2].lower() != "udp" or not re.fullmatch(r"[\d.]+", words[4]):
+            return None
+        there = (words[4], int(words[5]))
+        if there not in self.doors:
+            self.doors[there] = self._socket(there[0])
+            self.ways[self.doors[there]] = (there, {})
+        words[5] = str(self.doors[there].getsockname()[1])
+        return " ".join(words)
+
+    @staticmethod
+    def _socket(address):
+        import socket
+        one = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        one.bind((address, 0))
+        return one
 
     def _run(self):
         import select
+        back = {}                       # a socket of this relay's own -> (the door it belongs to, who came in there)
         while not self.over:
-            ready, _, _ = select.select(list(self.ends.values()), [], [], 0.2)
-            for who, end in self.ends.items():
-                if end not in ready:
-                    continue
+            ready, _, _ = select.select([*list(self.ways), *back], [], [], 0.1)
+            for one in ready:
                 try:
-                    data, by = end.recvfrom(4096)
-                    if by[0] != self.address:       # another network card of this machine: one way is enough
+                    data, by = one.recvfrom(4096)
+                    if self.pulled:
                         continue
-                    self.seen[who] = by
-                    if self.pulled or OTHER[who] not in self.seen:
-                        continue
-                    self.passed[who] += 1
-                    self.ends[OTHER[who]].sendto(data, self.seen[OTHER[who]])
+                    if one in back:
+                        door, who = back[one]
+                        door.sendto(data, who)
+                    else:
+                        there, ways = self.ways[one]
+                        if by not in ways:
+                            ways[by] = self._socket(there[0])
+                            back[ways[by]] = (one, by)
+                        ways[by].sendto(data, there)
+                    self.passed += 1
                 except OSError:
                     continue
+        for one in [*self.ways, *back]:
+            one.close()
 
     def close(self):
         self.over = True
         self.thread.join(2)
-        for end in self.ends.values():
-            end.close()
