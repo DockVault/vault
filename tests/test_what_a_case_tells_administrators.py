@@ -90,3 +90,31 @@ def test_an_alert_is_sent_live_without_its_case(db, monkeypatch):
     monitor.redis = SimpleNamespace(publish=lambda channel, text: sent.append(json.loads(text)))
     monitor._broadcast_alert(_alert(db, OLD))
     assert [s["details"] for s in sent] == [SHOWN]
+
+
+# --------------------------------------------------------------------------- what somebody did
+
+def test_the_analysis_of_a_persons_actions_leaves_out_a_case_about_who_asks(db, people):
+    """olga2 owns a vault of the case. The auditor's analysis told her that her vault was opened under a case, how
+    often, and from which address."""
+    olga2 = _user(db, "olga2", m.RoleEnum.ADMIN)
+    vault = _vault(db, olga2)
+    case = _case(db, people, _vaults(vault))
+    db.query(m.AuditLog).delete()
+    for action, of, ip in (("case_file_viewed", case.id, "203.0.113.7"), ("login_success", None, "198.51.100.4")):
+        row = AuditLogger(db).build_row(action=action, status="success", user=people.uma, ip_address=ip,
+                                        resource_type="vault" if of else None,
+                                        resource_id=str(vault.id) if of else None)
+        row.case_id = of
+        db.add(row)
+    db.commit()
+
+    def analysis(who):
+        return run_coroutine(api.get_user_security_activity(user_id=str(people.uma.id), hours=24, current_user=who,
+                                                            db=db))
+    seen = analysis(olga2)
+    assert (seen["total_actions"], seen["actions_by_type"]) == (1, {"login_success": 1})
+    assert (seen["vaults_accessed"], seen["ip_addresses"]) == ([], ["198.51.100.4"])
+    whole = analysis(people.bob)
+    assert whole["actions_by_type"] == {"case_file_viewed": 1, "login_success": 1}
+    assert whole["vaults_accessed"] == [str(vault.id)] and whole["total_actions"] == 2

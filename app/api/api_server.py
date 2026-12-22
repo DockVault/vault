@@ -33326,7 +33326,7 @@ async def get_user_security_activity(
         from app.services.security_monitor import get_security_monitor
 
         monitor = get_security_monitor(db)
-        analysis = monitor.analyze_user_activity(user_id, hours=hours)
+        analysis = monitor.analyze_user_activity(user_id, hours=hours, viewer=current_user)
 
         return analysis
     except Exception as e:

@@ -322,13 +322,15 @@ class SecurityMonitor:
             self._signal_detection_degraded()
             return self._count_recent_events(fallback_deque, window_seconds)
     
-    def analyze_user_activity(self, user_id: str, hours: int = 24) -> Dict[str, Any]:
+    def analyze_user_activity(self, user_id: str, hours: int = 24, *, viewer) -> Dict[str, Any]:
         """
         Analyze a user's activity for unusual patterns.
         
         Args:
             user_id: User ID to analyze
             hours: Number of hours to analyze
+            viewer: The administrator who asks. The rows about a compliance case that concerns them are left out,
+                as in the person's list of actions: here they would say which vaults an auditor opened
             
         Returns:
             Analysis results dictionary
@@ -336,12 +338,18 @@ class SecurityMonitor:
         cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
         
         # Query audit logs
-        logs = self.db.query(AuditLog).filter(
+        query = self.db.query(AuditLog).filter(
             and_(
                 AuditLog.user_id == user_id,
                 AuditLog.timestamp >= cutoff
             )
-        ).all()
+        )
+        from app.core.cases import hidden_from
+        from app.services.activity_events import shown_rows
+        hidden = hidden_from(self.db, viewer)
+        if hidden:
+            query = query.filter(shown_rows(AuditLog, hidden))
+        logs = query.all()
         
         # Analyze patterns
         analysis = {
