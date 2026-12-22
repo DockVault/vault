@@ -913,7 +913,9 @@ def _end_what_a_logout_names(db, row_id, scope, claims, client_ip):
     return JSONResponse(status_code=200, content={})
 
 
-@router.post("/auth/sso/{provider_id}/backchannel-logout")
+@router.post("/auth/sso/{provider_id}/backchannel-logout", openapi_extra={"requestBody": {
+    "required": True, "content": {"application/x-www-form-urlencoded": {"schema": {
+        "type": "object", "properties": {"logout_token": {"type": "string"}}, "required": ["logout_token"]}}}}})
 async def backchannel_logout(provider_id: str, request: Request, db: Session = Depends(get_db)):
     """Where the provider says a person signed out of it (OpenID Connect back-channel logout, a form with
     ``logout_token``): the token is verified as an ID token with the logout event, honoured once by its id, and the

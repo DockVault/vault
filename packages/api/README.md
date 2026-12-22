@@ -15,8 +15,9 @@ token = signedIn.access_token;
 const one = await vault.call('GET /vaults/{vault_id}', { path: { vault_id: id } });
 ```
 
-- `call` answers the JSON, and rejects with a `VaultApiError` (`status`, `detail`, `reason`) on a status outside 200 to
-  299. `raw` answers the `Response` unread, whatever its status: use it for downloads.
+- `call` answers the JSON, and rejects with a `VaultApiError` (`status`, `detail`, `reason`) on a status outside 200
+  to 299. An answer that says it is JSON and is not, such as one cut short, rejects with a `SyntaxError`. `raw`
+  answers the `Response` unread, whatever its status: use it for downloads.
 - An answer is typed where the vault's route declares its shape. Elsewhere it is `unknown`: check what you read.
 - The token goes to `baseUrl` only. A redirect is an error, never followed.
 - `path` values are encoded, and one that would lead to another address (`..`) is refused.

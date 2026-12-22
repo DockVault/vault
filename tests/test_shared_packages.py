@@ -4,6 +4,7 @@
 Both are built here from the sources as they stand. The crypto package holds the served scripts word for word and passes
 the tests the scripts are held to; the API package names every route of the app and sends what its types say; neither
 can be published from its source folder, and neither enters the image."""
+import ast
 import json
 import os
 import re
@@ -209,6 +210,43 @@ def test_the_api_package_names_every_route_of_the_app(api):
     assert 'body: Schemas["LoginRequest"];' in types[types.index('"POST /auth/login"'):][:200]
 
 
+# Every function that reads a request's body itself, and the operations whose body that is.
+READS_ITS_BODY = {
+    ("api_server.py", "receiver_upload_chunk"):
+        ["PUT /receivers/{token}/upload-session/{session_id}/chunks/{chunk_index}"],
+    ("api_server.py", "upload_chunk"): ["PUT /vaults/{vault_id}/uploads/{session_id}/chunks/{chunk_index}"],
+    ("api_server.py", "_complete_chunked_upload"): ["POST /vaults/{vault_id}/uploads/{session_id}/complete"],
+    ("api_server.py", "create_vault"): ["POST /vaults"],
+    ("api_server.py", "_sign_out_keeps_notices"): ["POST /auth/sign-out"],
+    ("sso_router.py", "backchannel_logout"): ["POST /auth/sso/{provider_id}/backchannel-logout"],
+    # The bytes of a body the route also declares, for the proof over them.
+    ("ecc_router.py", "_raw_body"): [
+        "PUT /ecc/vaults/{vault_id}/index-key", "PUT /ecc/vaults/{vault_id}/key-proof",
+        "POST /ecc/vaults/{vault_id}/members", "POST /ecc/vaults/{vault_id}/rekey"],
+}
+
+
+def test_a_route_that_reads_its_body_itself_still_declares_it():
+    """The framework describes what a route declares. A body read from the request is in the document only when the
+    route says so (openapi_extra), and without it the package's types would refuse to send one."""
+    from app.api.api_server import app
+    found = set()
+    for file in sorted((ROOT / "app" / "api").rglob("*.py")):
+        functions = [part for part in ast.walk(ast.parse(file.read_text(encoding="utf-8")))
+                     if isinstance(part, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        for part in functions:
+            for call in ast.walk(part):
+                if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+                        and call.func.attr in ("stream", "json", "form", "body")
+                        and isinstance(call.func.value, ast.Name) and call.func.value.id.endswith("request")):
+                    found.add((file.name, part.name))
+    assert found == set(READS_ITS_BODY), "add it here, and its body to the route where the route declares none"
+    paths = app.openapi()["paths"]
+    for operation in (one for listed in READS_ITS_BODY.values() for one in listed):
+        method, path = operation.split(" ")
+        assert "requestBody" in paths[path][method.lower()], operation
+
+
 def _types(node, tmp_path, schema=None, **operation):
     document = {"info": {"version": VERSION}, "components": {"schemas": {"One": schema or {"type": "string"}}},
                 "paths": {"/x/{id}": {"post": {"responses": {"200": {}}, **operation}}}}
@@ -228,11 +266,47 @@ def _types(node, tmp_path, schema=None, **operation):
     ({"type": "object", "properties": {"a": {"type": "string"}, "b-c": {"const": 1}}, "required": ["a"]},
      '{\n        a: string;\n        "b-c"?: 1;\n    }'),
     ({"type": "object", "properties": {"x": {}}, "additionalProperties": False}, "{\n        x?: unknown;\n    }"),
+    ({"allOf": [{"$ref": "#/components/schemas/One"}, {"type": "object", "properties": {"a": {"type": "string"}}}]},
+     '(Schemas["One"]) & ({\n        a?: string;\n    })'),
 ])
 def test_a_schema_becomes_its_type(node, tmp_path, schema, expected):
     done, text = _types(node, tmp_path, schema)
     assert done.returncode == 0, done.stderr
     assert f"    One: {expected};\n" in text, text[text.index("interface Schemas"):][:300]
+
+
+def test_an_operation_says_what_it_needs_and_what_it_can_do_without(node, tmp_path):
+    text = {"type": "string"}
+    done, types = _types(
+        node, tmp_path,
+        parameters=[{"name": "id", "in": "path", "required": True, "schema": text},
+                    {"name": "must", "in": "query", "required": True, "schema": text},
+                    {"name": "may", "in": "query", "schema": {"type": "integer"}},
+                    {"name": "x-password", "in": "header", "schema": text},
+                    {"name": "Authorization", "in": "header", "schema": text}],
+        requestBody={"content": {"application/json": {"schema": {"$ref": "#/components/schemas/One"}}}})
+    assert done.returncode == 0, done.stderr
+    operation = types[types.index('"POST /x/{id}"'):]
+    assert operation[:operation.index("};\n}")] == (
+        '"POST /x/{id}": {\n        path: { id: string };\n        query: { must: string; may?: number };\n'
+        '        headers: { "x-password"?: string };\n        body?: Schemas["One"];\n        response: unknown;\n    ')
+    done, types = _types(node, tmp_path, requestBody={
+        "required": True, "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}})
+    assert "        body: Blob | ArrayBuffer | ArrayBufferView | ReadableStream<Uint8Array> | string;" in types
+
+
+def test_the_document_is_that_of_an_ordinary_deployment(tmp_path):
+    """Whatever the process that builds was started with, and leaving nothing where it runs."""
+    here = tmp_path / "here"
+    here.mkdir()
+    done = subprocess.run([sys.executable, str(PACKAGES / "api" / "openapi.py"), "out.json"], cwd=here, timeout=180,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "ADMIN_SURFACE": "off",
+                               "DEPLOYMENT_PROFILE": "personal"})
+    assert done.returncode == 0, done.stderr[-1500:]
+    from app.api.api_server import app
+    assert json.loads((here / "out.json").read_text(encoding="utf-8"))["paths"].keys() == app.openapi()["paths"].keys()
+    assert [p.name for p in here.iterdir()] == ["out.json"]
 
 
 @pytest.mark.parametrize("schema, word", [({"type": "string", "not": {}}, "not"), ({"type": "tuple"}, "tuple"),
@@ -267,9 +341,14 @@ def test_what_the_client_sends_and_what_it_makes_of_the_answer(node, api):
                                 "operation": "GET /x", "detail": {"reason": "step-up", "message": "m"},
                                 "message": "GET /x: 403"}
     assert answers["raw"] == 403, "raw answers whatever the status"
+    assert answers["cut"] == {"name": "SyntaxError", "flag": False}, "an answer cut short is not a whole one"
+    assert answers["cutRefusal"] == {"name": "VaultApiError", "status": 502, "body": '{"deta'}
+    assert out["asIs"] == {"text": "a,b", "textType": None, "signal": True, "duplex": "half", "noDuplex": None}
 
 
 def test_a_request_that_would_go_elsewhere_is_not_sent(node, api):
     out = _ask(node, "client", api)
     assert set(out["refused"].values()) == {"TypeError"}, out["refused"]
     assert out["sentByRefused"] == 0
+    # Accepted, and still at the vault's address: a bare ? or # would put every path behind it.
+    assert out["bare"] == ["https://v.example/vault/info"] * 2

@@ -21728,7 +21728,12 @@ def _receiver_resolve_session(db, token: str, session_id):
     return receiver, session, vault, owner
 
 
-@app.put("/receivers/{token}/upload-session/{session_id}/chunks/{chunk_index}")
+# The body of a chunk, for the API's description: the route streams it and declares no parameter for it.
+_CHUNK_BODY = {"requestBody": {"required": True, "content": {
+    "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}}
+
+
+@app.put("/receivers/{token}/upload-session/{session_id}/chunks/{chunk_index}", openapi_extra=_CHUNK_BODY)
 async def receiver_upload_chunk(
     token: str,
     session_id: uuid.UUID,
@@ -28885,7 +28890,7 @@ async def init_chunked_upload(
     }
 
 
-@app.put("/vaults/{vault_id}/uploads/{session_id}/chunks/{chunk_index}")
+@app.put("/vaults/{vault_id}/uploads/{session_id}/chunks/{chunk_index}", openapi_extra=_CHUNK_BODY)
 @require_endpoint_permission("FILE_UPLOAD")
 @require_vault_cap("file.upload")
 async def upload_chunk(
@@ -29132,7 +29137,9 @@ async def upload_chunk(
             pass
 
 
-@app.post("/vaults/{vault_id}/uploads/{session_id}/complete")
+@app.post("/vaults/{vault_id}/uploads/{session_id}/complete", openapi_extra={"requestBody": {
+    "required": False, "content": {"application/json": {"schema": {
+        "type": "object", "properties": {"file_id": {"type": "string", "format": "uuid"}}}}}}})
 @require_endpoint_permission("FILE_UPLOAD")
 @require_vault_cap("file.upload")
 async def complete_chunked_upload(
@@ -32300,7 +32307,9 @@ async def _sign_out_keeps_notices(request: Request) -> bool:
     return isinstance(said, dict) and said.get("notices") == "keep"
 
 
-@app.post("/auth/sign-out")
+@app.post("/auth/sign-out", openapi_extra={"requestBody": {
+    "required": False, "content": {"application/json": {"schema": {
+        "type": "object", "properties": {"notices": {"type": "string", "enum": ["keep"]}}}}}}})
 def sign_out(
     request: Request,
     response: Response,

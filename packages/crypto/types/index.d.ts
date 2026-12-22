@@ -7,6 +7,8 @@ export type Base64 = string;
 export type Pem = string;
 /** Bytes as the platform's crypto takes them. */
 export type Bytes = ArrayBuffer | ArrayBufferView;
+/** Bytes to read back. Not another view: a DataView or a Uint16Array would be read as other bytes than it shows. */
+export type ReadBytes = ArrayBuffer | Uint8Array;
 
 /** Why an operation failed. Branch on these, never on a message. */
 export type CryptoErrorCode =
@@ -97,7 +99,7 @@ export interface ContentSession {
     resumeState(): ContentResumeState;
 }
 
-/** Every operation of the web app's cryptography. A failure rejects with a CryptoError, unless one says so. */
+/** Every operation of the web app's cryptography. A failure rejects with a CryptoError, unless a method says so. */
 export class ECCCryptoLibrary {
     constructor();
     static readonly CryptoError: typeof CryptoError;
@@ -135,21 +137,26 @@ export class ECCCryptoLibrary {
     wrapVaultDEK(vaultDEK: CryptoKey, recipientPublicKey: CryptoKey): Promise<WrappedDek>;
     wrapVaultDEKV2(vaultDEK: CryptoKey, recipientPublicKey: CryptoKey, context: DirectWrapContext): Promise<WrappedDek>;
     wrapTeamDEKV2(vaultDEK: CryptoKey, teamPublicKey: CryptoKey, context: TeamDekContext): Promise<WrappedDek>;
-    /** Opens a wrap of any format; `context` is needed from version 2 on. */
+    /**
+     * Opens a wrap of any format; `context` is needed from version 2 on. A wrap whose ephemeral key is a compressed point
+     * is refused with a plain Error (`isTransportError`, no `code`): do not try it again. No version of the vault writes
+     * one.
+     */
     unwrapVaultDEK(wrappedDEKBase64: Base64, ephemeralPublicKeyBase64: Base64, userPrivateKey: CryptoKey,
         context?: DirectWrapContext | TeamDekOpenContext): Promise<CryptoKey>;
     /** The first format of a team key's wrap. Write wrapTeamPrivateKeyV2. */
     wrapPrivateKeyToPublic(teamPrivateKey: CryptoKey, recipientPublicKey: CryptoKey): Promise<WrappedKey>;
     wrapTeamPrivateKeyV2(teamPrivateKey: CryptoKey, recipientPublicKey: CryptoKey,
         context: TeamKeyContext): Promise<WrappedKey>;
+    /** Refuses a compressed point as unwrapVaultDEK does. */
     unwrapPrivateKeyFromWrapped(wrappedKeyBase64: Base64, ephemeralPublicKeyBase64: Base64,
         memberPrivateKey: CryptoKey, extractable?: boolean, context?: TeamKeyContext | null): Promise<CryptoKey>;
     unwrapTeamPrivateKeyWithCheck(wrappedKeyBase64: Base64, ephemeralPublicKeyBase64: Base64,
         memberPrivateKey: CryptoKey, context: TeamKeyContext, teamPublicKeyPem: Pem):
         Promise<{ privateKey: CryptoKey; matchesPublic: boolean | null }>;
-    teamPrivateKeyMatchesPublic(teamPrivatePkcs8: Bytes, teamPublicKeyPem: Pem): Promise<boolean>;
+    teamPrivateKeyMatchesPublic(teamPrivatePkcs8: ReadBytes, teamPublicKeyPem: Pem): Promise<boolean>;
     /** Null when the comparison could not be made. */
-    compareTeamPrivateKeyToPublic(teamPrivatePkcs8: Bytes, teamPublicKeyPem: Pem): Promise<boolean | null>;
+    compareTeamPrivateKeyToPublic(teamPrivatePkcs8: ReadBytes, teamPublicKeyPem: Pem): Promise<boolean | null>;
 
     // A link's token, kept for its owner.
     wrapLinkTokenV2(token: string, ownerPublicKey: CryptoKey, context: LinkTokenContext): Promise<Base64>;
@@ -185,9 +192,9 @@ export class ECCCryptoLibrary {
     resumeContentV2Encryption(blob: Blob, vaultDEK: CryptoKey, context: ContentContext,
         state: ContentResumeState & { frameMacs: (string | null)[] }): Promise<ContentSession>;
     /** Reads content of any format; `context` is needed from version 2 on. */
-    decryptFile(encryptedContent: Bytes, vaultDEK: CryptoKey, context?: ContentContext): Promise<ArrayBuffer>;
-    decryptFileV2(encryptedContent: Bytes, vaultDEK: CryptoKey, context: ContentContext): Promise<ArrayBuffer>;
-    /** Keep what `write` got only once this resolves: a file cut short fails at its end. */
+    decryptFile(encryptedContent: ReadBytes, vaultDEK: CryptoKey, context?: ContentContext): Promise<ArrayBuffer>;
+    decryptFileV2(encryptedContent: ReadBytes, vaultDEK: CryptoKey, context: ContentContext): Promise<ArrayBuffer>;
+    /** Call refuseNewerContent first. Keep what `write` got only once this resolves: a file cut short fails at its end. */
     decryptBlobV2(blob: Blob, vaultDEK: CryptoKey, context: ContentContext,
         write: (plaintext: Uint8Array) => void | Promise<void>): Promise<{ totalPlaintext: number }>;
     /** As decryptBlobV2, from a response's body. A read that broke off rejects with `isTransportError`. */
@@ -196,6 +203,11 @@ export class ECCCryptoLibrary {
         options?: { startRecord?: number; header?: Uint8Array }): Promise<{ totalPlaintext: number }>;
     v2ContentResumeOffset(header: Uint8Array, totalLength: number, recordsDone: number):
         { offset: number; records: number; done: boolean; totalPlaintext: number };
+    /**
+     * Call it with a file's first bytes (8 or more) before decryptFileV2, decryptBlobV2 or decryptStreamV2: it throws
+     * CONTENT_UNSUPPORTED for a later format, which those three report as CONTENT_INVALID, that is as damage. It
+     * cancels `stream` when it throws. decryptFile makes this check itself.
+     */
     refuseNewerContent(head: Uint8Array, stream?: ReadableStream<Uint8Array>): void;
 
     // Names, and the index the server matches them by.

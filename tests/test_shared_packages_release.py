@@ -48,6 +48,31 @@ def test_only_the_job_that_stages_may_speak_for_the_repository_at_npm(release):
         "actions/setup-node", "actions/download-artifact"]
 
 
+def test_what_is_packed_was_type_checked_and_held_to_the_vectors(release):
+    steps = release["packages"]["steps"]
+    runs = [step.get("run", "") for step in steps]
+    at = {what: next((i for i, run in enumerate(runs) if what in run), None) for what in (
+        "npm run build", "npm run typecheck", "python packages/run_vectors.py packages/crypto/dist/index.js",
+        "tests/test_shared_packages.py tests/test_ui_shared_packages.py", "npm pack ./packages/crypto/dist")}
+    assert None not in at.values(), at
+    assert max(at.values()) == at["npm pack ./packages/crypto/dist"]
+    keep = steps[-1]["with"]
+    # A run that is run again puts its packages in the place of the first ones.
+    assert keep["name"] == "npm-packages" and keep["overwrite"] is True
+
+
+def test_the_npm_tag_follows_what_the_release_says_of_itself(release):
+    """A name mistyped on the way reads as nothing, and the step then refuses; it must never read as `true`."""
+    assert release["publish"]["outputs"] == {"make_latest": "${{ steps.auth_gate.outputs.make_latest }}"}
+    gate = next(step for step in release["publish"]["steps"] if step.get("id") == "auth_gate")
+    code = gate["run"] + "".join((ROOT / file).read_text(encoding="utf-8")
+                                 for file in re.findall(r"\.github/scripts/[\w.]+\.py", gate["run"]))
+    assert "make_latest" in code
+    step = next(step for step in release["publish-packages"]["steps"] if step["name"] == "Stage the package")
+    assert step["env"]["IS_LATEST"] == "${{ needs.publish.outputs.make_latest }}"
+    assert step["env"]["VERSION"] == "${{ needs.validate.outputs.version }}"
+
+
 @pytest.mark.parametrize("latest, tag", [("true", "latest"), ("false", "release-0.40"), ("", None)])
 def test_an_older_line_does_not_take_the_latest_tag(release, tmp_path, latest, tag):
     bash = shutil.which("bash")

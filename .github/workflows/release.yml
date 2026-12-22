@@ -943,6 +943,8 @@ jobs:
           name: npm-packages
           path: ${{ runner.temp }}/npm/*.tgz
           if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
   # Stages the tested tarballs at npm, where a maintainer approves them. npm trusts this workflow by
   # its file name (trusted publishing), so there is no npm token here to hold or to lose. One job for

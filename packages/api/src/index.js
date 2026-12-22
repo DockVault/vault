@@ -63,7 +63,8 @@ export function createVaultClient(options) {
     if (base.username || base.password || base.search || base.hash) {
         throw new TypeError('baseUrl may not hold a user, a query or a fragment');
     }
-    const root = base.href.replace(/\/+$/, '');
+    // Not base.href: it keeps a bare ? or # at the end, and every path would land behind it.
+    const root = (base.origin + base.pathname).replace(/\/+$/, '');
 
     async function raw(operation, request = {}) {
         const { method, path } = target(operation, request.path, request.query);
@@ -78,21 +79,23 @@ export function createVaultClient(options) {
             body = JSON.stringify(body);
             if (!headers.has('content-type')) headers.set('content-type', 'application/json');
         }
-        // A redirect is never followed: the vault's API answers none, and the next address would get the token's
-        // request without anyone having named it.
+        // A redirect is never followed: the next address would get the token's request without anyone having named it.
+        // The one operation that answers with one is a browser's return from a sign-in provider.
         const init = { method, headers, body, signal: request.signal, redirect: 'error' };
         if (typeof ReadableStream === 'function' && body instanceof ReadableStream) init.duplex = 'half';
         return send(root + path, init);
     }
 
-    async function read(response) {
+    async function read(operation, response) {
         const text = await response.text();
         if (text === '') return null;
         if (!/^application\/(?:[\w.+-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')) return text;
         try {
             return JSON.parse(text);
-        } catch (_) {
-            return text;
+        } catch (cause) {
+            // A refusal keeps its status, with the text as it is. An answer cut short must not pass for a whole one.
+            if (!response.ok) return text;
+            throw new SyntaxError(`${operation}: the answer is not the JSON it says it is`, { cause });
         }
     }
 
@@ -100,7 +103,7 @@ export function createVaultClient(options) {
         raw,
         async call(operation, request) {
             const response = await raw(operation, request);
-            const body = await read(response);
+            const body = await read(operation, response);
             if (!response.ok) throw new VaultApiError(operation, response, body);
             return body;
         },

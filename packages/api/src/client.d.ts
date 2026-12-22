@@ -25,7 +25,10 @@ type Arguments<Name extends OperationName> =
     {} extends RequestOf<Name> ? [request?: RequestOf<Name>] : [request: RequestOf<Name>];
 
 export interface VaultClient {
-    /** Send an operation and read its answer: JSON read, text as it is, null when empty. */
+    /**
+     * Send an operation and read its answer: JSON read, text as it is, null when empty. Rejects with a VaultApiError on
+     * a refusal, and with a SyntaxError when the answer says it is JSON and is not (one cut short on the way).
+     */
     call<Name extends OperationName>(operation: Name, ...request: Arguments<Name>): Promise<ResponseOf<Name>>;
     /** Send an operation and get the response unread, whatever its status: for downloads and streams. */
     raw<Name extends OperationName>(operation: Name, ...request: Arguments<Name>): Promise<Response>;

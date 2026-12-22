@@ -82,10 +82,35 @@ const modes = {
                 operation: error.operation, detail: error.detail, message: error.message };
         }
         answers.raw = (await client.raw('GET /x')).status;
+        next = () => new Response('{"ok":tr', { headers: { 'content-type': 'application/json' } });
+        try { await client.call('GET /x'); } catch (error) {
+            answers.cut = { name: error.name, flag: error.isVaultApiError === true };
+        }
+        next = () => new Response('{"deta', { status: 502, headers: { 'content-type': 'application/json' } });
+        try { await client.call('GET /x'); } catch (error) {
+            answers.cutRefusal = { name: error.name, status: error.status, body: error.body };
+        }
+        next = () => new Response(null);
+        const inits = [];
+        const seen = built.createVaultClient({ baseUrl: 'http://localhost:8000',
+            fetch: async (url, init) => { inits.push(init); return next(); } });
+        const stop = new AbortController();
+        await seen.call('PUT /x', { body: 'a,b', signal: stop.signal });
+        await seen.call('PUT /x', { body: new Blob(['x']).stream() });
+        const asIs = { text: inits[0].body, textType: inits[0].headers.get('content-type'),
+            signal: inits[0].signal === stop.signal, duplex: inits[1].duplex, noDuplex: inits[0].duplex ?? null };
+        const bare = [];
+        for (const end of ['?', '#']) {
+            await built.createVaultClient({ baseUrl: `https://v.example/vault/${end}`,
+                fetch: async url => { bare.push(url); return next(); } }).call('GET /info');
+        }
         const before = sent.length;
         const refused = {};
         for (const [name, run] of Object.entries({
             dots: () => client.call('GET /vaults/{vault_id}', { path: { vault_id: '..' } }),
+            dot: () => client.call('GET /vaults/{vault_id}', { path: { vault_id: '.' } }),
+            search: () => built.createVaultClient({ baseUrl: 'https://v.example/?a=1' }),
+            fragment: () => built.createVaultClient({ baseUrl: 'https://v.example/#a' }),
             inside: () => client.call('GET /static/{name:path}', { path: { name: 'a/../b' } }),
             absent: () => client.call('GET /vaults/{vault_id}', {}),
             blank: () => client.call('GET /vaults/{vault_id}', { path: { vault_id: '' } }),
@@ -93,7 +118,7 @@ const modes = {
             scheme: () => built.createVaultClient({ baseUrl: 'ftp://v.example' }),
             user: () => built.createVaultClient({ baseUrl: 'https://u:p@v.example' }),
         })) refused[name] = (await refusal(run))?.name ?? 'accepted';
-        return { sent, answers, refused, sentByRefused: sent.length - before };
+        return { sent, answers, asIs, bare, refused, sentByRefused: sent.length - before };
     },
 };
 
