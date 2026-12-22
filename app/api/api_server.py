@@ -9411,32 +9411,51 @@ PASSWORD_SET_FOR_YOU = "A new password was set for your account."
 _SSH_KEY_REMINDERS = "ssh_key_reminders"
 
 
+def _devices_that_sync(db, user_id) -> int:
+    """How many of the account's registered devices still sync: not removed, suspended or run out
+    (get_current_device_principal refuses those)."""
+    from app.core.models import Device
+    return db.query(Device.id).filter(
+        Device.user_id == user_id, Device.is_active.is_(True), Device.suspended.isnot(True),
+        Device.expires_at.is_(None) | (Device.expires_at > datetime.utcnow())).count()
+
+
 def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str] = None) -> Optional[dict]:
-    """The notice that tells ``user`` of the SSH keys the account keeps, for _send_ssh_key_reminder, or None for
-    an account with no key. It opens with how the password came to be new: reset by a link, changed by
-    the person (``changed``), or ``opening`` in the caller's own words."""
+    """The notice that tells ``user`` of what the account keeps that signs in without the password, its SSH keys and
+    its registered devices, for _send_ssh_key_reminder; None for an account with neither. It opens with how the
+    password came to be new: reset by a link, changed by the person (``changed``), or ``opening`` in the caller's
+    own words. The web app shows no devices, so who ends one is an administrator (DELETE /devices/{device_id})."""
     from app.core.models import UserSSHKey
     kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
-    if not kept:
+    devices = _devices_that_sync(db, user.id)
+    if not (kept or devices):
         return None
-    keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
-    opening = opening or f"Your password was {'changed' if changed else 'reset'}."
-    return {"user_id": str(user.id),
-            "body": (f"{opening} Your account has {keys}. {still} in to SFTP as you: a "
-                     "new password does not remove an SSH key. Look at them under Your account, and "
-                     "remove any you do not recognise.")}
+    said = [opening or f"Your password was {'changed' if changed else 'reset'}."]
+    if kept:
+        keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
+        said.append(f"Your account has {keys}. {still} in to SFTP as you: a new password does not remove an SSH key. "
+                    "Look at them under Your account, and remove any you do not recognise.")
+    if devices:
+        some, sync = (("1 registered device", "It still syncs") if devices == 1 else
+                      (f"{devices} registered devices", "They still sync"))
+        said.append(f"Your account {'also ' if kept else ''}has {some}. {sync} the vaults you gave "
+                    f"{'it' if devices == 1 else 'them'}: a new password does not remove a device. If you do not know "
+                    "of one, ask an administrator to remove it.")
+    what = " and ".join([*(["SSH keys"] if kept else []), *(["devices"] if devices else [])])
+    return {"user_id": str(user.id), "title": f"Your account keeps its {what}", "body": " ".join(said),
+            "target": account_targets.SFTP if kept else account_targets.PROFILE}
 
 
 def _send_ssh_key_reminder(notice: dict) -> None:
-    _notify_users([notice["user_id"]], "account_changed", title="Your account keeps its SSH keys",
-                  body=notice["body"], target=account_targets.SFTP)
+    _notify_users([notice["user_id"]], "account_changed", title=notice["title"], body=notice["body"],
+                  target=notice["target"])
 
 
 def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
     """After a password reset by link, or the person's own change of their password (``changed``): tell the
-    account, in the app, of the SSH keys it keeps. A new password ends the account's sessions and leaves its keys,
-    and a key signs in to SFTP without the password; someone who set a new one because another person may have had
-    the account should look at them. Nothing is said to an account with no key. Best-effort, after the commit: it
+    account, in the app, of the SSH keys and registered devices it keeps. A new password ends the account's sessions
+    and leaves both, and each signs in without the password; someone who set a new one because another person may have
+    had the account should look at them. Nothing is said to an account with neither. Best-effort, after the commit: it
     never undoes the reset or the change."""
     try:
         notice = _ssh_key_reminder(db, user, changed=changed)
@@ -9449,7 +9468,7 @@ def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
 def _remind_of_ssh_keys_once_committed(db, user) -> None:
     """After a password somebody else set for ``user``: the same reminder, sent once the change is committed (the
     caller's transaction is still open, and a change that is rolled back tells nobody). The person did not choose
-    this password and may not know yet that it changed; their keys sign in to SFTP as before. Best-effort: a
+    this password and may not know yet that it changed; their keys and devices sign in as before. Best-effort: a
     reminder that cannot be made never refuses the change."""
     try:
         notice = _ssh_key_reminder(db, user, opening=PASSWORD_SET_FOR_YOU)
@@ -12188,6 +12207,8 @@ async def restore_device_endpoint(
     device.epoch = (device.epoch or 1) + 1
     db.commit()
     _audit_device("device_restore", device, details={"rotated": True})
+    _tell_owner_of_a_device(db, current_user, device, "A suspended device of your account was restored",
+                            "was restored from one of your account's own sessions, with a new secret.")
     return {
         "message": "Device restored",
         "device_id": str(device_id),
@@ -12196,6 +12217,15 @@ async def restore_device_endpoint(
         "warning": ("⚠️ Copy this device secret now — it is shown only once and cannot be "
                     "retrieved later."),
     }
+
+
+def _tell_owner_of_a_device(db, user, device, title: str, what: str) -> None:
+    """Tell ``user`` that a device was registered or restored for their account, in the app and by email, as of an SSH
+    key added (_passkey_notice): its secret signs in without the password, and goes on through a new one. ``what``
+    follows the device's name. No page lists devices, so it is an administrator who removes one."""
+    called = f'The device "{device.label}"' if device.label else "A device without a name"
+    _passkey_notice(db, user, title, f"{called} {what} It can sync the vaults it is given, without your password.",
+                    undo="ask an administrator to remove it")
 
 
 def _validate_device_label(label, username):
@@ -12282,6 +12312,9 @@ async def register_device_endpoint(
     db.commit()
     db.refresh(device)
     _audit_device("device_register", device, details={"label": label})
+    # Told as an SSH key added is: whoever holds one of the account's sessions would otherwise add one unseen.
+    _tell_owner_of_a_device(db, current_user, device, "A device was added to your account",
+                            "was added to your account from one of its own sessions.")
     return {
         "device_id": str(device.id),
         "label": label,

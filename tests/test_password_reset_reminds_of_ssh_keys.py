@@ -1,10 +1,9 @@
 """After a password reset by link, after a change of one's own password, and after a password somebody else set,
-the account is told of the SSH keys it keeps.
+the account is told of the SSH keys and the registered devices it keeps.
 
-A new password ends the account's sessions and leaves its SSH keys, and a key signs in to SFTP without the
-password. Someone who set a new one because another person may have had the account is told the keys are
-there and where to look at them; an account with no key is told nothing. Offline, on the SQLite copy of
-the model.
+A new password ends the account's sessions and leaves both, and each signs in without the password. Someone who set a
+new one because another person may have had the account is told they are there, and what to do about them; an account
+with neither is told nothing. Offline, on the SQLite copy of the model.
 
 A password an administrator set (or a user who manages users, an approved request, the server's operator) is one
 the person did not choose: they are told once the change is committed, and the administrator's dialog says that
@@ -75,6 +74,46 @@ def test_an_account_with_keys_is_told_they_are_kept(db, told):
     _key(db, alice, "server")
     api._remind_of_ssh_keys(db, alice)
     assert "Your account has 2 SSH keys. They still sign in to SFTP as you" in told[-1][3]
+
+
+def _device(db, user, **state):
+    from app.core.models import Device
+    db.add(Device(user_id=user.id, label="Laptop", secret_hash=uuid.uuid4().hex * 2, epoch=1,
+                  **{"is_active": True, **state}))
+    db.commit()
+
+
+def test_an_account_with_devices_is_told_they_are_kept(db, told):
+    """Mutations: the devices not counted; another account's, a removed, a suspended or a run out one counted:
+    caught."""
+    from datetime import datetime, timedelta
+    alice, bob = _user(db, "alice"), _user(db, "bob")
+    _device(db, bob)
+    _device(db, alice, is_active=False)
+    _device(db, alice, suspended=True)
+    _device(db, alice, expires_at=datetime.utcnow() - timedelta(minutes=1))
+    api._remind_of_ssh_keys(db, alice)
+    assert told == [], "none of these syncs"
+    _device(db, alice, expires_at=datetime.utcnow() + timedelta(days=1))
+    api._remind_of_ssh_keys(db, alice)
+    ((ids, ntype, title, body, target),) = told
+    assert (ids, ntype, title, target) == ([str(alice.id)], "account_changed", "Your account keeps its devices",
+                                           "#profile")
+    assert body == ("Your password was reset. Your account has 1 registered device. It still syncs the vaults you gave "
+                    "it: a new password does not remove a device. If you do not know of one, ask an administrator to "
+                    "remove it.")
+
+
+def test_one_notice_tells_of_keys_and_devices(db, told):
+    alice = _user(db, "alice")
+    _key(db, alice, "laptop")
+    _device(db, alice)
+    _device(db, alice)
+    api._remind_of_ssh_keys(db, alice)
+    ((_ids, _type, title, body, _target),) = told
+    assert title == "Your account keeps its SSH keys and devices"
+    assert "Your account has 1 SSH key. It still signs in to SFTP as you" in body
+    assert "Your account also has 2 registered devices. They still sync the vaults you gave them" in body
 
 
 def test_an_account_with_no_key_is_told_nothing(db, told):

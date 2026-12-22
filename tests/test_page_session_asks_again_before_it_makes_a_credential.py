@@ -269,6 +269,57 @@ def test_a_label_the_route_refuses_is_refused_before_the_password_is_asked(devic
     assert seen == []
 
 
+# --------------------------------------------------------------------------- the owner is told of a device
+
+@pytest.fixture
+def owner(monkeypatch):
+    """ann on a real database, with what she is told in the app and by email."""
+    from _kept_db import kept_database
+    from app.core import run_admins
+    from app.core.models import RoleEnum, User
+    told, mailed = [], []
+    monkeypatch.setattr(run_admins, "is_one", lambda user: False)
+    monkeypatch.setattr(api, "_audit_device", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_notify_users", lambda ids, ntype, title, body=None, target=None, **_k:
+                        told.append((list(ids), title, body)) or list(ids))
+    monkeypatch.setattr(api, "_fire_action_email", lambda db, key, **k: mailed.append(
+        (key, k["email"], k["action_context"]["change"])))
+    with kept_database() as (make, _engine):
+        session = make()
+        ann = User(username="ann", email="ann@example.com", password_hash="x", role=RoleEnum.USER, is_active=True,
+                   is_locked=False)
+        session.add(ann)
+        session.commit()
+        yield SimpleNamespace(db=session, ann=ann, told=told, mailed=mailed)
+        session.close()
+
+
+def _told_once(w, title, begins):
+    ((ids, said_title, body),) = w.told
+    assert (ids, said_title) == ([str(w.ann.id)], title) and body.startswith(begins), body
+    assert "without your password" in body and "ask an administrator to remove it" in body
+    assert w.mailed == [("sign_in_method_changed", "ann@example.com", body)], "the email says what the notice says"
+
+
+def test_the_owner_is_told_of_a_device_added_to_the_account(owner):
+    """From a script or the desktop app as well as from the page. Mutation: the notice left out: caught."""
+    made = run_coroutine(api.register_device_endpoint(body=api.DeviceRegisterRequest(label="Work laptop"),
+                                                      current_user=owner.ann, db=owner.db, request=_from_a_script()))
+    _told_once(owner, "A device was added to your account", 'The device "Work laptop" was added')
+    assert made["secret"] not in owner.told[0][2]
+
+
+def test_the_owner_is_told_of_a_suspended_device_restored(owner):
+    """Mutation: the notice left out: caught."""
+    from app.core.models import Device
+    device = Device(user_id=owner.ann.id, label=None, secret_hash="0" * 64, epoch=1, is_active=True, suspended=True)
+    owner.db.add(device)
+    owner.db.commit()
+    run_coroutine(api.restore_device_endpoint(device.id, request=_from_a_script(), current_user=owner.ann,
+                                              db=owner.db))
+    _told_once(owner, "A suspended device of your account was restored", "A device without a name was restored")
+
+
 @pytest.fixture
 def credential_route(monkeypatch):
     seen = []
