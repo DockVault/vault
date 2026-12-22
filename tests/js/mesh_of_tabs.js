@@ -57,6 +57,7 @@ class Connection {
         Object.assign(this, {
             fingerprint: certificate.fingerprint, signalingState: 'stable', localDescription: null,
             remoteDescription: null, lines: [], candidates: [], restarts: 0, connectionState: 'new',
+            says: certificate.fingerprint,          // the certificate its own text names
         });
         open.add(this);
     }
@@ -66,9 +67,9 @@ class Connection {
     }
     async createOffer(options) {
         if (options && options.iceRestart) this.restarts += 1;
-        return { type: 'offer', sdp: textOf(this.fingerprint) };
+        return { type: 'offer', sdp: textOf(this.says) };
     }
-    async createAnswer() { return { type: 'answer', sdp: textOf(this.fingerprint) }; }
+    async createAnswer() { return { type: 'answer', sdp: textOf(this.says) }; }
     async setLocalDescription(d) {
         this.localDescription = d;
         this.signalingState = d.type === 'offer' ? 'have-local-offer' : 'stable';
@@ -147,7 +148,7 @@ class Tab {
         Object.assign(this, {
             vault, who, id, device: `${who}-${++vault.windows}`, books: new Map(), made: 0, stopped: null, asked: 0,
             sound: `${who}'s voice`, picture: null, shows: 'camera', again: 0, line: Promise.resolve(),
-            tiles: new Map(), sign: new window.GroupCallSign.People((data) => vault.checks(this, data)),
+            tiles: new Map(), log: [], sign: new window.GroupCallSign.People((data) => vault.checks(this, data)),
         });
     }
     page() {
@@ -166,6 +167,8 @@ class Tab {
                 const peer = {
                     userId: person, device, offerer: offers, connected: false, tries: 0, gen: 0, pc, stream,
                 };
+                tab.log.push(pc.fingerprint);
+                if (tab.says) pc.says = tab.says;
                 pc.up = () => { peer.connected = true; tells(); };
                 peer.flush = () => {
                     tab.sends(peer, { type: 'candidates', candidates: [{ candidate: pc.fingerprint }] });
@@ -196,7 +199,7 @@ class Tab {
             listed: () => {
                 tab.sign.listed(tab.mesh.shown());
                 tab.mesh.shown().forEach(({ person }) => {
-                    if (person !== tab.id) tab.sign.dress(tab.tile(person), person);
+                    if (person !== tab.id) tab.sign.boxOn(tab.tile(person), person);
                 });
             },
             stop(why) {
@@ -259,15 +262,18 @@ class Vault {
         const tab = Object.assign(new Tab(this, who, this.idOf(who)), more);
         tab.mesh = await window.GroupCallCrypto.Mesh.open(tab.page());
         await tab.mesh.speaks(this.places.length ? this.id : null);
-        const before = this.places.find((p) => p.id === tab.id);
-        this.places = this.places.filter((p) => p !== before).concat(tab);
-        this.tells({ joined: [tab], left: before ? [before] : [] });
-        if (before) before.mesh.close();
+        this.enters(tab);
         setInterval(() => { if (!this.down && this.places.includes(tab)) tab.mesh.word(this.info()); }, 10000);
         tab.sign.ready(tab.mesh.tab, () => tab.mesh.settled());
         tab.sign.dressOwn(tab.tile(tab.id));
         await tab.mesh.begin(this.info(), this.change(tab, { whole: this.whole() }).whole);
         return tab;
+    }
+    enters(tab) {
+        const before = this.places.find((p) => p.id === tab.id);
+        this.places = this.places.filter((p) => p !== before).concat(tab);
+        this.tells({ joined: [tab], left: before ? [before] : [] });
+        if (before) before.mesh.close();
     }
     leaves(tab, more) {
         this.places = this.places.filter((p) => p !== tab);
@@ -316,6 +322,7 @@ class Vault {
         }).finally(() => { this.busy -= 1; });
     }
     says(tab, ev) {
+        if (tab.hears) return tab.hears(ev);           // the real page, tests/js/group_call_page.js
         if (ev.call_event === 'check') return tab.sign.hear(ev.about_keys);
         if (ev.call_event === 'joined') return tab.mesh.joined(ev.actor_id, ev.device);
         return ev.call_event === 'change' ? tab.mesh.change(ev.about_keys) : tab.mesh.signal(ev);
@@ -346,4 +353,4 @@ class Vault {
     }
 }
 
-module.exports = { Vault, fast, rest };
+module.exports = { Vault, Connection, fast, rest, run };

@@ -462,6 +462,36 @@ out([sent, before === ada.sign.node.textContent, ada.sign.rounds.newest]);""")
 
 # ---- the words for the rest
 
+def test_what_a_tile_says_of_the_connection_to_somebody():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const el = () => document.createElement('div');
+const says = (one) => {
+    const t = { tile: el(), weak: el(), note: el() };
+    t.note.appendChild(el());
+    t.weak.hidden = t.note.hidden = true;               // as group_calls.js leaves them for somebody connected
+    ada.sign.dress(t, { person: ben.id, shown: 'ben', name: ben.mesh.tab.name, wrong: null, ...one });
+    return [text(t.weak), text(t.note), t.tile.dataset.wrong, t.tile.querySelectorAll('.group-call-check').length];
+};
+out([says({}), says({ wrong: 'cannot-hear' }), says({ wrong: 'no-keys' }), says({ wrong: 'changed' })]);""")
+    assert got == [[None, None, "", 1], ["Can't hear ben yet", None, "cannot-hear", 1],
+                   [None, "ben's page sent no keys. Ask them to reload it, then try again.", "no-keys", 1],
+                   [None, "The connection to ben was changed on the way. Try again.", "changed", 1]]
+
+
+def test_somebody_without_a_connection_is_shown_too():
+    got = run("""
+const peer = { connected: true };
+const each = new Map([['a', { peer, late: false }],
+    ['b', { peer: null, late: true }], ['c', { peer: null, late: false }]]);
+const shown = window.GroupCallSign.shownAs(each);
+out([shown.get('a') === peer, ...['b', 'c'].map((p) => {
+    const one = shown.get(p);
+    return [one.unreachable, one.connected, one.stream, one.state.screen];
+})]);""")
+    assert got == [True, [True, False, None, False], [False, False, None, False]]
+
+
 def test_why_a_call_ended_on_this_device():
     got = run("""
 const cards = ['list', 'vault', 'worker', 'alarm'].map((why) => {

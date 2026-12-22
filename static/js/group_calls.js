@@ -160,6 +160,11 @@
     }
 
     function nameOf(conversationId, userId) {
+        // In an encrypted call the names are those on its list, for they are what people check.
+        const call = G.call;
+        const sealed = call && call.mesh && call.conversationId === String(conversationId);
+        const listed = sealed && call.mesh.nameOf(String(userId));
+        if (listed) return listed;
         const p = memberOf(conversationId, userId);
         return (p && p.username) || 'Someone';
     }
@@ -442,6 +447,7 @@
         }
         speak(call);
         sendState(call);
+        if (call.mesh) call.mesh.sends();
         render(call);
     }
 
@@ -466,6 +472,7 @@
     // The call's microphone (or none) on the sound line of every connection. The line is open both ways also while
     // nothing is on it, so a microphone that comes later is heard at once, by those met meanwhile too.
     function speak(call) {
+        if (call.mesh) { call.mesh.sends(); return; }
         const mic = call.local.getAudioTracks()[0] || null;
         call.people.forEach((peer) => {
             const t = lineOf(peer, 'audio');
@@ -534,9 +541,10 @@
             call.people.forEach((peer) => {
                 const t = pictureLine(peer);
                 if (!t) return;
-                if (t.sender.track) t.sender.replaceTrack(null).catch(() => {});
+                if (t.sender.track && !call.mesh) t.sender.replaceTrack(null).catch(() => {});
                 t.direction = 'recvonly';
             });
+            if (call.mesh) call.mesh.sends();
         }
         const cams = c.video === false ? call.local.getVideoTracks() : [];
         if (!cams.length) return;
@@ -555,7 +563,7 @@
         // Starting where a call goes on joins it: that call's id, when the card knows it.
         const known = (G.cards.get(String(conversationId)) || {}).id || null;
         const path = `/chat/conversations/${encodeURIComponent(conversationId)}/group-call`;
-        return enter(conversationId, kind, () => press(path, { kind, device: DEVICE }), known);
+        return enter(conversationId, kind, (keys) => press(path, { kind, device: DEVICE, ...keys }), known);
     }
 
     // A group call's start rang as a notice on this device (static/js/push.js): joining it, on this device or another
@@ -573,8 +581,88 @@
     }
 
     async function joinCall(conversationId, card, kind) {
-        return enter(conversationId, kind, () => press(`/chat/group-calls/${encodeURIComponent(card.id)}/join`,
-            { device: DEVICE }), card.id);
+        return enter(conversationId, kind, (keys) => press(`/chat/group-calls/${encodeURIComponent(card.id)}/join`,
+            { device: DEVICE, ...keys }), card.id);
+    }
+
+    // ------------------------------------------------------------------ an encrypted call
+
+    // What this page does for the encrypted connections of ``call`` (static/js/group_call_crypto.js), which decide who
+    // is connected to, with which keys, and what goes out.
+    function sealedPage(call) {
+        const own = (peer) => G.call === call && call.people.get(peer.userId) === peer;
+        return {
+            me: me(), device: DEVICE,
+            readList: () => call.line.ask(`/chat/group-calls/${encodeURIComponent(call.id)}/keys?device=${DEVICE}`),
+            make: (person, device, offers, certificate) => addPeer(call, person, device, offers, certificate),
+            drop: (person, peer) => { if (own(peer)) releasePeer(call, person); else closePeer(peer); },
+            // A closed connection frees what the relay held for it before the next one asks for its own.
+            rests: (person) => RELEASE_MS - (Date.now() - (call.released.get(person) || 0)),
+            send: (peer, data) => send(call, peer, data),
+            lines(peer) {
+                peer.pc.addTransceiver('audio', { direction: 'sendrecv', streams: [call.voice] });
+                peer.pc.addTransceiver('video', pictureAllowed()
+                    ? { direction: 'sendrecv', streams: [call.local], sendEncodings: [pictureLimits(call)] }
+                    : { direction: 'recvonly' });
+            },
+            async open(peer, sdp) {
+                await readPictures(call, sdp);
+                peer.pc.getTransceivers().forEach((t) => {
+                    const picture = t.receiver.track.kind === 'video';
+                    if (t.sender.setStreams) t.sender.setStreams(picture ? call.local : call.voice);
+                    t.direction = picture && !pictureAllowed() ? 'recvonly' : 'sendrecv';
+                });
+            },
+            outgoing: () => ({
+                audio: call.local.getAudioTracks()[0] || null, video: outgoingPicture(call),
+                shows: call.sharing && call.screen ? 'screen' : 'camera',
+            }),
+            sending(peer) {
+                const t = own(peer) && pictureLine(peer);
+                if (t && t.sender.track) limitPicture(call, t.sender, peer);
+            },
+            offered(peer) { peer.offeredAt = Date.now(); watchConnect(call, peer); },
+            answered(peer) { if (!peer.connected) watchAnswered(call, peer); },
+            again: (peer) => newAddresses(call, peer),
+            asks: () => { alive(call); },
+            changed() {
+                if (G.call !== call) return;
+                call.sign.stands(call.mesh.each);
+                render(call);
+            },
+            listed: () => call.sign.listed(call.mesh.shown()),
+            stop: (why) => stopFor(call, why),
+        };
+    }
+
+    // The worker is loaded and tried, and this tab's keys made, before the microphone is asked for. What goes with the
+    // start or join, or null: then there is no use going on, and it was said why.
+    async function openSealed(call, known) {
+        const { CallCrypto, GroupCallCrypto, GroupCallSign } = window;
+        try {
+            call.mesh = await GroupCallCrypto.Mesh.open(sealedPage(call));
+            const keys = await call.mesh.speaks(known);
+            if (!keys) throw new Error('no keys');
+            call.sign = new GroupCallSign.People((data) => post(`/chat/group-calls/${encodeURIComponent(call.id)}/keys`,
+                { device: DEVICE, data }));
+            call.sign.ready(call.mesh.tab, () => call.mesh.settled());
+            return keys;
+        } catch (e) {
+            if (G.call === call) toast(e instanceof CallCrypto.CannotCall ? e.message : CallCrypto.NO_FILE, 'error');
+            return null;
+        }
+    }
+
+    function dropKeys(call) {
+        if (call.mesh) call.mesh.close();
+        if (call.sign) call.sign.close();
+    }
+
+    // Nothing goes out any more, and the page says why until that is read.
+    function stopFor(call, why) {
+        if (G.call !== call) return;
+        leave();
+        document.body.appendChild(window.GroupCallSign.ended(why, () => startCall(call.conversationId, call.kind)));
     }
 
     // ``known``: the id of the call joined, when known before the answer (a tab closed while the join is on its way
@@ -592,6 +680,10 @@
         if (G.call) return;
         if (window.Calls && window.Calls.inCall && window.Calls.inCall()) { toast('You are in a call already.'); return; }
         if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
+        const mode = window.CallCrypto ? window.CallCrypto.mode() : 'plain';
+        if (mode === 'cannot') { toast(window.CallCrypto.UNSUPPORTED, 'error'); return; }
+        const before = document.getElementById('group-call-ended');
+        if (before) before.remove();
         const wantVideo = kind === 'video' && cfg.video !== false;
         const call = {
             id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, muted: false,
@@ -618,19 +710,29 @@
             // voice waited with it, late by as long. In a call the voice comes first; the picture may show a moment
             // after it.
             voice: new MediaStream(),
+            // The encrypted connections and what is said about them; null in a call without this page's encryption.
+            mesh: null, sign: null,
         };
         G.call = call;
         renderBars(call.conversationId);           // Leave, at once: the browser may take a while to ask
+        const keys = mode === 'sealed' ? await openSealed(call, known) : {};
+        if (!keys || G.call !== call) {
+            dropKeys(call);
+            if (G.call === call) G.call = null;
+            renderBars(call.conversationId);
+            return;
+        }
         try {
             call.local = await getMedia(wantVideo);
         } catch (e) {
+            dropKeys(call);
             if (G.call === call) G.call = null;
             toast(e.message, 'error');
             renderBars(call.conversationId);
             return;
         }
         // Left (or another call begun) while the browser asked for the microphone: this attempt goes no further.
-        if (G.call !== call) { stopStream(call.local); return; }
+        if (G.call !== call) { dropKeys(call); stopStream(call.local); return; }
         call.camOn = call.local.getVideoTracks().length > 0;
         call.local.getTracks().forEach((t) => watchDevice(call, t));
         renderBars(call.conversationId);
@@ -645,8 +747,9 @@
         }
         try {
             call.asked = known || null;
-            out = await request();
+            out = await request(keys);
         } catch (e) {
+            dropKeys(call);
             if (G.call === call) G.call = null;
             tellLive();
             stopStream(call.local);
@@ -664,12 +767,19 @@
             // end it.
             const again = G.call && G.call.conversationId === call.conversationId;
             if (out && out.call && !again) sayLeft(out.call.id, call.conversationId);
+            dropKeys(call);
             stopStream(call.local);
             return;
         }
         call.id = out.call.id;
         closeNotice(call.id);          // taken now: until the join had got there, the notice was a way into the call
         noteVault(call, out.call);
+        // A vault that does not know this kind of call leaves it out of its answer: it would be one without keys.
+        if (((out.call.media || {}).v || null) !== (call.mesh ? window.CallCrypto.VERSION : null)) {
+            toast(window.CallCrypto.OLD_PAGE, 'error');
+            leave();
+            return;
+        }
         // Ended while the answer was on its way (a room's channel deleted meanwhile ends the call started in it, and
         // its end can be told before the start's answer comes): closed now, not when the first alive request finds
         // the call gone.
@@ -686,13 +796,17 @@
         // A tab told as gone while the answer was on its way (and not told as back since): its leave may be newer than
         // the answer's list, which was read when the join was made.
         const gone = new Set();
-        call.moves.splice(0).forEach((ev) => {
+        const moved = call.moves.splice(0);
+        moved.forEach((ev) => {
             if (ev.call_id !== call.id) return;
             const key = String(ev.actor_id) + '|' + ev.device;
             if (ev.call_event === 'left') gone.add(key); else gone.delete(key);
         });
-        // The one who joins offers to each person already in the call.
-        (out.call.people || []).forEach((p) => {
+        // The one who joins offers to each person already in the call: in an encrypted one, to those on its list.
+        if (call.mesh) {
+            call.mesh.begin(out.call, out.list);
+            moved.forEach((ev) => { if (ev.call_id === call.id && ev.call_event === 'joined') onJoined(ev); });
+        } else (out.call.people || []).forEach((p) => {
             if (String(p.user_id) === me()) return;
             if (!p.device) return;
             if (gone.has(String(p.user_id) + '|' + p.device)) return;
@@ -746,6 +860,7 @@
 
     function finish(call) {
         if (G.call !== call) return;
+        dropKeys(call);
         G.call = null;
         call.timers.forEach((t) => { clearInterval(t); clearTimeout(t); });
         if (call.unwatch) call.unwatch();
@@ -888,7 +1003,8 @@
         // Drop a connection to anyone no longer in the call (a missed frame).
         const inCall = new Map((c.people || []).map((p) => [String(p.user_id), p.device]));
         // (A connection made after the question was sent is newer than the answer: it stays.)
-        Array.from(call.people.entries()).forEach(([uid, peer]) => {
+        if (call.mesh) call.mesh.word(c);
+        else Array.from(call.people.entries()).forEach(([uid, peer]) => {
             if (inCall.get(uid) !== peer.device && peer.createdAt < asked) releasePeer(call, uid);
         });
         G.cards.set(call.conversationId, c);
@@ -961,6 +1077,7 @@
     // The picture each connection sends changed (a screen shown or stopped, the camera gone): the line stays, only
     // what goes on it changes (no new negotiation).
     function swapPicture(call) {
+        if (call.mesh) { call.mesh.sends(); return; }
         const track = outgoingPicture(call);
         call.people.forEach((peer) => {
             const t = pictureLine(peer);
@@ -991,11 +1108,16 @@
         }
     }
 
-    function addPeer(call, userId, device, offerer) {
+    // ``certificate``: the one an encrypted connection's keys are bound to. Such a connection gets its lines, and what
+    // goes on them and comes from them, from the keys' side (sealedPage).
+    function addPeer(call, userId, device, offerer, certificate) {
         const old = call.people.get(userId);
         if (old) { closePeer(old); call.people.delete(userId); }
         const cfg = G.config || {};
         const pc = new RTCPeerConnection({
+            // With the second word Chromium sends nothing at all on a line that does not go through the worker
+            // (static/js/calls.js makePeer).
+            ...(certificate ? { certificates: [certificate], encodedInsertableStreams: true } : null),
             iceServers: call.ice || [],
             iceTransportPolicy: cfg.relay_only || call.relayOnly ? 'relay' : 'all',
             bundlePolicy: 'max-bundle',
@@ -1029,7 +1151,13 @@
                 render(call);
             }
         };
-        // The candidates found in the same moment go together (one request for many), as a mesh finds many.
+        // The candidates found in the same moment go together (one request for many), as a mesh finds many. In an
+        // encrypted call they wait for the message that has the number of their connection.
+        peer.flush = () => {
+            while (!peer.waits && peer.outbox.length) {
+                send(call, peer, { type: 'candidates', candidates: peer.outbox.splice(0, 30) });
+            }
+        };
         pc.onicecandidate = (e) => {
             if (!e.candidate) return;
             const c = e.candidate.toJSON();
@@ -1037,11 +1165,12 @@
             if (!peer.flushTimer) {
                 peer.flushTimer = setTimeout(() => {
                     peer.flushTimer = null;
-                    while (peer.outbox.length) send(call, peer, { type: 'candidates', candidates: peer.outbox.splice(0, 30) });
+                    peer.flush();
                 }, 200);
             }
         };
         pc.ontrack = (e) => {
+            if (certificate) return;          // played once a frame of it opened
             if (!peer.stream.getTracks().includes(e.track)) peer.stream.addTrack(e.track);
             e.track.onunmute = () => render(call);
             e.track.onmute = () => render(call);
@@ -1070,13 +1199,14 @@
             }
             if (s === 'failed') retry(call, peer);
             if (s === 'connected') watchLink(call);
+            if (call.mesh && G.call === call) call.sign.stands(call.mesh.each);
             render(call);
         };
         // The side that offers adds the sound and picture lines; the side that answers puts its own sound and picture
         // on the lines the offer brings (attachLocal, after the offer is applied). Lines added before the offer would
         // be left out of the answer, and nothing would go back to the one who offered.
-        if (offerer) {
-            peer.offerer = true;
+        if (offerer) peer.offerer = true;
+        if (offerer && !certificate) {
             const mic = call.local.getAudioTracks()[0];
             // Open both ways also with no microphone left (unplugged, and the browser has no other one): speak.
             pc.addTransceiver(mic || 'audio', { direction: 'sendrecv', streams: [call.voice] });
@@ -1109,6 +1239,7 @@
 
     function closePeer(peer) {
         if (peer.connected && G.call) G.call.lastLinked = Date.now();   // a connection closed while it was up
+        if (peer.link) peer.link.close();
         if (peer.flushTimer) { clearTimeout(peer.flushTimer); peer.flushTimer = null; }
         if (peer.overTimer) { clearTimeout(peer.overTimer); peer.overTimer = null; }
         if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
@@ -1158,6 +1289,7 @@
         stopPictures(call, cfg);
         if (type !== 'offer' || !peer.offerer || peer.offeredWithoutPicture || call.people.get(peer.userId) !== peer) return;
         peer.offeredWithoutPicture = true;
+        if (call.mesh) { peer.tries += 1; call.mesh.offersAgain(peer, peer.tries); return; }
         try {
             const o = await peer.pc.createOffer();
             await peer.pc.setLocalDescription(o);
@@ -1246,6 +1378,7 @@
             // Made again meanwhile (this one's reading of the settings hung on a network that is gone): left to that.
             if (G.call !== call || call.people.get(peer.userId) !== peer || peer.tries !== n) return;
             if (cfg.video === false || !pictureAllowed(cfg)) stopPictures(call, cfg);
+            if (call.mesh) { await call.mesh.offersAgain(peer, n); return; }
             const o = await peer.pc.createOffer({ iceRestart: true });
             await peer.pc.setLocalDescription(o);
             await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp, try: n });
@@ -1296,6 +1429,7 @@
     // This side starts the pair over with a new connection, which offers (the other side takes it in place of its own,
     // given up or not).
     function reconnect(call, userId) {
+        if (G.call === call && call.mesh) { call.mesh.tryAgain(userId); return; }
         const old = call.people.get(userId);
         if (G.call !== call || !old) return;
         renewalsOf(call, userId).made(performance.now());
@@ -1311,6 +1445,14 @@
         }, RELEASE_MS));
     }
 
+    // An offer that sends no picture, while this side would send one: video calls and showing a screen may have been
+    // turned off since the settings were read (the server would refuse the answer). Read them again first.
+    async function readPictures(call, sdp) {
+        if (!pictureAllowed() || sendsPicture(sdp)) return;
+        const cfg = await freshConfig();
+        if (G.call === call && (cfg.video === false || !pictureAllowed(cfg))) stopPictures(call, cfg);
+    }
+
     // A connection in the place of one that was up, or ended as it came up: tended from the start like one that is
     // (checkLinks), and what still comes from their connection of before is known.
     function follows(peer, old) {
@@ -1323,6 +1465,7 @@
     function onSignal(ev) {
         const call = G.call;
         if (!call || ev.call_id !== call.id || ev.to_device !== DEVICE) return Promise.resolve();
+        if (call.mesh) { call.mesh.signal(ev); return Promise.resolve(); }
         const from = String(ev.actor_id || '');
         const turn = (call.turns.get(from) || Promise.resolve())
             .then(() => (G.call === call ? hear(call, from, ev) : null)).catch(() => {});
@@ -1398,14 +1541,8 @@
             if (ended(peer.pc)) { startOver(call, peer); return; }
             if (gen !== null) peer.remoteGen = gen;
             peer.asked = false;
-            // An offer that sends no picture, while this side would send one: video calls and showing a screen may
-            // have been turned off since the settings were read (the server would refuse the answer). Read them again
-            // first.
-            if (pictureAllowed() && !sendsPicture(data.sdp)) {
-                const cfg = await of(peer.pc, freshConfig()).catch(() => G.config || {});
-                if (G.call !== call) return;
-                if (cfg.video === false || !pictureAllowed(cfg)) stopPictures(call, cfg);
-            }
+            await of(peer.pc, readPictures(call, data.sdp)).catch(() => {});
+            if (G.call !== call) return;
             const { pc } = peer;
             try {
                 await of(pc, pc.setRemoteDescription({ type: 'offer', sdp: data.sdp }));
@@ -1436,8 +1573,7 @@
             return;
         }
         if (data.type === 'restart') {
-            // The side that answers lost this connection: new addresses, now.
-            if (peer.offerer) offerAgain(call, peer);
+            newAddresses(call, peer);
         } else if (data.type === 'answer') {
             // An answer to an offer replaced since: its addresses do not fit the one that stands.
             if (data.try && data.try !== peer.tries) return;
@@ -1458,13 +1594,27 @@
         }
     }
 
+    // The side that answers lost this connection: new addresses, now.
+    function newAddresses(call, peer) {
+        if (peer.offerer) offerAgain(call, peer);
+    }
+
+    // A change to an encrypted call's list, or a step of its check.
+    function onKeys(ev) {
+        const call = G.call;
+        if (!call || !call.mesh || ev.call_id !== call.id || (ev.to_device && ev.to_device !== DEVICE)) return;
+        if (ev.call_event === 'change') call.mesh.change(ev.about_keys);
+        else call.sign.hear(ev.about_keys);
+    }
+
     function onJoined(ev) {
         if (String(ev.actor_id) === me()) closeNotice(ev.call_id);
         const call = G.call;
         if (call && ev.call_id === call.id && String(ev.actor_id) !== me() && ev.device) {
             // The newcomer offers; this side waits for that offer. A reload moved their place: the old connection goes.
             const old = call.people.get(String(ev.actor_id));
-            if (old && old.device !== ev.device) releasePeer(call, String(ev.actor_id));
+            if (call.mesh) call.mesh.joined(String(ev.actor_id), ev.device);
+            else if (old && old.device !== ev.device) releasePeer(call, String(ev.actor_id));
         }
         if (call && ev.call_id === call.id && String(ev.actor_id) === me() && ev.device && ev.device !== DEVICE) {
             finish(call);
@@ -1478,7 +1628,8 @@
         if (call && ev.call_id === call.id && ev.actor_id) {
             const uid = String(ev.actor_id);
             const peer = call.people.get(uid);
-            if (peer && (!ev.device || peer.device === ev.device)) releasePeer(call, uid);
+            if (call.mesh) call.mesh.left(uid, ev.device);
+            else if (peer && (!ev.device || peer.device === ev.device)) releasePeer(call, uid);
         }
         refreshCard(String(ev.conversation_id));
     }
@@ -1748,7 +1899,7 @@
         secure.appendChild(icon('lock'));
         secure.appendChild(el('span', null, 'Browser to browser'));
         const shrink = roundButton('is-ghost', 'minimize', 'Make the call small', () => { if (call.view === 'mini') expand(); else shrinkStage(); });
-        top.append(who, secure, shrink);
+        top.append(who, ...(call.mesh ? [] : [secure]), shrink);
         call.grid = el('div', 'group-call-grid');
         // A tile's size changes with the window, the number of people, a screen shown and the small window: each
         // picture is fitted again.
@@ -1771,17 +1922,23 @@
         call.hintNode.setAttribute('role', 'status');
         call.hintNode.setAttribute('aria-live', 'polite');
         controls.append(call.hintNode, call.micBtn, call.camBtn, call.screenBtn, hang);
-        stage.append(top, main, controls);
+        stage.append(top, ...(call.mesh ? [call.sign.node] : []), main, controls);
+        stage.classList.toggle('is-sealed', !!call.mesh);
         if (window.CallConnection) {
             call.lostPanel = window.CallConnection.lostPanel();
             stage.append(call.lostPanel.node);
         }
-        stage.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); shrinkStage(); } });
+        stage.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            e.preventDefault();
+            if (!call.sign || !call.sign.shut()) shrinkStage();     // the numbers of a check go first
+        });
         root.appendChild(stage);
         document.body.appendChild(root);
         call.root = root;
         call.stage = stage;
         call.selfTile = makeTile(call, me(), true);
+        if (call.sign) call.sign.dressOwn(call.selfTile.tile);
         hang.focus();
     }
 
@@ -1879,7 +2036,7 @@
             video.addEventListener('loadedmetadata', () => fitTile(t));
             tile.title = 'Tap to show the whole picture, or to fill the tile again';
             tile.addEventListener('click', (e) => {
-                if (e.target.closest('button')) return;
+                if (e.target.closest('button, .group-call-check')) return;
                 tile.classList.toggle('is-whole');
                 fitTile(t);
             });
@@ -1899,23 +2056,26 @@
     function render(call) {
         if (!call || !call.grid) return;
         // One tile per person in the call, besides one's own. A tile taken away is no longer watched for its size.
+        // In an encrypted call that is everybody on its list, connected or not.
+        const each = call.mesh ? new Map(call.mesh.each.map((one) => [one.person, one])) : null;
+        const people = each ? window.GroupCallSign.shownAs(each) : call.people;
         call.tiles.forEach((t, key) => {
-            if (key === 'self' || call.people.has(key)) return;
+            if (key === 'self' || people.has(key)) return;
             if (call.tileSizes) call.tileSizes.unobserve(t.tile);
             t.tile.remove();
             call.tiles.delete(key);
         });
-        call.people.forEach((peer, uid) => {
+        people.forEach((peer, uid) => {
             let t = call.tiles.get(uid);
             if (!t) t = makeTile(call, uid, false);
             if (t.video.srcObject !== peer.stream) t.video.srcObject = peer.stream;
             if (t.audio && t.audio.srcObject !== peer.stream) t.audio.srcObject = peer.stream;
-            const v = peer.stream.getVideoTracks().find((x) => x.readyState === 'live' && !x.muted);
+            const v = peer.stream && peer.stream.getVideoTracks().find((x) => x.readyState === 'live' && !x.muted);
             const showPicture = !!v && (peer.state.cam || peer.state.screen);
             t.video.hidden = !showPicture;
             t.avatar.hidden = showPicture;
             // A screen shown: its tile first, across the call, the whole screen in view.
-            const screen = !!v && peer.state.screen;
+            const screen = !!v && peer.state.screen && (!each || peer.shows.video === 'screen');
             t.tile.classList.toggle('is-screen', screen);
             fitTile(t);
             t.shown.hidden = !screen;
@@ -1931,6 +2091,7 @@
                 window.CallQuality.setMark(t.signal, peer.quality ? peer.quality.shown : 'good', nameOf(call.conversationId, uid));
             }
             t.tile.classList.toggle('is-connected', peer.connected);
+            if (each) call.sign.dress(t, each.get(uid));
         });
         const self = call.tiles.get('self');
         if (self) {
@@ -1946,7 +2107,7 @@
             self.avatar.hidden = camLive || showing;
             self.mic.hidden = !call.muted;
         }
-        const n = call.people.size + 1;
+        const n = people.size + 1;
         call.grid.dataset.count = String(n);
         if (call.titleNode) {
             const c = conversation(call.conversationId);
@@ -2128,7 +2289,9 @@
                 call.moves.push(ev);
                 return;
             }
-            if (ev.call_event !== 'signal' || ev.to_device !== DEVICE) return;
+            const kept = ev.call_event === 'signal' ? ev.to_device === DEVICE
+                : ['change', 'check'].includes(ev.call_event);
+            if (!kept) return;
             // Full: the oldest go (the newest are the ones still current), and the console says so once a call.
             if (call.queue.length >= QUEUE_MAX) {
                 call.queue.shift();
@@ -2148,6 +2311,7 @@
         else if (ev.call_event === 'joined' || ev.call_event === 'started') onJoined(ev);
         else if (ev.call_event === 'left') onLeft(ev);
         else if (ev.call_event === 'ended') onEnded(ev);
+        else if (ev.call_event === 'change' || ev.call_event === 'check') onKeys(ev);
     }
 
     function catchUp() {

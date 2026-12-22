@@ -174,11 +174,45 @@ ada.mesh.left(ben.id, 'another-window');
 const other = stands(ada);
 ada.mesh.left(ben.id, ben.device);
 const after = [stands(ada), ada.to('ben')];
-await until(() => vault.log.some((l) => l[0] === 'read'));
+const reads = () => vault.log.filter((l) => l[0] === 'read' && l[1] === 'ada').length;
+const before = reads();
+const read = await until(() => reads() > before, 3000);
 await vault.quiet();
 ada.mesh.tryAgain(ben.id);
-out([other, after, stands(ada), await until(() => vault.complete)]);""")
-    assert got == [{"ben": "connected"}, [{"ben": "waits"}, None], {"ben": "waits"}, True]
+out([other, after, read, stands(ada), await until(() => vault.complete)]);""")
+    assert got == [{"ben": "connected"}, [{"ben": "waits"}, None], True, {"ben": "waits"}, True]
+
+
+def test_the_check_is_about_who_is_in_the_call_now():
+    got = run("""
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const about = async () => {
+    await ada.mesh.settled();
+    return ada.mesh.tab.checks.state().people.map((one) => one.person).sort().join();
+};
+const three = await about() === [ben.id, tom.id].sort().join();
+vault.leaves(tom);
+await vault.quiet();
+out([three, await about() === ben.id]);""")
+    assert got == [True, True]
+
+
+@pytest.mark.parametrize("wrong", ["ada", "ben"])
+def test_a_browser_that_names_another_certificate_than_the_keys_are_bound_to_sends_nothing_out(wrong):
+    """ben joins, so he offers and ada answers: in either's text the certificate has to be the connection's own."""
+    got = run(f"""
+const [ada] = await join('ada');
+const other = `sha-256 ${{Array(32).fill('AB').join(':')}}`;
+const seen = [];
+vault.change = (tab, ev) => {{
+    if (ev.signal && ev.signal.sdp) seen.push(ev.signal.sdp.includes(other));
+    return ev;
+}};
+if ('{wrong}' === 'ada') ada.says = other;
+await vault.tab('ben', '{wrong}' === 'ben' ? {{ says: other }} : {{}});
+await vault.quiet();
+out([seen.length > 0, seen.some(Boolean), vault.complete]);""")
+    assert got == [wrong == "ada", False, False]
 
 
 def test_somebody_new_who_offers_nothing_is_said_to_be_out_of_reach():
@@ -238,6 +272,39 @@ out([right, one.pc.candidates.slice(1)]);""")
     assert got == [True, ["of this one"]]
 
 
+def test_candidates_that_come_before_their_connection_are_kept_and_older_ones_do_not_push_them_out():
+    got = run("""
+const [ada] = await join('ada');
+const held = [];
+vault.change = (tab, ev) => {
+    if (tab === ada && ev.signal && ev.signal.type === 'offer') { held.push(ev); return null; }
+    return ev;
+};
+const [ben] = await join('ben');
+const { theirs } = ada.to('ben') || { theirs: 0 };
+vault.change = (tab, ev) => ev;
+await ada.mesh.signal(held[0]);
+await vault.quiet();
+const one = ada.to('ben');
+const early = one.pc.candidates.slice();
+// Another connection of ben's: his new one's candidates come first, among many of the one before.
+const from = (gen, name) => ({ call_event: 'signal', actor_id: ben.id, device: ben.device,
+    signal: { type: 'candidates', gen, candidates: [{ candidate: name }] } });
+for (let i = 0; i < 300; i += 1) await ada.mesh.signal(from(one.theirs - 1, 'old'));
+vault.change = (tab, ev) => {
+    if (tab === ada && ev.signal && ev.signal.type === 'offer') { held.push(ev); return null; }
+    return ev;
+};
+ben.mesh.tryAgain(ada.id);
+await vault.quiet();
+vault.change = (tab, ev) => ev;
+await ada.mesh.signal(held[1]);
+await vault.quiet();
+const two = ada.to('ben');
+out([theirs, early.length, early[0] === ben.log[0], two !== one, two.pc.candidates, ben.log[1], vault.complete]);""")
+    assert got == [0, 1, True, True, [got[5]], got[5], True]
+
+
 # ---- offers
 
 @pytest.mark.parametrize("first, second", [("ada", "ben"), ("ben", "ada")])
@@ -250,10 +317,12 @@ ada.mesh.tryAgain(ben.id);
 ben.mesh.tryAgain(ada.id);
 const done = await until(() => vault.complete && ada.to('ben').link.secret !== before);
 await vault.quiet();
-out([done, vault.complete, ada.to('ben').offerer, ben.to('ada').offerer, ada.made, ben.made]);""")
+out([done, vault.complete, ada.to('ben').offerer, ben.to('ada').offerer, ada.made, ben.made,
+     ada.again + ben.again]);""")
     larger = second == "ada"
     # The one whose offer stood made one connection for it, the other one its own and one to answer with.
-    assert got == [True, True, larger, not larger, 2 if larger else 3, 3 if larger else 2]
+    # Nobody offers a third time: the smaller id's offer was on its way at the same moment, no more.
+    assert got == [True, True, larger, not larger, 2 if larger else 3, 3 if larger else 2, 0]
 
 
 def test_an_offer_that_never_came_is_made_again_when_the_other_side_offers():

@@ -1,0 +1,274 @@
+"""The page of a group call (static/js/group_calls.js) in Node: with encryption, without it, and between the two.
+
+- Encrypted: every connection has the certificate its keys are bound to and sends nothing without the worker; no track
+  gets on a sender but through the encrypted side; everybody on the list has a tile, under the name on it.
+- Without the cryptography a call goes on as it did, and says nothing about encryption.
+- A vault or a browser that cannot do the one this page is for: no call, and it says why.
+- What ends the call on this device takes the devices back, leaves, and stays on the screen.
+"""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PRELUDE = r"""
+const { Vault, fast, rest, page } = require('./tests/js/group_call_page.js');
+const vault = new Vault();
+const join = async (...who) => {
+    const tabs = [];
+    for (const w of who) { tabs.push(await vault.tab(w)); await vault.quiet(); }
+    return tabs;
+};
+const out = (o) => { console.log(JSON.stringify(o)); process.exit(0); };
+const until = async (fits, ms = 8000) => {
+    for (let left = ms; left > 0 && !fits(); left -= 5) await rest(5);
+    return !!fits();
+};
+const id = (name) => document.getElementById(name);
+const asked = (tab, what) => tab.asked.filter(([path]) => path === what).length;
+"""
+
+
+def run(script):
+    node = shutil.which("node")
+    if not node:
+        if os.environ.get("CI"):
+            pytest.fail("Node.js is needed for this test in CI")
+        pytest.skip("Node.js is not installed")
+    r = subprocess.run([node, "-"], input=PRELUDE + "(async () => {" + script + "})().catch((e) => { "
+                       "console.error(e); process.exit(1); });", capture_output=True, text=True, encoding="utf-8",
+                       cwd=ROOT, timeout=90)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+# ---- an encrypted call
+
+def test_who_joins_is_connected_to_everybody_through_the_encrypted_side_only():
+    got = run("""
+await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+await ada.joins('video');
+const done = await until(() => vault.complete);
+const sent = ada.asked.find(([path]) => path === 'join')[1];
+out([done, sent.media, sent.key === ada.mesh.tab.publicKey, ada.direct, ada.toasts,
+     ada.made.map((pc) => [pc.config.encodedInsertableStreams, pc.config.certificates.length, pc.lines.length]),
+     ['ben', 'tom'].map((who) => ada.to(who).link.wants),
+     ['ben', 'tom', 'ada'].map((who) => ada.tile(who).querySelectorAll('.group-call-check').length)]);""")
+    wants = {"audio": "microphone 1 as microphone", "video": "camera as camera"}
+    assert got == [True, {"v": 1}, True, [], [], [[True, 1, 2]] * 2, [wants, wants], [1, 1, 1]]
+
+
+def test_who_began_the_call_answers_and_shows_everybody_on_the_list():
+    got = run("""
+const ada = await page(vault, 'ada');
+await ada.joins();
+const alone = [id('group-call-sign') !== null, ada.call.grid.dataset.count];
+const [ben] = await join('ben');
+const done = await until(() => vault.complete);
+const label = (who) => ada.tile(who).getAttribute('aria-label');
+const both = [ada.call.grid.dataset.count, label('ben'), ada.direct];
+const link = ada.to('ben').link;
+vault.leaves(ben, { stays: true });
+await vault.quiet();
+out([alone, done, both, [ada.tile('ben'), ada.to('ben'), link.over, link.secret, ada.call.grid.dataset.count]]);""")
+    assert got == [[True, "1"], True, ["2", "ben", []], [None, None, True, None, "1"]]
+
+
+def test_who_is_on_the_list_without_a_connection_has_a_tile_too():
+    got = run("""
+await join('ben');
+vault.change = (tab, ev) => {
+    if (ev.whole) Object.keys(ev.whole.keys).forEach((name) => {
+        if (ev.whole.people.find((p) => p[2] === name)[1] === 'ben') delete ev.whole.keys[name];
+    });
+    return ev;
+};
+const ada = await page(vault, 'ada');
+await ada.joins();
+await vault.quiet();
+const note = ada.tile('ben').querySelector('.group-call-unreachable');
+out([ada.to('ben'), ada.call.grid.dataset.count, ada.tile('ben').dataset.wrong, note.hidden,
+     note.firstChild.textContent, ada.tile('ben').querySelector('.group-call-weak').hidden]);""")
+    assert got == [None, "2", "no-keys", False,
+                   "ben's page sent no keys. Ask them to reload it, then try again.", True]
+
+
+def test_what_is_told_while_the_join_is_on_its_way_is_not_lost():
+    got = run("""
+const ada = await page(vault, 'ada');
+ada.before = async () => { ada.before = null; await vault.tab('ben'); await rest(60); };
+await ada.joins();
+out([await until(() => vault.complete), ada.call.grid.dataset.count]);""")
+    assert got == [True, "2"]
+
+
+def test_another_picture_and_another_microphone_go_through_the_encrypted_side():
+    got = run("""
+await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins('video');
+await until(() => vault.complete);
+const wants = () => ({ ...ada.to('ben').link.wants });
+const seen = [];
+ada.call.screenBtn.click();
+await until(() => ada.call.sharing && wants().video.startsWith('screen'), 2000);
+seen.push(wants().video);
+ada.call.screenBtn.click();
+await until(() => wants().video.startsWith('camera'), 2000);
+seen.push(wants().video);
+const mic = ada.call.local.getAudioTracks()[0];
+mic.on.ended();
+await until(() => !wants().audio.startsWith(String(mic)), 2000);
+seen.push(wants().audio);
+const cam = ada.call.local.getVideoTracks()[0];
+cam.on.ended();
+await until(() => !wants().video, 2000);
+seen.push(wants().video);
+out([seen, ada.direct]);""")
+    assert got == [["screen as screen", "camera as camera", "microphone 2 as microphone", None], []]
+
+
+def test_the_check_runs_on_the_tiles_of_the_page():
+    got = run("""
+const [ben] = await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+await vault.quiet();
+const state = () => ada.call.stage.querySelector('.group-call-seal').dataset;
+const before = state().state;
+id('group-call-check').click();
+await until(() => state().check === 'numbers');
+const number = (tile) => tile.querySelector('.call-check-number').textContent;
+const same = [number(ada.tile('ben')) === number(ben.tile(ben.id)),
+    number(ben.tile(ada.id)) === number(ada.tile('ada'))];
+const press = ada.tile('ben').querySelector('.group-call-check-same');
+await until(() => !press.disabled);
+press.click();
+await until(() => state().state === 'checked');
+out([before, same, state().state, state().check]);""")
+    assert got[:3] == ["not-checked", [True, True], "checked"]
+
+
+def test_escape_puts_the_numbers_away_first_and_then_makes_the_call_small():
+    got = run("""
+const [ben] = await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+await vault.quiet();
+const { stage } = ada.call;
+id('group-call-check').click();
+await until(() => stage.querySelector('.group-call-seal').dataset.check === 'numbers');
+const escape = () => {
+    stage.listeners.keydown.forEach((f) => f({ key: 'Escape', preventDefault() {} }));
+    return [stage.querySelector('.group-call-seal').dataset.check, ada.call.view];
+};
+out([escape(), escape()]);""")
+    assert got == [["none", "full"], ["none", "mini"]]
+
+
+# ---- the two kinds of call
+
+def test_without_the_cryptography_a_call_goes_on_as_before():
+    got = run("""
+const ada = await page(vault, 'ada');
+ada.kind = 'plain';
+await ada.joins('video');
+const { stage } = ada.call;
+ada.hears({ call_event: 'joined', actor_id: 'user-009', device: 'tab' });
+const { asked } = ada;
+const start = asked.find(([path, body]) => path === 'group-call' && body)[1];
+out([Object.keys(start).sort(), ada.call.mesh, stage.querySelectorAll('.call-top-secure').length,
+     stage.querySelectorAll('.group-call-seal').length, stage.classList.contains('is-sealed'), ada.toasts]);""")
+    assert got == [["device", "kind"], None, 1, 0, False, []]
+
+
+def test_a_plain_connection_has_nothing_of_an_encrypted_one():
+    """With the setting of the encrypted ones Chromium would send nothing at all."""
+    got = run("""
+const ada = await page(vault, 'ada');
+ada.kind = 'plain';
+vault.places = [{ id: 'user-009', device: 'tab', who: 'ben', line: Promise.resolve(), hears() {},
+    mesh: { tab: { name: 'x', publicKey: 'y' } }, sign: {} }];
+await ada.joins('video');
+await rest(20);
+const [pc] = ada.made;
+out([ada.made.length, 'encodedInsertableStreams' in pc.config, 'certificates' in pc.config, ada.direct]);""")
+    assert got == [1, False, False, ["microphone 1", "camera"]]
+
+
+def test_a_browser_that_cannot_encrypt_takes_no_place_and_opens_no_microphone():
+    got = run("""
+const ada = await page(vault, 'ada');
+ada.kind = 'cannot';
+await ada.joins();
+out([ada.toasts.length, ada.toasts[0] === window.CallCrypto.UNSUPPORTED, ada.opened, ada.call,
+     ada.asked.filter(([, body]) => body).length]);""")
+    assert got == [1, True, 0, None, 0]
+
+
+@pytest.mark.parametrize("kind, answer", [("sealed", "null"), ("plain", "{ v: 1 }"), ("sealed", "{ v: 2 }")])
+def test_a_vault_that_answers_with_the_other_kind_of_call_gets_nothing_sent(kind, answer):
+    got = run(f"""
+await join('ben');
+const ada = await page(vault, 'ada');
+ada.kind = '{kind}';
+ada.media = () => ({answer});
+await ada.joins();
+await until(() => asked(ada, 'leave') > 0, 1000);
+out([ada.toasts, ada.toasts[0] === window.CallCrypto.OLD_PAGE, ada.call, asked(ada, 'leave'), ada.made.length]);""")
+    assert got[1:] == [True, None, 1, 0], got[0]
+
+
+# ---- the end
+
+def test_a_call_that_stops_on_this_device_takes_the_microphone_back_leaves_and_says_so():
+    got = run("""
+await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+const { call } = ada;
+const mic = call.local.getAudioTracks()[0];
+const { link } = ada.to('ben');
+ada.mesh.stop('worker');
+await until(() => asked(ada, 'leave') > 0, 1000);
+out([ada.call, mic.readyState, link.secret, link.over, asked(ada, 'leave'), id('group-call-root'),
+     document.querySelector('.call-ended').dataset.why, call.mesh.seal.over]);""")
+    assert got == [None, "ended", None, True, 1, None, "worker", True]
+
+
+def test_leaving_forgets_the_keys():
+    got = run("""
+await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+const { link } = ada.to('ben');
+const { mesh } = ada;
+await window.GroupCalls.end();
+out([ada.call, link.secret, link.over, mesh.seal.over, id('group-call-root'), id('group-call-ended')]);""")
+    assert got == [None, None, True, True, None, None]
+
+
+def test_a_join_that_is_refused_forgets_the_keys_too():
+    got = run("""
+await join('ben');
+const ada = await page(vault, 'ada');
+let mesh = null;
+ada.before = async () => {
+    ({ mesh } = ada);
+    throw Object.assign(new Error('The call is full.'), { status: 409 });
+};
+await ada.joins();
+out([ada.toasts, ada.call, mesh.over, mesh.seal.over]);""")
+    assert got == [["The call is full."], None, True, True]

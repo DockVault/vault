@@ -185,7 +185,7 @@ const group = (people, mine = 'me') => {
         leave: () => { say('leave'); G.call.timers.forEach(clock.clearTimeout); G.call = null; },
         alive: () => { call.line.ask('/x/alive', {}).catch(() => {}); } }, clock);
     const code = part(src, '    function send(call, peer, data) {', '    // An offer or answer refused (403). Video')
-        + part(src, '    function addPeer(call, userId, device, offerer) {', '    function releasePeer(call, userId) {')
+        + part(src, '    function addPeer(call, userId, device, offerer, certificate) {', '    function releasePeer(call, userId) {')
         + part(src, '    function closePeer(peer) {', '    function send(call, peer, data) {')
         + part(src, '    async function offer(call, peer) {', '    // The side that offers sees the connection through')
         + part(src, '    function retry(call, peer) {', '    // The side that answers: a pair not connected')
@@ -198,7 +198,7 @@ const group = (people, mine = 'me') => {
         + part(src, '    // The sound or the picture line of a connection',
                '    // What this page sends on the picture line')
         + part(src, '    // The answering side: its microphone',
-               '    function addPeer(call, userId, device, offerer) {');
+               '    function addPeer(call, userId, device, offerer, certificate) {');
     const f = run(names, code + '\nreturn { watchLink, onSignal, nextWord, tryAgain, retry, offer, speak, anotherMic, '
         + 'relayGiven, newRelay };');
     const call = { id: 'c', people: new Map(), timers: [], line: N.line(api), lost: false, early: new Map(),
@@ -1808,7 +1808,7 @@ const one = (id, conversationId, answered) => [id, {{ conversationId, answered, 
 const call = {{ conversationId: 'c', local: {{}} }};
 const G = {{ call, endings: new Map([one('here', 'c', new Promise((go) => {{ heard = go; }})),
     one('elsewhere', 'x', new Promise(() => {{}}))]) }};
-const join = run({{ G, call, known: null, setTimeout: clock.setTimeout, stopStream() {{}},
+const join = run({{ G, call, known: null, keys: null, setTimeout: clock.setTimeout, stopStream() {{}},
     request: async () => did.push(now - T0) }},
     part(text('group_calls.js'), '    function soon(', '\\n    }}\\n') + '\\n    }}\\nreturn async () => {{ let out;'
     + part(text('group_calls.js'), "        // A leave of this conversation's call that", '        }} catch (e) {{')

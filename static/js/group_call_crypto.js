@@ -72,11 +72,12 @@
      *    rests(person)      how long a new one has to wait for the relay to have let go of the one before (ms)
      *    send(peer, data)   a setup message
      *    lines(peer)        the empty lines of a connection this side offers
-     *    open(peer)         the lines of one it answers, open the ways this page uses
+     *    open(peer, sdp)    the lines of one it answers, open the ways this page uses
      *    outgoing()         { audio, video, shows }: the tracks to send, and what the picture shows
      *    sending(peer)      the picture line has another track
      *    offered(peer), answered(peer)     the page watches whether it comes up
      *    again(peer)        new network addresses, now
+     *    asks()             a word to the vault now: it was not heard for a while
      *    changed()          there is something new to show
      *    listed()           somebody came or went
      *    stop(why)          this tab leaves the call: 'list', 'vault', 'worker' or 'alarm'
@@ -452,7 +453,8 @@
             peer.asked = false;
             await pc.setRemoteDescription({ type: 'offer', sdp: window.CallCrypto.taken(data.sdp) });
             if (!await link.carry()) { this.unfit(one, peer); return; }
-            this.page.open(peer);
+            await this.page.open(peer, data.sdp);
+            if (!this.on(one, peer)) return;
             await pc.setLocalDescription(await pc.createAnswer());
             const sdp = this.ownText(peer);
             peer.theirs = data.gen;

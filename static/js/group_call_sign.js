@@ -160,15 +160,27 @@
             });
         }
 
-        /** The tile of one of the others, and this person's own. */
-        dress(tile, person) {
-            let box = this.boxes.get(person);
-            if (!box) {
-                box = this.buildBox(person);
-                this.boxes.set(person, box);
-                this.draw();
-            }
+        /** The tile of one of the others, as group_calls.js made it, with what stands with them (Mesh.each). */
+        dress(t, one) {
+            // Nothing comes from them by a message of theirs, only by what opened: until then it says what is wrong.
+            const text = trouble(one.wrong, one.shown);
+            say(t.weak, one.wrong === 'cannot-hear' ? text : 'Connecting');
+            if (one.wrong) t.weak.hidden = one.wrong !== 'cannot-hear';
+            const again = one.wrong === 'no-keys' || one.wrong === 'changed';
+            say(t.note.firstChild, again ? text
+                : `Can't reach ${one.shown}. Try again, or leave the call and join again.`);
+            if (again) t.note.hidden = false;
+            t.tile.dataset.wrong = one.wrong || '';
+            this.boxOn(t.tile, one.person);
+        }
+
+        boxOn(tile, person) {
+            const known = this.boxes.get(person);
+            const box = known || this.buildBox(person);
             if (box.node.parentNode !== tile) tile.appendChild(box.node);
+            if (known) return;
+            this.boxes.set(person, box);
+            this.draw();                // takes it off again while the list does not have them yet
         }
 
         dressOwn(tile) {
@@ -579,5 +591,15 @@
 
     const trouble = (why, name) => (WRONG[why] ? WRONG[why](name) : '');
 
-    window.GroupCallSign = Object.freeze({ People, ended, trouble });
+    /** Everybody else on the list as group_calls.js shows people: their connection, or for somebody without one what
+     *  there is to show of them. */
+    function shownAs(each) {
+        const nobody = (one) => ({
+            stream: null, state: { mic: true, cam: false, screen: false }, shows: {}, connected: false, quiet: false,
+            unreachable: one.late, quality: null,
+        });
+        return new Map(Array.from(each, ([person, one]) => [person, one.peer || nobody(one)]));
+    }
+
+    window.GroupCallSign = Object.freeze({ People, ended, trouble, shownAs });
 })();

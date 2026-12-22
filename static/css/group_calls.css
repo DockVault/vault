@@ -169,3 +169,42 @@
 }
 /* A control this page does not offer (no camera, no way to show a screen): gone, not just inert. */
 .group-call-stage .call-btn[hidden] { display: none; }
+
+/* ---- an encrypted call: its sign above the tiles, and the check on them (static/js/group_call_sign.js) ---- */
+.group-call-stage.is-sealed { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.group-call-stage.is-sealed .group-call-seal { grid-row: 2; }
+.group-call-stage.is-sealed .call-main { grid-row: 3; }
+.group-call-stage.is-sealed .call-controls { grid-row: 4; }
+/* In the flow, not over the tiles: a number of the check must never lie under it. */
+.group-call-seal {
+    position: static; transform: none; width: auto; max-width: none; max-height: 40dvh; overflow: auto;
+    padding: .5rem .75rem 0;
+}
+.group-call-seal .call-check-note { max-width: 46rem; text-align: center; color: var(--call-text); }
+.group-call-seal .call-check-hint[hidden] { display: none; }
+/* The numbers of a check, at the top of each tile, over the picture. */
+.group-call-check {
+    position: absolute; left: .5rem; right: .5rem; top: .5rem; z-index: 1; cursor: default;
+    display: flex; flex-direction: column; align-items: center; gap: .3rem; padding: .5rem; text-align: center;
+    border-radius: 10px; background: rgba(11, 17, 24, .88); border: 1px solid var(--call-line);
+    font-size: var(--text-xs, .75rem); color: var(--call-text);
+}
+.group-call-check[hidden], .group-call-check-numbers[hidden] { display: none; }
+.group-call-check-numbers { display: flex; flex-direction: column; align-items: center; gap: .3rem; }
+.group-call-check-status { color: var(--call-dim); }
+.group-call-check[data-state="right"] .group-call-check-status { color: #86efac; }
+.group-call-check[data-state="again"] .group-call-check-status { color: #fcd34d; }
+.group-call-check[data-state="wrong"] { background: rgba(127, 29, 29, .95); border-color: #f87171; }
+.group-call-check[data-state="wrong"] .group-call-check-status { color: #fff; font-weight: 600; }
+.group-call-check[data-state="wrong"] .call-check-whose { color: #fecaca; }
+/* Without numbers only a short word stands there, in the corner of the tile. */
+.group-call-check:has(> .group-call-check-numbers[hidden]) { right: auto; padding: .2rem .55rem; border-radius: 999px; }
+.group-call-check[data-state="wrong"]:has(> .group-call-check-numbers[hidden]) { right: .5rem; border-radius: 10px; }
+/* What is wrong with a connection comes under the check, never over it. */
+.group-call-tile:has(> .group-call-check:not([hidden])) .group-call-unreachable { top: auto; bottom: 2.6rem; }
+/* The small window says only that somebody may be listening. */
+.group-call-stage.is-mini .group-call-seal:not([data-state="wrong"]):not([data-state="unfinished"]) { display: none; }
+.group-call-stage.is-mini .group-call-seal > :not(.call-strip),
+.group-call-stage.is-mini .group-call-seal .call-strip > :not(.call-checked) { display: none; }
+.group-call-stage.is-mini .group-call-check:not([data-state="wrong"]) { display: none; }
+.group-call-stage.is-mini .group-call-check-numbers { display: none; }

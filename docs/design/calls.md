@@ -564,7 +564,7 @@ What is in use: the relay's log records no allocation at the level it runs at (i
 
 The vault carries the keys of calls that are sealed in the browsers themselves (`static/js/call_keys.js`,
 `static/js/call_frames.worker.js`). What it does for them is here; it never needs to understand what it carries, and
-holds no secret. What the page of a call between two does is section 5c. The pages of a group call do not use this yet.
+holds no secret. What the page of a call between two does is section 5c, and that of a group call section 5d.
 
 **One version for a call.** A page that speaks the encryption says so when it starts, answers or joins (`media` `{"v":
 1}`), and the call keeps it. Pages of two kinds never meet in one call: each is told in words what to do (reload, or
@@ -709,6 +709,59 @@ one, also in a later round, says that somebody may be listening, and that stays 
 is in the call, whatever is read later. While numbers wait for an answer, the button only shows them again; new ones
 that the other person asked for in the meantime are said to be new. A key that was heard stays checked when a new round
 begins. A round whose people are not exactly these two, under the names this page shows, gives no number.
+
+## 5d. Encrypted group calls: what the page does
+
+`static/js/group_calls.js` makes such a call under the same condition as a call between two (`window.CallPrimitives`,
+section 5c). **No page is given it yet**, so group calls go on as in section 5a. The keys' side is
+`static/js/group_call_crypto.js`; what is said about it, and the check, is `static/js/group_call_sign.js`.
+
+**One connection for each pair**, as in 5a, each with everything section 5c says of one: its own certificate, number
+and secret, the same three lines and no other, the worker on both directions before a track goes on, and texts looked
+at before the browser gets them. One worker serves all connections of a tab. A plain connection and an encrypted one
+never meet: a vault that leaves the encryption out of its answer gets "reload the page", and nothing is sent.
+
+**The list decides who is there** (`static/js/call_list.js`). A page takes the changes in the order of their numbers and
+reads the whole list when one is missing or does not fit. Whoever is on it is on the screen, connected or not, under the
+name on it; whoever is not gets no connection, no tile and no sound, whatever else the vault says. A key that is not the
+one its name on the list stands for ends the connection to that person. A list that keeps not fitting (this tab not on
+it, one name twice) ends the call on this device.
+
+**Who offers.** Whoever joins offers to each person already there. When two offers cross, the one of the larger user id
+stands; if it has not come 2 s later, it is made again. On another network the connection goes on with the same keys. A
+text that was changed, a half that is missing or something that does not open ends or renews only the connection to that
+person, and their tile says so:
+
+| What | Said on the tile |
+|---|---|
+| Nothing of theirs opens for longer than a new connection takes | "Can't hear tom yet" |
+| A key or a half is missing | "tom's page sent no keys. Ask them to reload it, then try again." |
+| A text was changed | "The connection to tom was changed on the way. Try again." |
+
+When the worker breaks or the counts do not fit, this tab leaves the call and says why.
+
+**Who leaves** has their connection closed and its secret forgotten on every page at once, before the list says so too.
+Each pair has its own secret, so nobody else needs a new one: whoever goes on listening after leaving can open nothing
+sent from then on.
+
+**The vault out of reach.** With three people or more a page would not learn that somebody was taken out. So it stops
+after 75 s without an answer and says so. With two it goes on, as a call between two does. A page that slept asks first
+and has 5 s for the answer.
+
+**What it says about itself.** One line above the tiles, never over them: "Encrypted between the people in this call"
+while tracks go through the worker with a secret, with "Not checked" until this person checked. Once a number was
+different the line no longer says encrypted, for as long as this tab is in the call.
+
+**Check this call.** One number of eight digits for each person, on their tile. Each reads their own aloud, and the
+others press Same or Different on that person's tile. The call counts as checked for a person once they heard the number
+of everybody else. Somebody who joins, or comes back from another window, was not heard, so the call is unchecked again
+until they are; the others stay checked. No number is shown while a pair of this page is not connected, when somebody
+came or left during the check, or when a page did not take part or sent something that does not fit (it is named). What
+others pressed is shown as what they say. A page knows only its own connections, so two others who cannot connect to
+each other do not keep it from a check.
+
+**What it costs.** Six people are the most, as in 5a: every page seals what it sends five times and opens what five
+people send.
 
 ## 6. Not built, and why
 
