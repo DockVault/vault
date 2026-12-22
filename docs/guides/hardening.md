@@ -78,7 +78,10 @@ It ends with a status a monitor can read:
 | `4` | The list's signature does not hold. Nothing was compared. |
 | `5` | Not a published release with a list: a build of your own, or a release before 0.39.1. |
 | `6` | The list could not be fetched or read, or it is another release's. |
-| `7` | The vault could not be reached, or not every file could be read: no verdict. |
+| `7` | The vault could not be reached, not every file could be read, or the time was over: no verdict. |
+
+It ends by itself after five minutes, however slowly the vault or GitHub answers, and prints what it found by then. A
+file that differs still gives `3`; anything else gives `7`.
 
 A vault with a certificate of its own needs `--ca-file certs/cert.pem` (a copy of that file is enough; it is not
 secret); the deployment of the checkout itself needs nothing. Where there is no way to GitHub, fetch the list and its

@@ -15,8 +15,10 @@ import ipaddress
 import json
 import secrets
 import ssl
+import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,6 +40,7 @@ _spec.loader.exec_module(dv)
 
 PUBLISHED = ROOT / "tests" / "fixtures" / "web-files-list" / "dockvault-v0.40.0-webfiles.json"
 P, N, G = dv._P384_P, dv._P384_N, dv._P384_G
+_RAW_OK = b"HTTP/1.1 200 OK\r\n"
 
 
 def _spki(point):
@@ -282,18 +285,38 @@ def test_an_address_that_is_none_is_refused_in_words(typed, words):
 
 # --- the command ---------------------------------------------------------------------------------------------------
 
+# A test whose check does not end by itself ends when the vault stops, and fails for the time that took.
+DRIPS_FOR, ENDS_WITHIN = 45, 20
+DRIPS = {
+    "a body": _RAW_OK + b"Content-Length: 9000\r\n\r\n", "a header": _RAW_OK + b"X-Wait: ",
+    "the length of a chunk": _RAW_OK + b"Transfer-Encoding: chunked\r\n\r\n", "a row of 100 Continue": b"",
+}
+
+
+class _Raw:
+    """An answer written as it is, with no HTTP of the server's own. With a `drop`, that follows for ever, piece after
+    piece, each well within the time one piece may take."""
+
+    def __init__(self, start, drop=b""):
+        self.start, self.drop = start, drop
+
+
 class _Vault:
     """A small server that plays the vault: /version, the files, and the addresses that serve a page. `answers` puts
-    another answer in the place of one: (status, headers, body), or a function of how often it was asked."""
+    another answer in the place of one: (status, headers, body), a _Raw, or a function of how often it was asked."""
 
     def __init__(self, files=FILES, version="0.40.0"):
         self.files, self.version, self.answers, self.asked = dict(files), version, {}, []
+        self.closed = threading.Event()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 outer.asked.append((self.path, dict(self.headers.items())))
-                status, headers, body = outer.answer(self.path)
+                answer = outer.answer(self.path)
+                if isinstance(answer, _Raw):
+                    return outer.write(self.wfile, answer)
+                status, headers, body = answer
                 self.send_response(status)
                 for name, value in headers.items():
                     self.send_header(name, value)
@@ -321,7 +344,17 @@ class _Vault:
         path = "/static/note.html" if path.startswith("/l/") else path
         return (200, {}, self.files[path]) if path in self.files else (404, {}, b"{}")
 
+    def write(self, wire, answer):
+        wire.write(answer.start)
+        ends = time.monotonic() + DRIPS_FOR
+        try:
+            while answer.drop and time.monotonic() < ends and not self.closed.wait(0.05):
+                wire.write(answer.drop)
+        except OSError:
+            pass            # whoever asked is gone
+
     def close(self):
+        self.closed.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -461,7 +494,7 @@ def test_the_release_page_is_followed_over_https_only(release, monkeypatch):
     release.page.answers["/v0.40.0/dockvault-v0.40.0-webfiles.json"] = (
         302, {"Location": release.page.address + "/elsewhere"}, b"")
     with pytest.raises(dv.WebCheckStopped, match="status 302"):
-        dv.fetch_web_list("0.40.0")
+        dv.fetch_web_list("0.40.0", time.monotonic() + 60)
     assert "/elsewhere" not in {path for path, _headers in release.page.asked}
 
 
@@ -543,12 +576,68 @@ def test_a_proxy_that_compresses_anyway_is_read_and_a_bomb_is_not_unpacked(vault
     assert status == 7 and "compressed (br)" in said
 
 
-def test_the_check_ends_even_when_the_vault_only_drips(vault, release):
-    opener = dv._web_opener()
-    version, files, routes = dv.read_web_list(_list(FILES))
-    results = dv.compare_web_files(opener, vault.address, files, routes, seconds=-1)
-    assert {state for _address, state, _why in results} == {"unread"}
-    assert "ran out of time" in results[0][2]
+# --- the time it takes ---------------------------------------------------------------------------------------------
+
+def test_the_two_limits_in_time_are_what_the_guide_says():
+    assert (dv.WEB_CHECK_SECONDS, dv.WEB_CHECK_WAIT) == (300, 15)
+    guide = (ROOT / "docs" / "guides" / "hardening.md").read_text(encoding="utf-8")
+    assert "It ends by itself after five minutes" in guide
+
+
+def test_one_silence_is_waited_for_no_longer_than_its_limit():
+    class Opener:
+        def open(self, _url, timeout):
+            raise OSError("asked to wait %d seconds" % timeout)
+    with pytest.raises(OSError, match="asked to wait 15 seconds"):
+        dv._web_read(Opener(), "https://vault.example.com/", 10, time.monotonic() + 60)
+
+
+@pytest.mark.parametrize("what", sorted(DRIPS))
+@pytest.mark.parametrize("where", ["the version", "the release page", "a file"])
+def test_the_check_ends_even_when_an_answer_only_drips(vault, release, monkeypatch, capsys, tmp_path, where, what):
+    """Each drop comes well within the time one piece may take, so only the limit of the whole check ends it."""
+    monkeypatch.setattr(dv, "WEB_CHECK_SECONDS", 1)
+    server, path = {"the version": (vault, "/version"), "a file": (vault, "/static/js/app.js"),
+                    "the release page": (release.page, "/v0.40.0/dockvault-v0.40.0-webfiles.json")}[where]
+    server.answers[path] = _Raw(DRIPS[what], b"HTTP/1.1 100 Continue\r\n\r\n" if not DRIPS[what] else b"0")
+    began = time.monotonic()
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert time.monotonic() - began < ENDS_WITHIN
+    assert status == 7 and "ran out of time" in said, said
+    assert "As released:" not in said and "NOT as released" not in said
+
+
+def test_where_nothing_could_be_read_nothing_is_said_of_the_others(vault, release, capsys, tmp_path):
+    vault.answers.update((path, (500, {}, b"")) for path in ("/", "/l/verify-web", *FILES))
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 7 and "6 of 6 addresses could not be read, so there is no verdict. Run" in said
+    vault.answers["/"] = (200, {}, FILES["/static/index.html"])
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 7 and "5 of 6 addresses" in said and "; the others serve what was released. Run" in said
+
+
+def test_a_difference_found_before_the_time_was_over_still_counts(vault, release, monkeypatch, capsys, tmp_path):
+    """Otherwise a changed vault would only have to let one more file drip to be taken for one that is slow."""
+    monkeypatch.setattr(dv, "WEB_CHECK_SECONDS", 3)
+    vault.files["/static/note.html"] = b"changed"
+    vault.answers["/static/js/app.js"] = _Raw(DRIPS["a header"], b"0")
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 3 and "/static/note.html:" in said and "/static/js/app.js: the check ran out of time" in said
+
+
+def test_the_program_itself_ends_and_what_it_found_is_written_out(vault, release, tmp_path):
+    """As a program of its own, into a pipe: a thread still reading must not keep it from ending."""
+    vault.answers["/static/js/app.js"] = _Raw(DRIPS["a header"], b"0")
+    program = ("import sys; sys.path.insert(0, sys.argv[1]); import dockvault as dv; "
+               "dv.WEB_CHECK_SECONDS, dv.RELEASE_KEY_SPKI, dv.WEB_LIST_URL = 3, sys.argv[2], sys.argv[3]; "
+               "sys.exit(dv.main(['verify-web', sys.argv[4]]))")
+    began = time.monotonic()
+    ended = subprocess.run([sys.executable, "-B", "-c", program, str(ROOT), dv.RELEASE_KEY_SPKI, dv.WEB_LIST_URL,
+                            vault.address], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=90)
+    assert time.monotonic() - began < ENDS_WITHIN
+    assert ended.returncode == 7 and ended.stderr == "", ended.stderr
+    assert "/static/js/app.js: the check ran out of time" in ended.stdout
+    assert "1 of 6 addresses could not be read, so there is no verdict" in ended.stdout
 
 
 def _certificate(folder):

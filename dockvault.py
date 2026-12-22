@@ -6652,9 +6652,9 @@ VERIFY_WEB_EXITS = {
     "signature": 4,       # the list's signature does not hold
     "unpublished": 5,     # the vault runs no published release that has a list
     "list": 6,            # the list could not be had or read
-    "vault": 7,           # the vault could not be reached, or not every file could be read
+    "vault": 7,           # the vault could not be reached, not every file could be read, or the time was over
 }
-WEB_CHECK_SECONDS = 300   # for all the files together, so that a vault that answers drop by drop ends the check
+WEB_CHECK_SECONDS = 300   # for the whole check, GitHub included, so that one that is answered drop by drop ends too
 WEB_CHECK_WAIT = 15       # for one answer to begin, or to go on
 
 # The curve P-384 (SEC 2, secp384r1): y^2 = x^3 - 3x + b over the integers modulo p, and its base point of order n.
@@ -6770,9 +6770,46 @@ def _web_opener(ca_files=(), follow=False):
     return opener
 
 
-def _web_read(opener, url, limit, until=None):
+class WebCheckRanOut(OSError):
+    """The time the whole check has is over."""
+
+    def __init__(self):
+        super().__init__("the check ran out of time")
+
+
+def _web_read(opener, url, limit, until):
     """(status, headers, body) of a GET, at most `limit` bytes of the body, whatever the status. OSError when there is
-    no answer, when it stops, or when time.monotonic() has passed `until`."""
+    no answer, when it stops or when it cannot be read; WebCheckRanOut, once time.monotonic() has passed `until`.
+
+    A thread of its own reads, and is waited for until then and no longer. The reader's own look at the clock holds
+    only between two pieces of a body: a header, a chunk's length or a row of "100 Continue" that comes drop by drop is
+    read inside Python's HTTP client, whose limit starts again with every byte. The thread is a daemon, as one that is
+    still reading must not keep this program from ending."""
+    import queue
+    import threading
+    import time
+    answer = queue.SimpleQueue()
+
+    def read():
+        try:
+            answer.put((_web_answer(opener, url, limit, until), None))
+        except Exception as exc:        # raised again below, in the thread that waits
+            answer.put((None, exc))
+    left = until - time.monotonic()
+    if left <= 0:
+        raise WebCheckRanOut()
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        found, failed = answer.get(timeout=left)
+    except queue.Empty:
+        raise WebCheckRanOut() from None
+    if failed is not None:
+        raise failed
+    return found
+
+
+def _web_answer(opener, url, limit, until):
+    """_web_read's work, in the thread that reads."""
     import http.client
     import time
     import urllib.error
@@ -6784,8 +6821,8 @@ def _web_read(opener, url, limit, until=None):
         with response:
             body = b""
             while len(body) < limit:
-                if until is not None and time.monotonic() > until:
-                    raise OSError("the check ran out of time")
+                if time.monotonic() > until:
+                    raise WebCheckRanOut()
                 piece = response.read1(min(65536, limit - len(body)))
                 if not piece:
                     break
@@ -6804,11 +6841,11 @@ def _why_no_answer(exc):
     return server_text(getattr(reason, "strerror", None) or str(reason) or type(reason).__name__)
 
 
-def vault_release(opener, origin):
+def vault_release(opener, origin, until):
     """The version the vault at `origin` says it runs, X.Y.Z, from its public /version; WebCheckStopped otherwise."""
     import ssl
     try:
-        status, headers, body = _web_read(opener, origin + "/version", 65536)
+        status, headers, body = _web_read(opener, origin + "/version", 65536, until)
     except OSError as exc:
         reason = getattr(exc, "reason", None)
         if isinstance(reason, ssl.SSLCertVerificationError):
@@ -6834,7 +6871,7 @@ def vault_release(opener, origin):
     return version
 
 
-def fetch_web_list(version, opener=None):
+def fetch_web_list(version, until, opener=None):
     """The list of web files `version` was released with and its signature, as (bytes, bytes), from its page on
     GitHub, and never from the vault. WebCheckStopped when there is none, or when it cannot be had."""
     if compare_semver(version, WEB_LIST_FIRST) < 0:
@@ -6845,7 +6882,11 @@ def fetch_web_list(version, opener=None):
     found = []
     for address, limit in ((url, WEB_LIST_MAX_BYTES), (url + ".sig", 65536)):
         try:
-            status, _headers, body = _web_read(opener, address, limit + 1)
+            status, _headers, body = _web_read(opener, address, limit + 1, until)
+        except WebCheckRanOut:
+            raise WebCheckStopped("vault", "The check ran out of time (%d seconds) before the signed list of DockVault "
+                                           "%s was here. Run it again; where GitHub is slow, fetch the list by itself "
+                                           "and name it with --list." % (WEB_CHECK_SECONDS, version)) from None
         except OSError as exc:
             raise WebCheckStopped("list", "The signed list of DockVault %s could not be fetched: %s. Where there is no "
                                           "way to GitHub, fetch %s and the same address with .sig at its end on "
@@ -6910,7 +6951,7 @@ def read_web_list(raw):
     return version, files, routes
 
 
-def check_web_file(opener, url, sha384, size, until=None):
+def check_web_file(opener, url, sha384, size, until):
     """(state, why) of one address: "same", "differs", or "unread" where nothing can be said of the file because the
     vault did not hand it over (no answer, too busy, an error of its own). That is asked once more."""
     why = ""
@@ -6945,15 +6986,13 @@ def check_web_file(opener, url, sha384, size, until=None):
     return "unread", why
 
 
-def compare_web_files(opener, origin, files, routes, seconds=WEB_CHECK_SECONDS):
+def compare_web_files(opener, origin, files, routes, until):
     """[(address, state, why)] of every listed file, and of every address that serves one under another path, at
     `origin`. A "*" in such an address stands for a link's token: any will do, as its page is one file for all of them
-    and opening it spends nothing."""
-    import time
+    and opening it spends nothing. Once time.monotonic() has passed `until`, what is left is "unread"."""
     from concurrent.futures import ThreadPoolExecutor
     wanted = [(route.replace("*", "verify-web"), path) for route, path in sorted(routes.items())]
     wanted += [(path, path) for path in sorted(files)]
-    until = time.monotonic() + seconds
     with ThreadPoolExecutor(max_workers=4) as pool:
         checked = pool.map(lambda one: check_web_file(opener, origin + one[0], *files[one[1]], until=until), wanted)
         return [(address, state, why) for (address, _path), (state, why) in zip(wanted, checked)]
@@ -15055,7 +15094,9 @@ class DockVault:
 
     def _compare_with_release(self, opener, origin, list_file, signature_file):
         """verify_web's work, printed. Whether a file differs; WebCheckStopped when there is no verdict."""
+        import time
         pal = self.pal
+        until = time.monotonic() + WEB_CHECK_SECONDS
         said = None
         if list_file:
             found = []
@@ -15067,19 +15108,19 @@ class DockVault:
                     raise WebCheckStopped("list", "%s cannot be read (%s)." % (path, exc.strerror or exc)) from None
             raw, signature = found
         else:
-            said = vault_release(opener, origin)
+            said = vault_release(opener, origin, until)
             print("  %s says it runs DockVault %s." % (origin, said))
-            raw, signature = fetch_web_list(said)
+            raw, signature = fetch_web_list(said, until)
         key = check_web_list_signature(raw, signature)
         version, files, routes = read_web_list(raw)
         print("  The list of DockVault %s's web files is signed with the release key (%s)." % (version, key[:12]))
-        said = said or vault_release(opener, origin)
+        said = said or vault_release(opener, origin, until)
         if said != version:
             raise WebCheckStopped("list", "%s says it runs DockVault %s, and this list is %s's. Name the list of the "
                                           "release the vault runs." % (origin, said, version))
         print("  Comparing %d files, and %d addresses that serve one of them, at %s ..."
               % (len(files), len(routes), origin))
-        results = compare_web_files(opener, origin, files, routes)
+        results = compare_web_files(opener, origin, files, routes, until)
         differing = [(address, why) for address, state, why in results if state == "differs"]
         unread = [(address, why) for address, state, why in results if state == "unread"]
         for title, rows in (("Differs from the release:", differing), ("Could not be read:", unread)):
@@ -15097,9 +15138,9 @@ class DockVault:
                   "passphrase there until you know why.\n")
             return True
         if unread:
-            raise WebCheckStopped("vault", "%d of %d addresses could not be read, so there is no verdict; the "
-                                           "others serve what was released. Run the check again."
-                                  % (len(unread), len(results)))
+            others = "; the others serve what was released" if len(unread) < len(results) else ""
+            raise WebCheckStopped("vault", "%d of %d addresses could not be read, so there is no verdict%s. Run the "
+                                           "check again." % (len(unread), len(results), others))
         print(pal.paint("  As released: every web file is DockVault %s's." % version, "green"))
         print("  That is what the vault sent this computer, now. It does not say that %s is the newest release, and a "
               "server\n  could send one person something else: see \"Checking the web files from the command line\" "
@@ -15511,7 +15552,7 @@ def build_parser():
                          "(certs/cert.pem beside its .env)")
     vw.epilog = ("Exit status: 0 every file is as released; 3 a file differs; 4 the list's signature does not hold; "
                  "5 not a published release with a list; 6 the list could not be had or read; 7 the vault could not "
-                 "be reached or read; 2 a wrong command line.")
+                 "be reached or read, or the check was not done after five minutes; 2 a wrong command line.")
 
     tw = parsers["tripwire"]
     tw.add_argument("tripwire_action", nargs="?", choices=("test",),
