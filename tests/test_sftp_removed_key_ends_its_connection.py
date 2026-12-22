@@ -216,3 +216,29 @@ def test_a_download_opened_by_the_server_names_its_session():
     import inspect
     opened = inspect.getsource(S.SFTPServerInterface._open_read)
     assert "handle._interface = self" in opened
+
+
+@pytest.mark.parametrize("stands", [True, False])
+def test_an_upload_whose_session_is_over_stores_nothing_at_its_end(monkeypatch, stands):
+    """An upload's writes ask nothing; its end does, before anything is stored: the check both kinds of upload make
+    there answers None (do not store) once the session is over, or the account or its key is gone."""
+    reached = []
+
+    class _Vaults:
+        def __init__(self, *_a):
+            pass
+
+        def get_vault(self, *_a, **_k):
+            reached.append("vault")
+            raise PermissionError("far enough")
+
+    monkeypatch.setattr(S, "VaultService", _Vaults)
+    monkeypatch.setattr(S, "PermissionService", lambda db: None)
+    said = []
+    monkeypatch.setattr(S, "safe_event", lambda name, *_a, **_k: said.append(name))
+    for principal, session in ((object(), stands), (None, True)):
+        handler = types.SimpleNamespace(_load_principal=lambda db, p=principal: p,
+                                        _check_session_valid=lambda ok=session: ok)
+        assert S.SFTPServerInterface._authorize_upload_persist(handler, None, uuid.uuid4(), None, 1) is None
+    assert reached == (["vault"] if stands else [])
+    assert said[-1] == "upload.aborted.principal-invalid"

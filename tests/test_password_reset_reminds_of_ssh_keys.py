@@ -10,19 +10,19 @@ A password an administrator set (or a user who manages users, an approved reques
 the person did not choose: they are told once the change is committed, and the administrator's dialog says that
 the keys stay valid and where to remove them.
 """
-import inspect
 import re
 import uuid
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_password_origin import OLD, _request, world  # noqa: E402,F401  (world is a fixture, used by name)
+from test_password_origin import OLD, _link, _request, _use, world  # noqa: E402,F401  (world: a fixture)
 
 from app.api import api_server as api  # noqa: E402
 from app.core import credential_changes as cc  # noqa: E402
@@ -93,10 +93,35 @@ def test_a_reminder_that_fails_does_not_fail_the_reset(db, monkeypatch):
     api._remind_of_ssh_keys(db, alice)          # no error reaches the reset
 
 
-def test_the_reset_reminds_after_the_password_is_set():
-    reset = inspect.getsource(api.do_reset)
-    committed, reminded = reset.index("db.commit()"), reset.index("_remind_of_ssh_keys(db, user)")
-    assert committed < reminded < reset.rindex('return {"ok": True}')
+def test_a_reset_by_link_reminds_and_a_refused_one_does_not(db, world, told, monkeypatch):  # noqa: F811
+    """The reset route itself: a password too weak and a link used already are refused, and tell nobody anything; the
+    reset that sets the password reminds, once the new password is in the database."""
+    monkeypatch.setattr(api, "_sessions_turn", lambda db, user_id: None)
+    alice = _user(db, "alice")
+    _key(db, alice, "laptop")
+    token = _link(db, alice, created_by=None, made_by_other=False)
+
+    def weak(_db, _password):
+        raise HTTPException(status_code=400, detail="too weak")
+
+    with monkeypatch.context() as refusing:
+        refusing.setattr(api, "_validate_password_policy", weak)
+        with pytest.raises(HTTPException) as refused:
+            _use(db, token)
+    assert refused.value.status_code == 400 and told == []
+
+    kept, reminded = [], api._remind_of_ssh_keys
+
+    def remind(session, user, **more):
+        kept.append(user.password_hash != "x" and not session.dirty)
+        reminded(session, user, **more)
+
+    monkeypatch.setattr(api, "_remind_of_ssh_keys", remind)
+    assert _use(db, token) == {"ok": True}
+    assert kept == [True] and [notice[2] for notice in told] == ["Your account keeps its SSH keys"]
+    with pytest.raises(HTTPException) as used:
+        _use(db, token)
+    assert used.value.status_code == 404 and len(told) == 1
 
 
 # --------------------------------------------------------------------------- a change of one's own password
@@ -150,7 +175,6 @@ def test_a_change_of_password_of_an_account_with_no_key_reminds_of_nothing(db, w
 
 
 def test_a_refused_change_reminds_of_nothing(db, world, told):
-    from fastapi import HTTPException
     alice = _with_the_old_password(db, "alice")
     _key(db, alice, "laptop")
     with pytest.raises(HTTPException) as refused:

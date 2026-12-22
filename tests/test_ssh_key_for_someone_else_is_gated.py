@@ -57,12 +57,12 @@ def gates(monkeypatch):
     return seen
 
 
-def _add(monkeypatch, caller_id, target_id):
+def _add(monkeypatch, caller_id, target_id, db=None):
     monkeypatch.setattr(api, "_ssh_key_target_user", lambda uid, cu, db, write=False: SimpleNamespace(id=target_id))
     caller = SimpleNamespace(id=caller_id, username="alice", role=api.RoleEnum.ADMIN)
     body = api.SSHKeyCreate(name="laptop", public_key="ssh-ed25519 AAAA")
     return run_coroutine(api.add_ssh_key(user_id=target_id, body=body, request=SimpleNamespace(headers={}),
-                                         current_user=caller, db=None))
+                                         current_user=caller, db=db))
 
 
 def test_a_key_for_someone_else_needs_the_permission_and_the_step_up(monkeypatch, gates):
@@ -74,11 +74,26 @@ def test_a_key_for_someone_else_needs_the_permission_and_the_step_up(monkeypatch
 
 def test_your_own_key_needs_your_password_again_and_no_administrators_gate(monkeypatch, gates):
     me = uuid.uuid4()
+    monkeypatch.setattr(api, "_parse_ssh_public_key", lambda _key: ("ssh-ed25519", "ssh-ed25519 AAAA", "SHA256:a"))
     with pytest.raises(HTTPException) as refused:
-        _add(monkeypatch, me, me)
+        _add(monkeypatch, me, me, db=_NoKey())
     assert refused.value.status_code == 403
     assert refused.value.detail["action"] == "account.ssh_key.add"
     assert gates == [("own_step_up", "account.ssh_key.add")]
+
+
+def test_nobody_types_a_password_for_a_key_of_their_own_that_is_refused(monkeypatch, gates):
+    """A key that cannot be read, and one the account has already, are refused before the password is asked. For
+    someone else's account the permission and the step-up come first: whoever lacks them learns nothing of its keys."""
+    me = uuid.uuid4()
+    with pytest.raises(_Parsed):
+        _add(monkeypatch, me, me)
+    monkeypatch.setattr(api, "_parse_ssh_public_key", lambda _key: ("ssh-ed25519", "ssh-ed25519 AAAA", "SHA256:a"))
+    has_it = _NoKey()
+    has_it.first = lambda: SimpleNamespace(fingerprint="SHA256:a")
+    with pytest.raises(HTTPException) as refused:
+        _add(monkeypatch, me, me, db=has_it)
+    assert refused.value.status_code == 409 and gates == []
 
 
 def test_the_step_up_of_your_own_key_is_fixed_and_guarded():

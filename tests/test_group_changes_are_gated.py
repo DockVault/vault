@@ -8,6 +8,7 @@ one through the group: deleting the group would lift that from all its members w
 refused until an administrator has taken the group out of the requirement.
 """
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -118,7 +119,10 @@ def test_a_group_the_second_factor_requirement_names_is_not_deleted(monkeypatch,
     with pytest.raises(HTTPException) as refused:
         _delete(db, gid)
     assert refused.value.status_code == 409 and refused.value.detail == api.GROUP_HOLDS_SECOND_FACTOR
-    assert "second factor" in refused.value.detail and db.deleted == [] and db.commits == 0
+    # No page changes this setting, so the refusal names it and says how it is changed.
+    for named in ("second factor", "this department", "mfa_required_group_ids", "PUT /settings"):
+        assert named in refused.value.detail, named
+    assert db.deleted == [] and db.commits == 0
 
 
 def test_a_group_the_sftp_temporary_credential_requirement_names_is_not_deleted(monkeypatch, step_up):
@@ -130,7 +134,9 @@ def test_a_group_the_sftp_temporary_credential_requirement_names_is_not_deleted(
     with pytest.raises(HTTPException) as refused:
         _delete(db, gid)
     assert refused.value.status_code == 409 and refused.value.detail == api.GROUP_HOLDS_SFTP_TEMP_CREDENTIAL
-    assert "SFTP settings" in refused.value.detail and "temporary credential" in refused.value.detail
+    page = (Path(api.__file__).resolve().parents[2] / "static" / "index.html").read_text(encoding="utf-8")
+    assert "<label>Require a temporary credential for SFTP</label>" in page
+    assert '"Require a temporary credential for SFTP" in the SFTP settings' in refused.value.detail
     assert db.deleted == [] and db.commits == 0
 
 

@@ -595,7 +595,8 @@ def test_a_first_address_on_another_port_than_the_published_one_is_said(allowed,
     assert note.startswith("the first address in ALLOWED_HOSTS is %s, and the web UI is published on port %s. "
                            % (base, port)), note
     assert ("If people open the vault at %s, put that address first in ALLOWED_HOSTS and run python dockvault.py "
-            "restart: emailed links, passkeys and single sign-on all use the first address." % opened) in note
+            "restart: emailed links, passkeys, single sign-on and the name of the web app's session cookie all use the "
+            "first address." % opened) in note
     assert note.endswith("Behind a reverse proxy or port forwarding the first address is the proxy's, and this note "
                          "does not apply.")
 
@@ -641,6 +642,16 @@ def test_something_in_front_and_no_trusted_proxy_is_said_with_what_holds_for_eac
         assert "X-Forwarded-Proto: https" in note and "written with https://" in note
         assert "session cookie is Secure" in note
         assert note.endswith("With port forwarding alone there is nothing to set.")
+
+
+def test_the_notes_do_not_say_that_status_reports_the_session_cookie():
+    """status knows no more than .env: it never sees whether a session cookie went out Secure. The log does."""
+    root = Path(__file__).resolve().parents[1]
+    notes = " ".join((root / "docs" / "release-notes" / "0.41.0.md").read_text(encoding="utf-8").split())
+    assert "dockvault.py status" not in notes
+    said = "a session cookie was set without Secure"
+    cookie = (root / "app" / "core" / "session_cookie.py").read_text(encoding="utf-8")
+    assert said in notes and said in " ".join(cookie.replace('"\n', "").replace('"', " ").split())
 
 
 def test_status_says_the_proxy_note_after_the_address_note_and_only_with_it(monkeypatch, tmp_path):

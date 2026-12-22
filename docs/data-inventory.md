@@ -1238,6 +1238,6 @@ Notices about SSH keys:
 
 - `notifications` (see [Audit and security records](#audit-and-security-records)): the account's owner is told in the
   app, and by email where the account has an address ("Sign-in method changed"), that an SSH key was added to the
-  account from one of its own sessions, with the key's name and fingerprint. After a password reset by link, or
-  their own change of their password, the owner is told how many SSH keys the account still has; that notice holds
-  the count and no key's name.
+  account from one of its own sessions, with the key's name and fingerprint. After a password reset by link, their
+  own change of their password, or a password somebody else set for the account, the owner is told how many SSH keys
+  the account still has; that notice holds the count and no key's name.

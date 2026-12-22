@@ -1602,8 +1602,9 @@ def allowed_hosts_port_note(allowed_hosts, web_host_port):
     opened = "https://%s" % named if published == 443 else "https://%s:%d" % (named, published)
     return ("the first address in ALLOWED_HOSTS is %s, and the web UI is published on port %d. If people open the "
             "vault at %s, put that address first in ALLOWED_HOSTS and run python dockvault.py restart: emailed links, "
-            "passkeys and single sign-on all use the first address. Behind a reverse proxy or port forwarding the "
-            "first address is the proxy's, and this note does not apply." % (base, published, opened))
+            "passkeys, single sign-on and the name of the web app's session cookie all use the first address. Behind a "
+            "reverse proxy or port forwarding the first address is the proxy's, and this note does not apply."
+            % (base, published, opened))
 
 
 def proxy_trust_note(in_front, trusted_proxies, trust_all_proxies=None):

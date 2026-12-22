@@ -549,7 +549,8 @@ def _external_scheme(request: StarletteRequest) -> str:
 
 
 # Strict-Transport-Security. With the vault's own scheme https, the value it always sent. Under the configured address
-# alone, this host name and no other: nothing of a neighbour's is pinned on the word of an address or of a header.
+# alone, this host name and no other: nothing of a neighbouring name is held to HTTPS on the word of an address or of
+# a header. The name is held on every port of it, for a year: whatever else it serves over plain HTTP stops opening.
 TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains'
 TRANSPORT_SECURITY_THIS_HOST = 'max-age=31536000'
 
@@ -563,9 +564,10 @@ def _transport_security(request: StarletteRequest, external_scheme: str) -> Opti
     - always, when that address was written with https://: behind a proxy TRUSTED_PROXIES does not name the vault
       sees plain HTTP, and used to send no header at all;
     - for a bare name, when the request's X-Forwarded-Proto says https, whoever sent it.
-    Neither can do harm. A browser ignores the header on an answer it received over plain HTTP, and a client that
-    makes the forwarded header up reaches its own browser only. A plain-HTTP request that shows no sign of HTTPS
-    under a bare name gets none, and so does every request under no configured address."""
+    A browser ignores the header on an answer it received over plain HTTP, and a client that makes the forwarded
+    header up reaches its own browser only. What the header does do is hold every port of the name to HTTPS for a
+    year, another service's on it included; the release notes and .env.example say so. A plain-HTTP request that shows
+    no sign of HTTPS under a bare name gets none, and so does every request under no configured address."""
     if external_scheme == 'https':
         return TRANSPORT_SECURITY
     from app.core.session_cookie import taken_as_https
@@ -16283,16 +16285,17 @@ async def add_ssh_key(
         # their second factor. Adding your own key is not an administrator's action.
         check_endpoint_permission(db, current_user, "USER_MANAGE")
         _enforce_step_up(db, current_user, request, "admin.user.manage")
-    else:
-        # Your own key takes no administrator's permission. It takes your password again, and any second
-        # factor you have enrolled: a key keeps signing in to SFTP through a change of password and a
-        # sign-out of every session, so a session somebody else got hold of must not be enough to add one.
-        _own_ssh_key_step_up(db, current_user, request)
     key_type, normalized, fingerprint = _parse_ssh_public_key(body.public_key)
     if db.query(UserSSHKey).filter(
         UserSSHKey.user_id == user_id, UserSSHKey.fingerprint == fingerprint
     ).first():
         raise HTTPException(status_code=409, detail="This key is already registered for the user")
+    if target.id == current_user.id:
+        # Your own key takes no administrator's permission. It takes your password again, and any second
+        # factor you have enrolled: a key keeps signing in to SFTP through a change of password and a
+        # sign-out of every session, so a session somebody else got hold of must not be enough to add one.
+        # Asked after the key itself is read, so that nobody types a password for a key that is refused.
+        _own_ssh_key_step_up(db, current_user, request)
     # A key added to someone else's account is a credential change: the second one within 14 days
     # waits for another administrator (app/core/credential_changes.py). Your own key is not affected.
     outcome = _credential_change(
@@ -16338,7 +16341,8 @@ async def delete_ssh_key(
 ):
     """Remove an authorized SSH key (admin or self). Not a manager's, by a temporary administrator
     (app/core/run_admins.py). A connection the key opened goes no further: the SFTP server asks for the key
-    again at each operation (app/sftp/sftp_server.py, _load_principal)."""
+    again at each operation (app/sftp/sftp_server.py, _load_principal), and an upload under way is dropped at its
+    end, not at its next write."""
     from app.core import run_admins
     from app.core.endpoint_permissions import check_endpoint_permission
     from app.core.models import UserSSHKey
@@ -17035,11 +17039,12 @@ async def update_group(
     return out
 
 
-GROUP_HOLDS_SECOND_FACTOR = ("The members of this group must use a second factor because they are in it. Take the "
-                             "group out of that requirement in the second-factor settings first, then delete it.")
-GROUP_HOLDS_SFTP_TEMP_CREDENTIAL = ("The members of this group may use SFTP only with a temporary credential because "
-                                    "they are in it. Take the group out of that requirement in the SFTP settings "
-                                    "first, then delete it.")
+GROUP_HOLDS_SECOND_FACTOR = ("The members of this department must use a second factor because they are in it: the "
+                             "setting mfa_required_group_ids names it. Take its id out of that setting first, then "
+                             "delete it. No page changes that setting: an administrator does, with PUT /settings.")
+GROUP_HOLDS_SFTP_TEMP_CREDENTIAL = ("The members of this department may use SFTP only with a temporary credential "
+                                    "because they are in it. Take it out of \"Require a temporary credential for "
+                                    "SFTP\" in the SFTP settings first, then delete it.")
 
 
 def _requirement_a_group_holds(db: Session, group_id) -> Optional[str]:

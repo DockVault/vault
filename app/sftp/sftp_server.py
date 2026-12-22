@@ -536,10 +536,11 @@ class VaultSFTPHandle(paramiko.SFTPHandle):
     # client is trusted to keep.
     MAX_READ = 1024 * 1024
 
-    # How long an open download goes on before it asks again whether its session still stands. Every other
-    # operation asks each time; a read comes thousands of times in one transfer, so it asks at most this
-    # often. An ended session's connection is closed at once by the termination signal; this is what stops
-    # a download under way when that signal did not arrive.
+    # How long an open download goes on before it asks again whether its session still stands. Every other operation
+    # asks each time, but for the writes of an upload under way: it is asked at its start and at its end, where one
+    # whose session is over is dropped and stores nothing (_authorize_upload_persist). A read comes thousands of times
+    # in one transfer, so it asks at most this often. An ended session's connection is closed at once by the
+    # termination signal; this is what stops a download under way when that signal did not arrive.
     SESSION_RECHECK_SECONDS = 15.0
 
     def _session_stands(self, now=None) -> bool:
