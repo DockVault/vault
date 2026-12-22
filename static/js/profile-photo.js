@@ -12,8 +12,9 @@
  *   ProfilePhoto.reset()             -> at a sign-out: every photo held here goes.
  *   ProfilePhoto.redraw()            -> the account menu's avatars were written anew.
  *
- * The picture needs the session's token, which an <img> cannot send: it is fetched here and drawn from memory (a blob:
- * address, which the page's own policy allows). ``picture`` is the one place that fetches it.
+ * The picture is asked for with the session the page is in named (static/js/app.js: authHeaders), which an <img> cannot
+ * do: it is fetched here and drawn from memory (a blob: address, which the page's own policy allows). ``picture`` is
+ * the one place that fetches it.
  *
  * "My photo" is a dialog: choose a picture from the device, move and enlarge it in its square, save. The square is
  * drawn at 256 by 256 in the browser and only that is sent, so the picture chosen, its size, and what a camera wrote
@@ -44,7 +45,7 @@
     async function picture(key) {
         const [id, version] = key.split('/');
         const resp = await fetch(`${API_BASE}/people/${encodeURIComponent(id)}/photo/${version}`,
-            { headers: { 'Authorization': `Bearer ${authToken}` } });
+            { headers: authHeaders(authToken) });
         if (!resp.ok) return null;
         const blob = await resp.blob();
         // The server sends a PNG it wrote itself. Anything else is not drawn, and what is drawn has a fixed type, so

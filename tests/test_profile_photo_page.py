@@ -39,14 +39,15 @@ for (const id of ['profile-avatar', 'profile-avatar-large', 'my-photo-btn']) {
     document.body.appendChild(n);
 }
 global.API_BASE = '';
-global.authToken = 'the-token';
+global.authToken = 'session.x.sid-1';
+global.authHeaders = (marker) => ({ 'X-DV-Client': 'page', 'X-DV-Session': marker.split('.').pop() });
 global.currentUser = { id: 'me', username: 'ada' };
 const V = (c) => c.repeat(32);
 const asked = [], revoked = [];
 let open = 0, most = 0, made = 0;
 let kind = 'image/png', ok = true, hold = null;
 global.fetch = async (url, options) => {
-    asked.push([url, (options.headers || {}).Authorization]);
+    asked.push([url, options.headers]);
     open += 1; most = Math.max(most, open);
     await (hold || new Promise((r) => setTimeout(r, 1)));
     open -= 1;
@@ -88,14 +89,15 @@ out([asked.length, nodes.map((n) => shown(n).length + (n.classList.contains('has
     assert got == [0, [0] * 7]
 
 
-def test_a_photo_is_fetched_once_with_the_token_and_drawn_everywhere():
+def test_a_photo_is_fetched_once_with_the_session_named_and_drawn_everywhere():
     got = _node("""
 const one = [1, 2, 3].map(() => node({ id: 'a', photo: V('a') }));
 await settle();
 const later = node({ id: 'a', photo: V('a') });
 out([asked, one.map(shown), shown(later), later.classList.contains('has-photo')]);
 """)
-    assert got == [[["/people/a/photo/" + "a" * 32, "Bearer the-token"]], [["blob:1"]] * 3, ["blob:1"], True]
+    asked = ["/people/a/photo/" + "a" * 32, {"X-DV-Client": "page", "X-DV-Session": "sid-1"}]
+    assert got == [[asked], [["blob:1"]] * 3, ["blob:1"], True]
 
 
 def test_a_few_are_fetched_at_a_time_and_all_come():
