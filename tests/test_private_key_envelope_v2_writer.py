@@ -32,6 +32,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
 
 HARNESS = Path(__file__).parent / "js" / "private_key_envelope_v2_writer.js"
 NEW, RECOVERY = "a new passphrase, ünïcode too", "the recovery passphrase"
+SPOILED = ("body", "record", "dropped record", "another seed", "kept", "one more unlock", "slot")
 ACCOUNT = {"userId": "0d9c8b7a-1111-4222-8333-444455556666", "fingerprint": "ab:cd"}
 HYBRID = 0x0102
 
@@ -110,7 +111,8 @@ def _items() -> list:
         {"name": "a kit with a field that is too long", "make": "kit", **full, "recoveryPassword": RECOVERY,
          "account": {**ACCOUNT, "fingerprint": "x" * 5000}},
     ]
-    for spoil in ("body", "record", "dropped record", "kept", "slot"):
+    items.append({"name": "spoiled: a new hybrid key", **full, "change": {"newHybridKey": 9}, "spoil": "body"})
+    for spoil in SPOILED:
         items.append({"name": f"spoiled: {spoil}", **full, "change": {}, "spoil": spoil})
         items.append({"name": f"spoiled kit: {spoil}", "make": "kit", **full, "recoveryPassword": RECOVERY,
                       "account": ACCOUNT, "spoil": spoil})
@@ -253,7 +255,7 @@ def test_what_a_writer_refuses(written, name, answer):
     assert "text" not in got and f"{got['code']} @ {got['operation']}" == answer
 
 
-@pytest.mark.parametrize("spoil", ["body", "record", "dropped record", "kept", "slot"])
+@pytest.mark.parametrize("spoil", SPOILED)
 def test_nothing_that_does_not_read_back_is_handed_out(written, spoil):
     """One step of the writing is changed on its way; the text of a kit has no other outer record to lose."""
     got = written[f"spoiled: {spoil}"]
@@ -261,6 +263,11 @@ def test_nothing_that_does_not_read_back_is_handed_out(written, spoil):
     if spoil != "kept":
         got = written[f"spoiled kit: {spoil}"]
         assert got.get("operation") == "writeRecoveryKit.read-back", got
+
+
+def test_a_new_hybrid_key_that_was_not_handed_out_works_no_more(written):
+    got = written["spoiled: a new hybrid key"]
+    assert (got["operation"], got["keysMade"], got["keysLeft"]) == ("writePrivateEnvelope.read-back", 1, 0)
 
 
 def test_the_work_factor_a_deployment_asks_for_is_the_one_written(written):
@@ -292,6 +299,7 @@ def test_an_opened_envelope_gives_its_hybrid_key_once_and_never_its_seed(written
         "twice": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
         "another": "KEY_MISMATCH @ hybridKeyFromSeed.publicKey",
         "afterAnother": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
+        "nothingToCompare": "INVALID_INPUT @ hybridKeyOfEnvelope.input", "unregistered": True,
         "forgotten": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
         "digest": hashlib.sha256(v2._text(v2._case("full")["text"]).encode()).hexdigest(),
     }

@@ -8,7 +8,9 @@
 //   derivations   the PBKDF2 derivations it ran
 //   secretsLeft   of the records, envelope keys and seeds it held, how many were not overwritten when it ended
 //   secretsSeen   how many of them there were
-// "spoil" changes one step on its way, so that only the read-back can notice: "body", "record", "kept" or "slot".
+//   keysMade, keysLeft   after a refusal, the hybrid keys it had made and how many of them still work
+// "spoil" changes one step on its way, so that only the read-back can notice: "body", "record", "dropped record",
+// "another seed", "kept", "one more unlock" or "slot".
 
 const fs = require('fs');
 const path = require('path');
@@ -60,13 +62,25 @@ function watched(lib, spoil) {
         secrets.push(got);
         return got;
     };
+    const made = [];
+    const fromSeed = lib.hybridKeyFromSeed;
+    lib.hybridKeyFromSeed = async (...args) => {
+        const key = await fromSeed.apply(lib, args);
+        made.push(key);
+        return key;
+    };
     const seal = lib._sealEnvelopeV2;
     lib._sealEnvelopeV2 = async (records, password, iterations, kept, rawKey) => {
         const given = records.slice();
         let others = kept;
         if (spoil === 'record') given[0] = { ...given[0], generation: 2 };
         if (spoil === 'dropped record') given.pop();
-        if (spoil === 'kept') others = kept.slice(1);
+        if (spoil === 'another seed') {
+            const at = given.findIndex(r => r.suite === lib.V3_HYBRID_KEY);
+            given[at] = { ...given[at], secret: new Uint8Array(32).fill(7) };
+        }
+        if (spoil === 'kept') others = kept.slice(0, -1);
+        if (spoil === 'one more unlock') others = [...kept, { type: 0x7001, value: new Uint8Array(8) }];
         const text = await seal.call(lib, given, spoil === 'slot' ? password + ' ' : password, iterations,
             others, rawKey);
         if (spoil !== 'body') return text;
@@ -75,7 +89,7 @@ function watched(lib, spoil) {
         bytes[bytes.length - 1] ^= 1;
         return JSON.stringify({ v, env: bytes.toString('base64') });
     };
-    return { secrets, drawn, openings: () => opening };
+    return { secrets, drawn, made, openings: () => opening };
 }
 
 async function one(item, registered) {
@@ -106,6 +120,13 @@ async function one(item, registered) {
         out = e && e.isCryptoError ? { code: e.code, operation: e.operation } : { code: 'THROWN', said: String(e) };
     }
     out.derivations = derivations;
+    if (out.code) {
+        out.keysLeft = 0;
+        for (const key of seen.made) {
+            await lib.hybridPublicKey(key).then(() => { out.keysLeft += 1; }, () => {});
+        }
+        out.keysMade = seen.made.length;
+    }
     // The salts among what was drawn stand in the text; the envelope keys and nothing else must be gone.
     const env = text && (item.make === 'kit' ? JSON.parse(text).recovery.env : JSON.parse(text).env);
     const written = hex(Buffer.from(env || '', 'base64'));
@@ -144,6 +165,10 @@ async function opened({ text, password, registered, publicKey, other }) {
     out.another = await settle(() => lib.hybridKeyOfEnvelope(
         got.hybridKeys[0], Uint8Array.from(Buffer.from(other, 'hex'))));
     out.afterAnother = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0], stored));
+    got = await open();
+    out.nothingToCompare = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0]));
+    out.unregistered = await settle(async () => hex(await lib.hybridPublicKey(
+        await lib.hybridKeyOfEnvelope(got.hybridKeys[0], null))) === publicKey);
     got = await open();
     lib.forgetEnvelopeKeys(got.hybridKeys);
     out.forgotten = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0], stored));

@@ -2633,11 +2633,12 @@ class ECCCryptoLibrary {
     /**
      * The hybrid key an opened envelope holds, checked against the public key the server lists for its generation
      * (KEY_MISMATCH where the seed gives another, or none). The seed is overwritten, unless the library was not
-     * there to use it: then the same call may be made again.
+     * there to use it: then the same call may be made again. `storedPublicKey` is null only for a key that a set-up
+     * put in the envelope and never registered: the server knows of none to compare it with.
      */
     async hybridKeyOfEnvelope(held, storedPublicKey) {
         const seed = _envelopeSeeds.get(held);
-        if (!seed || !(storedPublicKey instanceof Uint8Array))
+        if (!seed || (storedPublicKey !== null && !(storedPublicKey instanceof Uint8Array)))
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'hybridKeyOfEnvelope.input');
         try {
             const key = await this.hybridKeyFromSeed(seed, storedPublicKey);
