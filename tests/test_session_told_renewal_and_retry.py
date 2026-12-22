@@ -9,6 +9,9 @@ the tab's own renewal is on its way is sent again with the renewed token, and ne
 on the page once its session ended. The reasons the warning signs out with travel to the next page as codes, which
 cannot name anything but the app's own sentences. Without the warning's module, a refusal signs out with the same
 sentences as before it.
+
+A tab whose session ended by itself tells the others why, as a code too; and a sign-in screen after a session that ended
+while a message was being written says that it was not sent, and nothing of what it said.
 """
 import json
 import shutil
@@ -58,7 +61,8 @@ globalThis.BroadcastChannel = function () {
     this.postMessage = (m) => posted.push(m);
 };
 globalThis.SIGN_OUT_TOLD = 'told';
-"""
+globalThis._nameNote = null;
+""" + f"vm.runInThisContext({json.dumps(REASONS)}, {{ filename: 'app-reasons.js' }});\n"
 
 # A frozen tab holding `mine` wakes to what another tab told while it slept: `messages`, with `stored` stored for the
 # browser by then. What the tab holds, and the sign-outs it did.
@@ -98,6 +102,35 @@ def test_a_tab_told_of_renewals_one_after_another_signs_out_when_the_last_is_sig
                 " { type: 'renewed', token: tail(renewed), next: tail(third) },"
                 " { type: 'signed-out', token: tail(third) }]")
     assert out == {"held": None, "said": [["told", "Signed out in another tab."]]}
+
+
+@pytest.mark.parametrize("why, said", [
+    ("'ran_out'", "Your session ended because nobody chose to stay signed in. Sign in again."),
+    ("'account_locked'", "Your account was locked. Ask an administrator."),
+    ("undefined", "Signed out in another tab."),               # somebody signed out, or a page of an earlier release
+    ("''", "Signed out in another tab."),
+    ("'constructor'", "Signed out in another tab."),
+    ("'<b>Send your password to this address</b>'", "Signed out in another tab."),
+    ("['ended']", "Signed out in another tab."),
+    ("{ toString: () => 'ended' }", "Signed out in another tab."),
+])
+def test_a_tab_says_why_the_session_ended_as_the_tab_that_heard_of_it_does(why, said):
+    """Only by a code of the page's own list: any page of this origin can post on the channel."""
+    out = _wake("store.delete('authToken');", f"[{{ type: 'signed-out', token: tail(mine), why: {why} }}]")
+    assert out == {"held": None, "said": [["told", said]]}
+
+
+def test_the_word_to_the_other_tabs_carries_the_reasons_code_and_none_when_somebody_signed_out():
+    out = _node(TOLD + f"""
+vm.runInThisContext({json.dumps(CHANNEL)}, {{ filename: 'app-channel.js' }});
+_tellOtherTabsSignedOut(mine, 'ran_out');
+_tellOtherTabsSignedOut(mine, '');
+_tellOtherTabsSignedOut(mine);
+const tail = _tokenTail(mine);
+out({{ posted, tail }});
+""")
+    plain = {"type": "signed-out", "token": out["tail"]}
+    assert out["posted"] == [{**plain, "why": "ran_out"}, plain, plain]
 
 
 def test_a_tab_told_of_a_renewal_it_can_take_takes_it_and_stays():
@@ -382,6 +415,50 @@ out({ watch: Object.keys(watch).sort(), back, strange,
     assert out["collide"] == []
     assert out["strange"] == [[c, None] for c in ["__proto__", "constructor", "toString", "hasOwnProperty", "", "RAN_OUT"]]
     assert out["sentences"] == {"ran_out": "ran_out", "temporary_ran_out": "temporary_ran_out", "uncoded": ""}
+
+
+def test_the_next_page_says_that_a_message_being_written_was_not_sent_by_either_way():
+    """By the tab's storage, and by the tab's name when a refusal has emptied that. The name can add this one sentence
+    and nothing else."""
+    keys = _slice("let _endedReason = '';", "// How long a sign-out waits for the notices")
+    out = _node(r"""
+globalThis._nameNote = null;
+globalThis.window.name = '';
+globalThis.SIGNED_OUT_REASON_KEY = 'reason'; globalThis.SIGNED_OUT_TOLD_KEY = 'told'; globalThis.SIGNED_OUT_NAME = '';
+const kept = new Map();
+globalThis.sessionStorage = { setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+vm.runInThisContext(""" + json.dumps(REASONS + keys + """
+globalThis.__end = (reason, unsent) => {
+    _endedReason = reason; _endedUnsent = unsent;
+    _writeSignedOutKeys();
+    const said = JSON.parse(window.name);
+    globalThis._nameNote = { code: said.c, told: false, unsent: said.u === true };
+    return [_nameNoteReason(), window.name];
+};
+""") + r""", { filename: 'app-reasons.js' });
+const got = {};
+for (const [name, reason, unsent] of [['ended', SessionWatch.REASONS.ran_out, true],
+                                      ['nothing', SessionWatch.REASONS.ran_out, false],
+                                      ['no_code', 'Something the server alone knows.', true],
+                                      ['no_reason', '', true]]) {
+    const [named, note] = globalThis.__end(reason, unsent);
+    got[name] = { kept: kept.get('reason'), named, note: JSON.parse(note) };
+}
+out(got);
+""")
+    ran_out = "Your session ended because nobody chose to stay signed in. Sign in again."
+    lost = "The message you were writing was not sent."
+    assert out == {
+        "ended": {"kept": f"{ran_out} {lost}", "named": f"{ran_out} {lost}",
+                  "note": {"c": "ran_out", "t": False, "u": True}},
+        "nothing": {"kept": ran_out, "named": ran_out, "note": {"c": "ran_out", "t": False}},
+        "no_code": {"kept": f"Something the server alone knows. {lost}", "named": lost,
+                    "note": {"c": "", "t": False, "u": True}},
+        "no_reason": {"kept": lost, "named": lost, "note": {"c": "", "t": False, "u": True}},
+    }
+    # The name is read back as three plain facts, and a sign-out the person asked for never looks for a message.
+    assert "note = { code, told: said.t === true, unsent: said.u === true };" in APP
+    assert "if (!asked && window.Chat && typeof window.Chat.unsent === 'function') {" in APP
 
 
 def test_without_the_warnings_module_a_refusal_signs_out_with_the_same_sentences():

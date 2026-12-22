@@ -296,7 +296,9 @@ console.log(JSON.stringify(sent.map((s) => [s.url, s.body, s.type])));
 """)
     keep = ["/auth/sign-out", '{"notices":"keep"}', "application/json"]
     assert out == [keep, keep, ["/auth/sign-out", None, None]]
-    assert "_endServerSession(endingToken, callsEnding, asked)" in JS and "const asked = _signOutAskedFor(how);" in JS
+    # And of its reason the other tabs are told only what the person did not choose.
+    assert "_endServerSession(endingToken, callsEnding, asked, asked ? '' : _reasonCode(reason))" in JS
+    assert "const asked = _signOutAskedFor(how);" in JS
 
 
 def test_a_sign_in_waits_for_a_sign_out_on_its_way_and_never_longer_than_three_seconds():

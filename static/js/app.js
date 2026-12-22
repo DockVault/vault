@@ -1688,8 +1688,9 @@ async function applyLoginPolicyLabel() {
 // shown or focused, as the told tab itself would have: many tabs told at once must not spend the request budget the
 // sign-in that follows needs. Any other page asks at once.
 // The note in the tab's name (SIGNED_OUT_NAME, written by _writeSignedOutKeys), read once as the page loads and the
-// name emptied at once. Any page can name a tab, so only a reason code from the app's own list and the told flag are
-// taken from it; anything else is ignored, and the note never drops or hides a session (_nameNoteReason).
+// name emptied at once. Any page can name a tab, so only a reason code from the app's own list and two flags (told;
+// a message was not sent) are taken from it; anything else is ignored, and the note never drops or hides a session
+// (_nameNoteReason).
 var _nameNote = (function () {
     let note = null;
     try {
@@ -1698,7 +1699,8 @@ var _nameNote = (function () {
             window.name = '';
             const said = JSON.parse(name.slice('dv-signed-out:'.length));
             if (said && typeof said === 'object') {
-                note = { code: typeof said.c === 'string' ? said.c : '', told: said.t === true };
+                const code = typeof said.c === 'string' ? said.c : '';
+                note = { code, told: said.t === true, unsent: said.u === true };
             }
         }
     } catch (_) { /* not the app's own note */ }
@@ -4172,11 +4174,12 @@ function _signOutOver(token, providerLogout) {
 // `asked`: the person chose to sign out. Any other sign-out (the session ran out, or was refused) tells the server so
 // ({"notices": "keep"}): the devices that sign-in turned notices on for keep getting them, without names, until the
 // sign-in's renewal limit (app/core/push_notices.py). A sign-out the person asked for stops them at once.
-function _endServerSession(token, alsoAfter, asked) {
+// `why`: the code of the reason, for the other tabs of the session, when the person did not ask.
+function _endServerSession(token, alsoAfter, asked, why) {
     if (!token) return Promise.resolve();
     let resolveOver;
     const over = new Promise((resolve) => { resolveOver = resolve; _signOutsOver.set(token, resolve); });
-    _tellOtherTabsSignedOut(token);
+    _tellOtherTabsSignedOut(token, why);
     // Owed from now on, not only once sent: a call still waiting for a preference save is then sent too when the
     // page goes early (a sign-in on this page, _replaceAfterSignIn).
     _signOutsOwed.set(token, { timer: null, wait: 0, sending: false, keepNotices: asked !== true });
@@ -4296,8 +4299,16 @@ try { if (typeof BroadcastChannel === 'function') _signOutChannel = new Broadcas
 
 function _tokenTail(token) { return String(token || '').slice(-24); }
 
-function _tellOtherTabsSignedOut(token) {
-    try { if (_signOutChannel) _signOutChannel.postMessage({ type: 'signed-out', token: _tokenTail(token) }); } catch (_) {}
+// `why`: the code of the reason, when the session ended by itself. A code and not the sentence, as any page of this
+// origin can post on the channel; '' says that somebody signed out.
+function _tellOtherTabsSignedOut(token, why) {
+    try {
+        if (_signOutChannel) {
+            const told = { type: 'signed-out', token: _tokenTail(token) };
+            if (why) told.why = why;
+            _signOutChannel.postMessage(told);
+        }
+    } catch (_) {}
 }
 
 // A tab that stayed signed in (static/js/session-watch.js) tells the others which token it replaced and which
@@ -4368,7 +4379,7 @@ if (_signOutChannel) {
         // Signed out at its end after a renewal was refused: the vault's sentence, as in the tab that ended it.
         const refused = window.SessionWatch && typeof SessionWatch.refusalFor === 'function'
             ? SessionWatch.refusalFor(authToken) : '';
-        logout(SIGN_OUT_TOLD, refused || 'Signed out in another tab.');
+        logout(SIGN_OUT_TOLD, refused || _knownReason(told.why) || 'Signed out in another tab.');
     });
 }
 
@@ -4575,33 +4586,47 @@ function _refusedByARenewalRule(sentence) {
     return RENEWAL_RULE_REASONS.has(_reasonCode(sentence));
 }
 
+// The app's own sentence for a code from outside (the tab's name, another tab's word); '' for any it does not know.
+function _knownReason(code) {
+    const known = _knownReasons();
+    return typeof code === 'string' && Object.prototype.hasOwnProperty.call(known, code) ? known[code] : '';
+}
+
+// A message half written when the session ended by itself is not kept in the browser: on a shared computer the next
+// person could read it. The sign-in screen says that it was not sent.
+const MESSAGE_NOT_SENT = 'The message you were writing was not sent.';
+function _withUnsent(reason, unsent) { return unsent ? `${reason} ${MESSAGE_NOT_SENT}`.trim() : reason; }
+
 // The reason the tab's name carries, as the app's own sentence; null when it carries none.
 function _nameNoteReason() {
-    const known = _knownReasons();
-    if (!_nameNote || !Object.prototype.hasOwnProperty.call(known, _nameNote.code)) return null;
-    return known[_nameNote.code];
+    if (!_nameNote) return null;
+    return _withUnsent(_knownReason(_nameNote.code), _nameNote.unsent) || null;
 }
 let _endedReason = '';
 let _endedTold = false;
+let _endedUnsent = false;
 
 function _writeSignedOutKeys() {
     try {
-        sessionStorage.setItem(SIGNED_OUT_REASON_KEY, _endedReason);
+        sessionStorage.setItem(SIGNED_OUT_REASON_KEY, _withUnsent(_endedReason, _endedUnsent));
         if (_endedTold) sessionStorage.setItem(SIGNED_OUT_TOLD_KEY, '1');
         else sessionStorage.removeItem(SIGNED_OUT_TOLD_KEY);
     } catch (_) {}
-    try { window.name = SIGNED_OUT_NAME + JSON.stringify({ c: _reasonCode(_endedReason), t: _endedTold }); } catch (_) {}
+    const note = { c: _reasonCode(_endedReason), t: _endedTold };
+    if (_endedUnsent) note.u = true;
+    try { window.name = SIGNED_OUT_NAME + JSON.stringify(note); } catch (_) {}
 }
 
 // How long a sign-out waits for the notices of this browser to be closed and its push address turned off
 // (static/js/push.js reset) before the page is replaced: a push service slow to answer never holds the page longer.
 const PUSH_RESET_WAIT_MS = 1500;
 
-function _replacePageAfterSignOut(signOutOver, reason, told, asked) {
+function _replacePageAfterSignOut(signOutOver, reason, told, asked, unsent) {
     if (_replacing) return;
     _replacing = true;
     _endedReason = reason ? String(reason) : '';
     _endedTold = !!told;
+    _endedUnsent = !!unsent;
     _writeSignedOutKeys();
     let asking = false;
     let again = null;
@@ -4644,7 +4669,7 @@ function _signInEnded(message) {
     if (!_signingIn) return;
     _signingIn = false;
     if (!_replaceAttempt) return;
-    if (message) _endedReason = String(message);
+    if (message) { _endedReason = String(message); _endedUnsent = false; }
     if (!_replaceWhenSignInEnds) return;
     _replaceWhenSignInEnds = false;
     _replaceAttempt();
@@ -4724,7 +4749,12 @@ function logout(how, reason) {
     // the last second, which the page saves to the account a second after the last change, is saved now.
     // It also forgets everything it held, so none of it carries over to the next person on this tab.
     if (typeof window.resetActivity === 'function') { try { window.resetActivity(); } catch (_) {} }
-    // The chat: its conversations, its floating window and its picker go with the session (static/js/chat.js).
+    // The chat: its conversations, its floating window and its picker go with the session (static/js/chat.js), and a
+    // message half written; when nobody asked to sign out, the sign-in screen says so (MESSAGE_NOT_SENT).
+    let unsent = false;
+    if (!asked && window.Chat && typeof window.Chat.unsent === 'function') {
+        try { unsent = window.Chat.unsent(); } catch (_) {}
+    }
     // A call goes too (static/js/calls.js, static/js/group_calls.js): it hangs up while the session can still say so,
     // and the session is ended on the server only once the vault has answered that (or at most SIGN_OUT_WAIT_MS on).
     const callsEnding = [];
@@ -4768,7 +4798,9 @@ function logout(how, reason) {
         try { window.SignInSettings.reset(); } catch (_) {}
     }
     // Then the session is ended on the server (see above), after that save.
-    if (mode === 'end') signOutOver = _endServerSession(endingToken, callsEnding, asked);
+    if (mode === 'end') {
+        signOutOver = _endServerSession(endingToken, callsEnding, asked, asked ? '' : _reasonCode(reason));
+    }
     if (pushReset && typeof pushReset.then === 'function') {
         const pushDone = Promise.race([Promise.resolve(pushReset).catch(() => {}),
             new Promise((resolve) => setTimeout(resolve, PUSH_RESET_WAIT_MS))]);
@@ -4963,8 +4995,8 @@ function logout(how, reason) {
     _pageEnded = true;
     queueMicrotask(_removeSignedInPage);
     const said = typeof reason === 'string' ? reason : '';
-    if (replaceAfter) _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked);
-    _showReasonNote(said);
+    if (replaceAfter) _replacePageAfterSignOut(signOutOver, said, mode === SIGN_OUT_TOLD, asked, unsent);
+    _showReasonNote(_withUnsent(said, unsent));
 }
 
 // Load Dashboard Statistics

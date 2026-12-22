@@ -3799,8 +3799,17 @@
         forgetChannelPanel();
     }
 
+    // Whether a message would be lost with this page: one being written or changed, files chosen for it, or one the
+    // vault has not answered for. Only whether: nothing of it is kept once the session has ended (app.js logout).
+    function unsent() {
+        const written = (v) => !!(v.id && v.input) && (v.files.length > 0
+            || v.input.value.trim() !== (v.editing ? String(v.editing.text || '').trim() : ''));
+        return Array.from(S.views).some(written)
+            || Array.from(S.threads.values()).some((t) => t.messages.some((m) => m._local));
+    }
+
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel, visibleIn,
-        _state: S };
+        unsent, _state: S };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

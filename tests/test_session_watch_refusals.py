@@ -383,6 +383,22 @@ out({ done, taken: authToken === renewed, logouts });
     assert out == {"done": True, "taken": True, "logouts": 0}
 
 
+@pytest.mark.parametrize("answered", ["because('password')", "answer(403, { detail: 'User account is locked' })"])
+def test_a_session_renewed_while_the_server_was_asked_is_not_signed_out_by_the_old_ones_refusal(answered):
+    out = _node(WHY + f"""
+let release;
+route = () => new Promise((r) => {{ release = () => r({answered}); }});
+const asked = SessionWatch.endedElsewhere(mine);
+await settle();
+authToken = renewed;
+store.set('authToken', renewed);
+release();
+await asked;
+out({{ held: authToken === renewed, logouts }});
+""")
+    assert out == {"held": True, "logouts": 0}
+
+
 def test_a_closed_connection_of_an_account_that_is_locked_says_the_servers_sentence():
     out = _node("""
 route = () => Promise.resolve(answer(403, { detail: 'User account is locked' }));

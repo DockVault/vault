@@ -115,7 +115,7 @@ def test_the_refusal_of_an_ended_session_says_what_ended_it(db, cache, why):
     assert refusal.headers == {session_end.HEADER: why}
     # An older page reads the sentence, and takes one with the word password for a vault's.
     assert "password" not in refusal.detail.lower()
-    assert list(cache.expiry.values()) == [session_end.KEPT_SECONDS]
+    assert list(cache.expiry.values()) == [session_end.KEPT_SECONDS] == [24 * 3600]
 
 
 def test_a_change_that_is_rolled_back_marks_nothing(db, cache):
@@ -166,8 +166,9 @@ def test_without_the_cache_or_with_a_mark_it_cannot_read_the_refusal_stands_with
     _, token = _signed_in(db, user)
     S._revoke_sessions(db, user_id=user.id, actor_username="x", why="password")
     db.commit()
-    key = next(iter(cache.held))
-    for value in ("not json", json.dumps({"why": "<b>", "at": "2026-01-01T00:00:00"}), json.dumps({"why": "password"})):
+    key, at = next(iter(cache.held)), datetime.utcnow().isoformat()
+    for value in ("not json", json.dumps({"why": "<b>", "at": at}), json.dumps({"at": at}),
+                  json.dumps({"why": "password"})):
         cache.held[key] = value
         refusal = _refused(db, token)
         assert (refusal.status_code, refusal.detail, refusal.headers) == (401, SENTENCE, None)
