@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -574,6 +575,65 @@ def test_a_proxy_that_compresses_anyway_is_read_and_a_bomb_is_not_unpacked(vault
     vault.answers["/static/js/app.js"] = (200, {"Content-Encoding": "br"}, b"?")
     status, said = _run(capsys, tmp_path, vault.address)
     assert status == 7 and "compressed (br)" in said
+
+
+UNREADABLE = {
+    "a length in a digit that is no number": _RAW_OK + b"Content-Length: \xb2\r\n\r\n{}",
+    "a length that is a word": _RAW_OK + b"Content-Length: many\r\n\r\n{}",
+    "a redirect to no address": b"HTTP/1.1 302 Found\r\nLocation: http://[\r\nContent-Length: 0\r\n\r\n",
+    "a type that is no text in the encoding it names": (
+        _RAW_OK + b"Content-Type: multipart/mixed; boundary*=idna''%ff\r\n\r\n{}"),
+    "no HTTP": b"\0\r\n\r\n",
+    "a chunk of no length": _RAW_OK + b"Transfer-Encoding: chunked\r\n\r\nmany\r\n",
+}
+
+
+@pytest.mark.parametrize("answer", sorted(UNREADABLE))
+def test_an_answer_python_fails_to_read_is_one_that_could_not_be_read(vault, release, capsys, tmp_path, answer):
+    """Not a traceback, and not the status 1 of a program that broke: the vault chooses what it answers."""
+    vault.answers["/static/js/app.js"] = _Raw(UNREADABLE[answer])
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 7 and "/static/js/app.js: the answer could not be read (" in said, said
+    vault.answers["/version"] = _Raw(UNREADABLE[answer])
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 7 and "does not answer: the answer could not be read (" in said, said
+    page = "/v0.40.0/dockvault-v0.40.0-webfiles.json"
+    release.page.answers[page] = _Raw(UNREADABLE[answer])
+    del vault.answers["/version"]
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 6 and "could not be fetched: the answer could not be read (" in said, said
+
+
+@pytest.mark.parametrize("fault", [TypeError, RecursionError, LookupError, AttributeError])
+def test_no_fault_of_pythons_own_reading_ends_the_program(fault):
+    """Which faults an answer can bring about differs between the Pythons this tool runs on: a Content-Type with
+    "boundary*=a; boundary*0=b" is a TypeError in 3.12.3, and is read in 3.14.8."""
+    class Opener:
+        def open(self, _url, timeout):
+            raise fault("inside Python")
+    with pytest.raises(OSError, match=r"could not be read \(%s\)" % fault.__name__):
+        dv._web_read(Opener(), "https://vault.example.com/", 10, time.monotonic() + 60)
+
+
+@pytest.mark.parametrize("body", [b"[" * 60000, b'{"version":' * 5000, b'{"version": ' + b"9" * 60000 + b"}"],
+                         ids=["brackets", "braces", "digits"])
+def test_a_version_nobody_can_read_is_not_a_vaults(vault, release, capsys, tmp_path, body):
+    vault.answers["/version"] = (200, {}, body)
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 7 and "not as a vault does" in said
+
+
+def test_an_answer_nested_too_deep_is_no_version_and_no_signature(vault, monkeypatch):
+    """How deep is too deep differs between computers and Pythons, so the fault itself is put in the reader's place."""
+    def loads(_text):
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr(dv, "json", types.SimpleNamespace(loads=loads))
+    with pytest.raises(dv.WebCheckStopped, match="not as a vault does") as stopped:
+        dv.vault_release(dv._web_opener(), vault.address, time.monotonic() + 60)
+    assert stopped.value.outcome == "vault"
+    with pytest.raises(dv.WebCheckStopped, match="not one a release publishes") as stopped:
+        dv.check_web_list_signature(b"{}", b"[" * 60000)
+    assert stopped.value.outcome == "signature"
 
 
 # --- the time it takes ---------------------------------------------------------------------------------------------

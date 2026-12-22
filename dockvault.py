@@ -6810,7 +6810,6 @@ def _web_read(opener, url, limit, until):
 
 def _web_answer(opener, url, limit, until):
     """_web_read's work, in the thread that reads."""
-    import http.client
     import time
     import urllib.error
     try:
@@ -6827,11 +6826,16 @@ def _web_answer(opener, url, limit, until):
                 if not piece:
                     break
                 body += piece
-            declared = response.headers.get("Content-Length") or ""
-            if declared.isdigit() and len(declared) < 16 and len(body) < min(limit, int(declared)):
+            declared = response.headers.get("Content-Length")
+            if declared and len(body) < min(limit, int(declared)):
                 raise OSError("the answer stopped before its end")
             return response.getcode(), response.headers, body
-    except (http.client.HTTPException, UnicodeError) as exc:      # no HTTP answer, or a host name that cannot be one
+    except OSError:
+        raise
+    except Exception as exc:
+        # No HTTP answer, or one Python's own reading of it fails on: a Content-Length that is no number, a redirect
+        # to what is no address, a Content-Type its parser cannot sort. The other side chooses what comes, so whatever
+        # it brings about here says that the answer could not be read, and nothing about this program.
         raise OSError("the answer could not be read (%s)" % type(exc).__name__) from None
 
 
@@ -6859,7 +6863,7 @@ def vault_release(opener, origin, until):
                               % (origin, server_text(headers.get("Location")) or "another address"))
     try:
         version = json.loads(body.decode("utf-8"))["version"] if status == 200 else None
-    except (ValueError, LookupError, TypeError):
+    except (ValueError, LookupError, TypeError, RecursionError):        # the last: brackets in brackets, by thousands
         version = None
     if not isinstance(version, str):
         raise WebCheckStopped("vault", "%s answers (status %d), but not as a vault does." % (origin, status))
@@ -6913,7 +6917,7 @@ def check_web_list_signature(raw, signature_file, spki=None):
         doc = json.loads(signature_file.decode("ascii"))
         entries = doc["signatures"] if "signatures" in doc else [doc]
         entries = [(e["alg"], e["keyid"], base64.b64decode(e["sig"], validate=True)) for e in entries]
-    except (ValueError, LookupError, TypeError):
+    except (ValueError, LookupError, TypeError, RecursionError):
         entries = []
     if not entries or len(entries) > 8:
         raise WebCheckStopped("signature", "The signature file is not one a release publishes.")
