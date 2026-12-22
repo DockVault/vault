@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+'use strict';
+
+// The version-2 envelopes and recovery kits that static/js/ecc_crypto.js writes. Reads one JSON request on stdin,
+//   {"registered": PEM, "items": [{"name", "make": "envelope" | "kit", "source", "password", "change",
+//                                  "recoveryPassword", "account", "spoil"}]}
+// and writes, for each item, what the writer answered or {"code", "operation"}, with
+//   derivations   the PBKDF2 derivations it ran
+//   secretsLeft   of the records, envelope keys and seeds it held, how many were not overwritten when it ended
+//   secretsSeen   how many of them there were
+// "spoil" changes one step on its way, so that only the read-back can notice: "body", "record", "kept" or "slot".
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { webcrypto } = require('crypto');
+
+let derivations = 0;
+const subtle = new Proxy(webcrypto.subtle, {
+    get(target, name) {
+        const value = target[name];
+        if (typeof value !== 'function') return value;
+        return (...args) => {
+            if (name === 'deriveKey' && args[0].name === 'PBKDF2') derivations += 1;
+            return value.apply(target, args);
+        };
+    },
+});
+global.window = { crypto: { subtle, getRandomValues: a => webcrypto.getRandomValues(a) } };
+console.error = () => {};
+const js = path.resolve(__dirname, '../../static/js');
+const ECCCryptoLibrary = require(path.join(js, 'ecc_crypto.js'));
+const hex = bytes => Buffer.from(bytes).toString('hex');
+// The library's file sets a global, as in the page: run in this realm, so that its arrays are this one's.
+const noble = vm.runInThisContext('(() => {' + fs.readFileSync(path.join(js, 'vendor/noble/noble-pq.js'), 'utf8')
+    + '\nreturn DockVaultNoble; })()', { filename: 'noble-pq.js' });
+
+/** Notes every secret one call holds: what the envelope gave it, and what it drew that is not public in its text. */
+function watched(lib, spoil) {
+    const secrets = [];
+    const drawn = [];
+    const open = lib._openPrivateEnvelopeV2;
+    let opening = 0;
+    lib._openPrivateEnvelopeV2 = async (...args) => {
+        const got = await open.apply(lib, args);
+        opening += 1;
+        secrets.push(...got.records.map(r => r.secret));
+        if (got.rawKey) secrets.push(got.rawKey);
+        return got;
+    };
+    const draw = lib._randomBytes;
+    lib._randomBytes = (n) => {
+        const bytes = draw.call(lib, n);
+        if (n === 32) drawn.push(bytes);
+        return bytes;
+    };
+    const seed = lib._newHybridSeed;
+    lib._newHybridSeed = async () => {
+        const got = await seed.call(lib);
+        secrets.push(got);
+        return got;
+    };
+    const seal = lib._sealEnvelopeV2;
+    lib._sealEnvelopeV2 = async (records, password, iterations, kept, rawKey) => {
+        const given = records.slice();
+        let others = kept;
+        if (spoil === 'record') given[0] = { ...given[0], generation: 2 };
+        if (spoil === 'dropped record') given.pop();
+        if (spoil === 'kept') others = kept.slice(1);
+        const text = await seal.call(lib, given, spoil === 'slot' ? password + ' ' : password, iterations,
+            others, rawKey);
+        if (spoil !== 'body') return text;
+        const { v, env } = JSON.parse(text);
+        const bytes = Buffer.from(env, 'base64');
+        bytes[bytes.length - 1] ^= 1;
+        return JSON.stringify({ v, env: bytes.toString('base64') });
+    };
+    return { secrets, drawn, openings: () => opening };
+}
+
+async function one(item, registered) {
+    const lib = new ECCCryptoLibrary();
+    lib.pqLoader = async () => (item.library === false
+        ? lib._fail('CRYPTO_UNAVAILABLE', 'provider.library') : noble);
+    await lib._crypto().report();
+    const seen = watched(lib, item.spoil);
+    derivations = 0;
+    let out;
+    let text = '';
+    try {
+        if (item.make === 'kit') {
+            const got = await lib.writeRecoveryKit(item.source, item.password, registered, item.recoveryPassword,
+                                                   item.account, item.iterations);
+            ({ text } = got);
+            out = got;
+        } else {
+            const got = await lib.writePrivateEnvelope(item.source, item.password, registered, item.change);
+            ({ text } = got);
+            const { newKey } = got;
+            out = { ...got, newKey: newKey && {
+                generation: newKey.generation, publicKey: hex(newKey.publicKey),
+                opens: hex(await lib.hybridPublicKey(newKey.privateKey)) === hex(newKey.publicKey),
+            } };
+        }
+    } catch (e) {
+        out = e && e.isCryptoError ? { code: e.code, operation: e.operation } : { code: 'THROWN', said: String(e) };
+    }
+    out.derivations = derivations;
+    // The salts among what was drawn stand in the text; the envelope keys and nothing else must be gone.
+    const env = text && (item.make === 'kit' ? JSON.parse(text).recovery.env : JSON.parse(text).env);
+    const written = hex(Buffer.from(env || '', 'base64'));
+    const held = [...seen.secrets, ...seen.drawn.filter(bytes => out.code || !written.includes(hex(bytes)))];
+    const left = held.filter(bytes => bytes.some(byte => byte !== 0));
+    out.secretsSeen = held.length;
+    // Where nothing was written, a salt that was drawn cannot be told from a key by the text: it is counted apart.
+    out.secretsLeft = out.code ? seen.secrets.filter(bytes => bytes.some(byte => byte !== 0)).length : left.length;
+    return out;
+}
+
+/** What an opened envelope gives: the hybrid keys by handle, each used once and then gone. */
+async function opened({ text, password, registered, publicKey, other }) {
+    const lib = new ECCCryptoLibrary();
+    const settle = async (run) => {
+        try {
+            return await run();
+        } catch (e) {
+            return e && e.isCryptoError ? `${e.code} @ ${e.operation}` : String(e);
+        }
+    };
+    const stored = Uint8Array.from(Buffer.from(publicKey, 'hex'));
+    const open = () => lib.openPrivateEnvelope(text, password, registered);
+    const out = {};
+    let got = await open();
+    out.format = got.format;
+    out.handles = got.hybridKeys.map(held => JSON.stringify(held));
+    const [held] = got.hybridKeys;
+    lib.pqLoader = async () => lib._fail('CRYPTO_UNAVAILABLE', 'provider.library');
+    out.withoutLibrary = await settle(() => lib.hybridKeyOfEnvelope(held, stored));
+    lib.pqLoader = async () => noble;
+    out.afterwards = await settle(async () => hex(await lib.hybridPublicKey(
+        await lib.hybridKeyOfEnvelope(held, stored))) === publicKey);
+    out.twice = await settle(() => lib.hybridKeyOfEnvelope(held, stored));
+    got = await open();
+    out.another = await settle(() => lib.hybridKeyOfEnvelope(
+        got.hybridKeys[0], Uint8Array.from(Buffer.from(other, 'hex'))));
+    out.afterAnother = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0], stored));
+    got = await open();
+    lib.forgetEnvelopeKeys(got.hybridKeys);
+    out.forgotten = await settle(() => lib.hybridKeyOfEnvelope(got.hybridKeys[0], stored));
+    out.digest = await lib.envelopeDigest(text);
+    return out;
+}
+
+async function main() {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const out = {};
+    for (const item of request.items || []) out[item.name] = await one(item, item.registered || request.registered);
+    if (request.opened) out.opened = await opened(request.opened);
+    process.stdout.write(JSON.stringify(out));
+}
+
+main().catch(e => { process.stderr.write(String(e && e.stack)); process.exit(1); });

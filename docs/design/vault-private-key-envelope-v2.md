@@ -3,7 +3,8 @@
 Status: **read, never written.** The browser reads a version-2 envelope (section 14, step 2), with the key
 derivation of `dv-envkdf-pbkdf2-sha256` only; no build writes one. The envelope suite `dv-envelope-v2`
 (`0x0503`) is `allowed` in `docs/crypto-suites.json`, with its parameters and source, as section 13 says.
-Section 16 lists what is not settled.
+The browser's crypto module also has the writer of sections 8 to 10; no page uses it yet. Section 16 lists
+what is not settled.
 
 This is the successor of `vault-private-key-envelope-v1.md`, which defines version 1 and the legacy shape, and
 whose rules for those two do not change. It is not `vault-zk-envelope-v2.md`: that document defines version 2
@@ -16,7 +17,8 @@ the bounds it borrows from the shipped code. Frozen vectors are in
 document, the reference and the vectors to each other, and opens the vectors a second time on the browser's
 platform (`tests/js/private_key_envelope_v2.js`, WebCrypto under Node).
 `tests/test_private_key_envelope_v2_reader.py` holds the shipped reader in `static/js/ecc_crypto.js` to the
-same vectors, refusal by refusal.
+same vectors, refusal by refusal, and `tests/test_private_key_envelope_v2_writer.py` opens what the module's
+writer wrote with that reference.
 
 ## 1. What this adds, and what it leaves alone
 

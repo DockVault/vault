@@ -38,6 +38,8 @@ export interface LinkTokenContext { linkId: string; ownerId: string; }
 /** What a file is bound to. */
 export interface ContentContext { vaultId: string; objectId: string; dekEpoch: number; }
 
+/** A hybrid key an opened envelope holds, by its generation. Its seed is not handed out. */
+export interface EnvelopeHybridKey { readonly generation: number }
 /** A hybrid private key (ML-KEM-1024 with P-384): a handle with nothing on it. Call forgetHybridKey when done. */
 export interface HybridPrivateKey { readonly [hybridPrivateKey]: true; }
 declare const hybridPrivateKey: unique symbol;
@@ -211,6 +213,32 @@ export class ECCCryptoLibrary {
     decryptPrivateKey(encryptedBase64: Base64, password: string, saltBase64: Base64, iterations?: number): Promise<Pem>;
     parsePrivateEnvelope(raw: object | string): ParsedPrivateEnvelope;
     decryptPrivateEnvelope(envelope: object | string, password: string, registeredPublicKeyPEM?: Pem): Promise<Pem>;
+    /**
+     * Reads an envelope of any version, with the hybrid keys it holds. Give each to hybridKeyOfEnvelope with the public
+     * key the vault lists for its generation, or to forgetEnvelopeKeys.
+     */
+    openPrivateEnvelope(envelope: object | string, password: string, registeredPublicKeyPEM?: Pem): Promise<{
+        format: ParsedPrivateEnvelope['format']; pem: Pem; hybridKeys: readonly EnvelopeHybridKey[];
+    }>;
+    hybridKeyOfEnvelope(held: EnvelopeHybridKey, storedPublicKey: Uint8Array): Promise<HybridPrivateKey>;
+    forgetEnvelopeKeys(hybridKeys: Iterable<EnvelopeHybridKey>): void;
+    /** The SHA-256 of an envelope's exact text, in lower-case hex. */
+    envelopeDigest(text: string): Promise<string>;
+    /**
+     * Writes a version-2 envelope from the present one, with every key it holds, and reads it back before it answers.
+     * `text` is what to send, exactly. No client may store one before the vault says that it may.
+     */
+    writePrivateEnvelope(source: object | string, password: string, registeredPublicKeyPEM: Pem, change?: {
+        newPassword?: string; fromKit?: boolean; newHybridKey?: number; withoutHybridKeys?: Iterable<number>;
+        iterations?: number;
+    }): Promise<{
+        text: string; sha256: string; hybridGenerations: number[]; droppedUnlocks: boolean;
+        newKey: null | { generation: number; publicKey: Uint8Array; privateKey: HybridPrivateKey };
+    }>;
+    /** Writes a recovery kit of version 2, with every key of the envelope, and reads it back before it answers. */
+    writeRecoveryKit(source: object | string, password: string, registeredPublicKeyPEM: Pem, recoveryPassword: string,
+        account: { userId: string; fingerprint: string }, iterations?: number,
+    ): Promise<{ text: string; hybridGenerations: number[] }>;
     parseRecoveryKitFile(text: string): {
         kit: { [member: string]: unknown }; envelope: PrivateKeyEnvelope; format: ParsedPrivateEnvelope['format'];
     };

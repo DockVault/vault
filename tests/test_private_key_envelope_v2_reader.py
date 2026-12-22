@@ -1,7 +1,7 @@
 """The browser's reader of the private-key envelope of version 2, held to the frozen vectors.
 
 Specified by ``docs/design/vault-private-key-envelope-v2.md``. ``static/js/ecc_crypto.js`` reads a version-2 envelope
-by its passphrase slot, with the key derivation of ``dv-envkdf-pbkdf2-sha256`` only, and writes none. Every vector,
+by its passphrase slot, with the key derivation of ``dv-envkdf-pbkdf2-sha256`` only. Every vector,
 refusal vector and kit vector is read here by the shipped library under Node (``tests/js/private_key_envelope_v2.js``,
 mode ``read``), and its answer is held to the reference's for a build that implements that one key derivation: the
 same account key, generation, key records and kept outer records, or the same answer at the same step, after the
@@ -9,9 +9,9 @@ same number of key derivations. A later version is unsupported, never a wrong pa
 cost outside the frozen bounds is refused before anything is derived. Version 1 and the legacy shape read as before.
 
 The page (``static/js/app.js``), run here with the shipped library, unlocks a version-2 envelope with the account's
-registered key. Since it writes no version-2 envelope, it refuses one before the passphrase prompt wherever it would
-write an envelope: changing the passphrase, saving a recovery kit, and restoring from a kit of version 2 or from a
-kit that holds a version-2 envelope.
+registered key. Since the page writes no version-2 envelope, it refuses one before the passphrase prompt wherever it
+would write an envelope: changing the passphrase, saving a recovery kit, and restoring from a kit of version 2 or
+from a kit that holds a version-2 envelope.
 
 Offline: Node, and the reference on the standard library and pyca's ``cryptography``. Still to be seen live: a
 browser and the desktop app opening a version-2 envelope.

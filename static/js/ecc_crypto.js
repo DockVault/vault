@@ -99,6 +99,9 @@ function _isUnavailable(err) {
     return !!(err && err.isCryptoError === true && err.code === CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE);
 }
 
+/** The seeds of an opened envelope's hybrid keys, by the handles openPrivateEnvelope() gave for them. */
+const _envelopeSeeds = new WeakMap();
+
 /**
  * The crypto providers (static/js/crypto_providers.js). This module asks them for a provider for each
  * use and calls what comes back; it does not call the platform's crypto itself. The page loads them
@@ -165,7 +168,7 @@ class ECCCryptoLibrary {
 
         // --- Version 2 of the private-key envelope (not the version-2 wraps below, a different
         // format): docs/design/vault-private-key-envelope-v2.md, whose bounds these constants mirror.
-        // This build reads it and writes nothing in it. Unlike version 1 it has a floor: every writer
+        // Unlike version 1 it has a floor: every writer
         // of version 2 writes at least 600,000 iterations, so nothing genuine is below it. Both bounds
         // are frozen with the version, never raised and never lowered.
         this.PRIV_ENVELOPE_V2 = 2;
@@ -192,6 +195,7 @@ class ECCCryptoLibrary {
         // A slot is derived with the use of the id it names, never with a default.
         this.PRIV_ENVELOPE_V2_KDF_USES = Object.freeze({ 0x0511: 'envelope.kdf' });
         this.PRIV_ENVELOPE_V2_KDFS = Object.freeze(Object.keys(this.PRIV_ENVELOPE_V2_KDF_USES).map(Number));
+        this.PRIV_ENVELOPE_V2_WRITER_KDF = 0x0511;       // what new envelopes are derived with
         this.PRIV_ENVELOPE_V2_ACCOUNT_KEY = 0x0101;
         // The kinds a key record may name. A record of an id the registry does not list is kept.
         this.PRIV_ENVELOPE_V2_RECORD_KINDS = Object.freeze(['key', 'signature']);
@@ -2507,10 +2511,11 @@ class ECCCryptoLibrary {
      * P-384 record is read as a key, in order, so one that is not a key is never passed over.
      *
      * Returns the account key as PEM, its generation, every key record, and every outer record but the
-     * passphrase slot, each as it was read: what a later rewrite keeps.
+     * passphrase slot, each as it was read: what a later rewrite keeps. A writer gets the envelope key too, and
+     * overwrites it and the records when it is done.
      * @private
      */
-    async _openPrivateEnvelopeV2(p, password, registeredPoint) {
+    async _openPrivateEnvelopeV2(p, password, registeredPoint, forWriting = false) {
         const E = CRYPTO_ERROR_CODES;
         const slot = p.slot;
         const kdfUse = Object.prototype.hasOwnProperty.call(this.PRIV_ENVELOPE_V2_KDF_USES, slot.kdf)
@@ -2535,8 +2540,13 @@ class ECCCryptoLibrary {
             this._fail(e && e.name === 'OperationError' ? E.AUTH_FAILED : E.CRYPTO_OPERATION_FAILED,
                        'envelope.v2.slot', e);
         }
-        const envelopeKey = await aead.importRaw(sealedKey, false, ['decrypt']);
-        sealedKey.fill(0);
+        let envelopeKey;
+        const rawKey = forWriting ? sealedKey.slice() : null;
+        try {
+            envelopeKey = await aead.importRaw(sealedKey, false, ['decrypt']);
+        } finally {
+            sealedKey.fill(0);
+        }
 
         // The body's associated data is every byte before its nonce: the header and every outer record.
         const body = p.binary.subarray(p.bodyAt);
@@ -2577,7 +2587,297 @@ class ECCCryptoLibrary {
             generation: account.generation,
             records,
             kept: p.outer.filter(o => o.type !== this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT),
+            ...(forWriting ? { rawKey } : {}),
         };
+    }
+
+    /** The account's registered P-384 key as its point. Without one a version-2 read fails closed. @private */
+    async _registeredPoint(registeredPublicKeyPEM) {
+        if (typeof registeredPublicKeyPEM !== 'string' || !registeredPublicKeyPEM.trim())
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'envelope.v2.registered');
+        return this._rawPointFromPublicPEM(registeredPublicKeyPEM);
+    }
+
+    /**
+     * Read an envelope of any version, with the hybrid keys it holds. A seed is never handed out: each of
+     * `hybridKeys` names a generation, and hybridKeyOfEnvelope() makes the key from it, once the page knows the
+     * public key the server lists for that generation. What the page does not use it gives to forgetEnvelopeKeys().
+     *
+     * @param {object|string} envelope
+     * @param {string} password
+     * @param {string} registeredPublicKeyPEM - the account's registered public key
+     * @returns {Promise<{format: string, pem: string, hybridKeys: Array<{generation: number}>}>}
+     */
+    async openPrivateEnvelope(envelope, password, registeredPublicKeyPEM) {
+        const p = this.parsePrivateEnvelope(envelope);
+        if (p.format !== 'v2') {
+            return { format: p.format, pem: await this._openEarlierEnvelope(p, password), hybridKeys: [] };
+        }
+        const opened = await this._openPrivateEnvelopeV2(
+            p, password, await this._registeredPoint(registeredPublicKeyPEM));
+        const hybridKeys = [];
+        for (const { suite, generation, secret } of opened.records) {
+            if (suite === this.V3_HYBRID_KEY) {
+                const held = Object.freeze({ generation });
+                _envelopeSeeds.set(held, secret);
+                hybridKeys.push(held);
+            } else {
+                secret.fill(0);
+            }
+        }
+        return { format: 'v2', pem: opened.pem, hybridKeys: Object.freeze(hybridKeys) };
+    }
+
+    /**
+     * The hybrid key an opened envelope holds, checked against the public key the server lists for its generation
+     * (KEY_MISMATCH where the seed gives another, or none). The seed is overwritten, unless the library was not
+     * there to use it: then the same call may be made again.
+     */
+    async hybridKeyOfEnvelope(held, storedPublicKey) {
+        const seed = _envelopeSeeds.get(held);
+        if (!seed || !(storedPublicKey instanceof Uint8Array))
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'hybridKeyOfEnvelope.input');
+        try {
+            const key = await this.hybridKeyFromSeed(seed, storedPublicKey);
+            this.forgetEnvelopeKeys([held]);
+            return key;
+        } catch (error) {
+            if (!_isUnavailable(error)) this.forgetEnvelopeKeys([held]);
+            throw error;
+        }
+    }
+
+    /** Overwrites the seeds an opened envelope still holds. */
+    forgetEnvelopeKeys(hybridKeys) {
+        for (const held of hybridKeys) {
+            const seed = _envelopeSeeds.get(held);
+            if (seed) seed.fill(0);
+            _envelopeSeeds.delete(held);
+        }
+    }
+
+    /** The SHA-256 of an envelope's exact text, in lower-case hex: how a page and the server name one. */
+    async envelopeDigest(text) {
+        if (typeof text !== 'string') this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'envelopeDigest.text');
+        const digest = await this._sha256('proof.key-update', new TextEncoder().encode(text));
+        return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    /**
+     * Write a version-2 envelope from the one a person has. docs/design/vault-private-key-envelope-v2.md, sections 8
+     * and 9. Opening the present one, writing and reading back are one call, so the envelope key and the records are
+     * in this page's memory no longer than it runs. Every record is kept, those of types this build does not know
+     * too; what comes back was opened again, from its exact text and the passphrase as typed, and compared.
+     *
+     * With the same passphrase the envelope key and every other way of unlocking stay. A new envelope key is drawn,
+     * and the other ways of unlocking are dropped, where the passphrase changes, where the source is a recovery kit's
+     * envelope, and where it is of an earlier version.
+     *
+     * @param {object|string} source - the stored envelope, or the one a recovery kit carries
+     * @param {string} password - the passphrase that opens it
+     * @param {string} registeredPublicKeyPEM - the account's registered public key
+     * @param {object} [change]
+     *   newPassword         the passphrase of the new envelope, where it is another
+     *   fromKit             true where the source is a kit's envelope; it needs newPassword
+     *   newHybridKey        a generation: a new hybrid key is made and kept in the envelope under it
+     *   withoutHybridKeys   generations of the hybrid keys to leave out, each of which must be there
+     *   iterations          the work factor, where the deployment asks for more than PBKDF2_ITERATIONS
+     * @returns {Promise<{text: string, sha256: string, hybridGenerations: number[], droppedUnlocks: boolean,
+     *                    newKey: null|{generation: number, publicKey: Uint8Array, privateKey: object}}>}
+     *   text is what to send, exactly; newKey's private key is a handle, as hybridKeyFromSeed() gives
+     */
+    async writePrivateEnvelope(source, password, registeredPublicKeyPEM, change = {}) {
+        const W = 'writePrivateEnvelope';
+        const { newPassword = password, fromKit = false, newHybridKey = null, withoutHybridKeys = [],
+            iterations = this.PBKDF2_ITERATIONS } = change;
+        const leftOut = [...withoutHybridKeys];
+        const invalid = what => this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, `${W}.${what}`);
+        for (const typed of [password, newPassword]) if (typeof typed !== 'string' || !typed) invalid('password');
+        if (fromKit && change.newPassword === undefined) invalid('password');
+        if (newHybridKey !== null && !(this._isInt(newHybridKey) && newHybridKey >= 1
+            && newHybridKey <= this.PRIV_ENVELOPE_V2_MAX_GENERATION)) invalid('newHybridKey');
+        this._writerIterations(iterations, W);
+        const point = await this._registeredPoint(registeredPublicKeyPEM);
+        const held = await this._openForWriting(source, password, point, W);
+        let made = null;
+        let written = false;
+        try {
+            for (const generation of leftOut) {
+                const at = held.records.findIndex(r => r.suite === this.V3_HYBRID_KEY && r.generation === generation);
+                if (at < 0) invalid('withoutHybridKeys');
+                held.records.splice(at, 1)[0].secret.fill(0);
+            }
+            let newKey = null;
+            if (newHybridKey !== null) {
+                if (held.records.some(r => r.suite === this.V3_HYBRID_KEY && r.generation === newHybridKey)) {
+                    invalid('newHybridKey');
+                }
+                const secret = await this._newHybridSeed();
+                held.records.push({ suite: this.V3_HYBRID_KEY, generation: newHybridKey, secret });
+                held.records.sort((a, b) => a.suite - b.suite || a.generation - b.generation);
+                made = await this.hybridKeyFromSeed(secret, null);
+                newKey = { generation: newHybridKey, publicKey: await this.hybridPublicKey(made), privateKey: made };
+            }
+            const anew = held.rawKey === null || fromKit || newPassword !== password;
+            const kept = anew ? [] : held.kept;
+            const text = await this._sealEnvelopeV2(held.records, newPassword, iterations, kept,
+                anew ? null : held.rawKey);
+            await this._readEnvelopeBack(text, newPassword, point, held.records, kept, W);
+            const sha256 = await this.envelopeDigest(text);
+            written = true;
+            return {
+                text, sha256, newKey, droppedUnlocks: anew && held.kept.length > 0,
+                hybridGenerations: held.records.filter(r => r.suite === this.V3_HYBRID_KEY).map(r => r.generation),
+            };
+        } finally {
+            this._forgetOpened(held);
+            if (!written && made) await this.forgetHybridKey(made);
+        }
+    }
+
+    /**
+     * Write a recovery kit of version 2: a file with an envelope of its own, under the recovery passphrase, holding
+     * every key record of the stored one (section 10). It was opened again with that passphrase before it comes back.
+     *
+     * @param {{userId: string, fingerprint: string}} account - as the server gave them with the registered key
+     * @param {number} [iterations] - the work factor, as writePrivateEnvelope() takes it
+     * @returns {Promise<{text: string, hybridGenerations: number[]}>}
+     */
+    async writeRecoveryKit(source, password, registeredPublicKeyPEM, recoveryPassword, account,
+        iterations = this.PBKDF2_ITERATIONS) {
+        const W = 'writeRecoveryKit';
+        if (typeof recoveryPassword !== 'string' || !recoveryPassword)
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.password');
+        const { userId, fingerprint } = account || {};
+        this._writerIterations(iterations, W);
+        const point = await this._registeredPoint(registeredPublicKeyPEM);
+        const held = await this._openForWriting(source, password, point, W);
+        try {
+            const text = JSON.stringify({
+                type: this.RECOVERY_KIT_TYPE,
+                version: 2,
+                user_id: userId,
+                fingerprint,
+                public_key: registeredPublicKeyPEM,
+                recovery: JSON.parse(
+                    await this._sealEnvelopeV2(held.records, recoveryPassword, iterations, [], null)),
+            }, null, 2);
+            let envelope;
+            try {
+                ({ envelope } = this.parseRecoveryKitFile(text));
+            } catch (error) {
+                if (_isUnavailable(error)) throw error;
+                this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, W + '.read-back', error);
+            }
+            await this._readEnvelopeBack(envelope, recoveryPassword, point, held.records, [], W);
+            return { text, hybridGenerations: held.records.filter(r => r.suite === this.V3_HYBRID_KEY)
+                .map(r => r.generation) };
+        } finally {
+            this._forgetOpened(held);
+        }
+    }
+
+    /**
+     * What a writer keeps of an envelope of any version: its key records, its other outer records, and its envelope
+     * key (null for an earlier version, which has none). An earlier version's key is stored as the bytes inside its
+     * PEM armour, and is the account's: KEY_MISMATCH otherwise, as the reader of version 2 says.
+     * @private
+     */
+    async _openForWriting(source, password, registeredPoint, where) {
+        const p = this.parsePrivateEnvelope(source);
+        if (p.format === 'v2') {
+            const { records, kept, rawKey } = await this._openPrivateEnvelopeV2(p, password, registeredPoint, true);
+            return { records, kept, rawKey };
+        }
+        const pem = await this._openEarlierEnvelope(p, password);
+        let own;
+        try {
+            own = await this._rawPointFromPrivatePEM(pem);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, where + '.account.key', error);
+        }
+        if (!this._sameBytes(own, registeredPoint)) {
+            this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, where + '.account.mismatch');
+        }
+        const secret = new Uint8Array(this._base64ToArrayBuffer(pem.replace(/-----[A-Z ]+-----|\s/g, '')));
+        const account = { suite: this.PRIV_ENVELOPE_V2_ACCOUNT_KEY, generation: 1, secret };
+        return { records: [account], kept: [], rawKey: null };
+    }
+
+    /** From the writer's floor to the reader's ceiling. @private */
+    _writerIterations(iterations, where) {
+        if (!(this._isInt(iterations) && iterations >= this.PBKDF2_ITERATIONS
+            && iterations <= this.PRIV_ENVELOPE_MAX_ITER)) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.iterations');
+        }
+    }
+
+    /** @private */
+    _forgetOpened(held) {
+        for (const record of held.records) record.secret.fill(0);
+        if (held.rawKey) held.rawKey.fill(0);
+    }
+
+    /**
+     * The text of a version-2 envelope: a passphrase slot under a salt and a nonce drawn here, the other outer
+     * records as they were, and the records sealed under the envelope key given, or under a new one.
+     * @private
+     */
+    async _sealEnvelopeV2(records, password, iterations, kept, rawKey) {
+        const aead = await this._crypto().aead('envelope.v2').ready();
+        const u16 = n => new Uint8Array([n >> 8, n & 0xff]);
+        const envelopeKey = rawKey ? rawKey.slice() : this._randomBytes(32);
+        let plain = null;
+        try {
+            const salt = this._randomBytes(this.PBKDF2_SALT_LENGTH);
+            const prefix = this._concatBytes([
+                u16(this.PRIV_ENVELOPE_V2_WRITER_KDF), new Uint8Array([4]), this._u32(iterations), salt]);
+            const slotNonce = this._randomBytes(this.AES_IV_LENGTH);
+            const slotHead = this._concatBytes([u16(this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT),
+                u16(prefix.length + slotNonce.length + this.PRIV_ENVELOPE_V2_WRAPPED)]);
+            const version = new Uint8Array([...this.PRIV_ENVELOPE_V2_MAGIC, this.PRIV_ENVELOPE_V2]);
+            const slotKey = await this._deriveKeyFromPassword('envelope.v2', password, salt, iterations,
+                this.PRIV_ENVELOPE_V2_KDF_USES[this.PRIV_ENVELOPE_V2_WRITER_KDF]);
+            const wrapped = new Uint8Array(await aead.seal(
+                slotKey, slotNonce, envelopeKey, this._concatBytes([version, slotHead, prefix])));
+            const before = this._concatBytes([version, new Uint8Array([1 + kept.length]),
+                slotHead, prefix, slotNonce, wrapped,
+                ...kept.flatMap(o => [u16(o.type), u16(o.value.length), o.value])]);
+            const bodyKey = await aead.importRaw(envelopeKey, false, ['encrypt']);
+            const bodyNonce = this._randomBytes(this.AES_IV_LENGTH);
+            plain = this._concatBytes(records.flatMap(
+                r => [u16(r.suite), this._u32(r.generation), this._u32(r.secret.length), r.secret]));
+            const body = new Uint8Array(await aead.seal(bodyKey, bodyNonce, plain, before));
+            const env = this._arrayBufferToBase64(this._concatBytes([before, bodyNonce, body]).buffer);
+            return JSON.stringify({ v: this.PRIV_ENVELOPE_V2, env });
+        } finally {
+            envelopeKey.fill(0);
+            if (plain) plain.fill(0);
+        }
+    }
+
+    /**
+     * Open what was just written as a reader would, from the passphrase as typed, and compare every record and every
+     * outer record with what was meant. Whatever differs, nothing is sent and the present envelope stays.
+     * @private
+     */
+    async _readEnvelopeBack(envelope, password, registeredPoint, records, kept, where) {
+        let back = null;
+        let same = false;
+        try {
+            back = await this._openPrivateEnvelopeV2(this.parsePrivateEnvelope(envelope), password, registeredPoint);
+            same = back.records.length === records.length && back.kept.length === kept.length
+                && back.records.every((r, i) => r.suite === records[i].suite
+                    && r.generation === records[i].generation && this._bytesEqual(r.secret, records[i].secret))
+                && back.kept.every((o, i) => o.type === kept[i].type && this._sameBytes(o.value, kept[i].value));
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, where + '.read-back', error);
+        } finally {
+            if (back) this._forgetOpened(back);
+        }
+        if (!same) this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, where + '.read-back');
     }
 
     /**
@@ -2623,13 +2923,13 @@ class ECCCryptoLibrary {
      * @returns {Promise<string>} the PKCS#8 PEM private key
      */
     async decryptPrivateEnvelope(envelope, password, registeredPublicKeyPEM) {
-        const p = this.parsePrivateEnvelope(envelope);
-        if (p.format === 'v2') {
-            if (typeof registeredPublicKeyPEM !== 'string' || !registeredPublicKeyPEM.trim())
-                this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'envelope.v2.registered');
-            const registered = await this._rawPointFromPublicPEM(registeredPublicKeyPEM);
-            return (await this._openPrivateEnvelopeV2(p, password, registered)).pem;
-        }
+        const opened = await this.openPrivateEnvelope(envelope, password, registeredPublicKeyPEM);
+        this.forgetEnvelopeKeys(opened.hybridKeys);
+        return opened.pem;
+    }
+
+    /** Open an envelope of version 1 or of the legacy shape. @private */
+    async _openEarlierEnvelope(p, password) {
         const use = p.format === 'v1' ? 'envelope' : 'envelope.legacy';
         const key = await this._deriveKeyFromPassword(use, password, p.salt, p.iter);
         // Made ready BEFORE the try, so an unavailable platform or a provider that failed its
@@ -4777,6 +5077,15 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     // would report a derivation failure as a wrong passphrase -- the mislabel this contract
     // exists to remove. Authentication failure is raised where it is observed, not defaulted to.
     decryptPrivateEnvelope: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+
+    openPrivateEnvelope: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    hybridKeyOfEnvelope: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    // Of handles alone: nothing in it can fail but a caller's mistake.
+    forgetEnvelopeKeys: CRYPTO_ERROR_CODES.INVALID_INPUT,
+    envelopeDigest: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    // A writer that fails has written nothing, so its default is never an answer about the stored envelope.
+    writePrivateEnvelope: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    writeRecoveryKit: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
 
     // Envelope grammar, no key involved.
     parsePrivateEnvelope: CRYPTO_ERROR_CODES.ENVELOPE_INVALID,
