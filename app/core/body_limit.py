@@ -57,7 +57,7 @@ from typing import Awaitable, Callable, Optional, Sequence, Tuple
 
 from starlette.exceptions import HTTPException
 
-from app.core import live_session
+from app.core import link_terminal, live_session
 from app.core.site_data import CLEAR_SITE_DATA
 
 KiB = 1024
@@ -88,6 +88,7 @@ class BodyRule:
     # when a live session sends a body over PUBLIC_LIMIT (largest_file_bytes); ``limit`` is unused then.
     largest_file: bool = False
     hint: Optional[str] = None    # added to the refusal: where a body this large should go instead
+    line: Optional[str] = None    # the whole refusal, one line of plain text, where a person reads it in a terminal
 
 
 PUBLIC = BodyRule("public", PUBLIC_LIMIT)
@@ -150,6 +151,11 @@ ROUTE_RULES: Sequence[Tuple[Tuple[str, ...], str, BodyRule, str]] = (
     (_PUT, "/receivers/{token}/upload-session/{session_id}/chunks/{chunk_index}",
      BodyRule("link_upload_chunk", CHUNK_LIMIT, stream=True),
      "one chunk of an upload-link upload, written to disk as it arrives after the link is checked"),
+    (_POST, "/u/{token}",
+     BodyRule("terminal_upload", link_terminal.MAX_FILE + link_terminal.FORM_ROOM, stream=True,
+              line=link_terminal.TOO_LARGE),
+     "one file sent to an upload link with one command (1 GiB) and the form around it, written to disk in pieces as "
+     "it arrives after the link is checked"),
     (_POST, "/vaults/{vault_id}/files",
      BodyRule("multipart_upload", None, stream=True, needs_session=True, largest_file=True,
               hint="Send a larger file, or several files together, with the resumable uploader "
@@ -237,6 +243,13 @@ def too_large_detail(limit: int, hint: Optional[str] = None) -> str:
 
 def too_large_body(limit: int, hint: Optional[str] = None) -> bytes:
     return json.dumps({"detail": too_large_detail(limit, hint)}).encode()
+
+
+async def _refuse_too_large(send, limit: int, rule: BodyRule) -> None:
+    if rule.line is None:
+        await _answer(send, 413, too_large_body(limit, rule.hint))
+    else:
+        await _answer(send, 413, rule.line.encode() + b"\n", content_type=b"text/plain; charset=utf-8")
 
 
 # --------------------------------------------------------------------------- the largest file
@@ -336,9 +349,9 @@ class BodyTooLarge(HTTPException):
         self.limit = limit
 
 
-async def _answer(send, status: int, body: bytes, headers=()) -> None:
+async def _answer(send, status: int, body: bytes, headers=(), content_type: bytes = b"application/json") -> None:
     await send({"type": "http.response.start", "status": status,
-                "headers": [(b"content-type", b"application/json"),
+                "headers": [(b"content-type", content_type),
                             (b"content-length", str(len(body)).encode())] + list(headers)})
     await send({"type": "http.response.body", "body": body})
 
@@ -417,10 +430,10 @@ class BodyLimitMiddleware:
             return
         if length is not None and length > limit:
             # Refused on the declaration: nothing is read, and the server discards the rest.
-            await _answer(send, 413, too_large_body(limit, rule.hint))
+            await _refuse_too_large(send, limit, rule)
             return
         if rule.stream:
-            await self._counted(scope, receive, send, limit, rule.hint)
+            await self._counted(scope, receive, send, limit, rule)
         else:
             await self._buffered(scope, receive, send, limit)
 
@@ -455,7 +468,7 @@ class BodyLimitMiddleware:
 
         await self.app(scope, replay, send)
 
-    async def _counted(self, scope, receive, send, limit, hint=None):
+    async def _counted(self, scope, receive, send, limit, rule):
         """Pass the body through as it arrives, counting it. Past the limit, receive() raises and
         whatever the application answers is replaced by the 413 (unless it had already started a
         response before the limit was reached, which it then finishes as it can)."""
@@ -463,14 +476,14 @@ class BodyLimitMiddleware:
 
         async def counted_receive():
             if state["tripped"]:
-                raise BodyTooLarge(limit, hint)
+                raise BodyTooLarge(limit, rule.hint)
             message = await receive()
             if message.get("type") == "http.request":
                 state["received"] += len(message.get("body") or b"")
                 if state["received"] > limit:
                     state["tripped"] = True
                     state["started_at_trip"] = state["started"]
-                    raise BodyTooLarge(limit, hint)
+                    raise BodyTooLarge(limit, rule.hint)
             return message
 
         async def guarded_send(message):
@@ -486,4 +499,4 @@ class BodyLimitMiddleware:
             if not state["tripped"]:
                 raise
         if state["tripped"] and not state["started_at_trip"]:
-            await _answer(send, 413, too_large_body(limit, hint))
+            await _refuse_too_large(send, limit, rule)

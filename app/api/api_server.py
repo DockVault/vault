@@ -167,6 +167,9 @@ receiver_transfer_admission = TransferAdmission(
     max_waiting=max(1, settings.max_queued_transfers // 4),
     wait_seconds=settings.transfer_queue_wait_seconds,
 )
+# The uploads a terminal began and did not finish, as they are ended (_receiver_drop_upload): two at once, however many
+# senders leave together, so that they take no database connection that other requests need (app/core/off_loop.py).
+receiver_drop_admission = TransferAdmission(limit=2, max_waiting=64, wait_seconds=60)
 
 
 def _busy_response(exc: TransferBusy) -> HTTPException:
@@ -20047,7 +20050,7 @@ async def download_from_a_terminal(token: str, request: Request, db: Session = D
                                        opened.client_ip)
             raise
     except HTTPException as refused:
-        return link_terminal.refusal(refused)
+        return link_terminal.refusal(refused, upload=False)
     except ClientDisconnect:                        # gone before the word came: nothing was asked, nobody reads this
         return link_terminal.answer(400, link_terminal.SEND_GET)
 
@@ -21453,7 +21456,8 @@ async def receiver_upload_page_info(token: str, request: Request, db: Session = 
     if _receiver_resolve_live(db, receiver) is None:
         raise HTTPException(status_code=404, detail="This upload link is not available.")
     message = (receiver.message or None) if receiver.secret_kind == "none" else None
-    return {"brand": _brand_name(db), "message": message, "secret_kind": receiver.secret_kind}
+    return {"brand": _brand_name(db), "message": message, "secret_kind": receiver.secret_kind,
+            "terminal": note_link_policy.link_terminal_enabled(_global_settings_blob(db))}
 
 
 def _receiver_owner_or_404(db, receiver_id, current_user):
@@ -21558,11 +21562,13 @@ class _AdmittedReceiver(NamedTuple):
     audit: Any
 
 
-async def _receiver_admit(token: str, secret: Optional[str], request, db) -> _AdmittedReceiver:
+async def _receiver_admit(token: str, secret: Optional[str], request, db,
+                          via: Optional[str] = None) -> _AdmittedReceiver:
     """Every gate of an upload link that is asked before anything about the file is, in the order each way of using one
     asks them; the one place that checks an upload link's PIN or password. Rate-limited per IP AND per token
     (fail-closed); the kill switch; the link active; its live vault and owner; the secret, with its per-link lockout.
-    A missing or unusable link is the uniform 404 (no oracle). Reserves nothing."""
+    A missing or unusable link is the uniform 404 (no oracle). Reserves nothing. ``via`` (link_terminal.VIA) is a
+    request of a terminal, which has a switch of its own under the kill switch."""
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     from app.core.security import verify_password
 
@@ -21585,9 +21591,11 @@ async def _receiver_admit(token: str, secret: Optional[str], request, db) -> _Ad
         raise HTTPException(status_code=429, detail="Too many requests.",
                             headers={"Retry-After": str(_retry)})
 
-    _audit = _link_audit(db, "receiver_upload_open", "receiver", client_ip)
+    _audit = _link_audit(db, "receiver_upload_open", "receiver", client_ip, via)
 
-    if not receiver_policy.public_receivers_enabled(_global_settings_blob(db)):
+    blob = _global_settings_blob(db)
+    if not receiver_policy.public_receivers_enabled(blob) \
+            or (via and not note_link_policy.link_terminal_enabled(blob)):
         _audit("failure", reason="feature_disabled")
         raise HTTPException(status_code=404, detail="This upload link is not available.")
 
@@ -21926,7 +21934,7 @@ async def receiver_upload_chunk(
                                        request.headers.get("content-length"), db)
 
 
-async def _receiver_finish(token: str, session_id, request, db) -> dict:
+async def _receiver_finish(token: str, session_id, request, db, via: Optional[str] = None) -> dict:
     """Finish an anonymous upload. Assembles the staged chunks through the SAME encryption
     pipeline the authenticated upload uses, into the vault DERIVED FROM THE SESSION (never a
     client-supplied id — GATE 3), owned by the receiver's owner. Admitted under a SEPARATE anon-inbound
@@ -22133,7 +22141,8 @@ async def _receiver_finish(token: str, session_id, request, db) -> dict:
                 action='receiver_upload_complete', status='success', user=None,
                 resource_type='file', resource_id=str(file.id),
                 details={'vault_id': str(vault.id), 'receiver_id': str(receiver.id),
-                         'file_name': file.original_name}, ip_address=get_client_ip(request))
+                         'file_name': file.original_name, **({'via': via} if via else {})},
+                ip_address=get_client_ip(request))
         except Exception:
             pass
         _tell_receiver_owner(db, request, receiver, owner, vault, file)
@@ -22157,6 +22166,89 @@ async def receiver_complete_upload(
 ):
     """PUBLIC: finalize an anonymous upload (_receiver_finish), into the vault its session names."""
     return await _receiver_finish(token, session_id, request, db)
+
+
+@app.post("/u/{token}")
+async def upload_from_a_terminal(token: str, request: Request, db: Session = Depends(get_db)):
+    """PUBLIC: send one file, or piped text, to an upload link with one command of curl (app/core/link_terminal.py): a
+    form of one part named ``file``; a PIN or password is HTTP Basic's, for the user ``link``. Every check, limit and
+    record is the upload page's own. The link and its password are checked before the form is read; the file is then
+    staged in pieces as it arrives, each checked again as the page's are, and stored once it is whole. A file that was
+    not whole, or was refused, leaves nothing. Every answer is one line of plain text. A browser is refused, before
+    anything is read: its page is this address opened with GET."""
+    from starlette.requests import ClientDisconnect
+    try:
+        link_terminal.refuse_a_browser(request.headers)
+        if _publiclink_is_speculative(request):
+            raise link_terminal.Refused(status_code=403, detail=link_terminal.FROM_A_BROWSER)
+        form = link_terminal.FormFile(request.headers, request.stream())
+        password = link_terminal.password_given(request.headers)
+        admitted = await _receiver_admit(token, password, request, db, via=link_terminal.VIA)
+        receiver_id = admitted.receiver.id
+        _release_db_before_streaming(db)            # no connection is held while the sender sends
+        await form.open()
+        return await _receiver_take_the_form(token, form, admitted, receiver_id, request, db)
+    except HTTPException as refused:
+        return link_terminal.refusal(refused, upload=True)
+    except ClientDisconnect:
+        return link_terminal.answer(400, link_terminal.UNREADABLE_FORM)      # nobody reads it; the access log says so
+
+
+async def _receiver_take_the_form(token: str, form, admitted: _AdmittedReceiver, receiver_id, request, db):
+    """Store the file of an opened form (link_terminal.FormFile) in the steps the upload page takes, and answer its
+    receipt. From the moment space is set aside for it, whatever ends it early ends the upload too."""
+    from sqlalchemy.orm.exc import ObjectDeletedError
+    made_name = None if form.name else link_terminal.name_for_text()
+    pieces = -(-form.size // link_terminal.PIECE)
+    try:
+        session = _receiver_open_session(admitted, db, form.name or made_name, form.size, pieces)
+        session_id, sdir = session.id, Path(session.temp_file_path)
+    except ObjectDeletedError:          # the link was deleted while the form's first lines were awaited
+        raise HTTPException(status_code=404, detail="This upload link is not available.") from None
+    try:
+        for index in range(pieces):
+            length = min(link_terminal.PIECE, form.size - index * link_terminal.PIECE)
+            await _receiver_store_piece(token, session_id, index, form.piece(length), str(length), db)
+        await form.end()
+        if not note_link_policy.link_terminal_enabled(_global_settings_blob(db)):       # turned off meanwhile
+            raise HTTPException(status_code=404, detail="This upload is not available.")
+        try:
+            receipt = await _receiver_finish(token, session_id, request, db, via=link_terminal.VIA)
+        except HTTPException as busy:
+            if busy.status_code != 503:
+                raise
+            receipt = await _receiver_finish(token, session_id, request, db, via=link_terminal.VIA)
+    except BaseException:
+        await _receiver_drop_upload(db, receiver_id, session_id, form.size, sdir)
+        raise
+    return link_terminal.answer(200, link_terminal.received(receipt["size"], receipt["reference"], made_name))
+
+
+async def _receiver_drop_upload(db, receiver_id, session_id, size, sdir) -> None:
+    """End an anonymous upload that nobody can finish any more, at once: its reservation is given back
+    (_receiver_refund_upload: once, and never one that a finish gave back already) and its row and staged pieces are
+    removed. Where that cannot be done now (the database cannot be reached, or too many end together), the row and its
+    binding stay for the sweep, which gives the space back. The row a finish marked failed stays, as the page's does."""
+    def _end():
+        _receiver_refund_upload(db, receiver_id, session_id, size)
+        if db.query(ReceiverUploadSession.session_id).filter(
+                ReceiverUploadSession.session_id == session_id).first() is None:
+            db.query(ChunkedUploadSession).filter(
+                ChunkedUploadSession.id == session_id,
+                ChunkedUploadSession.status == 'active').delete(synchronize_session=False)
+        db.commit()
+
+    try:
+        db.rollback()
+        slot = await receiver_drop_admission.acquire()
+        try:
+            await off_loop.run_to_end_on_session(db, _end)
+        finally:
+            receiver_drop_admission.release(slot)
+    except Exception:
+        pass
+    finally:
+        shutil.rmtree(sdir, ignore_errors=True)
 
 
 @app.get("/u/{token}")

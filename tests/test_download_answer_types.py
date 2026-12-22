@@ -503,10 +503,11 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
     """The list above reads the API's modules for answers that are given a type. Outside them three answers are, a
     JSON one, the web app's manifest (JSON too, read by the browser to add the vault to a Home Screen) and the one line
     of plain text curl and wget are told. And no answer anywhere has a Content-Type written into its headers, where it would take the place
-    of the type the answer was given and stand outside the list: the header is named in two places only, the
-    middleware reading the type of an answer, and the fixed JSON refusal of a request body that is too large.
-    A third names it on a request the vault sends, not on an answer it gives: the form the single sign-on client
-    posts to an identity provider's token endpoint; and a fourth, the encrypted notice the vault posts to a
+    of the type the answer was given and stand outside the list: the header is named in three places only, the
+    middleware reading the type of an answer, and the refusal of a request body that is too large (JSON, or one line
+    of plain text to a terminal), and the reading of a form a terminal sent.
+    A fourth names it on a request the vault sends, not on an answer it gives: the form the single sign-on client
+    posts to an identity provider's token endpoint; and a fifth, the encrypted notice the vault posts to a
     browser's push service. The photo's route reads it on the request, to take a PNG only."""
     typed, named = {}, {}
     for path in sorted((ROOT / "app").rglob("*.py")):
@@ -522,10 +523,15 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
     assert named == {
         "api/api_server.py": ["response.headers.get('content-type', '')"],
         "api/profile_photos_router.py": ["request.headers.get('content-type', '')"],
-        "core/body_limit.py": ["(b'content-type', b'application/json')"],
+        "core/body_limit.py": ["(b'content-type', content_type)"],
+        "core/link_terminal.py": ["headers.get('content-type')"],
         "services/oidc_client.py": ["{'Content-Type': 'application/x-www-form-urlencoded'}"],
         "core/web_push.py": ["request.add_header('Content-Type', 'application/octet-stream')"],
     }
+    refusal = ast.parse((ROOT / "app" / "core" / "body_limit.py").read_text(encoding="utf-8"))
+    kinds = [n.value for n in ast.walk(refusal) if isinstance(n, ast.Constant) and isinstance(n.value, bytes)
+             and b"/" in n.value]
+    assert sorted(kinds) == [b"application/json", b"text/plain; charset=utf-8"]
 
 
 def test_the_two_pictures_typed_by_the_server_take_no_type_from_their_uploader():

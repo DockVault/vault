@@ -23,6 +23,7 @@ reservation given back, the session deleted: _after_the_commit) is handed off th
 that fails does before it answers (the reservation given back: _receiver_refund_upload, which writes the link's row;
 the session marked failed: fail_chunk_session). A finish into a vault waits for the vault's row while another finish
 into it holds it, from its turn to its commit, and one into a link for the link's row from the other's count.
+So does the end of an upload a terminal began and did not finish (_receiver_drop_upload).
 """
 import ast
 from pathlib import Path
@@ -46,6 +47,7 @@ STEPS = [
     (API, "_receiver_finish", "_after_the_commit", ON_SESSION),
     (API, "_receiver_finish", "_receiver_refund_upload", ON_SESSION),
     (API, "_receiver_finish", "fail_chunk_session", ON_SESSION),
+    (API, "_receiver_drop_upload", "_end", ON_SESSION),
     (API, "_complete_chunked_upload", "_assemble", ON_SESSION),
     (API, "_complete_chunked_upload", "_record", ON_SESSION),
     (API, "_complete_chunked_upload", "vault_service._remove_blobs", ON_SESSION),

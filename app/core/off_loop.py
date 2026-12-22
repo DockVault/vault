@@ -34,7 +34,8 @@ Three rules for what is run here, which every caller keeps:
   the deletion here still holding the move's slot). The route asks first on the loop, without a lock, and ends
   its transaction; only a link whose vault goes now is handed here, which happens at most once a link and is
   short (a few rows and an empty directory). Such a call holds a connection of the database pool's LOOP_RESERVE
-  while it runs;
+  while it runs. So does the end of an upload that a terminal began and did not finish (api_server's
+  _receiver_drop_upload, a few rows), of which at most two run at once, under a small admission of their own;
 - no database row lock is held across a call, nor after one that failed. A lock taken on the loop and held
   while the request waits here would let another request on the loop wait for that lock synchronously,
   stopping the loop; and a lock released only after the call would then never be released. Work that takes

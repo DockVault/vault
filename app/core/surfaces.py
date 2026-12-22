@@ -335,6 +335,7 @@ ROUTES = {
     "GET /temp-passcode-policy": USER,
     "GET /u/{token}": USER,
     "HEAD /u/{token}": USER,
+    "POST /u/{token}": USER,
     "GET /users/search": USER,
     "GET /users/{user_id}/ssh-keys": USER,
     "POST /users/{user_id}/ssh-keys": USER,

@@ -776,15 +776,16 @@ def test_every_route_that_streams_or_takes_a_form_has_an_explicit_rule():
 
 
 def test_a_limit_above_the_anonymous_one_needs_a_session_unless_the_route_checks_first():
-    """The two chunk routes read their body themselves, after the caller or the link has been
-    checked. Every other limit above 64 KiB, the JSON class's included, is for a signed-in caller
+    """The two chunk routes, and the one that takes a file from a terminal, read their body themselves, after
+    the caller or the link has been checked.
+    Every other limit above 64 KiB, the JSON class's included, is for a signed-in caller
     only, because the framework reads those bodies before the route checks anyone."""
     rules = [(template, rule) for _m, template, rule, _why in bl.ROUTE_RULES]
     rules.append(("every other route", bl.JSON))
     for template, rule in rules:
         bigger = rule.limit is None or rule.limit > bl.PUBLIC_LIMIT
         if bigger and not rule.needs_session:
-            assert rule.stream and template.endswith("/chunks/{chunk_index}"), template
+            assert rule.stream and (template.endswith("/chunks/{chunk_index}") or template == "/u/{token}"), template
     assert bl.JSON.needs_session and bl.rule_for("POST", "/groups") is bl.JSON
 
 

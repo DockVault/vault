@@ -45,6 +45,7 @@ CLASSIFIED = {
     ("app/services/vault_service.py", "VaultService.vault_dir_removal.remove"): (["shutil.rmtree"], GATE),
     ("app/api/api_server.py", "_receiver_store_piece"): (["hash_path.unlink", "tmp_path.unlink"], STAGING),
     ("app/api/api_server.py", "_receiver_finish"): (["shutil.rmtree"] * 3, STAGING),
+    ("app/api/api_server.py", "_receiver_drop_upload"): (["shutil.rmtree"], STAGING),
     ("app/api/api_server.py", "_sweep_orphaned_upload_chunks"): (["shutil.rmtree"], STAGING),
     ("app/api/api_server.py", "upload_chunk"): (["hash_path.unlink", "tmp_path.unlink"], STAGING),
     ("app/api/api_server.py", "_complete_chunked_upload"): (["shutil.rmtree"] * 2, STAGING),

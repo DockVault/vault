@@ -175,7 +175,8 @@ def test_a_protected_upload_links_page_keeps_the_message_behind_the_code(upload_
         guarded = upload_page(_owner(), secret_kind=kind)
         assert guarded["secret_kind"] == kind
         assert guarded["message"] is None, kind
-        assert set(guarded) == {"brand", "message", "secret_kind"}, "nothing else leaks past the code"
+        # "terminal" is the vault's own switch, the same for every link of it.
+        assert set(guarded) == {"brand", "message", "secret_kind", "terminal"}, "nothing else leaks past the code"
 
 
 @pytest.mark.parametrize("state", sorted(OWNER_STATES))
