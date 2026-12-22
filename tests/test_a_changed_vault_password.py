@@ -42,7 +42,8 @@ def _function(name, js=APP):
 
 PAGE = _between(APP, "const state = {", "\n};\n") + REQUESTS + "".join(_function(n) for n in (
     "loadVaultFiles", "filesSignature", "startVaultFileWatch", "stopVaultFileWatch", "refreshFilesIfChanged",
-    "coverVault", "uncoverVault", "openCoveredVault"))
+    "coverVault", "uncoverVault", "openCoveredVault")) + _between(
+    APP, "let _leavingGone = null;", "\n// ---- An open vault whose password changed")
 
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
@@ -61,6 +62,13 @@ const said = [];
 function showError(m) { said.push(m); }
 function showWarning(m) { said.push(m); }
 function showInfo() {} function showSuccess() {} function showPermissionDenied() {}
+// The sentences that stay on the page until they are closed (sayWhatIsGone).
+const toasts = [];
+function showToast(text, kind, ms) {
+    const toast = { text, stays: ms === 0, remove() { toasts.splice(toasts.indexOf(toast), 1); } };
+    toasts.push(toast);
+    return toast;
+}
 function isZkVault() { return false; }
 function updateBreadcrumb() {}
 function _retryAfterMs() { return null; }
@@ -231,10 +239,11 @@ def test_the_folder_and_the_tab_that_were_open_are_opened_again():
     state.currentFolderId = 'gone';                                 // deleted by someone else meanwhile
     const real = globalThis.fetch;
     globalThis.fetch = async (url, opts) => (url.includes('folder_id=gone')
-        ? (server.sent.push('folder'), answer(404, { detail: 'Folder not found' })) : real(url, opts));
+        ? (server.sent.push('folder'), answer(404, { detail: { reason: 'folder_gone', message: 'Folder not found' } })) : real(url, opts));
     await openCoveredVault('new');
-    out({ sent: server.sent, cover: covered().shown, drawn, clicks });""")
-    assert got == {"sent": ["folder", "new"], "cover": NEITHER, "drawn": ["plan.txt"], "clicks": [2]}
+    out({ sent: server.sent, cover: covered().shown, drawn, clicks, said, toasts: toasts.map((t) => t.text) });""")
+    assert got == {"sent": ["folder", "new"], "cover": NEITHER, "drawn": ["plan.txt"], "clicks": [2], "said": [],
+                   "toasts": ["This folder was deleted or moved, so you are back at the top of the vault."]}
 
 
 def test_what_the_vault_does_not_ask_for_covers_nothing():

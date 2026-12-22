@@ -4797,6 +4797,7 @@ function logout(how, reason) {
     // Tear down any open vault session + its watchers.
     if (state.accessCheckInterval) { clearInterval(state.accessCheckInterval); state.accessCheckInterval = null; }
     stopVaultFileWatch();
+    forgetWhatIsGone();
     state.currentVault = null;
     state.currentVaultId = null;
     state.currentFolderId = null;
@@ -16229,7 +16230,9 @@ async function loadVaultFiles(how = {}) {
         console.error('Table body not found');
         return;
     }
-    
+    const vault = state.currentVault;
+    const folder = state.currentFolderId;
+
     try {
         console.log('Loading files for vault:', state.currentVault.id, 'folder:', state.currentFolderId);
         
@@ -16241,13 +16244,13 @@ async function loadVaultFiles(how = {}) {
         
         // Build headers with vault password (NOT in URL for security)
         const headers = {};
-        const vault = state.currentVault;
         const password = how.password || state.vaultPassword;
         if (state.currentVault.has_password && password) {
             headers['X-Vault-Password'] = password;
         }
         
-        const data = await apiRequest(url, { headers, silent: !!how.refused });
+        const shown = state.unlockedVaultId === vault.id;   // a refusal of what is on screen is put in words below
+        const data = await apiRequest(url, { headers, silent: !!how.refused || shown });
         if (how.password && state.currentVault === vault) state.setVaultPassword(how.password);
 
         // Baseline for the live-change watcher, computed on the RAW server response (the
@@ -16296,16 +16299,18 @@ async function loadVaultFiles(how = {}) {
         // what to do — do NOT navigate away from here, or a wrong password ends up
         // showing an empty vault view ("accepts any password").
 
-        // 1. Folder was deleted — drop back to root and retry.
-        if (error.message && error.message.includes('Folder not found')) {
-            showError('The folder you were viewing has been deleted. Returning to vault root…');
-            state.currentFolderId = null;
-            state.currentPath = [];
-            setTimeout(() => loadVaultFiles(), 1000);
+        // 1. The folder is gone: on to the vault's top. A vault being unlocked again (openCoveredVault) lists it itself.
+        if (error.reason === 'folder_gone') {
+            if (how.uncovering) { topOfVault(); sayWhatIsGone(FOLDER_GONE); }
+            else folderIsGone(vault, folder);
             return false;
         }
 
         if (how.refused && how.refused(error)) return false;
+
+        // The vault itself was deleted, or taken from this person, while it is open here.
+        if ((error.status === 403 || error.status === 404) && state.unlockedVaultId === vault.id
+                && await leaveVaultIfGone(vault.id)) return false;
 
         // 2. Rate limiting (429)
         if (error.message && (error.message.includes('Too many') || error.message.includes('429'))) {
@@ -21795,51 +21800,16 @@ function applyVaultViewPermissions(isOwner, canWrite, canManage) {
     show(document.querySelector('[data-vault-tab="settings"]'), isOwner && canSeeSettings);
 }
 
-// Poll for access revocation while a vault is open; if the owner revokes the
-// caller's access, kick them out with an acknowledged modal.
+// Asks now and then, while a vault is open, whether this person may still open it (leaveVaultIfGone).
 function startVaultAccessWatch(vaultId) {
     if (state.accessCheckInterval) { clearInterval(state.accessCheckInterval); state.accessCheckInterval = null; }
     state.accessCheckInterval = setInterval(async () => {
         if (!state.currentVault || state.currentVault.id !== vaultId) return;
-        // Only act while the vault view is the visible section (avoid popping a
-        // revoked-modal over an unrelated page the user navigated to).
+        // Only while the vault is what the page shows.
         const view = document.getElementById('vault-view-section');
         if (!view || !view.classList.contains('active')) return;
-        try {
-            const resp = await fetch(`${API_BASE}/vaults/${vaultId}`, {
-                headers: {
-                    ...authHeaders(authToken),
-                    // This is a liveness probe, not the user opening the vault. Without the marker
-                    // a vault left open in a background tab would re-stamp its own "last viewed"
-                    // three times a minute and sit permanently at the top of that ordering.
-                    'X-Access-Check': '1',
-                }
-            });
-            if (resp.status === 403 || resp.status === 404) {
-                clearInterval(state.accessCheckInterval);
-                state.accessCheckInterval = null;
-                await showAccessRevokedModal();
-                closeVault();
-            } else if (resp.ok && state.vaultCovered) {
-                // Covered, and its password was taken off meanwhile: there is nothing left to ask for.
-                const now = await resp.json();
-                if (now && now.has_password === false && state.vaultCovered && state.currentVault
-                        && state.currentVault.id === vaultId) {
-                    state.currentVault.has_password = false;
-                    await openCoveredVault('');
-                }
-            }
-        } catch (_) { /* transient network error — try again next tick */ }
+        await leaveVaultIfGone(vaultId);
     }, 20000);
-}
-
-async function showAccessRevokedModal() {
-    try {
-        await showConfirm(
-            'Your access to this vault has been revoked. You will be taken back to the page you opened it from.',
-            'Access revoked'
-        );
-    } catch (_) { /* modal helper unavailable — fall through and just close */ }
 }
 
 // --- View persistence across page refresh ----------------------------------
@@ -22004,12 +21974,14 @@ function stopVaultFileWatch() {
     if (state.fileWatchInterval) { clearInterval(state.fileWatchInterval); state.fileWatchInterval = null; }
 }
 async function refreshFilesIfChanged() {
-    if (!state.currentVault || state.vaultCovered) return;
+    if (!state.currentVault || state.vaultCovered || _leavingGone) return;
     const view = document.getElementById('vault-view-section');
     const filesTab = document.getElementById('vault-files-tab');
     // Only poll while the Files tab of the vault view is actually showing.
     if (!view || !view.classList.contains('active')) return;
     if (!filesTab || !filesTab.classList.contains('active')) return;
+    const vault = state.currentVault;
+    const folder = state.currentFolderId;
     try {
         let url = `${API_BASE}/vaults/${state.currentVault.id}/files`;
         if (state.currentFolderId) url += `?folder_id=${state.currentFolderId}`;
@@ -22020,6 +21992,12 @@ async function refreshFilesIfChanged() {
         // Refused for the password, the vault is covered and this watch ends (coverVault): sent again every few
         // seconds, the old password would lock the person out of the vault in half a minute.
         const resp = await fetchFromVault(url, { headers });
+        if (resp.status === 403 || resp.status === 404) {
+            const why = await resp.json();
+            if (why && why.detail && why.detail.reason === 'folder_gone') folderIsGone(vault, folder);
+            else await leaveVaultIfGone(vault.id);
+            return;
+        }
         if (!resp.ok) return;
         const data = await resp.json();
         const sig = filesSignature(data.items);
@@ -22028,6 +22006,83 @@ async function refreshFilesIfChanged() {
         }
         state.lastFilesSignature = sig;
     } catch (_) { /* transient — retry next tick */ }
+}
+
+// ---- An open vault, or folder, that is gone --------------------------------------------------------------------
+// Somebody else deleted what is on screen, moved it away, or took it from this person. The page goes to where there is
+// something to show and says in one sentence what happened, and the sentence stays until it is closed: the person may
+// be away. While a dialog is open the page says it and waits until the dialog is closed, so nothing typed in it is lost.
+
+let _leavingGone = null;   // the timer that waits for the dialog to close, or null
+let _goneToast = null;     // the sentence, while it is on the page
+
+const FOLDER_GONE = 'This folder was deleted or moved, so you are back at the top of the vault.';
+
+function sayWhatIsGone(sentence) {
+    if (_goneToast) _goneToast.remove();
+    _goneToast = showToast(sentence, 'warning', 0);
+}
+
+// ``said``: the sentence when the page leaves at once; ``waits``: the one while a dialog holds it back. ``here()``:
+// whether what is gone is still what the page shows; ``go()``: leaves it.
+function leaveWhatIsGone(said, waits, here, go) {
+    if (_leavingGone || !here()) return;
+    const dialogOpen = () => !!(window.Dialogs && window.Dialogs.top());
+    if (!dialogOpen()) { sayWhatIsGone(said); go(); return; }
+    sayWhatIsGone(waits);
+    _leavingGone = setInterval(() => {
+        if (here() && dialogOpen()) return;
+        forgetWhatIsGone();
+        if (here()) { sayWhatIsGone(said); go(); }
+    }, 300);
+}
+
+// Signed out: neither the wait nor the sentence is the next person's.
+function forgetWhatIsGone() {
+    if (_leavingGone) clearInterval(_leavingGone);
+    _leavingGone = null;
+    if (_goneToast) _goneToast.remove();
+    _goneToast = null;
+}
+
+function topOfVault() {
+    state.currentFolderId = null;
+    state.currentPath = [];
+}
+
+function folderIsGone(vault, folder) {
+    leaveWhatIsGone(FOLDER_GONE,
+        'This folder was deleted or moved. When you close this window you go back to the top of the vault.',
+        () => state.currentVault === vault && !!folder && state.currentFolderId === folder,
+        () => { topOfVault(); saveNavState(); loadVaultFiles(); });
+}
+
+// Asks whether this person may still open the vault that is open here, and leaves it when they may not. True when
+// there is nothing more to say: the vault is being left, or was already.
+async function leaveVaultIfGone(vaultId) {
+    if (_leavingGone) return true;
+    const here = () => !!state.currentVault && state.currentVault.id === vaultId;
+    let resp;
+    try {
+        // 'X-Access-Check': nobody opens the vault with this. Without it a vault left open in a background tab would
+        // stamp its own "last viewed" three times a minute and stay at the top of that ordering.
+        resp = await fetch(`${API_BASE}/vaults/${vaultId}`,
+            { headers: { ...authHeaders(authToken), 'X-Access-Check': '1' } });
+        if (!here()) return true;
+        if (resp.ok && state.vaultCovered) {
+            // Covered, and its password was taken off meanwhile: there is nothing left to ask for.
+            const now = await resp.json();
+            if (now && now.has_password === false && state.vaultCovered && here()) {
+                state.currentVault.has_password = false;
+                await openCoveredVault('');
+            }
+        }
+    } catch (_) { return false; }   // the network: asked again later
+    if (resp.status !== 403 && resp.status !== 404) return false;
+    const said = resp.status === 404 ? 'The vault you had open was deleted.'
+        : 'You no longer have access to the vault you had open.';
+    leaveWhatIsGone(said, `${said} It closes when you close this window.`, here, closeVault);
+    return true;
 }
 
 // ---- An open vault whose password changed ----------------------------------------------------------------------

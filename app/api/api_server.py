@@ -88,7 +88,7 @@ from app.services.auth_service import AuthService, InvalidCredentialsError, Acco
 from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
 from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, DestinationGoneError, _name_match_filter, is_refundable_serve_failure
-from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope
+from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
 from app.core.id_scope import id_in_scope
 from sqlalchemy.exc import IntegrityError
 from app.services.audit_logger import AuditLogger
@@ -27369,6 +27369,25 @@ def _shared_from(db, viewer, file_ids) -> dict:
             for item, name in rows}
 
 
+def _listed_folder(db, principal, vault_id, folder_id: Optional[str]) -> Optional[uuid.UUID]:
+    """The id of the folder a listing asks for; None for the vault's top. A folder that is not in this vault (deleted,
+    or moved to another one) is a 404 with a reason: an empty list would say that its files are gone and the folder
+    still there. A folder outside what a temporary credential or a share may see gets the same answer, word for word:
+    any other would tell that it exists."""
+    if not folder_id:
+        return None
+    try:
+        found = uuid.UUID(folder_id)
+    except ValueError:
+        found = None
+    if (found is None
+            or not db.query(Folder.id).filter(Folder.id == found, Folder.vault_id == vault_id).first()
+            or not folder_is_navigable(db, principal, vault_id, found)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
+                            detail={"reason": "folder_gone", "message": "Folder not found"})
+    return found
+
+
 @app.get("/vaults/{vault_id}/files")
 @require_endpoint_permission("FILE_VIEW")
 @require_vault_cap("vault.see_files")
@@ -27399,9 +27418,8 @@ async def list_vault_files(
         vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
                                                              require_password=True, allow_share=True)
 
-        # Parse folder_id if provided
-        folder_uuid = uuid.UUID(folder_id) if folder_id else None
-        
+        folder_uuid = _listed_folder(db, current_user, vault_id, folder_id)
+
         # Query folders in this location
         folder_query = db.query(Folder).filter(Folder.vault_id == vault_id)
         if folder_uuid:
@@ -27583,6 +27601,8 @@ async def list_vault_files(
         
         return create_cached_response(response_data, response_hash)
         
+    except HTTPException:
+        raise   # _listed_folder's own answer
     except RateLimitExceededError as e:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
