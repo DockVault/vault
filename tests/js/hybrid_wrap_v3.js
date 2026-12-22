@@ -584,9 +584,11 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         };
         const opening = (one, mine) => one.openWrapV3('direct', wrap.wrapped,
             { ...right, suiteId: wrap.suiteId, privateKey: mine });
+        // A seed's key fails at its exchange: where an engine refuses a key without its point the page has a second
+        // way to load one, so a failure there is no failure in every engine.
         out['left by a failed step'] = {
             "a seed's P-384 half": await broken(one => one.hybridKeyFromSeed(marked(indexOf('member')), null),
-                { at: 'importKey', seedToo: true }),
+                { at: 'deriveBits', seedToo: true }),
             "an opening's agreement": await broken(opening, { at: 'importKey' }),
             "an opening's ML-KEM": await broken(opening, { at: 'decapsulate', inLibrary: true }),
             "a seal's ML-KEM": await broken(one => one.sealWrapV3('direct', key, { ...right, recipientPublicKey }),
