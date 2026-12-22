@@ -11,6 +11,7 @@ Each of these turns a test here red (mutations of static/js/ecc_crypto.js):
   * hand a wrap of version 2 to the earlier reader;
   * answer a suite this build has with WRAP_UNSUPPORTED;
   * decode the wrap before its length is checked;
+  * take a second base64 spelling of a wrap;
   * leave out the comparison of a team's keys with the ones the server lists, or of the classical key's encoding;
   * answer CRYPTO_UNAVAILABLE with WRAP_FAILED;
   * give the version-3 key where the two wraps of an epoch differ;

@@ -1062,7 +1062,8 @@ expects. It reads in this order; the first failure decides the answer:
 4. **The rest of the header and the length.** The eight bytes are not the rebuilt header, or the length is
    outside the suite's bounds: `WRAP_INVALID`. For the team private-key wrap, step 1 decodes the first
    bytes alone, as the amendment requires, and the 8,192-byte ceiling is checked on the encoded length
-   before the rest is decoded, as version 2 does.
+   before the rest is decoded, as version 2 does. Text that is not canonical base64 (standard alphabet,
+   padded, no whitespace, spare bits zero) is `WRAP_INVALID` too, so one wrap has one spelling.
 5. **The KEM output.** The one-time P-384 point is not 97 bytes beginning with `0x04`, is not on the
    curve, or is the point at infinity: `WRAP_INVALID`.
 6. **The context.** An id that is not a UUID, a generation or epoch outside its range, a value of the

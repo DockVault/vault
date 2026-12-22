@@ -1676,8 +1676,9 @@ class ECCCryptoLibrary {
             this._fail(listed && listed.usable ? E.WRAP_INVALID : E.WRAP_UNSUPPORTED, W + '.suite');
         }
         // 4. The rest of the header and the length, the longest on the encoded text before the rest is decoded.
+        // One wrap has one spelling: the bits its last character has to spare are zero.
         if (!this._sameBytes(head.subarray(0, 8), wrap.header) || encoded.length > 4 * Math.ceil(wrap.most / 3)
-            || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+            || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$/.test(encoded)) {
             this._fail(E.WRAP_INVALID, W + '.header-and-length');
         }
         const bytes = new Uint8Array(this._base64ToArrayBuffer(encoded));

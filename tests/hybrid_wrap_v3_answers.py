@@ -47,6 +47,7 @@ FORMS = {
     "a line break after it": "WRAP_INVALID @ openWrapV3.header-and-length",
     "a line break in it": "WRAP_INVALID @ openWrapV3.header-and-length",
     "base64url": "WRAP_INVALID @ openWrapV3.header-and-length",
+    "a bit set that no byte holds": "WRAP_INVALID @ openWrapV3.header-and-length",
     "a row with no suite": "WRAP_INVALID @ openWrapV3.suite",
     "a row with a number for a suite": "WRAP_INVALID @ openWrapV3.suite",
     "a row with a suite in capitals": "WRAP_INVALID @ openWrapV3.suite",

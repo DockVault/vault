@@ -174,6 +174,7 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         const direct = VECTORS.cases.find(c => c.kind === 'direct');
         const { options } = await call(direct);
         const good = b64(hex(direct.wrap));
+        const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
         const open = (wrapped, change) => settle(() => lib.openWrapV3('direct', wrapped, { ...options, ...change }));
         const longest = new Uint8Array(3 << 20);
         longest.set(hex(direct.wrap).subarray(0, 8));
@@ -191,6 +192,8 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             'a line break after it': await open(good + '\n'),
             'a line break in it': await open(good.slice(0, 76) + '\n' + good.slice(76)),
             'base64url': await open(good.replace(/\+/g, '-').replace(/\//g, '_')),
+            'a bit set that no byte holds': await open(
+                good.replace(/.=$/, last => ALPHABET[ALPHABET.indexOf(last[0]) + 1] + '=')),
             'a row with no suite': await open(good, { suiteId: undefined }),
             'a row with a number for a suite': await open(good, { suiteId: 0x0204 }),
             'a row with a suite in capitals': await open(good, { suiteId: '0X0204' }),
