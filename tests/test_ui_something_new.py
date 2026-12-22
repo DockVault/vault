@@ -21,7 +21,7 @@ from test_ui_rooms import (NUMBER, _channel, _ok, _open_rooms, _pair, _signed_in
 
 pytestmark = pytest.mark.ui
 
-LINE = "#toast-container .toast-news"
+LINE = "#toast-container .toast-news"      # goes by itself after a while: that none is there is asked at once
 CHATS = "#nav-chats-count"
 # The window has lost the keys (another window is in front): a driven page always says it has them.
 BEHIND = "(on) => { document.hasFocus = () => !on; if (!on) window.dispatchEvent(new Event('focus')); }"
@@ -61,7 +61,7 @@ def test_a_line_about_a_channel_names_it_and_opens_it(page: Page, people, errors
     line.locator(".toast-open").click()
     expect(page.locator("#rooms-section .chat-text", has_text="the second draft")).to_be_visible(timeout=10000)
     expect(page.locator(".rooms-channel-title")).to_have_text("Plans")
-    expect(line).to_have_count(0)
+    expect(line).to_have_count(0, timeout=1000)
     expect(page.locator(NUMBER)).to_be_hidden(timeout=5000)
     assert errors == []
 
@@ -74,14 +74,14 @@ def test_a_slow_answer_still_tells_and_a_new_name_does_not(page: Page, people, e
     line = page.locator(LINE)
     _ok(ada.patch(f"/chat/conversations/{group}", json={"title": "Tides and winds"}))
     page.wait_for_timeout(2500)
-    expect(line).to_have_count(0)
+    assert line.count() == 0
     _slowly(page, "/chat/conversations")
     _write(ada, cid, "second")
     expect(line).to_have_text(re.compile(f"Chats.*New message from {ada_u['_username']}"), timeout=10000)
     expect(page.locator(CHATS)).to_have_text("1")
     line.locator(".toast-open").click()
     expect(page.locator("#chats-section .chat-text", has_text="second")).to_be_visible(timeout=15000)
-    expect(line).to_have_count(0)
+    expect(line).to_have_count(0, timeout=1000)
     page.unroute_all(behavior="ignoreErrors")           # an answer still held as the page closes
     assert errors == []
 
@@ -111,7 +111,7 @@ def test_a_muted_channel_is_in_no_number_and_tells_nothing(page: Page, people, e
     page.wait_for_timeout(3500)
     for tab in (page, other):
         expect(tab.locator(NUMBER)).to_be_hidden()
-        expect(tab.locator(LINE)).to_have_count(0)
+        assert tab.locator(LINE).count() == 0
     page.locator(f'.rooms-channel-item[data-channel="{plans}"]').click()
     mute.click()
     expect(mute).to_have_text("Mute")
@@ -127,7 +127,7 @@ def test_muting_in_one_tab_takes_the_number_away_in_the_other(page: Page, people
     expect(page.locator(LINE)).to_have_count(1)
     _ok(bob.patch(f"/chat/conversations/{cid}", json={"muted": True}))
     expect(page.locator(CHATS)).to_be_hidden(timeout=5000)
-    expect(page.locator(LINE)).to_have_count(0)
+    expect(page.locator(LINE)).to_have_count(0, timeout=1000)
     assert errors == []
 
 
@@ -148,7 +148,7 @@ def test_behind_another_window_nothing_is_read_and_the_line_waits(page: Page, pe
     assert unread == [1]
     page.evaluate(BEHIND, False)
     expect(page.locator(CHATS)).to_be_hidden(timeout=5000)
-    expect(page.locator(LINE)).to_have_count(0)
+    expect(page.locator(LINE)).to_have_count(0, timeout=1000)
     assert errors == []
 
 
@@ -193,11 +193,22 @@ def test_the_bell_tells_says_its_number_and_follows_another_tab(page: Page, admi
     other.goto("/")
     expect(other.locator("#notif-badge")).to_have_text("1", timeout=15000)
     other.wait_for_timeout(2500)
-    expect(other.locator(LINE)).to_have_count(0)        # what waited at the sign-in is counted, not told
+    assert other.locator(LINE).count() == 0        # what waited at the sign-in is counted, not told
     other.locator("#notif-btn").click()
     other.locator("#notif-mark-all").click()
     expect(page.locator("#notif-badge")).to_be_hidden(timeout=5000)
-    expect(page.locator(LINE)).to_have_count(0)
+    expect(page.locator(LINE)).to_have_count(0, timeout=1000)
     expect(bell).to_have_attribute("aria-label", "Notifications")
     other.close()
+    # Several at once: one line, which opens the bell.
+    page.evaluate("""() => {
+        const later = new Date(Date.now() + 60000).toISOString();
+        notifItems = ['a', 'b'].map((id) => ({ id, type: 'info', title: id, is_read: false, created_at: later }));
+        notifUnread = 2;
+        tellNewNotifications();
+    }""")
+    expect(page.locator(LINE)).to_contain_text("2 new notifications")
+    page.locator(LINE).locator(".toast-open").click()
+    page.wait_for_timeout(500)
+    expect(page.locator("#notif-menu")).to_have_class(re.compile(r"\bactive\b"))
     assert errors == []

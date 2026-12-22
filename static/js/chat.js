@@ -42,6 +42,8 @@
         activeId: null,          // the conversation open on the page
         views: new Set(),
         listTimer: null,
+        listAsked: 0,        // how often the list was asked for, and the ask whose answer it shows
+        listShown: 0,
         search: '',
         searchSeq: 0,
         people: [],
@@ -224,6 +226,7 @@
         const away = S.away;
         S.away = false;
         if (!window.Live) return;
+        before.forEach((c, id) => { if (!S.byId.has(id)) window.Live.seen(`chat:${id}`); });      // no longer in it
         let grown = 0;
         const which = [];
         S.conversations.forEach((c) => {
@@ -241,14 +244,14 @@
             window.Live.news({ key: `chat:${c.id}`, title: 'Chats', text,
                                open: () => { want(c.id); navigateToSection('chats'); } });
         });
-        window.Live.chime();
+        window.Live.chime({ noticed: true });
     }
 
     // A conversation as one route answers it. Only the list's answer carries the last message and the unread count
     // (the others send null and 0), so those are kept from the list until it is read again.
     function putConversation(c) {
         if (!c) return;
-        // A secure room's channel is on the Rooms page only, and there only while it is the one open.
+        // A secure room's channel is on the Rooms page only, and known here once it was opened there.
         if (c.room_id && !S.channels.has(String(c.id))) return;
         if (S.channels.has(String(c.id))) {
             const was = S.channels.get(String(c.id));
@@ -303,8 +306,11 @@
     }
 
     async function loadConversations() {
+        const asked = ++S.listAsked;
         try {
             const out = await api('/chat/conversations');
+            if (asked < S.listShown) return;             // a later answer came first
+            S.listShown = asked;
             S.invitations = out.invitations || [];
             setConversations(out.conversations || []);
         } catch (e) {
@@ -466,7 +472,7 @@
             } catch (e) {
                 if (e && e.status === 404) {
                     forget(id);
-                    if (known && !mine && !inRoom) tellGroup(known, 'You are no longer in');
+                    if (known && !mine && !inRoom && !known.muted) tellGroup(known, 'You are no longer in');
                 }
             }
             if (!inRoom) refreshListSoon();

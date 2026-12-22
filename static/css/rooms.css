@@ -129,10 +129,13 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 
 .rooms-modal .modal-body { display: flex; flex-direction: column; gap: 10px; }
 .rooms-modal .modal-body > p { margin: 0; }
+.help-more.rooms-pick-why[open] > summary { display: inline; }      /* it stays over the reasons, and shuts them again */
 .rooms-pick-list { margin: 6px 0 0; padding-left: 20px; }
 .rooms-pick-list li { margin: 2px 0; }
 .rooms-pick { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; margin: 12px 0; }
 .rooms-pick-row { display: flex; align-items: center; gap: 8px; }
+.rooms-pick-row > input { flex: none; }
+.rooms-pick-row > span { min-width: 0; overflow-wrap: anywhere; }      /* a long address is read whole */
 
 .rooms-invite-status { margin: 8px 0; }
 

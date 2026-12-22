@@ -227,15 +227,16 @@
     let someone = false;        // signed in
     function front() { hold(FRONT, someone && inFront()); }
 
-    async function chime() {
+    // ``noticed``: a notice of the browser's tells of it too (a message), with the system's own sound, when no page of
+    // the person's is in front.
+    async function chime({ noticed = false } = {}) {
         if (!soundOn()) return;
         // The tab can make a sound: the person has pressed something in it.
         if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
         const audio = window.Sounds && window.Sounds.context();
         if (!audio || audio.state !== 'running') return;
         const here = inFront();
-        // A notice of the browser's comes with the system's own sound, and is sent when no page is in front.
-        if (!here && window.Push && window.Push.on()) return;
+        if (noticed && !here && window.Push && window.Push.on()) return;
         if (!here) await new Promise((done) => { setTimeout(done, NOT_IN_FRONT_MS); });
         if (!navigator.locks) { if (!held(Array.from(mine.keys()), here)) play(); return; }
         try {

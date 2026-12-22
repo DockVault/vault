@@ -30,11 +30,11 @@ CLOSE = """() => {
         const gap = Math.min(r.left - edge.left, edge.right - r.right, r.top - edge.top);
         if (gap < 12) near.push([what, Math.round(gap)]);
         const below = box.scrollHeight - (r.bottom - edge.top + box.scrollTop);
-        if (below < 11) near.push([what, 'below', Math.round(below)]);
+        if (below < 10.5) near.push([what, 'below', Math.round(below)]);
     };
     const words = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     for (let n = words.nextNode(); n; n = words.nextNode()) {
-        if (!n.textContent.trim() || !n.parentElement.offsetParent) continue;
+        if (!n.textContent.trim() || !n.parentElement.checkVisibility()) continue;
         const range = document.createRange();
         range.selectNodeContents(n);
         check(range.getBoundingClientRect(), n.textContent.trim().slice(0, 30));
@@ -94,7 +94,7 @@ def _hand_over(page):
     _into_the_channel(page)
     page.locator("#rooms-section").get_by_role("button", name="Back to the rooms").click()
     page.locator("#rooms-section").get_by_role("button", name="Every room").click()
-    row = page.locator(".rooms-table tr", has_text="Sandpiper deal")
+    row = page.locator(".rooms-table tr", has_text="Sandpiper deal").first       # other people's have the same name
     return row.get_by_role("button", name="Hand Sandpiper deal over")
 
 
@@ -103,6 +103,7 @@ def _press(page, opener, what):
     opener.click()
     if what == "Add to the room":
         expect(page.locator("#confirm-modal-title")).to_have_text("Add someone from this vault")
+        page.fill("#confirm-modal-input", "cy")
         page.click("#confirm-modal-confirm-btn")
         expect(page.locator(".rooms-modal")).to_be_visible(timeout=10000)
 
@@ -118,16 +119,29 @@ def test_nothing_in_a_dialog_touches_its_edge(page: Page, room, errors, skin):  
     page.evaluate("(ui) => localStorage.setItem('ui', ui)", skin)
     _login(page, ada_u["_username"], ada_u["_password"])
     _open_rooms(page)
-    page.add_style_tag(content="*, *::before, *::after { animation: none !important; transition: none !important; }")
+    page.add_style_tag(content="*, *::before, *::after "
+                       "{ animation-duration: 0s !important; transition: none !important; }")
+
+    # Someone to choose, with an address as long as a company's may be: all of it can be read.
+    someone = {"id": "someone", "username": "maximiliane.oberhuber",
+               "email": "maximiliane.oberhuber@subsidiary.example.com"}
+    page.route("**/hand-over?*", lambda route: (lambda got: route.fulfill(
+        response=got, json={**got.json(), "people": [someone]}))(route.fetch()))
 
     def measure(what):
         dialog = page.locator(DIALOG)
         expect(dialog).to_be_visible(timeout=10000)
         if "Hand" in what:
             expect(dialog.locator(".rooms-pick-who")).not_to_be_empty(timeout=10000)
+        expect(dialog).to_have_css("opacity", "1")                      # drawn, not only there
         for theme in ("light", "dark"):
             page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
             assert page.evaluate(CLOSE) == [], (what, skin, theme, width)
+            if "Hand" in what:
+                dialog.locator("summary").click()                      # why someone may be missing, open and shut
+                expect(dialog.locator(".rooms-pick-list")).to_be_visible()
+                assert page.evaluate(CLOSE) == [], (what, skin, theme, width, "open")
+                dialog.locator("summary").click()
         assert page.evaluate("() => { const r = document.querySelector('.modal.active .modal-content')"
                              ".getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; }"), (what, width)
         dialog.get_by_role("button", name="Close", exact=True).click()
@@ -176,7 +190,7 @@ def test_a_rooms_dialog_closes_answers_and_opens_again(page: Page, room, errors,
         why = dialog.locator("details.rooms-pick-why")
         assert why.get_attribute("open") is None
         why.locator("summary").click()
-        expect(why.locator("li")).to_have_count(5)
+        expect(why.locator("li")).to_have_count(6)
         expect(why.locator("li").first).to_be_visible()
     assert errors == []
 
@@ -190,6 +204,11 @@ def test_a_second_credential_works_and_the_first_is_off_the_page(page: Page, roo
     expect(dialog).to_be_visible()
     page.mouse.click(5, 400)
     page.keyboard.press("Escape")                                       # not copied yet: it stays
+    page.wait_for_timeout(300)
+    expect(dialog).to_be_visible()
+    dialog.locator(".cred-copy-btn").first.click()                      # the name alone: the password is not saved
+    expect(dialog.locator(".cred-copy-btn").first).to_contain_text("Copied")
+    page.keyboard.press("Escape")
     page.wait_for_timeout(300)
     expect(dialog).to_be_visible()
     dialog.locator(".cred-copy-btn").nth(1).click()

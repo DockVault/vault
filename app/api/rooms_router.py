@@ -277,24 +277,29 @@ def change_room(room_id: str, body: RoomChange, request: Request, current_user: 
     """Rename the room or set its guest maximum (its admins)."""
     _ready(current_user)
     _charge(current_user, rooms.CHANGE_LIMIT)
+    maximum = body.guest_maximum
+    changed = False
     try:
+        if body.name is None and maximum is None:
+            raise rooms.RoomError(400, "Nothing to change.")
+        if isinstance(maximum, (bool, str)) and maximum != "plan":
+            raise rooms.RoomError(400, "The guest maximum is a number, or \"plan\".")
         if body.name is not None:
             room = rooms.rename(db, current_user, room_id, body.name)
+            changed = True
             _audit(db, request, current_user, "room_renamed", resource_id=room.id)
-        if body.guest_maximum is not None:
-            if body.guest_maximum == "plan":
-                maximum = None
-            elif isinstance(body.guest_maximum, int) and not isinstance(body.guest_maximum, bool):
-                maximum = body.guest_maximum
-            else:
-                raise rooms.RoomError(400, "The guest maximum is a number, or \"plan\".")
+        if maximum is not None:
+            maximum = None if maximum == "plan" else maximum
             room = rooms.set_guest_maximum(db, current_user, room_id, maximum)
+            changed = True
             _audit(db, request, current_user, "room_guest_maximum_changed", resource_id=room.id,
                    details={"maximum": maximum})
-        _nudge_room(db, room_id)
         return _view(db, current_user, room_id)
     except rooms.RoomError as exc:
         _raise(exc)
+    finally:
+        if changed:                    # a new name too when the number sent with it was refused
+            _nudge_room(db, room_id)
 
 
 class RoomLife(BaseModel):
@@ -783,7 +788,7 @@ def set_second_factor(room_id: str, body: SecondFactorRule, request: Request,
     _audit(db, request, current_user, "room_second_factor_changed", resource_id=room.id,
            details={"required": bool(body.required), "without_factor": without})
     # Sessions without a second factor too: a new rule turns them away, and their pages must let the room go.
-    _nudge_room(db, room.id, second_factor=False)
+    _nudge_room(db, room.id, second_factor=False if body.required else None)
     return {"required": bool(room.require_second_factor), "without_factor": without}
 
 

@@ -2818,6 +2818,36 @@ def test_every_change_of_a_room_reaches_the_open_pages_of_its_people(deal, monke
         del sent[:]
         routes.delete_room(str(second), request, current_user=_signed(db, w.ada), db=db)
     assert _members_told(sent, general) == inside
+    # One that asks for a second factor: its erasing reaches only the sign-ins that have one.
+    third = _room(w, name="Third")
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada), third, True)
+        R.close(db, _signed(db, w.ada), third)
+    del sent[:]
+    with w.factory() as db:
+        routes.delete_room(str(third), request, current_user=_signed(db, w.ada), db=db)
+    assert sent and not any(_reach(sent, w.ada)[0])
+
+
+def test_a_change_of_a_room_that_changes_nothing_or_is_refused_is_told_to_nobody(deal, monkeypatch):
+    """A change with nothing in it is refused before anyone is told, whoever sends it. A new name is told also when the
+    guest maximum sent with it is refused; one that is not a number refuses both. Mutations: the empty change let
+    through; the telling left to the end of both: caught."""
+    from fastapi import HTTPException
+    w = deal
+    routes, request = _quiet_routes(monkeypatch)
+    sent = _frames(monkeypatch)
+    out = _person(w, "nobody")
+
+    def refused(who, **body):
+        del sent[:]
+        with w.factory() as db, pytest.raises(HTTPException) as e:
+            routes.change_room(str(w.rid), routes.RoomChange(**body), request, current_user=_signed(db, who), db=db)
+        return e.value.status_code, bool(sent)
+    assert refused(out) == refused(w.ada) == (400, False)
+    assert refused(out, name="Theirs") == (404, False)
+    assert refused(w.ada, name="Renamed", guest_maximum="many") == (400, False)
+    assert refused(w.ada, name="Renamed", guest_maximum=-1) == (400, True)
 
 
 def test_who_joins_with_an_invitation_is_told_to_the_room_as_their_own_doing(deal, monkeypatch):
@@ -3799,13 +3829,12 @@ def test_a_vault_administrator_hands_a_room_over_and_reads_nothing_of_it(deal, m
         # see how many are, never who.
         listed = R.hand_over_people(db, _me(db, sam), w.rid)
         people = listed["people"]
-        assert [p["username"] for p in people] == ["bob", "cara"] and listed["left_out"] is False
+        assert [p["username"] for p in people] == ["bob", "cara"]
         assert {key for p in people for key in p} == {"id", "username", "email"}
         assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "CA")["people"]] == ["cara"]
         assert [p["username"] for p in R.hand_over_people(db, _me(db, sam), w.rid, "bob@vault")["people"]] == ["bob"]
         for wild in ("%", "_ara"):
-            assert R.hand_over_people(db, _me(db, sam), w.rid, wild) == {"people": [], "left_out": False,
-                                                                          "cut_short": False}
+            assert R.hand_over_people(db, _me(db, sam), w.rid, wild) == {"people": [], "cut_short": False}
         room, target, before = R.hand_over(db, _me(db, sam), w.rid, cara)
         assert (room.id, target.id, before) == (w.rid, cara, None)
     assert _role(w, w.rid, cara) == (R.ADMIN, False)
@@ -4321,17 +4350,16 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     _aged(w, *wanted)
     with w.factory() as db:
         listed = R.hand_over_people(db, _me(db, sam), w.rid)
-        assert [p["username"] for p in listed["people"]] == ["zz1", "zz2"] and listed["left_out"] is True
+        assert [p["username"] for p in listed["people"]] == ["zz1", "zz2"]
         assert listed["cut_short"] is False
         assert R.hand_over_people(db, _me(db, sam), w.rid, "zz") == {
             "people": [{"id": str(wanted[0]), "username": "zz1", "email": "zz1@vault.example"},
                        {"id": str(wanted[1]), "username": "zz2", "email": "zz2@vault.example"}],
-            "left_out": False, "cut_short": False}
-        assert R.hand_over_people(db, _me(db, sam), w.rid, "a0") == {"people": [], "left_out": True,
-                                                                      "cut_short": False}
+            "cut_short": False}
+        assert R.hand_over_people(db, _me(db, sam), w.rid, "a0") == {"people": [], "cut_short": False}
     monkeypatch.setattr(R, "HAND_OVER_SCANNED", 6)          # stopped before it reached anyone it may list
     with w.factory() as db:
-        assert R.hand_over_people(db, _me(db, sam), w.rid) == {"people": [], "left_out": True, "cut_short": True}
+        assert R.hand_over_people(db, _me(db, sam), w.rid) == {"people": [], "cut_short": True}
     for cap, short in ((9, True), (10, False)):             # "a0" matches ten: one still unread, or none
         monkeypatch.setattr(R, "HAND_OVER_SCANNED", cap)
         with w.factory() as db:
@@ -4346,13 +4374,14 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     with w.factory() as db:
         answer = routes.hand_over_people(str(w.rid), "zz", current_user=_me(db, sam), db=db)
     assert answer["who"] == R.HAND_OVER_WHO == "Only people you could not sign in as are listed."
-    assert answer["missing"] == list(R.HAND_OVER_MISSING) and answer["left_out"] is False and len(answer["people"]) == 2
+    assert answer["missing"] == list(R.HAND_OVER_MISSING) and len(answer["people"]) == 2
     assert answer["narrow"] == R.HAND_OVER_NARROW and answer["cut_short"] is False
     assert "type more of a name" in R.HAND_OVER_NARROW
     assert charged == [(sam, R.CHANGE_LIMIT)]
     # Its reasons are the rule's: changes by anyone else (not only an administrator), and those the picker never reads:
     # administrators, inactive accounts, accounts from outside and the room's own admins. None names a person.
-    age, password, sign_in, waiting, others = R.HAND_OVER_MISSING
+    most, age, password, sign_in, waiting, others = R.HAND_OVER_MISSING
+    assert "At most 20 people are listed" in most and "is not recorded" in age
     assert "less than 14 days old" in age and "less than 14 days ago" in password
     assert "Someone else set their password" in password and "Someone else changed their sign-in" in sign_in
     assert "linked it to a provider" in sign_in and "reset link someone else made" in waiting

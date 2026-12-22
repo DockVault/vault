@@ -87,11 +87,36 @@ def test_a_message_makes_one_sound_in_one_of_two_tabs(page: Page, people, errors
     assert errors == []
 
 
+# Both tabs hear of it at once, the one behind a moment sooner; its look at the other tabs takes long.
+SLOW_LOOK = """() => {
+    const query = navigator.locks.query.bind(navigator.locks);
+    navigator.locks.query = async () => { await new Promise((done) => setTimeout(done, 1000)); return query(); };
+}"""
+AT = "(at) => { setTimeout(() => window.Live.chime(), at - Date.now()); }"
+
+
+def test_a_tab_behind_never_keeps_the_one_in_front_silent(page: Page, people, errors):  # noqa: F811
+    _ada, _bob, _ada_u, bob_u, _cid = _two(people)
+    _listening(page, bob_u)
+    other = _second_tab(page)
+    page.evaluate(BEHIND, True)
+    other.evaluate(BEHIND, False)
+    page.evaluate(SLOW_LOOK)
+    at = page.evaluate("() => Date.now()") + 1000
+    page.evaluate(AT, at)
+    other.evaluate(AT, at + 20)
+    page.wait_for_timeout(3000)
+    assert (_heard(page), _heard(other)) == ([], ["message"])
+    other.close()
+    assert errors == []
+
+
 def test_ten_messages_in_a_moment_make_one_sound(page: Page, people, errors):  # noqa: F811
     ada, _bob, bob_u, room = _pair(people, "Teal deal")
     _listening(page, bob_u)
     for i in range(10):
         _write(ada, room["general_id"], f"line {i}")
+        page.wait_for_timeout(120)                  # over more than one look at the numbers
     expect(page.locator(NUMBER)).to_have_text("10", timeout=8000)
     page.wait_for_timeout(1000)
     assert _heard(page) == ["message"]
@@ -179,6 +204,10 @@ def test_a_page_behind_leaves_the_sound_to_the_notice(page: Page, people, errors
     _listening(page, bob_u)
     page.evaluate("() => { window.Push.on = () => true; }")
     page.evaluate(BEHIND, True)
+    _ok(ada.post("/contacts/requests", json={"username": bob_u["_username"]}), 202)      # no notice tells of it
+    page.wait_for_function("() => window.__cues.length === 1", timeout=5000)
+    assert _heard(page) == ["message"]
+    page.wait_for_timeout(3000)
     _write(ada, cid, "a notice says it")
     expect(page.locator(CHATS)).to_be_visible(timeout=5000)
     page.wait_for_timeout(1000)

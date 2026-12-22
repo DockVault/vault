@@ -7638,12 +7638,13 @@ function showTempCredsModal(creds) {
 
     // A read-only field + working Copy button (the old copy was broken by a
     // duplicate copyToClipboard, and double-click selected stray whitespace).
-    const field = (label, value) => `
+    // ``once``: shown here and never again.
+    const field = (label, value, once) => `
         <div class="cred-field">
             <span class="cred-field-label">${label}</span>
             <div class="cred-field-row">
                 <input class="cred-field-input mono" type="text" readonly value="${escapeHtml(value)}">
-                <button class="btn btn-sm btn-secondary cred-copy-btn" type="button" data-copy="${escapeHtml(value)}">${iconSvg('copy', 'icon-sm')} Copy</button>
+                <button class="btn btn-sm btn-secondary cred-copy-btn" type="button"${once ? ' data-once' : ''} data-copy="${escapeHtml(value)}">${iconSvg('copy', 'icon-sm')} Copy</button>
             </div>
         </div>`;
 
@@ -7661,7 +7662,7 @@ function showTempCredsModal(creds) {
     const passcodesHtml = hasPasscodes
         ? creds.passcodes.map(p => {
             const nm = (_tcVaultObjs[p.vault_id] || {}).name || p.vault_id || 'vault';
-            return field(`Vault passcode — ${escapeHtml(nm)}`, p.passcode || '');
+            return field(`Vault passcode — ${escapeHtml(nm)}`, p.passcode || '', true);
           }).join('')
         : '';
 
@@ -7671,7 +7672,7 @@ function showTempCredsModal(creds) {
             ${iconSvg('alert-triangle', 'icon-sm')}<div class="alert-content"><strong>Copy these now.</strong> The password${hasPasscodes ? ' and vault passcode(s)' : ''} ${hasPasscodes ? 'are' : 'is'} shown once and can't be retrieved later.</div>
         </div>
         ${field('Username', creds.temp_username || 'N/A')}
-        ${field('Password', creds.credential || 'N/A')}
+        ${field('Password', creds.credential || 'N/A', true)}
         ${passcodesHtml}
         <div class="cred-field">
             <span class="cred-field-label">SFTP command</span>
@@ -7700,12 +7701,14 @@ function showTempCredsModal(creds) {
         actions: [{ id: 'close-temp-creds-modal', label: "I've saved the credentials", primary: true }] });
     dialog.buttons[0].classList.add('btn-block');
     const modal = dialog.modal;
+    // Saved once everything shown only here was copied: the password, and each vault passcode.
+    const uncopied = new Set(modal.querySelectorAll('[data-once]'));
     // Self-contained copy — does not rely on the global copyToClipboard.
     const wireCopy = btn => {
         btn.addEventListener('click', () => {
             const text = btn.getAttribute('data-copy');
             navigator.clipboard.writeText(text).then(() => {
-                dialog.saved();
+                if (uncopied.delete(btn) && !uncopied.size) dialog.saved();
                 const orig = btn.innerHTML;
                 btn.innerHTML = `${iconSvg('check', 'icon-sm')} Copied`;
                 btn.classList.add('is-copied');
@@ -11852,7 +11855,8 @@ function tellNewNotifications() {
     if (fresh.some(n => [true, n.title].includes(Object.hasOwn(_NOTIF_SOUNDS, n.type) && _NOTIF_SOUNDS[n.type]))) window.Live.chime();
     const one = fresh.length === 1 ? fresh[0] : null;
     window.Live.news({ key: 'bell', title: 'Notifications', text: one ? one.title : `${fresh.length} new notifications`,
-        open: () => { if (one) onNotifClick(one); else document.getElementById('notif-btn').click(); } });
+        // The bell opens after this click, which closes any menu on its way up.
+        open: () => { if (one) onNotifClick(one); else setTimeout(() => document.getElementById('notif-btn').click(), 0); } });
 }
 
 function startNotifPoll() {

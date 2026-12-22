@@ -193,7 +193,8 @@ withdrawn one.
 **Sign-in for guests is a username and a password**. A room's admin may require that only a sign-in that used a
 **second factor** reaches the room; turning it on needs the admin's own sign-in to have used one. A member shut out by
 the rule may still leave the room. Such a member's live sessions also get none of the room's chat or group-call
-frames, not even its conversation or call ids: each frame about a room's channel says whether the room asks for a
+frames, not even its conversation or call ids, but for the one, by ids only, that says the room asks for a second factor
+now, so that their open pages let it go: each frame about a room's channel says whether the room asks for a
 second factor (for a deleted channel, read as it is deleted), and the socket passes it only to a session whose token
 shows one. A frame that does not say, or about a channel that cannot be read, is held; a session whose state is not
 known counts as one without.

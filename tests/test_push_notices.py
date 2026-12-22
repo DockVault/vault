@@ -313,6 +313,18 @@ def _make_room(w, conv_id, *, second_factor):
     return rid
 
 
+def test_the_worker_opens_the_pages_a_notice_may_name_and_no_other():
+    """The service worker follows a notice's address only to a chat or to the Rooms page: the server's own two.
+    Mutation: #rooms left out of the worker's rule: caught."""
+    import pathlib
+    import re
+    worker = (pathlib.Path(__file__).resolve().parents[1] / "static/js/download-sw.js").read_text(encoding="utf-8")
+    rule = re.compile(re.search(r"const NOTICE_URL = /(.+)/;", worker).group(1).replace(r"\/", "/"))
+    chat = "/#chat=12345678-1234-1234-1234-123456789abc"
+    assert all(rule.match(url) for url in ("/", "/#rooms", chat))
+    assert not any(rule.match(url) for url in ("/#users", "/#rooms/x", "//evil.example", "https://evil.example/", ""))
+
+
 def test_a_secure_rooms_notice_names_nothing_and_its_calls_ring_nobody(push):
     w = push
     _make_room(w, w.gid, second_factor=False)

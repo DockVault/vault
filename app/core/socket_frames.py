@@ -27,7 +27,8 @@ account behind it, and one credential must not learn another's name and address.
 
 A chat nudge or group-call frame about a secure room's channel, where the room asks for a sign-in with a second
 factor, reaches only a session that signed in with one (its token's mfa_at), as reading the room does
-(rooms.second_factor_refusal): another session of a member gets none of that room's frames, not even its ids. Its
+(rooms.second_factor_refusal): another session of a member gets none of that room's frames, not even its ids
+(but the one that says an admin asked for the second factor, by ids: its page must let the room go). Its
 publisher states whether the conversation asks for it (SECOND_FACTOR_KEY, chat.asks_second_factor), and a frame
 that does not say it does not is held from every session without the second factor. A session whose state is not
 known counts as one without.

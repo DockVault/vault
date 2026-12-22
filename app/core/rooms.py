@@ -2759,7 +2759,8 @@ HAND_OVER_NARROW = ("Only the first accounts in name order were read, and there 
 # reasons, beside the rules they stand for (_not_independent, hand_over_people); never which holds for a person.
 HAND_OVER_WHO = "Only people you could not sign in as are listed."
 HAND_OVER_MISSING = (
-    "Their account is less than 14 days old.",
+    f"At most {HAND_OVER_LISTED} people are listed. Type more of a name or address to find the others.",
+    "Their account is less than 14 days old, or when it was made is not recorded.",
     "Someone else set their password, or they replaced such a password less than 14 days ago.",
     "Someone else changed their sign-in, or linked it to a provider, in the last 14 days.",
     "A reset link someone else made is still open, or a change to their sign-in waits for approval.",
@@ -2901,8 +2902,8 @@ def may_hand_over(db, me, room_id, user_id) -> None:
 def hand_over_people(db, me, room_id, text: str = "") -> dict:
     """The people a vault administrator may hand ``room_id`` over to, by the start of their username or address (the
     first few without one): the vault's own active people, not the administrator, not a temporary administrator, not
-    already its admins, and only those the administrator could not sign in as (_not_independent). ``left_out``: some
-    who matched were not listed by that rule (the page always says why someone may be: HAND_OVER_MISSING).
+    already its admins, and only those the administrator could not sign in as (_not_independent; that
+    someone was not listed by that rule is not said: the page always gives the reasons there are, HAND_OVER_MISSING).
     ``cut_short``: reading stopped at HAND_OVER_SCANNED with accounts still unread (the page then says to narrow the
     search: HAND_OVER_NARROW).
     Nothing of the room: not whether a person is in it (the administrators see how many are, never who), nor what it
@@ -2922,8 +2923,7 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
         query = query.filter(User.username.ilike(like, escape="\\") | User.email.ilike(like, escape="\\"))
     query = query.order_by(User.username, User.id)
     now = cc.utcnow()
-    found, left_out, read = [], False, 0
-    # Reading stops with fewer than HAND_OVER_LISTED found only once more than that many were refused: left_out says so.
+    found, read = [], 0
     while len(found) < HAND_OVER_LISTED and read < HAND_OVER_SCANNED:
         page = query.offset(read).limit(HAND_OVER_PAGE).all()
         read += len(page)
@@ -2932,8 +2932,6 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
                 break
             if _not_independent(db, me, user, now) is None:
                 found.append(user)
-            else:
-                left_out = True
         if len(page) < HAND_OVER_PAGE:
             break
     # Stopped at the cap, not at the end, with fewer listed than asked for: said, so the answer is never taken for a
@@ -2942,7 +2940,7 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
                  and query.offset(read).limit(1).first() is not None)
     people = profile_photos.add_to(db, me, [{"id": str(u.id), "username": u.username, "email": u.email}
                                             for u in found])
-    return {"people": people, "left_out": left_out, "cut_short": cut_short}
+    return {"people": people, "cut_short": cut_short}
 
 
 def overview(db, me) -> list:

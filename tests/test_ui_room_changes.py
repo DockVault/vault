@@ -4,7 +4,9 @@
   * someone added is told in one line that opens the room, and its card appears in the open list;
   * someone who makes a room, or is in the room it happens in, is told nothing;
   * a room taken away says only that it is no longer available, and a channel likewise, the room staying open;
-  * a new name, another channel and another role are drawn where they stand, and what was being written stays;
+  * a new name, another channel, other people and another role are drawn where they stand, and what was being written
+    stays: a page being filled in is not drawn again, and says that something changed;
+  * a slow answer about a room does not come over what was opened since;
   * a closed room says so in place of the message box, and is gone for people from outside;
   * a new admin is told in the bell, whose row opens Rooms and names no room;
   * a group chat says who it added and whom it took out.
@@ -20,7 +22,7 @@ from test_ui_rooms import (_channel, _domain, _ok, _open_rooms, _pair, _signed_i
 
 pytestmark = pytest.mark.ui
 
-LINE = "#toast-container .toast-news"
+LINE = "#toast-container .toast-news"      # goes by itself after a while: that none is there is asked at once
 SAID = "#rooms-section .rooms-said"
 GONE = "This room is no longer available to you."
 
@@ -50,7 +52,7 @@ def test_someone_added_is_told_and_the_open_list_shows_the_room(page: Page, peop
     expect(line).to_have_text(re.compile("Secure rooms.*You were added to Curlew deal"), timeout=5000)
     line.locator(".toast-open").click()
     expect(page.locator(".rooms-room-name")).to_have_text("Curlew deal", timeout=5000)
-    expect(line).to_have_count(0)
+    expect(line).to_have_count(0, timeout=1000)
     page.locator("#rooms-section").get_by_role("button", name="Back to the rooms").click()
     expect(_card(page, "Curlew deal")).to_be_visible()
     _card(page, "Curlew deal").focus()
@@ -66,9 +68,89 @@ def test_someone_added_to_a_channel_is_told_its_name_and_the_maker_of_a_room_not
     _ok(bob.post("/rooms", json={"name": "Mine alone"}))        # by the same person elsewhere
     line = page.locator(LINE)
     page.wait_for_timeout(3000)
-    expect(line).to_have_count(0)
+    assert line.count() == 0
     _channel(ada, room["id"], "Prices", [bob_u["id"]])
     expect(line).to_have_text(re.compile("You were added to Prices, Siskin deal"), timeout=5000)
+    line.locator(".toast-open").click()
+    expect(page.locator(".rooms-channel-title")).to_have_text("Prices", timeout=5000)
+    expect(line).to_have_count(0, timeout=1000)
+    page.evaluate("() => navigateToSection('dashboard')")       # the room stays the last one opened
+    _channel(ada, room["id"], "Terms", [bob_u["id"]])
+    expect(line).to_have_text(re.compile("You were added to Terms, Siskin deal"), timeout=5000)
+    assert errors == []
+
+
+def test_a_room_made_while_a_count_is_on_its_way_is_not_told_to_its_maker(page: Page, people, errors):  # noqa: F811
+    ada, bob, bob_u, room = _pair(people, "Pipit deal")
+    _signed_in_and_listening(page, bob_u)
+    page.wait_for_timeout(2500)
+    held = []
+
+    def hold(route):
+        if held:
+            route.continue_()
+        else:
+            held.append((route, route.fetch()))
+    page.route("**/rooms/unread", hold)
+    _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Meadow pipit deal"}))
+    page.wait_for_timeout(1500)
+    assert len(held) == 1
+    _ok(bob.post("/rooms", json={"name": "Mine alone"}))        # after what the first answer says
+    page.wait_for_timeout(1000)
+    held[0][0].fulfill(response=held[0][1])
+    page.wait_for_timeout(4000)
+    expect(page.locator("#nav-rooms")).to_be_visible()
+    assert page.locator(LINE).count() == 0
+    assert errors == []
+
+
+def test_a_slow_answer_does_not_come_over_the_room_opened_since(page: Page, people, errors):  # noqa: F811
+    ada, _bob, bob_u, room = _pair(people, "Knot deal")
+    _add(ada, _ok(ada.post("/rooms", json={"name": "Ruff deal"})), bob_u)
+    _signed_in_and_listening(page, bob_u)
+    _open_rooms(page)
+    held = []
+    page.route(re.compile(rf"/rooms/{room['id']}$"), lambda route: held.append(route))
+    _card(page, "Knot deal").click()
+    _card(page, "Ruff deal").click()
+    expect(page.locator(".rooms-room-name")).to_have_text("Ruff deal")
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible()
+    assert len(held) == 1
+    held[0].continue_()
+    page.wait_for_timeout(1500)
+    expect(page.locator(".rooms-room-name")).to_have_text("Ruff deal")
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible()
+    assert errors == []
+
+
+def test_the_open_people_follow_and_a_page_being_filled_in_stays(page: Page, people, errors):  # noqa: F811
+    ada, _bob, bob_u, room = _pair(people, "Turnstone deal")
+    _cy, cy_u = people("cy")
+    _ok(ada.patch(f"/rooms/{room['id']}/members/{bob_u['id']}", json={"role": "admin"}))
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Turnstone deal")
+    tab = page.locator(".rooms-tabs .tab-btn")
+    tab.filter(has_text="People").click()
+    row = page.locator(".rooms-people tr", has_text=cy_u["_username"])
+    expect(page.locator(".rooms-people tbody tr")).to_have_count(2)
+    page.get_by_role("button", name="Leave the room").focus()
+    _add(ada, room, cy_u)
+    expect(row).to_be_visible(timeout=5000)
+    expect(page.get_by_role("button", name="Leave the room")).to_be_focused()
+    _ok(ada.patch(f"/rooms/{room['id']}/members/{cy_u['id']}", json={"role": "manager"}))
+    expect(row.locator("select")).to_have_value("manager", timeout=5000)
+    _ok(ada.delete(f"/rooms/{room['id']}/members/{cy_u['id']}"))
+    expect(row).to_have_count(0, timeout=5000)
+    tab.filter(has_text="Settings").click()
+    let_in = page.get_by_label("Domain or address to let in")
+    let_in.fill("company.exam")
+    _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Dotterel deal"}))
+    expect(page.locator(".rooms-room-name")).to_have_text("Dotterel deal", timeout=5000)
+    expect(page.locator(SAID)).to_contain_text("This room changed while you were filling this in.", timeout=5000)
+    assert let_in.input_value() == "company.exam"
+    page.get_by_role("button", name="Show the changes").click()
+    expect(page.get_by_label("Name of the room")).to_have_value("Dotterel deal", timeout=5000)
+    expect(page.locator(SAID)).to_have_count(0)
     assert errors == []
 
 
@@ -130,10 +212,17 @@ def test_names_channels_and_a_role_change_around_what_is_being_written(page: Pag
     expect(page.locator(".rooms-channel-item", has_text="Winds")).to_be_visible(timeout=5000)
     expect(row).to_have_count(0)
     assert box.input_value() == "half a sen" and box.get_attribute("data-same") == "yes"    # the very same box
-    expect(page.locator(LINE)).to_have_count(0)                 # they are in the room: nothing to tell
+    assert page.locator(LINE).count() == 0                 # they are in the room: nothing to tell
+    box.focus()
+    page.keyboard.press("ArrowLeft")
     _ok(ada.patch(f"/rooms/{room['id']}/members/{bob_u['id']}", json={"role": "manager"}))
     expect(page.locator(".rooms-tabs .tab-btn", has_text="Invitations")).to_be_visible(timeout=5000)
-    expect(box).to_have_value("half a sen", timeout=5000)
+    expect(page.locator(".rooms-rail").get_by_role("button", name="New channel")).to_have_count(1)
+    page.keyboard.type("!")                                     # the hands never left it
+    expect(box).to_have_value("half a se!n")
+    assert box.get_attribute("data-same") == "yes"
+    page.locator(".rooms-search").click()                       # the bar drawn again still searches this channel
+    expect(page.locator("#rooms-section .chat-find input")).to_be_visible()
     assert errors == []
 
 
