@@ -497,7 +497,11 @@
         if (e.key === 'Tab' && shown && shown.node.contains(document.activeElement)) { leaveAtTheEnds(e); return; }
         if (e.isComposing || (e.key !== 'Enter' && e.key !== ' ') || e.ctrlKey || e.metaKey || e.shiftKey) return;
         const at = document.activeElement;
-        if (!at || inCard(at)) return;
+        if (!at) return;
+        if (inCard(at)) {
+            if (e.repeat) e.preventDefault();       // the key that opened the card, still held: no press of its control
+            return;
+        }
         let name = null;
         if (!e.altKey) name = at.matches(NAME + '[data-card-ready][tabindex]') ? at : null;
         else if (e.key === 'Enter') {

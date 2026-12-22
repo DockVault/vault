@@ -263,9 +263,39 @@ def test_escape_keeps_a_card_closed_until_the_pointer_has_left_the_name(people):
     page.mouse.move(x + 2, y)
     page.wait_for_timeout(700)
     expect(page.locator(CARD)).to_have_count(0)
+    # From the letters to the photo is still the same name.
+    page.mouse.move(*_middle(page, f"{NAME} > :first-child"))
+    page.wait_for_timeout(700)
+    expect(page.locator(CARD)).to_have_count(0)
     page.mouse.move(850, 650)
     _rest_on(page, NAME)
     expect(page.locator(CARD)).to_be_visible(timeout=2000)
+
+
+def test_near_the_edges_it_is_whole_and_covers_no_name(people):
+    page = people
+    page.evaluate("""() => { const at = (id, css) => { const n = People.chip({ id: 'a1', username: 'ada.l' });
+        n.id = id; n.style.cssText = 'position:fixed;' + css; document.body.appendChild(n); };
+        at('low', 'left:300px;bottom:4px'); at('corner', 'right:2px;top:300px'); }""")
+    for name in ("#low", "#corner"):
+        page.click(name)
+        expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada Lovelace")
+        card, at = page.locator(CARD).bounding_box(), page.locator(name).bounding_box()
+        assert card["x"] >= 0 and card["x"] + card["width"] <= 900, name
+        assert card["y"] >= 0 and card["y"] + card["height"] <= 700, name
+        assert card["y"] + card["height"] <= at["y"] or card["y"] >= at["y"] + at["height"], f"it covers {name}"
+        page.keyboard.press("Escape")
+
+
+def test_a_finger_passing_over_a_name_opens_nothing(people):
+    """A finger that scrolls a list is no pointer at rest: only a tap opens a card."""
+    page = people
+    page.evaluate("""() => { const n = document.querySelector('#ada'); const box = n.getBoundingClientRect();
+        for (const kind of ['touch', 'pen']) n.dispatchEvent(new PointerEvent('pointerover', { bubbles: true,
+            pointerType: kind, clientX: box.left + 4, clientY: box.top + 4 })); }""")
+    page.wait_for_timeout(700)
+    expect(page.locator(CARD)).to_have_count(0)
+    assert _asked(page) == []
 
 
 def test_a_name_inside_a_button_keeps_the_buttons_press_and_opens_with_alt_enter(people):
@@ -283,6 +313,42 @@ def test_a_name_inside_a_button_keeps_the_buttons_press_and_opens_with_alt_enter
     assert page.evaluate("() => pressed.filter((p) => p === 'pick').length") == 2
     page.keyboard.press("Escape")
     expect(page.locator("#pick")).to_be_focused()
+
+
+@pytest.mark.parametrize("key", ["Enter", "Space"])
+def test_a_key_held_down_opens_the_card_and_presses_nothing_on_it(people, key):
+    """The focus is on the card's first control when the held key repeats: that is no press of it, and no closing."""
+    page = people
+    page.focus(NAME)
+    page.keyboard.down(key)
+    card = page.locator(CARD)
+    expect(card).to_be_visible()
+    first = card.locator("button").first
+    expect(first).to_be_focused()
+    page.evaluate("""() => { window.held = 0;
+        document.querySelector('.person-card').addEventListener('click', () => { window.held += 1; }, true); }""")
+    for _ in range(4):
+        page.keyboard.down(key)
+    assert page.evaluate("() => window.held") == 0
+    page.keyboard.up(key)
+    page.wait_for_timeout(200)
+    assert page.evaluate("() => window.held") == 0
+    expect(card).to_be_visible()
+    page.keyboard.press("Enter")
+    assert page.evaluate("() => window.held") == 1, "a press of its own is one"
+
+
+def test_a_key_held_down_does_not_put_off_a_card_whose_answer_is_slow(people):
+    page = people
+    page.evaluate("() => { window.wait = 2000; }")
+    page.focus(NAME)
+    for _ in range(9):
+        page.keyboard.down("Enter")
+        page.wait_for_timeout(60)
+    expect(page.locator(f"{CARD} .person-card-note")).to_have_text("Loading…", timeout=1)
+    page.keyboard.up("Enter")
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada Lovelace", timeout=4000)
+    assert _asked(page) == ["/people/a1/card"]
 
 
 def test_what_the_server_leaves_out_is_not_mentioned(people):
