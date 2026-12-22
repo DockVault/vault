@@ -389,6 +389,38 @@ def test_a_persons_own_privacy_keeps_the_row_while_any_chose_it(make, column, va
     assert rbm.PRIVACY not in _rows(make)
 
 
+def test_who_puts_a_person_into_groups_keeps_a_row_of_its_own(make, monkeypatch):
+    """The row while any person's own choice is not anyone, asking for 0.41.0; the default (NULL) and anyone never
+    write it, nor the two other choices, and it goes with the last choice. Mutations: the column dropped from the
+    changes users move, or from what a new account moves; anyone counted; the row asking for an earlier release:
+    caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
+    db = make()
+    ann, ben = _person(db, "ann"), _person(db, "ben")
+    db.commit()
+    ann.group_addable_by = "anyone"
+    ben.findable_by = "nobody"
+    db.commit()
+    assert rbm.GROUP_CHOICES not in _rows(make)
+    ann.group_addable_by = "nobody"
+    db.commit()
+    row = _rows(make)[rbm.GROUP_CHOICES]
+    assert row == ("0.41.0", *rbm.texts(rbm.GROUP_CHOICES))
+    assert "invitations not yet answered are not shown there" in row[1]
+    ben.group_addable_by = "contacts"
+    db.commit()
+    ann.group_addable_by = None
+    db.commit()
+    assert rbm.GROUP_CHOICES in _rows(make), "another person's choice still holds"
+    db.delete(ben)
+    db.commit()
+    assert rbm.GROUP_CHOICES not in _rows(make)
+    db.add(m.User(id=uuid.uuid4(), username="cy", password_hash="x", role=m.RoleEnum.USER, is_active=True,
+                  group_addable_by="nobody"))
+    db.commit()
+    assert rbm.GROUP_CHOICES in _rows(make)
+
+
 # --------------------------------------------------------------------------- public links taken away
 
 @pytest.mark.parametrize("table", ["note_public_links", "public_links", "receivers"])
@@ -743,7 +775,7 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
 
 
 LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0",
-         rbm.CASE_CHATS: "0.40.0"}
+         rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0"}
 
 
 def _guest(db, *, room_guest=True, active=True):
@@ -912,11 +944,11 @@ def test_people_from_outside_narrowed_keep_an_earlier_release_from_starting(make
 
 
 def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
-    """Built as 0.40.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
-    start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0.
-    Mutation:
-    required_version answering one version for every row, or texts naming it: caught."""
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.40.0")
+    """Built as 0.41.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
+    start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0,
+    people's choice about groups for 0.41.0. Mutation: required_version answering one version for every row, or texts
+    naming it: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
     db = _all_rows_written(make, monkeypatch)
     rows = _rows(make)
     assert set(rbm.KEYS) <= set(rows)
@@ -931,7 +963,9 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
         unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), target)}
         assert unmet & set(rbm.KEYS) == set(LATER), target
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
-    assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS}
+    assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS, rbm.GROUP_CHOICES}
+    unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.40.0")}
+    assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -947,6 +981,7 @@ def _all_rows_written(make, monkeypatch):
     _credential(db, _person(db, "ada", m.RoleEnum.ADMIN))
     eve = _person(db, "eve")
     eve.findable_by = "contacts"
+    eve.group_addable_by = "contacts"
     eve.public_links_entitled = False
     _link(db, eve, "note_public_links")
     _invitation(db, {"vault_limit": 2})
@@ -1208,7 +1243,7 @@ def test_the_listener_sees_each_change_that_moves_a_row(make):
     db.rollback()
     db.delete(ada)
     assert rbm.changed_rows(db) == {rbm.CREDENTIALS, rbm.PRIVACY, rbm.LINKS, rbm.RUN_ADMINISTRATORS,
-                                    rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE}
+                                    rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.GROUP_CHOICES}
     db.rollback()
     settings_store.write(db, "global", {"directory_discovery": "off"})
     db.add(m.SystemSetting(key="something_else", value={}))

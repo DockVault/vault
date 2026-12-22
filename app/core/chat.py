@@ -724,6 +724,7 @@ def add_members(db, me, conversation_id, people, usernames=(), *, invited: Optio
         db.add(ChatMember(conversation_id=conv.id, user_id=uuid.UUID(uid), place="member",
                           joined_seq=conv.last_seq or 0))
     db.flush()
+    group_invites.clear(db, conv.id, added)
     group_invites.invite(db, me, conv.id, asked)
     if added:
         _system(db, conv, me, "added", targets=added)
@@ -758,8 +759,9 @@ def _require_owner(db, conv, me, refusal: str) -> None:
         raise ChatError(403, refusal)
 
 
-def remove_member(db, me, conversation_id, user_id) -> bool:
-    """Remove someone from a group ``me`` owns, or withdraw their invitation to it; whether they were in it."""
+def remove_member(db, me, conversation_id, user_id, *, uninvited: Optional[list] = None) -> bool:
+    """Remove someone from a group ``me`` owns, or withdraw their invitation to it; whether they were in it. The ids
+    of those whose invitation ended with them are put into ``uninvited``."""
     from app.core import group_invites
     from app.core.models import ChatMember
     conv, member = membership(db, conversation_id, me.id)
@@ -767,7 +769,7 @@ def remove_member(db, me, conversation_id, user_id) -> bool:
     if conv.kind != GROUP:
         raise ChatError(400, "People can be removed from a group only.")
     if str(user_id) == str(me.id):
-        leave(db, me, conversation_id)
+        leave(db, me, conversation_id, uninvited=uninvited)
         return True
     conv = _locked(db, conv.id)
     _require_owner(db, conv, me, "Only the group's owner can remove people.")
@@ -778,15 +780,17 @@ def remove_member(db, me, conversation_id, user_id) -> bool:
         db.commit()
         return False
     db.delete(row)
-    group_invites.sender_left(db, conv.id, user_id)
+    ended = group_invites.sender_left(db, conv.id, user_id)
     _system(db, conv, me, "removed", targets=[user_id])
     db.commit()
+    if uninvited is not None:
+        uninvited.extend(ended)
     return True
 
 
-def leave(db, me, conversation_id) -> None:
+def leave(db, me, conversation_id, *, uninvited: Optional[list] = None) -> None:
     """Leave a group. The last to leave deletes it; when its owner leaves, the longest-standing member owns it. The
-    invitations they sent and nobody answered go with them."""
+    invitations they sent and nobody answered go with them (the invited people's ids are put into ``uninvited``)."""
     from app.core import group_invites
     from app.core.models import ChatConversation, ChatMember
     conv, member = membership(db, conversation_id, me.id)
@@ -795,7 +799,9 @@ def leave(db, me, conversation_id) -> None:
         raise ChatError(400, "You can leave a group only; delete the chat for yourself instead.")
     conv = _locked(db, conv.id)
     db.delete(member)
-    group_invites.sender_left(db, conv.id, me.id)
+    ended = group_invites.sender_left(db, conv.id, me.id)
+    if uninvited is not None:
+        uninvited.extend(ended)
     db.flush()
     rest = (db.query(ChatMember).filter(ChatMember.conversation_id == conv.id)
             .order_by(ChatMember.joined_at, ChatMember.user_id).all())

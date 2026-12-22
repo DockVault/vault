@@ -12975,6 +12975,15 @@ async def update_own_account(
             if not body.current_password or not user.password_hash or not verify_password(
                     body.current_password, user.password_hash):
                 raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
+        # When the organization requires it, a self email CHANGE must be proved with a code sent to
+        # the new address (request-email-change / confirm-email-change below). A direct change here is
+        # refused so the verification can't be bypassed, before a step-up is asked for: the request for the
+        # code asks for it. Clearing the address (new_email is None) has nothing to verify and still goes direct.
+        if changing_email and new_email is not None and _email_change_requires_verification(db):
+            raise HTTPException(
+                status_code=400,
+                detail="Changing your email requires verification. Request a code sent to the new "
+                       "address from account settings.")
 
         # Conditional step-up: a self password change and a self email change are each independently
         # gatable (account.change_password / account.change_email — both default require_otp OFF, so a
@@ -12994,15 +13003,6 @@ async def update_own_account(
                 from app.core import password_origin
                 password_origin.set_by_self(user)
         if changing_email:
-            # When the organization requires it, a self email CHANGE must be proved with a code sent to
-            # the new address (request-email-change / confirm-email-change below). A direct change here is
-            # refused so the verification can't be bypassed. Clearing the address (new_email is None) has
-            # nothing to verify and still goes direct.
-            if new_email is not None and _email_change_requires_verification(db):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Changing your email requires verification. Request a code sent to the new "
-                           "address from account settings.")
             # The change shows whether the address was taken, so an account has a few tries (counted before the
             # address is looked up), the refusal says no more than that it cannot be used, and it is recorded. An
             # address reserved by a live invitation belongs to whoever was invited, and is refused alike.
@@ -13042,12 +13042,13 @@ async def update_own_account(
         if "password" in changes:
             _revoke_sessions(db, user_id=user.id, actor_username=user.username)
             sign_in.spend_sign_ins_under_way(db, user.id)
-        elif sensitive:
-            # The current password was checked and stays: hashed again with the change when it was hashed at a lower
-            # cost than the hasher's, never failing the change (app/core/password_rehash.py).
-            from app.core import password_rehash
-            password_rehash.rehash_upward(db, user, body.current_password)
         try:
+            if sensitive and "password" not in changes:
+                # The current password was checked and stays: hashed again with the change when it was hashed at a
+                # lower cost than the hasher's, never failing the change (app/core/password_rehash.py). It writes the
+                # change first, so an address taken in the same moment shows here too.
+                from app.core import password_rehash
+                password_rehash.rehash_upward(db, user, body.current_password)
             db.commit()
         except IntegrityError:
             if "email" not in changes:
@@ -13136,6 +13137,9 @@ async def request_email_change(
     if not user.password_hash or not await _hash_off_the_loop(
             verify_password, body.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
+    # The step-up an administrator may ask for this change, as at PATCH /users/me: asked whatever the address, and
+    # before a code is minted, so no code exists that was not stepped up for.
+    _enforce_step_up(db, current_user, request, "account.change_email")
     # Cap the outbound-email request per user — the code lands in a requester-chosen inbox.
     allowed, _, reset = _rl.check_rate_limit(identifier=str(user.id), limit=3, window=300,
                                              prefix="email_change_code")
@@ -13322,9 +13326,14 @@ async def confirm_email_change(
     if email_in_use(db, new_email, exclude_user_id=user.id):
         raise HTTPException(status_code=400, detail=OWN_ADDRESS_REFUSED)
     old_email = user.email
+    user_id = user.id
     user.email = new_email
     email_confirmation.confirm(user)            # the person typed the code the vault sent to this address
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:                      # taken by another account in the same moment
+        db.rollback()
+        raise HTTPException(status_code=400, detail=OWN_ADDRESS_REFUSED)
     db.refresh(user)
     try:
         AuditLogger(db).log_action(action="email_change_confirmed", status="success", user=user,

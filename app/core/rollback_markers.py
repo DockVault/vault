@@ -23,6 +23,9 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``people-privacy-choices``: a person chose who may find them or reach them (``findable_by``, ``reachable_by``: any
   value but anyone). An earlier release ignores the choice. No operator's step keeps it: the row ends when they all
   choose anyone again, or are deleted.
+- ``people-group-choices``: a person chose who may put them into a group chat without asking (``group_addable_by``:
+  any value but anyone; NULL follows the default, the personal profile's included, which its own row stands for). A
+  release before 0.41.0 ignores the choice and shows no invitation. No operator's step keeps it, as for the row above.
 - ``public-links-withheld-with-live-links``: a person whose public links are off (their own value, else the
   deployment's per-person default as it is in force, the personal profile's included) owns a note, file or upload
   link that is neither revoked, nor expired, nor used up. An earlier release knows no such extra and answers those
@@ -53,8 +56,9 @@ The rows (ROWS), each with the question that says whether its state holds now (h
   held there records none of them, so its auditor reads none and its hold keeps none.
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
-``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``. A build made before that
-release asks for its own version instead, so it starts on its own data (required_version).
+``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
+``people-group-choices``. A build made before that release asks for its own version instead, so it starts on its own
+data (required_version).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -104,6 +108,7 @@ RUN_ADMINISTRATORS = "run-administrators"
 SECURE_ROOMS = "secure-rooms"
 FROM_OUTSIDE = "people-from-outside-narrowed"
 CASE_CHATS = "cases-asking-for-chats"
+GROUP_CHOICES = "people-group-choices"
 # The settings that narrow what accounts from outside may do, each with the value that narrows (app/core/room_settings.py).
 FROM_OUTSIDE_NARROWED = {"externals_only_through_rooms": True, "external_temp_credentials": False,
                          "external_sftp": False}
@@ -281,6 +286,14 @@ def _case_chats(db, now) -> bool:
         is not None
 
 
+# A person's own choice of who puts them into a group chat without asking, read as PRIVACY_SQL reads the other two.
+GROUP_CHOICES_SQL = ("SELECT 1 FROM users WHERE group_addable_by IS NOT NULL AND group_addable_by <> 'anyone' LIMIT 1")
+
+
+def _group_choices(db, now) -> bool:
+    return _has_column(db, "users", "group_addable_by") and db.execute(text(GROUP_CHOICES_SQL)).first() is not None
+
+
 def _from_outside(db, now) -> bool:
     from sqlalchemy import select
     from app.core.models import ManagedSetting, RoleEnum, User
@@ -410,6 +423,14 @@ ROWS = (
         "that the earlier release reads and keeps none of their chats (this version covers them again at its next "
         "start): ALLOW_START_ON_NEWER_DATA=true starts it.",
         _case_chats, ("compliance_cases", "compliance_case_scopes"), "0.40.0"),
+    Row(GROUP_CHOICES,
+        "People chose who may put them into a group chat without asking. A release before {introduced} ignores their "
+        "choice: anyone who may message them puts them into groups, and invitations not yet answered are not shown "
+        "there.",
+        "nothing the operator does undoes it, since it is their choice. It ends when each of them chooses anyone "
+        "again in their own privacy settings, or their account is deleted; until then only "
+        "ALLOW_START_ON_NEWER_DATA starts this version, which ignores their choice while it runs.",
+        _group_choices, ("users",), "0.41.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -590,8 +611,9 @@ _CHANGES = {
                               {column: (CREDENTIALS,) for column in (
                                   "is_active", "slot_released_at", "deactivate_at", "expires_at",
                                   "minted_with_admin_power", "user_id")}),
-    "users": ((), (CREDENTIALS, PRIVACY, LINKS, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE),
+    "users": ((), (CREDENTIALS, PRIVACY, LINKS, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE, GROUP_CHOICES),
               {"role": (CREDENTIALS, RUN_ADMINISTRATORS, FROM_OUTSIDE), "findable_by": (PRIVACY,), "reachable_by": (PRIVACY,),
+               "group_addable_by": (GROUP_CHOICES,),
                "public_links_entitled": (LINKS,), "is_active": (RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE),
                "admin_run_id": (RUN_ADMINISTRATORS,), "room_guest": (SECURE_ROOMS,)}),
     "rooms": ((SECURE_ROOMS,), (SECURE_ROOMS,), {"state": (SECURE_ROOMS,)}),
@@ -635,6 +657,7 @@ def _moved(obj, which: int) -> tuple:
         made_for_a_run = getattr(obj, "admin_run_id", None) is not None
         from app.core.models import RoleEnum
         return (((PRIVACY,) if chose else ()) + ((RUN_ADMINISTRATORS,) if made_for_a_run else ())
+                + ((GROUP_CHOICES,) if getattr(obj, "group_addable_by", None) is not None else ())
                 + ((SECURE_ROOMS,) if getattr(obj, "room_guest", None) else ())
                 + ((FROM_OUTSIDE,) if getattr(obj, "role", None) == RoleEnum.EXTERNAL else ()))
     if which < 2:
@@ -699,7 +722,8 @@ def _on_execute(state) -> None:
     if state.is_insert:
         # An account inserted by a statement may carry a choice of its own, a run's id or a room's mark, or be from
         # outside: counted, the safe side.
-        moved = rule[0] or ((PRIVACY, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE) if table == "users" else ())
+        moved = rule[0] or ((PRIVACY, RUN_ADMINISTRATORS, SECURE_ROOMS, FROM_OUTSIDE, GROUP_CHOICES)
+                            if table == "users" else ())
     elif state.is_delete:
         moved = rule[1]
     else:

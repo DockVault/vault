@@ -65,15 +65,28 @@ def asked_first(db, me, ids) -> set:
 
 
 def pending_ids(db, conversation_id) -> set:
-    """The ids (as strings) of everyone invited to the group and not answered."""
+    """The ids (as strings) of everyone invited to the group who can still answer (_answerable)."""
     from app.core.models import ChatGroupInvite
     return {str(r[0]) for r in db.query(ChatGroupInvite.user_id)
-            .filter(ChatGroupInvite.conversation_id == conversation_id).all()}
+            .filter(ChatGroupInvite.conversation_id == conversation_id, _answerable()).all()}
+
+
+def _answerable():
+    """The condition of an invitation the invited person is shown (_open): whoever sent it holds an active account.
+    One sent by an account since deactivated waits for that account to be active again, or for another invitation in
+    its place (invite), and until then counts nowhere."""
+    from sqlalchemy import exists
+    from sqlalchemy.orm import aliased
+    from app.core.models import ChatGroupInvite, User
+    sender = aliased(User)
+    return exists().where(sender.id == ChatGroupInvite.invited_by, sender.is_active.is_(True))
 
 
 def invite(db, me, conversation_id, ids) -> None:
-    """Write ``me``'s invitations of ``ids`` (the caller holds the group's lock, or made it in this transaction)."""
+    """Write ``me``'s invitations of ``ids`` (the caller holds the group's lock, or made it in this transaction), in
+    the place of any that could not be answered."""
     from app.core.models import ChatGroupInvite
+    clear(db, conversation_id, ids)
     for uid in sorted(ids):
         db.add(ChatGroupInvite(conversation_id=conversation_id, user_id=uuid.UUID(str(uid)), invited_by=me.id))
     db.flush()
@@ -89,7 +102,7 @@ def people_invited(db, conversation_ids) -> dict:
     out: dict = {}
     for conv, uid, username in (db.query(ChatGroupInvite.conversation_id, User.id, User.username)
                                 .join(User, User.id == ChatGroupInvite.user_id)
-                                .filter(ChatGroupInvite.conversation_id.in_(ids))
+                                .filter(ChatGroupInvite.conversation_id.in_(ids), _answerable())
                                 .order_by(User.username).all()):
         out.setdefault(conv, []).append({"id": str(uid), "username": username})
     return out
@@ -142,9 +155,11 @@ def accept(db, me, conversation_id):
 
 
 def decline(db, me, conversation_id) -> Optional[uuid.UUID]:
-    """Delete ``me``'s invitation to the group; returns who sent it."""
+    """Delete ``me``'s invitation to the group; returns who sent it. Under the group's lock, as accept: of the two at
+    once, the later finds no invitation."""
     from app.core import chat
     from app.core.models import ChatGroupInvite
+    chat._lock(db, conversation_id)
     row = db.query(ChatGroupInvite.invited_by).filter(ChatGroupInvite.conversation_id == conversation_id,
                                                       ChatGroupInvite.user_id == me.id).first()
     if row is None or not withdraw(db, conversation_id, me.id):
@@ -161,8 +176,21 @@ def withdraw(db, conversation_id, user_id) -> bool:
                 .delete(synchronize_session=False))
 
 
-def sender_left(db, conversation_id, user_id) -> None:
-    """``user_id`` is no longer in the group: what they sent goes with them (the caller commits)."""
+def clear(db, conversation_id, ids) -> None:
+    """Delete any invitation of ``ids`` to the group (the caller commits)."""
     from app.core.models import ChatGroupInvite
-    db.query(ChatGroupInvite).filter(ChatGroupInvite.conversation_id == conversation_id,
-                                     ChatGroupInvite.invited_by == user_id).delete(synchronize_session=False)
+    if ids:
+        db.query(ChatGroupInvite).filter(ChatGroupInvite.conversation_id == conversation_id,
+                                         ChatGroupInvite.user_id.in_([uuid.UUID(str(i)) for i in ids])
+                                         ).delete(synchronize_session=False)
+
+
+def sender_left(db, conversation_id, user_id) -> list:
+    """``user_id`` is no longer in the group: what they sent goes with them (the caller commits); returns the ids of
+    those it was sent to, whose notices end with it."""
+    from app.core.models import ChatGroupInvite
+    sent = db.query(ChatGroupInvite).filter(ChatGroupInvite.conversation_id == conversation_id,
+                                            ChatGroupInvite.invited_by == user_id)
+    ids = [str(row.user_id) for row in sent.all()]
+    clear(db, conversation_id, ids)
+    return ids

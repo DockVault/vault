@@ -180,10 +180,14 @@ def test_a_password_sent_beside_a_refused_address_does_not_change(direct, monkey
     assert _rows(w, "users", username="bob")[0]["password_hash"] == before
 
 
-def test_an_address_taken_in_the_same_moment_is_refused_in_the_same_words(direct, monkeypatch):
-    """Mutation: the database's own refusal not caught (an error page): caught."""
+@pytest.mark.parametrize("old_hash", [False, True])
+def test_an_address_taken_in_the_same_moment_is_refused_in_the_same_words(direct, monkeypatch, old_hash):
+    """Also when the password's hash is made again with the change, which writes the address before the commit.
+    Mutations: the database's own refusal not caught (an error page), at the commit or at that write: caught."""
     w = direct
     monkeypatch.setattr(api, "email_in_use", lambda *a, **k: False)
+    if old_hash:
+        monkeypatch.setattr(security, "password_needs_upward_rehash", lambda stored: True)
     assert _refused(lambda: _change(w, w.bob, email="carol@example.com")) == OWN
     assert _rows(w, "users", username="bob")[0]["email"] == "bob@example.com"
     assert [r["status"] for r in _rows(w, "audit_logs", action="self_account_update")] == ["failure"]
@@ -247,6 +251,24 @@ def test_a_code_asked_for_is_answered_alike_and_sent_only_to_a_free_address(code
     assert len(rows) == 3 and len({str(r["details"]) for r in rows}) == 1
 
 
+def test_the_code_asks_for_the_step_up_a_direct_change_asks_for(coded, monkeypatch):
+    """An administrator may ask for a second factor at an address change: the request for the code asks for it,
+    whatever the address and before a code is minted, and the direct change, refused for the code, does not ask first.
+    Mutations: not asked at the request; asked after the code; asked before the refusal at the direct change: caught."""
+    w = coded
+    asked = []
+
+    def step_up(db, user, request, action):
+        asked.append(action)
+        raise api.HTTPException(status_code=403, detail="step up")
+    monkeypatch.setattr(api, "_enforce_step_up", step_up)
+    assert {email: _refused(lambda: _ask(w, w.bob, email)) for email in ADDRESSES} == {
+        email: (403, "step up") for email in ADDRESSES}
+    assert asked == ["account.change_email"] * 3 and w.minted == [] and w.later == [] and w.checked == []
+    status, said = _refused(lambda: _change(w, w.bob, email="free@example.com"))
+    assert status == 400 and "verification" in said and len(asked) == 3
+
+
 def test_a_mail_server_in_trouble_is_said_for_every_address(coded, monkeypatch):
     """Mutation: the server tried only for a free address: caught."""
     w = coded
@@ -296,8 +318,13 @@ def test_a_code_whose_address_was_taken_meanwhile_is_refused_in_the_same_words(d
     w = direct
     monkeypatch.setattr(otp_service, "verify", lambda db, **kw: SimpleNamespace(
         ok=True, destination="carol@example.com"))
-    assert _refused(lambda: _as(w, w.bob, api.confirm_email_change, request=_req(),
-                                body=api.EmailChangeConfirm(code="c0de"))) == OWN
+    def confirm():
+        return _refused(lambda: _as(w, w.bob, api.confirm_email_change, request=_req(),
+                                    body=api.EmailChangeConfirm(code="c0de")))
+    assert confirm() == OWN
+    monkeypatch.setattr(api, "email_in_use", lambda *a, **k: False)     # taken after the look, before the write
+    assert confirm() == OWN
+    assert _rows(w, "users", username="bob")[0]["email"] == "bob@example.com"
 
 
 # --------------------------------------------------------------------------- an invitation
@@ -326,3 +353,28 @@ def test_an_invitations_typed_address_is_refused_in_one_set_of_words_with_a_few_
                request=_req())
     count = len(w.tries)
     assert _accept(w, held["token"], None) == {"ok": True, "username": "fay"} and len(w.tries) == count
+
+
+def test_the_page_sends_the_default_back_with_the_box():
+    """What tells a default sent back from an answer is the default beside it, and only the page can send it.
+    Mutations: not kept from GET /settings; not sent: caught."""
+    from pathlib import Path
+    script = (Path(__file__).resolve().parent.parent / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    box = "setChk('setting-email-change-verification', settings.email_change_requires_verification);"
+    fill = script.split(box, 1)[1]
+    assert fill.lstrip().startswith("accountsEmailCodeDefault = settings.email_change_verification_default;")
+    collect = script.split("function collectAccountsPolicy(settings) {", 1)[1].split("\n}\n", 1)[0]
+    sent = collect.split("settings.email_change_requires_verification = on('setting-email-change-verification');", 1)[1]
+    assert "settings.email_change_verification_default = accountsEmailCodeDefault;" in sent[:400]
+
+
+def test_the_settings_page_says_what_off_means():
+    """Both places that word the help (the page as shipped, and the script that rewrites it) say it."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent / "static"
+    page = (root / "index.html").read_text(encoding="utf-8").split('id="accounts-email-verify-help"', 1)[1]
+    script = (root / "js" / "app.js").read_text(encoding="utf-8").split("'accounts-email-verify-help'", 1)[1]
+    said = "While it is off, a person’s own address changes at once, without proof that the new address is theirs."
+    assert said in page.split("</p>", 1)[0]
+    # Said after either ending of the sentence before it, not in one of them.
+    assert ("'turns it off.')\n            + ' " + said + "';") in script[:900]

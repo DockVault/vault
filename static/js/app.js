@@ -10112,10 +10112,10 @@ function wireUserSettingsModal() {
             // server refuses the direct change and says so — switch to the code flow here.
             if (email && /verification/i.test(err.message || '')) {
                 try {
-                    await apiRequest('/users/me/request-email-change', {
+                    const asked = await apiRequest('/users/me/request-email-change', {
                         method: 'POST', body: JSON.stringify({ new_email: email, current_password: cur }) });
                     _usShowEmailCodeRow(email);
-                    showSuccess('We sent a verification code to ' + email + '.');
+                    showSuccess((asked && asked.message) || 'Check the new address for a verification code.');
                 } catch (e2) { _usShowError(e2.message || 'Could not send a verification code.'); }
                 return;
             }
@@ -12711,6 +12711,7 @@ function setupUpdateControls() {
 // controls honest. The server (PUT /settings) is authoritative and re-validates everything.
 let accountsDomains = [];
 let accountsSmtpConfigured = false;
+let accountsEmailCodeDefault = null;     // what GET /settings said is in force while nobody has chosen, else null
 // Whether this server has a public address (ALLOWED_HOSTS): every emailed link is built on it.
 let accountsPublicAddress = true;
 let _accountsPolicyWired = false;
@@ -12793,7 +12794,8 @@ function refreshAccountsPolicyUI() {
             + 'administrators setting an email are exempt.'
             + (accountsSmtpConfigured ? ' On unless an administrator turns it off.'
                 : ' Configure email (SMTP) on the Email tab to enable this: it is then on unless an administrator '
-                    + 'turns it off.');
+                    + 'turns it off.')
+            + ' While it is off, a person’s own address changes at once, without proof that the new address is theirs.';
     }
     // Self-service reset emails a link built on the public address: with none set it sends nothing, which is
     // said beside its switch (on or off: it may be turned on before the address is set).
@@ -12899,6 +12901,7 @@ function populateAccountsPolicy(settings) {
     setVal('setting-email-requirement', settings.email_requirement || 'required');
     setVal('setting-login-identifier', settings.login_identifier || 'username');
     setChk('setting-email-change-verification', settings.email_change_requires_verification);
+    accountsEmailCodeDefault = settings.email_change_verification_default;
     setVal('setting-email-change-otp-ttl-minutes', settings.email_change_otp_ttl_minutes != null ? settings.email_change_otp_ttl_minutes : 5);
     setChk('setting-password-reset-enabled', settings.password_reset_enabled);
     setVal('setting-password-reset-ttl-minutes', settings.password_reset_ttl_minutes != null ? settings.password_reset_ttl_minutes : 5);
@@ -12927,6 +12930,10 @@ function collectAccountsPolicy(settings) {
     // can't silently flip a stored value.
     if (accountsSmtpConfigured) {
         settings.email_change_requires_verification = on('setting-email-change-verification');
+        // With the default the page was shown, when nobody has chosen: sent back unchanged, it stays a default.
+        if (typeof accountsEmailCodeDefault === 'boolean') {
+            settings.email_change_verification_default = accountsEmailCodeDefault;
+        }
     }
     const otpTtl = parseInt(val('setting-email-change-otp-ttl-minutes'), 10);
     if (!Number.isNaN(otpTtl)) settings.email_change_otp_ttl_minutes = otpTtl;

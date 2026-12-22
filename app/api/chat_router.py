@@ -431,7 +431,8 @@ def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Reque
     try:
         chat.membership(db, conversation_id, current_user.id)     # 404 for a conversation the caller is not in
         before = chat.member_ids(db, conversation_id)             # the removed person is told too
-        was_in = chat.remove_member(db, current_user, conversation_id, user_id)
+        uninvited: list = []
+        was_in = chat.remove_member(db, current_user, conversation_id, user_id, uninvited=uninvited)
     except chat.ChatError as exc:
         _raise(exc)
     if not was_in:
@@ -441,6 +442,8 @@ def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Reque
         return {"status": "withdrawn"}
     _audit(db, request, current_user, "chat_person_removed", resource_id=conversation_id,
            details={"target_user_id": str(user_id)})
+    for invited in uninvited:
+        _forget_invitation(invited, conversation_id)
     chat.nudge(before, conversation_id, "members", actor=current_user.id, db=db)
     group_calls_member_gone(db, user_id, conversations=[conversation_id], request=request)
     return {"status": "removed"}
@@ -455,10 +458,13 @@ def leave_conversation(conversation_id: uuid.UUID, request: Request, current_use
         chat.membership(db, conversation_id, current_user.id)
         before = chat.member_ids(db, conversation_id)
         guarded = chat.asks_second_factor(db, conversation_id)  # the last to leave deletes the group
-        chat.leave(db, current_user, conversation_id)
+        uninvited: list = []
+        chat.leave(db, current_user, conversation_id, uninvited=uninvited)
     except chat.ChatError as exc:
         _raise(exc)
     _audit(db, request, current_user, "chat_left", resource_id=conversation_id)
+    for invited in uninvited:
+        _forget_invitation(invited, conversation_id)
     chat.nudge(before, conversation_id, "members", actor=current_user.id, second_factor=guarded)
     group_calls_member_gone(db, current_user.id, conversations=[conversation_id], request=request)
     return {"status": "left"}

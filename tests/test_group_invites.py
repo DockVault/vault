@@ -299,3 +299,40 @@ def test_the_choice_is_one_of_the_persons_own_on_the_privacy_page(told, monkeypa
         got = asyncio.run(api.account_privacy(current_user=_me(db, w.bob), db=db))
     assert got["default"]["group_addable_by"] == got["in_force"]["group_addable_by"] == "nobody"
     assert contacts.read_choice("group_addable_by", "nobody") == "nobody"
+
+
+def test_a_deactivated_owners_invitation_gives_way_to_another(asked):
+    """cy, who owns the group once ada's account is deactivated, sees nobody waiting and can invite bob; the place is
+    free, and the invitation bob then has is cy's. Mutations: the unanswerable one counted as waiting (nobody can
+    invite bob); shown as waiting; left beside the new one: caught."""
+    w = asked
+    _befriend(w, w.cy, w.bob)
+    cid = _start(w, w.ada, "Trip", w.bob, w.cy)["conversation"]["id"]
+    assert [i["invited_by"]["username"] for i in _listing(w, w.bob)["invitations"]] == ["ada"]
+    with _db(w) as db:
+        db.get(m.User, w.ada).is_active = False
+        db.commit()
+    assert _listing(w, w.bob)["invitations"] == []
+    with _db(w) as db:
+        assert G.pending_ids(db, uuid.UUID(cid)) == set() and G.people_invited(db, [uuid.UUID(cid)]) == {}
+    assert _add(w, w.cy, cid, w.bob)["invited"] == [str(w.bob)]
+    assert [i["invited_by"]["username"] for i in _listing(w, w.bob)["invitations"]] == ["cy"]
+    assert _invites(w) == {(cid, str(w.bob))}
+
+
+@pytest.mark.parametrize("how", ["leaves", "removed"])
+def test_the_notice_ends_with_the_invitation_when_its_sender_goes(asked, how):
+    """Mutation: the notice left in the bell, opening nothing: caught."""
+    w = asked
+    cid = _start(w, w.ada, "Trip", w.bob, w.cy)["conversation"]["id"]
+    if how == "removed":
+        with _db(w) as db:          # cy owns it now, and ada is a member
+            for row in db.query(m.ChatMember).filter(m.ChatMember.conversation_id == uuid.UUID(cid)):
+                row.place = "owner" if str(row.user_id) == str(w.cy) else "member"
+            db.commit()
+    with _db(w) as db:
+        if how == "leaves":
+            routes.leave_conversation(uuid.UUID(cid), None, current_user=_me(db, w.ada), db=db)
+        else:
+            routes.remove_person(uuid.UUID(cid), w.ada, None, current_user=_me(db, w.cy), db=db)
+    assert _invites(w) == set() and w.forgotten == [(str(w.bob), f"{G.NOTICE}:{cid}:{w.bob}")]
