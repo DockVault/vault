@@ -1,0 +1,388 @@
+"""UI: where a name opens the card with that person's details (static/js/person-card.js), in the app's own pages.
+
+Every place marks its names one of two ways: a name of its own opens the card with a press, and a name that is part of
+a row or a picker's line keeps that row's press and opens it on a rest of the pointer, or with Alt+Enter. The list of
+places, checked one by one here: Users, a department's members, a vault's members and its Files, a share's recipients,
+a note's sender, the picker that gives access to a vault, Activity and who is online there, a chat's heading, its
+people and who wrote a message, a room's people, and contacts.
+
+What the card shows follows the settings under What people see about each other and the person's own Who can find me;
+the whole rule is tests/test_person_card.py. Seen here is that a change of either reaches an open page's next card, that
+a person seen nowhere gives nothing away, and that a card reads in both interfaces and both themes on a desktop and a
+phone. PERSON_CARD_SHOTS names a folder for screenshots, when set.
+"""
+import os
+import re
+import time
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from _users_ui import search_users
+from conftest import ApiClient, BASE_URL, personal, unique
+from test_ui_people_chips import _login, _skin_and_theme, world  # noqa: F401 -- a fixture
+
+pytestmark = pytest.mark.ui
+
+CARD = ".person-card"
+SHOTS = os.environ.get("PERSON_CARD_SHOTS")
+SEES = ("people_see_full_name", "people_see_email", "people_see_phone", "people_outside_see_details")
+
+
+def _ok(r, code=200):
+    assert r.status_code == code, (r.status_code, r.text)
+    return r.json()
+
+
+def _shot(page: Page, name: str):
+    if SHOTS:
+        os.makedirs(SHOTS, exist_ok=True)
+        page.wait_for_timeout(400)
+        page.screenshot(path=os.path.join(SHOTS, name + ".png"))
+
+
+def set_what_people_see(admin, **values):
+    """Change the settings of the card, and wait until every web process answers with them. An administrator of its own
+    makes the changes: each needs a confirmation, and one account may ask for ten in five minutes."""
+    account = admin.create_user(role="admin")
+    try:
+        client = ApiClient(BASE_URL)
+        client.login(account["_username"], account["_password"])
+        for key, value in values.items():
+            step = _ok(client.post("/auth/second-factor/step-up", json={
+                "action": "admin.people.write", "method": "password", "code": account["_password"]}))
+            _ok(client.put(f"/settings/managed/{key}", json={"value": value},
+                           headers={"X-Second-Factor": step["receipt"]}))
+    finally:
+        admin.delete_user(account["id"])
+    time.sleep(6)                                      # each process reads a changed setting again within five seconds
+
+
+@pytest.fixture
+def details(admin, world):  # noqa: F811
+    """The two people of ``world`` with a full name and a phone number, as they stand on the card."""
+    a, b = world["a"], world["b"]
+    _ok(world["ca"].patch("/users/me", json={"full_name": "Ada Lovelace", "phone": "+30 210 123 4567"}))
+    _ok(world["cb"].patch("/users/me", json={"full_name": "Bob Noyce", "phone": "0044 20 7946 0018"}))
+    return dict(world, names={a["id"]: "Ada Lovelace", b["id"]: "Bob Noyce"})
+
+
+def _closed(page: Page):
+    page.keyboard.press("Escape")
+    expect(page.locator(CARD)).to_have_count(0)
+
+
+def _presses(page: Page, name, full_name):
+    """A name of its own: a press opens the card, Escape closes it, and the focus is back on the name."""
+    expect(name).to_have_attribute("aria-haspopup", "dialog", timeout=15000)
+    name.click()
+    card = page.locator(CARD)
+    expect(card.locator(".person-card-name")).to_have_text(full_name, timeout=10000)
+    _closed(page)
+    expect(name).to_be_focused()
+    return card
+
+
+def _rests(page: Page, name, full_name):
+    """A name that is part of something: no press of its own, and the card opens on a rest of the pointer."""
+    expect(name).to_have_attribute("data-card-ready", "1", timeout=15000)
+    assert name.get_attribute("tabindex") is None
+    page.mouse.move(3, 3)
+    name.scroll_into_view_if_needed()
+    box = name.bounding_box()
+    page.mouse.move(box["x"] + 4, box["y"] + box["height"] / 2, steps=3)
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text(full_name, timeout=10000)
+    _closed(page)
+    page.mouse.move(3, 3)
+
+
+@pytest.fixture
+def errors(page: Page):
+    seen = []
+    page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: seen.append(str(e)))
+    return seen
+
+
+def test_an_administrators_pages(page: Page, admin_creds, details):
+    a, group = details["a"], details["group"]
+    _login(page, admin_creds["username"], admin_creds["password"])
+    page.click('.sidebar-item[data-section="users"]')
+    search_users(page, details["token"], 2)
+    row = page.locator(f'#users-list .exp-row[data-id="{a["id"]}"]')
+    name = row.locator(".cell-user-name")
+    _rests(page, name, "Ada Lovelace")
+    # The row's own press opens the row, with the name under it too; Alt+Enter on its button opens the card.
+    name.click()
+    expect(row).to_have_class(re.compile(r"\bopen\b"))
+    expect(page.locator(CARD)).to_have_count(0)
+    toggle = page.locator(f'#users-list .exp-row[data-id="{a["id"]}"] .exp-toggle')
+    toggle.focus()
+    page.keyboard.press("Alt+Enter")
+    card = page.locator(CARD)
+    expect(card.locator('[data-field="phone"] .person-card-value')).to_have_text("+30 210 123 4567")
+    expect(card.locator('[data-field="email"] .person-card-value')).to_have_text(a["email"])
+    expect(card.locator(".person-card-tag", has_text="User")).to_have_count(1)
+    _closed(page)
+    expect(toggle).to_be_focused()
+
+    page.click('.sidebar-item[data-section="groups"]')
+    page.locator(f'.tree-node[data-group-id="{group["id"]}"]').click()
+    member = page.locator(".member-list .member-row .cell-user-name", has_text=a["_username"])
+    _presses(page, member, "Ada Lovelace")
+
+    page.click('.sidebar-item[data-section="activity"]')
+    who = page.locator("#activity-section .act-c-who .person-chip", has_text=a["_username"]).first
+    expect(who).to_be_visible(timeout=20000)
+    _presses(page, who, "Ada Lovelace")
+
+
+def test_the_online_list_of_activity(page: Page, admin_creds, details):
+    _login(page, admin_creds["username"], admin_creds["password"])
+    page.click('.sidebar-item[data-section="activity"]')
+    opener = page.locator('#activity-section button.act-now-row[data-fkey="now-online"]')
+    expect(opener).to_be_visible(timeout=20000)
+    opener.click()
+    a = details["a"]
+    name = page.locator(".act-pop-name [data-card-name]", has_text=a["_username"])
+    expect(name).to_have_count(1, timeout=15000)
+    _presses(page, name, "Ada Lovelace")
+    expect(page.locator(".act-pop-list").first).to_be_visible()             # Escape closed the card alone
+
+
+def test_a_vault_its_files_its_members_and_what_was_shared(page: Page, details):
+    a, b, vault = details["a"], details["b"], details["vault"]
+    _login(page, a["_username"], a["_password"])
+    page.click('.sidebar-item[data-section="vaults"]')
+    page.click(f'.open-vault-btn[data-vault-id="{vault["id"]}"]')
+    by = page.locator("#vault-files-table-body .file-modified-by .person-chip").first
+    _presses(page, by, "Ada Lovelace")
+    page.click('[data-vault-tab="permissions"]')
+    member = page.locator("#permissions-table-body tr", has_text=b["_username"]).locator("td").first
+    card = _presses(page, member.locator(".person-chip"), "Bob Noyce")
+    # A member of the same vault, as the settings stand at first: the full name and the address, not the number.
+    member.locator(".person-chip").click()
+    expect(card.locator('[data-field="email"]')).to_have_count(1)
+    expect(card.locator('[data-field="phone"]')).to_have_count(0)
+    assert "phone" not in card.inner_text().lower()
+    _closed(page)
+    page.click('.sidebar-item[data-section="shared"]')
+    page.click('[data-shared-tab="by-me"]')
+    share = page.locator(f'[data-share-id="{details["share"].get("share_id") or details["share"]["id"]}"]')
+    share.locator("button", has_text="Recipients").click()
+    _presses(page, share.locator(".share-claim-row .person-chip"), "Bob Noyce")
+
+
+def test_the_picker_that_gives_access_keeps_its_press(page: Page, admin, details):
+    a, vault = details["a"], details["vault"]
+    other = admin.create_user(username=unique("cleo"), role="user")
+    try:
+        _login(page, a["_username"], a["_password"])
+        page.click('.sidebar-item[data-section="vaults"]')
+        page.click(f'.open-vault-btn[data-vault-id="{vault["id"]}"]')
+        page.click('[data-vault-tab="permissions"]')
+        page.click("#add-permission-btn")
+        page.fill("#vault-grant-search", other["_username"])
+        line = page.locator("#vault-grant-list .pick-row", has_text=other["_username"])
+        expect(line).to_be_visible(timeout=15000)
+        name = line.locator(".cell-user-name")
+        _rests(page, name, other["_username"])
+        name.click()
+        tick = line.locator("input[type=checkbox]")
+        expect(tick).to_be_checked()
+        expect(page.locator(CARD)).to_have_count(0)
+        # From the keyboard, on the tick box itself: the card opens inside the dialog, and Escape closes it alone.
+        tick.focus()
+        expect(tick).to_have_attribute("aria-keyshortcuts", "Alt+Enter")
+        page.keyboard.press("Alt+Enter")
+        expect(page.locator(f".modal.active {CARD}")).to_be_visible()
+        # Something is ticked in this dialog: no chat is offered from the card, which would leave it behind.
+        assert page.locator(f"{CARD} [data-action]").count() == 0
+        _closed(page)
+        expect(line).to_be_visible()
+        expect(tick).to_be_focused()
+        expect(tick).to_be_checked()
+    finally:
+        admin.delete_user(other["id"])
+
+
+def test_a_note_received_names_its_sender(page: Page, details):
+    if not details["note_sent"]:
+        pytest.skip("notes cannot be sent here")
+    b = details["b"]
+    _login(page, b["_username"], b["_password"])
+    page.click('.sidebar-item[data-section="notes"]')
+    page.click('[data-notes-tab="received"]')
+    _presses(page, page.locator(".note-sent-from .person-chip").first, "Ada Lovelace")
+
+
+def test_a_conversation_names_its_people(page: Page, admin, details, errors):
+    a, b = details["a"], details["b"]
+    third = admin.create_user(username=unique("cleo"), role="user")
+    try:
+        ca, cb = details["ca"], details["cb"]
+        direct = _ok(ca.post("/chat/conversations", json={"people": [b["id"]]}))["conversation"]
+        group = _ok(ca.post("/chat/conversations", json={"people": [b["id"], third["id"]], "title": "Launch"}))[
+            "conversation"]
+        _ok(cb.post(f"/chat/conversations/{group['id']}/messages", json={"text": "hello all"}))
+        _login(page, a["_username"], a["_password"])
+        page.click("#nav-chats")
+        page.locator(f'.chat-item[data-conversation-id="{direct["id"]}"]').click()
+        card = _presses(page, page.locator(".chat-head-title [data-card-name]"), "Bob Noyce")
+        page.locator(f'.chat-item[data-conversation-id="{group["id"]}"]').click()
+        expect(page.locator(".chat-head-title")).to_have_text("Launch")
+        assert page.locator(".chat-head-title [data-card-name]").count() == 0, "a group is nobody"
+        _presses(page, page.locator(".chat-sender", has_text=b["_username"]).first, "Bob Noyce")
+        page.locator(".chat-head-sub.is-link").click()
+        listed = page.locator(".chat-member .person-chip", has_text=b["_username"])
+        _presses(page, listed, "Bob Noyce")
+        # Message, from the group: the conversation between the two opens.
+        listed.click()
+        card.locator('[data-action="message"]').click()
+        expect(card).to_have_count(0)
+        expect(page.locator(".chat-head-title")).to_have_text(b["_username"], timeout=10000)
+        assert errors == []
+    finally:
+        admin.delete_user(third["id"])
+
+
+@pytest.mark.skipif(personal(), reason="there are no rooms on the personal profile")
+def test_a_rooms_people(page: Page, admin, details, errors):
+    a, b = details["a"], details["b"]
+    _ok(admin.post(f"/permissions/users/{a['id']}/grant", json={"endpoint_group": "ROOM_CREATE"}))
+    room = _ok(details["ca"].post("/rooms", json={"name": "Quay"}))
+    _ok(details["ca"].post(f"/rooms/{room['id']}/members", json={"user_id": b["id"], "role": "member"}))
+    _login(page, a["_username"], a["_password"])
+    page.click("#nav-rooms")
+    page.locator(".rooms-card", has_text="Quay").click()
+    page.locator(".rooms-tabs .tab-btn", has_text="People").click()
+    row = page.locator(".rooms-people tr", has_text=b["_username"])
+    _presses(page, row.locator("[data-card-name]"), "Bob Noyce")
+    assert errors == []
+
+
+def test_contacts_and_a_request_still_waiting(page: Page, admin, details):
+    """A request sent says nothing of the person it was sent to, on the page or in a question to the server."""
+    a, b = details["a"], details["b"]
+    waiting = admin.create_user(username=unique("cleo"), role="user")
+    try:
+        ca, cb = details["ca"], details["cb"]
+        assert ca.post("/contacts/requests", json={"username": b["_username"]}).status_code in (200, 201, 202)
+        asked = _ok(cb.get("/contacts/requests"))["incoming"]
+        assert cb.post(f"/contacts/requests/{asked[0]['id']}/accept").status_code in (200, 204)
+        assert ca.post("/contacts/requests", json={"username": waiting["_username"]}).status_code in (200, 201, 202)
+        _login(page, a["_username"], a["_password"])
+        page.evaluate("() => AccountPages.openContacts()")
+        box = page.locator("#contacts-modal")
+        _presses(page, box.locator('[data-list="contacts"] .contact-name', has_text=b["_username"]), "Bob Noyce")
+        questions = []
+        page.on("request", lambda r: questions.append(r.url) if r.url.endswith("/card") else None)
+        outgoing = box.locator('[data-list="outgoing"] .contact-name', has_text=waiting["_username"])
+        card = _presses(page, outgoing, waiting["_username"])
+        outgoing.click()
+        expect(card.locator(".person-card-note")).to_have_text("There is nothing more to show.")
+        assert questions == []
+        expect(box).to_be_visible()
+    finally:
+        admin.delete_user(waiting["id"])
+
+
+def test_a_changed_setting_and_a_persons_own_choice_reach_the_next_card(page: Page, admin, details):
+    a, b, vault = details["a"], details["b"], details["vault"]
+    if personal():
+        pytest.skip("the personal profile holds these settings off")
+
+    def shown():
+        page.evaluate("() => PersonCard.reset()")                       # as an hour later: an answer is kept a minute
+        page.locator("#permissions-table-body tr", has_text=b["_username"]).locator("td .person-chip").first.click()
+        card = page.locator(CARD)
+        expect(card).to_have_attribute("aria-busy", "false", timeout=10000)
+        fields = card.locator(".person-card-line").evaluate_all("(all) => all.map((l) => l.dataset.field)")
+        name = card.locator(".person-card-name").inner_text()
+        _closed(page)
+        return name, fields
+
+    _login(page, a["_username"], a["_password"])
+    page.click('.sidebar-item[data-section="vaults"]')
+    page.click(f'.open-vault-btn[data-vault-id="{vault["id"]}"]')
+    page.click('[data-vault-tab="permissions"]')
+    try:
+        assert shown() == ("Bob Noyce", ["email"])
+        set_what_people_see(admin, people_see_phone=True)
+        assert shown() == ("Bob Noyce", ["email", "phone"])
+        set_what_people_see(admin, people_see_email=False, people_see_full_name=False)
+        assert shown() == (b["_username"], ["phone"])
+        set_what_people_see(admin, people_see_email=True, people_see_full_name=True)
+        # Bob hides himself from everybody: his card is his username, whatever the switches say.
+        _ok(details["cb"].put("/account/privacy", json={"findable_by": "nobody"}))
+        assert shown() == (b["_username"], [])
+    finally:
+        set_what_people_see(admin, **{key: None for key in SEES})
+
+
+@pytest.mark.parametrize("width,height", [(1280, 800), (375, 812)], ids=["1280", "375"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_a_card_reads_in_both_interfaces_and_themes_on_a_desktop_and_a_phone(page: Page, details, skin, theme, width,
+                                                                             height):
+    a, b, vault = details["a"], details["b"], details["vault"]
+    page.set_viewport_size({"width": width, "height": height})
+    _skin_and_theme(page, skin, theme)
+    _login(page, a["_username"], a["_password"])
+    page.evaluate("(id) => openVault(id)", vault["id"])
+    page.locator('[data-vault-tab="permissions"]').click()
+    chip = page.locator("#permissions-table-body tr", has_text=b["_username"]).locator("td .person-chip").first
+    chip.click()
+    card = page.locator(CARD)
+    expect(card.locator(".person-card-name")).to_have_text("Bob Noyce", timeout=10000)
+    box = card.bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= width and box["y"] >= 0 and box["y"] + box["height"] <= height
+    # An edge of its own, or it runs into what lies under it in the dark theme.
+    assert card.evaluate("(n) => getComputedStyle(n).borderTopWidth") == "1px"
+    # Every word on it reads at AA against the card.
+    worst = card.evaluate("""(card) => {
+        const nums = (c) => c.match(/[\\d.]+/g).map(Number);
+        const lum = (c) => { const [r, g, b] = nums(c).slice(0, 3).map((v) => { v /= 255;
+            return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const behind = (n) => { for (let at = n; at; at = at.parentElement) {
+            const c = getComputedStyle(at).backgroundColor, a = nums(c);
+            if (a.length < 4 || a[3] === 1) return c; } return 'rgb(255, 255, 255)'; };
+        // A button of the glass look is painted with a gradient: each of its colours counts.
+        const grounds = (n) => { const drawn = getComputedStyle(n).backgroundImage.match(/rgb\\([^)]*\\)/g);
+            return drawn || [behind(n)]; };
+        let low = [99, ''];
+        for (const n of card.querySelectorAll('.person-card-name, .person-card-username, .person-card-tag, '
+                + '.person-card-label, .person-card-value, .btn')) {
+            for (const ground of grounds(n)) {
+                const [x, y] = [lum(getComputedStyle(n).color), lum(ground)].sort((p, q) => q - p);
+                const ratio = (x + 0.05) / (y + 0.05);
+                if (ratio < low[0]) low = [ratio, n.className, ground, getComputedStyle(n).color];
+            }
+        }
+        return low;
+    }""")
+    assert worst[0] >= 4.5, worst
+    _shot(page, f"card-{skin}-{theme}-{width}")
+
+
+def test_a_person_seen_nowhere_gives_nothing_away_to_the_page(page: Page, admin, details):
+    """A card forged for an account the viewer meets nowhere, and for an id nobody has: the same words."""
+    stranger = admin.create_user(username=unique("cleo"), role="user")
+    try:
+        c = ApiClient(BASE_URL)
+        c.login(stranger["_username"], stranger["_password"])
+        _ok(c.patch("/users/me", json={"full_name": "Cleo Hidden", "phone": "+30 2310 000000"}))
+        _ok(c.put("/account/privacy", json={"findable_by": "nobody"}))
+        a = details["a"]
+        _login(page, a["_username"], a["_password"])
+        said = []
+        for who in (stranger["id"], "00000000-0000-4000-8000-000000000000"):
+            page.evaluate("(id) => PersonCard.open({ id, username: 'someone' }, {})", who)
+            expect(page.locator(f"{CARD} .person-card-note")).to_have_text("There is nothing more to show.",
+                                                                          timeout=10000)
+            said.append(page.locator(CARD).inner_text())
+            _closed(page)
+        assert said[0] == said[1] and "Cleo" not in said[0] and "2310" not in said[0]
+    finally:
+        admin.delete_user(stranger["id"])

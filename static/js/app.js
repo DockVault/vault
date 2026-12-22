@@ -4685,7 +4685,9 @@ function logout(how, reason) {
     if (window.Push && typeof window.Push.reset === 'function') {
         try { pushReset = window.Push.reset(mode, asked); } catch (_) {}
     }
-    // The search box: what was typed, the results and a person's card go too (static/js/search.js).
+    // A person's card, and every one kept on the page (static/js/person-card.js).
+    if (window.PersonCard && typeof window.PersonCard.reset === 'function') { try { window.PersonCard.reset(); } catch (_) {} }
+    // The search box: what was typed and the results go too (static/js/search.js).
     if (window.TopSearch && typeof window.TopSearch.reset === 'function') { try { window.TopSearch.reset(); } catch (_) {} }
     if (window.MainVault && typeof window.MainVault.reset === 'function') { try { window.MainVault.reset(); } catch (_) {} }
     // The erase form (Settings): the name typed and its preview, with the near-miss names the records hold.
@@ -6317,7 +6319,8 @@ async function shareUserSearch(q) {
         const users = await pickablePeople(found);
         if (seq !== _shareUserSearchSeq) return;  // a newer keystroke superseded this result
         results.replaceChildren(...(users || []).slice(0, 8).map(u => {
-            const row = _el('button', 'pick-row', u.username); row.type = 'button';
+            const row = _el('button', 'pick-row'); row.type = 'button';
+            row.appendChild(People.card(_el('span', null, u.username), u));
             row.addEventListener('click', () => {
                 if (!_shareCreate.userIds.includes(u.id)) { _shareCreate.userIds.push(u.id); _shareCreate.usersById[u.id] = u.username; }
                 document.getElementById('share-user-search').value = '';
@@ -9301,7 +9304,7 @@ function renderUserRow(u) {
                 <div class="cell-user">
                     ${People.placeholder({ id: u.id, username: u.username, photo: u.photo }, { nameless: true })}
                     <div class="cell-user-text">
-                        <span class="cell-user-name">${escapeHtml(u.username)}</span>
+                        <span class="cell-user-name"${People.cardMarks(u, { row: true })}>${escapeHtml(u.username)}</span>
                         <span class="cell-user-sub">${escapeHtml([u.full_name, u.email].filter(Boolean).join(' \u00b7 '))}</span>
                     </div>
                 </div>
@@ -10941,7 +10944,7 @@ async function openGroupDetail(id) {
                 ${g.members.length ? g.members.map(m => `
                     <div class="member-row">
                         ${People.placeholder({ id: m.id, username: m.username }, { nameless: true })}
-                        <div class="cell-user-text"><span class="cell-user-name">${escapeHtml(m.username)}</span><span class="cell-user-sub">${escapeHtml(m.email || '')}</span></div>
+                        <div class="cell-user-text"><span class="cell-user-name"${People.cardMarks({ id: m.id, username: m.username })}>${escapeHtml(m.username)}</span><span class="cell-user-sub">${escapeHtml(m.email || '')}</span></div>
                         <span class="badge badge-${m.role}">${m.role}</span>
                         <button class="btn btn-sm btn-ghost member-remove" data-user-id="${m.id}" title="Remove from department">${iconSvg('x', 'icon-sm')}</button>
                     </div>`).join('') : '<div class="text-tertiary text-sm p-sm">No members yet.</div>'}
@@ -14190,7 +14193,7 @@ function _renderTagUserResults(kind, users) {
         row.className = 'pick-row';
         row.style.width = '100%';
         row.style.textAlign = 'left';
-        row.textContent = u.username || u.email || u.id;
+        row.appendChild(People.card(_el('span', null, u.username || u.email || u.id), u));
         row.addEventListener('click', () => _addTagUser(kind, u.id));
         host.appendChild(row);
     });
@@ -15118,7 +15121,7 @@ async function _testUserSearch(q) {
         results.replaceChildren();
         (data || []).slice(0, 8).forEach(u => {
             const b = document.createElement('button'); b.type = 'button'; b.className = 'pick-row';
-            b.setAttribute('role', 'option'); b.textContent = u.username;
+            b.setAttribute('role', 'option'); b.appendChild(People.card(_el('span', null, u.username), u));
             b.addEventListener('click', () => _testSelectUser(u.id, u.username));
             results.appendChild(b);
         });
@@ -16391,11 +16394,17 @@ function _fixedFolderMark(item) {
     return ` <span class="fixed-folder-mark" title="${escapeHtml(what + ' This folder cannot be renamed, moved or deleted.')}">${iconSvg('lock', 'icon-xs')}<span>Fixed</span></span>`;
 }
 
+// Their name, which opens their card on a rest of the pointer: a press stays the file's, which it is part of.
+function _sentByName(from) {
+    const sender = { id: from.sender_id, username: from.sender_name };
+    return from.sender_name ? `<span${People.cardMarks(sender, { row: true })}>${escapeHtml(from.sender_name)}</span>` : '';
+}
+
 // For a file somebody sent the viewer (their Shared folder): who sent it and when, under its name.
 function _sharedFromLine(item) {
     const from = item && item.shared_from;
     if (!from) return '';
-    const who = from.sender_name ? escapeHtml(from.sender_name) : 'someone no longer here';
+    const who = _sentByName(from) || 'someone no longer here';
     let when = '';
     if (from.shared_at) {
         const d = parseServerTime(from.shared_at);
@@ -16496,7 +16505,7 @@ function renderFilesGrid(items, canWrite, grid, needle) {
             <div class="file-tile ${isFolder ? 'is-folder' : ''} ${selected ? 'is-selected' : ''}">
                 <div class="tile-icon">${icon}</div>
                 <div class="file-name tile-name" ${nameAttrs} role="button" tabindex="0" aria-label="${openLabel}">${escapeHtml(item.name)}${lockIcon}${fixedMark}</div>
-                <div class="tile-meta">${item.shared_from && item.shared_from.sender_name ? 'From ' + escapeHtml(item.shared_from.sender_name) : meta}</div>
+                <div class="tile-meta">${item.shared_from && item.shared_from.sender_name ? 'From ' + _sentByName(item.shared_from) : meta}</div>
                 <div class="tile-actions">
                     <div class="tile-tl">${check}${primary}</div>
                     <div class="tile-tr file-actions">${secondary}</div>
@@ -25022,7 +25031,9 @@ async function openGroupMembersModal(groupId, groupName) {
         const tb = document.createElement('tbody');
         members.forEach(m => {
             const tr = document.createElement('tr');
-            const u = document.createElement('td'); u.textContent = m.username || '—'; tr.appendChild(u);
+            const u = document.createElement('td'); tr.appendChild(u);
+            if (m.username) u.appendChild(People.chip({ id: m.id, username: m.username }, { small: true }));
+            else u.textContent = '—';
             const e = document.createElement('td'); e.textContent = m.email || '—'; tr.appendChild(e);
             const r = document.createElement('td'); r.textContent = m.group_role || m.role || '—'; tr.appendChild(r);
             tb.appendChild(tr);
@@ -25154,6 +25165,7 @@ function renderVaultGrantList() {
         const nameEl = document.createElement('span');
         nameEl.className = 'cell-user-name';
         nameEl.textContent = u.username || '';
+        People.card(nameEl, u);
         textWrap.appendChild(nameEl);
         if (isZkVault(state.currentVault)) {
             const keyInfo = document.createElement('div');
@@ -25355,7 +25367,8 @@ async function loadVaultStorageCard() {
                 const row = document.createElement('div');
                 row.className = 'flex justify-between';
                 const who = document.createElement('span');
-                who.textContent = c.username + (c.is_owner ? ' (owner)' : '') + (c.is_you ? ' — you' : '');
+                who.append(People.card(_el('span', null, c.username), { id: c.user_id, username: c.username }),
+                    (c.is_owner ? ' (owner)' : '') + (c.is_you ? ' — you' : ''));
                 const much = document.createElement('span');
                 much.className = 'font-medium';
                 much.textContent = formatBytes(c.granted_bytes);

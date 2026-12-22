@@ -1135,7 +1135,7 @@
             cb.value = String(p.id);
             row.appendChild(cb);
             row.appendChild(face(p));
-            row.appendChild(el('span', null, p.name || p.username));
+            row.appendChild(People.card(el('span', null, p.name || p.username), p));
             if (p.external) row.appendChild(el('span', 'text-secondary text-sm', p.side ? `from ${p.side}` : 'from outside'));
             list.appendChild(row);
             return cb;
@@ -1189,7 +1189,7 @@
     function personRow(p) {
         const tr = el('tr');
         const name = el('td');
-        name.append(face(p), document.createTextNode(p.name || p.username));
+        name.append(face(p), People.card(el('span', null, p.name || p.username), p));
         if (!p.active) name.appendChild(el('span', 'rooms-chip', 'Inactive'));
         tr.appendChild(name);
         const role = el('td');
@@ -1868,7 +1868,7 @@
                 radio.name = 'rooms-hand-over';
                 radio.value = String(p.id);
                 radio.addEventListener('change', () => { choose.disabled = false; });
-                row.append(radio, face(p), el('span', null, p.username));
+                row.append(radio, face(p), People.card(el('span', null, p.username), p));
                 if (p.email) {
                     // One too long for a line goes on after its @, not inside a word.
                     const address = el('span', 'text-secondary text-sm rooms-pick-address');

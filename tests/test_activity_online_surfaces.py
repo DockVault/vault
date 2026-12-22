@@ -77,6 +77,7 @@ def test_each_person_carries_the_surfaces_of_their_live_sessions(db, monkeypatch
     people = {p["username"]: p for p in activity_summary.who_is_online(db, NOW)["online_people"]}
     assert people["ada"]["surfaces"] == ["user", "admin"]
     assert people["ada"]["sessions"] == 3
+    assert {n: p["user_id"] for n, p in people.items()} == {u.username: str(u.id) for u in (ada, bob, cy, di, eve)}
     assert people["bob"]["surfaces"] == ["combined"]
     assert people["cy"]["surfaces"] == [] and people["di"]["surfaces"] == []
     assert people["eve"]["surfaces"] == ["user", "admin", "combined"], "always in one order"

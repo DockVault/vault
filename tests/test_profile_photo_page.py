@@ -239,8 +239,10 @@ def test_the_module_never_parses_markup_and_is_the_only_one_that_builds_a_photos
     for sink in SINKS:
         assert sink not in PHOTO, sink
     for path in sorted(JS.glob("*.js")):
-        built = re.search(r"/people/\$\{|/photo/", _code(path.name))
-        assert bool(built) == (path.name == "profile-photo.js"), path.name
+        code = _code(path.name)
+        built = re.findall(r"/people/\$\{[^}]*\}(/\w*)", code)
+        assert built == {"profile-photo.js": ["/photo"], "person-card.js": ["/card"]}.get(path.name, []), path.name
+        assert ("/photo/" in code) == (path.name == "profile-photo.js"), path.name
 
 
 @pytest.mark.parametrize("state,label,text,buttons", [
@@ -298,15 +300,16 @@ PERSON = "{ id: %s.id, username: %s.username, photo: %s.photo }"
 
 
 @pytest.mark.parametrize("script,words", [
-    ("chat.js", {PERSON % (("person",) * 3): 1, "photo: photoIn(c, m.sender_id)": 1, PERSON % (("p",) * 3): 1}),
+    ("chat.js", {PERSON % (("person",) * 3): 1, "photo: photoIn(c, m.sender_id)": 2, PERSON % (("p",) * 3): 1}),
     ("calls.js", {"window.ProfilePhoto.onto(a, person)": 1, "bigAvatar(peer,": 1, "bigAvatar(call.peer,": 2}),
     ("group_calls.js", {"window.ProfilePhoto.onto(avatar, memberOf(call.conversationId, userId))": 1}),
     ("rooms.js", {PERSON % (("p",) * 3): 2, "name.append(face(p)": 1, "row.appendChild(face(p))": 1,
                   "row.append(radio, face(p)": 1}),
-    ("search.js", {PERSON % (("p",) * 3): 2}),
+    ("search.js", {PERSON % (("p",) * 3): 1, "{ id: p.id, username: p.username, photo: p.photo, contact:": 1}),
     ("app.js", {PERSON % (("u",) * 3): 2, "ProfilePhoto.sessionKnown(sessionAccess)": 2, "ProfilePhoto.reset()": 1,
                 "ProfilePhoto.redraw()": 1}),
-    ("people.js", {"window.ProfilePhoto.onto(avatar, p)": 1, "data-person-photo": 2}),
+    ("people.js", {"window.ProfilePhoto.onto(avatar, p)": 1, "data-person-photo": 2,
+                   "['data-card-photo', p.photo]": 1}),
 ])
 def test_each_place_that_names_a_person_passes_their_photo_on(script, words):
     code = _code(script)

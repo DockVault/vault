@@ -569,11 +569,14 @@
         return b;
     }
 
-    function personRow(id, name, detail, buttons) {
+    // ``person`` is named by a card's name (static/js/people.js), one the server is not asked about for a request still
+    // waiting: a request sent tells nothing of the person it was sent to.
+    function personRow(id, person, detail, buttons, options) {
         const item = el('li', 'contact-row');
         item.setAttribute('data-id', id);
         const who = el('div', 'contact-who');
-        who.appendChild(el('span', 'contact-name', name));
+        const name = el('span', 'contact-name', person.username);
+        who.appendChild(window.People ? window.People.card(name, person, options) : name);
         if (detail) who.appendChild(el('span', 'contact-detail text-secondary text-sm', detail));
         const acts = el('div', 'contact-actions');
         buttons.forEach((b) => acts.appendChild(b));
@@ -671,7 +674,7 @@
         const contacts = Array.isArray(lists.contacts) ? lists.contacts : [];
         page.holder.replaceChildren(
             listSection('incoming', 'Asking to add you', 'Nobody is asking to add you.',
-                incoming.reduce((rows, r) => rows.concat([personRow(r.id, r.from.username,
+                incoming.reduce((rows, r) => rows.concat([personRow(r.id, r.from,
                     'asked ' + shortDate(r.created_at), [
                     actionButton('Accept', 'btn-primary', 'Accept ' + r.from.username + ' as a contact',
                         () => act('/contacts/requests/' + encodeURIComponent(r.id) + '/accept', 'POST',
@@ -681,14 +684,14 @@
                             'Declined. ' + r.from.username + ' is not told.')),
                 ])]), [])),
             listSection('outgoing', 'Waiting for an answer', 'You are not waiting for anyone to answer.',
-                outgoing.reduce((rows, r) => rows.concat([personRow(r.id, r.to.username,
+                outgoing.reduce((rows, r) => rows.concat([personRow(r.id, r.to,
                     'asked ' + shortDate(r.created_at), [
                         actionButton('Withdraw', 'btn-secondary', 'Withdraw your request to ' + r.to.username,
                             () => act('/contacts/requests/' + encodeURIComponent(r.id), 'DELETE',
                                 'Request withdrawn.')),
-                    ])]), [])),
+                    ], { plain: true })]), [])),
             listSection('contacts', 'Your contacts', 'You have no contacts yet.',
-                contacts.reduce((rows, c) => rows.concat([personRow(c.id, c.username,
+                contacts.reduce((rows, c) => rows.concat([personRow(c.id, c,
                     c.since ? 'since ' + shortDate(c.since) : '', [
                         actionButton('Remove', 'btn-secondary', 'Remove ' + c.username + ' from your contacts',
                             async () => {

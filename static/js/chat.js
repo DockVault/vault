@@ -1413,7 +1413,10 @@
             const col = el('div', 'chat-col');
             if (!grouped) {
                 const head = el('div', 'chat-msg-head');
-                if (!mine && c && c.kind === 'group') head.appendChild(el('span', 'chat-sender', m.sender_name || 'Someone'));
+                if (!mine && c && c.kind === 'group') {
+                    head.appendChild(People.card(el('span', 'chat-sender', m.sender_name || 'Someone'),
+                        { id: m.sender_id, username: m.sender_name, photo: photoIn(c, m.sender_id) }));
+                }
                 if (timed) head.appendChild(stamp());
                 col.appendChild(head);
             }
@@ -2848,7 +2851,7 @@
         av.appendChild(box);
         const text = el('div', 'chat-item-text');
         const l1 = el('div', 'chat-item-line');
-        l1.appendChild(el('span', 'chat-item-title', p.username));
+        l1.appendChild(People.card(el('span', 'chat-item-title', p.username), p));
         const l2 = el('div', 'chat-item-line');
         l2.appendChild(el('span', 'chat-item-preview', p.contact ? 'Contact · start a conversation' : 'Start a conversation'));
         text.append(l1, l2);
@@ -2991,7 +2994,7 @@
                     found.filter((p) => !exclude.has(p.id)).forEach((p) => {
                         const r = button('chat-people-row');
                         r.appendChild(avatar(p, true));
-                        r.appendChild(el('span', null, p.username));
+                        r.appendChild(People.card(el('span', null, p.username), p));
                         if (picked.has(p.id)) r.classList.add('is-picked');
                         r.addEventListener('click', () => {
                             if (picked.has(p.id)) picked.delete(p.id);
@@ -3051,7 +3054,12 @@
         const text = el('div', 'chat-head-text');
         const owner = c.kind === 'group' && c.role === 'owner';
         const title = owner ? button('chat-head-title is-editable', c.title || 'Conversation', null, null)
-            : el('div', 'chat-head-title', c.title || 'Conversation');
+            : el('div', 'chat-head-title');
+        if (!owner) {
+            // The other person of a conversation between two is named here: their name opens their card.
+            const name = el('span', 'chat-head-name', c.title || 'Conversation');
+            title.appendChild(c.kind === 'direct' && others[0] ? People.card(name, others[0]) : name);
+        }
         if (owner) {
             title.title = 'Rename the group';
             title.addEventListener('click', () => editTitle(c, title));

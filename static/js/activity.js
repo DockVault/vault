@@ -2737,7 +2737,10 @@
         people.forEach((p) => {
             const li = el('li', 'act-pop-row');
             const text = el('div', 'act-pop-text');
-            text.appendChild(el('div', 'act-pop-name', p.username));
+            const name = el('div', 'act-pop-name');
+            const said = el('span', null, p.username);
+            name.appendChild(window.People ? window.People.card(said, { id: p.user_id, username: p.username }) : said);
+            text.appendChild(name);
             const last = toDate(p.last_active);
             const bits = [`${nf(p.sessions)} ${p.sessions === 1 ? 'session' : 'sessions'}`];
             if (last) bits.push(`active ${ago(last)}`);

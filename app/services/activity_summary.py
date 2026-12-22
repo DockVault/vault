@@ -442,7 +442,7 @@ SESSION_SURFACES = ("user", "admin", "combined")
 
 def who_is_online(db, now: datetime) -> dict:
     """The people and temporary credentials behind the signed-in sessions, most recently active first,
-    at most NOW_LIST of each: a person's username, their sessions, when the latest was last used and
+    at most NOW_LIST of each: a person's username and account, their sessions, when the latest was last used and
     from which address, and the surfaces their sessions were signed in on (``surfaces``: user, admin, combined; a
     session from before sessions kept it is left out); a credential's name, its owner and when it was last
     used, and whether the deployment serves the administration apart (``surfaces_split``)."""
@@ -452,8 +452,8 @@ def who_is_online(db, now: datetime) -> dict:
     people_q = (live.filter(ActiveSession.temp_credential_id.is_(None))
                 .join(_User, _User.id == ActiveSession.user_id)
                 .with_entities(_User.username, func.count(ActiveSession.id),
-                               func.max(ActiveSession.last_activity))
-                .group_by(_User.username))
+                               func.max(ActiveSession.last_activity), _User.id)
+                .group_by(_User.id, _User.username))
     people_total = people_q.count()
     people = people_q.order_by(func.max(ActiveSession.last_activity).desc(), _User.username).limit(NOW_LIST).all()
     latest_ip = {}
@@ -484,10 +484,11 @@ def who_is_online(db, now: datetime) -> dict:
         # session's surface tell anything, and the page says it.
         "surfaces_split": _surfaces.deployment_mode() != _surfaces.COMBINED,
         "online_total": int(people_total),
-        "online_people": [{"username": u, "sessions": int(n), "last_active": _iso(last) if last else None,
+        "online_people": [{"username": u, "user_id": str(uid), "sessions": int(n),
+                           "last_active": _iso(last) if last else None,
                            "ip_address": latest_ip.get(u),
                            "surfaces": [x for x in SESSION_SURFACES if x in surfaces_of.get(u, ())]}
-                          for u, n, last in people],
+                          for u, n, last, uid in people],
         "temp_in_use": [{"name": name, "owner": who, "last_active": _iso(last) if last else None}
                         for name, who, last in temps],
     }
