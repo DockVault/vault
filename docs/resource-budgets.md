@@ -690,18 +690,19 @@ six times in a minute, and none was stored. Now each takes a place before its bo
 Where the memory cannot be read nothing is held back, and where `/tmp` is not in memory no file is; email images and
 long texts are. The files are never written to the server's disk to save memory: they come unencrypted.
 
-Measured with the SFTP server on two cores, on a computer that was busy with other work too: how long until the last was
-in or stored, and the most memory the vault took. The files were of 60 MB in 512 MiB, and of 20 MB in 448 MiB, where 60
-MB are too large for one request. Nothing was restarted, and nobody was turned away for good:
+Measured with the SFTP server on two cores, on a computer that was busy with other work too: how long until the last
+was in or stored, and the most memory the vault took, each the highest of three runs. The files were of 60 MB in 512
+MiB, and of 20 MB in 448 MiB, where 60 MB are too large for one request. Nothing was restarted, and nobody was turned
+away for good:
 
 | At the same moment | In 448 MiB | In 512 MiB |
 |---|---|---|
 | 25 people sign in | 5.0 s, 387 MiB | 3.1 s, 388 MiB |
-| 25 people sign in while logos are sent | 4.3 s, 392 MiB | 3.9 s, 382 MiB |
-| 24 notes of 5.7 MB | 11 s, 358 MiB | 7.4 s, 388 MiB |
+| 25 people sign in while logos are sent | 4.3 s, 392 MiB | 6.1 s, 385 MiB |
+| 24 notes of 5.7 MB | 11 s, 358 MiB | 10 s, 390 MiB |
 | 4 files | 3.2 s, 357 MiB | 4.2 s, 399 MiB |
 | 12 files | 7.0 s, 364 MiB | 16 s, 401 MiB |
-| 4 files, and 25 people sign in | files 4.4 s, people 3.5 s, 417 MiB | files 6.3 s, people 3.1 s, 461 MiB |
+| 4 files, and 25 people sign in | files 4.4 s, people 3.9 s, 421 MiB | files 6.3 s, people 3.1 s, 462 MiB |
 
 While that computer was busier, the same took up to twice as long, and the most was 470 MiB in 512. In 4 GiB four and
 twelve files of 60 MB took as long as before.
