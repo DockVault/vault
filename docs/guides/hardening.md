@@ -60,6 +60,9 @@ Two things such a check does not tell you:
 The other way is the **DockVault desktop app** (in preview): it carries its own web code, installed on your
 computer, instead of taking it from the server each time you open a vault.
 
+Zero-knowledge also does not hide structure: how many vaults, files and folders there are, each file's size (to
+within a fixed overhead) and when it changed stay visible to whoever holds the disks.
+
 ### Checking the web files from the command line
 
 `python dockvault.py verify-web [address]` asks the vault which release it runs, fetches that release's list of web
@@ -99,9 +102,6 @@ only at some times. The browser extension is the stronger check for the person w
 that person's own browser received. This command also does not look at the headers sent with a page, and it does not
 read the status file that names releases known not to be secure: like the extension, it cannot say that a release is the
 newest.
-
-Zero-knowledge also does not hide structure: how many vaults, files and folders there are, each file's size (to
-within a fixed overhead) and when it changed stay visible to whoever holds the disks.
 
 ## The checklist
 
