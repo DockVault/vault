@@ -332,6 +332,7 @@ def test_rename_and_delete_from_the_heading(page: Page, person):
     expect(dialog).to_be_hidden()
     groups = page.evaluate(READ)["groups"]
     assert [(g["name"], len(g["cards"])) for g in groups] == [("Accounts", 2), ("Travel", 1)]
+    expect(page.locator(".toast")).to_have_count(0)                      # seen in the list, so it is not said too
     expect(page.locator(GROUPS).first.locator(".vault-group-toggle")).to_be_focused()
 
     ask = page.locator("#confirm-modal")
@@ -348,6 +349,54 @@ def test_rename_and_delete_from_the_heading(page: Page, person):
     expect(page.locator(GROUPS)).to_have_count(0)
     expect(page.locator("#vaults-list > .vault-card")).to_have_count(4)
     expect(page.locator("#vault-groups-switch")).to_be_hidden()
+
+
+def _names(page: Page):
+    return [g["name"] for g in page.evaluate(READ)["groups"]]
+
+
+@pytest.mark.parametrize("how", ["Escape", "Cancel"])
+def test_a_rename_that_was_sent_is_told_though_its_dialog_was_closed(page: Page, person, how):
+    """Closing the dialog does not stop what was sent: the list then shows another name, and the page says why."""
+    _put(person, aaa="Travel")
+    _open(page, person)
+    held = []
+    page.route(re.compile(r"/vault-groups/rename$"), lambda route: held.append(route))
+    page.get_by_role("button", name="Rename the group Travel").click()
+    page.fill("#vault-group-name", "Trips")
+    page.keyboard.press("Enter")
+    dialog = page.locator(DIALOG)
+    expect(dialog.get_by_role("button", name="Rename")).to_be_disabled()
+    if how == "Escape":
+        page.keyboard.press("Escape")
+    else:
+        dialog.get_by_role("button", name="Cancel").click()
+    expect(dialog).to_have_count(0)
+    expect(page.locator(".toast")).to_have_count(0)
+    assert _names(page) == ["Travel", "No group"] and len(held) == 1
+    held[0].continue_()
+    expect(page.locator(".toast")).to_contain_text("The group Travel was renamed to Trips")
+    assert _names(page) == ["Trips", "No group"]
+    # The focus was on the button in the heading, which was drawn anew with the name.
+    expect(page.get_by_role("button", name="Trips 1 vault")).to_be_focused()
+
+
+@pytest.mark.parametrize("what", ["Rename", "Delete"])
+def test_a_group_changed_on_another_device_is_shown_as_it_is_now(page: Page, person, what):
+    _put(person, aaa="Travel", mmm="Beta")
+    _open(page, person)
+    r = person["client"].post("/vault-groups/rename", json={"group": "Travel", "to": "Holidays"})
+    assert r.status_code == 200, r.text
+    page.get_by_role("button", name=f"{what} the group Travel").click()
+    if what == "Rename":
+        page.fill("#vault-group-name", "Trips")
+        page.keyboard.press("Enter")
+    else:
+        page.locator("#confirm-modal").get_by_role("button", name="Delete group").click()
+    expect(page.locator(".toast")).to_contain_text("The group Travel was changed or deleted on another device.")
+    expect(page.locator(DIALOG)).to_have_count(0)
+    assert _names(page) == ["Beta", "Holidays", "No group"]
+    expect(page.locator(".vault-group-toggle").first).to_be_focused()
 
 
 def test_filter_and_sort_go_over_all_groups_and_the_switch_is_kept(page: Page, person):
@@ -410,6 +459,28 @@ def test_a_folded_group_stays_folded_here_and_its_word_is_not_left_in_the_browse
     assert "falcon" not in kept.lower(), kept
     renamed.click()
     expect(_card(page, person, "aaa")).to_be_visible()
+
+
+def test_a_browser_that_stores_nothing_keeps_the_folding_until_the_page_is_loaded_again(page: Page, person):
+    page.add_init_script("""{ const real = Storage.prototype.setItem;
+        Storage.prototype.setItem = function (key, value) {
+            if (key === 'dv_vault_groups_folded') throw new DOMException('full', 'QuotaExceededError');
+            return real.call(this, key, value); }; }""")
+    _put(person, aaa="Finance", mmm="Travel")
+    _open(page, person)
+    finance, travel = (page.get_by_role("button", name=f"{n} 1 vault") for n in ("Finance", "Travel"))
+    for heading in (finance, travel):
+        heading.click()
+    page.evaluate("() => renderVaults()")                                # as a quiet read of the list does
+    for heading in (finance, travel):
+        expect(heading).to_have_attribute("aria-expanded", "false")
+    travel.click()
+    page.evaluate("() => renderVaults()")
+    expect(travel).to_have_attribute("aria-expanded", "true")
+    expect(finance).to_have_attribute("aria-expanded", "false")
+    page.reload()
+    _vaults(page)
+    expect(finance).to_have_attribute("aria-expanded", "true")
 
 
 def test_a_vault_just_made_is_seen_though_no_group_was_folded(page: Page, person):

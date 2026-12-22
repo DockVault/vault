@@ -10,14 +10,15 @@
  * - Rename and Delete stand at a group's heading. Deleting a group leaves its vaults where they are.
  * - The switch "Show groups" is kept with the account (PUT /users/me/preferences, vault_show_groups) and shown once
  *   there is a group.
- * - Which groups are folded is kept in this browser, as marks made from the names, never the names.
+ * - Which groups are folded is kept in this browser, as marks made from the names, never the names; where the browser
+ *   keeps nothing, until the page is loaded again.
  *
  * The list may be drawn again at any moment without the person asking (static/js/follow.js), some of its cards new and
  * some the very same as before: an open menu, an open dialog and the focus are kept through that.
  *
  * A temporary credential is told no groups and may change none, so it has none of this. Built with createElement and
- * textContent only. Uses app.js's apiRequest, renderVaults, saveUserPreference, showConfirm and showToast, and
- * Dialogs.build (static/js/dialogs.js).
+ * textContent only. Uses app.js's apiRequest, loadVaults, renderVaults, saveUserPreference, showConfirm and showToast,
+ * and Dialogs.build (static/js/dialogs.js).
  */
 window.VaultGroups = (function () {
     'use strict';
@@ -26,6 +27,7 @@ window.VaultGroups = (function () {
     const FOLDED_KEY = 'dv_vault_groups_folded';
     const MOST_FOLDED = 200;                      // marks kept in a browser several people use
     const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true }).compare;
+    let unkept = null;                            // the marks that the browser would not keep
     let menu = null;                              // the open menu
     let made = 0;                                 // ids for the headings' aria-controls
 
@@ -84,6 +86,7 @@ window.VaultGroups = (function () {
     }
 
     function folded() {
+        if (unkept) return unkept;
         try {
             const kept = JSON.parse(localStorage.getItem(FOLDED_KEY) || '[]');
             return Array.isArray(kept) ? kept.filter((m) => typeof m === 'string') : [];
@@ -93,7 +96,11 @@ window.VaultGroups = (function () {
     function keepFolded(name, on) {
         const kept = folded().filter((m) => m !== mark(name));
         if (on) kept.push(mark(name));
-        try { localStorage.setItem(FOLDED_KEY, JSON.stringify(kept.slice(-MOST_FOLDED))); } catch (_) { /* not kept */ }
+        const marks = kept.slice(-MOST_FOLDED);
+        try {
+            localStorage.setItem(FOLDED_KEY, JSON.stringify(marks));
+            unkept = null;
+        } catch (_) { unkept = marks; }
     }
 
     // The group `name` (null: the vaults in no group) is open when the list is next drawn.
@@ -348,6 +355,13 @@ window.VaultGroups = (function () {
         } catch (error) { failed(error); }
     }
 
+    // The person has no such group any more, though this page still shows it: their groups are read again.
+    async function goneElsewhere(name) {
+        await loadVaults();
+        landIfLost(null, name);
+        showToast(`The group ${name} was changed or deleted on another device.`, 'info');
+    }
+
     async function rename(name, to) {
         const word = (await send('/vault-groups/rename', 'POST', { group: name, to })).group;
         const wasFolded = folded().includes(mark(name));
@@ -372,7 +386,10 @@ window.VaultGroups = (function () {
             renderVaults();
             land(null, null);
             showToast(`The group ${name} is deleted`, 'success');
-        } catch (error) { failed(error); }
+        } catch (error) {
+            if (error && error.status === 404) await goneElsewhere(name);
+            else failed(error);
+        }
     }
 
     // ---- the name of a group: a new one for a vault, or another one for a group ----------------------------------
@@ -404,7 +421,8 @@ window.VaultGroups = (function () {
         if (name) input.select();
         const say = (text) => { error.textContent = text; error.hidden = false; input.focus(); };
 
-        // The dialog stays open, with what was typed, until the change is made.
+        // The dialog stays open, with what was typed, until the change is made. Closing it before that stops nothing
+        // that was sent, so the page then says what became of the group.
         async function save() {
             const typed = input.value.trim();
             const button = dialog.buttons[1];
@@ -413,9 +431,19 @@ window.VaultGroups = (function () {
             button.disabled = true;
             error.hidden = true;
             try {
-                dialog.close(name ? await rename(name, typed) : await putInto(vaultId, typed));
+                const word = name ? await rename(name, typed) : await putInto(vaultId, typed);
+                if (name && !dialog.modal.isConnected) {
+                    landIfLost(null, word);
+                    showToast(`The group ${name} was renamed to ${word}`, 'success');
+                }
+                dialog.close(word);
             } catch (failure) {
-                if (dialog.modal.isConnected) say((failure && failure.message) || 'That did not work. Try again.');
+                if (name && failure && failure.status === 404) {
+                    await goneElsewhere(name);
+                    dialog.close(null);
+                } else if (dialog.modal.isConnected) {
+                    say((failure && failure.message) || 'That did not work. Try again.');
+                }
             } finally { button.disabled = false; }
         }
 
