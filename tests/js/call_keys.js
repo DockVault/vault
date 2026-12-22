@@ -26,6 +26,7 @@
 //   {"do": "openedZeroed"}                            the same of the halves of others that it opened
 //   {"do": "keysLeft"}                                how many keys it sealed or opened with and did not wipe
 //   {"do": "holds", "tab", "to", "kind"}              whether the pair keeps a secret
+//   {"do": "pass", "ms"}                              moves the module's clock
 //   {"do": "orders", "runs", "seed"}                  plays so many random orders of lists, rounds and presses, and
 //                                                     holds what the module says to what was really heard
 // "to" is the public key of the other tab as text.
@@ -72,6 +73,10 @@ async function aes(how, key, nonce, bytes) {
     const secret = await nodeCrypto.webcrypto.subtle.importKey('raw', key, 'AES-GCM', false, [how]);
     return new Uint8Array(await nodeCrypto.webcrypto.subtle[how]({ name: 'AES-GCM', iv: nonce }, secret, bytes));
 }
+
+// Only `pass` moves the clock, so nothing depends on how busy the computer is.
+let clock = 1000;
+Object.defineProperty(performance, 'now', { value: () => clock, configurable: true });
 
 // ---- What the page hands in --------------------------------------------------------------------------------------
 
@@ -342,6 +347,7 @@ const steps = {
     together: step => Promise.all(step.steps.map(one => steps[one.do](one))),
     zeroed: () => zeroed(drawn),
     openedZeroed: () => zeroed(openedHalves),
+    pass: step => { clock += step.ms; return clock; },
     orders: playOrders,
     hash: async step => CallKeys[step.which](primitives, step.people, step.keeper),
 };

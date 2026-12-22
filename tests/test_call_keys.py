@@ -413,7 +413,69 @@ def test_a_second_answer_to_one_offer_does_not_change_the_secret(page):
     _, first = ben.offered("direct", ada.public_key, offer)
     _, second = ben.offered("direct", ada.public_key, offer)
     assert ada.answered(ben, first)["result"] == "new"
-    assert ada.answered(ben, second) == refused("answered")
+    assert ada.answered(ben, second) == {**refused("answered"), "startOver": True}
+
+
+@BOTH_KINDS
+def test_when_the_other_side_had_given_up_both_end_with_one_new_secret(page, kind):
+    """Ben closed the pair and heard the same offer again. He has a new secret, and Ada the old one: there would be no
+    sound, and no word about it. She sees it by the second answer, and offers a new connection."""
+    ada, ben = page.join("ada"), page.join("ben")
+    offer = ada.offer(ben, kind)
+    first = ben.offered(ada, offer, kind)
+    assert ada.answered(ben, first["answer"], kind)["result"] == "new"
+    ben.do("close", to=ada.public_key, kind=kind)
+    second = ben.offered(ada, ada.again(ben, kind), kind)
+    assert second["result"] == "new" and second["secret"] != first["secret"]
+    assert ada.answered(ben, second["answer"], kind) == {**refused("answered"), "startOver": True}
+    assert ada.again(ben, kind) == offer, "refused: nothing has changed yet"
+    anew = ada.offer(ben, kind)
+    assert anew["number"] == offer["number"] + 1 and anew["half"] != offer["half"]
+    heard = ben.offered(ada, anew, kind)
+    done = ada.answered(ben, heard["answer"], kind)
+    assert (heard["result"], done["result"]) == ("new", "new")
+    assert heard["secret"] == done["secret"]
+    assert len({first["secret"], second["secret"], done["secret"]}) == 3
+
+
+def test_starting_over_has_a_limit_for_each_person(page):
+    """Whoever carries the messages can repeat an answer, and make one up that opens. Each new start takes a connection
+    down, so there is one in 5 seconds at most."""
+    ada, ben, cam = page.join("ada"), ref.Tab.new(CALL), ref.Tab.new(CALL)
+
+    def second_answer(other):
+        offer = ada.offer(other)
+        answers = [other.offered("direct", ada.public_key, offer)[1] for _ in range(3)]
+        assert ada.answered(other, answers[0])["result"] == "new"
+        return answers[1:]
+
+    def start_over(other, answer):
+        said = ada.answered(other, answer)
+        assert said["why"] == "answered"
+        return said["startOver"]
+
+    second, third = second_answer(ben)
+    assert [start_over(ben, one) for one in (second, second, third)] == [True, False, False]
+    assert start_over(cam, second_answer(cam)[0]) is True, "each has their own"
+    page.do("pass", ms=4999)
+    second, _ = second_answer(ben)
+    assert start_over(ben, second) is False, "also for the next connection"
+    page.do("pass", ms=1)
+    assert [start_over(ben, second), start_over(ben, second)] == [True, False]
+
+
+def test_only_an_answer_to_this_offer_starts_over(page):
+    """Else any message at all would take a running connection down."""
+    ada, ben = page.join("ada"), ref.Tab.new(CALL)
+    offer = ada.offer(ben)
+    _, first = ben.offered("direct", ada.public_key, offer)
+    _, second = ben.offered("direct", ada.public_key, offer)
+    assert ada.answered(ben, first)["result"] == "new"
+    for bad in ({**second, "half": changed(second["half"], 1700)}, {**second, "number": 9},
+                with_certificate(second, "vault"), ben.offer("direct", ada.public_key)):
+        assert ada.answered(ben, bad) == refused("not opened")
+    assert ada.answered(ben, second)["startOver"] is True, "and they did not use up the one in 5 seconds"
+    assert page.do("openedZeroed") == [2, 2]
 
 
 def test_an_answer_to_an_offer_that_was_replaced(page):

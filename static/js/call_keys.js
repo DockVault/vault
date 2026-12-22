@@ -39,6 +39,24 @@
  * what was done then), 'old' (left behind: do nothing) or 'refused' with a `why`. After 'old' and 'refused' everything
  * is as if the message had never come. Refused as 'list' or 'keeper': the vault says that somebody holds a key whom
  * this page does not show, so the page stops sending and says so.
+ *
+ * What was lost on the way is said again as it was, and only what cannot help any more is said anew:
+ *
+ * - again() gives the same half. The other side answers it as before, and neither draws anything: a connection that
+ *   runs keeps its secret, and its frames go on counting. No secret is ever handed to the page twice, for a worker
+ *   that takes one twice counts from 0 twice.
+ * - A keeper who hears the same half again, 'same', also seals its newest secret for that tab again (sealFor): either
+ *   the answer was lost or the secret, and it cannot know which. A tab that has it already takes it as 'same'.
+ * - offer() gives a new half with a new number, for a new connection. It is for a page that starts over by itself;
+ *   for a call through a media server when an answer was refused as 'not opened', in place of the next again(); and for
+ *   an answer refused as 'answered' that says `startOver`. In a direct connection 'not opened' asks for nothing:
+ *   anybody can make up a half that does not open.
+ * - 'answered' means that the other side had given the pair up, heard the same offer again and answered with a new
+ *   half. Taken, it would move a running connection to another secret. But the two no longer have one secret, and only
+ *   the side that offered sees it. So its page closes the connection and offers a new one; nobody has to send a word
+ *   for it. `startOver` is true at most once in 5 seconds for one person: so long a new connection may take to come up,
+ *   and whoever repeats or makes up answers must not end each one before it has carried anything. When it is false the
+ *   page does nothing: if it is still needed, the other side's next answer says so again.
  */
 'use strict';
 
@@ -79,6 +97,9 @@ const CallKeys = (() => {
     // in one call, whoever begins them, and says so when this many in a row did not finish.
     const ROUNDS_AT_MOST = 30;
     const UNFINISHED_AT_MOST = 3;
+
+    // At most one new start with the same person in this time, in milliseconds, for an answer that came too late.
+    const START_OVER_EVERY = 5000;
 
     // ---- Bytes and text ----------------------------------------------------------------------------------------
 
@@ -240,6 +261,7 @@ const CallKeys = (() => {
             this.now = null;
             // The pair secret, for the secrets of a call through a media server.
             this.secret = null;
+            this.startedOver = -Infinity;
         }
 
         /** This tab speaks first, for a new connection: { number, half } for the other one, or null when the other
@@ -267,7 +289,8 @@ const CallKeys = (() => {
 
         /** The other one answered this tab's offer: { number, half }, and the session text as `sdp` in a direct one.
          *  'new' comes with the pair secret. An offer takes one answer: with a second one a running connection would
-         *  come to another secret. */
+         *  come to another secret. That one is refused as 'answered', with `startOver` when the page is to offer anew:
+         *  see the top of this file. Only for a half that opens as an answer to this very offer. */
         answered(message) {
             return this.turns.take(async () => {
                 const half = this.halfOf(message);
@@ -279,17 +302,27 @@ const CallKeys = (() => {
                 if (known === 'same' && this.now.heard === message.number) return { result: 'same' };
                 if (known === 'old') return OLD;
                 if (known !== 'new') return refused('number');
-                if (this.now.heard !== null) return refused('answered');
                 const mine = fromBase64(this.now.sent.half, HALF_BYTES);
                 const about = await this.aboutBoth(this.now.about, message.number, mine, certificate);
                 const theirs = await this.opened(about, half);
                 if (!theirs) return refused('not opened');
+                if (this.now.heard !== null) {
+                    theirs.fill(0);
+                    return { ...refused('answered'), startOver: this.mayStartOver() };
+                }
                 const secret = await this.pairSecret(this.now.mine, theirs, about, this.now.sent.half, message.half);
                 theirs.fill(0);
                 this.now.mine.fill(0);
                 this.now.heard = message.number;
                 return { result: 'new', secret: this.took(message, certificate, secret) };
             });
+        }
+
+        mayStartOver() {
+            const now = performance.now();
+            if (now - this.startedOver < START_OVER_EVERY) return false;
+            this.startedOver = now;
+            return true;
         }
 
         /** The other one speaks first. 'new' comes with the pair secret and the answer; 'same' with the same answer.
