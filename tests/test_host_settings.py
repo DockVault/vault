@@ -245,6 +245,19 @@ def test_a_save_whose_record_cannot_be_written_is_not_made(world, capsys, monkey
     assert _show(capsys) == {**UNSET, "step_up_actions": RULES} and not _audit(world)
 
 
+def test_of_a_save_that_is_refused_after_the_rules_were_written_nothing_stays(  # noqa: F811
+        world, capsys, monkeypatch):
+    def refuse(db, *_a, **_k):
+        db.flush()
+        assert db.query(m.SecondFactorAction).count() == 1      # it was written, and is not committed
+        raise HTTPException(status_code=409, detail="Somebody else saved the settings.")
+    monkeypatch.setattr(api, "store_settings", refuse)
+    answer, code, _err = _set(monkeypatch, capsys, {
+        "require_numbers": True, "step_up_actions": {"share.create": {"require_otp": True}}})
+    assert (answer, code) == ({"ok": False, "error": "Somebody else saved the settings." + NOTHING}, 2)
+    assert _show(capsys) == {**UNSET, "step_up_actions": RULES} and not _audit(world)
+
+
 # --------------------------------------------------------------------------- a deployment without an administrator
 def test_a_personal_deployment_with_no_administrator_of_its_own_can_change_them(  # noqa: F811
         world, capsys, monkeypatch):
