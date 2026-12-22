@@ -748,7 +748,8 @@ def test_a_person_is_invited_from_the_host_accepts_and_becomes_the_makers_contac
         ("PUT", f"{WEB}/account/privacy", {"findable_by": "anyone"}),
         ("POST", f"{WEB}/contacts/requests", {"username": "root"}),
         ("GET", f"{WEB}/contacts/requests", None),
-        ("POST", f"{WEB}/contacts/requests/pat-root/accept", None)]
+        ("POST", f"{WEB}/contacts/requests/pat-root/accept", None),
+        ("PUT", f"{WEB}/account/privacy", {"group_addable_by": "anyone"})]
     assert not [url for _m, url, _b in stack["web"] if url.startswith(ADMINISTRATION) or url.endswith("/users")]
     assert made["id"] == "id-pat" and made["_username"] == "pat" and made["_password"] == "Pw-123456789!"
     assert stack["forgotten"] == ["id-pat"]               # its budget of requests starts unspent, as POST /users'
@@ -773,9 +774,9 @@ def test_people_made_in_one_file_become_each_others_contacts_and_keep_their_own_
     accepted = [url.rsplit("/", 2)[-2] for m, url, _b in stack["web"] if url.endswith("/accept")
                 and "/contacts/" in url]
     assert accepted == ["p1-root", "p2-root", "p1-p2", "p3-root", "p1-p3", "p2-p3"]
-    assert stack["privacy"] == [("root", {"findable_by": "anyone"}), ("p2", {"findable_by": "anyone"}),
-                                ("p2", {"findable_by": None}), ("p3", {"findable_by": "anyone"}),
-                                ("p3", {"findable_by": None})]
+    found = [(me, body) for me, body in stack["privacy"] if "findable_by" in body]
+    assert found == [("root", {"findable_by": "anyone"}), ("p2", {"findable_by": "anyone"}),
+                     ("p2", {"findable_by": None}), ("p3", {"findable_by": "anyone"}), ("p3", {"findable_by": None})]
     # Each one's requests are forgotten after the last it made: the asking ones' as well.
     assert stack["forgotten"] == ["id-p1", "id-p1", "id-p2", "id-p1", "id-p2", "id-p3"]
 
@@ -990,21 +991,26 @@ def test_a_browsers_sign_in_at_the_administration_sets_the_authenticator_up_and_
     monkeypatch.setattr(conftest, "code_entries", lambda: next(windows))
     monkeypatch.setattr(conftest, "_give_back_the_one_new", lambda now, before: given_back.append((before, now)))
     monkeypatch.setattr(ApiClient, "_keep_codes_up", lambda self, codes: kept_up.append(
-        (self.base_url, self.session.headers["Authorization"], list(codes))))
+        (self.base_url, self.session.headers["X-DV-Session"], self.session.headers.get("Authorization"), list(codes))))
     set_up = {"second_factor_required": True, "enrollment_required": True, "pre_auth_token": "t"}
     code = {"second_factor_required": True, "enrollment_required": False, "pre_auth_token": "t"}
     ada, sent = {"id": "1", "username": "ada", "role": "admin"}, []
 
+    signed_in = {"session": "session.claims.its-id", "expires_in": 5}
+
     def request(self, method, url, **kw):
         path = url.split("/", 3)[3]
         sent.append((url, (kw.get("json") or {}).get("code")))
+        assert self.headers["X-DV-Client"] == "page", "else the session comes back as a token, which no page takes"
         answers = {"users/me/second-factor/totp/enroll": {"secret": "JBSWY3DPEHPK3PXP"},
                    "users/me/second-factor/totp/confirm": {"recovery_codes": ["c1", "c2", "c3", "c4", "c5", "c6"]},
-                   "users/me/second-factor/recovery/acknowledge": {"access_token": "signed-in"},
-                   "auth/second-factor/verify": {"access_token": "signed-in"}, "users/me": ada}
-        return _Response(200, answers[path])
+                   "users/me/second-factor/recovery/acknowledge": signed_in,
+                   "auth/second-factor/verify": signed_in, "users/me": ada}
+        answer = _Response(200, answers[path])
+        answer.headers = {"Set-Cookie": "the session's cookie"} if answers[path] is signed_in else {}
+        return answer
     monkeypatch.setattr(requests.Session, "request", request)
-    finished = {"status": 200, "json": {"access_token": "signed-in", "user": ada}}
+    finished = {"status": 200, "json": {**signed_in, "user": ada}, "headers": {"Set-Cookie": "the session's cookie"}}
     web = f"{conftest.BASE_URL}/auth/login"
     for body, url in ((set_up, web), (code, web), (code, "http://admin.test:8611/auth/login"),
                       ({"access_token": "signed-in"}, web)):
@@ -1024,7 +1030,7 @@ def test_a_browsers_sign_in_at_the_administration_sets_the_authenticator_up_and_
         ("http://admin.test:8611/auth/second-factor/verify", "c1"), (f"{conftest.BASE_URL}/auth/second-factor/verify", "c2")]
     # The place each of the suite's codes takes in the limit on codes is given back: read before the code and after.
     assert given_back == [(0, 1), (2, 3)]
-    assert kept_up == [(where, "Bearer signed-in", codes) for where, codes in (
+    assert kept_up == [(where, "its-id", None, codes) for where, codes in (
         ("http://admin.test:8611", ["c1", "c2", "c3", "c4", "c5", "c6"]),
         ("http://admin.test:8611", ["c2", "c3", "c4", "c5", "c6"]), (conftest.BASE_URL, ["c3", "c4", "c5", "c6"]))]
     route = _Route(401, {"detail": "no"})

@@ -25,7 +25,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _chat_settings_live import put_chat_setting
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, personal, unique
 from test_api_profile_photo import picture, send_photo
 
 pytestmark = pytest.mark.ui
@@ -1090,11 +1090,13 @@ def _write(who, conversation, text="hello"):
 
 
 def _signed_in_and_listening(page: Page, user, asked=None):
-    """``user`` signed in, their live connection open and their rooms counted once."""
+    """``user`` signed in, their live connection open and their rooms and chats counted once."""
     page.add_init_script(SOCKETS)
     if asked is not None:
         page.on("request", lambda r: asked.append(urlparse(r.url).path))
-    with page.expect_response(lambda r: urlparse(r.url).path == "/rooms/unread", timeout=20000):
+    # A personal deployment has no secure rooms: the page counts the chats alone there.
+    counted = "/chat/conversations" if personal() else "/rooms/unread"
+    with page.expect_response(lambda r: urlparse(r.url).path == counted, timeout=20000):
         _login(page, user["_username"], user["_password"])
     page.wait_for_function("() => window.__socks.some((s) => s.readyState === 1)", timeout=15000)
     page.wait_for_timeout(2500)         # the connection's subscription, and the count asked again once it stands

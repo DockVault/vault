@@ -258,7 +258,7 @@ def test_an_administrators_menu_counts_the_requests_that_wait_for_them(open_page
     make_independent(person["id"])
     asker_account = admin.create_user(role="admin")
     make_independent(asker_account["id"])
-    asker = ApiClient(BASE_URL)
+    asker = ApiClient()
     asker.login(asker_account["_username"], asker_account["_password"])
     try:
         page.wait_for_timeout(1500)

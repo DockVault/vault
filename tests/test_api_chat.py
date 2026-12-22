@@ -16,7 +16,7 @@ import uuid
 
 import pytest
 
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, PERSONAL, deployment_kind, unique
 
 pytestmark = pytest.mark.integration
 
@@ -181,6 +181,24 @@ def test_people_are_named_by_their_exact_username_too(people):
     gid = group["conversation"]["id"]
     added = _ok(ada.post(f"/chat/conversations/{gid}/members", json={"usernames": [cy_u["_username"], "nobody"]}))
     assert added["added"] == [cy_u["id"]]
+
+
+def test_a_person_who_chose_nothing_is_added_to_a_group_or_asked_first_as_the_deployment_has_it(people):
+    """Asked first under the personal profile, where they join by accepting; added at once everywhere else."""
+    ada, _ = people("Ada")
+    _, bob_u = people("Bob")
+    cy, cy_u = people("Cy")
+    said = _ok(cy.put("/account/privacy", json={"group_addable_by": None}))
+    asked_first = deployment_kind() == PERSONAL
+    assert said["in_force"]["group_addable_by"] == ("nobody" if asked_first else "anyone")
+    gid = _start(ada, bob_u["id"], title="Launch")["id"]
+    got = _ok(ada.post(f"/chat/conversations/{gid}/members", json={"people": [cy_u["id"]]}))
+    assert (got["added"], got["invited"]) == (([], [cy_u["id"]]) if asked_first else ([cy_u["id"]], []))
+    assert cy.get(f"/chat/conversations/{gid}").status_code == (404 if asked_first else 200)
+    if asked_first:
+        assert [i["title"] for i in _ok(cy.get("/chat/conversations"))["invitations"]] == ["Launch"]
+        _ok(cy.post(f"/chat/invitations/{gid}/accept"))
+        assert cy.get(f"/chat/conversations/{gid}").status_code == 200
 
 
 # --------------------------------------------------------------------------- the main vault

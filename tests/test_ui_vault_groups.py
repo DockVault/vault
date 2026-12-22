@@ -10,7 +10,7 @@ from playwright.sync_api import Page, expect
 
 from _account_change_helpers import psql
 from _ui_hand_over import ON_ITS_WAY, sign_out, sign_out_as
-from conftest import ApiClient, unique
+from conftest import ApiClient, personal, unique
 from test_ui_accessibility import _findings, _said
 
 pytestmark = pytest.mark.ui
@@ -679,8 +679,11 @@ def test_nobody_else_sees_a_group_and_a_temporary_credential_has_none(page: Page
         expect(page.locator(GROUPS)).to_have_count(0)
         assert "Finance" not in page.evaluate("() => document.body.innerHTML + JSON.stringify(state.allVaults)")
 
-        made = person["client"].post("/auth/temp-credentials",
-                                     json={"validity_minutes": 30, "note": unique("grp")}).json()
+        r = person["client"].post("/auth/temp-credentials", json={"validity_minutes": 30, "note": unique("grp")})
+        if personal():                  # a personal deployment makes no temporary credentials
+            assert r.status_code == 403, r.text
+            return
+        made = r.json()
         temporary = new_context().new_page()
         _sign_in(temporary, made["temp_username"], made["credential"])
         temporary.evaluate("() => navigateToSection('vaults')")

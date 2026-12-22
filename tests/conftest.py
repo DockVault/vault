@@ -477,14 +477,19 @@ class ApiClient:
         # Its charge is given back: the test signed in with a password, and may do so more than ten times in five
         # minutes. A test's own codes count as they would.
         _give_back_the_one_new(code_entries(), before)
+        self.finishing_answer = r
         return r.json()
 
+    finishing_answer = None     # the answer that finished a sign-in with the suite's code or set-up: its cookie with it
+
     def signed_in_with(self, body):
-        """The account of the finished sign-in ``body``, as the answer to a sign-in with a password names it."""
+        """The account of the finished sign-in ``body``, as the answer to a sign-in with a password names it. A body
+        with no token is a page's, whose session is in this client's cookies and named by its headers."""
         if body.get("user"):
             return body["user"]
+        token = body.get("access_token")
         me = self.session.get(f"{self.base_url}/users/me", timeout=15,
-                              headers={"Authorization": f"Bearer {body['access_token']}"})
+                              headers={"Authorization": f"Bearer {token}"} if token else {})
         return me.json() if me.status_code == 200 else None
 
     def _step_up_with_the_suites_code(self, path, body):
@@ -1420,6 +1425,8 @@ AUDITORS_KEEP_AN_AUTHENTICATOR = ("ADMIN_SURFACE=on_demand: the administration a
                                   "factor, the case the test reads, does not arise")
 
 PERSONAL_SKIPS = {
+    "tests/test_api_a_repeated_wrong_password.py::test_a_vault_given_to_a_device_or_a_temporary_credential_counts_the_"
+    "same_way[a temporary credential]": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_group_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_rooms.py": CALLS_AND_ROOMS_PINNED,
@@ -1439,10 +1446,44 @@ PERSONAL_SKIPS = {
     "tests/test_ui_group_calls_connections.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_screen.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_setup.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_page_follows_its_notice.py::test_a_tables_search_and_its_open_row_stay": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_push.py::test_a_ring_the_page_declines_or_learns_has_ended_leaves_no_ringing_notice":
         CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_new_sound.py::test_no_sound_while_a_call_rings_or_goes_on_in_any_tab": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_new_sound.py::test_ten_messages_in_a_moment_make_one_sound": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_new_sound.py::test_the_switch_and_the_sound_to_hear_are_there_for_someone_from_outside_without_"
+    "notices": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_someone_added_is_told_and_the_open_list_shows_the_room":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_someone_added_to_a_channel_is_told_its_name_and_the_maker_of_a_room_nothing":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_room_made_while_a_count_is_on_its_way_is_not_told_to_its_maker":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_slow_answer_does_not_come_over_the_room_opened_since":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_the_open_people_follow_and_a_page_being_filled_in_stays":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_room_taken_away_says_only_that_it_is_not_available": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_channel_taken_away_leaves_the_room_open": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_names_channels_and_a_role_change_around_what_is_being_written":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_room_that_closes_says_so_where_the_message_box_was": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_closed_room_looked_at_again_offers_no_new_channel": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_click_that_failed_leaves_the_page_and_what_follows_on_what_it_shows":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_only_a_change_of_what_is_on_the_page_is_told_to_someone_filling_it_in":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_what_could_not_be_read_once_is_asked_again": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_slow_room_does_not_come_over_the_list_of_every_room": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_a_new_admin_is_told_in_the_bell_which_opens_rooms": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_changes.py::test_the_address_of_a_rooms_notice_opens_rooms": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_room_channel_files.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_room_own_page.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_something_new.py::test_a_line_about_a_channel_names_it_and_opens_it": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_something_new.py::test_a_muted_channel_is_in_no_number_and_tells_nothing": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_something_new.py::test_a_rooms_channel_is_read_again_when_the_person_is_back":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_something_new.py::test_no_more_than_three_lines_and_each_goes_by_itself": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_rooms.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_a_channel_found_opens_its_room_on_it": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_chat_files.py::test_signing_out_drops_what_the_panel_held": CALLS_AND_ROOMS_PINNED,
@@ -2114,6 +2155,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_share_create.py::test_create_file_share_from_row": NO_SHARE_BY_LINK,
     "tests/test_ui_shared_by_me.py::test_shared_by_me_list_kick_and_revoke": NO_SHARE_BY_LINK,
     "tests/test_ui_shared_by_me.py::test_shared_by_me_card_padding_pill_and_layout": NO_SHARE_BY_LINK,
+    "tests/test_ui_shared_tab.py::test_the_claim_box_sends_a_shares_token_and_nothing_else": NO_SHARE_BY_LINK,
     "tests/test_ui_shared_tab.py::test_shared_tab_lists_opens_and_claims": NO_SHARE_BY_LINK,
     "tests/test_ui_sharing_settings.py::test_sharing_tab_renders_and_switch_round_trips": SHARING_PINNED,
     "tests/test_ui_sign_in_after_invite_or_reset.py::test_signing_in_after_accepting_an_invitation_gives_a_working_app":
@@ -2283,6 +2325,8 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_picker_search.py": "Groups and Settings, Email",
     "tests/test_ui_recording_levels.py": "Settings, Activity and records",
     "tests/test_ui_retention.py": "Settings, Activity and records",
+    "tests/test_ui_page_follows_its_notice.py::test_an_administrators_menu_counts_the_requests_that_wait_for_them":
+        "Users, credential requests",
     "tests/test_ui_settings_levels.py": "Settings",
     "tests/test_ui_settings_load_before_save.py": "Settings",
     "tests/test_ui_settings_mfa.py": "Settings, Second factor",
@@ -2426,7 +2470,7 @@ def put_back_settings(item, administrator, on_teardown):
 # there it names the administration's address while such a test runs (they use it for nothing else).
 OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_case_chats.py",
                        "tests/test_ui_case_export_download.py", "tests/test_ui_compliance.py",
-                       "tests/test_ui_zk_rekey_notice.py"}
+                       "tests/test_ui_page_follows_its_notice.py", "tests/test_ui_zk_rekey_notice.py"}
 
 
 def place_the_browser(item, on_teardown=None):
@@ -2566,8 +2610,9 @@ class _AdministrationClient(ApiClient):
             return None
         done = self.session.post(f"{self.base_url}/users/me/second-factor/recovery/acknowledge", headers=bearer,
                                  timeout=15)
-        if done.status_code != 200 or not done.json().get("access_token"):
+        if done.status_code != 200 or not (done.json().get("access_token") or done.json().get("session")):
             return None
+        self.finishing_answer = done
         _AUTHENTICATORS[username] = (started.json()["secret"], list(confirmed.json().get("recovery_codes") or []))
         return done.json()
 
@@ -2644,9 +2689,9 @@ _ADMINISTRATION_RUNS = {"opened": 0}    # how often reopen_the_administration op
 def _finish_the_sign_in(route):
     """Answer a browser's sign-in with the authenticator the suite set up for the account, or at the administration set
     one up where the account holds none (_AdministrationClient.sign_in). The steps are made by their own requests, as
-    the suite's clients make them, and the page is given the finished sign-in's answer. The page's own steps are tested
-    in tests/test_ui_mfa.py and its like, with authenticators those tests set up; any other answer reaches the page as
-    it came."""
+    the page makes them (X-DV-Client: page), and the page is given the finished sign-in's answer, the session's cookie
+    with it. The page's own steps are tested in tests/test_ui_mfa.py and its like, with authenticators those tests set
+    up; any other answer reaches the page as it came."""
     answer = route.fetch()
     held = answer.json() if answer.status == 200 else {}
     asked = route.request.post_data_json or {}
@@ -2659,13 +2704,16 @@ def _finish_the_sign_in(route):
     administrator = _OPEN_UPLOADS["administrator"]
     ours = administrator is not None and (administrator._credentials or ("",))[0] == username
     side = _AdministrationClient(administrator if ours else ApiClient()) if there else ApiClient()
+    side.session.headers["X-DV-Client"] = "page"
     body = (side._set_up_at_the_held_sign_in(username, asked["password"], held) if set_up
             else side._with_the_suites_code(username, held))
     assert body is not None, "the second factor a browser's sign-in asks for was not given"
-    side.token, side.user = body["access_token"], side.signed_in_with(body)
-    side.session.headers["Authorization"] = f"Bearer {side.token}"
+    side.session.headers["X-DV-Session"] = body["session"].rsplit(".", 1)[1]    # as static/js/app.js names it
+    side.user = side.signed_in_with(body)
     side._keep_codes_up(authenticator_of_the_suites(username)[1])
-    route.fulfill(status=200, json={**body, "user": side.user})     # the finished sign-in's answer names no account
+    # The finished sign-in's answer names no account.
+    route.fulfill(status=200, json={**body, "user": side.user},
+                  headers={"Set-Cookie": side.finishing_answer.headers["Set-Cookie"]})
 
 
 def finish_sign_ins_in_browsers(item, monkeypatch):
@@ -2959,9 +3007,10 @@ def make_contacts(maker, person, username, user_id):
     """Make ``person`` (signed in as ``username``) a contact of ``maker`` and of the people made last in the same test
     file (recent_people() of them), as people who share with each other there are. ``maker`` is made findable by anyone
     (once) and accepts the person's request. The person is findable by anyone only while the others ask, and accepts
-    each: its own choice is the deployment's default again afterwards. One of the others whose request cannot be
-    sent (its session ended in its test) is left out, and left out of later ones too. The requests the person and
-    those others made here are forgotten (forget_requests_made)."""
+    each: its own choice is the deployment's default again afterwards. Anyone it may talk to adds it to a group chat
+    without asking, as everywhere else; who chose nothing there is asked first (tests/test_api_chat.py has that). One
+    of the others whose request cannot be sent (its session ended in its test) is left out, and left out of later ones
+    too. The requests the person and those others made here are forgotten (forget_requests_made)."""
     assert maker._credentials, "a person is made by a client that is signed in"
     if not maker._findable:
         found = maker.put("/account/privacy", json={"findable_by": "anyone"})
@@ -2975,6 +3024,9 @@ def make_contacts(maker, person, username, user_id):
     assert mine, f"the request of {username} did not arrive"
     accepted = maker.post(f"/contacts/requests/{mine[0]['id']}/accept")
     assert accepted.status_code == 200, f"the request of {username} was not accepted: {accepted.text[:300]}"
+
+    added = person.put("/account/privacy", json={"group_addable_by": "anyone"})
+    assert added.status_code == 200, f"{username} could not let people add it to groups: {added.text[:300]}"
 
     recent = recent_people()
     others = _PEOPLE.setdefault(_RUNNING["file"], [])

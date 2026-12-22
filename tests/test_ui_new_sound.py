@@ -12,6 +12,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from conftest import personal
 from test_api_calls import TAB_A, calls_on  # noqa: F401 -- calls are on for these tests
 from test_ui_rooms import (NUMBER, _domain, _ok, _pair, _signed_in_and_listening, _write,
                            errors, people)  # noqa: F401 -- errors and people are fixtures
@@ -51,6 +52,14 @@ def _listening(page: Page, user):
     _signed_in_and_listening(page, user)
     page.wait_for_function("() => window.Sounds.context().state === 'running'", timeout=5000)
     assert _heard(page) == []
+
+
+def _strangers(who, other, other_u):
+    """``who`` can ask ``other`` to be a contact: on a personal deployment the people of a test file are contacts of
+    each other from the start, and only who may be found by anyone can be asked."""
+    if personal():
+        _ok(who.delete(f"/contacts/{other_u['id']}"))
+        _ok(other.put("/account/privacy", json={"findable_by": "anyone"}))
 
 
 def _second_tab(page: Page, press=True):
@@ -200,11 +209,13 @@ def test_a_page_nobody_has_pressed_in_stays_silent_and_keeps_nothing_for_later(p
 
 
 def test_a_page_behind_leaves_the_sound_to_the_notice(page: Page, people, errors):  # noqa: F811
-    ada, _bob, _ada_u, bob_u, cid = _two(people)
+    ada, bob, _ada_u, bob_u, cid = _two(people)
+    cy, _cy_u = people("cy")
+    _strangers(cy, bob, bob_u)
     _listening(page, bob_u)
     page.evaluate("() => { window.Push.on = () => true; }")
     page.evaluate(BEHIND, True)
-    _ok(ada.post("/contacts/requests", json={"username": bob_u["_username"]}), 202)      # no notice tells of it
+    _ok(cy.post("/contacts/requests", json={"username": bob_u["_username"]}), 202)      # no notice tells of it
     page.wait_for_function("() => window.__cues.length === 1", timeout=5000)
     assert _heard(page) == ["message"]
     page.wait_for_timeout(3000)
@@ -221,7 +232,8 @@ def test_a_page_behind_leaves_the_sound_to_the_notice(page: Page, people, errors
 
 def test_something_given_makes_a_sound_and_another_notice_does_not(page: Page, admin, people, errors):  # noqa: F811
     ada, _ada_u = people("ada")
-    _bob, bob_u = people("bob")
+    bob, bob_u = people("bob")
+    _strangers(ada, bob, bob_u)
     _listening(page, bob_u)
     assert admin.post(f"/users/{bob_u['id']}/reset-link").status_code == 200
     expect(page.locator(LINE)).to_have_text(re.compile("password reset link", re.I), timeout=5000)
