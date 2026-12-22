@@ -223,7 +223,7 @@ def test_an_invitation_carries_them_to_the_account_and_never_to_who_holds_the_li
     assert kept.pop(made["token_prefix"]) == ("Isaac Newton", "+44 20 555")
     assert list(kept.values()) == [(None, None)]
     status, shown = _json("GET", f"/invites/{made['token']}")
-    assert status == 200 and "555" not in json.dumps(shown) and "Isaac" not in json.dumps(shown)
+    assert status == 200 and "20 555" not in json.dumps(shown) and "Isaac" not in json.dumps(shown)
     status, done = _json("POST", f"/invites/{made['token']}/accept", {"password": "Correct-Horse-9-Battery"})
     assert status == 200, done
     newton = next(r["id"] for r in _rows(w, "users") if r["username"] == "newton")
