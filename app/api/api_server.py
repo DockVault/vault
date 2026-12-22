@@ -16318,12 +16318,15 @@ async def update_user(
     # "email" omitted leaves the address alone; sent as an explicit null clears it.
     if "email" in user_update.model_fields_set:
         new_email = normalize_email(user_update.email)
+        # Compared folded, as an address is stored now: one an earlier release stored with capitals comes back with
+        # every save of the edit dialog, and is no change.
+        changes_address = new_email != normalize_email(user.email)
         # Changing your OWN email here would sidestep the re-proof its sibling requires. Exactly like
         # the password field just below, the id form refuses a self change and points at /users/me,
         # which demands the current password (and, when the org requires it, an emailed verification
         # code). An admin changing SOMEONE ELSE's email is a different, already-trusted act and still
         # allowed. A no-op resave of one's own address is not a change and falls through.
-        if is_self and new_email != user.email:
+        if is_self and changes_address:
             raise HTTPException(
                 status_code=400,
                 detail="Change your own email from account settings, which requires your "
@@ -16346,7 +16349,7 @@ async def update_user(
         # Someone else's address is a credential change: the second one within 14 days waits for
         # another administrator (app/core/credential_changes.py). Resaving the same address is not a
         # change, and neither counts nor is recorded.
-        if new_email != user.email:
+        if changes_address:
             outcome = _credential_change(
                 db, current_user, user, "email",
                 summary=_request_summary("email", new_email=new_email),

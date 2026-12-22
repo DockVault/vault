@@ -64,10 +64,13 @@ def test_nobodys_sign_in_details_are_changed_by_it(personal):
 
 
 def test_the_sentence_names_who_can_and_is_true(personal, capsys):
-    """The person, under Your account, and the server's operator on the host, whose reset-password works for a person
-    there."""
+    """The person, under Your account, and whoever runs the server, whose reset-password works for a person there. It
+    is read on the Users page, so it names no command."""
     from test_host_accounts import _host, _named
-    assert "Your account" in run_admins.NO_PERSONS_SIGN_IN and "reset-password" in run_admins.NO_PERSONS_SIGN_IN
+    from app.core.host_operator import ACTIONS
+    assert "under Your account" in run_admins.NO_PERSONS_SIGN_IN
+    assert "whoever runs the server can help" in run_admins.NO_PERSONS_SIGN_IN
+    assert not [action for action in ACTIONS if "-" in action and action in run_admins.NO_PERSONS_SIGN_IN]
     answer, code, _err = _host(capsys, "reset-password", *_named("ann"))
     assert code == 0 and answer["ok"] is True, answer
 
@@ -91,12 +94,26 @@ def test_an_administrator_of_its_own_and_a_standard_deployment_go_ahead(personal
 
 def test_an_edit_that_keeps_the_address_still_saves(personal):
     """The Edit user dialog sends the address it read with every save: unchanged, it is no change of the sign-in
-    details, so the full name beside it is saved."""
+    details, so what is beside it is saved. So for one an earlier release stored with capitals (each route compares it
+    folded), for a temporary administrator and one with an account of its own; another address is a change."""
     w = personal.w
     status, answer = _call(w, personal.temporary, "PATCH", f"/users/{personal.ann}",
-                           {"email": "ann@example.com", "role": "user", "is_active": True, "full_name": "Ann Example"})
-    assert status == 200 and answer["full_name"] == "Ann Example", answer
-    assert _rows(w, "credential_changes", target_user_id=personal.ann) == []
+                           {"email": "ann@example.com", "role": "user", "is_active": False})
+    assert status == 200 and answer["is_active"] is False, answer
+    dave = _person(w, "dave", email="Dave@Example.com")
+    routes = ("PATCH", f"/users/{dave}"), ("PUT", f"/api/user-management/users/{dave}")
+    for actor in (personal.temporary, personal.root):
+        for method, path in routes:
+            for on in (False, True):
+                status, answer = _call(w, actor, method, path, {"email": "Dave@Example.com", "is_active": on})
+                assert status == 200 and _rows(w, "users", id=dave)[0]["is_active"] is on, (path, answer)
+    assert _rows(w, "users", id=dave)[0]["email"] == "Dave@Example.com"
+    for uid in (personal.ann, dave):
+        assert _rows(w, "credential_changes", target_user_id=uid) == []
+    for method, path in routes:
+        assert _call(w, personal.temporary, method, path, {"email": "dave2@example.com", "is_active": False}) == (
+            403, {"detail": run_admins.NO_PERSONS_SIGN_IN})
+    assert _rows(w, "users", id=dave)[0]["is_active"] is True
 
 
 def _held(w, target, by, kind="reset_link"):
@@ -294,7 +311,7 @@ def test_a_department_that_opens_a_vault_takes_nobody_from_it(personal, monkeypa
     from app.core import access_notices
     w = personal.w
     # The vault's owner gains nothing by joining, and the database lists her before the others (by id, and as she was
-    # added): the answer for her must not be taken as the answer for everyone in the request.
+    # added): the answer for her must not be taken as the answer for everyone in the request, in either order.
     owner = uuid.UUID(int=1)
     with w.factory() as s:
         s.add(m.User(id=owner, username="abe", password_hash="x", role=m.RoleEnum.USER, is_active=True,
@@ -312,13 +329,13 @@ def test_a_department_that_opens_a_vault_takes_nobody_from_it(personal, monkeypa
     monkeypatch.setattr(api, "_shares_opened_by_joining",
                         lambda db, user, gid: [share] if gid == shared and user.id == bob else [])
     for group in (opening, shared):
-        body = {"user_ids": [str(owner), str(carol), str(bob)]}
-        answer = _call(w, personal.temporary, "POST", f"/groups/{group}/members", body)
-        assert answer == (403, {"detail": run_admins.NO_WAY_INTO_VAULTS}), answer
-        assert _rows(w, "user_groups", group_id=group) == []
-    first, second = [r["details"] for r in _rows(w, "audit_logs", action="group_members_add_refused")]
-    assert (first["vault_ids"], first["share_ids"]) == ([str(vault)], [])
-    assert (second["vault_ids"], second["share_ids"]) == ([], [share])
+        for who in ([owner, carol, bob], [bob, carol, owner]):
+            body = {"user_ids": [str(uid) for uid in who]}
+            answer = _call(w, personal.temporary, "POST", f"/groups/{group}/members", body)
+            assert answer == (403, {"detail": run_admins.NO_WAY_INTO_VAULTS}), answer
+            assert _rows(w, "user_groups", group_id=group) == []
+    rows = [r["details"] for r in _rows(w, "audit_logs", action="group_members_add_refused")]
+    assert [(row["vault_ids"], row["share_ids"]) for row in rows] == [([str(vault)], [])] * 2 + [([], [share])] * 2
     for actor, group, who in ((personal.temporary, plain, bob), (personal.temporary, opening, owner),
                               (personal.root, opening, bob), (personal.root, shared, bob)):
         assert _call(w, actor, "POST", f"/groups/{group}/members", {"user_ids": [str(who)]}) == past

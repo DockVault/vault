@@ -691,11 +691,13 @@ async def update_user(
     # never removed.
     if "email" in update_data.model_fields_set:
         new_email = normalize_email(update_data.email)
+        # Compared folded, as PATCH /users/{id} does: one an earlier release stored with capitals is not a change.
+        changes_address = new_email != normalize_email(user.email)
         # Changing your OWN email is a self-service act that must re-prove the current password (and,
         # when the org requires it, an emailed code) — even for an admin. This management route only
         # sets another user's email; an admin editing their own address is redirected to account
         # settings, matching PATCH /users/{id}. A no-op resave of one's own address is not a change.
-        if current_user.id == user_id and new_email != user.email:
+        if current_user.id == user_id and changes_address:
             raise HTTPException(
                 status_code=400,
                 detail="Change your own email from account settings, which requires your "
@@ -706,7 +708,7 @@ async def update_user(
         # Someone else's address is a credential change: the second one within 14 days waits for
         # another administrator. The same rule and code as PATCH /users/{id}
         # (app/core/credential_changes.py). Resaving the same address is not a change.
-        if new_email != user.email:
+        if changes_address:
             from app.api.api_server import _credential_change
             outcome = _credential_change(
                 db, current_user, user, "email",
