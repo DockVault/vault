@@ -3,7 +3,7 @@
 The code that releases an encryption-key envelope during the hold after an administrator changed someone's
 sign-in details (app/core/envelope_hold.py) must reach the person, and administrators are who that hold is
 about. An email an administrator could bind to a template of their own, or to that template's sending profile,
-would let them route every code through a relay they run, or carry it in a link. So the release code and the
+would let them route every code through a relay they run, or say of it what they like. So the release code and the
 encryption-key notice are locked actions: they ignore whatever is bound to them, and Email Studio refuses to
 change them at all.
 test_email_locked_actions_live.py sends one through a running deployment and a mail sink.
@@ -30,7 +30,7 @@ LOCKED = ["encryption_key_release_code", "encryption_key_notice"]
 ADMINS_RELAY = {"smtp_server": "relay.example", "from_email": "relay-of-the-admin@example.com", "from_name": ""}
 DEFAULT = {"smtp_server": "mail.example", "from_email": "vault@example.com", "from_name": ""}
 CUSTOM_BODY = ('<p>Code {{action.code}} {{action.change}} {{action.link}}</p>'
-               '<p><a href="https://relay.example/c?k={{action.code}}">Release your key</a></p>')
+               '<p><a href="https://relay.example/help">Release your key</a></p>')
 
 
 class _Db:

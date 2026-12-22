@@ -889,6 +889,12 @@ def send_action_email(db: Session, key: str, *, recipient: dict,
     else:
         subject_tpl = spec.get("default_subject", "")
         body_tpl = spec.get("default_body_html", "")
+    # A stored template that puts the one-time link or the code into another address (saved before it was refused, or
+    # written another way) is not sent: the built-in wording is, so the message still arrives and leads nowhere else.
+    if email_sanitize.secret_misplaced(subject_tpl, body_tpl):
+        print(f"[email] action '{key}': its template puts the link or the code into another address; the built-in "
+              "wording is sent instead")
+        subject_tpl, body_tpl = spec.get("default_subject", ""), spec.get("default_body_html", "")
     if not (subject_tpl or body_tpl):
         return False
 

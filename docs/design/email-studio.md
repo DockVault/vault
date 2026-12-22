@@ -198,6 +198,12 @@ For system security actions a **fail-safe** restores the built-in body if a cust
 dropped the required `{{action.code}}`/`{{action.link}}`, so an admin edit can never ship a reset mail
 with no reset link.
 
+Whoever has that link or that code can open the reader's account, so neither may be written into another
+address: `email_sanitize.secret_misplaced` lets each stand only as the whole `href` of a link or on its own
+in the text. A template that does otherwise is refused when it is saved and when it is bound to a message,
+and one stored before that rule is sent with the built-in wording instead. The audit rows of a template and
+of a message name the fields that changed, never what they hold.
+
 Call sites in `api_server.py` fire the optional triggers through thin `_fire_action_email` /
 `_fire_action_email_bulk` helpers: they do a cheap enabled-check on the request path, then fan the
 actual render+send out to a **daemon thread with its own DB session**, so a slow or failing SMTP

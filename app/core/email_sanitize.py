@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import html as _html
 import re
+import unicodedata
 import uuid as _uuid
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from typing import Callable, Iterable, NamedTuple, Optional
 
 import nh3
@@ -321,6 +323,73 @@ def unknown_tokens(raw_or_sanitized: str) -> list[str]:
         if key not in _KNOWN_TOKENS and key not in seen:
             seen.append(key)
     return seen
+
+
+# --------------------------------------------------------------------------------------------------
+# Where the one-time link and code of an automated email may stand
+# --------------------------------------------------------------------------------------------------
+
+# Whoever has the link or the code of an automated email has what it opens: the account of the person who asked for a
+# new password, say. Written into another address (href="https://example.net/?t={{action.link}}", or the same as text,
+# which a mail program turns into a link), it would be sent to that address by whoever clicks it. So each stands only
+# as the whole address of a link, or in the text on its own.
+_SECRET_RE = re.compile(r"\{\{\s*action\.(?:link|code)\s*\}\}")
+
+# What may stand right against it in the text, with no space between: letters, digits, dashes, brackets and quotation
+# marks, and the punctuation below. Nothing an address is made of or joined with (a dot, a slash, an @, a %, a ?, an =).
+_BESIDE_KINDS = ("L", "M", "Nd", "Pd", "Ps", "Pe", "Pi", "Pf")
+_BEFORE_IT = ":;,!'\"*|\uff1a\uff1b\uff0c\u3001"
+# After it a sentence may also end: these close the run, and nothing follows them but one another.
+_AFTER_IT = _BEFORE_IT + ".?\u2026\u3002\uff01\uff1f"
+
+SECRET_MISPLACED = ("{{action.link}} and {{action.code}} can open the reader's account, so a message may not put them "
+                    "into another address. Use {{action.link}} as the whole address of a link, or write either in the "
+                    "text with a space before and after it.")
+
+
+def _is_kind(char: str, kinds: tuple[str, ...]) -> bool:
+    return unicodedata.category(char).startswith(kinds)
+
+
+def _misplaced_in_text(text: str) -> bool:
+    for found in _SECRET_RE.finditer(text):
+        before = re.search(r"\S*\Z", text[:found.start()]).group(0)
+        if not all(c in _BEFORE_IT or _is_kind(c, _BESIDE_KINDS) for c in before):
+            return True
+        after = re.match(r"\S*", text[found.end():]).group(0)
+        word = len(after)
+        for at, char in enumerate(after):
+            if not _is_kind(char, ("L", "M", "Nd", "Pd")):
+                word = at
+                break
+        if not all(c in _AFTER_IT or _is_kind(c, ("Pe", "Pi", "Pf")) for c in after[word:]):
+            return True
+    return False
+
+
+class _SecretsInAttributes(HTMLParser):
+    """Whether an attribute holds the link or the code any other way than as the whole address of a link."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.misplaced = False
+
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:
+            if value and _SECRET_RE.search(value) and not (name == "href" and _SECRET_RE.fullmatch(value.strip())):
+                self.misplaced = True
+
+
+def secret_misplaced(subject: Optional[str], body: Optional[str]) -> bool:
+    """Whether a message's subject or body puts the one-time link or the code into another address. The body is asked
+    as it is sent: cleaned, its attributes, and its text both as the page shows it and as a text-only reader gets it."""
+    clean = sanitize_email_html(body)
+    if _misplaced_in_text(_CONTROL_RE.sub("", subject or "")) or _misplaced_in_text(render_plaintext_fallback(clean)):
+        return True
+    reader = _SecretsInAttributes()
+    reader.feed(clean)
+    reader.close()
+    return reader.misplaced
 
 
 # --------------------------------------------------------------------------------------------------

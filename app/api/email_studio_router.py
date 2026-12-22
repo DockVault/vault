@@ -600,6 +600,28 @@ def _guard_template_input(db: Session, request: Request, admin: User, payload: T
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The template contains content that is not allowed (for example scripts or event handlers) and was blocked.")
+    _refuse_misplaced_secret(payload.subject, payload.body_html)
+
+
+def _refuse_misplaced_secret(subject: Optional[str], body: Optional[str]) -> None:
+    """400 when a message puts the one-time link or the code into another address (email_sanitize)."""
+    if email_sanitize.secret_misplaced(subject, body):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=email_sanitize.SECRET_MISPLACED)
+
+
+# What an audit row says changed in a template or a message's binding: the fields, by their names in the request.
+_TEMPLATE_FIELDS = ("name", "description", "profile_id", "subject", "body_html")
+_ACTION_FIELDS = ("template_id", "enabled")
+
+
+def _values(row, names) -> dict:
+    return {name: getattr(row, name) for name in names}
+
+
+def _changed(before: dict, row) -> list:
+    """The names whose value on ``row`` is another than in ``before``. Names only: a message's wording stays out of the
+    audit log."""
+    return [name for name, value in before.items() if (getattr(row, name) or None) != (value or None)]
 
 
 @router.get("/templates")
@@ -648,15 +670,17 @@ async def update_template(template_id: uuid.UUID, payload: TemplateIn, request: 
     if t is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found.")
     _guard_template_input(db, request, admin, payload)
+    before = _values(t, _TEMPLATE_FIELDS)
     t.name = payload.name.strip()
     t.description = (payload.description or "").strip() or None
     t.profile_id = payload.profile_id
     t.subject = payload.subject.strip()
     t.body_html = email_sanitize.sanitize_email_html(payload.body_html)
     t.updated_by = admin.id
+    fields = _changed(before, t)
     db.commit()
     db.refresh(t)
-    _audit(db, request, admin, "email_template_updated", template_id=str(t.id), name=t.name)
+    _audit(db, request, admin, "email_template_updated", template_id=str(t.id), name=t.name, fields=fields)
     return _template_out(t, include_body=True)
 
 
@@ -802,10 +826,12 @@ async def update_action(key: str, payload: ActionUpdateIn, request: Request,
                             detail="This email's wording is fixed and it is always sent: it cannot be changed or "
                                    "turned off.")
 
+    before = _values(action, _ACTION_FIELDS)
     if payload.template_id is not None:
         tpl = db.get(EmailTemplate, payload.template_id)
         if tpl is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Template not found.")
+        _refuse_misplaced_secret(tpl.subject, tpl.body_html)     # one saved before a save refused it
         action.template_id = tpl.id
     elif "template_id" in payload.model_fields_set:      # explicit null = revert to the built-in default
         action.template_id = None                        # (a system action then sends its built-in body)
@@ -824,8 +850,9 @@ async def update_action(key: str, payload: ActionUpdateIn, request: Request,
         if action.template_id is None:
             action.enabled = False
 
+    fields = _changed(before, action)
     db.commit()
-    _audit(db, request, admin, "email_action_updated", action_key=key,
+    _audit(db, request, admin, "email_action_updated", action_key=key, fields=fields,
            template_id=str(action.template_id) if action.template_id else None, enabled=bool(action.enabled))
     return _action_out(action)
 
