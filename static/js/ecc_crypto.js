@@ -29,6 +29,8 @@
  */
 const CRYPTO_ERROR_CODES = Object.freeze({
     CRYPTO_UNAVAILABLE: 'CRYPTO_UNAVAILABLE',
+    // A file the browser fetches for its crypto did not arrive. The browser is fine, and trying again may do.
+    CRYPTO_NOT_LOADED: 'CRYPTO_NOT_LOADED',
     ENVELOPE_INVALID: 'ENVELOPE_INVALID',
     ENVELOPE_UNSUPPORTED: 'ENVELOPE_UNSUPPORTED',
     WORK_FACTOR_REJECTED: 'WORK_FACTOR_REJECTED',
@@ -96,7 +98,8 @@ function _coerceCryptoError(err, code, operation) {
  * malformed, tampered with or the wrong key would send the user to the wrong fix.
  */
 function _isUnavailable(err) {
-    return !!(err && err.isCryptoError === true && err.code === CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE);
+    return !!(err && err.isCryptoError === true && (err.code === CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE
+        || err.code === CRYPTO_ERROR_CODES.CRYPTO_NOT_LOADED));
 }
 
 /** The seeds of an opened envelope's hybrid keys, by the handles openPrivateEnvelope() gave for them. */
@@ -226,7 +229,8 @@ class ECCCryptoLibrary {
         this.HYBRID_SEED_BYTES = 32;
         // HPKE's ids: the KEM MLKEM1024-P384, HKDF-SHA384, AES-256-GCM.
         this.V3_HPKE_IDS = new Uint8Array([0x00, 0x51, 0x00, 0x02, 0x00, 0x02]);
-        // Set by a page: gives a promise of the library with ML-KEM and SHA-3.
+        // Set by a page: gives a promise of the library with ML-KEM and SHA-3, which must settle in a time the page
+        // bounds. A load that failed is asked for again at the next use.
         this.pqLoader = null;
 
         // --- version-2 envelope family -----------------------------------------------
@@ -388,8 +392,8 @@ class ECCCryptoLibrary {
             this._providers = _cryptoProviders.createSet({
                 subtle: () => this._subtle(),
                 pq: () => this._pqLibrary(),
-                unavailable: (operation, cause) =>
-                    new CryptoError(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, operation, cause),
+                unavailable: (operation, cause) => new CryptoError(operation === 'provider.load'
+                    ? CRYPTO_ERROR_CODES.CRYPTO_NOT_LOADED : CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, operation, cause),
             });
         }
         return this._providers;
@@ -1372,7 +1376,8 @@ class ECCCryptoLibrary {
     /**
      * The library with ML-KEM and SHA-3, for the provider of the hybrid key type. It is a file of its own that a
      * page fetches when it first needs it: `pqLoader`, set by the page, gives a promise of it. Without one, the
-     * library is the global a page has that loaded the file itself.
+     * library is the global a page has that loaded the file itself. The promise must settle: every use of the key
+     * type waits for it, and a later one asks again only after it has failed.
      * @private
      */
     async _pqLibrary() {
@@ -1608,7 +1613,7 @@ class ECCCryptoLibrary {
             this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, where + '.plaintext', error);
         }
         if (!this._sameBytes(classical.publicKey, teamKeys.classical)) failed();
-        const hybrid = await kem.keyFromSeed(records.hybrid);
+        const hybrid = await this._v3Step(where + '.plaintext', where, () => kem.keyFromSeed(records.hybrid));
         if (hybrid === null) failed();
         if (!this._sameBytes(await kem.publicOf(hybrid), teamKeys.hybrid)) {
             await kem.forget(hybrid);
@@ -1649,7 +1654,8 @@ class ECCCryptoLibrary {
             }
             if (kind === 'linktoken') return this._linkTokenText(plain, W + '.plaintext');
             if (plain.length !== 32) this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.plaintext');
-            return await this._crypto().aead('name').importRaw(plain, true, ['encrypt', 'decrypt']);
+            return await this._v3Step(W + '.plaintext', W,
+                () => this._crypto().aead('name').importRaw(plain, true, ['encrypt', 'decrypt']));
         } finally {
             plain.fill(0);
         }
@@ -1701,25 +1707,51 @@ class ECCCryptoLibrary {
             this._fail(E.WRAP_INVALID, W + '.kem-output', error);
         }
         // 6. The context, and the public keys a team private-key list is checked against.
-        const info = await this._v3Info(wrap, context, own, W);
-        if (kind === 'teampriv' && !(teamKeys && teamKeys.classical instanceof Uint8Array
-            && teamKeys.hybrid instanceof Uint8Array)) this._fail(E.WRAP_INVALID, W + '.context');
+        const info = await this._v3Step(W + '.context', W, () => this._v3Info(wrap, context, own, W));
+        const listed = (key, length) => key instanceof Uint8Array && key.length === length;
+        if (kind === 'teampriv' && !(teamKeys && listed(teamKeys.classical, 97)
+            && listed(teamKeys.hybrid, kem.publicLength()))) this._fail(E.WRAP_INVALID, W + '.context');
         // 7. Opening.
         return { plain: await this._v3Open(use, privateKey, kemOutput, bytes.subarray(sealedFrom), info, W), use };
     }
 
-    /** One HPKE opening. Which half or which byte is at fault does not show, and is not said. @private */
+    /**
+     * One HPKE opening. Which half or which byte is at fault does not show, and is not said. Only the seal's own
+     * refusal says something of the wrap, and lets a page call it damaged; a step before it that fails does not.
+     * @private
+     */
     async _v3Open(use, privateKey, kemOutput, sealed, info, where) {
-        let shared = null;
+        const E = CRYPTO_ERROR_CODES;
+        const shared = await this._v3Step(where + '.decapsulate', where,
+            () => this._crypto().hybridKem(use).decapsulate(privateKey, kemOutput));
         try {
-            shared = await this._crypto().hybridKem(use).decapsulate(privateKey, kemOutput);
-            const { key, nonce } = await this._hpkeSchedule(use, shared, info);
+            const { key, nonce } = await this._v3Step(where + '.key-schedule', where,
+                () => this._hpkeSchedule(use, shared, info));
             return new Uint8Array(await this._crypto().aead(use).open(key, nonce, sealed, new Uint8Array(0)));
         } catch (error) {
-            if (_isUnavailable(error)) throw error;
-            return this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, where + '.open', error);
+            if (error && error.isCryptoError === true) throw error;
+            const refused = error && error.name === 'OperationError';
+            return this._fail(refused ? E.WRAP_FAILED : E.CRYPTO_OPERATION_FAILED, where + '.open', error);
         } finally {
-            if (shared) shared.fill(0);
+            shared.fill(0);
+        }
+    }
+
+    /**
+     * One step that judges nothing: where it fails, the platform or the library did, and the answer names the step.
+     * A key the page forgot meanwhile (a lock, a sign-out) is KEY_UNUSABLE of one's own key, as before the first
+     * step: neither is ever a reason to report a wrap or to ask for a new one.
+     * @private
+     */
+    async _v3Step(operation, where, run) {
+        try {
+            return await run();
+        } catch (error) {
+            if (error && error.isCryptoError === true) throw error;
+            if (error && error.noSuchKey === true) {
+                this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, where + '.own-key', error);
+            }
+            return this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, operation, error);
         }
     }
 
@@ -1784,13 +1816,7 @@ class ECCCryptoLibrary {
 
     /** The public key of one's own hybrid key, compared with the one the server holds where that is known. @private */
     async _v3OwnKey(kem, privateKey, storedPublicKey, where) {
-        let own;
-        try {
-            own = await kem.publicOf(privateKey);
-        } catch (error) {
-            if (_isUnavailable(error)) throw error;
-            this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, where + '.own-key', error);
-        }
+        const own = await this._v3Step(where + '.own-key', where, () => kem.publicOf(privateKey));
         if (storedPublicKey !== undefined && storedPublicKey !== null && !this._sameBytes(own, storedPublicKey)) {
             this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, where + '.own-key');
         }
@@ -2024,10 +2050,20 @@ class ECCCryptoLibrary {
     /**
      * The key both wraps of one epoch gave. A vault that is moving holds a version-2 wrap beside each version-3 one,
      * for the same key; where they give two keys neither is preferred, because one of the wraps was put there by
-     * somebody who chose its key: WRAP_FAILED, and no key of that epoch is used.
+     * somebody who chose its key: WRAP_FAILED, and no key of that epoch is used. Somebody who wrote both wraps chose
+     * one key twice, so the key is held to the vault's own check of the epoch as well.
+     *
+     * @param {CryptoKey} keyOfVersion3
+     * @param {CryptoKey} keyOfVersion2
+     * @param {{vaultId: string, epoch: number, check: string|null}} vault - `check` is the vault's key check of the
+     *        epoch, in base64, as dekCheck() gives it: null, written out, for a vault that has none
      */
-    async sameVaultKey(keyOfVersion3, keyOfVersion2) {
+    async sameVaultKey(keyOfVersion3, keyOfVersion2, vault) {
         const W = 'sameVaultKey';
+        const { vaultId, epoch, check } = vault || {};
+        if (typeof vaultId !== 'string' || (check !== null && (typeof check !== 'string' || check === ''))) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.vault');
+        }
         const raws = [];
         try {
             for (const key of [keyOfVersion3, keyOfVersion2]) {
@@ -2036,6 +2072,8 @@ class ECCCryptoLibrary {
             if (raws[0].length !== 32 || !this._bytesEqual(raws[0], raws[1])) {
                 this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, W + '.differ');
             }
+            const own = await this.dekCheck(keyOfVersion3, vaultId, epoch);
+            if (check !== null && own !== check) this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, W + '.check');
             return keyOfVersion3;
         } finally {
             for (const raw of raws) raw.fill(0);
@@ -2044,18 +2082,26 @@ class ECCCryptoLibrary {
 
     /**
      * The SHA-384 fingerprint of one public key together with its key type, as 96 hex digits: what the server keeps
-     * beside the key. `publicKey` is the 97-byte point for "0x0101" and the 1,665 bytes for "0x0102".
+     * beside the key. `publicKey` is the 97-byte point for "0x0101" and the 1,665 bytes for "0x0102". Bytes that
+     * are no key of the type have none: KEY_UNUSABLE.
      */
     async componentFingerprint(keySuiteId, publicKey) {
-        const lengths = { '0x0101': 97, '0x0102': 1665 };
-        if (typeof keySuiteId !== 'string' || !Object.prototype.hasOwnProperty.call(lengths, keySuiteId)
-            || !(publicKey instanceof Uint8Array)
-            || publicKey.length !== lengths[keySuiteId] || (keySuiteId === '0x0101' && publicKey[0] !== 0x04)) {
-            this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, 'componentFingerprint');
+        const W = 'componentFingerprint';
+        const checks = {
+            '0x0101': bytes => this._crypto().kem('key').publicFromRaw(bytes),
+            '0x0102': bytes => this._crypto().hybridKem('key.hybrid').checkPublic(bytes),
+        };
+        const own = this._ownBytes(publicKey);
+        if (typeof keySuiteId !== 'string' || !Object.prototype.hasOwnProperty.call(checks, keySuiteId)
+            || !(own instanceof Uint8Array)) this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, W);
+        try {
+            await checks[keySuiteId](own);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, W, error);
         }
         const id = parseInt(keySuiteId, 16);
-        return this._fingerprint('',
-            new Uint8Array([id >> 8, id & 0xff]), this._u32(publicKey.length), publicKey);
+        return this._fingerprint('', new Uint8Array([id >> 8, id & 0xff]), this._u32(own.length), own);
     }
 
     /**
@@ -3442,15 +3488,19 @@ class ECCCryptoLibrary {
      */
     async dekCheck(dek, vaultId, dekEpoch) {
         const raw = await this._dekRawBytes(dek, 'dekCheck');
-        const z = new Uint8Array([0]);
-        const label = new TextEncoder().encode(this.V2_INFO_DEK_CHECK);
-        const context = this._concatBytes([
-            this._v2Uuid(vaultId, 'dekCheck.vault', CRYPTO_ERROR_CODES.INVALID_INPUT), z,
-            this._v2Epoch(dekEpoch, 'dekCheck.epoch', CRYPTO_ERROR_CODES.INVALID_INPUT),
-        ]);
-        const message = this._concatBytes([label, z, context]);
-        const key = await this._hkdf32('check.dek', raw, this.V2_HKDF_SALT, message);
-        return this._arrayBufferToBase64(await this._hmacSha256('check.dek', key, message));
+        try {
+            const z = new Uint8Array([0]);
+            const label = new TextEncoder().encode(this.V2_INFO_DEK_CHECK);
+            const context = this._concatBytes([
+                this._v2Uuid(vaultId, 'dekCheck.vault', CRYPTO_ERROR_CODES.INVALID_INPUT), z,
+                this._v2Epoch(dekEpoch, 'dekCheck.epoch', CRYPTO_ERROR_CODES.INVALID_INPUT),
+            ]);
+            const message = this._concatBytes([label, z, context]);
+            const key = await this._hkdf32('check.dek', raw, this.V2_HKDF_SALT, message);
+            return this._arrayBufferToBase64(await this._hmacSha256('check.dek', key, message));
+        } finally {
+            raw.fill(0);
+        }
     }
 
     /**

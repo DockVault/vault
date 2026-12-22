@@ -41,8 +41,9 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         return seed;
     };
     const isMarked = seed => seed.length === 32 && !seed.some((byte, i) => (i < 3 ? byte !== 0xee : i > 3 && byte));
-    // What the library gave that is secret, while a list is kept here.
+    // What the library gave that is secret, while a list is kept here; and the seeds themselves that it was given.
     let secrets = null;
+    let seeds = null;
     const kept = (value) => {
         if (secrets) secrets.push(value);
         return value;
@@ -50,6 +51,7 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
     const halved = Object.freeze({ ...noble,
         shake256(seed, options) {
             const out = noble.shake256(seed, options);
+            if (seeds) seeds.push(seed);
             if (isMarked(seed)) {
                 out.set(HALVES[seed[3]].subarray(0, options.dkLen));
             }
@@ -170,6 +172,17 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         return out;
     }
 
+    async function reserving(reserved, open, ...args) {
+        const real = lib._suiteOfNumber;
+        lib._suiteOfNumber = (id, where) => (id === reserved
+            ? { ...real.call(lib, id, where), usable: false } : real.call(lib, id, where));
+        try {
+            return await open(...args);
+        } finally {
+            delete lib._suiteOfNumber;
+        }
+    }
+
     async function forms() {
         const direct = VECTORS.cases.find(c => c.kind === 'direct');
         const { options } = await call(direct);
@@ -198,6 +211,11 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             'a row with a number for a suite': await open(good, { suiteId: 0x0204 }),
             'a row with a suite in capitals': await open(good, { suiteId: '0X0204' }),
             'a key that is no hybrid key': await open(good, { privateKey: {} }),
+            // A suite the registry only reserves: the call site's own is not read, and a row that names one is of a
+            // later build.
+            'its own suite only reserved': await reserving(0x0204, open, good, {}),
+            'a row with a suite that is only reserved': await reserving(
+                0x0213, open, b64(edited(direct, [{ op: 'set', at: 6, hex: '0213' }])), { suiteId: '0x0213' }),
         };
         decoded = 0;
         out['three megabytes'] = await open(b64(longest));
@@ -207,17 +225,34 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             out[`the kind ${kind}`] = await settle(() => lib.openWrapV3(kind, good, options));
         }
         out['no options'] = await settle(() => lib.openWrapV3('direct', good));
+        // The team a vault's key is sealed to is that vault's own.
+        const shared = VECTORS.cases.find(c => c.kind === 'team');
+        const { options: team } = await call(shared);
+        out['a team that is another vault\'s'] = await settle(() => lib.openWrapV3('team', b64(hex(shared.wrap)),
+            { ...team, context: { ...team.context, recipientId: '6f1b2c3d-0000-4000-8000-000000000001' } }));
+        const list = VECTORS.cases.find(c => c.kind === 'teampriv');
+        const { options: listed } = await call(list);
+        const { classical, hybrid } = listed.teamKeys;
+        for (const [name, teamKeys] of Object.entries({
+            'no classical team key': { classical: new Uint8Array(0), hybrid },
+            'a compressed classical team key': { classical: classical.subarray(0, 49), hybrid },
+            'a hybrid team key a byte short': { classical, hybrid: hybrid.subarray(1) },
+            'another classical team key': { classical: classicalKey('not the team'), hybrid },
+        })) out[name] = await settle(() => lib.openWrapV3('teampriv', b64(hex(list.wrap)), { ...listed, teamKeys }));
         return out;
     }
 
     async function keys() {
         const team = KEYS.find(k => k.seed);
         const aes = bytes => subtle.importKey('raw', bytes, 'AES-GCM', true, ['encrypt', 'decrypt']);
-        const [one, same, other] = [await aes(new Uint8Array(32)), await aes(new Uint8Array(32)),
+        // No key of zeros: what is left of one looks like bytes that were overwritten.
+        const [one, same, other] = [await aes(new Uint8Array(32).fill(2)), await aes(new Uint8Array(32).fill(2)),
             await aes(new Uint8Array(32).fill(1))];
         const mine = await lib.hybridKeyFromSeed(hex(team.seed), hex(team.public_key));
         const changed = hex(team.public_key);
         changed[1664] ^= 1;
+        const vault = { vaultId: '6f1b2c3d-0000-4000-8000-000000000001', epoch: 3 };
+        vault.check = await lib.dekCheck(one, vault.vaultId, vault.epoch);
         const out = {
             public_key: toHex(await lib.hybridPublicKey(mine)) === toHex(hex(team.public_key)),
             shows: [Object.keys(mine), JSON.stringify(mine)],
@@ -226,13 +261,62 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             'a stored key left out': await settle(() => lib.hybridKeyFromSeed(hex(team.seed))),
             'a short seed': await settle(() => lib.hybridKeyFromSeed(hex(team.seed).subarray(1), hex(team.public_key))),
             'a seed as text': await settle(() => lib.hybridKeyFromSeed('00'.repeat(32), hex(team.public_key))),
-            'one key twice': await settle(() => lib.sameVaultKey(one, same)),
-            'gives the first': (await lib.sameVaultKey(one, same)) === one,
-            'two keys': await settle(() => lib.sameVaultKey(one, other)),
-            'no second key': await settle(() => lib.sameVaultKey(one, null)),
+            'one key twice': await settle(() => lib.sameVaultKey(one, same, vault)),
+            'gives the first': (await lib.sameVaultKey(one, same, vault)) === one,
+            'a vault without a check': await settle(() => lib.sameVaultKey(one, same, { ...vault, check: null })),
+            'two keys': await settle(() => lib.sameVaultKey(one, other, vault)),
+            'two keys, and no check': await settle(() => lib.sameVaultKey(one, other, { ...vault, check: null })),
+            "one key twice, and not the vault's": await settle(
+                () => lib.sameVaultKey(other, other, vault)),
+            'the check of another epoch': await settle(() => lib.sameVaultKey(one, same, { ...vault, epoch: 4 })),
+            'the check of another vault': await settle(() => lib.sameVaultKey(one, same,
+                { ...vault, vaultId: '6f1b2c3d-0000-4000-8000-000000000002' })),
+            'a check left out': await settle(
+                () => lib.sameVaultKey(one, same, { vaultId: vault.vaultId, epoch: vault.epoch })),
+            'an empty check': await settle(() => lib.sameVaultKey(one, same, { ...vault, check: '' })),
+            'no vault': await settle(() => lib.sameVaultKey(one, same)),
+            'no second key': await settle(() => lib.sameVaultKey(one, null, vault)),
+            'compared, and overwritten': await leavesNothing(() => lib.sameVaultKey(one, same, vault)),
+            'different, and overwritten': await leavesNothing(() => settle(() => lib.sameVaultKey(one, other, vault))),
         };
+        // What the page is given is its own: writing into it does not change the key.
+        (await lib.hybridPublicKey(mine)).fill(0);
+        out['a public key written into'] = toHex(await lib.hybridPublicKey(mine)) === toHex(hex(team.public_key));
         await lib.forgetHybridKey(mine);
         out['a forgotten key'] = await settle(() => lib.hybridPublicKey(mine));
+        // The seed itself, wherever the page kept it: there while the key is in use, and gone with it.
+        const seedsOf = async (fn) => {
+            seeds = [];
+            try {
+                await fn();
+                return [seeds.length > 0, seeds.filter(bytes => bytes.some(byte => byte)).length];
+            } finally {
+                seeds = null;
+            }
+        };
+        let used;
+        out['seeds left by a key in use'] = await seedsOf(async () => {
+            used = await lib.hybridKeyFromSeed(hex(team.seed), null);
+        });
+        out['seeds left by a forgotten key'] = await seedsOf(async () => {
+            used = await lib.hybridKeyFromSeed(hex(team.seed), null);
+            await lib.forgetHybridKey(used);
+        });
+        out['seeds left by a refused key'] = await seedsOf(
+            () => settle(() => lib.hybridKeyFromSeed(hex(team.seed), changed)));
+        // The team's seed in a list whose hybrid key is not the one listed. The reader's own seed stays.
+        const list = VECTORS.cases.find(c => c.kind === 'teampriv');
+        const { options } = await call(list);
+        const wrong = { ...options, teamKeys: { ...options.teamKeys, hybrid: publicKey('owner') } };
+        const reader = marked(indexOf(list.recipient_key));
+        const others = fn => seedsOf(async () => {
+            await fn();
+            seeds = seeds.filter(bytes => toHex(bytes) !== toHex(reader));
+        });
+        out['seeds left by a refused list'] = await others(
+            () => settle(() => lib.openWrapV3('teampriv', b64(hex(list.wrap)), wrong)));
+        out['seeds left by a shared list'] = await others(() => lib.shareTeamKeysV3(b64(hex(list.wrap)), options,
+            { publicKey: publicKey('other member'), id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', generation: 4 }));
         return out;
     }
 
@@ -255,7 +339,7 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
     }
 
     // Whether everything secret a call made on its way was overwritten by its end: what the library gave, what was
-    // drawn, and what the platform wrote out.
+    // drawn, and what the platform wrote out or opened.
     async function leavesNothing(fn) {
         const platform = lib._subtle;
         const draw = lib._randomBytes;
@@ -271,6 +355,7 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
                     if (name === 'exportKey' && args[0] === 'raw' && args[1].type === 'secret') {
                         wrote.push(new Uint8Array(out));
                     }
+                    if (name === 'decrypt') wrote.push(new Uint8Array(out));
                     return out;
                 };
             },
@@ -309,6 +394,8 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
                 first.wrapped !== second.wrapped };
             out.erased[`sealed: ${c.name}`] = await leavesNothing(
                 () => lib.sealWrapV3(kind, payload, { ...options, recipientPublicKey }));
+            out.erased[`opened: ${c.name}`] = await leavesNothing(
+                () => lib.openWrapV3(kind, b64(hex(c.wrap)), options));
             out.erased[`sealed and opened: ${c.name}`] = await leavesNothing(
                 () => lib.sealAndOpenWrapV3(kind, payload, options));
         }
@@ -518,31 +605,53 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             ...teams, privateKey: await own('other member'),
             context: { ...teams.context, recipientId: people[1], recipientGeneration: 4 } });
 
-        // A key forgotten at any moment of an opening: the wrap opens, or the key is said to be gone.
-        const answers = new Set();
+        // Something happens at each call an opening makes to the platform, one call at a time: the key is forgotten, or
+        // the call fails. The wrap opens, or the answer says what happened. Only the seal's own refusal is an answer
+        // about the wrap.
         const wrap = await lib.sealWrapV3('direct', key, { ...right, recipientPublicKey });
         const slow = lib._subtle();
-        for (const step of ['importKey', 'deriveBits', 'sign', 'decrypt']) {
+        const atEach = async (kind, wrapped, given, from, happens) => {
             const holder = new Library();
             holder.pqLoader = async () => halved;
             let mine = null;
-            let forgotten = true;
+            let calls = 0;
+            let when = -1;
             holder._subtle = () => new Proxy(slow, { get: (target, name) => (typeof target[name] !== 'function'
                 ? target[name] : async (...args) => {
-                    if (name === step && !forgotten) {
-                        forgotten = true;
-                        await holder.forgetHybridKey(mine);
-                    }
+                    if (calls++ === when) await happens(holder, mine, name);
                     return target[name](...args);
                 }) });
-            mine = await holder.hybridKeyFromSeed(marked(indexOf('member')), recipientPublicKey);
-            // The families check themselves first, so that the step is one of the opening's.
-            await holder.openWrapV3('direct', wrap.wrapped, { ...right, suiteId: wrap.suiteId, privateKey: mine });
-            forgotten = false;
-            answers.add(await settle(() => holder.openWrapV3('direct', wrap.wrapped,
-                { ...right, suiteId: wrap.suiteId, privateKey: mine })));
-        }
-        out['a key forgotten while a wrap is opened'] = [...answers].sort();
+            const fresh = () => holder.hybridKeyFromSeed(marked(indexOf(from)), publicKey(from));
+            const run = () => holder.openWrapV3(kind, wrapped, { ...given, privateKey: mine });
+            mine = await fresh();
+            await run();                // the families check themselves first
+            calls = 0;
+            await run();
+            const all = calls;
+            const seen = new Set();
+            for (let i = 0; i < all; i++) {
+                mine = await fresh();
+                calls = 0;
+                when = i;
+                const answer = await settle(run);
+                when = -1;
+                seen.add(answer);
+            }
+            return [all > 10, ...[...seen].sort()];
+        };
+        const forget = (holder, mine) => holder.forgetHybridKey(mine).catch(() => {});
+        const failing = error => (holder, mine, name) => {
+            throw Object.assign(new Error('out of order'), { name: error, during: name });
+        };
+        const read = { ...right, suiteId: wrap.suiteId };
+        out['a key forgotten while a wrap is opened'] = await atEach('direct', wrap.wrapped, read, 'member', forget);
+        out['a call that fails while a wrap is opened'] = await atEach(
+            'direct', wrap.wrapped, read, 'member', failing('OperationError'));
+        out['a call that fails in another way'] = await atEach(
+            'direct', wrap.wrapped, read, 'member', failing('UnknownError'));
+        // A list's classical key has a second way in where an engine refuses the first, so there a failure may be none.
+        out["a call that fails while a team's list is opened"] = (await atEach('teampriv', b64(hex(team.wrap)), teams,
+            team.recipient_key, failing('OperationError'))).filter(answer => answer !== 'accepted');
 
         const mac = await subtle.importKey(
             'raw', new Uint8Array(32), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);
@@ -579,7 +688,7 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             const answer = await settle(run);
             const seen = secrets;
             secrets = null;
-            return [answer.split(' @ ')[0], seen.length > 0,
+            return [answer, seen.length > 0,
                 seen.filter(bytes => bytes.some(byte => byte !== 0)).length];
         };
         const opening = (one, mine) => one.openWrapV3('direct', wrap.wrapped,
@@ -594,26 +703,6 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             "a seal's ML-KEM": await broken(one => one.sealWrapV3('direct', key, { ...right, recipientPublicKey }),
                 { at: 'encapsulate', inLibrary: true }),
         };
-
-        // The list has opened when the platform fails to take its classical key: no verdict on the wrap.
-        const tired = new Library();
-        tired.pqLoader = async () => halved;
-        let opened = false;
-        let armed = false;
-        tired._subtle = () => new Proxy(slow, { get: (target, name) => (typeof target[name] !== 'function'
-            ? target[name] : async (...args) => {
-                if (armed && opened) throw Object.assign(new Error('busy'), { name: 'OperationError' });
-                const got = await target[name](...args);
-                if (name === 'decrypt') opened = true;
-                return got;
-            }) });
-        const reader = await tired.hybridKeyFromSeed(
-            marked(indexOf(team.recipient_key)), publicKey(team.recipient_key));
-        const read = () => tired.openWrapV3('teampriv', b64(hex(team.wrap)), { ...teams, privateKey: reader });
-        await read();
-        opened = false;
-        armed = true;
-        out['a platform that fails on a list that has opened'] = await settle(read);
         return out;
     }
 
@@ -637,6 +726,26 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
                 : one({ ...(r.public_key ? { publicKey: hex(r.public_key) } : component(r.key, r.drop_last)),
                     keySuiteId: r.key_suite_id })));
         }
+        // Bytes of the right length that are no key of their type.
+        const point = c => c.publicKey.length - 97;
+        const spoilt = {
+            'its first byte another': (c, bytes) => { bytes[point(c)] = 0x06; },
+            'its point off the curve': (c, bytes) => { bytes[bytes.length - 1] ^= 1; },
+            'every byte zero': (c, bytes) => { bytes.fill(0); },
+        };
+        const names = { 'a P-384 key': '0x0101', 'a hybrid key': '0x0102' };
+        for (const [name, suite] of Object.entries(names)) {
+            const good = component(PRINTS.components.find(c => c.key_suite_id === suite).name);
+            for (const [how, spoil] of Object.entries(spoilt)) {
+                const bytes = good.publicKey.slice();
+                spoil(good, bytes);
+                out[`${name}, ${how}`] = await settle(() => one({ ...good, publicKey: bytes }));
+            }
+        }
+        const high = component(PRINTS.components.find(c => c.key_suite_id === '0x0102').name);
+        const above = high.publicKey.slice();
+        above.set([0x01, 0x0d]);
+        out['a hybrid key, a number of it at the modulus'] = await settle(() => one({ ...high, publicKey: above }));
         return out;
     }
 

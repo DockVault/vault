@@ -12,8 +12,8 @@ export type ReadBytes = ArrayBuffer | Uint8Array;
 
 /** Why an operation failed. Branch on these, never on a message. */
 export type CryptoErrorCode =
-    | 'CRYPTO_UNAVAILABLE' | 'ENVELOPE_INVALID' | 'ENVELOPE_UNSUPPORTED' | 'WORK_FACTOR_REJECTED' | 'AUTH_FAILED'
-    | 'CONTENT_AUTH_FAILED' | 'CONTENT_UNSUPPORTED' | 'CONTENT_INVALID' | 'WRAP_UNSUPPORTED' | 'WRAP_INVALID'
+    | 'CRYPTO_UNAVAILABLE' | 'CRYPTO_NOT_LOADED' | 'ENVELOPE_INVALID' 
+    | 'ENVELOPE_UNSUPPORTED' | 'WORK_FACTOR_REJECTED' | 'AUTH_FAILED' | 'CONTENT_AUTH_FAILED' | 'CONTENT_UNSUPPORTED' | 'CONTENT_INVALID' | 'WRAP_UNSUPPORTED' | 'WRAP_INVALID'
     | 'KEY_UNUSABLE' | 'KEY_MISMATCH' | 'WRAP_FAILED' | 'RECOVERY_KIT_INVALID' | 'RECOVERY_KIT_UNSUPPORTED'
     | 'INVALID_INPUT' | 'CRYPTO_OPERATION_FAILED';
 export const CODES: { readonly [Code in CryptoErrorCode]: Code };
@@ -152,6 +152,10 @@ export class ECCCryptoLibrary {
 
     /** Prints the cause of a failure too, not only its code. Off unless you set it. */
     DEBUG?: boolean;
+    /** Gives the library with ML-KEM and SHA-3 (`DockVaultNoble`) where it is not the one this package holds. The
+     *  promise must settle, in a time you bound: every use of a hybrid key waits for it. A load that failed is
+     *  CRYPTO_NOT_LOADED and is asked for again at the next use. */
+    pqLoader: (() => Promise<unknown>) | null;
     readonly ZK_NAME_PREFIX: string;
     readonly ZK_NAME_PREFIX_V2: string;
 
@@ -200,8 +204,11 @@ export class ECCCryptoLibrary {
         sealedChallenge: Base64; challengeId: string; expiry: number; personId: string; componentId: string;
         generation: number; privateKey: HybridPrivateKey;
     }): Promise<Base64>;
-    /** The vault key that both wraps of one epoch gave. Rejects where they differ: use no key of that epoch then. */
-    sameVaultKey(keyOfVersion3: CryptoKey, keyOfVersion2: CryptoKey): Promise<CryptoKey>;
+    /** The vault key that both wraps of one epoch gave. Rejects with WRAP_FAILED where they differ, or where the key
+     *  is not the one the vault's check of the epoch stands for (`dekCheck`): use no key of that epoch then. A vault
+     *  without a check has `check: null`, written out. */
+    sameVaultKey(keyOfVersion3: CryptoKey, keyOfVersion2: CryptoKey,
+        vault: { vaultId: string; epoch: number; check: Base64 | null }): Promise<CryptoKey>;
 
     // The private key under a passphrase, and the recovery kit.
     // Both take any passphrase, an empty one too: ask ZkPassphrase.problem first.

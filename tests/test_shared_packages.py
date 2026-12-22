@@ -192,7 +192,7 @@ def test_the_crypto_types_name_what_the_module_has(node, crypto):
         body = types[types.index(declaration):]
         body = body[:re.search(r"^\}", body, re.M).start()]
         return set(re.findall(r"^    (?:readonly )?(\w+)\??[(:]", body, re.M)) - {"constructor"}
-    assert members("export class ECCCryptoLibrary") - {"DEBUG"} == set(names["ECCCryptoLibrary"])
+    assert members("export class ECCCryptoLibrary") - {"DEBUG", "pqLoader"} == set(names["ECCCryptoLibrary"])
     for name in ("CryptoSuites", "CryptoProviders", "ZkKeyChecks", "ZkPassphrase"):
         assert members(f"export const {name}:") == set(names[name]), name
     codes = types[types.index("export type CryptoErrorCode"):types.index("export const CODES")]

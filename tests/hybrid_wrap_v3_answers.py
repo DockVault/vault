@@ -58,6 +58,14 @@ FORMS = {
     "the kind toString": "INVALID_INPUT @ openWrapV3.kind",
     "the kind undefined": "INVALID_INPUT @ openWrapV3.kind",
     "no options": "KEY_UNUSABLE @ openWrapV3.own-key",
+    "its own suite only reserved": "CRYPTO_UNAVAILABLE @ openWrapV3.suite",
+    "a row with a suite that is only reserved": "WRAP_UNSUPPORTED @ openWrapV3.suite",
+    "a team that is another vault's": "WRAP_INVALID @ openWrapV3.context",
+    # The caller's own list of the team's keys: bytes that are no keys say nothing about the wrap.
+    "no classical team key": "WRAP_INVALID @ openWrapV3.context",
+    "a compressed classical team key": "WRAP_INVALID @ openWrapV3.context",
+    "a hybrid team key a byte short": "WRAP_INVALID @ openWrapV3.context",
+    "another classical team key": "WRAP_FAILED @ openWrapV3.plaintext",
 }
 KEYS = {
     "public_key": True,
@@ -69,18 +77,36 @@ KEYS = {
     "a seed as text": "INVALID_INPUT @ hybridKeyFromSeed.input",
     "one key twice": "accepted",
     "gives the first": True,
+    "a vault without a check": "accepted",
     "two keys": "WRAP_FAILED @ sameVaultKey.differ",
+    "two keys, and no check": "WRAP_FAILED @ sameVaultKey.differ",
+    # Whoever wrote both wraps chose one key twice: only the vault's own check of the epoch tells.
+    "one key twice, and not the vault's": "WRAP_FAILED @ sameVaultKey.check",
+    "the check of another epoch": "WRAP_FAILED @ sameVaultKey.check",
+    "the check of another vault": "WRAP_FAILED @ sameVaultKey.check",
+    # A caller says that a vault has no check, and never leaves it out.
+    "a check left out": "INVALID_INPUT @ sameVaultKey.vault",
+    "an empty check": "INVALID_INPUT @ sameVaultKey.vault",
+    "no vault": "INVALID_INPUT @ sameVaultKey.vault",
     "no second key": "CRYPTO_OPERATION_FAILED @ sameVaultKey",
+    "compared, and overwritten": [True, 0],                 # secrets were seen, and none of them is left
+    "different, and overwritten": [True, 0],
+    "a public key written into": True,
     "a forgotten key": "KEY_UNUSABLE @ hybridPublicKey",
+    "seeds left by a key in use": [True, 1],
+    "seeds left by a forgotten key": [True, 0],
+    "seeds left by a refused key": [True, 0],
+    "seeds left by a refused list": [True, 0],
+    "seeds left by a shared list": [True, 0],
 }
 # The page cannot read here: never a damaged wrap, and never a key that belongs to somebody else.
 WITHOUT = {
-    "a library that does not arrive": "CRYPTO_UNAVAILABLE @ provider.load",
+    "a library that does not arrive": "CRYPTO_NOT_LOADED @ provider.load",
     "a library that answers wrongly": "CRYPTO_UNAVAILABLE @ provider.selfTest",
     "no BigInt": "CRYPTO_UNAVAILABLE @ bigint",
     "no platform crypto": "CRYPTO_UNAVAILABLE @ subtle",
 }
-NO_LIBRARY = "CRYPTO_UNAVAILABLE @ provider.load"
+NO_LIBRARY = "CRYPTO_NOT_LOADED @ provider.load"
 
 
 # What the writer answers. It made no wrap, so it never says that a wrap is damaged; sharing a team's keys opens
@@ -141,12 +167,15 @@ def _written(vectors: dict) -> dict:
         # A list of the two known keys, whatever else the wrap it came from held.
         "shared": {name: {"length": 1926, "extractable": False, "hybrid": True, "agrees": True} for name in teams},
         "erased": {"the list that was shared": nothing_left,
-                   **{f"{how}: {name}": nothing_left for how in ("sealed", "sealed and opened") for name in names},
+                   **{f"{how}: {name}": nothing_left for how in ("opened", "sealed", "sealed and opened")
+                      for name in names},
                    **{f"shared: {name}": nothing_left for name in teams}},
         "seed": [32, True, "accepted", 1665, "KEY_UNUSABLE @ checkHybridPublicKey.recipient-key"],
     }
 
 
+STEPS_THAT_FAIL = [f"CRYPTO_OPERATION_FAILED @ openWrapV3.{step}"
+                   for step in ("context", "decapsulate", "key-schedule", "plaintext")]
 # What a caller does with its own buffers, objects and keys while a call runs changes nothing in it; and a step that
 # fails leaves no secret behind.
 MEANWHILE = {
@@ -155,15 +184,20 @@ MEANWHILE = {
     "a recipient's key changed after the call": "accepted",
     "a team's list, its generation and its keys changed after the call": "accepted",
     "a team's list shared, everything changed after the call": "accepted",
-    "a key forgotten while a wrap is opened": ["accepted"],
+    # The first value: there were more than ten calls to try. A forgotten key is one's own key that is gone, and a call
+    # that fails is the platform's trouble in the step it names: neither is a word about the wrap. The seal's own
+    # refusal is one, and has one name.
+    "a key forgotten while a wrap is opened": [True, "KEY_UNUSABLE @ openWrapV3.own-key", "accepted"],
+    "a call that fails while a wrap is opened": [True, *STEPS_THAT_FAIL, "WRAP_FAILED @ openWrapV3.open"],
+    "a call that fails in another way": [
+        True, *sorted([*STEPS_THAT_FAIL, "CRYPTO_OPERATION_FAILED @ openWrapV3.open"])],
+    "a call that fails while a team's list is opened": [True, *STEPS_THAT_FAIL, "WRAP_FAILED @ openWrapV3.open"],
     "a key of another algorithm": "INVALID_INPUT @ sealWrapV3.payload",
     "a recipient as a plain list": "KEY_UNUSABLE @ sealWrapV3.recipient-key",
     "a suite as a list": "WRAP_INVALID @ openWrapV3.suite",
-    "a platform that fails on a list that has opened": "CRYPTO_OPERATION_FAILED @ openWrapV3.plaintext",
-    "left by a failed step": {name: ["CRYPTO_OPERATION_FAILED" if "seal" in name or "seed" in name else "WRAP_FAILED",
-                                     True, 0]
-                              for name in ("a seed's P-384 half", "an opening's agreement", "an opening's ML-KEM",
-                                           "a seal's ML-KEM")},
+    "left by a failed step": {name: [f"CRYPTO_OPERATION_FAILED @ {step}", True, 0] for name, step in (
+        ("a seed's P-384 half", "hybridKeyFromSeed"), ("an opening's agreement", "openWrapV3.decapsulate"),
+        ("an opening's ML-KEM", "openWrapV3.decapsulate"), ("a seal's ML-KEM", "sealWrapV3"))},
 }
 
 
@@ -213,6 +247,11 @@ def _fingerprints() -> dict:
         shown = {"fingerprint": person["column"], "shown": person["shown"]}
         out[f"person: {person['name']}"] = out[f"person, the other way round: {person['name']}"] = shown
     out.update({r["name"]: f"KEY_UNUSABLE @ {r['kind']}Fingerprint" for r in vectors["refusals"]})
+    # Bytes of the right length that are no key get no fingerprint: two people would compare one that means nothing.
+    spoilt = [f"{key}, {how}" for key in ("a P-384 key", "a hybrid key")
+              for how in ("its first byte another", "its point off the curve", "every byte zero")]
+    out.update({name: "KEY_UNUSABLE @ componentFingerprint"
+                for name in (*spoilt, "a hybrid key, a number of it at the modulus")})
     return out
 
 

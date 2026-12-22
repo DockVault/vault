@@ -1070,9 +1070,12 @@ expects. It reads in this order; the first failure decides the answer:
    wrong shape for this wrap (the table of section 5.2: a vault's subject or a link's, a member or the
    team, the hybrid key type), or a missing value: `WRAP_INVALID`, never encoded. For the team
    private-key wrap, a missing value includes the vault's classical `wrap` component of the wrap's
-   generation (section 8).
+   generation (section 8), and a listed key of another length than its type's.
 7. **Opening.** The seal does not open, whichever half or byte is at fault: `WRAP_FAILED`. Never
-   `AUTH_FAILED`: the person typed no secret for this.
+   `AUTH_FAILED`: the person typed no secret for this. Only the seal's own refusal is that answer. A step
+   before it that fails, in the platform or the library, is `CRYPTO_OPERATION_FAILED` and names the step; a
+   reader's key that the page forgot meanwhile is `KEY_UNUSABLE`, as one that was never there. Neither says
+   anything of the wrap, and neither is a reason to report it.
 8. **The plaintext.** A data key that is not 32 bytes, a token that is not UTF-8, or a key list that
    breaks a rule of section 8: `WRAP_INVALID`. A team seed or classical key that is not the pair of the
    listed component of its generation: `WRAP_FAILED`. The wrap opened, so a holder of the recipient's
@@ -1086,7 +1089,8 @@ all, is `KEY_MISMATCH` (section 2).
 **The same epoch's version-2 key.** A dual-wrapped vault holds a version-2 wrap of the same data key
 beside each version-3 wrap. Where the call site holds both for one kind, subject, recipient and epoch,
 the key the version-3 wrap opens to must equal the key the version-2 wrap opens to, and must pass the
-vault's key check (registry kind `key-check`, `dv-keycheck-dek-v1`) where the vault has one. A
+vault's key check (registry kind `key-check`, `dv-keycheck-dek-v1`) where the vault has one: whoever
+wrote both wraps chose one key twice, and the two agree. The caller says so where a vault has none. A
 difference is `WRAP_FAILED`, and the reader prefers neither key: it uses no key of that epoch, and the
 page asks an owner to share the vault again. Otherwise a member who replaced another's version-3 row
 (section 10 refuses it) would choose the key that member uploads under.

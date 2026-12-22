@@ -39,13 +39,39 @@ def test_the_library_is_fetched_once_and_only_when_a_hybrid_key_is_used(page: Pa
     assert asked == [] and page.evaluate("typeof DockVaultNoble") == "undefined"
 
     page.route(LIBRARY, lambda route: route.abort())
-    assert page.evaluate(USE) == "CRYPTO_UNAVAILABLE @ provider.load"
+    assert page.evaluate(USE) == "CRYPTO_NOT_LOADED @ provider.load"
     page.unroute(LIBRARY)
     assert len(asked) == 1
 
     assert page.evaluate(USE) == [32, 256]
     assert page.evaluate(USE) == [32, 256]
     assert len(asked) == 2 and errors == []
+
+
+def test_a_fetch_that_never_ends_is_given_up_after_twenty_seconds_and_asked_for_again(page: Page):
+    """The page then says that something did not load, which another try may mend, and not that the browser cannot.
+
+    (mutations: no time limit in loadPqLibrary, or CRYPTO_UNAVAILABLE for a load that failed -> red.)
+    """
+    asked = []
+    page.clock.install()
+    page.goto("/")
+    page.wait_for_load_state("networkidle")
+    page.route(LIBRARY, lambda route: asked.append(route))          # neither answered nor refused
+    page.evaluate(f"() => {{ window.answer = null; ({USE})().then(said => {{ window.answer = said; }}); }}")
+    page.wait_for_function("document.querySelector('script[src*=\"noble-pq\"]')")
+    page.clock.run_for(19_000)
+    assert page.evaluate("window.answer") is None
+    page.clock.run_for(2_000)
+    page.wait_for_function("window.answer")
+    assert page.evaluate("window.answer") == "CRYPTO_NOT_LOADED @ provider.load"
+    assert page.evaluate("document.querySelector('script[src*=\"noble-pq\"]')") is None
+    said = page.evaluate("safeMessageForCode('CRYPTO_NOT_LOADED', 'unlock')")
+    assert "could not be loaded" in said and "try again" in said and "browser" not in said.lower()
+
+    page.unroute(LIBRARY)
+    assert page.evaluate(USE) == [32, 256]
+    assert len(asked) == 1
 
 
 def test_a_library_that_is_not_the_released_one_does_not_run(page: Page):
@@ -56,5 +82,5 @@ def test_a_library_that_is_not_the_released_one_does_not_run(page: Page):
 
     page.route(LIBRARY, changed)
     page.goto("/")
-    assert page.evaluate(USE) == "CRYPTO_UNAVAILABLE @ provider.load"
+    assert page.evaluate(USE) == "CRYPTO_NOT_LOADED @ provider.load"
     assert page.evaluate("[typeof DockVaultNoble, window.changedLibraryRan]") == ["undefined", None]

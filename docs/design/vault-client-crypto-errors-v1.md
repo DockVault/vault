@@ -64,6 +64,7 @@ collide with prose.
 | Code | Means | Remedy it implies |
 |---|---|---|
 | `CRYPTO_UNAVAILABLE` | No usable WebCrypto. | Use a supported browser over a secure origin. |
+| `CRYPTO_NOT_LOADED` | A file the page fetches for its crypto did not arrive. | Check the connection and try again. **The browser is fine.** |
 | `ENVELOPE_INVALID` | Not structurally an envelope this build accepts. | The stored key is damaged; restore from a recovery kit. |
 | `ENVELOPE_UNSUPPORTED` | Structurally valid, declares something unimplemented here. | Load a newer client: reload the page or update the desktop app, then update the deployment. **Do not re-register.** |
 | `WORK_FACTOR_REJECTED` | Declared KDF work factor outside the accepted range. | Refuse; possibly hostile input. |

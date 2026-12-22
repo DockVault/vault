@@ -17821,22 +17821,31 @@ function eccLib() {
 }
 
 // The library with ML-KEM and SHA-3 is fetched when a hybrid key is first used, and by nobody who has none. Its tag
-// waits in a <template> of the page, integrity value included. A fetch that failed is tried again the next time.
+// waits in a <template> of the page, integrity value included. A fetch that failed, or that did not end in time, is
+// tried again the next time.
+const PQ_LIBRARY_WAIT_MS = 20000;
 let _pqLibrary = null;
 function loadPqLibrary() {
     if (!_pqLibrary) {
         _pqLibrary = new Promise((resolve, reject) => {
+            // One that came after its time was up.
+            if (typeof DockVaultNoble !== 'undefined' && DockVaultNoble.ml_kem1024) return resolve(DockVaultNoble);
             const waiting = document.getElementById('pq-library').content.querySelector('script');
             const tag = document.importNode(waiting, true);
             const failed = () => {
                 tag.remove();
                 reject(new Error('the post-quantum library did not load'));
             };
+            const late = setTimeout(failed, PQ_LIBRARY_WAIT_MS);
             tag.onload = () => {
+                clearTimeout(late);
                 if (typeof DockVaultNoble !== 'undefined' && DockVaultNoble.ml_kem1024) resolve(DockVaultNoble);
                 else failed();
             };
-            tag.onerror = failed;
+            tag.onerror = () => {
+                clearTimeout(late);
+                failed();
+            };
             document.head.append(tag);
         });
         _pqLibrary.catch(() => { _pqLibrary = null; });
@@ -18020,6 +18029,9 @@ function safeMessageForCode(code, flow) {
         case 'CRYPTO_UNAVAILABLE':
             return 'This browser cannot perform encryption here. Use a current browser over a '
                  + 'secure (https) connection.';
+        case 'CRYPTO_NOT_LOADED':
+            return 'A part of DockVault that encryption needs could not be loaded. Check your connection '
+                 + 'and try again.';
         case 'AUTH_FAILED':
             return ZK_AUTH_SENTENCE[flow] || ZK_AUTH_SENTENCE.unlock;
         case 'CONTENT_UNSUPPORTED':
@@ -20031,10 +20043,10 @@ async function zkDecryptListingNames(items, vault) {
         } catch (e) {
             it.name = '🔒 Encrypted name';
             it.zkLocked = true;  // can't decrypt this epoch — block preview/rename/download
-            if (e && e.code === 'CRYPTO_UNAVAILABLE') unavailable = true;
+            if (e && (e.code === 'CRYPTO_UNAVAILABLE' || e.code === 'CRYPTO_NOT_LOADED')) unavailable = e.code;
         }
     }
-    if (unavailable) showError(safeMessageForCode('CRYPTO_UNAVAILABLE', 'unlock'));
+    if (unavailable) showError(safeMessageForCode(unavailable, 'unlock'));
 }
 
 // Whether the account's zero-knowledge key is currently held in memory (unlocked).

@@ -247,7 +247,7 @@ def test_a_kit_holds_every_record_in_an_envelope_of_its_own(written):
     ("work above the ceiling", "INVALID_INPUT @ writePrivateEnvelope.iterations"),
     ("a kit below the floor", "INVALID_INPUT @ writeRecoveryKit.iterations"),
     ("a kit with an empty passphrase", "INVALID_INPUT @ writeRecoveryKit.password"),
-    ("a new key without the library", "CRYPTO_UNAVAILABLE @ provider.load"),
+    ("a new key without the library", "CRYPTO_NOT_LOADED @ provider.load"),
     ("a kit with a field that is too long", "CRYPTO_OPERATION_FAILED @ writeRecoveryKit.read-back"),
 ])
 def test_what_a_writer_refuses(written, name, answer):
@@ -295,7 +295,7 @@ def test_a_write_derives_three_keys_and_a_refused_source_one(written):
 def test_an_opened_envelope_gives_its_hybrid_key_once_and_never_its_seed(written):
     assert written["opened"] == {
         "format": "v2", "handles": [json.dumps({"generation": g}, separators=(",", ":")) for g in _generations("full")],
-        "withoutLibrary": "CRYPTO_UNAVAILABLE @ provider.load", "afterwards": True,
+        "withoutLibrary": "CRYPTO_NOT_LOADED @ provider.load", "afterwards": True,
         "twice": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
         "another": "KEY_MISMATCH @ hybridKeyFromSeed.publicKey",
         "afterAnother": "INVALID_INPUT @ hybridKeyOfEnvelope.input",
