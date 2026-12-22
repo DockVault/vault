@@ -26,7 +26,7 @@ them, on SMTP settings another save changed after it was checked and confirmed, 
 always names its server, port and username. A test send sends what it read, as it read it, and needs no second
 check.
 """
-from typing import Mapping, NamedTuple, Union
+from typing import Mapping, NamedTuple, Optional, Union
 
 STEP_UP_ACTION = "admin.mail_relay.write"
 
@@ -132,23 +132,54 @@ def refused(before: Relay, after: Relay, *, password_stored: bool, password_kept
     return changes(before, after)
 
 
-# The refusal of a save of the general settings whose password is not text (400).
-PASSWORD_NOT_TEXT = "smtp_password must be text"
-
-
-def password_not_text(payload) -> bool:
-    """Whether a save of the general settings carries an SMTP password that is not text: a number, a list, or
-    characters no text can be written with. None counts as removing the stored one, as an empty text does."""
-    password = payload.get(PASSWORD) if isinstance(payload, Mapping) else None
-    if password is None:
+def is_text(value) -> bool:
+    """Whether ``value`` is text that can be stored: no number or list, and no character that cannot be written."""
+    if not isinstance(value, str) or "\0" in value:
         return False
-    if not isinstance(password, str):
-        return True
     try:
-        password.encode("utf-8")
+        value.encode("utf-8")
     except UnicodeEncodeError:
-        return True
-    return False
+        return False
+    return True
+
+
+def _whole(value) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def port_number(value) -> Optional[int]:
+    """The port ``value`` names, a number or its digits as text; None when it names none."""
+    port = _whole(value)
+    return port if port is not None and 1 <= port <= 65535 else None
+
+
+# What each mail setting must be, in the words of the refusal, and whether a value is that.
+TEXT, SWITCH = "text", "true or false"
+NUMBER, PORT_NUMBER = "a whole number", "a whole number from 1 to 65535"
+_IS = {TEXT: is_text, SWITCH: lambda value: isinstance(value, bool), NUMBER: lambda value: _whole(value) is not None,
+       # Left empty, it is the default one.
+       PORT_NUMBER: lambda value: (isinstance(value, str) and not value.strip()) or port_number(value) is not None}
+# The earlier mail settings among the general ones, and what a sending profile's save or test send carries. (A
+# profile's port outside the range is refused by its model, as a text that is too long is.)
+SETTINGS_KINDS = {SERVER: TEXT, PORT: PORT_NUMBER, USERNAME: TEXT, PASSWORD: TEXT, "from_email": TEXT,
+                  "from_name": TEXT, INSECURE_TLS: SWITCH}
+PROFILE_KINDS = {**SETTINGS_KINDS, PORT: NUMBER, "name": TEXT, "description": TEXT, "to_addr": TEXT,
+                 "is_default": SWITCH}
+
+
+def wrong_kind(given, kinds: Mapping) -> Optional[str]:
+    """What a request is told (400) whose mail settings hold a value of the wrong kind: the first such field and what
+    it must be. None when there is none. A field left out, or given as None (nothing), is of every kind."""
+    for field, kind in kinds.items():
+        value = given.get(field) if isinstance(given, Mapping) else None
+        if value is not None and not _IS[kind](value):
+            return f"{field} must be {kind}"
+    return None
 
 
 def settings_change(stored: Mapping, payload) -> bool:

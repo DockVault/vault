@@ -162,9 +162,20 @@ def test_the_port_and_the_security_go_together_as_the_vault_speaks_them(vault, c
     ({**SERVER, "host": "smtp.example.com:587"}, "with no port and no https://."),
     ({**SERVER, "host": "https://smtp.example.com"}, "with no port and no https://."),
     ({**SERVER, "host": 7}, "host is text."),
+    ({**SERVER, "host": "smtp.example.com\ud800"}, "host is text."),
+    ({**SERVER, "username": ["vault"]}, "username is text."),
+    ({**SERVER, "password": SECRET + "\ud800"}, "password is text."),
+    ({**SERVER, "from_address": {"a": 1}}, "from_address is text."),
+    ({**SERVER, "from_name": True}, "from_name is text."),
+    ("[" * host_mail.INPUT_BYTES, "Standard input does not hold a JSON object."),
     ({**SERVER, "port": 0}, "port is a whole number from 1 to 65535."),
     ({**SERVER, "port": True}, "port is a whole number from 1 to 65535."),
     ({**SERVER, "port": "587"}, "port is a whole number from 1 to 65535."),
+    ({**SERVER, "port": 587.5}, "port is a whole number from 1 to 65535."),
+    ({**SERVER, "port": [587]}, "port is a whole number from 1 to 65535."),
+    ({**SERVER, "security": ["tls"]}, "security is starttls or tls."),
+    ({**SERVER, "security": True}, "security is starttls or tls."),
+    ({**SERVER, "allow_unverified_certificate": 1}, "allow_unverified_certificate is true or false."),
     ({**SERVER, "security": "none"}, "security is starttls or tls."),
     ({**SERVER, "port": 587, "security": "tls"}, "security tls does not go with port 587."),
     ({**SERVER, "port": 465, "security": "starttls"}, "security starttls does not go with port 465."),
@@ -212,6 +223,15 @@ def test_show_reads_the_settings_from_before_there_were_profiles(vault, capsys):
         "host": "old.example.com", "port": 465, "security": "tls", "username": "old", "has_password": True,
         "from_address": "old@example.com", "from_name": None, "allow_unverified_certificate": False}
     assert "plain-old" not in json.dumps(answer) + err
+
+
+def test_show_reads_a_server_an_earlier_release_stored_as_a_number(vault, capsys):
+    """Mutation: the server read as it is stored: caught."""
+    with vault.factory() as s:
+        settings_store.write(s, settings_store.GLOBAL, {"smtp_server": 7, "from_email": "old@example.com"})
+        s.commit()
+    answer, code, _err = _host(capsys, "mail-server", "show")
+    assert code == 0 and answer["ok"] is True and answer["mail_server"]["host"] == 7
 
 
 def test_a_password_that_does_not_open_is_told(vault, capsys, monkeypatch):

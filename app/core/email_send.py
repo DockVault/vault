@@ -170,15 +170,17 @@ def _profile_to_cfg(p) -> dict:
 
 
 def _legacy_cfg(db: Session) -> dict:
-    from app.core import settings_store
+    """The earlier mail settings, read as text and a port whatever is stored: up to 0.40.0 a save took a number or a
+    list there, and every reader of the settings failed on it."""
+    from app.core import mail_relay, settings_store
     cfg = settings_store.global_settings(db)
     return {
-        "smtp_server": cfg.get("smtp_server") or "",
-        "smtp_port": cfg.get("smtp_port") or 587,
-        "smtp_username": cfg.get("smtp_username") or "",
+        "smtp_server": str(cfg.get("smtp_server") or ""),
+        "smtp_port": mail_relay.port_number(cfg.get("smtp_port")) or mail_relay.DEFAULT_PORT,
+        "smtp_username": str(cfg.get("smtp_username") or ""),
         **opened_relay_password(cfg.get("smtp_password"), settings_store.GLOBAL),
-        "from_email": cfg.get("from_email") or "",
-        "from_name": cfg.get("from_name") or "",
+        "from_email": str(cfg.get("from_email") or ""),
+        "from_name": str(cfg.get("from_name") or ""),
     }
 
 

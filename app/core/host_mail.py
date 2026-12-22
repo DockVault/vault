@@ -48,7 +48,7 @@ def _text(given, name):
     value = given.get(name)
     if value is None:
         return ""
-    if not isinstance(value, str):
+    if not mail_relay.is_text(value):
         raise Refused(f"{name} is text. {NOTHING_CHANGED}")
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise Refused(f"{name} holds a line break or another control character. {NOTHING_CHANGED}")
@@ -85,7 +85,7 @@ def read_settings(text) -> dict:
         raise Refused(f"That is more than {INPUT_BYTES} characters. {NOTHING_CHANGED}")
     try:
         given = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         given = None                    # never the reader's own words: they quote what was read
     if not isinstance(given, dict):
         raise Refused(f"Standard input does not hold a JSON object. {NOTHING_CHANGED}")
@@ -156,7 +156,7 @@ def show(db) -> dict:
         main = _profile(default) if (default.smtp_server or "").strip() else None
     else:
         stored = settings_store.fresh_global_settings(db)
-        if (stored.get(mail_relay.SERVER) or "").strip():
+        if str(stored.get(mail_relay.SERVER) or "").strip():
             opened = email_send.opened_relay_password(stored.get(mail_relay.PASSWORD), settings_store.GLOBAL)
             main = _shown(stored, password=stored.get(mail_relay.PASSWORD),
                           problem=opened.get(email_send.PASSWORD_REFUSED))

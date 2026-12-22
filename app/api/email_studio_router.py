@@ -22,7 +22,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, joinedload
 
@@ -147,7 +147,20 @@ async def list_default_templates(
 _CTRL_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
 
 
-class ProfileIn(BaseModel):
+class _MailFields(BaseModel):
+    """A field of the wrong kind is refused as the general settings' save refuses it (400), naming it, before the
+    model would take it for something else: true as port 1, or "yes" as a switch turned on."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _of_their_kinds(cls, given):
+        wrong = mail_relay.wrong_kind(given, mail_relay.PROFILE_KINDS)
+        if wrong:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=wrong)
+        return given
+
+
+class ProfileIn(_MailFields):
     name: str = Field(min_length=1, max_length=120)
     description: Optional[str] = Field(default=None, max_length=255)
     smtp_server: str = Field(min_length=1, max_length=255)
@@ -162,7 +175,7 @@ class ProfileIn(BaseModel):
     smtp_allow_insecure_tls: bool = False
 
 
-class ProfileTestIn(BaseModel):
+class ProfileTestIn(_MailFields):
     """Send a test WITHOUT saving. With profile_id, tests that saved profile (its stored password is
     used when the password field is left blank); the other fields overlay it, so an edited-but-unsaved
     profile can be tested. Without profile_id, tests a brand-new unsaved profile from these fields."""

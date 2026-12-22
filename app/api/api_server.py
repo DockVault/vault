@@ -5784,9 +5784,11 @@ async def update_settings(
     even one minted from an admin — must not rewrite the deployment's org policy
     (zero_knowledge_enabled / force_zero_knowledge / standard_vault_allowed_groups).
 
-    An SMTP password is stored sealed, as a sending profile's is, and one that is not text is refused (400)."""
-    if _mail_relay.password_not_text(payload):
-        raise HTTPException(status_code=400, detail=_mail_relay.PASSWORD_NOT_TEXT)
+    An SMTP password is stored sealed, as a sending profile's is. A mail setting of the wrong kind is refused (400),
+    naming it: stored, it would end every later look at the mail settings in an error."""
+    wrong = _mail_relay.wrong_kind(payload, _mail_relay.SETTINGS_KINDS)
+    if wrong:
+        raise HTTPException(status_code=400, detail=wrong)
     from app.core import run_admins
     run_admins.refuse_settings(db, current_user, payload)      # before a step-up is chosen or spent
     # A settings write is step-up-gated, choosing exactly ONE action so a single X-Second-Factor
@@ -6009,9 +6011,9 @@ async def send_test_email(
             headers={"Retry-After": str(retry_after_seconds(reset, 60))},
         )
 
-    cfg = settings_store.global_settings(db)
-    host = (cfg.get("smtp_server") or "").strip()
-    from_email = (cfg.get("from_email") or "").strip()
+    cfg = _email_send._legacy_cfg(db)
+    host = cfg["smtp_server"].strip()
+    from_email = cfg["from_email"].strip()
     if not host or not from_email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -6020,23 +6022,18 @@ async def send_test_email(
     _mail_relay_step_up(db, current_user, request)
 
     to_addr = (current_user.email or "").strip() or from_email
-    try:
-        port = int(cfg.get("smtp_port") or 587)
-    except (TypeError, ValueError):
-        port = 587
-    username = (cfg.get("smtp_username") or "").strip()
+    port, username = cfg["smtp_port"], cfg["smtp_username"].strip()
     # Read as system mail reads these settings: a stored value of the sealed-secret format that does not open is
     # never sent as the password, and the test is refused before anything connects.
-    opened = _email_send.opened_relay_password(cfg.get("smtp_password"), settings_store.GLOBAL)
-    if opened.get(_email_send.PASSWORD_REFUSED):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=opened[_email_send.PASSWORD_REFUSED])
-    password = opened["smtp_password"]
-    from_name = (cfg.get("from_name") or "").strip()
+    if cfg.get(_email_send.PASSWORD_REFUSED):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=cfg[_email_send.PASSWORD_REFUSED])
+    password = cfg["smtp_password"]
+    from_name = cfg["from_name"].strip()
 
     try:
         # EmailMessage encodes headers safely (rejects CRLF header injection). Building it INSIDE
-        # the try means a control-char From name/address (saveable via PUT /settings, which doesn't
-        # validate these fields) surfaces as a clean 400 below rather than an unhandled 500.
+        # the try means a control-char From name/address (saveable via PUT /settings, which takes any
+        # text there) surfaces as a clean 400 below rather than an unhandled 500.
         msg = EmailMessage()
         msg["Subject"] = "DockVault test email"
         msg["From"] = f"{from_name} <{from_email}>" if from_name else from_email
@@ -6051,7 +6048,7 @@ async def send_test_email(
         # so without it anyone able to intercept the connection could present any certificate and
         # receive the SMTP username and password. The stored settings carry no opt-out of the check
         # (only a sending profile can allow an unverified certificate), so it always applies here.
-        tls_ctx = _email_send._smtp_tls_context(_email_send._legacy_cfg(db))
+        tls_ctx = _email_send._smtp_tls_context(cfg)
         if port == 465:
             server = smtplib.SMTP_SSL(host, port, timeout=15, context=tls_ctx)
         else:
