@@ -334,8 +334,12 @@ def test_only_a_change_of_what_is_on_the_page_is_told_to_someone_filling_it_in(p
 def test_what_could_not_be_read_once_is_asked_again(page: Page, people, errors, what):  # noqa: F811
     ada, _bob, bob_u, room = _pair(people, "Garganey deal")
     _ok(ada.patch(f"/rooms/{room['id']}/members/{bob_u['id']}", json={"role": "manager"}))
+    _channel(ada, room["id"], "Plans", [bob_u["id"]])
     _signed_in_and_listening(page, bob_u)
     _open(page, "Garganey deal")
+    page.locator(".rooms-channel-item", has_text="Plans").click()
+    delete = page.locator(".rooms-channel-bar").get_by_role("button", name="Delete", exact=True)
+    expect(delete).to_be_visible()
     expect(page.locator(".rooms-new-channel")).to_be_visible()
     page.wait_for_timeout(2500)
     failed = []
@@ -352,6 +356,8 @@ def test_what_could_not_be_read_once_is_asked_again(page: Page, people, errors, 
     else:
         _ok(ada.patch(f"/rooms/{room['id']}/members/{bob_u['id']}", json={"role": "member"}))
         expect(page.locator(".rooms-new-channel")).to_have_count(0, timeout=9000)
+        expect(delete).to_have_count(0)                          # nor over the open channel
+        expect(page.locator(".rooms-channel-title")).to_have_text("Plans")
     assert len(failed) == 1
     assert _ours(errors) == []
 
