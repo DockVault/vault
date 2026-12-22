@@ -21,6 +21,9 @@ browsers' setup messages, each from one participant's tab to another participant
   turned off, the refusal in the answer, which is otherwise a tab's word like any other. The share ends with the
   place: the tab stops, moves to another tab, leaves, goes silent, or its person no longer counts (removed,
   suspended), and with the call. The screen itself goes between the browsers, as the picture does.
+- ``carry``: in an encrypted call (its pages have keys: ``media``), a tab's message about the call's keys, passed on to
+  whom it is for. The people of such a call are a numbered list (app/core/call_list.py): every change made here to who
+  is in it, whichever request noticed it, ends with ``_settle``, which numbers it once.
 - ``signal``: a setup message from the sender's tab to one other participant's tab, only while both are in the call
   and still members of its conversation, of the shapes WebRTC writes (app/core/calls.py clean_signal).
 
@@ -41,6 +44,8 @@ import uuid
 from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 
+from app.core import call_keys
+from app.core import call_list
 from app.core import calls
 from app.core import chat
 from app.core import chat_settings as cs
@@ -128,6 +133,13 @@ LINE_EVENT = "group_call"
 NOT_IN_CALL = "You are not in this call."
 NOT_FROM_HERE = "You are not in this call from this window."
 SHARING_OFF = "Showing a screen is turned off on this vault."
+OTHER_WINDOW = "That person is not in this call from that window."
+NO_KEYS = "This call has no keys of its own."
+NOT_KEEPER = "Another page makes this call's secret now."
+TOO_LARGE = "This call is too large to check."
+ROUNDS_USED = "You have started this check as often as one person can in one call. Someone else can start it."
+CHECK_OVER = "This check is over. Start a new one."
+KEY_TAKEN = "This page could not join. Reload it, then join again."
 # Why a screen was not begun (alive, ``screen`` "begin"): someone else shows theirs; showing a screen is turned off;
 # the tab has no place in the call (or the call ended); too many begun of late (the route's limit).
 BEGIN_REFUSED = ("taken", "off", "gone", "limit")
@@ -154,6 +166,8 @@ class Joined(NamedTuple):
     view: Optional[dict] = None  # the call as this person sees it, read under the locks (who to connect to)
     swept_gone: tuple = ()   # the places of the ``swept`` call ended here: [(user_id, device)]
     swept_taken: bool = False  # the ``swept`` call ended by taking someone out, not everyone in it silent (_sweep_why)
+    change: Optional[dict] = None  # the change to the call's numbered list (call_list.settle), to tell its people
+    listed: Optional[dict] = None  # that list, read under the locks, for this tab
 
 
 class Left(NamedTuple):
@@ -164,6 +178,7 @@ class Left(NamedTuple):
     outsider: bool = False  # the person is no longer a member: taken out, and answered as anyone outside
     taken: bool = False     # a call that ended here ended by taking someone out, not everyone in it silent (_sweep_why)
     refused: Optional[tuple] = None  # a screen not begun (alive): (why, from BEGIN_REFUSED; what the person is told)
+    change: Optional[dict] = None  # the change to the call's numbered list (call_list.settle), to tell its people
 
 
 class Signal(NamedTuple):
@@ -228,6 +243,25 @@ def _live_places(db, call_id):
             .populate_existing().order_by(P.joined_at).all())
 
 
+def _keyed(places) -> list:
+    return [p for p in places if p.key_name]
+
+
+def _settle(db, call, now, **how) -> Optional[dict]:
+    """After any change to who is in ``call`` (locked): the change to its numbered list, to tell its people, or None.
+    A call from before the encryption has no list, and one that ended needs none."""
+    if call.media is None or call.state != ACTIVE:
+        return None
+    return call_list.settle(call, _keyed(_live_places(db, call.id)), now, **how)
+
+
+def _close(place, at) -> None:
+    """``place`` ends: a screen shown ends with it, and nothing of its keys stays."""
+    place.left_at = at
+    place.sharing_at = None
+    call_list.forget_place(place)
+
+
 def _stale(place, now) -> bool:
     return now - max(place.seen_at, _since()) > timedelta(seconds=STALE_SECONDS)
 
@@ -266,8 +300,7 @@ def _sweep_why(db, call, now, *, end_empty: bool = True) -> tuple:
     for place in _live_places(db, call.id):
         silent = _stale(place, now)
         if silent or str(place.user_id) not in members:
-            place.left_at = min(place.seen_at, now) if silent else now
-            place.sharing_at = None             # a screen shown ends with the place
+            _close(place, min(place.seen_at, now) if silent else now)
             gone.append((place.user_id, place.device))
             taken = taken or not silent
     if end_empty and call.state == ACTIVE and not _live_places(db, call.id):
@@ -285,6 +318,10 @@ def _end(db, call, at) -> None:
     from app.core.models import ChatConversation, ChatGroupCallParticipant as P, User
     call.state = ENDED
     call.ended_at = at
+    call_list.forget_call(call)
+    db.flush()
+    db.query(P).filter(P.call_id == call.id, P.rounds_begun.isnot(None)).update({P.rounds_begun: None},
+                                                                               synchronize_session=False)
     conv = chat._lock(db, call.conversation_id) or db.get(ChatConversation, call.conversation_id)
     if conv is None:
         return
@@ -381,8 +418,9 @@ def take_out(db, call_id, now=None) -> Optional[Left]:
     call = _locked_call(db, call_id)
     if call is None or call.state != ACTIVE:
         return None
-    gone, taken = _sweep_why(db, call, now or datetime.utcnow())
-    return Left(call, False, call.state == ENDED, tuple(gone), taken=taken)
+    now = now or datetime.utcnow()
+    gone, taken = _sweep_why(db, call, now)
+    return Left(call, False, call.state == ENDED, tuple(gone), taken=taken, change=_settle(db, call, now))
 
 
 def _in_two_person_call(db, me, now) -> bool:
@@ -422,38 +460,55 @@ def _current(db, conversation_id):
     return q.first()
 
 
-def _take_place(db, me, call, device, now) -> tuple:
-    """``me`` takes a place in ``call`` (locked) from tab ``device``: (replaced tab or None, places swept)."""
+def _path_of_new_call() -> str:
+    """Which way a call that starts now goes: between the browsers (a mesh). There is no media server yet."""
+    return call_list.MESH
+
+
+def _take_place(db, me, call, device, now, key=None) -> tuple:
+    """``me`` takes a place in ``call`` (locked) from tab ``device``, in an encrypted call with that tab's public
+    ``key``: (replaced tab or None, places swept)."""
     from app.core.models import ChatGroupCallParticipant as P
     gone = _sweep(db, call, now, end_empty=False)
     if call.state != ACTIVE:
         raise chat.ChatError(409, ENDED_TEXT)
     places = _live_places(db, call.id)
     mine = [p for p in places if str(p.user_id) == str(me.id)]
+    name = call_keys.name_of(key) if key is not None else None
+    if name is not None and any(p.key_name == name for p in places if p not in mine):
+        raise chat.ChatError(409, KEY_TAKEN)            # one key for one person
     if mine:
         place = mine[0]
         old = place.device
         for extra in mine[1:]:
-            extra.left_at = now
-            extra.sharing_at = None
+            _close(extra, now)
         # A join never comes from a page showing a screen: from another tab the screen was shown from the tab the place
         # moves from, and from the same tab (its leave lost on the way) the page begins the call again with none.
         place.sharing_at = None
         place.device = device
         place.seen_at = now
+        if place.key_name != name:              # the same key again: a join whose answer was lost, and no change
+            call_list.place_key(place, key, name, now)
         return (old if old != device else None), gone
     if len(places) >= MAX_PEOPLE:
         raise chat.ChatError(409, FULL)
-    db.add(P(id=uuid.uuid4(), call_id=call.id, user_id=me.id, device=device, joined_at=now, seen_at=now))
+    place = P(id=uuid.uuid4(), call_id=call.id, user_id=me.id, device=device, joined_at=now, seen_at=now)
+    if name is not None:
+        place.shown = me.username[:call_list.SHOWN]
+        call_list.place_key(place, key, name, now)
+    db.add(place)
     db.flush()
     return None, gone
 
 
-def start(db, me, conversation_id, kind: str, device: str) -> Joined:
-    """Start a group call in a conversation from this tab, or join the one going on there."""
+def start(db, me, conversation_id, kind: str, device: str, media=None, key=None) -> Joined:
+    """Start a group call in a conversation from this tab, or join the one going on there. ``media``: the version of
+    the calls' encryption the page speaks, with the tab's public ``key`` (call_keys.page_version)."""
     from app.core.models import ChatGroupCall
     require(me)
     device = calls._device(device)
+    version = call_keys.page_version(media)
+    key = call_keys.clean_key(key) if version is not None else None
     if kind not in calls.KINDS:
         raise chat.ChatError(400, "A call is audio or video.")
     if kind == VIDEO and not cs.value(cs.CALL_VIDEO):
@@ -481,23 +536,34 @@ def start(db, me, conversation_id, kind: str, device: str) -> Joined:
             swept_gone = old_gone
         else:
             gone, swept_taken = old_gone, False
+            call_keys.same_kind(call.media, version)
     _not_in_another_call(db, me, now, but_call=call.id if call is not None else None)
     if call is None:
         call = ChatGroupCall(id=uuid.uuid4(), conversation_id=conv.id, started_by=me.id, kind=kind, state=ACTIVE,
-                             created_at=now)
+                             created_at=now, media=version)
+        if version is not None:
+            call.path = _path_of_new_call()
         db.add(call)
         db.flush()
         created = True
-    replaced, more = _take_place(db, me, call, device, now)
+    replaced, more = _take_place(db, me, call, device, now, key)
+    change = _settle(db, call, now)
     return Joined(call, created, replaced, tuple(gone) + tuple(more), swept, call_dict(db, call, me.id, now),
-                  tuple(swept_gone), swept_taken)
+                  tuple(swept_gone), swept_taken, change, _listed(db, call))
 
 
-def join(db, me, call_id, device: str) -> Joined:
-    """Take a place in a group call going on, from this tab."""
+def _listed(db, call) -> Optional[dict]:
+    """The numbered list of ``call`` (locked), or None for a call from before the encryption."""
+    return call_list.listed(call, _keyed(_live_places(db, call.id))) if call.media is not None else None
+
+
+def join(db, me, call_id, device: str, media=None, key=None) -> Joined:
+    """Take a place in a group call going on, from this tab (``media``, ``key``: as for ``start``)."""
     from app.core.models import ChatGroupCall
     require(me)
     device = calls._device(device)
+    version = call_keys.page_version(media)
+    key = call_keys.clean_key(key) if version is not None else None
     peek = db.get(ChatGroupCall, calls._uuid(call_id))
     if peek is None:
         raise chat.ChatError(404, NOT_FOUND)
@@ -507,17 +573,21 @@ def join(db, me, call_id, device: str) -> Joined:
     if call is None:
         raise chat.ChatError(404, NOT_FOUND)
     _conversation(db, me, call.conversation_id)          # again, under the locks
+    if call.state == ACTIVE:
+        call_keys.same_kind(call.media, version)
     now = datetime.utcnow()
     # The people of the call this person saw going on (its card shows only a call someone is in), nobody heard from
     # for a while, when the server heard no tab either: the server was the one cut off (_heard), and a join that is the
     # first request it hears after takes nobody's place for silent.
     _heard(now, max((p.seen_at for p in _live_places(db, call.id)), default=None), tab=False)
     _not_in_another_call(db, me, now, but_call=call.id)
-    replaced, gone = _take_place(db, me, call, device, now)
+    replaced, gone = _take_place(db, me, call, device, now, key)
+    change = _settle(db, call, now)
     # Who is in the call is read here, under the locks: a person who joins after this commits is not in it, and
     # offers to this tab; this tab offers only to the people already in. Read after the commit, two people joining
     # at once could each find the other and both offer.
-    return Joined(call, False, replaced, tuple(gone), None, call_dict(db, call, me.id, now))
+    return Joined(call, False, replaced, tuple(gone), None, call_dict(db, call, me.id, now), change=change,
+                  listed=_listed(db, call))
 
 
 def _member_or_404(db, me, call):
@@ -567,12 +637,12 @@ def _leave_locked(db, me, call, device, now, *, sweep: bool = True) -> Left:
             gone.append((uid, d))
     for place in _live_places(db, call.id):
         if str(place.user_id) == str(me.id) and (device is None or place.device == device):
-            place.left_at = now
-            place.sharing_at = None
+            _close(place, now)
             left = True
     if call.state == ACTIVE and not _live_places(db, call.id):
         _end(db, call, now)
-    return Left(call, left, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken)
+    return Left(call, left, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken,
+                change=_settle(db, call, now))
 
 
 def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, screen: Optional[str] = None) -> Left:
@@ -621,7 +691,7 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, scree
         # Their own place, still heard from, ended here: taken out (a call it ends, ends so).
         return Left(out.call, out.left_now, out.ended_now,
                     out.gone + ((me.id, device),) if out.left_now else out.gone, outsider=True,
-                    taken=out.taken or out.left_now)
+                    taken=out.taken or out.left_now, change=out.change)
     was = call.state
     # This tab is heard from first, then the call is swept: a tab back after it could not reach the server (its own
     # network, or the server away) keeps its place, and only the places still silent end. When the server had heard no
@@ -660,7 +730,8 @@ def alive(db, me, call_id, device: str, *, sharing: Optional[bool] = None, scree
             place.sharing_at = None
     gone, taken = _sweep_why(db, call, now)
     refused = _begin(db, me, call, device, now, arrived) if screen == "begin" else None
-    return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken, refused=refused)
+    return Left(call, False, was == ACTIVE and call.state == ENDED, tuple(gone), taken=taken, refused=refused,
+                change=_settle(db, call, now))
 
 
 def _begin(db, me, call, device, now, arrived) -> Optional[tuple]:
@@ -688,17 +759,13 @@ def _begin(db, me, call, device, now, arrived) -> Optional[tuple]:
 # Network candidates in one setup message, at most: a page sends those it found in the last moment together, so a
 # mesh of six does not send each of its many candidates as a request of its own.
 MAX_CANDIDATES = 30
-
-
-# The number of the connection a setup message comes from, at most (``gen``).
-MAX_GEN = 2 ** 31 - 1
+MAX_GEN = calls.MAX_GEN
 
 
 def clean_signal(data) -> dict:
     """A setup message as calls.clean_signal rebuilds it, or a batch of network candidates (``candidates``: each one
     rebuilt the same way, at most MAX_CANDIDATES). Either may say which of the sender's connections it comes from
-    (``gen``, a whole number from 1 to MAX_GEN; a page numbers its connections upward), so the other side can tell a
-    message from a connection the sender has already closed, such as an offer that crossed another one on the way."""
+    (calls.numbered)."""
     if isinstance(data, dict) and data.get("type") == "candidates":
         items = data.get("candidates")
         if not isinstance(items, list) or not 0 < len(items) <= MAX_CANDIDATES:
@@ -707,12 +774,7 @@ def clean_signal(data) -> dict:
                "candidates": [calls.clean_signal({"type": "candidate", "candidate": c})["candidate"] for c in items]}
     else:
         out = calls.clean_signal(data)
-    gen = data.get("gen")
-    if gen is not None:
-        if not isinstance(gen, int) or isinstance(gen, bool) or not 0 < gen <= MAX_GEN:
-            raise chat.ChatError(400, "Not a call setup message.")
-        out["gen"] = gen
-    return out
+    return calls.numbered(out, data)
 
 
 def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signal:
@@ -722,9 +784,7 @@ def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signa
     device = calls._device(device)
     to_device = calls._device(to_device)
     cleaned = clean_signal(data)
-    import json
-    if len(json.dumps(cleaned)) > calls.MAX_SDP + 1024:
-        raise chat.ChatError(400, "The call setup message is too long.")
+    calls.short_enough(cleaned)
     # A picture goes while video or showing a screen is on, as in a call between two: a session description cannot
     # tell a camera from a screen, so with video off the page sends no camera. With both off, no picture at all.
     if (cleaned["type"] in ("offer", "answer") and not cs.value(cs.CALL_VIDEO) and not cs.value(cs.CALL_SCREEN)
@@ -737,14 +797,183 @@ def signal(db, me, call_id, device: str, to_user, to_device: str, data) -> Signa
         raise chat.ChatError(409, ENDED_TEXT)
     now = datetime.utcnow()
     places = _present(db, call, now)
-    if not any(str(p.user_id) == str(me.id) and p.device == device for p in places):
-        raise chat.ChatError(409, NOT_FROM_HERE)
+    mine = _from(places, me, device)
+    if call.media is not None:
+        if call.path != call_list.MESH:
+            raise chat.ChatError(409, "This call does not go between the browsers.")
+        call_keys.halves(cleaned, data)
+        _own_key(cleaned, mine)
     target = calls._uuid(to_user, "No such person in this call.")
     if str(target) == str(me.id):
         raise chat.ChatError(400, "A setup message goes to another person in the call.")
     if not any(str(p.user_id) == str(target) and p.device == to_device for p in places):
-        raise chat.ChatError(409, "That person is not in this call from that window.")
+        raise chat.ChatError(409, OTHER_WINDOW)
     return Signal(call, target, to_device, cleaned)
+
+
+def _from(places, me, device):
+    """``me``'s place in the call from tab ``device``, among those that count now, else ChatError (409)."""
+    place = next((p for p in places if str(p.user_id) == str(me.id) and p.device == device), None)
+    if place is None:
+        raise chat.ChatError(409, NOT_FROM_HERE)
+    return place
+
+
+def _own_key(message, place) -> None:
+    """An offer carries the key its tab joined with, the one the others were told."""
+    if message.get("key", place.key) != place.key:
+        raise chat.ChatError(400, "A call setup message with another key.")
+
+
+# --------------------------------------------------------------------------- the keys of an encrypted call
+
+class Each(dict):
+    """A message of their own for each person: {user: message}."""
+
+
+class Carried(NamedTuple):
+    call: object
+    sends: tuple                     # what to pass on: [(event, {user: tab} or None for all in it, message or Each)]
+    change: Optional[dict] = None    # the change to the numbered list it brought about
+    answer: Optional[dict] = None    # what the tab itself is told
+
+
+def _row(db, call_id, *, read: bool = False):
+    """The call's row alone, locked until the transaction ends (``read``: only against changes), or None. Its
+    conversation's lock is not taken: a message about keys writes no line there and ends no call, and fifty tabs that
+    confirm a secret do not hold up the conversation. Nothing that holds this lock then waits for the conversation's."""
+    from app.core.models import ChatGroupCall
+    q = db.query(ChatGroupCall).filter(ChatGroupCall.id == calls._uuid(call_id)).populate_existing()
+    if db.get_bind().dialect.name == "postgresql":
+        q = q.with_for_update(read=read)
+    return q.first()
+
+
+def _encrypted(db, me, call_id, *, lock=None):
+    """The encrypted call ``me`` may reach, going on, with the row's lock when asked ("read", "write")."""
+    from app.core.models import ChatGroupCall
+    call = db.get(ChatGroupCall, calls._uuid(call_id))
+    _member_or_404(db, me, call)
+    if lock is not None:
+        call = _row(db, call_id, read=lock == "read")
+        if call is None:
+            raise chat.ChatError(404, NOT_FOUND)
+    if call.state != ACTIVE:
+        raise chat.ChatError(409, ENDED_TEXT)
+    if call.media is None:
+        raise chat.ChatError(409, NO_KEYS)
+    return call
+
+
+def keys_of(db, me, call_id, device: str) -> dict:
+    """The numbered list, to a tab in the call. The number and the places are read under the call's lock: read one
+    after the other without it, a list could carry the number of the change before."""
+    require(me)
+    device = calls._device(device)
+    call = _encrypted(db, me, call_id, lock="read")
+    _from(_keyed(_present(db, call, datetime.utcnow())), me, device)
+    return _listed(db, call)
+
+
+def carry(db, me, call_id, device: str, data) -> Carried:
+    """A message about the call's keys from this tab, which must hold its place: checked for form and size
+    (call_keys.clean) and passed on to whom it is for. The vault sets who it is from.
+
+    - ``pair``: one side's half of a pair's secret, to one other tab, named by its key.
+    - ``secrets``: the call's secret, sealed for each of the others; each tab gets its own. From the keeper only. One
+      for somebody no longer on the list is left out.
+    - ``tag`` and ``no-secret``: what this tab holds; the keeper may change for it (call_list).
+    - ``check``: a step of the check that nobody is in the middle. The vault numbers the rounds."""
+    require(me)
+    device = calls._device(device)
+    message = call_keys.clean(data)
+    kind = message["type"]
+    begin = kind == "check" and message["kind"] == "begin"
+    call = _encrypted(db, me, call_id, lock="write" if begin or kind in ("secrets", "tag", "no-secret") else None)
+    now = datetime.utcnow()
+    present = _keyed(_present(db, call, now))
+    mine = _from(present, me, device)
+    if kind == "check":
+        return _begin_check(db, call, mine, present, now) if begin else _check(call, mine, present, message)
+    if call.path != call_list.SERVER:
+        raise chat.ChatError(409, "This call goes between the browsers.")
+    if kind == "pair":
+        return _pair(db, call, mine, present, message, now)
+    if kind == "secrets":
+        return _secrets(call, mine, present, message, now)
+    places = _keyed(_live_places(db, call.id))
+    if kind == "tag":
+        change, steps = call_list.tag(call, places, mine, message["n"], message["tag"], now)
+        return Carried(call, tuple(("step", None, {"n": call.number, "name": name, "step": step})
+                                   for name, step in steps), change, {"n": call.number})
+    change = call_list.ask(call, places, mine, message["n"], now)
+    return Carried(call, (), change, {"n": call.number})
+
+
+def _pair(db, call, mine, present, message, now) -> Carried:
+    _own_key(message, mine)
+    target = next((p for p in present if p.key_name == message["to"] and p is not mine), None)
+    if target is None:
+        raise chat.ChatError(409, OTHER_WINDOW)
+    if (mine.key_name == call.keeper and call.owed_at is not None
+            and (call.keeper_paired_at is None or call.keeper_paired_at < call.owed_at)):
+        # Once for each change: the keeper is at work on it. Not when another keeper was named meanwhile.
+        from app.core.models import ChatGroupCall as C
+        db.query(C).filter(C.id == call.id, C.keeper == mine.key_name).update({C.keeper_paired_at: now},
+                                                                              synchronize_session=False)
+    return Carried(call, (("pair", {target.user_id: target.device}, dict(message, **{"from": mine.key_name})),))
+
+
+def _secrets(call, mine, present, message, now) -> Carried:
+    n = message["n"]
+    if mine.key_name != call.keeper or not call_list.current(call, n):
+        raise chat.ChatError(409, NOT_KEEPER)
+    call_list.sent(call, n, now)
+    by_name = {p.key_name: p for p in present if p is not mine}
+    to, each = {}, Each()
+    for name, sealed in message["sealed"]:
+        if name in by_name:
+            to[by_name[name].user_id] = by_name[name].device
+            each[by_name[name].user_id] = {"n": n, "from": mine.key_name, "sealed": sealed}
+    return Carried(call, (("secret", to, each),) if to else (), None, {"n": call.number})
+
+
+def _begin_check(db, call, mine, present, now) -> Carried:
+    from sqlalchemy import func
+    from app.core.models import ChatGroupCallParticipant as P
+    if len(present) > call_list.CHECK_PEOPLE:
+        raise chat.ChatError(409, TOO_LARGE)
+    db.flush()
+    begun = db.query(func.sum(P.rounds_begun)).filter(P.call_id == call.id, P.user_id == mine.user_id).scalar() or 0
+    number, now_begun = call_list.begin_round(call, mine, int(begun), now)
+    if number is None:
+        raise chat.ChatError(429, ROUNDS_USED)
+    told_all = (("check", None, {"kind": "round", "round": number, "from": mine.key_name}),) if now_begun else ()
+    return Carried(call, told_all, None, {"round": number})
+
+
+def _check(call, mine, present, message) -> Carried:
+    different = message["kind"] == "different"
+    if message["round"] != call.round or (call.round_at is None and not different):
+        raise chat.ChatError(409, CHECK_OVER)
+    if different and not any(p.key_name == message["name"] for p in present if p is not mine):
+        raise chat.ChatError(409, OTHER_WINDOW)
+    out = {k: v for k, v in message.items() if k != "type"}
+    out["from"] = mine.key_name
+    return Carried(call, (("check", {p.user_id: p.device for p in present if p is not mine}, out),))
+
+
+def fall_back(db, call_id, now=None) -> Optional[Carried]:
+    """The media server is gone: the call goes on between the browsers, for everyone at once and for good, as one
+    numbered change. None when it does not go through one, is over, or has more people than a mesh holds (it waits).
+    The caller asked the media server itself; a tab's word alone is not enough."""
+    call = _row(db, call_id)
+    if call is None or call.state != ACTIVE or call.path != call_list.SERVER:
+        return None
+    places = _keyed(_live_places(db, call.id))
+    if len(places) > MAX_PEOPLE:
+        return None
+    return Carried(call, (), call_list.settle(call, places, now or datetime.utcnow(), path=call_list.MESH))
 
 
 def _sharer(places):
@@ -813,7 +1042,11 @@ def call_dict(db, call, me_id=None, now=None) -> dict:
         if inside:
             row["device"] = p.device
         people.append(row)
+    # In an encrypted call: the version its pages speak, and to someone in it the list's newest number, so a page
+    # that missed a change learns it with its next word.
+    keys = {} if call.media is None else {"media": {"v": call.media}, "n": call.number if inside else None}
     return {
+        **keys,
         "id": str(call.id),
         "conversation_id": str(call.conversation_id),
         "kind": call.kind,
@@ -842,14 +1075,17 @@ def summary(call) -> dict:
 # --------------------------------------------------------------------------- the live part
 
 def nudge(user_ids, call, event: str, *, actor=None, device=None, to_device=None, data=None, count=None, db=None,
-          second_factor=None) -> None:
+          second_factor=None, about_keys=None) -> None:
     """A group-call frame to each of ``user_ids``' own sessions: the call, what happened (``started``, ``joined``,
-    ``left``, ``ended``, ``signal``), who, from which tab, for which tab, and for ``signal`` the cleaned setup
-    message. Each also says whether the call's conversation asks for a second factor, as chat.nudge does (as its
-    room stood when its channel was deleted, or now). Best-effort: never raises."""
+    ``left``, ``ended``, ``signal``), who, from which tab, for which tab (``to_device``: one, or each person's), and for
+    ``signal`` the cleaned setup message; in an encrypted call also a ``change`` to its list, a ``pair``, ``secret``,
+    ``step`` or ``check`` message (``about_keys``: one for all, or Each person's own). Each also says whether the
+    call's conversation asks for a second factor, as chat.nudge does (as its room stood when its channel was deleted,
+    or now). Best-effort: never raises."""
+    import json
     from app.core import socket_frames
     try:
-        from app.api.api_server import _publish_to_each
+        from app.api.api_server import _guarded_publish_many, _publish_to_each
         user_ids = list(user_ids)
         if not user_ids:
             return
@@ -858,17 +1094,31 @@ def nudge(user_ids, call, event: str, *, actor=None, device=None, to_device=None
         ev = {"type": "group_call", "call_event": event, "call_id": str(call.id),
               "conversation_id": str(call.conversation_id), "kind": call.kind, "state": call.state,
               socket_frames.SECOND_FACTOR_KEY: bool(second_factor)}
+        own_tab, own_message = isinstance(to_device, dict), isinstance(about_keys, Each)
         if actor is not None:
             ev["actor_id"] = str(actor)
         if device is not None:
             ev["device"] = device
-        if to_device is not None:
+        if to_device is not None and not own_tab:
             ev["to_device"] = to_device
         if data is not None:
             ev["signal"] = data
+        if about_keys is not None and not own_message:
+            ev["about_keys"] = about_keys
         if count is not None:
             ev["count"] = int(count)
-        _publish_to_each(user_ids, ev)
+        if not own_tab and not own_message:
+            _publish_to_each(user_ids, ev)
+            return
+        # For each person's own tab, or a message of their own: a frame for each, together.
+        out = []
+        for uid in user_ids:
+            theirs = {**ev, "owner_user_id": str(uid), **({"to_device": to_device[uid]} if own_tab else {}),
+                      **({"about_keys": about_keys[uid]} if own_message else {})}
+            if socket_frames.worth_publishing({"event": theirs}):
+                out.append(json.dumps({"event": theirs}))
+        if out:
+            _guarded_publish_many(socket_frames.EVENTS_CHANNEL, out)
     except Exception as exc:  # noqa: BLE001 -- the pages ask again (alive) and catch up
         print(f"⚠ group call frame not published: {type(exc).__name__}")
 
@@ -966,6 +1216,8 @@ def refusal_reason(exc) -> str:
         return "in another call"
     if exc.detail == ENDED_TEXT:
         return "ended"
+    if exc.detail in (call_keys.OLD_PAGE, call_keys.OLD_CALL):
+        return "before the update"
     if exc.detail == NOT_IN_CALL:
         return "not in the call"
     from app.core import rooms

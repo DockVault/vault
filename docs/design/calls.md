@@ -426,10 +426,11 @@ everyone left without a word (every place silent for ten minutes) is ended by th
 nothing, so neither the chat's retention nor the hold switch stops it).
 
 0.40.0 adds the three tables, made at its first start (new tables need no step of `_run_lightweight_migrations`, which
-adds columns to tables that exist; a column added since to `chat_group_call_participants`, `sharing_at`, is added there
-for a database an earlier build of 0.40.0 made). Going back to 0.39.1 needs no restore and no row in `data_requirements`:
-0.39.1 serves no chats, so these rows are not read there and open nothing again, and the database's own cascades remove a
-deleted account's or conversation's rows; a call left going on is ended by the sweep once 0.40.0 or later runs again.
+adds columns to tables that exist; a column added since to `chat_group_call_participants`, `sharing_at`, is added
+there for a database an earlier build of 0.40.0 made; those of encrypted calls (5b) likewise). Going back to 0.39.1
+needs no restore and no row in `data_requirements`: 0.39.1 serves no chats, so these rows are not read there and open
+nothing again, and the database's own cascades remove a deleted account's or conversation's rows; a call left going on
+is ended by the sweep once 0.40.0 or later runs again.
 
 ## 5a. Group calls (preview)
 
@@ -558,6 +559,72 @@ credentials (30 a minute) could take the whole range; the shorter lifetime keeps
 What is in use: the relay's log records no allocation at the level it runs at (it would name the two addresses).
 `python3 dockvault.py status` counts the relay's sockets in its range on the host instead (each is one allocation):
 "N of its M relay ports in use now", yellow from three quarters.
+
+## 5b. Encrypted calls: what the vault does
+
+The pages do not use this yet: the vault carries the keys of calls that are sealed in the browsers themselves
+(`static/js/call_keys.js`, `static/js/call_frames.worker.js`), and calls go on as described above until the pages say
+a version. What the vault does for them is here; it never needs to understand what it carries, and holds no secret.
+
+**One version for a call.** A page that speaks the encryption says so when it starts, answers or joins (`media` `{"v":
+1}`), and the call keeps it. Pages of two kinds never meet in one call: each is told in words what to do (reload, or
+leave and start again). `call_keys.REQUIRED`, off until the pages speak it, then refuses a page that says none.
+
+**What passes.** Every message is checked for its form and its size and rebuilt from its own fields; one with any
+other field is refused (`app/core/call_keys.py`). In a call between two the answer brings the caller's page the
+other's public key (`answered`, and `peer_key` in the call for a page that missed it), and an offer and its answer
+carry their halves of the connection's secret, or are refused. A window of the person rung says whether its browser
+can take the call (`POST /chat/calls/{id}/can-take`): the caller's page is told, nothing is kept, and the ring goes
+on, since a phone the ring woke may still take it. In a group call `POST /chat/group-calls/{id}/keys` passes a half to
+one other tab, a sealed secret to each tab its own, and takes a tab's mark of the secret it holds. The vault says who
+each message is from.
+
+**The numbered list** (`app/core/call_list.py`). The people of an encrypted group call are a list: each person's id,
+the name shown (as it was when they joined, at most 100 characters) and the name of their tab's key, a hash of it that
+the vault works out itself. Every change of it (a join, a leave, a place found silent, someone taken out, an account
+deleted, another window, another keeper) has the next number and is told once to everyone in the call (`change`);
+several found by one request are one change. A page that missed one reads the list (`GET
+/chat/group-calls/{id}/keys`), whose number and people are of the same moment. A tab that was silent for less than 75
+s, or while the server itself could not hear the tabs, changes nothing.
+
+**Who makes the secret.** In a call through a media server one page, the keeper, makes the secret of each list and
+seals it for the others, and one stands next in line. They stay until they leave, move to another window or are passed
+over. The order for a new one: who confirmed the last secret, then who has not yet, then who was passed over (the
+longest ago first); the longest in the call first in each. A next that has not confirmed a secret 5 s after the keeper
+did (a phone asleep) is replaced, if somebody else has. A page without the secret says so; the keeper is replaced
+
+- on one page's word, when the keeper sent nothing for 2 s after a change (5 s while it is making a secret with
+  someone);
+- on two pages' word, when it did send;
+- on one page's word alone once in 30 s in the whole call, and never twice for such words within 2 s.
+
+A page whose mark is not the keeper's is out of step: everyone is told, and the keeper is replaced once for it. Out of
+step under two keepers it is itself the cause, and nobody is replaced for it again. When more than half of the others,
+and two at least, hold something else than the keeper, it is the keeper that is replaced.
+
+Counted from the first change the keeper has not answered, not from the last one: while people join one after another
+a silent keeper would otherwise never be found. And a secret may be for any list since the keeper was named, not the
+newest only, or none would arrive in time then.
+
+**Between the browsers.** Without a media server (today: always) the same list is numbered, with no keeper, and each
+newcomer's public key goes round with the change. `group_calls.fall_back` turns a call from one way to the other, as
+one change for everyone and for good; what asks the media server whether it is gone comes with it.
+
+**The check that nobody is in the middle.** The vault numbers its rounds and passes the steps on; it keeps no result.
+A press while a round runs (10 s) joins it, and a round ends with the list it was begun on. In a group call of at most
+six; each person begins five in one call, so nobody uses up the others', and leaving and joining again begins no new
+count. In a call between two, 30 in all.
+
+**Locks.** Everything that changes the list holds the call's row (a join, a leave and a sweep also the conversation's,
+as before); reading it holds the row against changes only. Fifty pages confirming a secret do not hold up the
+conversation.
+
+**What is kept.** On the call: its version, its number and way, the count of checks; while it goes on also the names
+of the keys last told, the keeper and the next, and when each last did what is above. On a person's place, only while
+they hold it: the public key and its name, the name shown, the mark of the secret they confirmed (it says nothing of
+the secret) and whether they are out of step; until the call ends, how many checks they began. In a call between two:
+the answering tab's public key while the call goes on. All of it is cleared with the place or the call, so an ended
+call's row says no more than before. No secret, no sealed message and no result of a check is ever stored or logged.
 
 ## 6. Not built, and why
 

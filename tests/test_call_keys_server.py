@@ -1,0 +1,835 @@
+"""Encrypted calls through the vault's own routes, offline on a real database (app/core/call_keys.py, call_list.py).
+
+  * the vault checks the form and the size of every message about keys and refuses any other field; it opens none;
+  * pages with keys and pages without never meet in one call, and each is told what to do;
+  * group calls: the list with names, keys and numbers in the answer to a join, each change to everyone in the call
+    exactly once and to nobody else, whatever ended a place (leave, move, silence, removal, a deleted account);
+  * a secret only from the keeper, to each tab its own; pairs to the tab of the named key; asks and marks through the
+    routes; the check's rounds; the way back to the mesh;
+  * two people: the key with the answer, the keys an offer and its answer must carry, a browser that cannot take the
+    call, the check;
+  * nothing of the keys stays once a place or a call ends;
+  * the columns are added to a database an earlier release made.
+
+Two requests at once: tests/test_call_keys_pg.py. The rules on their own: tests/test_call_list.py.
+"""
+import base64
+import hashlib
+import json
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi import HTTPException
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_chat_core import _db, _direct, _me, room  # noqa: E402,F401
+from test_group_calls_core import _server_up_for_long, tab, team  # noqa: E402,F401
+from test_host_accounts import world  # noqa: E402,F401
+
+from app.api import chat_router as routes  # noqa: E402
+from app.core import call_keys as ck  # noqa: E402
+from app.core import call_list as cl  # noqa: E402
+from app.core import calls  # noqa: E402
+from app.core import chat  # noqa: E402
+from app.core import group_calls as gc  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import socket_frames  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
+V1 = {"v": 1}
+PLACE_FIELDS = cl._PLACE + ("out_cause", "rounds_begun")
+
+
+def value(length, seed=""):
+    """``length`` characters made from ``seed``, in that value's own alphabet, written the one way they can be."""
+    size = length * 3 // 4
+    raw = b"".join(hashlib.sha256(f"{seed}{i}".encode()).digest() for i in range(size // 32 + 1))[:size]
+    encode = base64.b64encode if length in (ck.KEY, ck.HALF, ck.SEALED) else base64.urlsafe_b64encode
+    return encode(raw).decode().rstrip("=")
+
+
+def key(who, again=""):
+    return value(ck.KEY, f"key {who}{again}")
+
+
+def kn(who, again=""):
+    return ck.name_of(key(who, again))
+
+
+HALF = value(ck.HALF, "half")
+TAG, OTHER_TAG = value(ck.TAG, "right"), value(ck.TAG, "wrong")
+
+
+def sealed(who):
+    return value(ck.SEALED, f"sealed {who}")
+
+
+# --------------------------------------------------------------------------- form and size
+
+OFFER = {"type": "pair", "to": kn("ada"), "kind": "offer", "number": 1, "key": key("ben"), "half": HALF}
+GOOD = [
+    OFFER,
+    {"type": "pair", "to": kn("ada"), "kind": "answer", "number": 2 ** 31 - 1, "half": HALF},
+    {"type": "secrets", "n": 1, "sealed": [[kn(str(i)), sealed(i)] for i in range(49)]},
+    {"type": "tag", "n": 1, "tag": TAG},
+    {"type": "no-secret", "n": 1},
+    {"type": "check", "kind": "begin"},
+    {"type": "check", "kind": "promise", "round": 1, "promise": value(64)},
+    {"type": "check", "kind": "value", "round": 1, "value": value(43)},
+    {"type": "check", "kind": "different", "round": 1, "name": kn("ada")},
+]
+
+
+@pytest.mark.parametrize("message", GOOD, ids=lambda g: g["type"] + "-" + str(g.get("kind", "")))
+def test_each_message_is_rebuilt_as_it_is_and_any_other_field_or_form_is_refused(message):
+    assert ck.clean(message) == message
+    assert len(json.dumps(message, separators=(",", ":"))) <= ck.SIZES[message["type"]]
+    bad = [dict(message, more="x"), [message], "x", None, dict(message, type="nothing"), dict(message, type=["pair"])]
+    for field in message:
+        bad.append({k: v for k, v in message.items() if k != field})
+        bad += [dict(message, **{field: v}) for v in (None, "", 0, -1, True, 1.0, 2 ** 31, [], {}, "x" * 3000)]
+        if isinstance(message[field], str) and field not in ("type", "kind"):
+            whole = message[field]
+            other = "-_" if field in ("key", "half") else "+/"           # the other alphabet
+            bad += [dict(message, **{field: v}) for v in (whole[:-1], whole + "A", whole[:-1] + "=", other + whole[2:],
+                                                          whole[:-1] + "\n", whole[:-1] + "\u0661")]
+    for one in bad:
+        with pytest.raises(chat.ChatError) as e:
+            ck.clean(one)
+        assert e.value.status == 400
+
+
+@pytest.mark.parametrize("rows", [
+    [[kn(str(i)), sealed(i)] for i in range(50)],                        # more than a call of 50 has
+    [[kn("ada"), sealed("a")], [kn("ada"), sealed("b")]],                # two for one person
+    [[kn("ada"), sealed("a"), "x"]], [[kn("ada")]], [kn("ada")], [[sealed("a"), kn("ada")]],
+    [[kn("ada"), "-_" + sealed("a")[2:]]],
+    [{"to": kn("ada")}], "x" * 50])
+def test_a_list_of_sealed_secrets_of_another_form_is_refused(rows):
+    with pytest.raises(chat.ChatError):
+        ck.clean({"type": "secrets", "n": 1, "sealed": rows})
+
+
+def test_a_value_has_one_way_to_be_written():
+    for length in (ck.TAG, ck.VALUE):
+        good = value(length, "x")
+        ways = [good[:-1] + c for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                if base64.urlsafe_b64decode(good[:-1] + c + "=" * (-length % 4))
+                == base64.urlsafe_b64decode(good + "=" * (-length % 4))]
+        assert len(ways) in (4, 16) and [w for w in ways if ck.coded(w, length)] == [good]
+
+
+def test_what_the_pages_make_is_of_the_form_the_vault_checks():
+    """The frozen vectors both the pages' module and its second implementation are held to: a key and its name, the
+    sealed secret and its mark, a check's promise and value, each as the pages write it."""
+    vectors = json.loads((ROOT / "tests/fixtures/crypto/call-v1/call-v1.json").read_text(encoding="utf-8"))
+    names = set()
+    for t in vectors["tabs"]:
+        whole = base64.b64encode(bytes.fromhex("".join(t["public_key_hex"]))).decode()
+        assert ck.clean_key(whole) == whole and ck.name_of(whole) == t["name"]
+        names.add(t["name"])
+    for s in vectors["secrets"]:
+        ck.clean({"type": "secrets", "n": s["number"], "sealed": [[min(names), s["sealed"]]]})
+        ck.clean({"type": "tag", "n": s["number"], "tag": s["mark"]})
+    for t in vectors["check"]["tabs"]:
+        ck.clean({"type": "check", "kind": "promise", "round": 1, "promise": t["promise"]})
+        ck.clean({"type": "check", "kind": "value", "round": 1, "value": t["value"]})
+    assert "half: toBase64(" in (ROOT / "static/js/call_keys.js").read_text(encoding="utf-8")       # halves too
+
+
+@pytest.mark.parametrize("media", [{}, {"v": 2}, {"v": 0}, {"v": True}, {"v": 1.0}, {"v": "1"}, {"v": 1, "x": 1}, [1]])
+def test_a_page_of_another_version_is_told_to_reload(media):
+    with pytest.raises(chat.ChatError) as e:
+        ck.page_version(media)
+    assert (e.value.status, e.value.detail) == (409, ck.OLD_PAGE)
+
+
+# --------------------------------------------------------------------------- group calls, through the routes
+
+class Net:
+    """The people of a group conversation at their pages: each request through its route, each frame as the person's
+    own socket passes it on."""
+
+    def __init__(self, w, cid, names):
+        self.w, self.cid, self.call_id, self.got, self.skew = w, cid, None, [], timedelta(0)
+        self.ids = {n: getattr(w, n) for n in names}
+
+    def wait(self, seconds):
+        self.skew += timedelta(seconds=seconds)
+
+    def route(self, fn, who, *args, request=True):
+        self.got.clear()
+        with _db(self.w) as db:
+            out = fn(*args, *([None] if request else []), current_user=_me(db, self.ids[who]), db=db)
+            return json.loads(out.body) if hasattr(out, "body") else out
+
+    def start(self, who, media=V1, again="", device=None):
+        out = self.route(routes.start_group_call, who, self.cid, routes.CallStart(
+            kind="audio", device=device or tab(who), media=media, key=key(who, again) if media else None))
+        self.call_id = uuid.UUID(out["call"]["id"])
+        return out
+
+    def join(self, who, media=V1, again="", device=None):
+        return self.route(routes.join_group_call, who, self.call_id, routes.CallDevice(
+            device=device or tab(who), media=media, key=key(who, again) if media else None))
+
+    def leave(self, who):
+        return self.route(routes.leave_group_call, who, self.call_id, routes.CallDevice(device=tab(who)))
+
+    def alive(self, who):
+        return self.route(routes.group_call_alive, who, self.call_id, routes.GroupAlive(device=tab(who)))["call"]
+
+    def say(self, who, device=None, **data):
+        return self.route(routes.group_call_keys_message, who, self.call_id,
+                          routes.CallSignal(device=device or tab(who), data=data), request=False)
+
+    def list(self, who, device=None):
+        return self.route(routes.group_call_list, who, self.call_id, device or tab(who), request=False)
+
+    def secret(self, *who, n=None):
+        """The keeper seals the newest secret for ``who`` (everyone else in it), and all of them confirm it."""
+        listed = self.list(next(iter(self.inside())))
+        by_name = {kn(x, again): x for x in self.ids for again in ("", "2")}
+        keeper = by_name[listed["keeper"]]
+        others = who or [by_name[p[2]] for p in listed["people"] if p[2] != listed["keeper"]]
+        self.say(keeper, type="secrets", n=n or listed["n"], sealed=[[kn(o), sealed(o)] for o in others])
+        for one in [keeper, *others]:
+            self.say(one, type="tag", n=n or listed["n"], tag=TAG)
+
+    def inside(self):
+        with _db(self.w) as db:
+            held = {p.user_id for p in gc._live_places(db, self.call_id)}
+        return [n for n, i in self.ids.items() if i in held]
+
+    def frames(self, event, who=None):
+        """What each person's page got of ``event`` in the last request: [(person, what it says, for which tab)]."""
+        out = []
+        for channel, raw in self.got:
+            for n, uid in self.ids.items():
+                frame = socket_frames.frame_for(socket_frames.Viewer(str(uid), False, False), channel, raw)
+                if frame and frame["event"]["call_event"] == event and who in (None, n):
+                    out.append((n, frame["event"].get("about_keys"), frame["event"].get("to_device")))
+        return out
+
+    def changes(self):
+        """The change everyone in the call was told in the last request: (who, the change), or None."""
+        got = self.frames("change")
+        if not got:
+            return None
+        assert all(g[1] == got[0][1] for g in got) and len({g[0] for g in got}) == len(got)
+        return sorted(g[0] for g in got), got[0][1]
+
+    def rows(self, table):
+        with _db(self.w) as db:
+            return db.query(table).filter((m.ChatGroupCall.id if table is m.ChatGroupCall
+                                           else m.ChatGroupCallParticipant.call_id) == self.call_id).all()
+
+
+@pytest.fixture
+def net(team, monkeypatch):  # noqa: F811
+    from app.api import api_server as api
+    n = Net(team, team.gid, ["ada", "bob", "cy", "dee", "fay", "gus", "hal"])
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime.utcnow() + n.skew
+    monkeypatch.setattr(gc, "datetime", Clock)
+    monkeypatch.setattr(routes, "_charge", lambda user, limits, **kw: True)
+    monkeypatch.setattr(api, "_guarded_publish_many",
+                        lambda channel, frames: n.got.extend((channel, json.loads(f)) for f in frames))
+    return n
+
+
+@pytest.fixture
+def server(net, monkeypatch):
+    monkeypatch.setattr(gc, "_path_of_new_call", lambda: cl.SERVER)
+    return net
+
+
+def refused(fn, *a, **kw):
+    with pytest.raises(HTTPException) as e:
+        fn(*a, **kw)
+    return e.value.status_code, e.value.detail
+
+
+def test_pages_with_keys_and_pages_without_never_meet_in_one_call(net):
+    net.start("ada")
+    assert refused(net.join, "bob", media=None) == (409, ck.OLD_PAGE)
+    assert refused(net.start, "bob", media=None) == (409, ck.OLD_PAGE)
+    assert net.inside() == ["ada"]
+    net.leave("ada")
+    out = net.start("ada", media=None)
+    assert "list" not in out and "n" not in out["call"] and "media" not in out["call"]
+    assert refused(net.join, "bob") == (409, ck.OLD_CALL)
+    assert refused(net.start, "bob") == (409, ck.OLD_CALL)
+    net.join("bob", media=None)                                          # its people talk on, and others like them join
+    assert net.inside() == ["ada", "bob"] and net.changes() is None
+    assert refused(net.list, "ada") == (409, gc.NO_KEYS)
+    assert refused(net.say, "ada", type="check", kind="begin") == (409, gc.NO_KEYS)
+
+
+def test_once_the_pages_say_a_version_one_that_does_not_is_refused_everywhere(net, monkeypatch):
+    assert ck.REQUIRED is False                                          # the pages' own change turns it on
+    net.start("ada", media=None)
+    monkeypatch.setattr(ck, "REQUIRED", True)
+    assert refused(net.join, "bob", media=None) == (409, ck.OLD_PAGE)
+    assert refused(net.start, "bob", media=None) == (409, ck.OLD_PAGE)
+    assert refused(net.join, "bob") == (409, ck.OLD_CALL)
+    net.leave("ada")
+    assert net.start("ada")["list"]["n"] == 1
+
+
+def test_a_join_without_a_key_of_its_form_is_refused(net):
+    net.start("ada")
+    for bad in (None, "", key("bob")[:-1], key("bob")[:-1] + "="):
+        with _db(net.w) as db:
+            with pytest.raises(chat.ChatError) as e:
+                gc.join(db, _me(db, net.ids["bob"]), net.call_id, tab("bob"), V1, bad)
+            assert e.value.status == 400
+    with _db(net.w) as db:                                               # nor another person's key
+        with pytest.raises(chat.ChatError) as e:
+            gc.join(db, _me(db, net.ids["bob"]), net.call_id, tab("bob"), V1, key("ada"))
+        assert (e.value.status, e.value.detail) == (409, gc.KEY_TAKEN)
+
+
+def test_a_join_answers_the_list_and_tells_the_people_in_the_call_the_change(server):
+    net = server
+    first = net.start("ada")
+    ada = [str(net.ids["ada"]), "ada", kn("ada")]
+    assert first["call"]["media"] == V1 and first["call"]["n"] == 1
+    assert first["list"] == {"n": 1, "path": "server", "people": [ada], "keeper": kn("ada"), "next": None, "out": [],
+                             "keys": {kn("ada"): key("ada")}}
+    out = net.join("bob")
+    bob = [str(net.ids["bob"]), "bob", kn("bob")]
+    assert out["list"]["people"] == [ada, bob] and set(out["list"]["keys"]) == {kn("ada"), kn("bob")}
+    who, change = net.changes()
+    assert who == ["ada", "bob"]                                         # nobody outside the call
+    assert change == {"n": 2, "path": "server", "joined": [bob], "left": [], "keeper": kn("ada"), "next": kn("bob"),
+                      "keys": {kn("bob"): key("bob")}}
+    third = net.join("cy")
+    assert third["list"]["n"] == 3 and set(third["list"]["keys"]) == {kn("ada"), kn("bob")}
+    assert net.list("cy") == third["list"]
+    assert net.alive("ada")["n"] == 3 and net.changes() is None
+    with _db(net.w) as db:                                               # the card in the conversation says no number
+        assert gc.call_dict(db, db.get(m.ChatGroupCall, net.call_id), net.ids["dee"])["n"] is None
+
+
+def test_the_same_join_again_changes_nothing(server):
+    server.start("ada")
+    server.join("bob")
+    server.join("cy")
+    before = server.list("ada")
+    again = server.join("bob")                                           # its answer was lost on the way
+    assert again["list"] == before and before["n"] == 3 and server.changes() is None    # nor its place in the order
+
+
+def test_the_list_is_for_a_tab_in_the_call_only(server):
+    server.start("ada")
+    assert refused(server.list, "bob") == (409, gc.NOT_FROM_HERE)
+    assert refused(server.list, "ada", device=tab("other")) == (409, gc.NOT_FROM_HERE)
+    server.leave("ada")
+    assert refused(server.list, "ada") == (409, gc.ENDED_TEXT)
+
+
+def test_reading_the_list_does_not_use_up_the_words_that_keep_a_place(server, monkeypatch):
+    server.start("ada")
+    counted = []
+    monkeypatch.setattr(routes, "_charge", lambda user, limits, **kw: counted.append(limits) or True)
+    server.list("ada"), server.say("ada", type="tag", n=1, tag=TAG), server.alive("ada")
+    assert len({limits[2] for limits in counted}) == 3
+
+
+def test_a_name_stays_as_it_was_when_the_person_joined(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    with _db(net.w) as db:
+        db.get(m.User, net.ids["bob"]).username = "robert"
+        db.commit()
+    net.join("cy")
+    net.join("bob", again="2", device=tab("bobtwo"))                     # another window
+    _, change = net.changes()
+    assert change["joined"] == [[str(net.ids["bob"]), "bob", kn("bob", "2")]] and change["left"] == [kn("bob")]
+    assert [p[1] for p in net.list("ada")["people"]] == ["ada", "cy", "bob"]
+
+
+def test_a_long_name_is_cut_for_the_tile(server):
+    net = server
+    with _db(net.w) as db:
+        db.get(m.User, net.ids["ada"]).username = "x" * 200
+        db.commit()
+    assert net.start("ada")["list"]["people"][0][1] == "x" * 100
+
+
+def test_each_way_a_place_ends_is_one_change_told_once(server):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy", "dee", "fay"):
+        net.join(who)
+    net.leave("bob")
+    assert net.changes() == (["ada", "cy", "dee", "fay"], {
+        "n": 6, "path": "server", "joined": [], "left": [kn("bob")], "keeper": kn("ada"), "next": kn("cy"),
+        "keys": {kn("cy"): key("cy")}})
+    # Silent for 75 seconds: found by the next word of anybody.
+    net.wait(gc.STALE_SECONDS - 5)
+    for who in ("ada", "cy", "dee"):
+        net.alive(who)
+    assert net.changes() is None
+    net.wait(10)
+    assert net.alive("dee")["n"] == 7
+    who, change = net.changes()
+    assert who == ["ada", "cy", "dee"] and change["left"] == [kn("fay")]
+    # Taken out of the group.
+    with _db(net.w) as db:
+        db.query(m.ChatMember).filter(m.ChatMember.conversation_id == net.cid,
+                                      m.ChatMember.user_id == net.ids["cy"]).delete()
+        db.commit()
+        net.got.clear()
+        routes.group_calls_member_gone(db, net.ids["cy"], conversations=[net.cid])
+    who, change = net.changes()
+    assert who == ["ada", "dee"] and (change["n"], change["left"], change["next"]) == (8, [kn("cy")], kn("dee"))
+    # An account deleted, its rows gone with it.
+    with _db(net.w) as db:
+        places = gc.places_of(db, net.ids["dee"])
+        db.query(m.ChatGroupCallParticipant).filter_by(user_id=net.ids["dee"]).delete()
+        db.query(m.ChatMember).filter_by(user_id=net.ids["dee"]).delete()
+        db.commit()
+        net.got.clear()
+        routes.group_calls_lost_standing(db, net.ids["dee"], places)
+    who, change = net.changes()
+    assert who == ["ada"] and (change["n"], change["left"], change["next"]) == (9, [kn("dee")], None)
+
+
+def test_somebody_taken_out_by_their_own_word_is_a_change_too(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    with _db(net.w) as db:
+        db.query(m.ChatMember).filter(m.ChatMember.conversation_id == net.cid,
+                                      m.ChatMember.user_id == net.ids["bob"]).delete()
+        db.commit()
+    assert refused(net.alive, "bob")[0] == 404
+    assert net.changes()[0] == ["ada"] and net.changes()[1]["left"] == [kn("bob")]
+
+
+def test_when_the_vault_itself_was_away_nobody_leaves_the_list_and_the_keeper_stays(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    net.alive("bob")
+    net.wait(gc.STALE_SECONDS + 20)                                      # no tab was heard: it was not they who left
+    assert net.alive("bob")["n"] == 2 and net.changes() is None
+    assert net.list("ada")["keeper"] == kn("ada") and net.inside() == ["ada", "bob"]
+
+
+# --------------------------------------------------------------------------- what passes between the tabs
+
+def test_a_pair_message_goes_to_the_tab_of_the_named_key_and_says_whom_it_is_from(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    net.join("cy")
+    net.say("cy", type="pair", to=kn("ada"), kind="offer", number=1, key=key("cy"), half=HALF)
+    assert net.frames("pair") == [("ada", {"type": "pair", "to": kn("ada"), "from": kn("cy"), "kind": "offer",
+                                           "number": 1, "key": key("cy"), "half": HALF}, tab("ada"))]
+    net.say("ada", type="pair", to=kn("cy"), kind="answer", number=1, half=HALF)
+    assert [(f[0], f[1]["from"], f[2]) for f in net.frames("pair")] == [("cy", kn("ada"), tab("cy"))]
+    assert refused(net.say, "cy", type="pair", to=kn("dee"), kind="answer", number=1, half=HALF)[0] == 409
+    assert refused(net.say, "cy", type="pair", to=kn("cy"), kind="answer", number=1, half=HALF)[0] == 409
+    assert refused(net.say, "cy", type="pair", to=kn("ada"), kind="offer", number=1, key=key("bob"),
+                   half=HALF)[0] == 400                                  # a key other than the one it joined with
+    assert refused(net.say, "dee", type="pair", to=kn("ada"), kind="answer", number=1, half=HALF)[0] == 409
+    assert refused(net.say, "cy", device=tab("other"), type="pair", to=kn("ada"), kind="answer", number=1,
+                   half=HALF)[0] == 409
+
+
+def test_each_tab_gets_its_own_sealed_secret_and_only_from_the_keeper(server):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy", "dee"):
+        net.join(who)
+    rows = [[kn(o), sealed(o)] for o in ("bob", "cy", "gus")]            # gus is not in it (any more)
+    out = net.say("ada", type="secrets", n=4, sealed=rows)
+    assert out == {"n": 4, "status": "sent"}
+    assert sorted(net.frames("secret")) == [
+        (o, {"n": 4, "from": kn("ada"), "sealed": sealed(o)}, tab(o)) for o in ("bob", "cy")]
+    assert refused(net.say, "bob", type="secrets", n=4, sealed=rows) == (409, gc.NOT_KEEPER)
+    assert refused(net.say, "ada", type="secrets", n=5, sealed=rows) == (409, gc.NOT_KEEPER)
+    net.leave("ada")
+    assert refused(net.say, "bob", type="secrets", n=4, sealed=rows) == (409, gc.NOT_KEEPER)   # from before its turn
+    net.say("bob", type="secrets", n=5, sealed=[[kn("cy"), sealed("cy")]])
+    assert [f[0] for f in net.frames("secret")] == ["cy"]
+
+
+def test_a_secret_for_a_list_a_moment_old_is_passed_on(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    net.join("cy")                                                       # while the one for two was on its way
+    net.say("ada", type="secrets", n=2, sealed=[[kn("bob"), sealed("bob")]])
+    assert [f[1]["n"] for f in net.frames("secret")] == [2]
+    [call] = net.rows(m.ChatGroupCall)
+    assert call.keeper_sent == 2 and call.owed_at is not None            # it still owes the one for three
+    net.say("ada", type="secrets", n=3, sealed=[[kn("bob"), sealed("bob")], [kn("cy"), sealed("cy")]])
+    [call] = net.rows(m.ChatGroupCall)
+    assert call.keeper_sent == 3 and call.owed_at is None
+
+
+def test_a_next_in_line_found_asleep_by_somebodys_word_is_told_to_everyone(server):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy"):
+        net.join(who)
+    net.secret("cy")
+    net.wait(cl.NEXT_SECONDS + 1)
+    assert net.alive("ada")["n"] == 4
+    who, change = net.changes()
+    assert who == ["ada", "bob", "cy"] and (change["keeper"], change["next"]) == (kn("ada"), kn("cy"))
+
+
+def test_a_silent_keeper_is_passed_over_and_everyone_is_told(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    net.join("cy")
+    net.wait(4)
+    assert net.say("cy", type="no-secret", n=3) == {"n": 4, "status": "sent"}
+    who, change = net.changes()
+    assert who == ["ada", "bob", "cy"]
+    assert (change["n"], change["keeper"], change["next"]) == (4, kn("bob"), kn("cy"))
+    assert net.list("cy")["keeper"] == kn("bob")
+
+
+def test_the_keepers_pairing_is_noted_once_for_a_change_and_only_while_it_is_the_keeper(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    net.join("cy")
+
+    def paired():
+        return net.rows(m.ChatGroupCall)[0].keeper_paired_at
+    net.say("bob", type="pair", to=kn("ada"), kind="offer", number=1, key=key("bob"), half=HALF)
+    assert paired() is None
+    net.wait(1)
+    net.say("ada", type="pair", to=kn("bob"), kind="answer", number=1, half=HALF)
+    at = paired()
+    assert at is not None
+    net.wait(1)
+    net.say("ada", type="pair", to=kn("cy"), kind="answer", number=1, half=HALF)
+    assert paired() == at
+    net.wait(1)
+    net.say("cy", type="no-secret", n=3)
+    assert net.changes() is not None                                     # one page alone, the lone ask
+    net.wait(2.5)
+    net.say("cy", type="no-secret", n=4)
+    assert net.changes() is not None                                     # and the next, silent, on one ask again
+
+
+def test_a_page_out_of_step_is_shown_to_everyone_until_its_next_right_mark(server):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy", "dee"):
+        net.join(who)
+    net.secret("bob", "cy")
+    net.say("dee", type="tag", n=4, tag=OTHER_TAG)
+    steps = net.frames("step")
+    assert sorted(s[0] for s in steps) == ["ada", "bob", "cy", "dee"]
+    assert steps[0][1] == {"n": 5, "name": kn("dee"), "step": "out"}
+    assert net.changes()[1]["keeper"] == kn("bob") and net.list("cy")["out"] == [kn("dee")]
+    net.secret()
+    assert net.list("cy")["out"] == []
+
+
+def test_no_connection_between_browsers_in_a_call_through_the_media_server(server):
+    server.start("ada")
+    server.join("bob")
+    with pytest.raises(HTTPException) as e:
+        server.route(routes.group_call_signal, "bob", server.call_id, routes.GroupSignal(
+            device=tab("bob"), to_user=str(server.ids["ada"]), to_device=tab("ada"),
+            data={"type": "offer", "sdp": SDP, "gen": 1, "key": key("bob"), "half": HALF}), request=False)
+    assert e.value.status_code == 409 and server.got == []
+
+
+def test_nothing_of_the_keeper_goes_round_in_a_mesh(net):
+    net.start("ada")
+    net.join("bob")
+    for message in GOOD[:5]:
+        assert refused(net.say, "ada", **message) == (409, "This call goes between the browsers.")
+
+
+# --------------------------------------------------------------------------- the mesh
+
+def test_a_mesh_joins_with_full_keys_and_its_offers_carry_both(net):
+    net.start("ada")
+    out = net.join("bob")
+    assert out["list"]["keys"] == {kn("ada"): key("ada"), kn("bob"): key("bob")}
+    assert net.changes()[1]["keys"] == {kn("bob"): key("bob")}
+
+    def signal(who, to, **data):
+        return net.route(routes.group_call_signal, who, net.call_id, routes.GroupSignal(
+            device=tab(who), to_user=str(net.ids[to]), to_device=tab(to), data=data), request=False)
+    offer = {"type": "offer", "sdp": SDP, "gen": 1, "key": key("bob"), "half": HALF}
+    signal("bob", "ada", **offer, more="dropped")
+    [(_, raw)] = net.got
+    assert raw["event"]["signal"] == offer
+    signal("ada", "bob", type="answer", sdp=SDP, half=HALF)
+    signal("ada", "bob", type="candidates", candidates=[{"candidate": ""}])
+    for bad in ({"key": None}, {"half": None}, {"half": HALF[:-1]}, {"key": key("ada")}):
+        assert refused(signal, "bob", "ada", **{**offer, **bad})[0] == 400
+    assert refused(signal, "ada", "bob", type="answer", sdp=SDP)[0] == 400
+
+
+def test_the_way_back_to_the_mesh_is_one_change_for_everyone_and_for_good(server):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy"):
+        net.join(who)
+    names = [p[2] for p in net.list("ada")["people"]]
+    with _db(net.w) as db:
+        out = gc.fall_back(db, net.call_id)
+        db.commit()
+        net.got.clear()
+        routes._group_carried(db, out)
+    who, change = net.changes()
+    assert who == ["ada", "bob", "cy"]
+    assert change == {"n": 4, "path": "mesh", "joined": [], "left": [], "keeper": None, "next": None, "keys": {}}
+    after = net.list("bob")
+    assert [p[2] for p in after["people"]] == names and set(after["keys"]) == set(names)
+    with _db(net.w) as db:
+        assert gc.fall_back(db, net.call_id) is None
+    net.join("dee")
+    assert net.changes()[1]["path"] == "mesh"
+
+
+def test_more_people_than_a_mesh_holds_wait_for_the_media_server(server, monkeypatch):
+    server.start("ada")
+    server.join("bob")
+    server.join("cy")
+    monkeypatch.setattr(gc, "MAX_PEOPLE", 2)
+    with _db(server.w) as db:
+        assert gc.fall_back(db, server.call_id) is None
+        assert db.get(m.ChatGroupCall, server.call_id).path == "server"
+
+
+# --------------------------------------------------------------------------- the check
+
+def test_a_check_is_numbered_told_to_all_and_joined_by_a_second_press(net):
+    net.start("ada")
+    net.join("bob")
+    net.join("cy")
+    assert net.say("ada", type="check", kind="begin") == {"round": 1, "status": "sent"}
+    assert sorted(net.frames("check")) == [(o, {"kind": "round", "round": 1, "from": kn("ada")}, None)
+                                           for o in ("ada", "bob", "cy")]
+    assert net.say("bob", type="check", kind="begin") == {"round": 1, "status": "sent"} and net.got == []
+    net.say("bob", type="check", kind="promise", round=1, promise=value(64))
+    assert sorted(net.frames("check")) == [(o, {"kind": "promise", "round": 1, "promise": value(64),
+                                                "from": kn("bob")}, tab(o)) for o in ("ada", "cy")]
+    assert refused(net.say, "bob", type="check", kind="value", round=2, value=value(43)) == (409, gc.CHECK_OVER)
+    net.say("bob", type="check", kind="value", round=1, value=value(43))
+    net.join("dee")                                                      # the list changed: that round is over
+    assert refused(net.say, "cy", type="check", kind="value", round=1, value=value(43)) == (409, gc.CHECK_OVER)
+    net.say("cy", type="check", kind="different", round=1, name=kn("bob"))       # what was seen still counts
+    assert sorted(f[0] for f in net.frames("check")) == ["ada", "bob", "dee"]
+    assert refused(net.say, "cy", type="check", kind="different", round=1, name=kn("cy"))[0] == 409
+    assert refused(net.say, "cy", type="check", kind="different", round=1, name=kn("gus"))[0] == 409
+    assert net.say("cy", type="check", kind="begin")["round"] == 2
+
+
+def test_nobody_uses_up_the_others_checks_not_even_by_joining_again(net):
+    net.start("ada")
+    net.join("bob")
+    for i in range(1, cl.ROUNDS_EACH + 1):
+        assert net.say("bob", type="check", kind="begin")["round"] == i
+        net.wait(11)
+        if i == 3:
+            net.leave("bob")
+            net.join("bob", again="2")
+    assert refused(net.say, "bob", type="check", kind="begin") == (429, gc.ROUNDS_USED)
+    assert net.say("ada", type="check", kind="begin")["round"] == 6
+
+
+def test_a_call_of_more_than_six_is_not_checked(net, monkeypatch):
+    monkeypatch.setattr(gc, "MAX_PEOPLE", 7)
+    net.start("ada")
+    for who in ("bob", "cy", "dee", "fay", "gus"):
+        net.join(who)
+    net.say("ada", type="check", kind="begin")
+    net.join("hal")
+    assert refused(net.say, "ada", type="check", kind="begin") == (409, gc.TOO_LARGE)
+
+
+# --------------------------------------------------------------------------- nothing stays
+
+def test_nothing_of_the_keys_stays_once_a_place_or_the_call_ends(server):
+    net = server
+    net.start("ada")
+    net.join("bob")
+    net.join("cy")
+    net.secret("bob")
+    net.say("cy", type="tag", n=3, tag=OTHER_TAG)
+    net.say("cy", type="check", kind="begin")
+    net.leave("cy")
+    [cy] = [p for p in net.rows(m.ChatGroupCallParticipant) if p.user_id == net.ids["cy"]]
+    assert {f: getattr(cy, f) for f in PLACE_FIELDS if getattr(cy, f) is not None} == {"rounds_begun": 1}
+    net.leave("ada")
+    net.leave("bob")
+    [call] = net.rows(m.ChatGroupCall)
+    assert call.state == "ended" and {f for f in cl._CALL if getattr(call, f) is not None} == set()
+    for p in net.rows(m.ChatGroupCallParticipant):
+        assert all(getattr(p, f) is None for f in PLACE_FIELDS)
+
+
+def test_the_fields_that_are_cleared_are_all_the_fields_there_are():
+    """A column added to either table for the keys must be cleared too, or be named here as one that stays."""
+    before = {"id", "call_id", "user_id", "device", "joined_at", "seen_at", "sharing_at", "left_at"}
+    assert {c.name for c in m.ChatGroupCallParticipant.__table__.columns} == before | set(PLACE_FIELDS)
+    stay = {"id", "conversation_id", "started_by", "kind", "state", "created_at", "ended_at", "media", "number", "path",
+            "round"}
+    assert {c.name for c in m.ChatGroupCall.__table__.columns} == stay | set(cl._CALL)
+
+
+def test_every_new_column_is_added_to_a_database_an_earlier_release_made():
+    """The columns of the three tables that 0.40.0 did not make are each added by a statement of their own."""
+    source = (ROOT / "app/api/api_server.py").read_text(encoding="utf-8")
+    made = {"chat_calls": ("media", "callee_key", "round", "round_at"),
+            "chat_group_calls": ("media", "number", "path", "round") + cl._CALL,
+            "chat_group_call_participants": PLACE_FIELDS}
+    kinds = {"INTEGER": "INTEGER", "TEXT": "TEXT", "BOOLEAN": "BOOLEAN", "DATETIME": "TIMESTAMP"}
+    for table, columns in made.items():
+        for name in columns:
+            column = m.Base.metadata.tables[table].columns[name]
+            assert column.nullable and column.server_default is None
+            kind = kinds.get(str(column.type), str(column.type))
+            assert f'"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {kind}"' in source, (table, name)
+
+
+# --------------------------------------------------------------------------- calls between two
+
+class Pair:
+    def __init__(self, w, net):
+        self.w, self.net = w, net
+        net.cid, _ = _direct(w, w.ada, w.bob)
+
+    def start(self, media=V1):
+        out = self.net.route(routes.start_call, "ada", self.net.cid,
+                             routes.CallStart(kind="audio", device=tab("ada"), media=media))
+        self.net.call_id = uuid.UUID(out["call"]["id"])
+        return out["call"]
+
+    def answer(self, media=V1, k=key("bob")):
+        return self.net.route(routes.answer_call, "bob", self.net.call_id,
+                              routes.CallDevice(device=tab("bob"), media=media, key=k), request=False)["call"]
+
+    def signal(self, who, **data):
+        return self.net.route(routes.call_signal, who, self.net.call_id,
+                              routes.CallSignal(device=tab(who), data=data), request=False)
+
+    def say(self, who, **data):
+        return self.net.route(routes.call_keys_message, who, self.net.call_id,
+                              routes.CallSignal(device=tab(who), data=data), request=False)
+
+    def alive(self, who):
+        return self.net.route(routes.call_alive, who, self.net.call_id, routes.CallDevice(device=tab(who)))["call"]
+
+    def row(self):
+        with _db(self.w) as db:
+            return db.get(m.ChatCall, self.net.call_id)
+
+
+@pytest.fixture
+def two(net, monkeypatch):
+    from app.core import push_notices as notices
+    monkeypatch.setattr(routes, "_after", lambda *a: None)
+    for name in ("after_ring", "after_answer", "after_call_end", "session_of"):
+        monkeypatch.setattr(notices, name, lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(calls, "datetime", gc.datetime)
+    return Pair(net.w, net)
+
+
+def test_the_answer_brings_the_callers_page_the_key_and_a_lost_one_is_read_again(two):
+    assert two.start()["media"] == V1
+    assert refused(two.answer, media=None, k=None) == (409, ck.OLD_PAGE)
+    assert refused(two.answer, k=None)[0] == 400
+    two.answer()
+    assert {f[0]: f[1] for f in two.net.frames("answered")} == {"ada": {"key": key("bob")}, "bob": None}
+    assert two.alive("ada")["peer_key"] == key("bob") and two.alive("bob")["peer_key"] is None
+    two.net.route(routes.end_call, "ada", two.net.call_id, routes.CallDevice(device=tab("ada")))
+    assert two.row().state == "ended" and two.row().callee_key is None
+
+
+def test_a_call_begun_by_an_old_page_is_answered_by_old_pages_only(two):
+    assert "media" not in two.start(media=None)
+    assert refused(two.answer) == (409, ck.OLD_CALL)
+    two.answer(media=None, k=None)
+    two.signal("ada", type="offer", sdp=SDP)                             # as before: no keys asked for
+    assert refused(two.say, "ada", type="check", kind="begin")[0] == 409
+
+
+def test_once_required_an_old_page_neither_starts_nor_answers(two, monkeypatch):
+    two.start(media=None)
+    monkeypatch.setattr(ck, "REQUIRED", True)
+    assert refused(two.answer, media=None, k=None) == (409, ck.OLD_PAGE)
+    assert refused(two.start, media=None) == (409, ck.OLD_PAGE)
+
+
+def test_an_offer_and_its_answer_carry_their_keys_or_are_refused(two):
+    two.start()
+    two.answer()
+    offer = {"type": "offer", "sdp": SDP, "gen": 3, "key": key("ada"), "half": HALF}
+    two.signal("ada", **offer)
+    [(_, raw)] = two.net.got
+    assert raw["event"]["signal"] == offer
+    two.signal("bob", type="answer", sdp=SDP, half=HALF, key=key("bob"))
+    assert two.net.got[0][1]["event"]["signal"] == {"type": "answer", "sdp": SDP, "half": HALF}
+    two.signal("bob", type="restart")
+    two.signal("ada", type="candidate", candidate={"candidate": ""}, gen=3)
+    for bad in ({"key": None}, {"half": None}, {"key": key("ada") + "A"}, {"half": [HALF]}, {"gen": 0}):
+        assert refused(two.signal, "ada", **{**offer, **bad})[0] == 400
+    assert refused(two.signal, "bob", type="answer", sdp=SDP)[0] == 400
+
+
+def test_a_browser_that_cannot_take_the_call_tells_the_caller_and_the_ring_goes_on(two):
+    two.start()
+    def can(who, yes):
+        return two.net.route(routes.call_can_take, who, two.net.call_id,
+                             routes.CallCanTake(device=tab(who), can=yes), request=False)
+    can("bob", False)
+    assert two.net.frames("can_take") == [("ada", {"can": False}, tab("ada"))]
+    can("bob", True)
+    assert two.net.frames("can_take") == [("ada", {"can": True}, tab("ada"))]
+    assert refused(can, "ada", False)[0] == 403 and refused(can, "cy", False)[0] == 404
+    assert two.row().state == "ringing"
+    two.answer()
+    assert refused(can, "bob", False)[0] == 409
+
+
+def test_the_check_between_two_has_one_number_and_one_list_for_both(two):
+    two.start()
+    assert refused(two.say, "ada", type="check", kind="begin")[0] == 409           # not answered yet
+    two.answer()
+    assert two.say("ada", type="check", kind="begin")["round"] == 1
+    said = two.net.frames("check")
+    assert sorted((f[0], f[2]) for f in said) == [("ada", tab("ada")), ("bob", tab("bob"))]
+    assert said[0][1] == said[1][1] == {"kind": "round", "round": 1, "people": [
+        [str(two.net.ids["ada"]), "ada"], [str(two.net.ids["bob"]), "bob"]]}
+    assert two.say("bob", type="check", kind="begin")["round"] == 1 and two.net.got == []
+    two.say("bob", type="check", kind="promise", round=1, promise=value(64))
+    assert two.net.frames("check") == [("ada", {"kind": "promise", "round": 1, "promise": value(64)}, tab("ada"))]
+    assert refused(two.say, "bob", type="check", kind="value", round=2, value=value(43))[0] == 409
+    assert refused(two.say, "bob", type="tag", n=1, tag=TAG)[0] == 400
+    assert refused(two.say, "cy", type="check", kind="begin")[0] == 404
+    for i in range(2, calls.MAX_ROUNDS + 1):
+        two.net.wait(11)
+        two.alive("ada"), two.alive("bob")
+        assert two.say("ada", type="check", kind="begin")["round"] == i
+    two.net.wait(11)
+    assert refused(two.say, "ada", type="check", kind="begin")[0] == 429

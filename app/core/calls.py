@@ -48,6 +48,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 
+from app.core import call_keys
 from app.core import chat
 from app.core import chat_settings as cs
 
@@ -82,6 +83,9 @@ STALE_SECONDS = 75
 CALL_LIMIT = (12, 60, "chat_call")
 SIGNAL_LIMIT = (900, 60, "chat_signal")
 ALIVE_LIMIT = (60, 60, "chat_call_alive")
+# Reading the list of an encrypted group call, which a page does after it missed a change. Counted on its own: a page
+# that reads it often, while many people come and go, must not use up the words that keep its place.
+LIST_LIMIT = (60, 60, "chat_call_list")
 CONFIG_LIMIT = (30, 60, "chat_call_config")
 
 # The advisory lock class a person's calls are started under (one start at a time per caller).
@@ -97,6 +101,12 @@ MAX_TRY = 10000
 MAX_SDP = 32 * 1024
 MAX_CANDIDATE = 1024
 MAX_MID = 64
+# The number of the connection a setup message comes from, at most (``gen``).
+MAX_GEN = 2 ** 31 - 1
+# A check that nobody is in the middle, while it runs: a second press within this time joins it. And the most in one
+# call: a page takes part in no more.
+ROUND_SECONDS = 10
+MAX_ROUNDS = 30
 
 NOT_FOUND = "No such call."
 CALLS_OFF = "Calls are turned off on this vault."
@@ -218,6 +228,7 @@ def _finish(db, call, outcome: str, *, now=None) -> None:
     call.state = ENDED
     call.outcome = outcome
     call.ended_at = now
+    call.callee_key = call.round_at = None          # the call's keys go with it
     conv = chat._lock(db, call.conversation_id) or db.get(ChatConversation, call.conversation_id)
     caller = db.get(User, call.caller_id)
     if conv is not None and caller is not None:
@@ -238,7 +249,13 @@ def call_dict(call, me_id=None) -> dict:
     party = None
     if me_id is not None:
         party = "caller" if str(call.caller_id) == str(me_id) else "callee"
+    # In an encrypted call: the version its pages speak, and to the caller the key of the tab that answered, so a page
+    # that missed the answer learns it as it learns that tab's name.
+    keys = {}
+    if call.media is not None:
+        keys = {"media": {"v": call.media}, "peer_key": call.callee_key if party == "caller" else None}
     return {
+        **keys,
         "id": str(call.id),
         "conversation_id": str(call.conversation_id),
         "caller_id": str(call.caller_id),
@@ -262,12 +279,14 @@ def call_dict(call, me_id=None) -> dict:
 
 # --------------------------------------------------------------------------- the call's life
 
-def start(db, me, conversation_id, kind: str, device: str) -> Ring:
+def start(db, me, conversation_id, kind: str, device: str, media=None) -> Ring:
     """Ring the other person of a direct conversation. Returns the call (``busy`` and ended at once when they are in
-    another call) and the person rung."""
+    another call) and the person rung. ``media``: the version of the calls' encryption the page speaks
+    (call_keys.page_version); the call keeps it, and the page that answers speaks the same."""
     from app.core.models import ChatCall
     require(me)
     device = _device(device)
+    version = call_keys.page_version(media)
     if kind not in KINDS:
         raise chat.ChatError(400, "A call is audio or video.")
     if kind == VIDEO and not cs.value(cs.CALL_VIDEO):
@@ -296,7 +315,7 @@ def start(db, me, conversation_id, kind: str, device: str) -> Ring:
     if declined is not None:
         raise chat.ChatError(429, "They declined your call. You can call again in a moment.")
     call = ChatCall(id=uuid.uuid4(), conversation_id=conv.id, caller_id=me.id, callee_id=other, kind=kind,
-                    state=RINGING, caller_device=device, created_at=now, caller_seen_at=now)
+                    state=RINGING, caller_device=device, created_at=now, caller_seen_at=now, media=version)
     db.add(call)
     db.flush()
     # Calls of other conversations are only read here (their own lock is not taken while this one is held): one
@@ -339,16 +358,19 @@ def _my_turn(db, *user_ids) -> None:
         settings_store.forget(db)
 
 
-def answer(db, me, call_id, device: str):
+def answer(db, me, call_id, device: str, media=None, key=None):
     """The person rung answers in this tab. Refused (409) once the call was answered elsewhere, ended or missed, and
     while they are in another call that goes on (the page hangs that one up first). Taken under the person's turn,
     as a start is, so two answers at once in two tabs cannot both put them in a call. Refused too while the person
     answering is ringing someone else (their page hangs that up first), and while the caller is in another call that
     goes on: nobody is ever in two answered calls. Both people's turns are taken, so an answer to a call of each of
-    them at the same moment waits for the other."""
+    them at the same moment waits for the other. In an encrypted call (``media``: as for ``start``) the tab answers
+    with its public ``key``, kept for the caller's page while the call goes on."""
     from app.core.models import ChatCall
     require(me)
     device = _device(device)
+    version = call_keys.page_version(media)
+    key = call_keys.clean_key(key) if version is not None else None
     peek = db.get(ChatCall, _uuid(call_id))
     _my_turn(db, me.id, *([peek.caller_id] if peek is not None else []))
     call = _locked_call(db, call_id)
@@ -358,6 +380,7 @@ def answer(db, me, call_id, device: str):
     if call.state != RINGING:
         raise chat.ChatError(409, "This call was answered elsewhere or has ended." if call.state == ACTIVE
                              else "This call has ended.")
+    call_keys.same_kind(call.media, version)
     now = datetime.utcnow()
     for other in _live(db, user_ids=[me.id, call.caller_id]):
         if other.id == call.id or _over(other, now):
@@ -376,6 +399,7 @@ def answer(db, me, call_id, device: str):
         raise chat.ChatError(409, "They are in another call now.")
     call.state = ACTIVE
     call.callee_device = device
+    call.callee_key = key
     call.answered_at = now
     call.caller_seen_at = now
     call.callee_seen_at = now
@@ -486,6 +510,25 @@ def clean_signal(data) -> dict:
     return {"type": "candidate", "candidate": {"candidate": text, "sdpMid": mid, "sdpMLineIndex": index}}
 
 
+def numbered(cleaned: dict, data) -> dict:
+    """``cleaned`` with which of the sender's connections the message comes from (``gen``, a whole number from 1 to
+    MAX_GEN; a page numbers its connections upward), when it says so: the other side can then tell a message from a
+    connection the sender has already closed, such as an offer that crossed another one on the way."""
+    gen = data.get("gen")
+    if gen is not None:
+        if not isinstance(gen, int) or isinstance(gen, bool) or not 0 < gen <= MAX_GEN:
+            raise chat.ChatError(400, "Not a call setup message.")
+        cleaned["gen"] = gen
+    return cleaned
+
+
+def short_enough(cleaned: dict) -> None:
+    """Refuse a setup message longer than any browser writes. The keys an encrypted call adds have lengths of their
+    own (call_keys.halves)."""
+    if len(json.dumps(cleaned)) > MAX_SDP + 1024:
+        raise chat.ChatError(400, "The call setup message is too long.")
+
+
 def _sends_video(sdp: str) -> bool:
     """Whether a session description offers or agrees to send a picture: a video section that is open (a port other
     than 0, or port 0 with ``a=bundle-only``, which under BUNDLE is a live section) whose direction is sendrecv or
@@ -521,26 +564,83 @@ def signal(db, me, call_id, device: str, data) -> Signal:
     require(me)
     device = _device(device)
     cleaned = clean_signal(data)
-    if len(json.dumps(cleaned)) > MAX_SDP + 1024:
-        raise chat.ChatError(400, "The call setup message is too long.")
+    short_enough(cleaned)
     if (cleaned["type"] in ("offer", "answer") and not cs.value(cs.CALL_VIDEO) and not cs.value(cs.CALL_SCREEN)
             and _sends_video(cleaned["sdp"])):
         raise chat.ChatError(403, "Video and screen sharing are turned off in calls on this vault.")
     from app.core.models import ChatCall
     call = db.query(ChatCall).filter(ChatCall.id == _uuid(call_id)).first()
     party = _party(call, me)
-    if call.state != ACTIVE or _over(call):
-        raise chat.ChatError(409, "This call is not going on.")
+    to = _other_side(call, party, device)
     # The one who called makes the offers, the other answers them and asks for a new one (restart).
     if cleaned["type"] in ("offer", "answer") and (cleaned["type"] == "offer") != (party == "caller"):
         raise chat.ChatError(409, "This call setup message is for the other side to send.")
-    if party == "caller":
-        if device != call.caller_device:
-            raise chat.ChatError(409, "This call is going on in another window.")
-        return Signal(call, call.callee_id, call.callee_device, cleaned)
-    if device != call.callee_device:
+    if call.media is not None:
+        numbered(call_keys.halves(cleaned, data), data)
+    return Signal(call, *to, cleaned)
+
+
+def _other_side(call, party: str, device: str) -> tuple:
+    """(person, tab) of the other side of a call going on, for a message from this side's tab ``device``."""
+    if call.state != ACTIVE or _over(call):
+        raise chat.ChatError(409, "This call is not going on.")
+    if device != (call.caller_device if party == "caller" else call.callee_device):
         raise chat.ChatError(409, "This call is going on in another window.")
-    return Signal(call, call.caller_id, call.caller_device, cleaned)
+    if party == "caller":
+        return call.callee_id, call.callee_device
+    return call.caller_id, call.caller_device
+
+
+class Checked(NamedTuple):
+    call: object
+    to: dict                    # {person: tab} the message goes to; empty when a press joined the round that runs
+    data: dict
+
+
+def check(db, me, call_id, device: str, data) -> Checked:
+    """A step of the check that nobody is in the middle, from this side's tab to the other's (a round begun: to both).
+    The vault numbers the rounds and passes the steps on; it keeps no result. With a round go the two people and
+    their names, read once for both, so that both pages check the same list."""
+    require(me)
+    device = _device(device)
+    message = call_keys.clean(data)
+    if message["type"] != "check":
+        raise chat.ChatError(400, "Not a call key message.")
+    from app.core.models import ChatCall
+    begin = message["kind"] == "begin"
+    call = _locked_call(db, call_id) if begin else db.query(ChatCall).filter(ChatCall.id == _uuid(call_id)).first()
+    to_user, to_device = _other_side(call, _party(call, me), device)
+    if call.media is None:
+        raise chat.ChatError(409, "This call has no keys of its own.")
+    if not begin:
+        if message["round"] != call.round:
+            raise chat.ChatError(409, "This check is over. Start a new one.")
+        return Checked(call, {to_user: to_device}, {k: v for k, v in message.items() if k != "type"})
+    now = datetime.utcnow()
+    if call.round_at is not None and now - call.round_at < timedelta(seconds=ROUND_SECONDS):
+        return Checked(call, {}, {"round": call.round})
+    if (call.round or 0) >= MAX_ROUNDS:
+        raise chat.ChatError(429, "This call cannot be checked any more.")
+    call.round, call.round_at = (call.round or 0) + 1, now
+    names = chat._usernames(db, [call.caller_id, call.callee_id])
+    people = [[str(uid), (names.get(str(uid)) or "")[:100]] for uid in (call.caller_id, call.callee_id)]
+    return Checked(call, {me.id: device, to_user: to_device},
+                   {"kind": "round", "round": call.round, "people": people})
+
+
+def can_take(db, me, call_id, device: str) -> tuple:
+    """A tab of the person rung says whether its browser can take an encrypted call: (the call, the caller's tab).
+    Passed on to the caller's page and kept nowhere. The ring goes on: another window, or a phone the ring woke, may
+    still take it."""
+    require(me)
+    _device(device)
+    from app.core.models import ChatCall
+    call = db.query(ChatCall).filter(ChatCall.id == _uuid(call_id)).first()
+    if _party(call, me) != "callee":
+        raise chat.ChatError(403, "Only the person called can say so.")
+    if call.state != RINGING or _over(call) or call.media is None:
+        raise chat.ChatError(409, "This call is not ringing.")
+    return call, call.caller_device
 
 
 def end_unanswered(db, call_id, now=None):
@@ -651,10 +751,11 @@ def relay_for(db, me, call_id) -> list:
 
 # --------------------------------------------------------------------------- the live part
 
-def nudge(user_id, call, event: str, *, actor=None, device=None, to_device=None, data=None) -> None:
+def nudge(user_id, call, event: str, *, actor=None, device=None, to_device=None, data=None, about_keys=None) -> None:
     """A call frame to ``user_id``'s own sessions: the call, what happened (``ring``, ``answered``, ``ended``,
-    ``signal``), who did it, the tab it came from or is for, and for ``signal`` the cleaned setup message.
-    Best-effort: never raises."""
+    ``signal``), who did it, the tab it came from or is for, and for ``signal`` the cleaned setup message; in an
+    encrypted call also ``can_take`` and ``check`` (``about_keys``: what they say, and with ``answered``, to the
+    caller, the key of the tab that answered). Best-effort: never raises."""
     from app.core import socket_frames
     try:
         from app.api.api_server import _guarded_publish_many
@@ -671,6 +772,8 @@ def nudge(user_id, call, event: str, *, actor=None, device=None, to_device=None,
             event_data["to_device"] = to_device
         if data is not None:
             event_data["signal"] = data
+        if about_keys is not None:
+            event_data["about_keys"] = about_keys
         if call.answered_at is not None:
             # When it was answered, and the vault's clock as this is sent: the call's time on both pages.
             event_data["answered_at"] = chat._iso(call.answered_at)

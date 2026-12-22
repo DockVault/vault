@@ -16,7 +16,11 @@ The socket carries these frames, and nothing else:
   setup message that message as the server rebuilt it (a session description or a network candidate);
 - a group-call frame, to each person of a group call's conversation (app/core/group_calls.py): the call, what
   happened (started, joined, left, ended, or a setup message), the acting account, the browser tabs, how many are
-  in the call, and for a setup message that message as the server rebuilt it.
+  in the call, and for a setup message that message as the server rebuilt it;
+- in an encrypted call, to the people in it only: the other side's public key with its answer, whether a browser rung
+  can take such a call, and for a group call each change to its numbered list, the sealed messages about its keys and
+  the steps of the check that nobody is in the middle (``about_keys``: app/core/call_keys.py, app/core/call_list.py),
+  each rebuilt by the server; never a secret, which only the browsers can open.
 
 Besides these, a socket that stayed open while its process's subscription was down is sent one CATCH_UP frame
 when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again
@@ -58,9 +62,10 @@ CATCH_UP = {"type": "catch_up"}
 # The kinds of chat nudge (app/core/chat.py nudge).
 CHAT_EVENTS = frozenset({"message", "update", "read", "typing", "members"})
 # The kinds of call frame (app/core/calls.py nudge).
-CALL_EVENTS = frozenset({"ring", "answered", "ended", "signal"})
+CALL_EVENTS = frozenset({"ring", "answered", "ended", "signal", "can_take", "check"})
 # The kinds of group-call frame (app/core/group_calls.py nudge).
-GROUP_CALL_EVENTS = frozenset({"started", "joined", "left", "ended", "signal"})
+GROUP_CALL_EVENTS = frozenset({"started", "joined", "left", "ended", "signal", "change", "pair", "secret", "step",
+                               "check"})
 # The frames about a conversation that may be a secure room's channel, and the field in which their publisher says
 # whether it asks for a second factor (False: it does not). The field is read here and never passed on.
 ROOM_KINDS = frozenset({"chat", "group_call"})
@@ -71,9 +76,9 @@ _KEYS = {
     "chat": ("type", "chat_event", "conversation_id", "seq", "actor_id", "message_id", "room_id",
              "owner_user_id"),
     "call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "outcome", "actor_id", "device",
-             "to_device", "signal", "answered_at", "now", "owner_user_id"),
+             "to_device", "signal", "answered_at", "now", "about_keys", "owner_user_id"),
     "group_call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "actor_id", "device",
-                   "to_device", "signal", "count", "owner_user_id"),
+                   "to_device", "signal", "count", "about_keys", "owner_user_id"),
 }
 
 

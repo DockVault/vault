@@ -2356,8 +2356,11 @@ class ChatCall(Base):
     runs between their browsers; the server keeps only who called whom, when, the kind, how it ended, and the
     browser tab of each side (``caller_device``, ``callee_device``: random names a tab picks for itself, so the
     call's setup messages reach the tab that answered and not the person's other tabs). ``caller_seen_at``,
-    ``callee_seen_at``: each side's last sign of life, so a call one browser left ends by itself. Deleted with the conversation,
-    with either account, and by the chat's retention job (chat_retention_days)."""
+    ``callee_seen_at``: each side's last sign of life, so a call one browser left ends by itself. ``media``: the version
+    of the calls' encryption its pages speak (none: pages from before it); ``callee_key``: the public key of the tab
+    that answered, for the caller's page, only while the call goes on; ``round``, ``round_at``: the last check that
+    nobody is in the middle and, while the call goes on, when it began. Deleted with the conversation, with either
+    account, and by the chat's retention job (chat_retention_days)."""
     __tablename__ = 'chat_calls'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2375,6 +2378,10 @@ class ChatCall(Base):
     ended_at = Column(DateTime, nullable=True)
     caller_seen_at = Column(DateTime, nullable=True)
     callee_seen_at = Column(DateTime, nullable=True)
+    media = Column(Integer, nullable=True)
+    callee_key = Column(Text, nullable=True)
+    round = Column(Integer, nullable=True)
+    round_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         CheckConstraint("kind IN ('audio', 'video')", name='ck_chat_call_kind'),
@@ -2392,7 +2399,11 @@ class ChatGroupCall(Base):
     """A call among the people of a group conversation or a room's channel (app/core/group_calls.py), up to
     group_calls.MAX_PEOPLE at once, each browser connected to each other one (a mesh). The server keeps only that the
     call goes on, its kind, who started it, and when it started and ended; who is in it is in
-    ChatGroupCallParticipant. Deleted with the conversation and by the chat's retention job."""
+    ChatGroupCallParticipant. ``media``: the version of the calls' encryption its pages speak (none: pages from before
+    it). The rest is the numbered list of an encrypted call (app/core/call_list.py): its number, which way the call
+    goes, and only while it goes on the names of the keys last told, the keeper and the next in line (names of keys),
+    what the keeper sent and owes, and when it was last changed for an ask. Never a secret. Deleted with the
+    conversation and by the chat's retention job."""
     __tablename__ = 'chat_group_calls'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2403,6 +2414,22 @@ class ChatGroupCall(Base):
     state = Column(String(8), nullable=False, default='active')
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     ended_at = Column(DateTime, nullable=True)
+    media = Column(Integer, nullable=True)
+    number = Column(Integer, nullable=True)
+    path = Column(String(8), nullable=True)
+    told_names = Column(Text, nullable=True)
+    keeper = Column(String(64), nullable=True)
+    next_keeper = Column(String(64), nullable=True)
+    keeper_since = Column(Integer, nullable=True)
+    keeper_sent = Column(Integer, nullable=True)
+    owed_at = Column(DateTime, nullable=True)
+    keeper_paired_at = Column(DateTime, nullable=True)
+    confirmed = Column(Integer, nullable=True)
+    secret_at = Column(DateTime, nullable=True)
+    took_over_at = Column(DateTime, nullable=True)
+    lone_ask_at = Column(DateTime, nullable=True)
+    round = Column(Integer, nullable=True)
+    round_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         CheckConstraint("kind IN ('audio', 'video')", name='ck_chat_group_call_kind'),
@@ -2416,8 +2443,11 @@ class ChatGroupCallParticipant(Base):
     """One person's place in a group call: the browser tab they are in it from (``device``, a random name the tab
     picked, so setup messages reach that tab only), when they joined, their tab's last sign of life (``seen_at``:
     a tab silent for group_calls.STALE_SECONDS has left), since when that tab shows its screen (``sharing_at``: one
-    person at a time in a call; the share ends with the place) and when they left. Deleted with the call and with
-    the account."""
+    person at a time in a call; the share ends with the place) and when they left. In an encrypted call also, only while
+    they are in it: the tab's public key, the key's name and when it came, the name shown on their tile, and what the
+    vault needs to choose who makes the call's secret (app/core/call_list.py: when passed over, the mark of the last
+    secret and its number, the last number confirmed and the last asked for, under whom it was out of step); and until
+    the call ends how many checks they began. Deleted with the call and with the account."""
     __tablename__ = 'chat_group_call_participants'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2428,6 +2458,18 @@ class ChatGroupCallParticipant(Base):
     seen_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     sharing_at = Column(DateTime, nullable=True)
     left_at = Column(DateTime, nullable=True)
+    key = Column(Text, nullable=True)
+    key_name = Column(String(64), nullable=True)
+    key_at = Column(DateTime, nullable=True)
+    shown = Column(String(100), nullable=True)
+    passed_at = Column(DateTime, nullable=True)
+    tag_n = Column(Integer, nullable=True)
+    tag = Column(String(22), nullable=True)
+    confirmed = Column(Integer, nullable=True)
+    asked = Column(Integer, nullable=True)
+    out_under = Column(String(64), nullable=True)
+    out_cause = Column(Boolean, nullable=True)
+    rounds_begun = Column(Integer, nullable=True)
 
     __table_args__ = (
         Index('idx_chat_group_call_part_call', 'call_id', 'left_at'),

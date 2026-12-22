@@ -819,11 +819,23 @@ from app.core import calls  # noqa: E402 -- the calls' routes, kept beside the c
 class CallStart(BaseModel):
     kind: str = Field(max_length=8)
     device: str = Field(max_length=32)
+    # The version of the calls' encryption the page speaks, and in a group call the tab's public key
+    # (app/core/call_keys.py, which checks both).
+    media: Optional[dict] = None
+    key: Optional[str] = Field(default=None, max_length=2220)
 
 
 class CallDevice(BaseModel):
     device: Optional[str] = Field(default=None, max_length=32)
     failed: bool = False
+    # With an answer or a join: as in CallStart.
+    media: Optional[dict] = None
+    key: Optional[str] = Field(default=None, max_length=2220)
+
+
+class CallCanTake(BaseModel):
+    device: str = Field(max_length=32)
+    can: bool
 
 
 class CallSignal(BaseModel):
@@ -956,7 +968,7 @@ def start_call(conversation_id: uuid.UUID, body: CallStart, request: Request,
     _call_ready(current_user)
     _charge(current_user, calls.CALL_LIMIT)
     try:
-        rung = calls.start(db, current_user, conversation_id, body.kind, body.device)
+        rung = calls.start(db, current_user, conversation_id, body.kind, body.device, body.media)
     except chat.ChatError as exc:
         db.rollback()
         _raise(exc)
@@ -995,6 +1007,21 @@ def call_ice(call_id: uuid.UUID, current_user: User = Depends(get_current_user),
                         headers={"Cache-Control": "no-store"})
 
 
+@router.post("/chat/calls/{call_id}/can-take")
+def call_can_take(call_id: uuid.UUID, body: CallCanTake, current_user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    """A window of the person rung says whether its browser can take this call; the caller's tab is told."""
+    _call_ready(current_user)
+    _charge(current_user, calls.ALIVE_LIMIT)
+    try:
+        call, tab = calls.can_take(db, current_user, call_id, body.device)
+    except chat.ChatError as exc:
+        _raise(exc)
+    calls.nudge(call.caller_id, call, "can_take", actor=current_user.id, device=body.device, to_device=tab,
+                about_keys={"can": body.can})
+    return {"status": "sent"}
+
+
 @router.post("/chat/calls/{call_id}/answer")
 def answer_call(call_id: uuid.UUID, body: CallDevice, current_user: User = Depends(get_current_user),
                 db: Session = Depends(get_db)):
@@ -1003,13 +1030,14 @@ def answer_call(call_id: uuid.UUID, body: CallDevice, current_user: User = Depen
     _call_ready(current_user)
     _charge(current_user, calls.CALL_LIMIT)
     try:
-        call = calls.answer(db, current_user, call_id, body.device)
+        call = calls.answer(db, current_user, call_id, body.device, body.media, body.key)
     except chat.ChatError as exc:
         db.rollback()
         _raise(exc)
     db.commit()
     for uid in (call.caller_id, call.callee_id):
-        calls.nudge(uid, call, "answered", actor=current_user.id, device=body.device)
+        key = {"key": call.callee_key} if call.callee_key and uid == call.caller_id else None
+        calls.nudge(uid, call, "answered", actor=current_user.id, device=body.device, about_keys=key)
     push_notices.after_answer(call, push_notices.session_of(db, current_user))
     return {"call": calls.call_dict(call, current_user.id)}
 
@@ -1076,6 +1104,24 @@ def call_signal(call_id: uuid.UUID, body: CallSignal, current_user: User = Depen
     return {"status": "sent"}
 
 
+@router.post("/chat/calls/{call_id}/keys")
+def call_keys_message(call_id: uuid.UUID, body: CallSignal, current_user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """A step of the check that nobody is in the middle of this call, passed on; a round begun answers its number."""
+    _call_ready(current_user)
+    _charge(current_user, calls.SIGNAL_LIMIT)
+    try:
+        out = calls.check(db, current_user, call_id, body.device, body.data)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    for uid, tab in out.to.items():
+        calls.nudge(uid, out.call, "check", actor=current_user.id, device=body.device, to_device=tab,
+                    about_keys=out.data)
+    return {"status": "sent", "round": out.data["round"]}
+
+
 # --------------------------------------------------------------------------- group calls (app/core/group_calls.py)
 
 from app.core import group_calls  # noqa: E402 -- the group calls' routes, kept beside the calls'
@@ -1126,11 +1172,12 @@ def _group_refused(db, request, user, exc, *, conversation_id=None, call_id=None
                       conversation_id=conversation_id, **details)
 
 
-def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, outcome=None) -> None:
+def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, outcome=None, change=None) -> None:
     """After a group call changed (and the transaction committed), each member of its conversation is told. The tab
     of a person who joined or left is told only to the people in the call (who connect to it); the other members
     learn only that the call goes on and how many are in it, for the card in the conversation. Members who take no
-    part (a room's guests, suspended accounts) are told nothing. A call that ended gets its audit row: by ``user``,
+    part (a room's guests, suspended accounts) are told nothing. ``change``: in an encrypted call, the change to its
+    numbered list, told to the people in it. A call that ended gets its audit row: by ``user``,
     whose request ended it, or by the server (``user`` None: ``outcome`` says how)."""
     from app.core.models import ChatGroupCallParticipant as P
     members = group_calls.told(db, call.conversation_id)
@@ -1147,6 +1194,8 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, o
         uid, device = joined
         group_calls.nudge(in_ids, call, "joined", actor=uid, device=device, count=count, second_factor=guarded)
         group_calls.nudge(outside, call, "joined", count=count, second_factor=guarded)
+    if change is not None:
+        group_calls.nudge(in_ids, call, "change", second_factor=guarded, about_keys=change)
     if ended:
         seconds = group_calls.summary(call)["seconds"]
         if user is None:
@@ -1185,7 +1234,7 @@ def group_calls_lost_standing(db, user_id, places, *, request=None) -> None:
                 left, taken = left + deleted, taken or bool(deleted)
             group_calls.audit_gone(db, out.call, left)
             _group_told(db, request, None, out.call, left=left, ended=out.ended_now,
-                        outcome=group_calls.closed_outcome(taken))
+                        outcome=group_calls.closed_outcome(taken), change=out.change)
         except Exception as exc:  # noqa: BLE001 -- the account's change stands; the call is swept at its next look
             db.rollback()
             print(f"⚠ group call place not ended: {type(exc).__name__}")
@@ -1228,14 +1277,18 @@ def group_call_deleted(db, gone, request=None, *, second_factor=True) -> None:
     group_calls.nudge(members, call, "ended", count=0, second_factor=second_factor)
 
 
-def _group_joined(user, view) -> JSONResponse:
+def _group_joined(user, view, listed=None) -> JSONResponse:
     """The answer to a start or join: the call as read under its locks (the people this tab offers to), the relay's
     servers, only to someone that view has in the call, and whether every connection goes through the relay (the
-    setting as it stands now: a page's own copy may be older)."""
-    ice = calls.ice_servers(user, relay=True) if view and view.get("you_in") else []
-    return JSONResponse({"call": view, "ice_servers": ice, "ice_seconds": calls.relay_seconds() if ice else 0,
-                         "relay_only": calls.relay_only()},
-                        headers={"Cache-Control": "no-store"})
+    setting as it stands now: a page's own copy may be older); in an encrypted call also its numbered list, read under
+    the same locks."""
+    inside = bool(view and view.get("you_in"))
+    ice = calls.ice_servers(user, relay=True) if inside else []
+    out = {"call": view, "ice_servers": ice, "ice_seconds": calls.relay_seconds() if ice else 0,
+           "relay_only": calls.relay_only()}
+    if inside and listed is not None:
+        out["list"] = listed
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/chat/conversations/{conversation_id}/group-call")
@@ -1245,7 +1298,7 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
     there. Answers the call and the relay's servers."""
     _charge(current_user, calls.CALL_LIMIT)
     try:
-        out = group_calls.start(db, current_user, conversation_id, body.kind, body.device)
+        out = group_calls.start(db, current_user, conversation_id, body.kind, body.device, body.media, body.key)
     except chat.ChatError as exc:
         db.rollback()
         _group_refused(db, request, current_user, exc, conversation_id=conversation_id, kind=body.kind)
@@ -1270,8 +1323,8 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
     left = list(out.ended)
     if out.replaced:
         left.append((current_user.id, out.replaced))
-    _group_told(db, request, current_user, call, joined=(current_user.id, body.device), left=left)
-    return _group_joined(current_user, out.view)
+    _group_told(db, request, current_user, call, joined=(current_user.id, body.device), left=left, change=out.change)
+    return _group_joined(current_user, out.view, out.listed)
 
 
 @router.get("/chat/conversations/{conversation_id}/group-call")
@@ -1295,7 +1348,7 @@ def join_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
                     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _charge(current_user, calls.CALL_LIMIT)
     try:
-        out = group_calls.join(db, current_user, call_id, body.device)
+        out = group_calls.join(db, current_user, call_id, body.device, body.media, body.key)
     except chat.ChatError as exc:
         db.rollback()
         _group_refused(db, request, current_user, exc, call_id=call_id)
@@ -1308,8 +1361,9 @@ def join_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     left = list(out.ended)
     if out.replaced:
         left.append((current_user.id, out.replaced))
-    _group_told(db, request, current_user, out.call, joined=(current_user.id, body.device), left=left)
-    return _group_joined(current_user, out.view)
+    _group_told(db, request, current_user, out.call, joined=(current_user.id, body.device), left=left,
+                change=out.change)
+    return _group_joined(current_user, out.view, out.listed)
 
 
 @router.post("/chat/group-calls/{call_id}/leave")
@@ -1337,7 +1391,7 @@ def leave_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     # who counts (everyone silent, or the last ones no longer members) ends the call as the server's, as alive does:
     # this person's leave only noticed it.
     _group_told(db, request, current_user if out.left_now else None, out.call, left=left, ended=out.ended_now,
-                outcome=group_calls.closed_outcome(out.taken))
+                outcome=group_calls.closed_outcome(out.taken), change=out.change)
     return {"call": group_calls.call_dict(db, out.call, current_user.id)}
 
 
@@ -1411,17 +1465,62 @@ def group_call_alive(call_id: uuid.UUID, body: GroupAlive, request: Request,
         group_calls.audit(db, group_calls.LEFT_ACTION, out.call, user=current_user, ip=_ip(request),
                           outcome="silent" if silent else "taken out")
     group_calls.audit_gone(db, out.call, out.gone, skip=current_user.id if out.outsider else None)
-    if out.gone or out.ended_now:
+    if out.gone or out.ended_now or out.change is not None:
         # A call that ended here ended because its places went silent, or because someone (this person, maybe) no
         # longer counts: the server's doing, not this person's (whose request only noticed it).
         _group_told(db, request, None, out.call, left=list(out.gone), ended=out.ended_now,
-                    outcome=group_calls.closed_outcome(out.taken))
+                    outcome=group_calls.closed_outcome(out.taken), change=out.change)
     if out.outsider:
         # No longer a member: taken out above, and told no more of the call than anyone outside it.
         _raise(chat.ChatError(404, group_calls.NOT_FOUND))
     said, pad = group_calls.refusal_said(out.refused or limited)
     return {"call": group_calls.call_dict(db, out.call, current_user.id), "relay_only": calls.relay_only(),
             "screen_share": bool(cs.value(cs.CALL_SCREEN)), "screen_refused": said, "pad": pad}
+
+
+@router.get("/chat/group-calls/{call_id}/keys")
+def group_call_list(call_id: uuid.UUID, device: str = Query(max_length=32),
+                    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The numbered list of an encrypted group call, to a tab in it (one that missed a change): who is in it, by which
+    key, with the name shown, and the keeper and the next."""
+    _group_ready(current_user)
+    _charge(current_user, calls.LIST_LIMIT)
+    try:
+        out = group_calls.keys_of(db, current_user, call_id, device)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    return JSONResponse(out, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/chat/group-calls/{call_id}/keys")
+def group_call_keys_message(call_id: uuid.UUID, body: CallSignal, current_user: User = Depends(get_current_user),
+                            db: Session = Depends(get_db)):
+    """A message about the keys of an encrypted group call from this tab, checked for form and size and passed on to
+    whom it is for (group_calls.carry). Answers the list's newest number, or the number of a check begun."""
+    _group_ready(current_user)
+    _charge(current_user, calls.SIGNAL_LIMIT)
+    try:
+        out = group_calls.carry(db, current_user, call_id, body.device, body.data)
+    except chat.ChatError as exc:
+        db.rollback()
+        _raise(exc)
+    db.commit()
+    _group_carried(db, out)
+    return dict(out.answer or {}, status="sent")
+
+
+def _group_carried(db, out) -> None:
+    """After a message about keys was committed: each part to whom it is for, then the change it brought about."""
+    from app.core.models import ChatGroupCallParticipant as P
+    everyone = [r[0] for r in db.query(P.user_id).filter(P.call_id == out.call.id, P.left_at.is_(None)).all()]
+    guarded = chat.asks_second_factor(db, out.call.conversation_id)
+    for event, to, message in out.sends:
+        group_calls.nudge(everyone if to is None else to, out.call, event, to_device=to, second_factor=guarded,
+                          about_keys=message)
+    if out.change is not None:
+        group_calls.nudge(everyone, out.call, "change", second_factor=guarded, about_keys=out.change)
 
 
 @router.get("/chat/group-calls/{call_id}/ice")
