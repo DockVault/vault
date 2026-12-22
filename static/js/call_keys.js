@@ -702,7 +702,9 @@ const CallKeys = (() => {
             const call = this.wrong.length ? 'wrong'
                 : people.length && people.every(one => one.is === 'right') ? 'checked' : 'not checked';
             const round = this.done ? this.done.round : null;
-            return { call, people, round, earlier: this.earlier, roundsLeft: ROUNDS_AT_MOST - this.rounds };
+            // Numbers of rounds only go up, so after the highest there is no other.
+            const roundsLeft = this.round < MAX_NUMBER ? ROUNDS_AT_MOST - this.rounds : 0;
+            return { call, people, round, earlier: this.earlier, roundsLeft };
         }
 
         /** Whether so many rounds in a row did not finish that somebody may be breaking them off until one suits them.

@@ -1124,6 +1124,17 @@ def test_rounds_only_go_up_and_a_call_has_thirty(page):
     assert begin(ada, 35, members) is None
 
 
+def test_after_the_highest_number_no_round_is_left(page):
+    """Else the page would offer a check that can never begin."""
+    ada, ben = page.join("ada"), page.join("ben")
+    members = shown(ada, ben)
+    assert begin(ada, 2 ** 31 - 2, members)
+    assert ada.do("state")["roundsLeft"] == 29
+    assert begin(ada, 2 ** 31 - 1, members)
+    assert ada.do("state")["roundsLeft"] == 0
+    assert begin(ada, 2 ** 31, members) is None
+
+
 def test_a_round_needs_a_good_list_with_this_tab_and_another(page):
     ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
     assert ada.do("begin", round=1) is None, "before the page said who is there"
