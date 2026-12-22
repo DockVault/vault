@@ -2756,6 +2756,7 @@
             const name = el('div', 'act-pop-name');
             const said = el('span', null, p.username);
             name.appendChild(window.People ? window.People.card(said, { id: p.user_id, username: p.username }) : said);
+            said.setAttribute('data-fkey', 'pop-name-' + p.username);      // keeps the focus in a list drawn anew
             text.appendChild(name);
             const last = toDate(p.last_active);
             const bits = [`${nf(p.sessions)} ${p.sessions === 1 ? 'session' : 'sessions'}`];
@@ -2795,6 +2796,7 @@
         if (n.online_total > people.length) {
             onlinePop.appendChild(el('p', 'act-pop-foot', `Showing ${nf(people.length)} of ${nf(n.online_total)}.`));
         }
+        if (window.PersonCard) window.PersonCard.ready(onlinePop);      // before it, a name cannot take the focus
         refocus(onlinePop, key);
     }
 

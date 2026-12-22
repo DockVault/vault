@@ -185,6 +185,12 @@ def test_the_online_list_of_activity(page: Page, admin_creds, details):
     expect(name).to_have_count(1, timeout=15000)
     _presses(page, name, "Ada Lovelace")
     expect(page.locator(".act-pop-list").first).to_be_visible()             # Escape closed the card alone
+    # The list is drawn anew with what the vault says next, and the focus stays on the name. Mutations: the name without
+    # its data-fkey, and the list not made ready (PersonCard.ready) before the focus is put back: both caught.
+    expect(name).to_be_focused()
+    name.evaluate("(node) => { node.dataset.earlier = '1'; }")
+    expect(page.locator(".act-pop-name [data-earlier]")).to_have_count(0, timeout=25000)
+    expect(name).to_be_focused()
 
 
 def test_a_vault_its_files_its_members_and_what_was_shared(page: Page, details):
