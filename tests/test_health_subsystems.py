@@ -33,8 +33,9 @@ _spec.loader.exec_module(run_combined)
 
 @pytest.fixture(autouse=True)
 def _clean_sftp_env(monkeypatch):
-    """Neither variable may leak in from the host running the suite."""
+    """None of these may leak in from the host running the suite."""
     monkeypatch.delenv("RUN_SFTP", raising=False)
+    monkeypatch.delenv("DOCKVAULT_SFTP_CONTAINER", raising=False)
     monkeypatch.delenv(SFTP_IN_CONTAINER_ENV, raising=False)
 
 
@@ -51,6 +52,17 @@ def test_web_only_deployment_is_disabled_not_broken(monkeypatch):
     # would make every web-only deployment look degraded.
     assert check_sftp_status() == "disabled"
     monkeypatch.setenv("RUN_SFTP", "0")
+    assert check_sftp_status() == "disabled"
+
+
+def test_an_sftp_container_of_its_own_is_told_whatever_run_sftp_says(monkeypatch):
+    # The split layout starts it either way, and the compose file says so. "disabled" would have the
+    # page hide a person's SFTP access and SSH keys, and the SFTP command of a temporary credential.
+    monkeypatch.setenv("DOCKVAULT_SFTP_CONTAINER", "split")
+    assert check_sftp_status() == "external"
+    monkeypatch.setenv("RUN_SFTP", "0")
+    assert check_sftp_status() == "external"
+    monkeypatch.setenv("DOCKVAULT_SFTP_CONTAINER", "")
     assert check_sftp_status() == "disabled"
 
 

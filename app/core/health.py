@@ -52,10 +52,13 @@ def check_sftp_status() -> str:
     was never asked to run as broken — which made every split deployment permanently
     ``degraded``. ``run_combined.py`` is the only launcher that serves both halves from one
     container, so it marks the processes it starts; without that marker SFTP is somebody else's
-    container and this one declines to answer for it.
+    container and this one declines to answer for it. That container is started whatever
+    ``RUN_SFTP`` says, and the compose file tells this one of it (split_layout): SFTP is offered
+    there, so it is ``external`` and not ``disabled``, which the page reads as "no SFTP here".
     """
     if not _truthy(os.environ.get("RUN_SFTP")):
-        return "disabled"
+        from app.core.tripwire_heartbeat import split_layout
+        return "external" if split_layout() else "disabled"
     if not _truthy(os.environ.get(SFTP_IN_CONTAINER_ENV)):
         return "external"
     from app.sftp import heartbeat
