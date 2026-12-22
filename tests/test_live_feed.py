@@ -391,7 +391,8 @@ def test_each_ended_session_closes_within_five_seconds_and_one_check(monkeypatch
         await asyncio.wait_for(asyncio.gather(*(watch(n, by_person[id(p)]) for n, p in ending.items())), 15)
         bound = live_feed.CHECK_SECONDS + w.hub().last_check_seconds + 0.5
         assert all(seconds <= bound for seconds in closes.values()), (closes, bound)
-        assert {name: by_person[id(p)].closed for name, p in ending.items()} == dict.fromkeys(ending, 1000)
+        assert ({name: by_person[id(p)].closed for name, p in ending.items()}
+                == dict.fromkeys(ending, live_feed.CLOSE_SESSION_ENDED))
         # The sessions that still stand keep their sockets.
         await asyncio.sleep(live_feed.CHECK_SECONDS + 0.5)
         assert [s.closed for s in sockets[:3]] == [None, None, None]
@@ -478,7 +479,7 @@ def test_a_check_that_cannot_ask_keeps_every_socket_and_the_next_asks_again(worl
         assert hub.checks == checks and all(s.closed is None for s in sockets)
         hub._sessions_ended = real
         world.sessions.revoke(people[0])
-        assert await until(lambda: sockets[0].closed == 1000, 5)
+        assert await until(lambda: sockets[0].closed == live_feed.CLOSE_SESSION_ENDED, 5)
         assert [s.closed for s in sockets[1:]] == [None, None]
         await leave_all(sockets)
 
@@ -502,7 +503,7 @@ def test_a_socket_that_cannot_be_judged_loses_the_signal_and_the_check_goes_on(w
         assert sockets[0].frames("activity") == []
         # The check itself goes on: a session ended now still closes its socket.
         world.sessions.revoke(user)
-        assert await until(lambda: sockets[1].closed == 1000, 5)
+        assert await until(lambda: sockets[1].closed == live_feed.CLOSE_SESSION_ENDED, 5)
         assert sockets[0].closed is None
         await sockets[0].leave()
 
@@ -590,7 +591,8 @@ def test_an_activity_right_that_cannot_be_asked_ends_that_signal_only_and_every_
             return real(user_id, is_temporary, refused)
         hub._sees_activity = rights
         world.sessions.revoke(user)
-        assert await until(lambda: u.closed == 1000, 5), "a session close waited on another account's right"
+        closed = await until(lambda: u.closed == live_feed.CLOSE_SESSION_ENDED, 5)
+        assert closed, "a session close waited on another account's right"
         checks = hub.checks
         assert await until(lambda: hub.checks >= checks + 1)
         world.broker.publish(SIGNAL, signal())
@@ -635,7 +637,8 @@ def test_a_session_close_never_waits_for_the_activity_right(world):
         hub._sees_activity = rights
         go.set()
         try:
-            assert await until(lambda: u.closed == 1000, 5), "the session's close waited for the Activity right"
+            closed = await until(lambda: u.closed == live_feed.CLOSE_SESSION_ENDED, 5)
+            assert closed, "the session's close waited for the Activity right"
             assert await until(asked.is_set, 5)
         finally:
             release.set()
@@ -1094,7 +1097,7 @@ def test_a_socket_that_ends_before_it_sends_is_sent_nothing_that_was_waiting():
             member.offer({"event": {"type": "notification", "owner_user_id": "u1", "n": 2}})
             member.end(live_feed.SESSION_ENDED)
             assert await asyncio.wait_for(member.next_frame(), 1) is None
-            assert member.close_code == 1000
+            assert member.close_code == live_feed.CLOSE_SESSION_ENDED
             hub.leave(member)
         finally:
             await live_feed.stop()

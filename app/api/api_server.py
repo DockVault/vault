@@ -2342,9 +2342,13 @@ def _user_for_token(token, db) -> User:
             ActiveSession.session_token == hash_session_token(session_token)
         ).first()
         if revoked_session is None or revoked_session[0]:
+            # Why it ended goes in a header, for the sign-in page to say (app/core/session_end.py). The sentence stays
+            # as it is: an earlier release's page reads it.
+            from app.core import session_end
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Session has been terminated. Please login again.",
+                headers=session_end.headers(db, session_token) if revoked_session is not None else None,
             )
 
     if is_temporary and session_token:
@@ -7910,7 +7914,7 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         else:
             password_origin.set_by_self(target)
         # A stolen session must not outlive the response to a suspected compromise.
-        _revoke_sessions(db, user_id=target.id, actor_username=actor_name)
+        _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="password")
         sign_in.spend_sign_ins_under_way(db, target.id)
         if for_someone_else:
             # The sessions end; the account's SSH keys do not, and sign in to SFTP as before. The person is told.
@@ -7967,7 +7971,7 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
             # deployment's policy requires a second factor or leaves it optional.
             target.second_factor_reset_at = datetime.utcnow()
         # A change to how the account authenticates should not leave standing sessions.
-        _revoke_sessions(db, user_id=target.id, actor_username=actor_name)
+        _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="sign_in")
         sign_in.spend_sign_ins_under_way(db, target.id)
         return {"had_second_factor": had_factor, "passkeys_retired": int(retired or 0)}
     if kind == cc.EMAIL and payload.get("confirm"):
@@ -8063,7 +8067,7 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
             # Somebody else took a key from the account: a device that is lost, or a key that may be another's.
             # Nothing says which sessions that key made, so all of the account's sessions end, and its sign-ins
             # under way with them. The person signs in again with what the account still has.
-            _revoke_sessions(db, user_id=target.id, actor_username=actor_name)
+            _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="sign_in")
             sign_in.spend_sign_ins_under_way(db, target.id)
         return {"passkey_id": str(row.id), "passkey_label": row.label or "", "left_without_a_factor": left_without,
                 "signed_out": bool(for_someone_else)}
@@ -8718,7 +8722,8 @@ def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
     # be deleted sooner.
     password_origin.taken_back(user)
     user.updated_at = datetime.now(timezone.utc)
-    _revoke_sessions(db, user_id=user.id, actor_username=by.username if by is not None else cc.HOST_OPERATOR)
+    _revoke_sessions(db, user_id=user.id, actor_username=by.username if by is not None else cc.HOST_OPERATOR,
+                     why="password")
     sign_in.spend_sign_ins_under_way(db, user.id)
     db.add(AuditLogger(db).build_row(
         action="password_reset_at_promotion", status="success", user=by,
@@ -9499,7 +9504,8 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
         # The account's sessions end in the transaction that writes the password: both commit, or neither does
         # (a hijacked session must not outlive the reset). _revoke_sessions mutates the session rows but does not
         # commit. On a failure nothing changed, the link is not used, and the person is told to try it again.
-        _revoke_sessions(db, user_id=user.id, actor_username="password-reset")   # force re-login everywhere
+        # Everyone signs in again, everywhere.
+        _revoke_sessions(db, user_id=user.id, actor_username="password-reset", why="password")
         sign_in.spend_sign_ins_under_way(db, user.id)                             # and what was on its way to one
         db.commit()
     except Exception as exc:  # noqa: BLE001
@@ -11564,7 +11570,7 @@ def _cancel_the_credentials_uploads(db, temp_credential_id) -> None:
 
 
 def _revoke_sessions(db, *, user_id=None, temp_credential_id=None, actor_username="system",
-                     durable=True, except_session_token=None, session_ids=None):
+                     durable=True, except_session_token=None, session_ids=None, why=None):
     """Deactivate the matching active sessions AND publish a force-close signal to
     the 'session_terminations' Redis channel so the SFTP server tears down any live
     transport immediately — not just at the connection's next operation. This is
@@ -11588,7 +11594,10 @@ def _revoke_sessions(db, *, user_id=None, temp_credential_id=None, actor_usernam
     would reach nothing that can still act.
 
     For an account, the account's turn at its sessions is taken first (_sessions_turn), so a renewal under way
-    is wholly before this or wholly after it."""
+    is wholly before this or wholly after it.
+
+    ``why`` (app/core/session_end.py: a password change, another change of how the account signs in, an
+    administrator who ends every session) is what the sign-in page of each session ended here then says."""
     from app.core.models import ActiveSession
     from app.core.database import redis_client
 
@@ -11596,6 +11605,10 @@ def _revoke_sessions(db, *, user_id=None, temp_credential_id=None, actor_usernam
         _sessions_turn(db, user_id)
         if durable:
             _count_the_end_of_the_accounts_sessions(db, user_id)
+            if why is not None:
+                from app.core import session_end
+                session_end.note(db, user_id, why, kept=(hash_session_token(except_session_token)
+                                                         if except_session_token is not None else None))
 
     # Release any chunked upload the credential had open. Those sessions are bound to the
     # principal that started them, so once the credential is gone nobody can finish them and
@@ -13323,7 +13336,7 @@ async def update_own_account(
         # outage; the caller is forced to re-login, which is the safe default against a token they can't
         # tell apart from an attacker's.
         if "password" in changes:
-            _revoke_sessions(db, user_id=user.id, actor_username=user.username)
+            _revoke_sessions(db, user_id=user.id, actor_username=user.username, why="password")
             sign_in.spend_sign_ins_under_way(db, user.id)
         try:
             if sensitive and "password" not in changes:
@@ -14094,7 +14107,7 @@ async def acknowledge_recovery_codes(
     # sessions standing — but keep the session that just did the enrollment (the user stays logged in).
     try:
         _revoke_sessions(db, user_id=current_user.id, actor_username=current_user.username,
-                         except_session_token=_current_session_token(request))
+                         except_session_token=_current_session_token(request), why="sign_in")
         db.commit()
     except Exception:      # noqa: BLE001 - activation already committed; the revoke is best-effort
         db.rollback()
@@ -14283,7 +14296,7 @@ async def confirm_authenticator_change(
     # An auditor right bound to the old authenticator ends with it (app/core/auditor_rights.py).
     auditor_rights.after_own_factor_removed(db, current_user)
     _revoke_sessions(db, user_id=current_user.id, actor_username=current_user.username,
-                     except_session_token=_current_session_token(request))
+                     except_session_token=_current_session_token(request), why="sign_in")
     db.flush()
     push_notices.forget_ended(db, current_user.id)
     db.add(AuditLogger(db).build_row(action="second_factor_changed", status="success", user=current_user,
@@ -17288,7 +17301,7 @@ async def terminate_user_sessions(
     run_admins.refuse_ending_sessions(db, current_user, user)     # not a manager's, by a temporary administrator
 
     terminated_count = _revoke_sessions(
-        db, user_id=user_id, actor_username=current_user.username, durable=True
+        db, user_id=user_id, actor_username=current_user.username, durable=True, why="everywhere"
     )
     sign_in.spend_sign_ins_under_way(db, user_id)
     db.commit()

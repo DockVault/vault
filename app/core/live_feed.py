@@ -32,7 +32,8 @@ hub; Redis publishes to every subscriber, so no process needs to know another's 
 - One session check every CHECK_SECONDS for every socket of the process: one statement for all their sessions,
   temporary credentials and accounts and one MGET for the denylist (the endpoint's sessions_ended), in a thread of
   the hub's own, never the event loop's default pool. A socket whose session no longer stands is closed on that tick,
-  so a sign-out, a revocation or a suspension closes it within CHECK_SECONDS and the time one check takes. The
+  so a sign-out, a revocation or a suspension closes it within CHECK_SECONDS and the time one check takes, with a
+  close code of its own (CLOSE_SESSION_ENDED), after which its page signs out at once. The
   Activity right of a socket that still has it is asked again at the same tick, once for each account, after those
   closes; a right that cannot be asked is no right, for that account only.
 - A socket's token closes it at the token's end: a timer on the loop, and each check by the wall clock (the loop's
@@ -51,8 +52,13 @@ from app.core import socket_frames
 CHECK_SECONDS = 5.0
 # How many frames a socket's queue holds before the socket is closed as too far behind.
 QUEUE_FRAMES = 256
-# The close of a socket that ended: its session or its token ended, or its client went away. As before.
+# The close of a socket that ended: its token ended, or its client went away.
 CLOSE_NORMAL = 1000
+# The close of a socket whose session was ended (signed out, revoked, its account locked or switched off): the page
+# asks the server at once and signs out with the reason (static/js/app.js, app/core/session_end.py), rather than at
+# its next request, up to a minute later. A page of an earlier release takes it for any other close: it connects
+# again, is refused, and signs out at its next request, as it did before.
+CLOSE_SESSION_ENDED = 4401
 # The close of a socket whose client fell QUEUE_FRAMES frames behind ("try again later"): the tab connects again.
 CLOSE_BEHIND = 1013
 # The pause before the subscription is made again after it failed or dropped: the first, and the longest.
@@ -110,7 +116,7 @@ class Member:
 
     @property
     def close_code(self) -> int:
-        return CLOSE_BEHIND if self.why == BEHIND else CLOSE_NORMAL
+        return {BEHIND: CLOSE_BEHIND, SESSION_ENDED: CLOSE_SESSION_ENDED}.get(self.why, CLOSE_NORMAL)
 
     def offer(self, frame) -> None:
         if self.why is not None:

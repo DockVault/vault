@@ -122,6 +122,9 @@ _REGISTRY = {
         "_first_in": ("D", 1), "_marked": ("D", 1),  # guard: skipped while open (the notice is sent, or the
         "_give_back": ("D", 1),                  # process's own memory holds a burst); a key given back after
     },                                           # nothing was sent, behind the guard too
+    "core/session_end.py": {                     # why an account's sessions ended, for the sign-in page: each behind
+        "_write": ("D", 1), "_marked": ("D", 1),     # the guard, skipped while open (the page says that it ended)
+    },
     "core/internal_tls.py": {                    # the proof that the vault reaches the cache over TLS: a command
         "probe": ("E", 1),                       # of its own (python -m app.core.internal_tls probe), one ping
     },                                           # in that process, never on the server's loop

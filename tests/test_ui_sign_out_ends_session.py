@@ -253,6 +253,9 @@ def test_a_tab_told_late_leaves_the_session_stored_since_by_another_tab(page: Pa
     they can be resumed. The page that replaces the told tab shows the sign-in screen once, saying why, and does not
     open that stored session; the tab's next load does. A full sign-out of the session stored still empties that
     store (the control)."""
+    # Frozen, it hears nothing from the server either: its live socket opens and says nothing (a server that closes it
+    # for the ended session would tell the tab before the message does).
+    page.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)
     sign_in_on_the_tab(page, ana)
     token = tab_session(page)
     sent = []

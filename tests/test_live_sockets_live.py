@@ -286,7 +286,8 @@ def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
     # The leaver's sockets closed at the next session check; nobody else's closed before the end.
     leaver_closes = [s.closed_at - events["signed_out"] for s in sockets if s.person == 1]
     assert all(0 <= c <= CHECK_SECONDS + 3 for c in leaver_closes), leaver_closes
-    assert all(s.close_code == 1000 for s in sockets if s.person == 1)
+    # With the code that makes the page ask why and sign out at once (app/core/live_feed.py).
+    assert all(s.close_code == 4401 for s in sockets if s.person == 1)
     ended = min(s.closed_at for s in sockets if s.person != 1)
     assert ended >= events["all_open"] + HOLD_SECONDS, ended - events["all_open"]
     # Opening the sockets cost the servers' thread pools some threads for their checks (the handshake's, in the

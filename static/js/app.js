@@ -1041,13 +1041,29 @@ function showLoading(element, message = 'Loading...') {
 // Resolves true when the tab carries on instead, with the token of a renewal of the same sign-in (another tab's,
 // or this tab's own Stay signed in that was on its way), and the refused request, sent while `sentEnded` sessions had
 // ended on the page, may be sent again with it (_mayResendWith).
-async function _signOutRefused(token, status, detail, sentEnded) {
+// `why`: what the answer says ended the session (_whySessionEnded), '' for nothing.
+async function _signOutRefused(token, status, detail, sentEnded, why) {
     if (window.SessionWatch && typeof SessionWatch.refusedSession === 'function') {
-        const carriedOn = await SessionWatch.refusedSession(token, status, detail);
+        const carriedOn = await SessionWatch.refusedSession(token, status, detail, why);
         return !!carriedOn && _mayResendWith(token, sentEnded);
     }
-    logout(undefined, (status === 403 && typeof detail === 'string' && detail) ? detail : SIGNED_OUT_REASONS.ended);
+    logout(undefined, (status === 403 && typeof detail === 'string' && detail) ? detail
+        : (why || SIGNED_OUT_REASONS.ended));
     return false;
+}
+
+// The word a 401 carries for a session ended elsewhere (X-DV-Session-Ended, app/core/session_end.py), and the code of
+// its sentence for the sign-in screen (SIGNED_OUT_REASONS). '' where the answer says nothing (another refusal, a
+// server of an earlier release) or says a word this page does not know.
+const SESSION_ENDED_CODES = {
+    password: 'password_changed', sign_in: 'sign_in_changed', everywhere: 'signed_out_everywhere',
+    off: 'account_off', locked: 'account_locked',
+};
+function _whySessionEnded(response) {
+    const headers = response && response.headers;
+    const word = headers && typeof headers.get === 'function' ? headers.get('X-DV-Session-Ended') : null;
+    if (!word || !Object.prototype.hasOwnProperty.call(SESSION_ENDED_CODES, word)) return '';
+    return SIGNED_OUT_REASONS[SESSION_ENDED_CODES[word]];
 }
 
 // Whether a request sent with `sentToken`, while `sentEnded` sessions had ended on the page, and refused for it, is sent
@@ -1267,7 +1283,8 @@ async function _apiRequestNow(endpoint, options = {}) {
                 // Session expired - log out user (only the session this request was sent for: sentToken)
                 if (sentToken && sentToken === authToken) {
                     console.error('Session expired, logging out');
-                    const renewed = await _signOutRefused(sentToken, 401, errorDetail, sentEnded);
+                    const renewed = await _signOutRefused(sentToken, 401, errorDetail, sentEnded,
+                                                          _whySessionEnded(response));
                     // The tab carries on with a renewed token of the same sign-in: this request is sent once more
                     // with it, rather than failing while the person stays signed in. A refused retry signs out.
                     // Never when a session ended on the page meanwhile: the token held now may be a sign-in made
@@ -4433,6 +4450,12 @@ const SIGNED_OUT_REASONS = {
     told: 'Signed out in another tab.',
     inactive: 'User account is inactive',
     locked: 'User account is locked',
+    // What ended a session elsewhere, as the refusal says it (_whySessionEnded).
+    password_changed: 'Your password was changed. Sign in again.',
+    sign_in_changed: 'The way you sign in was changed. Sign in again.',
+    signed_out_everywhere: 'You were signed out on all your devices. Sign in again.',
+    account_off: 'Your account was turned off. Ask an administrator.',
+    account_locked: 'Your account was locked. Ask an administrator.',
     // What a refused renewal says when a rule of the sign-in is no longer met (app/services/sign_in.py).
     administrator_password: 'Administrators sign in with their password. Sign in again.',
     passkey_alone: 'A passkey alone no longer signs you in. Sign in again with your password.',
@@ -11512,6 +11535,11 @@ let appSocketReconnectTimer = null;   // single pending reconnect timer (coalesc
 // (app/core/monitor_feed.py). The tab then tries again after a minute, and nothing opens it sooner.
 const APP_SOCKET_REFUSED_CLOSE = 4429;
 let appSocketRefused = false;
+// And with this one when the session was ended elsewhere (app/core/live_feed.py). A socket that connects with such a
+// session is refused with 1008, which a server of an earlier release says too, and which can also mean that the server
+// could not check the session: either way the page asks (appSocketSessionEnded) and believes the answer, not the code.
+const APP_SOCKET_ENDED_CLOSE = 4401;
+const APP_SOCKET_NOT_TAKEN_CLOSE = 1008;
 // Any other close: each try in a row waits about twice as long as the one before, from one to two seconds up to
 // half a minute to a minute, at a random point of its range, so the tabs of a server that restarted do not all come
 // back at the same moment. A socket that stayed open APP_SOCKET_STEADY_MS starts again from the shortest wait.
@@ -11653,12 +11681,25 @@ function connectAppSocket() {
             if (appSocketOpenedAt && Date.now() - appSocketOpenedAt >= APP_SOCKET_STEADY_MS) appSocketRetries = 0;
             appSocketOpenedAt = 0;
             scheduleAppSocketReconnect(!!event && event.code === APP_SOCKET_REFUSED_CLOSE);
+            if (event && (event.code === APP_SOCKET_ENDED_CLOSE || event.code === APP_SOCKET_NOT_TAKEN_CLOSE)) {
+                appSocketSessionEnded();
+            }
         };
     } catch (error) {
         console.error('Failed to open the socket:', error);
         setAppSocketState('error');
         scheduleAppSocketReconnect();
     }
+}
+
+// The server closed the socket for its session: the page asks it for the account now, and signs out with the reason
+// when that is refused too (static/js/session-watch.js, endedElsewhere), rather than at its next request, up to a
+// minute later. A session renewed meanwhile, in this tab or another, goes on, and so does the try to connect again,
+// which a sign-out stops.
+function appSocketSessionEnded() {
+    const watch = window.SessionWatch;
+    if (!authToken || !watch || typeof watch.endedElsewhere !== 'function') return;
+    watch.endedElsewhere(authToken).catch(() => { /* asked again at the next refusal */ });
 }
 
 function handleSocketFrame(data) {

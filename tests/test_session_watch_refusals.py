@@ -5,7 +5,9 @@ and nothing else: not another account's token signed in since in another tab, no
 since (a tab signed out and never told signs out; the same sign-in is told by the id every sign-in carries, else
 by its time), not a temporary credential's (it carries its owner's id as sub). Refused with a 403, nothing is taken: the server's sentence is said. A renewal
 that comes back after the tab signed out is ended on the server. A refusal of any request of the session signs
-the tab out once: a second refusal neither signs out again nor writes over the first reason. A 401 says that the
+the tab out once: a second refusal neither signs out again nor writes over the first reason. A refusal that says why
+the session ended (X-DV-Session-Ended) is said in those words, whichever way it was met, and a live connection
+closed for its session is believed only once the server refused the session too. Any other 401 says that the
 session ran out only when it was ending anyway and the server did not say it ended the session itself. The
 warning's own check at zero hands a refusal of the account to the same path, and gives up on an answer that
 never comes rather than leave the count standing at zero.
@@ -99,6 +101,24 @@ const atZero = async () => {
 };
 const out = (o) => console.log(JSON.stringify(o));
 """
+
+
+# The page's reading of the refusal's reason, lifted verbatim from static/js/app.js with the sentences it picks from.
+APP = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+
+
+def _lifted(start: str, end: str) -> str:
+    at = APP.index(start)
+    return APP[at:APP.index(end, at) + len(end)]
+
+
+WHY = (_lifted("const SIGNED_OUT_REASONS = {", "\n};\n") + _lifted("const SESSION_ENDED_CODES = {", "\n};\n")
+       + _lifted("function _whySessionEnded(response) {", "\n}\n") + """
+globalThis._whySessionEnded = _whySessionEnded;
+const because = (word, detail) => ({
+    ...answer(401, { detail: detail || 'Session has been terminated. Please login again.' }),
+    headers: { get: (name) => (name.toLowerCase() === 'x-dv-session-ended' ? word : null) } });
+""")
 
 
 def _node(body: str) -> dict:
@@ -302,3 +322,72 @@ out({ before, decided, held: authToken === renewed, logouts, ended });
 """)
     assert out == {"before": {"decided": None, "logouts": 0}, "decided": True, "held": True, "logouts": 0,
                    "ended": 0}
+
+
+SAID = {
+    "password": "Your password was changed. Sign in again.",
+    "sign_in": "The way you sign in was changed. Sign in again.",
+    "everywhere": "You were signed out on all your devices. Sign in again.",
+    "off": "Your account was turned off. Ask an administrator.",
+    "locked": "Your account was locked. Ask an administrator.",
+}
+
+
+@pytest.mark.parametrize("met", ["await SessionWatch.endedElsewhere(mine);", "await atZero();", "await stay();"])
+@pytest.mark.parametrize("word", sorted(SAID))
+def test_the_sign_in_screen_says_why_the_session_ended_elsewhere(word, met):
+    out = _node(WHY + f"""
+route = () => Promise.resolve(because('{word}'));
+{met}
+out({{ held: authToken, logouts, note: note() }});
+""")
+    assert out == {"held": None, "logouts": 1, "note": SAID[word]}
+
+
+def test_the_server_and_the_page_name_the_same_reasons():
+    """Each word the server may send has a sentence on the page, and the page knows no other."""
+    from app.core import session_end
+    assert {*session_end.MARKED, session_end.OFF, session_end.LOCKED} == set(SAID)
+    assert f"headers.get('{session_end.HEADER}')" in APP
+
+
+@pytest.mark.parametrize("word", [None, "", "toString", "__proto__", "something new"])
+def test_a_reason_the_page_does_not_know_leaves_the_general_sentence(word):
+    out = _node(WHY + f"""
+route = () => Promise.resolve(because({json.dumps(word)}));
+const done = await SessionWatch.endedElsewhere(mine);
+out({{ done, logouts, note: note() }});
+""")
+    assert out == {"done": True, "logouts": 1, "note": ENDED}
+
+
+@pytest.mark.parametrize("answered", [
+    "answer(200, {})", "answer(503, { detail: 'busy' })", "answer(403, {})", "answer(429, { detail: 'slow down' })"])
+def test_a_closed_connection_alone_ends_nothing(answered):
+    """The session stands, or the server could not say: the tab stays signed in and its line connects again."""
+    out = _node(f"""
+route = () => Promise.resolve({answered});
+const done = await SessionWatch.endedElsewhere(mine);
+out({{ done, held: authToken === mine, logouts, asked: sent.map((s) => s.url) }});
+""")
+    assert out == {"done": False, "held": True, "logouts": 0, "asked": ["/users/me"]}
+
+
+def test_a_closed_connection_of_a_renewed_session_carries_on_with_the_renewed_one():
+    out = _node(WHY + """
+store.set('authToken', renewed);
+route = () => Promise.resolve(because('password'));
+const done = await SessionWatch.endedElsewhere(mine);
+out({ done, taken: authToken === renewed, logouts });
+""")
+    assert out == {"done": True, "taken": True, "logouts": 0}
+
+
+def test_a_closed_connection_of_an_account_that_is_locked_says_the_servers_sentence():
+    out = _node("""
+route = () => Promise.resolve(answer(403, { detail: 'User account is locked' }));
+await SessionWatch.endedElsewhere(mine);
+const again = await SessionWatch.endedElsewhere(mine);       // the tab holds no session: nothing is asked
+out({ again, logouts, note: note(), asked: sent.length });
+""")
+    assert out == {"again": False, "logouts": 1, "note": "User account is locked", "asked": 1}

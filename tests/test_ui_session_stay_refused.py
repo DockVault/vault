@@ -4,6 +4,8 @@ When the server will not renew the sign-in, the session is over: the tab signs o
 with the server's own sentence for a refusal of the account. When another tab of the same browser renewed the
 sign-in first, the token this tab sent is spent: it takes the renewed one and carries on, with no error.
 """
+import re
+
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -64,7 +66,8 @@ def test_a_renewal_refused_for_the_account_signs_out_with_the_servers_sentence(p
 
 def test_an_account_made_inactive_while_the_warning_is_open_signs_the_tab_out_with_a_reason(page: Page, admin, person):
     # The page learns of it at once, from whichever of its requests is refused first (an unread-count poll, within
-    # a tenth of a second here): the tab signs out, and the sign-in screen says why.
+    # a tenth of a second here, or the one it sends when the server closes its live socket): the tab signs out, and the
+    # sign-in screen says why.
     _login(page, person)
     _warn(page)
     toasts = _watch_toasts(page)
@@ -75,7 +78,7 @@ def test_an_account_made_inactive_while_the_warning_is_open_signs_the_tab_out_wi
     note = page.locator("#login-error")
     expect(note).not_to_be_empty(timeout=5000)
     said = note.inner_text().strip()
-    assert said in ("Your session has ended. Sign in again.", "User account is inactive"), said
+    assert said in ("Your account was turned off. Ask an administrator.", "User account is inactive"), said
     expect_reason(page, said)
     assert not [t for t in toasts if "Could not extend" in t], toasts
 
@@ -83,6 +86,9 @@ def test_an_account_made_inactive_while_the_warning_is_open_signs_the_tab_out_wi
 def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
     _login(page, person)
     other = page.context.new_page()
+    # Its live socket opens and says nothing: the server closes the socket of a session that has ended, within seconds,
+    # and the second tab would take the renewed token before the test asks.
+    other.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)
     # The welcome tour's check as the second tab opens is answered first: sent with the old token after the renewal,
     # its refusal would have the second tab take the renewed token before the test asks.
     with tour_check_answered(other):

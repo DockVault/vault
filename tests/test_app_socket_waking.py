@@ -284,3 +284,26 @@ closeAppSocket();
 out({ waits: waits() });
 """)
     assert out == {"waits": []}
+
+
+@pytest.mark.parametrize("code,asks", [(4401, 1), (1008, 1), (1000, 0), (1006, 0), (1013, 0), (4429, 0)])
+def test_only_a_close_for_the_session_makes_the_page_ask_about_it(code, asks):
+    out = _node(f"""
+steady();
+closed(current(), {code});
+out({{ asked, retry: waits().length }});
+""")
+    assert out["asked"] == ["token"] * asks
+    # The try to connect again stands beside it: the close says nothing the server has not confirmed.
+    assert out["retry"] == 1
+
+
+def test_a_replaced_line_closed_for_its_session_asks_nothing():
+    out = _node("""
+steady();
+const old = current();
+connectAppSocket();
+closed(old, 4401);
+out({ asked });
+""")
+    assert out == {"asked": []}

@@ -91,6 +91,9 @@
         try { storage.setItem(ARRIVAL_KEY, (guessed ? '~' : '') + Math.round(ms) + ':' + tailOf(token)); } catch (_) {}
     }
 
+    // What a refusal says ended the session, as the sign-in screen's sentence ('' for nothing; static/js/app.js).
+    const whyEnded = (res) => (typeof _whySessionEnded === 'function' ? _whySessionEnded(res) : '');
+
     // Ask the server for the account, for the Date of its answer only. The answer's body is read to its end
     // and dropped: a body nobody reads keeps its request open in the browser for as long as the page lives.
     // An answer that has not come within CHECK_TIMEOUT_MS is given up (the caller asks again later), so a hung
@@ -111,7 +114,7 @@
                     if (body && typeof body.detail === 'string') detail = body.detail;
                 }
             } catch (_) { /* no body, or not one with a sentence */ }
-            return { res, detail };
+            return { res, detail, why: whyEnded(res) };
         } finally {
             if (timer) clearTimeout(timer);
         }
@@ -508,7 +511,9 @@
     // (the count may end a second after the token does, since the server's clock is read in whole seconds) and the
     // server did not say that it ended the session itself; else that it has ended.
     // A session whose renewal in a call was refused (callRefused) ran out for that reason: the server's sentence.
-    function sentenceFor401(token, detail) {
+    // ``why``: what the answer says ended it (static/js/app.js, _whySessionEnded), which goes before all of these.
+    function sentenceFor401(token, detail, why) {
+        if (why) return why;
         if (typeof detail === 'string' && ENDED_ON_THE_SERVER.test(detail)) return ENDED;
         if (!endsWithin(token, 2000)) return ENDED;
         if (refusal && refusal.token === token) return refusal.sentence;
@@ -525,11 +530,11 @@
         ticker = null;
         const token = authToken;
         try {
-            const { res, detail } = await askTheServer(token);
+            const { res, detail, why } = await askTheServer(token);
             if (res.status === 401) {
                 // Another tab of this browser may have renewed the sign-in in its last second: its token is taken.
                 // Else signed out, unless a refusal of another request of this session has done it first.
-                if (!takeRenewedToken(token)) signOutWithNote(sentenceFor401(token, detail), token);
+                if (!takeRenewedToken(token)) signOutWithNote(sentenceFor401(token, detail, why), token);
                 return;
             }
             if (res.status === 403 && detail) {
@@ -669,7 +674,7 @@
                     callRefused(sent, refused);
                     return;
                 }
-                signOutWithNote(res.status === 403 ? refused : ENDED, sent);
+                signOutWithNote(res.status === 403 ? refused : (whyEnded(res) || ENDED), sent);
                 return;
             }
             if (!res.ok) {
@@ -731,7 +736,7 @@
     // refused: the refusal waits for the renewal's answer and is weighed again with what the tab holds then. Resolves
     // true when the tab carries on with a renewed token or was signed out by this call; after a renewal of its own,
     // only when the tab holds the token that renewal produced (not that of a sign-in made on the page since).
-    async function refusedSession(token, status, detail) {
+    async function refusedSession(token, status, detail, why) {
         if (status === 403) return signOutWithNote((typeof detail === 'string' && detail) || ENDED, token);
         if (renewing && renewing.token === token) {
             const own = renewing;
@@ -739,7 +744,20 @@
             if (own.renewed && authToken === own.renewed) return true;
         }
         if (takeRenewedToken(token)) return true;
-        return signOutWithNote(sentenceFor401(token, detail), token);
+        return signOutWithNote(sentenceFor401(token, detail, why), token);
+    }
+
+    // The server closed this tab's live connection for its session (static/js/app.js, appSocketSessionEnded). The code
+    // of a close is not an answer about the session: the server is asked, and only its refusal signs the tab out, as
+    // the refusal of any other request does. Resolves true when the tab was signed out, or carries on with a renewed
+    // token; false when the session stands, or the server could not say.
+    async function endedElsewhere(token) {
+        if (!token || authToken !== token) return false;
+        const { res, detail, why } = await askTheServer(token);
+        if (authToken !== token) return false;
+        if (res.status === 401) return refusedSession(token, 401, detail, why);
+        if (res.status === 403 && detail) return refusedSession(token, 403, detail);
+        return false;
     }
 
     // The dialog closed by the person (Escape, the x, a click beside it) while the count still ran: they
@@ -784,7 +802,7 @@
     }
 
     window.SessionWatch = { armFromToken, armTemporary, armAt, disarm, show, remaining, adopt, forgetArrival,
-                            refusedSession, takeToldRenewal, toldRefused, refusalFor,
+                            refusedSession, endedElsewhere, takeToldRenewal, toldRefused, refusalFor,
                             isTemporary: () => temporary, WARN_SECONDS,
                             // Whether the token `held` renews the sign-in of the token `sent` (renewsSignIn).
                             renews: (sent, held) => renewsSignIn(claimsOf(sent), claimsOf(held)),

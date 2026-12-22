@@ -265,18 +265,18 @@ def test_after_the_session_ends_the_page_is_new_and_holds_nothing_of_the_person(
         assert admin.post(f"/users/{a['id']}/terminate-sessions").status_code == 200
         page.evaluate("() => { if (typeof refreshNotifUnread === 'function') refreshNotifUnread(); }")
         replaced = _ended(page, 20)
-        expect(page.locator("#login-error")).to_contain_text("Your session has ended")
+        expect(page.locator("#login-error")).to_have_text("You were signed out on all your devices. Sign in again.")
     elif how == "deactivated":
         # An administrator's deactivation ends the account's sessions; the refusals that follow carry Clear-Site-Data,
         # which empties this tab's storage after the reason was put there: the reason still reaches the new page.
         assert admin.patch(f"/users/{a['id']}", json={"is_active": False}).status_code == 200
         page.evaluate("() => { if (typeof refreshNotifUnread === 'function') refreshNotifUnread(); }")
         replaced = _ended(page, 20)
-        expect(page.locator("#login-error")).to_have_text("Your session has ended. Sign in again.")
+        expect(page.locator("#login-error")).to_have_text("Your account was turned off. Ask an administrator.")
     elif how == "made_inactive":
         # A refusal that names the account (403): its own sentence is the reason. Made inactive in the database, so
         # the session itself stays valid (an administrator's deactivation also ends the account's sessions, and the
-        # page is then told its session has ended, as above).
+        # page then says that the account was turned off, as above).
         psql(f"UPDATE users SET is_active = false WHERE id = '{a['id']}'")
         page.evaluate("() => { if (typeof refreshNotifUnread === 'function') refreshNotifUnread(); }")
         replaced = _ended(page, 20)
@@ -311,7 +311,7 @@ def test_the_reason_is_shown_once_and_a_sign_out_by_hand_gives_none(page: Page, 
         replaced = _ended(page, 20)
         note = page.locator("#login-error")
         assert replaced, "the page was not replaced"
-        expect(note).to_have_text("Your session has ended. Sign in again.")
+        expect(note).to_have_text("You were signed out on all your devices. Sign in again.")
         assert note.get_attribute("role") == "alert"
         assert page.evaluate("() => sessionStorage.getItem('dv_signed_out_reason')") is None
         # Once: a reload shows none.
