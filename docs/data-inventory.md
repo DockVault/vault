@@ -1304,12 +1304,14 @@ Who may add a person to a group chat:
   added to (`invited`). An administrator's rows of a conversation started, people added or an invitation withdrawn hold
   the account ids of those people (`user_ids`); nobody else's do.
 - The audit log records a person's own change of address that was refused because the address cannot be used
-  (`self_account_update`, failed, with the reason `email_not_available`): never the address.
+  (`self_account_update`, failed, with the reason `email_not_available`), and **new in 0.41.0**, once while it lasts,
+  that they tried too many (`too_many_addresses`): never the address.
 - The cache counts, for an hour, how many addresses an account, or an invitation that carries none, has tried
   (`address_try:`, by the account's or the invitation's id): never which. **New in 0.41.0:** when an invitation has
   tried too many, the audit log says so once while the refusal lasts (`account_invitation_accept_failed`, with the
   reason `too_many_addresses`): the acceptance's network address as the recording settings keep it, never an email
-  address. The cache notes for as long that it was recorded (`address_try:invitation:<id>:recorded`).
+  address. The cache notes for as long that it was recorded (`address_try:invitation:<id>:recorded`, and
+  `address_try:account:<id>:recorded` for an account).
 
 Profile photos:
 

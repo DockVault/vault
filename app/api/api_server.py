@@ -13246,15 +13246,18 @@ async def update_own_account(
 
     # A step-up's receipt is spent (committed) before the new password is hashed and the change written: all of it runs
     # in one thread, where a database connection is waited for, so a spent receipt is never followed by a busy answer.
-    def refuse_address(user_id):
+    def record_refused_address(user_id, reason):
         # Rolled back first: the record commits, and a password sent beside the address must not go with it.
         db.rollback()
         try:
             AuditLogger(db).log_action(action="self_account_update", status="failure", user=db.get(User, user_id),
                                        ip_address=get_client_ip(request),
-                                       details={"fields": ["email"], "reason": "email_not_available"})
+                                       details={"fields": ["email"], "reason": reason})
         except Exception:  # noqa: BLE001
             pass
+
+    def refuse_address(user_id):
+        record_refused_address(user_id, "email_not_available")
         raise HTTPException(status_code=400, detail=OWN_ADDRESS_REFUSED)
 
     def _change():
@@ -13313,7 +13316,15 @@ async def update_own_account(
             # address reserved by a live invitation belongs to whoever was invited, and is refused alike.
             # Case-insensitive, so a clash cannot be slipped through by changing only the case.
             if new_email is not None:
-                _count_address_try(f"account:{user.id}")
+                who = f"account:{user.id}"
+                try:
+                    _count_address_try(who)
+                except HTTPException as refused:
+                    # Recorded once for as long as it lasts, without the address, as at an invitation.
+                    if refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS and \
+                            _first_address_refusal(who, int(refused.headers["Retry-After"])):
+                        record_refused_address(user.id, "too_many_addresses")
+                    raise
                 if (email_in_use(db, new_email, exclude_user_id=user.id)
                         or _email_has_pending_invite(db, new_email)):
                     refuse_address(user.id)

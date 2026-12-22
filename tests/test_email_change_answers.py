@@ -182,13 +182,41 @@ def test_an_account_has_a_few_tries_whatever_the_address(direct, monkeypatch):
     assert _refused(lambda: _change(w, w.bob, email="free@example.com"))[0] == 503
 
 
-def test_a_password_sent_beside_a_refused_address_does_not_change(direct, monkeypatch):
-    """The record commits. Mutation: no rollback before it: the new password is written though the change is refused;
-    caught."""
+def test_too_many_addresses_for_ones_own_account_leave_one_row_for_as_long_as_it_lasts(direct, monkeypatch):
+    """The account was refused past its tries and nothing said so. One row, with the reason and never an address, as at
+    an invitation. Mutations: no row; one at every try; one for a try that could not be counted: caught."""
     w = direct
+    w.left = 0
+    past = ("carol@example.com", "free@example.com", "ivy@example.com")
+    assert {_refused(lambda: _change(w, w.bob, email=email))[0] for email in past} == {429}
+    ((note, seconds),) = w.recorded.items()
+    assert note == f"address_try:account:{w.bob}:recorded" and 1190 <= seconds <= 1200, "as long as the refusal"
+    (row,) = _rows(w, "audit_logs", action="self_account_update")
+    assert (row["status"], str(row["user_id"])) == ("failure", str(w.bob))
+    assert row["details"] == {"fields": ["email"], "reason": "too_many_addresses"}
+    assert not any(email in str(row) for email in past)
+    w.recorded.clear()                                      # the refusal is over, and another begins
+    assert _refused(lambda: _change(w, w.bob, email="free@example.com"))[0] == 429
+    assert len(_rows(w, "audit_logs", action="self_account_update")) == 2
+    w.recorded.clear()
+
+    def down(*a, **k):
+        raise rate_limiter.RateLimiterUnavailable("down")
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", down)
+    assert _refused(lambda: _change(w, w.bob, email="free@example.com"))[0] == 503
+    assert len(_rows(w, "audit_logs", action="self_account_update")) == 2 and not w.recorded
+
+
+@pytest.mark.parametrize("left, said", [(100, OWN[0]), (0, 429)], ids=["taken", "too_many"])
+def test_a_password_sent_beside_a_refused_address_does_not_change(direct, monkeypatch, left, said):
+    """The record commits. Mutation: no rollback before it: the new password is written though the change is refused;
+    caught, for either refusal."""
+    w = direct
+    w.left = left
     monkeypatch.setattr(api, "_validate_password_policy", lambda db, password: None)
     before = _rows(w, "users", username="bob")[0]["password_hash"]
-    assert _refused(lambda: _change(w, w.bob, email="carol@example.com", new_password="Another-Passw0rd!9")) == OWN
+    assert _refused(lambda: _change(w, w.bob, email="carol@example.com", new_password="Another-Passw0rd!9"))[0] == said
+    assert [r["status"] for r in _rows(w, "audit_logs", action="self_account_update")] == ["failure"]
     assert _rows(w, "users", username="bob")[0]["password_hash"] == before
 
 
