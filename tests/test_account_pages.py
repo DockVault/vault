@@ -429,7 +429,7 @@ const GROUP = ['anyone', 'contacts', 'nobody'];
 const choose = async (value) => {
     if (value) GROUP.forEach((v) => { document.getElementById('privacy-groups-' + v).checked = v === value; });
     answers['PUT /account/privacy'] = groups({ group_addable_by: value });
-    click('.privacy-actions .btn-primary');
+    click('#find-me-modal .modal-footer .btn-primary');
     await tick(); await tick();
 };
 const drawn = () => {
@@ -472,12 +472,12 @@ def test_the_groups_choice_is_kept_as_picked_also_when_it_is_the_deployments_def
 answers = { 'GET /account/privacy': groups() };
 await P.openPrivacy();
 const first = drawn();
-click('.privacy-actions .btn-primary');
+click('#find-me-modal .modal-footer .btn-primary');
 await tick();
 const untouched = [sent.length, page().status];
 await choose('nobody');
 const picked = drawn();
-click('.privacy-actions .btn-primary');
+click('#find-me-modal .modal-footer .btn-primary');
 await tick();
 const again = [sent.length, page().status];
 await choose('contacts');

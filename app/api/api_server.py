@@ -20124,7 +20124,8 @@ async def redeem_public_link(
     return {**meta, "message": getattr(link, "message", None) or None, "brand": _brand_name(db), "grant": grant}
 
 
-@app.post("/p/{token}")
+@app.post("/p/{token}", openapi_extra={"requestBody": {"required": True, "content": {
+    "application/x-www-form-urlencoded": {"schema": {"type": "string", "description": "get, or a file's id"}}}}})
 async def download_from_a_terminal(token: str, request: Request, db: Session = Depends(get_db)):
     """PUBLIC: download one file of a public link with one command of curl or wget (app/core/link_terminal.py). The body
     is the word ``get``, for a link of one file, or the id of a file directly in the folder a link is of; a PIN or
@@ -22300,7 +22301,8 @@ async def receiver_complete_upload(
     return await _receiver_finish(token, session_id, request, db)
 
 
-@app.post("/u/{token}")
+@app.post("/u/{token}", openapi_extra={"requestBody": {"required": True, "content": {"multipart/form-data": {
+    "schema": {"type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}}}})
 async def upload_from_a_terminal(token: str, request: Request, db: Session = Depends(get_db)):
     """PUBLIC: send one file, or piped text, to an upload link with one command of curl (app/core/link_terminal.py): a
     form of one part named ``file``; a PIN or password is HTTP Basic's, for the user ``link``. Every check, limit and

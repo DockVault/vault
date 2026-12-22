@@ -208,7 +208,7 @@ def test_nobody_may_add_me_to_a_group_is_kept_as_my_choice_though_it_is_the_defa
     expect(group.get_by_role("radio")).to_have_count(3)
     expect(group.get_by_role("radio", checked=True)).to_have_count(0)
     nobody.check()
-    page.locator("#find-me-modal .privacy-actions .btn-primary").click()
+    page.locator("#find-me-modal .modal-footer .btn-primary").click()
     expect(page.locator("#find-me-modal .privacy-status")).to_have_text("Saved.")
     expect(unchosen).to_be_hidden()
     page.keyboard.press("Escape")

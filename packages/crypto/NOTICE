@@ -1,5 +1,5 @@
 @dockvault/crypto
-Copyright DockVault
+Copyright The DockVault Authors
 
 This package is built from files of the DockVault vault (https://github.com/DockVault/vault). In this package they are
 licensed under the Apache License, Version 2.0, with the agreement of everybody who wrote a part of them. The vault

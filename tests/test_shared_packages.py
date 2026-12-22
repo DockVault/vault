@@ -76,7 +76,7 @@ def test_what_is_published_names_its_version_its_source_and_its_licence(request,
     assert sorted(p.name for p in built.iterdir()) == ["LICENSE", "NOTICE", "README.md", "index.d.ts", "index.js",
                                                        "package.json"]
     assert "Apache License" in (built / "LICENSE").read_text(encoding="utf-8")
-    assert "Copyright DockVault" in (built / "NOTICE").read_text(encoding="utf-8")
+    assert "Copyright The DockVault Authors" in (built / "NOTICE").read_text(encoding="utf-8")
     # Both say where a vulnerability goes: the page bugs names is public.
     assert "/.github/SECURITY.md" in (built / "README.md").read_text(encoding="utf-8")
 
@@ -307,6 +307,8 @@ READS_ITS_BODY = {
     ("api_server.py", "_sign_out_keeps_notices"): ["POST /auth/sign-out"],
     ("sso_router.py", "backchannel_logout"): ["POST /auth/sso/{provider_id}/backchannel-logout"],
     ("profile_photos_router.py", "_body"): ["PUT /account/photo"],
+    ("api_server.py", "download_from_a_terminal"): ["POST /p/{token}"],
+    ("api_server.py", "upload_from_a_terminal"): ["POST /u/{token}"],
     # The bytes of a body the route also declares, for the proof over them.
     ("ecc_router.py", "_raw_body"): [
         "PUT /ecc/vaults/{vault_id}/index-key", "PUT /ecc/vaults/{vault_id}/key-proof",
@@ -347,6 +349,7 @@ BUILDS_ITS_ANSWER = {
     "GET /groups/{group_id}": 'Schemas["GroupDetailAnswer"]',
     "GET /users": 'Schemas["UsersAnswer"]',
     "GET /users/me": 'Schemas["UserResponse"]',
+    "GET /users/{user_id}": 'Schemas["UserResponse"]',
     "PATCH /users/{user_id}": 'Schemas["UserResponse"] | Schemas["UserWithHeldChanges"]',
     "POST /auth/login": 'Schemas["SignInAnswer"]',
     "POST /users/{user_id}/ssh-keys": 'Schemas["SSHKeyResponse"] | Schemas["HeldChange"]',

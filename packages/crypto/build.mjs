@@ -39,7 +39,7 @@ function body(file) {
 
 const HEAD = `// @dockvault/crypto ${vaultVersion()}: the DockVault web app's own cryptography as an ES module.
 // Built from static/js of https://github.com/DockVault/vault at this version; do not edit.
-// Copyright DockVault. Licensed under the Apache License, Version 2.0 (LICENSE).
+// Copyright The DockVault Authors. Licensed under the Apache License, Version 2.0 (LICENSE).
 
 // What the files below take from a page. The platform's crypto: the page's window where there is one, and the global
 // one elsewhere (Node, a worker), looked up at each use.
