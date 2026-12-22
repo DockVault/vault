@@ -173,7 +173,7 @@ def _before(body, first, then):
 
 
 def test_patch_refuses_self_changes_and_asks_before_writing():
-    body = _route(API, '@app.patch("/users/{user_id}", response_model=UserResponse)')
+    body = _route(API, '@app.patch("/users/{user_id}", response_model=UserResponse')
     self_guard = body.index("if is_admin and is_self:")
     for message in ("Cannot change your own role", "Cannot deactivate your own account",
                     "Cannot lock your own account"):
@@ -184,7 +184,7 @@ def test_patch_refuses_self_changes_and_asks_before_writing():
 
 
 def test_put_refuses_self_changes_and_asks_before_writing():
-    body = _route(USER_MGMT, '@router.put("/users/{user_id}", response_model=UserDetailResponse)')
+    body = _route(USER_MGMT, '@router.put("/users/{user_id}", response_model=UserDetailResponse')
     for message in ("Cannot change your own role", "Cannot deactivate your own account"):
         assert body.index(message) < body.index("removes_last_admin(db, user)")
     # The address is written by the credential-change rule, which the route calls.
