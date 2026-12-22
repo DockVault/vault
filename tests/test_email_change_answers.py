@@ -161,6 +161,23 @@ def test_a_taken_and_an_invited_address_are_refused_alike_and_recorded(direct):
     assert _change(w, w.bob, email="new@example.com").email == "new@example.com"
 
 
+@pytest.mark.parametrize("personal, who", [(True, "whoever runs this vault"), (False, "an administrator")])
+def test_a_vault_that_wants_a_code_and_cannot_send_one_says_so_at_once(direct, monkeypatch, personal, who):
+    """The first answer asked for a code that could not come, and only the second said why. Mutations: the first answer
+    as it was; the same helper named under both profiles: caught."""
+    w = direct
+    monkeypatch.setattr(api, "_email_change_requires_verification", lambda db: True)
+    monkeypatch.setattr(P, "is_personal", lambda: personal)
+    said = (400, "Changing your email requires verification with a code sent to the new address, and this vault cannot "
+                 f"send email. Ask {who} to set up its mail server.")
+    assert _refused(lambda: _change(w, w.bob, email="new@example.com")) == said
+    ask = api.EmailChangeRequest(new_email="new@example.com", current_password=PASSWORD)
+    assert _refused(lambda: _as(w, w.bob, api.request_email_change, request=_req(), body=ask)) == said
+    monkeypatch.setattr(api, "_smtp_configured", lambda db: True)
+    status, detail = _refused(lambda: _change(w, w.bob, email="new@example.com"))
+    assert status == 400 and detail.startswith(NEEDS_CODE), "with mail it asks for the code, as before"
+
+
 def test_an_account_has_a_few_tries_whatever_the_address(direct, monkeypatch):
     """Mutations: only a taken address counted (the answer past the limit then tells them apart); the limiter out of
     reach letting a try through: caught."""

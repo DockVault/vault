@@ -184,7 +184,7 @@ def test_request_refused_without_smtp(admin, restore_settings):
         r = c.post("/users/me/request-email-change",
                    json={"new_email": unique("r") + "@example.com", "current_password": u["_password"]})
         assert r.status_code == 400, r.text
-        assert "not configured" in r.json()["detail"].lower()
+        assert "cannot send email" in r.json()["detail"].lower()
     finally:
         admin.delete_user(u["id"])
 

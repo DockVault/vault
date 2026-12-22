@@ -4937,6 +4937,17 @@ def _smtp_configured(db: Session) -> bool:
     return email_send.smtp_configured(db)
 
 
+def _no_code_can_be_sent() -> HTTPException:
+    """The refusal of a change of one's own address that needs a code, on a vault that cannot send one: said at once,
+    with who can help, instead of asking for a code that cannot come. (The web app asks for a code on an answer that
+    says "verification", and shows this sentence, its answer to that too.)"""
+    from app.core import deployment_profile
+    who = "whoever runs this vault" if deployment_profile.is_personal() else "an administrator"
+    return HTTPException(status_code=400, detail=(
+        "Changing your email requires verification with a code sent to the new address, and this vault cannot send "
+        f"email. Ask {who} to set up its mail server."))
+
+
 def _smtp_set_up(db: Session) -> bool:
     """Whether a mail server is set up at all, also when its stored password does not open here. Only the default of
     "a code before an email address changes" asks this: a password that stopped opening must not turn that rule off."""
@@ -13378,6 +13389,8 @@ async def update_own_account(
         # refused so the verification can't be bypassed, before a step-up is asked for: the request for the
         # code asks for it. Clearing the address (new_email is None) has nothing to verify and still goes direct.
         if changing_email and new_email is not None and _email_change_requires_verification(db):
+            if not _smtp_configured(db):
+                raise _no_code_can_be_sent()
             raise HTTPException(
                 status_code=400,
                 detail="Changing your email requires verification. Request a code sent to the new "
@@ -13543,7 +13556,7 @@ async def request_email_change(
     if not _email_change_requires_verification(db):
         raise HTTPException(status_code=400, detail="Email-change verification is not enabled for this deployment.")
     if not _smtp_configured(db):
-        raise HTTPException(status_code=400, detail="Email is not configured, so a verification code cannot be sent.")
+        raise _no_code_can_be_sent()
     # Re-prove the current password before starting the flow (a hijacked live session must not be
     # able to move the account to an attacker's address).
     if not user.password_hash or not await _hash_off_the_loop(
