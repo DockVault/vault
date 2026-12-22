@@ -1,0 +1,207 @@
+// One browser, several tabs, one session: what a tab does when another tab of it signs in.
+//
+// The tabs share the session's cookie, so they share its marker ('authToken' in storage; static/js/app.js). A session
+// that ends leaves every tab on the sign-in screen, and a person who then signs in in one of them has signed in in
+// the browser. So:
+//
+// - a tab on the sign-in screen opens the session by itself, with nothing asked and whatever is typed in its form, at
+//   the place where it was when its own session ended (look, place): a new page opens it, as after a sign-in on it;
+// - a tab still signed in when the same person signs in again elsewhere (a second step finished late, a tab that
+//   slept) takes the new session's marker and carries on, its upload included. The sign-in has ended the session it
+//   replaced, and says so in storage (OVER_KEY), so that the tab can tell it from a sign-in made after a sign-out,
+//   which this tab has to learn of as a sign-out (follows, asked by static/js/session-watch.js).
+//
+// Only ever as the same person. A tab whose session was another account's keeps its sign-in screen and its words, and
+// so does one of a temporary credential: that is another person than the account it was made from, both ways.
+//
+// A tab learns of a sign-in from the storage event, and when it is shown again (a phone may have put it to sleep). A
+// refusal may reach it first, while the other tab's sign-in is still on its way: that tab says when it sends one
+// (sending), and a refused tab waits for it (underWay) before it signs out.
+//
+// What is kept in this tab's sessionStorage after a session has ended (ENDED_KEY): the account's id, the session's,
+// and where the tab was, as ids only: no name of a vault, a folder or a person. It opens nothing and is read once.
+(function () {
+    'use strict';
+
+    const ENDED_KEY = 'dv_ended_as';
+    const OVER_KEY = 'dv_sign_in_over';       // {id, over: [...]}: the sign-in stored now, and those it replaced
+    const OVER_MOST = 8;
+    const UNDER_WAY_MS = 15000;               // a sign-in said to be on its way is waited for this long at most
+    const STORING_MS = 1000;                  // and this long once it is answered, for its tab to store the marker
+
+    let ended = null;                         // { who, sid, place, unsent } of the session that ended in this tab
+    let onSignInScreen = false;               // this page is, or was left by its session on, the sign-in screen
+    let unknown = false;                      // a session ended in this tab and whose is not known any more
+
+    const claimsOf = (marker) => (marker ? _tokenClaims(marker) : null);
+    const running = (claims) => !!(claims && claims.exp && claims.exp * 1000 > Date.now());
+    const samePerson = (a, b) => !!a && !!b && !!a.sub && a.sub === b.sub && a.username === b.username
+        && !a.is_temporary && !b.is_temporary;
+
+    function read(area, key) {
+        try { return JSON.parse(area().getItem(key) || 'null'); } catch (_) { return null; }
+    }
+    const local = () => localStorage;
+    const tab = () => sessionStorage;
+
+    // ---- the tab's own end, and its place ------------------------------------------------------------------------
+
+    // Where the tab stands, for the page that opens the next session: what a reload of it would restore, without
+    // the names, and of the Activity page's address nothing that was typed into its filters.
+    function place() {
+        const nav = getNavState();
+        if (nav && Array.isArray(nav.path)) nav.path = navPathForStorage(nav.path, true);
+        let hash = _hashForSignIn || '';
+        if (!hash && /^#activity/.test(location.hash)) hash = '#activity';
+        return { nav: nav || null, hash };
+    }
+
+    // The session of `marker` is ending in this tab (logout, before it clears anything).
+    function sessionEnded(marker) {
+        onSignInScreen = true;
+        const claims = claimsOf(marker);
+        if (!claims) return;
+        ended = { who: claims.is_temporary ? null : (claims.sub || null), sid: claims.sid || null, place: place() };
+    }
+
+    // For the page that replaces this one (_writeSignedOutKeys: a refusal may clear the tab's storage in between).
+    // Also whether a message half written was lost with it (app.js): the sign-in screen says so, and a tab that opens
+    // by itself may leave that screen before anybody has read it.
+    function write() {
+        if (ended && _endedUnsent) ended.unsent = true;
+        try { if (ended) sessionStorage.setItem(ENDED_KEY, JSON.stringify(ended)); } catch (_) {}
+    }
+
+    // ---- opening the session another tab opened -------------------------------------------------------------------
+
+    // Whether this tab may open the session `marker` names by itself: a person's own, running, and the person whose
+    // session ended here last, if one did. Not the very session this tab has left (a check that went unanswered
+    // signs out one tab alone and leaves the session to the others).
+    function mayOpen(marker) {
+        const claims = claimsOf(marker);
+        if (!running(claims) || claims.is_temporary || !claims.sub) return false;
+        if (!ended) return !unknown;
+        return !!ended.who && ended.who === claims.sub && ended.sid !== claims.sid;
+    }
+
+    const shown = (id) => { const e = document.getElementById(id); return !!e && e.style.display !== 'none'; };
+
+    // Somebody is in the middle of something here that is not signing in to this account: a sign-in under way (its
+    // second step included), an account being made, a reset link being asked for.
+    function occupied() {
+        return _signingIn || _signInsSending > 0 || shown('signup-form') || shown('forgot-form');
+    }
+
+    function look() {
+        let stored = null;
+        try { stored = storage.getItem('authToken'); } catch (_) {}
+        if (!stored) return;
+        if (authToken) {
+            if (stored !== authToken && window.SessionWatch) SessionWatch.takeToldRenewal(stored);
+            return;
+        }
+        if (!onSignInScreen || occupied() || !mayOpen(stored)) return;
+        const to = ended ? ended.place : place();
+        if (_hashForSignIn) to.hash = _hashForSignIn;
+        ended = { who: claimsOf(stored).sub, sid: null, place: to, unsent: !!(ended && ended.unsent) };
+        write();
+        _signingIn = true;                    // a replacement put off by the sign-out does not come between
+        _replaceAfterSignIn();
+    }
+
+    // Now, or once the tab is looked at: what is said in a tab at the back is gone before anybody reads it.
+    function whenSeen(say) {
+        if (document.visibilityState === 'visible') { say(); return; }
+        document.addEventListener('visibilitychange', function seen() {
+            if (document.visibilityState !== 'visible') return;
+            document.removeEventListener('visibilitychange', seen);
+            say();
+        });
+    }
+
+    // The page starts (app.js, after the invitation's and the reset link's own pages). `signedOut`: it replaces a
+    // page on which a session ended. Returns whether it opens the stored session all the same: another tab has
+    // signed the same person in meanwhile. The place is given back only to the person who was there.
+    function atLoad(signedOut, cameBack) {
+        ended = read(tab, ENDED_KEY);
+        if (!ended || typeof ended !== 'object') ended = null;
+        try { sessionStorage.removeItem(ENDED_KEY); } catch (_) {}
+        unknown = signedOut && !ended;
+        const opens = !!authToken && (!signedOut || mayOpen(authToken));
+        if (!opens) { onSignInScreen = true; return false; }
+        const claims = claimsOf(authToken);
+        const theirs = !!ended && !!claims && !claims.is_temporary && ended.who === claims.sub;
+        const to = theirs ? ended.place : null;
+        if (theirs && ended.unsent) whenSeen(() => showToast(MESSAGE_NOT_SENT, 'warning', 15000));
+        ended = null;
+        if (to && !cameBack) {
+            try {
+                if (to.nav && typeof to.nav === 'object' && !getNavState()) saveNavState(to.nav);
+                if (typeof to.hash === 'string' && to.hash[0] === '#' && !location.hash) {
+                    history.replaceState(dvHistoryState(null), '', location.pathname + location.search + to.hash);
+                }
+            } catch (_) { /* the dashboard, then */ }
+        }
+        return true;
+    }
+
+    // ---- a sign-in of this tab ------------------------------------------------------------------------------------
+
+    let channel = null;
+    try {
+        if (typeof BroadcastChannel === 'function') channel = new BroadcastChannel('dockvault-sign-in');
+    } catch (_) { /* the storage event alone, then */ }
+    let until = 0;                            // when to stop waiting for another tab's sign-in
+    const tell = (word) => { try { if (channel) channel.postMessage({ type: word }); } catch (_) {} };
+
+    function sending(on) { tell(on ? 'signing-in' : 'answered'); }
+
+    // Whether another tab of this browser has sent a sign-in that is not over yet.
+    function underWay() { return Date.now() < until; }
+
+    if (channel) {
+        channel.addEventListener('message', (event) => {
+            const word = event && event.data && event.data.type;
+            if (word === 'signing-in') until = Date.now() + UNDER_WAY_MS;
+            else if (word === 'answered' && underWay()) until = Math.min(until, Date.now() + STORING_MS);
+            else if (word === 'signed-in') { until = 0; look(); }
+        });
+    }
+
+    // A sign-in of this tab has opened the session of `marker`: stored for every tab of the browser, with the
+    // sign-ins of the same person it replaced while they were running. That goes first: the other tabs read it as
+    // the marker reaches them.
+    function signedIn(marker) {
+        const before = claimsOf(storage.getItem('authToken'));
+        const now = claimsOf(marker);
+        try {
+            if (running(before) && samePerson(before, now) && before.sign_in_id && now.sign_in_id) {
+                const kept = read(local, OVER_KEY);
+                const earlier = kept && kept.id === before.sign_in_id && Array.isArray(kept.over) ? kept.over : [];
+                localStorage.setItem(OVER_KEY, JSON.stringify(
+                    { id: now.sign_in_id, over: earlier.concat(before.sign_in_id).slice(-OVER_MOST) }));
+            } else {
+                localStorage.removeItem(OVER_KEY);
+            }
+        } catch (_) {}
+        ended = null;
+        try { sessionStorage.removeItem(ENDED_KEY); } catch (_) {}
+        storage.setItem('authToken', marker);
+        tell('signed-in');
+    }
+
+    // Whether the sign-in of `theirs` (claims) was made over that of `mine` while it was running, by the same person.
+    function follows(mine, theirs) {
+        if (!samePerson(mine, theirs) || !mine.sign_in_id || !theirs.sign_in_id) return false;
+        const kept = read(local, OVER_KEY);
+        return !!kept && kept.id === theirs.sign_in_id && Array.isArray(kept.over)
+            && kept.over.includes(mine.sign_in_id);
+    }
+
+    window.SessionTabs = { sessionEnded, write, atLoad, look, sending, underWay, signedIn, follows };
+
+    window.addEventListener('storage', (event) => { if (!event.key || event.key === 'authToken') look(); });
+    window.addEventListener('focus', look);
+    window.addEventListener('pageshow', look);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') look(); });
+})();

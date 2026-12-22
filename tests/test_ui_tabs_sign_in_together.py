@@ -1,0 +1,306 @@
+"""One browser, several tabs, one session: what a sign-in in one tab does in the others (static/js/session-tabs.js).
+
+A session that ends leaves every tab on the sign-in screen. The person signs in in one of them, and the others open by
+themselves as that person, each where it was, with nothing asked. A tab that is signed in when the same person signs in
+again elsewhere carries on, its upload included. Another account, or a temporary credential, opens nobody else's tab.
+"""
+import pytest
+from playwright.sync_api import Page, expect
+
+from _sf_helpers import enroll_totp
+from conftest import page_sign_in, personal, unique
+from test_ui_passkeys import NO_OFFER, _add_first_passkey, _close_account, authenticator  # noqa: F401 -- a fixture
+from test_ui_second_factor import _totp_next
+from test_ui_sso_sign_in import Stand
+
+pytestmark = pytest.mark.ui
+
+# A tab a phone has put to sleep hears nothing of the others until it is shown again.
+SLEEPER = """(() => {
+    const heard = (fn) => function (e) { if (!window.__asleep) return fn.call(this, e); };
+    const add = window.addEventListener.bind(window);
+    window.addEventListener = (type, fn, how) => add(type, type === 'storage' ? heard(fn) : fn, how);
+    const on = BroadcastChannel.prototype.addEventListener;
+    BroadcastChannel.prototype.addEventListener = function (type, fn, how) {
+        return on.call(this, type, heard(fn), how); };
+})()"""
+WAKE = """() => { window.__asleep = false; document.dispatchEvent(new Event('visibilitychange')); }"""
+
+
+@pytest.fixture
+def ana(admin):
+    user = admin.create_user(role="user")
+    yield user
+    admin.delete_user(user["id"])
+
+
+@pytest.fixture
+def errors(page: Page):
+    seen = []
+    page.context.on("page", lambda p: p.on("pageerror", lambda e: seen.append(str(e))))
+    page.on("pageerror", lambda e: seen.append(str(e)))
+    return seen
+
+
+def _submit(page: Page, user):
+    page.fill("#username", user["_username"])
+    page.fill("#password", user["_password"])
+    page.click("#login-form button[type=submit]")
+
+
+def _in(page: Page, user=None):
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=20000)
+    expect(page.locator("#login-screen")).to_be_hidden()
+    if user:
+        page.wait_for_function("(who) => currentUser && currentUser.username === who", arg=user["_username"],
+                               timeout=10000)
+
+
+def _out(page: Page):
+    expect(page.locator("#login-form")).to_be_visible(timeout=20000)
+
+
+def _sign_in(page: Page, user):
+    page.goto("/")
+    _out(page)
+    _submit(page, user)
+    _in(page, user)
+
+
+def _another(page: Page, *scripts) -> Page:
+    """A second tab of the same browser, on the session the browser holds."""
+    tab = page.context.new_page()
+    for script in scripts:
+        tab.add_init_script(script)
+    tab.goto("/")
+    return tab
+
+
+def _sign_out(page: Page):
+    page.click("#profile-btn")
+    page.click("#dropdown-logout-btn")
+
+
+def _settled(page: Page):
+    """The page that replaces a signed-out one has come, and is on the sign-in screen."""
+    page.wait_for_function("() => typeof _pageEnded !== 'undefined' && !_pageEnded && !authToken "
+                           "&& document.readyState === 'complete'", timeout=20000)
+    _out(page)
+
+
+def _marker(page: Page):
+    return page.evaluate("() => authToken")
+
+
+def _vault_with_a_folder(admin, user):
+    client = admin.clone_anonymous()
+    client.login(user["_username"], user["_password"])
+    vault = client.create_vault(name=unique("tabs"))
+    folder = client.post(f"/vaults/{vault['id']}/folders", json={"name": "Contracts"}).json()["folder"]
+    inner = client.post(f"/vaults/{vault['id']}/folders",
+                        json={"name": "Signed ones", "parent_folder_id": folder["id"]}).json()["folder"]
+    return vault, folder, inner
+
+
+def test_the_other_tabs_open_by_themselves_where_they_were(page: Page, admin, ana, errors):
+    vault, folder, inner = _vault_with_a_folder(admin, ana)
+    _sign_in(page, ana)
+    deep, typed = _another(page), _another(page)
+    _in(deep, ana)
+    _in(typed, ana)
+    deep.evaluate("(id) => openVault(id)", vault["id"])
+    for one in (folder, inner):
+        deep.evaluate("([id, name]) => openFolder(id, name)", [one["id"], one["name"]])
+        deep.wait_for_function("(id) => String(state.currentFolderId) === id", arg=one["id"], timeout=10000)
+
+    _sign_out(page)
+    for tab in (page, deep, typed):
+        _settled(tab)
+    kept = deep.evaluate("() => sessionStorage.getItem('dv_ended_as')")
+    assert kept is None or vault["name"] not in kept and "Contracts" not in kept
+    typed.fill("#username", "somebody")
+    typed.fill("#password", "half a pass")
+
+    _submit(page, ana)
+    for tab in (page, deep, typed):
+        _in(tab, ana)
+    assert _marker(page) == _marker(deep) == _marker(typed)
+    # The place, and the names of the folders that lead to it, which were not kept.
+    deep.wait_for_function("(id) => String(state.currentFolderId) === id", arg=inner["id"], timeout=10000)
+    expect(deep.locator("#vault-view-section")).to_be_visible()
+    expect(deep.locator("#vault-breadcrumb .breadcrumb-item")).to_have_text(["Root", "Contracts", "Signed ones"],
+                                                                            timeout=10000)
+    page.wait_for_timeout(2000)                              # nobody is thrown out a moment later
+    for tab in (page, deep, typed):
+        _in(tab, ana)
+        assert tab.evaluate("async () => (await fetch('/users/me', {headers: authHeaders(authToken)})).status") == 200
+    assert errors == []
+
+
+@pytest.mark.parametrize("slept", ["on the sign-in screen", "signed in"])
+def test_a_tab_that_slept_opens_when_it_wakes(page: Page, ana, errors, slept):
+    _sign_in(page, ana)
+    tab = _another(page, SLEEPER)
+    _in(tab, ana)
+    if slept == "signed in":
+        tab.evaluate("() => { window.__asleep = true; }")
+    _sign_out(page)
+    _settled(page)
+    if slept == "on the sign-in screen":
+        _settled(tab)
+        tab.evaluate("() => { window.__asleep = true; }")
+    _submit(page, ana)
+    _in(page, ana)
+    page.wait_for_timeout(1000)
+    if slept == "on the sign-in screen":
+        _out(tab)
+    tab.evaluate(WAKE)
+    if slept == "signed in":                                  # its own session is over: the next thing it asks says so
+        tab.evaluate("() => { apiRequest('/users/me').catch(() => {}); }")
+    tab.wait_for_function("(mine) => typeof authToken !== 'undefined' && authToken === mine", arg=_marker(page),
+                          timeout=20000)
+    _in(tab, ana)
+    _in(page, ana)
+    assert errors == []
+
+
+def _slow_upload(tab: Page, vault, mib=30):
+    """An upload under way in ``tab``: every part takes a moment to be sent."""
+    def part(route):
+        tab.wait_for_timeout(500)
+        route.continue_()
+    tab.route("**/uploads/*/chunks/*", part)
+    tab.evaluate("(id) => openVault(id)", vault["id"])
+    tab.wait_for_function("(id) => state.currentVault && state.currentVault.id === id", arg=vault["id"], timeout=10000)
+    tab.evaluate("""(mib) => {
+        const file = new File([new Uint8Array(mib * 1024 * 1024)], 'film.bin');
+        uploadManager.enqueueNamed([{ file, name: file.name }]);
+    }""", mib)
+    tab.wait_for_function("() => [...uploadManager.items.values()].some((it) => it.received && it.received.size >= 1)",
+                          timeout=20000)
+
+
+def test_the_same_person_s_second_sign_in_takes_no_tab_and_no_upload_away(page: Page, admin, ana, errors):
+    """The second step of a sign-in begun in one tab is finished after another tab has signed in."""
+    client = admin.clone_anonymous()
+    client.login(ana["_username"], ana["_password"])
+    vault = client.create_vault(name=unique("upload"))
+    secret, codes = enroll_totp(ana, client)
+    page.goto("/")
+    _out(page)
+    late = _another(page)
+    _out(late)
+    _submit(late, ana)
+    expect(late.locator("#sf-code-input")).to_be_visible(timeout=10000)
+    _submit(page, ana)
+    page.fill("#sf-code-input", _totp_next(secret))
+    page.click("#login-second-factor button")
+    _in(page, ana)
+    expect(late.locator("#sf-code-input")).to_be_visible()     # what is under way there is left alone
+    _slow_upload(page, vault)
+    before = _marker(page)
+
+    late.get_by_role("button", name="Use a recovery code instead").click()
+    late.fill("#sf-code-input", codes[0])
+    late.click("#login-second-factor button")
+    _in(late, ana)
+    page.wait_for_function("(old) => authToken && authToken !== old", arg=before, timeout=15000)
+    assert _marker(page) == _marker(late)
+    page.wait_for_function("() => { const all = [...uploadManager.items.values()]; "
+                           "return !all.length || all.every((it) => it.status === 'done'); }", timeout=60000)
+    names = page.evaluate("async (id) => { const l = await apiRequest(`/vaults/${id}/files`); "
+                          "return (Array.isArray(l) ? l : l.items || l.files).map((f) => f.name || f.filename); }",
+                          vault["id"])
+    assert "film.bin" in names
+    _in(page, ana)
+    _in(late, ana)
+    assert errors == []
+
+
+def test_a_provider_s_sign_in_opens_the_other_tabs_too(page: Page, base_url, ana, errors):
+    _sign_in(page, ana)
+    tab = _another(page)
+    _in(tab, ana)
+    _sign_out(page)
+    _settled(page)
+    _settled(tab)
+    stand = Stand(page, base_url)
+    stand.finish_answer = lambda: (200, page_sign_in(page, ana))
+    page.goto("/")
+    page.locator("#sso-sign-in .sso-sign-in-btn").first.click()
+    _in(page, ana)
+    _in(tab, ana)
+    assert _marker(page) == _marker(tab)
+    assert errors == []
+
+
+@pytest.mark.only_browser("chromium")
+def test_a_passkey_opens_the_other_tabs_too(page: Page, ana, authenticator, errors):  # noqa: F811
+    page.add_init_script(NO_OFFER)
+    _sign_in(page, ana)
+    _add_first_passkey(page, ana["_password"], "This computer")
+    _close_account(page)
+    tab = _another(page, NO_OFFER)
+    _in(tab, ana)
+    _sign_out(page)
+    _settled(page)
+    _settled(tab)
+    page.click("#passkey-sign-in-btn")
+    _in(page, ana)
+    _in(tab, ana)
+    assert _marker(page) == _marker(tab)
+    assert errors == []
+
+
+def test_another_account_opens_nobody_else_s_tab(page: Page, admin, ana, errors):
+    ben = admin.create_user(role="user")
+    try:
+        _sign_in(page, ana)
+        tab = _another(page)
+        _in(tab, ana)
+        _sign_out(page)
+        _settled(page)
+        _settled(tab)
+        _submit(page, ben)
+        _in(page, ben)
+        tab.wait_for_timeout(2500)
+        _out(tab)
+        assert _marker(tab) is None
+        # Ana signs in there: Ben's tab is signed out, and says why, and does not open as Ana by itself.
+        _submit(tab, ana)
+        _in(tab, ana)
+        page.evaluate("() => { if (authToken) apiRequest('/users/me').catch(() => {}); }")
+        _settled(page)
+        page.wait_for_timeout(2500)
+        _out(page)
+        _in(tab, ana)
+    finally:
+        admin.delete_user(ben["id"])
+    assert errors == []
+
+
+def test_a_temporary_credential_is_another_person(page: Page, admin, ana, errors):
+    if personal():
+        pytest.skip("a personal deployment gives out no temporary credentials")
+    client = admin.clone_anonymous()
+    client.login(ana["_username"], ana["_password"])
+    made = client.post("/auth/temp-credentials", json={"note": unique("tabs")})
+    assert made.status_code == 200, made.text
+    guest = {"_username": made.json()["temp_username"], "_password": made.json()["credential"]}
+    _sign_in(page, ana)
+    tab = _another(page)
+    _in(tab, ana)
+    _sign_out(page)
+    _settled(page)
+    _settled(tab)
+    _submit(page, guest)
+    _in(page)
+    tab.wait_for_timeout(2500)
+    _out(tab)
+    _submit(tab, ana)                                          # and the other way round
+    _in(tab, ana)
+    page.evaluate("() => { if (authToken) apiRequest('/users/me').catch(() => {}); }")
+    _settled(page)
+    page.wait_for_timeout(2500)
+    _out(page)
+    assert errors == []

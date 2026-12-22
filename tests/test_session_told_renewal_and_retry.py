@@ -519,3 +519,25 @@ out(results);
 """)
     assert out == {"someone_else_held": False, "someone_else_after_the_renewal": False,
                    "its_own_renewal": True, "holds_the_renewal": True}
+
+
+@pytest.mark.parametrize("arrives, held", [(True, "again"), (False, None)],
+                         ids=["the other tab stores it", "nothing comes of it"])
+def test_a_refusal_that_overtakes_another_tab_s_sign_in_waits_for_it(arrives, held):
+    """The same person signs in again in another tab: the server ends the session this tab holds before that tab has
+    the answer, so a refusal can be here before the new marker is stored."""
+    out = _node(f"""
+const signed = (id, name) => token({{ ...person, sign_in_id: id }}, name);
+const one = signed('one', 'one'), again = signed('two', 'again');
+authToken = one; store.set('authToken', one);
+let waits = 3;
+globalThis.SessionTabs = {{ underWay: () => waits > 0,
+    follows: (a, b) => a.sign_in_id === 'one' && b.sign_in_id === 'two' }};
+// Each wait is one look later; the third look finds what the other tab stored.
+globalThis.setTimeout = (fn, ms) => {{ if (ms !== 100) return 0; waits -= 1;
+    if (!waits && {json.dumps(arrives)}) store.set('authToken', again);
+    setImmediate(fn); return 0; }};
+const carried = await SessionWatch.carriesOn(one);
+out({{ carried, waits, held: authToken === again ? 'again' : null }});
+""")
+    assert out == {"carried": arrives, "waits": 0, "held": held}

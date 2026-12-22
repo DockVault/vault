@@ -1096,8 +1096,8 @@ function _whySessionEnded(response) {
 
 // Whether a request sent with `sentToken`, while `sentEnded` sessions had ended on the page, and refused for it, is sent
 // once more with the token the tab holds now: only when no session has ended on the page since it was sent, and that
-// token renews the sign-in of `sentToken` (SessionWatch.renews). A token of a sign-in made since, of another person
-// or the same, is never sent a request of the session before it.
+// token carries the sign-in of `sentToken` on (SessionWatch.renews). A token of a sign-in made after a sign-out, of
+// another person or the same, is never sent a request of the session before it.
 function _mayResendWith(sentToken, sentEnded) {
     return sentEnded === _sessionsEnded && !!sentToken && !!authToken && authToken !== sentToken
         && !!window.SessionWatch && typeof SessionWatch.renews === 'function' && SessionWatch.renews(sentToken, authToken);
@@ -2451,8 +2451,8 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         const loginForm = document.getElementById('login-form');
         if (loginForm) loginForm.reset();
 
-        // Store token with storage helper (handles private mode)
-        storage.setItem('authToken', authToken);
+        // Stored for every tab of the browser (static/js/session-tabs.js).
+        _keepSignIn(authToken);
         
         // FIXED: Use user data from login response (login endpoint returns user object), as this page acts with it
         // (the surface that serves the page, asked when it loaded). A session ended meanwhile (a sign-out in
@@ -3335,7 +3335,7 @@ async function finishSecondFactorLogin(accessToken) {
     authToken = accessToken;
     isScopedTemp = false;
     sessionAccess = null;
-    try { storage.setItem('authToken', accessToken); storage.setItem('isScopedTemp', ''); } catch (_) {}
+    try { _keepSignIn(accessToken); storage.setItem('isScopedTemp', ''); } catch (_) {}
     // On a page that has ended a session, a new page opens the session just stored (see the sign-in above), with its
     // account stored beside it, as the password sign-in stores it (the new page also verifies a token stored alone).
     if (_pageEnded) {
@@ -4206,11 +4206,12 @@ function _endServerSession(token, alsoAfter, asked, why) {
     return over;
 }
 
-// A sign-out's answer removes the session cookie from the browser, by its name. Arriving after a sign-in's answer it
-// would take the new session out of the browser. So a sign-in (_signInFetch) waits for the sign-outs on their way, at
-// most SIGN_IN_WAIT_MS, and then stops them, so that they remove nothing: the sign-in itself ends the session the
-// browser still holds. One stopped is sent again once the sign-in is over (the server was not the one to fail it),
-// naming its session, and is refused if the browser holds another by then. No sign-out is sent while a sign-in is.
+// A sign-out's answer removes its session's cookie from the browser, and never one a sign-in has set since: the
+// server puts that under another name (app/core/session_cookie.py), whichever tab signs in and whatever arrives late.
+// Within a page the two are kept in order all the same. A sign-in (_signInFetch) waits for the sign-outs on their way,
+// at most SIGN_IN_WAIT_MS, and then stops them: the sign-in itself ends the session the browser still holds. One
+// stopped is sent again once the sign-in is over (the server was not the one to fail it), naming its session, and is
+// refused if the browser holds another by then. No sign-out is sent while a sign-in is.
 const SIGN_IN_WAIT_MS = 3000;
 const _signOutCalls = new Set();     // what stops each sign-out on its way
 let _signInsSending = 0;
@@ -4227,11 +4228,20 @@ async function _signInFetch(url, init) {
     while (_signOutCalls.size && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
     _signOutCalls.forEach((stop) => stop.abort());
     _signInsSending += 1;
+    if (window.SessionTabs) SessionTabs.sending(true);
     try {
         return await fetch(url, init);
     } finally {
         _signInsSending -= 1;
+        if (window.SessionTabs) SessionTabs.sending(false);
     }
+}
+
+// The session a sign-in on this page has opened, stored for the browser: its other tabs open it by themselves, or
+// carry on with it (static/js/session-tabs.js).
+function _keepSignIn(marker) {
+    if (window.SessionTabs) SessionTabs.signedIn(marker);
+    else storage.setItem('authToken', marker);
 }
 
 function _sendSignOut(token) {
@@ -4441,7 +4451,8 @@ function _sessionOf(token) {
 //   page never shows anything but the sign-in screen again (_pageEnded, showScreen): a sign-in on it stores the new
 //   session and a new page opens it (_replaceAfterSignIn).
 // - The tab's own session has ended: its new page shows the sign-in screen once, whatever this browser's storage
-//   holds (a session another tab signed in to meanwhile is that tab's and is left alone). The key that says so
+//   holds, unless another tab has signed the same person in meanwhile (static/js/session-tabs.js); another account's
+//   session, or a temporary credential's, is left alone. The key that says so
 //   (SIGNED_OUT_REASON_KEY, one-shot, this tab's sessionStorage) also holds the reason to show there, if any.
 // - The page is replaced once the session's sign-out is over (_endServerSession: answered for good, given up when the
 //   token runs out, or at the latest SIGN_OUT_REPLACE_CAP_MS after it was sent); until then it is sent again as
@@ -4620,6 +4631,7 @@ function _writeSignedOutKeys() {
         if (_endedTold) sessionStorage.setItem(SIGNED_OUT_TOLD_KEY, '1');
         else sessionStorage.removeItem(SIGNED_OUT_TOLD_KEY);
     } catch (_) {}
+    if (window.SessionTabs) SessionTabs.write();
     const note = { c: _reasonCode(_endedReason), t: _endedTold };
     if (_endedUnsent) note.u = true;
     try { window.name = SIGNED_OUT_NAME + JSON.stringify(note); } catch (_) {}
@@ -4676,6 +4688,7 @@ window.addEventListener('online', () => { if (_replaceAttempt) _replaceAttempt()
 function _signInEnded(message) {
     if (!_signingIn) return;
     _signingIn = false;
+    if (window.SessionTabs) setTimeout(() => SessionTabs.look(), 0);   // another tab may have signed in meanwhile
     if (!_replaceAttempt) return;
     if (message) { _endedReason = String(message); _endedUnsent = false; }
     if (!_replaceWhenSignInEnds) return;
@@ -4736,6 +4749,7 @@ function _signOutAskedFor(how) {
 // shown on the sign-in screen of the page that replaces this one.
 function logout(how, reason) {
     const asked = _signOutAskedFor(how);
+    if (window.SessionTabs) SessionTabs.sessionEnded(authToken);    // whose it was and where, before it is cleared
     _sessionsEnded += 1;      // answers to calls made until now are dropped (apiRequest)
     // The next person's sign-in on this page holds its token here until the page goes (the wait for /users/me after
     // a second factor, the moment before the replacement unloads it): no tail of this session may sign it out.
@@ -22082,6 +22096,27 @@ function openAccountFromHash() {
     return true;
 }
 
+// The names of the folders a restored place leads through, when it was kept without them (static/js/session-tabs.js):
+// read from the lists of the folders above. A zero-knowledge vault's stay a placeholder, as after any reload.
+async function _nameRestoredFolders() {
+    const vault = state.currentVault, path = state.currentPath;
+    if (!vault || vault.type === 'zero_knowledge' || path.every((folder) => folder.name)) return;
+    const headers = vault.has_password && state.vaultPassword ? { 'X-Vault-Password': state.vaultPassword } : {};
+    let above = null;
+    for (const folder of path) {
+        try {
+            const listed = await apiRequest(`/vaults/${vault.id}/files${above ? `?folder_id=${above}` : ''}`,
+                { headers: { ...headers }, silent: true });
+            const items = Array.isArray(listed) ? listed : ((listed && (listed.items || listed.files)) || []);
+            const found = items.find((item) => String(item.id) === String(folder.id));
+            if (found) folder.name = found.name;
+        } catch (_) { return; }                    // the placeholder stays
+        if (state.currentVault !== vault || state.currentPath !== path) return;
+        above = folder.id;
+    }
+    updateBreadcrumb();
+}
+
 // Restore the saved view on app load. Returns true if it handled navigation.
 async function restoreLastView() {
     const nav = getNavState();
@@ -22102,6 +22137,7 @@ async function restoreLastView() {
             state.currentPath = Array.isArray(nav.path) ? nav.path : [];
             await loadVaultFiles();
             updateBreadcrumb();
+            await _nameRestoredFolders();
             // openVault above reset dv_nav to root; re-persist the restored depth so a second
             // refresh lands in the same folder rather than silently at the vault root. Names stay
             // stripped for a zero-knowledge vault (saveNavState routes through navPathForStorage).
@@ -22799,8 +22835,20 @@ const uploadManager = {
         const ask = () => { if (this._stale(run)) throw this._signedOutError(); };
         ask();
         const signal = run._abort ? run._abort.signal : undefined;
-        return _fetchWhenFree(url, signal ? { ...(opts || {}), signal } : (opts || {}),
-            () => { ask(); return !wanted || wanted(); });
+        let sent = signal ? { ...(opts || {}), signal } : (opts || {});
+        const sentToken = authToken;
+        const send = () => _fetchWhenFree(url, sent, () => { ask(); return !wanted || wanted(); });
+        return send().then(async (resp) => {
+            // Refused for a session another tab has replaced since with the same person's (renewed, or signed in
+            // again): sent once more with that one, so that the upload goes on. The body is a slice, sent afresh.
+            if (resp.status !== 401 || !sentToken || !window.SessionWatch || !SessionWatch.carriesOn
+                || !(await SessionWatch.carriesOn(sentToken))) return resp;
+            ask();
+            if (wanted && !wanted()) return resp;
+            const { 'X-DV-Session': _spent, Authorization: _too, ...headers } = sent.headers || {};
+            sent = { ...sent, headers: { ...headers, ...authHeaders(authToken) } };
+            return send();
+        });
     },
 
     // A request that belongs to no upload RUN -- the tray's own refresh -- still belongs to an
@@ -29295,9 +29343,12 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
     }
 
-    // This tab's own session has just ended: the sign-in screen, once, whatever this browser's storage holds. A
-    // session another tab stored meanwhile is that tab's; it is left in storage, and this page does not open it.
-    if (signedOutNote !== null) {
+    // This tab's own session has just ended: the sign-in screen, once, whatever this browser's storage holds. Only a
+    // session another tab has opened for the same person meanwhile is opened, where this tab was; anybody else's is
+    // left in storage (static/js/session-tabs.js).
+    const opensStored = window.SessionTabs ? SessionTabs.atLoad(signedOutNote !== null, ssoBack !== null)
+        : signedOutNote === null;
+    if (signedOutNote !== null && !opensStored) {
         authToken = null;
         currentUser = null;
         userPermissions = [];

@@ -48,7 +48,8 @@ from _account_change_helpers import signed_in
 from _sf_helpers import enroll_totp
 from _sign_out_helpers import TabSession, expired_copy, session_cookie, session_row, tab_session
 from _ui_hand_over import (expect_reason, expect_reason_once, in_the_background, mark_old, replaced,
-                           sign_in_on_the_tab, sign_out, still_old, tour_check_answered, wait_replaced)
+                           sign_in_on_the_tab, sign_out, still_old, tour_check_answered, wait_new_page,
+                           wait_replaced)
 from conftest import BASE_URL, page_sign_in
 
 pytestmark = pytest.mark.ui
@@ -260,19 +261,21 @@ def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page:
 SAVED_SINCE = "() => zkUploadStore.get('saved-since').then((r) => !!r)"
 
 
-def test_a_tab_told_late_leaves_the_session_stored_since_by_another_tab(page: Page, ana):
+def test_a_tab_told_late_opens_the_session_its_person_stored_since_in_another_tab(page: Page, ana):
     """A tab the browser froze in the background is told of a sign-out when it wakes, and the person may have
     signed in again in another tab since: the session then stored for this browser is that new one. The told tab
-    signs out (it held the ended session) and leaves the stored one where it is, so the other tab's next load still
-    finds it, and the zero-knowledge uploads saved in this browser (which every tab shares), now that session's, so
-    they can be resumed. The page that replaces the told tab shows the sign-in screen once, saying why, and does not
-    open that stored session; the tab's next load does. A full sign-out of the session stored still empties that
-    store (the control)."""
+    signs out (it held the ended session) and leaves the stored one where it is, and the zero-knowledge uploads saved
+    in this browser (which every tab shares), now that session's, so they can be resumed. The page that replaces the
+    told tab opens that session by itself, as it is the same person's (another account's it leaves alone:
+    tests/test_ui_tabs_sign_in_together.py). A full sign-out of the session stored still empties that store (the
+    control)."""
     # Frozen, it hears nothing from the server either: its live socket opens and says nothing (a server that closes it
     # for the ended session would tell the tab before the message does).
     page.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)
     sign_in_on_the_tab(page, ana)
     token = tab_session(page)
+    # A read of the page's loading that met the session ended below would sign the tab out before the message does.
+    page.wait_for_load_state("networkidle")
     sent = []
     page.context.on("request", lambda r: _is_sign_out(r) and sent.append(r))
     # Signed in again since, in another tab, which stored its session for this browser and saved an upload.
@@ -289,22 +292,13 @@ def test_a_tab_told_late_leaves_the_session_stored_since_by_another_tab(page: Pa
     mark_old(page)
     page.evaluate("(tail) => new BroadcastChannel('dockvault-sign-out').postMessage({ type: 'signed-out', token: tail })",
                   token.marker[-24:])
-    # Replaced: the new page shows the sign-in screen once, saying why, and leaves the session stored since where the
-    # told tab left it, without opening it.
-    wait_replaced(page)
-    assert page.evaluate("() => authToken") is None
-    expect_reason(page, TOLD)
-    page.wait_for_timeout(1000)                          # the moment in which the stored session would be opened
-    expect(page.locator("#dashboard-screen")).to_be_hidden()
-    assert page.evaluate("() => authToken") is None
+    # Replaced: the new page opens the session stored since.
+    wait_new_page(page)
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    assert page.evaluate("() => authToken") == newer
     assert page.evaluate("() => localStorage.getItem('authToken')") == newer
     assert sent == [], "a tab told of the sign-out sent one of its own"
     assert _refused(since) == 200 and session_row(since.token) == "t|f", "the session stored since was ended"
-    assert page.evaluate(SAVED_SINCE) is True, "the uploads saved by the session stored since were wiped"
-    # The tab's next load finds the session stored since, as the other tab's would.
-    page.reload()
-    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    assert page.evaluate("() => authToken") == newer
     assert page.evaluate(SAVED_SINCE) is True, "the uploads saved by the session stored since were wiped"
     # The control: a full sign-out of the session stored (here this tab holds it) empties the store, as it always did.
     with replaced(page):
@@ -318,8 +312,7 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
     with the ended token once the person has signed in again in the first tab. The server refuses it without
     Clear-Site-Data (which a browser applies to the whole origin, in every tab), and the tab signs out without
     touching what is stored for the browser: the session signed in since, the uploads it saved, the look. The page
-    that replaces it shows the sign-in screen once, saying why, and does not open the session signed in since, which
-    stays signed in in the first tab."""
+    that replaces it opens the session signed in since, the same person's, which stays signed in in the first tab."""
     sign_in_on_the_tab(page, ana)
     token = tab_session(page)
     late = page.context.new_page()
@@ -364,14 +357,11 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
         late.evaluate("() => { window.testAsks = true; apiRequest('/users/me').catch(() => {}); }")
     assert answered.value.status == 401
     assert "clear-site-data" not in answered.value.all_headers(), answered.value.all_headers()
-    # The tab signs out of the ended session and is replaced by a page that shows the sign-in screen once, saying
-    # why, without opening the session stored since: the refusal took nothing of what is stored for the browser.
-    wait_replaced(late)
-    assert late.evaluate("() => authToken") is None
-    expect_reason(late, SESSION_ENDED)
-    late.wait_for_timeout(1000)                          # the moment in which the stored session would be opened
-    expect(late.locator("#dashboard-screen")).to_be_hidden()
-    assert late.evaluate("() => authToken") is None
+    # The tab signs out of the ended session and is replaced by a page that opens the session stored since: the
+    # refusal took nothing of what is stored for the browser.
+    wait_new_page(late)
+    expect(late.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    assert late.evaluate("() => authToken") == newer
     assert page.evaluate("() => [localStorage.getItem('authToken'), localStorage.getItem('theme'), "
                          "localStorage.getItem('accent')]") == [newer, "dark", "teal"]
     assert page.evaluate(SAVED_SINCE) is True, "the uploads saved by the session signed in since were wiped"
@@ -379,10 +369,6 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
     expect(page.locator("#dashboard-screen")).to_be_visible()
     assert still_old(page), "the tab signed in since was replaced"
     assert page.evaluate("() => authToken") == newer and _refused(since) == 200
-    # Shown once: the next load of the tab never told finds the session signed in since, and so does the first tab's.
-    late.reload()
-    expect(late.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    assert late.evaluate("() => authToken") == newer
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     assert page.evaluate("() => authToken") == newer and _refused(since) == 200

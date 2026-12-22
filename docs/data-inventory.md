@@ -509,15 +509,22 @@ link.
 
 The web app keeps the sign-in token in a cookie that no script on the page can read (httpOnly,
 SameSite=Strict, for the vault's own host only: `__Host-dv_session`, Secure, over HTTPS; `dv_session` over
-plain HTTP; with `_<port>` after it when the vault's address names a port). It keeps the session's marker
+plain HTTP; with `_<port>` after it when the vault's address names a port, and with `_b` at the end when the
+sign-in before it had the name without). While someone signs in through an identity provider, a second
+cookie of the same kind (`dv_sign_in`, `__Host-Http-dv_sign_in` over HTTPS, SameSite=Lax, 15 minutes) holds
+a random value that ties the sign-in to this browser; it names nobody. The page keeps the session's marker
 (whom the session is for, when it began and ends, an id for it; nothing secret) and the signed-in account's
 basic details in the browser's local storage (session storage in a private window), the tab's vault unlock
 state in session storage, and
 display choices (theme, skin, layout; and a copy of the table sorts and the density the account keeps, see
 `user_preferences`). While a renewal the vault refused during a call runs the session to its end, it also
 keeps the vault's sentence for that refusal and the last 24 characters of the session's marker, so that a tab opened
-in those seconds does not offer to stay signed in. Signing out removes the cookie, the marker, the account details,
-that refusal and the unlock state. The browser keeps the cookie up to 24 hours after the session's end, where it
+in those seconds does not offer to stay signed in. After a session has ended, the tab's session storage keeps, for
+the page that shows the sign-in screen, the account's id, the session's id and where the tab was, as ids without any
+name, so that the tab can open there when the same person signs in again in any tab; it is read once and removed.
+When the same person signs in over a running session, local storage keeps the ids of the sign-ins that one replaced
+(at most eight), until another sign-in. Signing out removes the cookie, the marker, the account details, that refusal
+and the unlock state. The browser keeps the cookie up to 24 hours after the session's end, where it
 opens nothing. **New in 0.34.0:** it also ends the session on the server at once (its row in
 `active_sessions` is marked ended, and its token is refused everywhere from then on), and signs out the
 other tabs of the same browser that hold the same token; before, a session signed out of in the web app
@@ -1288,13 +1295,17 @@ Chats and each person's main vault:
 
 The web app's session in a cookie:
 
-- The browser (see [The browser](#the-browser)): the web app's sign-in token is kept in a cookie that no script on
-  the page can read (httpOnly, SameSite=Strict, for the vault's own host only), named `__Host-dv_session` and Secure
-  over HTTPS and `dv_session` over plain HTTP, with `_<port>` after it when the vault's address names a port. The
-  browser's local storage keeps the session's marker in the token's place: whom the session is for, when it began
-  and ends, and an id for it; nothing that signs in. A page that finds a token stored by an earlier release ends
-  that session on the server and drops it. Nothing new is stored on the server: the session is the same row of
-  `active_sessions`. Scripts and other API clients receive and send the token as before.
+- The browser (see [The browser](#the-browser)): the web app's sign-in token is kept in a cookie that no
+  script on the page can read (httpOnly, SameSite=Strict, for the vault's own host only), named
+  `__Host-dv_session` and Secure over HTTPS and `dv_session` over plain HTTP, with `_<port>` after it when
+  the vault's address names a port, and `_b` at the end when the sign-in before it had the name without. The
+  browser's local storage keeps the session's marker in the token's place: whom the session is for, when it
+  began and ends, and an id for it; nothing that signs in. A page that finds a token stored by an earlier
+  release ends that session on the server and drops it. Nothing new is stored on the server: the session is
+  the same row of `active_sessions`. Scripts and other API clients receive and send the token as before.
+- A cookie for a sign-in through an identity provider (`dv_sign_in`, 15 minutes): a random value whose SHA-256 hash
+  stands in the sign-in's short record in Redis and in its one-time code's, and goes with them.
+- What a tab keeps between two sessions to open where it was: ids only, in the tab's own storage, read once.
 
 The mail server's password:
 

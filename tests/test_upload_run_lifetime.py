@@ -234,7 +234,12 @@ def test_the_gate_and_the_controller_are_the_only_way_the_manager_reaches_the_ne
     assert "_fetchWhenFree(" in strip_comments(_method(js, "_send(it, url, opts, onBehalfOf, wanted) {"))
     send = strip_comments(_method(js, "_send(it, url, opts, onBehalfOf, wanted) {"))
     assert "const ask = () => { if (this._stale(run)) throw this._signedOutError(); };" in send
-    assert send.index("        ask();") < send.index("return _fetchWhenFree(")
+    assert send.index("        ask();") < send.index("_fetchWhenFree(") < send.index("return send()")
+    # A request refused for a session another tab has replaced is sent once more, through the gate again.
+    resent = send[send.index("SessionWatch.carriesOn(sentToken)"):]
+    gone = resent.index("if (wanted && !wanted()) return resp;")
+    assert resent.index("            ask();") < gone < resent.index("send()")
+    assert send.count("send()") == 2
     assert "() => { ask(); return !wanted || wanted(); });" in send
     reset = strip_comments(_method(js, "reset() {"))
     assert reset.index("this._epoch = (this._epoch || 0) + 1;") < reset.index("ctl.abort()") < reset.index("this.items.clear()")

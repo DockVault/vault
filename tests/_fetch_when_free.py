@@ -1,5 +1,6 @@
 """The web app's own ``_fetchWhenFree`` (static/js/app.js), for the Node harnesses that lift the code that calls it: a
-request sent again while the server answers busy. ``with_it`` puts it before a harness that uses it."""
+request sent again while the server answers busy. ``with_it`` puts it before a harness that uses it, with nobody signed
+in: an upload's request notes the page's session as it goes out, and a harness that needs one sets its own."""
 import re
 from pathlib import Path
 
@@ -16,4 +17,4 @@ def shipped() -> str:
 
 
 def with_it(harness: str) -> str:
-    return harness if "_fetchWhenFree(" not in harness else shipped() + harness
+    return harness if "_fetchWhenFree(" not in harness else "globalThis.authToken = null;\n" + shipped() + harness

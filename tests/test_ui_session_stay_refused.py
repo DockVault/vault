@@ -89,6 +89,11 @@ def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
     # Its live socket opens and says nothing: the server closes the socket of a session that has ended, within seconds,
     # and the second tab would take the renewed token before the test asks.
     other.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)
+    # Nor does it look at what is stored for the browser by itself, from the moment the test says so (first in line,
+    # before the page's own listeners).
+    other.add_init_script("""for (const what of ['storage', 'focus', 'pageshow', 'visibilitychange']) {
+        window.addEventListener(what, (e) => { if (window.hearsNothing) e.stopImmediatePropagation(); }, true);
+    }""")
     # The welcome tour's check as the second tab opens is answered first: sent with the old token after the renewal,
     # its refusal would have the second tab take the renewed token before the test asks.
     with tour_check_answered(other):
@@ -98,7 +103,10 @@ def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
     old = spent.marker
     assert other.evaluate("() => authToken") == old and spent.answer() == 200
     # The second tab does not hear of the first tab's renewal in time (as when both are clicked at once).
-    other.evaluate("() => { if (typeof _signOutChannel !== 'undefined' && _signOutChannel) _signOutChannel.close(); }")
+    other.evaluate("""() => {
+        if (typeof _signOutChannel !== 'undefined' && _signOutChannel) _signOutChannel.close();
+        window.hearsNothing = true;
+    }""")
     # The first tab stays signed in: the old token is spent from then on.
     _warn(page)
     page.click("#session-stay")

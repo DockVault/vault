@@ -534,7 +534,7 @@
             if (res.status === 401) {
                 // Another tab of this browser may have renewed the sign-in in its last second: its token is taken.
                 // Else signed out, unless a refusal of another request of this session has done it first.
-                if (!takeRenewedToken(token)) signOutWithNote(sentenceFor401(token, detail, why), token);
+                if (!await takeNewerToken(token)) signOutWithNote(sentenceFor401(token, detail, why), token);
                 return;
             }
             if (res.status === 403 && detail) {
@@ -577,16 +577,20 @@
 
     // Whether the token `theirs` renews the sign-in of `mine` (both as claims), so that a tab holding `mine` may
     // take it: the same person's full sign-in, not the token of another account signed in since in another tab,
-    // never a temporary credential's (it carries its owner's id as sub), still running, and the same sign-in,
-    // not a new sign-in of the same person since: a tab signed out and never told signs out rather than open a
-    // session it was not part of. The same sign-in is told by the id the server gives every sign-in and keeps
-    // through its renewals (sign_in_id); a token from before that id, by the time of the sign-in.
+    // never a temporary credential's (it carries its owner's id as sub), still running, and the same sign-in, or one
+    // the same person made over it while it was running (static/js/session-tabs.js, follows). Not one made after it
+    // had ended: a tab signed out and never told signs out, and opens the new session as a new page. The same
+    // sign-in is told by the id the server gives every sign-in and keeps through its renewals (sign_in_id); a token
+    // from before that id, by the time of the sign-in.
     function renewsSignIn(mine, theirs) {
         if (!mine || !theirs) return false;
         if (theirs.sub !== mine.sub || theirs.username !== mine.username) return false;
         if (theirs.is_temporary || mine.is_temporary) return false;
         if (!theirs.exp || theirs.exp * 1000 <= Date.now()) return false;
-        if (mine.sign_in_id || theirs.sign_in_id) return !!mine.sign_in_id && theirs.sign_in_id === mine.sign_in_id;
+        if (mine.sign_in_id || theirs.sign_in_id) {
+            if (mine.sign_in_id && theirs.sign_in_id === mine.sign_in_id) return true;
+            return !!window.SessionTabs && SessionTabs.follows(mine, theirs);
+        }
         return !!signedInAt(mine) && signedInAt(theirs) === signedInAt(mine);
     }
 
@@ -604,6 +608,16 @@
         try { stored = storage.getItem('authToken'); } catch (_) {}
         if (!stored || stored === sent || !renewsSignIn(claimsOf(sent), claimsOf(stored))) return false;
         return adopt(stored);
+    }
+
+    // takeRenewedToken, waiting first for a sign-in another tab has sent (static/js/session-tabs.js, underWay): the
+    // server ends the session it replaces before that tab has its answer, so the refusal can be here first.
+    async function takeNewerToken(sent) {
+        while (!takeRenewedToken(sent)) {
+            if (authToken !== sent || !window.SessionTabs || !SessionTabs.underWay()) return false;
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return true;
     }
 
     // Another tab told this one that it renewed the session this tab holds, and stored `stored`, the token its
@@ -666,7 +680,7 @@
                 // then taken. A 403: the server refused this renewal (its limit, a second factor now required, the
                 // account locked or made inactive) and the token is not spent: nothing is taken. Otherwise the
                 // session is over, and the sign-in screen says why.
-                if (res.status === 401 && takeRenewedToken(sent)) return;
+                if (res.status === 401 && await takeNewerToken(sent)) return;
                 const detail = body && typeof body.detail === 'string' ? body.detail : '';
                 const refused = detail || 'This session could not be renewed. Sign in again.';
                 // In a call, a 403 by a rule of the sign-in lets the session run to its end (callRefused).
@@ -743,7 +757,7 @@
             await own.done;
             if (own.renewed && authToken === own.renewed) return true;
         }
-        if (takeRenewedToken(token)) return true;
+        if (await takeNewerToken(token)) return true;
         return signOutWithNote(sentenceFor401(token, detail, why), token);
     }
 
@@ -804,6 +818,8 @@
     window.SessionWatch = { armFromToken, armTemporary, armAt, disarm, show, remaining, adopt, forgetArrival,
                             refusedSession, endedElsewhere, takeToldRenewal, toldRefused, refusalFor,
                             isTemporary: () => temporary, WARN_SECONDS,
+                            // Whether the tab holds, or now takes, a token that carries the sign-in of `sent` on.
+                            carriesOn: takeNewerToken,
                             // Whether the token `held` renews the sign-in of the token `sent` (renewsSignIn).
                             renews: (sent, held) => renewsSignIn(claimsOf(sent), claimsOf(held)),
                             REASONS: { ran_out: RAN_OUT, temporary_ran_out: TEMPORARY_RAN_OUT } };

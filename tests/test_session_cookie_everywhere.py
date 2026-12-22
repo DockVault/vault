@@ -153,7 +153,11 @@ def test_no_script_of_the_page_sends_its_session_as_a_bearer_token():
     # An Authorization header is built in three places only: the page's and SessionWatch's one function (for a token
     # that is not a session's marker: an unfinished sign-in's), the client tasks' requester (the same rule), and the
     # sign-out of a token an older page left in storage. The fourth mention is the command an administrator copies
-    # to read the logs with a token made for that.
+    # to read the logs with a token made for that. An upload's request that is
+    # sent again takes the header out first, before the page's headers are put in.
+    taken_out = "Authorization: _too, ...headers }"
+    assert scripts["app.js"].count(taken_out) == 1
+    scripts["app.js"] = scripts["app.js"].replace(taken_out, "")
     mentions = {name: len(re.findall(r"Authorization['\"]?\]?\s*[:=]", text)) for name, text in scripts.items()}
     assert {name: n for name, n in mentions.items() if n} == {"app.js": 3, "client_tasks.js": 1, "session-watch.js": 1}
     assert "curl -H \"Authorization: Bearer ${res.token}\"" in scripts["app.js"]
@@ -176,7 +180,8 @@ def test_what_the_page_keeps_in_storage_is_the_marker_never_a_token():
     scripts = _scripts()
     writers = {name: re.findall(r"setItem\('authToken',\s*([^)]+)\)", text) for name, text in scripts.items()}
     assert {name: found for name, found in writers.items() if found} == {
-        "app.js": ["authToken", "accessToken"], "session-watch.js": ["authToken"]}
+        "app.js": ["marker"], "session-tabs.js": ["marker"], "session-watch.js": ["authToken"]}
+    assert re.findall(r"_keepSignIn\((\w+)\)", scripts["app.js"]) == ["authToken", "accessToken", "marker"]
     app = scripts["app.js"]
     # What app.js holds as authToken after a sign-in is the answer's marker; a token in the answer is never read.
     assert "authToken = data.session || null;" in app and "authToken = body.session" in scripts["session-watch.js"]
