@@ -339,6 +339,10 @@ out({
     assert got["reach"] == {"reachable_by": "contacts"}
 
 
+DETAILS_SEEN = ("This also decides who sees your full name, email address and phone number. With the switch off, only "
+                "your contacts do; hidden from your contacts too, only administrators do.")
+
+
 def test_the_page_says_plainly_what_each_choice_does_and_saves_what_changed():
     got = _privacy("""
 P.sessionKnown({ is_temp_session: false });
@@ -374,6 +378,7 @@ out({ first, sent, saved, hiding, modalTitle: document.getElementById('find-me-m
         in first["switchHelp"]
     assert first["switchHelp"].endswith('Off: only your contacts can find you. While "Hide me from my contacts too" '
                                         'is on, this stays off.')
+    assert DETAILS_SEEN in first["text"]
     assert first["hideLabel"] == "Hide me from my contacts too" and first["hidden"] is False
     assert first["hideHelp"].startswith("On: nobody can find you, your contacts included")
     assert "They stay your contacts and may still share with you." in first["hideHelp"]
@@ -394,7 +399,10 @@ await P.openPrivacy();
 out(page());
 """)
     assert got["radios"] == [["anyone", True, "Anyone who can find me"], ["contacts", False, "Only my contacts"]]
-    assert "Nobody can look people up on this vault, so nobody finds you" in got["text"]
+    # Who finds the person is moot, and who sees their details is not: the choice decides that in every mode.
+    assert ("Nobody can look people up on this vault, so nobody finds you. Your choices still decide who sees your "
+            "details, and who finds you once that changes.") in got["text"]
+    assert "whatever you choose here" not in got["text"] and DETAILS_SEEN in got["text"]
 
 
 def test_the_page_says_when_the_chat_finds_the_person_whatever_they_choose():

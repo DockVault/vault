@@ -394,8 +394,8 @@
         }
         if (view.off) {
             out.push(el('p', 'account-page-note', (view.chat ? 'Outside the chat, nobody' : 'Nobody')
-                + ' can look people up on this vault, so nobody finds you, whatever you choose here. Your choices are '
-                + 'kept for when that changes.'));
+                + ' can look people up on this vault, so nobody finds you. Your choices still decide who sees your '
+                + 'details, and who finds you once that changes.'));
         }
         const findSet = el('fieldset', 'privacy-group');
         findSet.appendChild(el('legend', null, 'Who can find you'));
@@ -413,6 +413,10 @@
             'On: nobody can find you, your contacts included: they no longer see you in a search or when they choose '
             + 'people to share with. They stay your contacts and may still share with you. Turns the switch above '
             + 'off.');
+        const details = el('p', 'text-secondary text-sm', 'This also decides who sees your full name, email address '
+            + 'and phone number. With the switch off, only your contacts do; hidden from your contacts too, only '
+            + 'administrators do.');
+        details.id = 'privacy-details-note';
         hide.input.checked = view.hidden;
         const syncHidden = () => {
             sw.input.disabled = hide.input.checked;
@@ -420,7 +424,7 @@
         };
         hide.input.addEventListener('change', syncHidden);
         syncHidden();
-        add(findSet, sw.row, hide.row);
+        add(findSet, sw.row, hide.row, details);
         out.push(findSet);
 
         const reachSet = el('fieldset', 'privacy-group');
