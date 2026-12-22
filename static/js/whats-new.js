@@ -724,7 +724,7 @@
         const p = pointing = {
             version, h, target: TARGETS[h.target], places: open.places,
             from, at: from, vault: from === 'vault-view' ? getNavState() : null, scrolled: window.scrollY,
-            until: Date.now() + COMES_WITHIN_MS, going: true, node: null, where: '', raised: '',
+            until: Date.now() + COMES_WITHIN_MS, going: true, node: null, where: '', raised: '', stands: 0,
             root: el('div', 'wn-show'), veil: el('div', 'wn-show-veil'), ring: el('div', 'wn-show-ring'),
             box: el('div', 'wn-show-box'), back: button('btn btn-primary btn-sm', "Back to What's new"),
         };
@@ -794,11 +794,17 @@
         p.until = now + GONE_AFTER_MS;
         const first = !p.node;
         if (first) p.line.gone();
-        if (p.node !== node) {
+        // Where the thing stands on the page. When something is drawn above it, that changes, and in Safari the thing
+        // moves in the window by it: brought back when it left, unlike one the person scrolled away from, and placed
+        // as if it were new.
+        const stands = () => node.getBoundingClientRect().top + window.scrollY;
+        const fresh = p.node !== node;
+        if (fresh || Math.abs(stands() - p.stands) > 1) {
             p.node = node;
             p.raised = '';
-            bring(node, 'center');
+            if (fresh || outOfSight(node)) bring(node, 'center');
         }
+        p.stands = stands();
         const r = node.getBoundingClientRect();
         const wide = document.documentElement.clientWidth;
         const high = window.innerHeight;
@@ -817,11 +823,21 @@
         return !!node && (p.box.contains(node) || p.node.contains(node) || !!node.closest(CALLS));
     }
 
+    // The lower edge of the app's bar.
+    function underBar() {
+        const bar = document.querySelector('.navbar');
+        return bar ? Math.round(bar.getBoundingClientRect().bottom) : 0;
+    }
+
+    function outOfSight(node) {
+        const r = node.getBoundingClientRect();
+        return r.bottom <= underBar() || r.top >= window.innerHeight;
+    }
+
     // Scrolled into view, clear of the app's bar.
     function bring(node, block) {
-        const bar = document.querySelector('.navbar');
         const kept = node.style.scrollMarginTop;
-        node.style.scrollMarginTop = `${(bar ? Math.round(bar.getBoundingClientRect().bottom) : 0) + GAP}px`;
+        node.style.scrollMarginTop = `${underBar() + GAP}px`;
         node.scrollIntoView({ block });
         node.style.scrollMarginTop = kept;
     }

@@ -834,6 +834,53 @@ out({ waiting, found, follows, aside, escape, after, went, opened, keeps: state.
     assert got["opened"][0] == ["all", "all"] and got["keeps"] == "default", "the list, and their own choice stays"
 
 
+def test_a_place_that_the_page_moves_out_of_sight_is_brought_back():
+    """Safari does not hold the page still when something above the place is drawn late. Who scrolls away themselves is
+    not pulled back."""
+    got = _node(PLACES + """
+let top = 3000, brought = [];
+const more = document.createElement('button'); more.className = 'vault-more'; list.appendChild(more);
+more.getBoundingClientRect = () => { const t = top - scrollY;
+    return { left: 100, right: 200, top: t, bottom: t + 40, width: 100, height: 40 }; };
+more.scrollIntoView = ({ block: how }) => { brought.push(how); global.scrollY = top - 380; };
+W.take(all());
+await W.open('2.0.0', 'b'); press('Show me'); await wait(20);
+const steps = [brought.length];
+const then = async (change) => { change(); await wait(20); steps.push(brought.length); };
+await then(() => { top = 3100; });                      // drawn above it, and it is still in sight
+await then(() => { global.scrollY = 0; });              // the person scrolls away, up
+await then(() => { global.scrollY = 6000; });           // and down
+await then(() => { global.scrollY = 2700; });           // and back
+await then(() => { top = 900; });                       // what stood above it is gone: it left upwards
+await then(() => { top = 5000; });                      // and it left downwards
+const r = more.getBoundingClientRect();
+out({ steps, brought, r: [r.top, r.bottom], ring: pointer().querySelector('.wn-show-ring').style.top });
+""")
+    assert got["steps"] == [1, 1, 1, 1, 1, 2, 3] and got["brought"] == ["center"] * 3
+    assert got["r"] == [380, 420] and got["ring"] == "374px"
+
+
+def test_a_place_put_at_the_top_of_a_low_window_goes_there_again_when_the_page_moves_it():
+    """There the words cover its end, and never its name; nobody who scrolls is pulled along."""
+    got = _node(PLACES + """
+let top = 3000, brought = [];
+global.innerHeight = 240;
+const more = document.createElement('button'); more.className = 'vault-more'; list.appendChild(more);
+more.getBoundingClientRect = () => { const t = top - scrollY;
+    return { left: 10, right: 990, top: t, bottom: t + 90, width: 980, height: 90 }; };
+more.scrollIntoView = ({ block: how }) => { brought.push(how); global.scrollY = top - (how === 'start' ? 10 : 80); };
+W.take(all());
+await W.open('2.0.0', 'b'); press('Show me'); await wait(20);
+const steps = [brought.join(' ')];
+const then = async (change) => { brought = []; change(); await wait(20); steps.push(brought.join(' ')); };
+await then(() => { top += 60; });                       // drawn above it: still in sight, and lower
+await then(() => { global.scrollY -= 40; });            // the person scrolls
+await then(() => { top += 1; });                        // a hair is nothing
+out([steps, more.getBoundingClientRect().top]);
+""")
+    assert got == [["center start", "start", "", ""], 51]
+
+
 def test_a_setting_is_found_by_the_pages_search_and_the_way_back_has_the_focus():
     """Settings puts the focus on the setting itself once it shows; the step-up is one line of a long list."""
     got = _node(PLACES + """
