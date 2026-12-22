@@ -642,8 +642,8 @@ def test_a_screen_comes_as_a_screen_and_the_camera_after_it(people, kind):
     if kind == "video":
         cw.until(b.page, lambda: cw.seen_by(b.page, "ada") > 0.9, 20)
         assert "is-screen" not in theirs.get_attribute("class").split()
+    shown = time.time()                     # before the press: a click comes back late on a busy machine
     a.page.locator('.call-btn[data-key="screen"]').click()
-    shown = time.time()
     cw.until(b.page, lambda: cw.seen_by(b.page, "screen") > 0.9, 20, "bob does not see the screen")
     print(kind, "screen seen after", round(time.time() - shown, 1))
     assert "is-screen" in theirs.get_attribute("class").split()
@@ -659,7 +659,7 @@ def test_a_screen_comes_as_a_screen_and_the_camera_after_it(people, kind):
         by_source.setdefault(cw.seals([frame], picture=True)[0][0], []).append(at)
     print({n: (len(at), round(min(at) - shown, 2), round(max(at) - stopped, 2)) for n, at in by_source.items()})
     assert set(by_source) == ({2} if kind == "audio" else {1, 2})
-    assert min(by_source[2]) > shown - 0.1 and max(by_source[2]) < stopped + 1.5
+    assert min(by_source[2]) > shown and max(by_source[2]) < stopped + 1.5
     cw.hears(a, b, seconds=5)
 
 
