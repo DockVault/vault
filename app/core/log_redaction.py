@@ -27,6 +27,11 @@ the same lines, so every one is masked before it reaches any log sink, and again
 back (for lines written before a route was added here). Routes that carry a link's database id
 (``/public-links/{id}/revoke``, ``.../token-copy``) are not secret and are left readable.
 
+A temporary credential's username, which the routes that read, turn off and delete one carry
+(``/temp-creds/{temp_username}/password`` and its siblings), is masked too: a line names no account by its username
+(docs/data-inventory.md, Logs), and this one is what the holder types at sign-in. The audit log names the credential
+an action was on.
+
 Kept as a small stdlib-only module (no app/DB imports) so the redaction is unit-testable offline and
 reused by the in-app log sink, the uvicorn access-log filter and the log-pull reader. Add any new
 secret-in-path or secret-in-query route to SECRET_PATH_ROUTES and every surface is covered at once.
@@ -59,6 +64,11 @@ _SEGMENT = r"[^/\s?#\"']+"
 _PHOTO_ADDRESS = "(/people/)" + _SEGMENT + "(/photo/)" + _SEGMENT
 _PHOTO_MASKED = r"\1<redacted>\2<redacted>"
 
+# A temporary credential's username, before the slash of the action asked for (/temp-creds/list names none). Not in
+# the list either: no link, and it opens nothing by itself.
+_TEMP_CREDENTIAL = "(/temp-creds/)%s(/)"
+_TEMP_CREDENTIAL_MASKED = r"\1<redacted>\2"
+
 
 def _anchored(prefix, follow):
     tail = "(" + re.escape(follow) + ")" if follow else "()"
@@ -76,10 +86,12 @@ def _anywhere(prefix, follow):
 # Secrets that ride the URL PATH. Anchored at the start so only the leading segment is masked.
 LOG_PATH_SECRET_SUBS = [(_anchored(p, f), r"\1<redacted>\2") for p, f in SECRET_PATH_ROUTES]
 LOG_PATH_SECRET_SUBS.append((re.compile("^" + _PHOTO_ADDRESS), _PHOTO_MASKED))
+LOG_PATH_SECRET_SUBS.append((re.compile("^" + _TEMP_CREDENTIAL % "[^/]+"), _TEMP_CREDENTIAL_MASKED))
 
 # The same routes found anywhere inside a formatted log line ("GET /p/<token> HTTP/1.1", "-> ...").
 _TEXT_SECRET_SUBS = [(_anywhere(p, f), r"\1<redacted>\2") for p, f in SECRET_PATH_ROUTES]
 _TEXT_SECRET_SUBS.append((re.compile(_PHOTO_ADDRESS), _PHOTO_MASKED))
+_TEXT_SECRET_SUBS.append((re.compile(_TEMP_CREDENTIAL % _SEGMENT), _TEMP_CREDENTIAL_MASKED))
 
 # Secrets that ride the QUERY: the /?invite=<token> and /?reset=<token> landing links (the token rides
 # the query on the initial page load, before the client strips it from the address bar), and any

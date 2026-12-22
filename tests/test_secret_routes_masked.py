@@ -2,7 +2,8 @@
 
 A route whose path holds a secret must be in the masked list (app/core/log_redaction.py SECRET_PATH_ROUTES):
 the access log, the in-app log sink and the log pull then never hold it, and the answer's Referrer-Policy keeps
-it out of every Referer. A path parameter is taken to hold a secret when it is named token, code, secret, claim,
+it out of every Referer. The username a temporary credential's routes carry is no secret but a name, and no line holds
+it either. A path parameter is taken to hold a secret when it is named token, code, secret, claim,
 key or version (a profile photo's, which opens the photo), or ends in one of those words after an underscore
 (reset_token, claim_code); a name ending in _id is an identifier. The few named so that hold no secret are listed
 in NOT_SECRET with the reason. This walks the routes the app really serves, so a new route with a secret in its path
@@ -111,6 +112,58 @@ def test_a_photos_address_names_neither_the_person_nor_the_version_in_any_line()
     assert redact_access_path(masked) == masked
     # An administrator's removal is not a photo's address: whose photo it was stays in the line.
     assert redact_access_path(f"/users/{person}/photo") == f"/users/{person}/photo"
+
+
+def _username_routes():
+    """The routes served whose path holds an account's username, each with a made-up one in its place."""
+    out = []
+    for path in _served_paths(api.app.routes):
+        names = [n for n in re.findall(r"\{([^}:]+)", path) if n == "username" or n.endswith("_username")]
+        if names:
+            sample = path
+            for n in names:
+                sample = re.sub(r"\{" + n + r"(:[^}]*)?\}", USERNAME, sample)
+            out.append((path, re.sub(r"\{[^}]+\}", "x1", sample)))
+    return sorted(set(out))
+
+
+USERNAME = "temp_0a1b2c3d4e5f"
+
+
+def test_the_routes_whose_path_holds_a_username_are_a_temporary_credentials():
+    assert {path for path, _ in _username_routes()} == {
+        "/temp-creds/{temp_username}/" + action for action in ("password", "deactivate", "delete", "terminate-sessions")}
+
+
+@pytest.mark.parametrize("path,sample", _username_routes())
+def test_no_line_holds_the_username_a_routes_path_carries(path, sample):
+    """What a line of the container's log may say of an account is its id (docs/data-inventory.md, Logs), and a
+    temporary credential's username is what its holder types at sign-in. A new route with a username in its path is
+    found by the walk above and fails here until it is masked."""
+    import logging
+
+    from app.core.log_redaction import AccessLogRedactFilter, access_target
+    masked = path.replace("{temp_username}", "<redacted>")
+    assert access_target(sample) == redact_access_path(sample) == masked
+    assert redact_access_path(masked) == masked, "a masked address stays as it is"
+    lines = [redact_secret_urls_in_text(f'"POST {sample} HTTP/1.1" 200 OK'),
+             redact_secret_urls_in_text(f"POST {sample} -> 200 (3 ms)"),
+             redact_secret_urls_in_text(f'"POST https://vault.example{sample} HTTP/1.1" 200 OK')]
+    for sent in (sample, sample.replace("/temp-creds/", "/temp%2Dcreds/"), sample + "?a=b"):
+        for status in (200, 403, 404, 429):
+            record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                                       ("10.0.0.9:5", "POST", sent, "1.1", status), None)
+            assert AccessLogRedactFilter().filter(record) is True
+            lines.append(record.getMessage())
+    for line in lines:
+        assert USERNAME not in line and masked in line, line
+    # What a client itself puts there, spaces and all, is masked too.
+    assert redact_log_path("/temp-creds/ann lee/password") == "/temp-creds/<redacted>/password"
+
+
+def test_the_list_of_ones_own_temporary_credentials_is_written_whole():
+    for path in ("/temp-creds/list", "/activity/temp-credentials"):
+        assert redact_access_path(path) == path and path in redact_secret_urls_in_text(f'"GET {path} HTTP/1.1" 200')
 
 
 def test_the_upload_pages_own_request_is_an_upload_link_request():

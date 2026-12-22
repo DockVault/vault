@@ -357,7 +357,8 @@ credentials no part of the vault opens, with no personal data (see
 - **Container output** (`docker logs`): the web access log (client address and port, method, path
   with any link, invitation or reset token in it redacted, the query's parameter names but never their
   values, status; a WebSocket handshake's line the same way; **new in 0.41.0:** the address of a profile
-  photo without whose it is and without its version) and the application's own lines
+  photo without whose it is and without its version, and that of an action on a temporary credential, such as
+  deactivating it, without the credential's username) and the application's own lines
   (startup, counts from the cleanups, warnings). Those lines name an account by its id and a session by
   the start of its stored token's hash; apart from an error's text (below), they carry no username,
   email address, display name, provider's identifier for the person, name typed at sign-in, file name
