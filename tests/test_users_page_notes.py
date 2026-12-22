@@ -142,7 +142,7 @@ def test_an_account_the_passkey_requirement_was_lifted_for_says_so_and_when_it_e
     role must hold a passkey now: after Passkeys is set to Optional, no setting requires one."""
     got = _node(r"""
 globalThis.iconSvg = () => ''; globalThis.escapeHtml = (s) => String(s); globalThis.groupChip = () => '';
-globalThis.People = { placeholder: () => '', whenPlaceholder: () => '' };
+globalThis.People = { placeholder: () => '', whenPlaceholder: () => '', cardMarks: () => '' };
 const day = new Date('2026-05-02T09:00:00Z').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 const before = { lines: (fillCredentialChangeNotes(), lines()), badge: renderUserRow(carol).includes('Passkey requirement lifted') };
 carol.passkey_requirement_cleared_at = '2026-05-02T09:00:00Z';

@@ -87,7 +87,7 @@
         if (mine === asked) able(true);
     }
 
-    const form = el('us-details-form');
+    const form = document.getElementById('us-details-form');
     if (form) form.addEventListener('submit', save);
 
     window.PersonDetails = {

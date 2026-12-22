@@ -74,7 +74,7 @@ const svgUseIcon = () => document.createElement('svg');
 const iconSvg = () => '';
 const escapeHtml = (s) => String(s);
 const groupChip = () => '';
-const People = { whenPlaceholder: () => '' };
+const People = { whenPlaceholder: () => '', cardMarks: () => '' };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const host = document.createElement('div');
 host.className = 'user-passkeys-list';

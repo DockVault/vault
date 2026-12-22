@@ -58,7 +58,7 @@ var isScopedTemp = false;
 const iconSvg = () => '';
 const escapeHtml = (s) => String(s);
 const groupChip = () => '';
-const People = { placeholder: () => '', whenPlaceholder: () => '' };
+const People = { placeholder: () => '', whenPlaceholder: () => '', cardMarks: () => '' };
 const okta = (extra) => Object.assign({ provider: 'Okta' }, extra);
 const row = (id, freshness) => ({ id, username: id, role: 'user', groups: [], is_active: true, sso_freshness: freshness });
 var usersView = { groups: [], expanded: new Set(), users: [
