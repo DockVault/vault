@@ -22,9 +22,14 @@
 //   {"do": "leave", "tab"}                            how many pairs still hold something afterwards
 //   {"do": "count", "tab"}    how many connections the tab has counted
 //   {"do": "together", "steps": [...]}                started at the same moment
+//   {"do": "inTurn", "steps": [...]}                  one after the other, to stand beside others in "together"
+//   {"do": "hold"}, {"do": "held"}, {"do": "letGo"}   the next key a call's secret is to be sealed with is only worked
+//                                                     on once it is let go, as by a library that reads late; "held"
+//                                                     waits until it is asked for
 //   {"do": "zeroed"}                                  of the 32-byte values the module drew: how many are zeros now
 //   {"do": "openedZeroed"}                            the same of the halves of others that it opened
-//   {"do": "keysLeft"}                                how many keys it sealed or opened with and did not wipe
+//   {"do": "keysLeft"}                                how many keys it sealed or opened with, or made such a key of,
+//                                                     and did not wipe
 //   {"do": "holds", "tab", "to", "kind"}              whether the pair keeps a secret
 //   {"do": "pass", "ms"}                              moves the module's clock
 //   {"do": "orders", "runs", "seed"}                  plays so many random orders of lists, rounds and presses, and
@@ -84,6 +89,13 @@ const queue = [];
 const drawn = [];
 const usedKeys = [];
 const openedHalves = [];
+const gate = { shut: null };
+function shutGate() {
+    const shut = {};
+    shut.asked = new Promise(done => { shut.ask = done; });
+    shut.open = new Promise(done => { shut.letGo = done; });
+    gate.shut = shut;
+}
 function draw(length) {
     const value = queue.length ? raw(queue.shift()) : Uint8Array.from(nodeCrypto.randomBytes(length));
     if (value.length !== length) throw new Error(`the test gave ${value.length} bytes for ${length}`);
@@ -98,6 +110,13 @@ const primitives = {
     },
     sha384: async bytes => new Uint8Array(await nodeCrypto.webcrypto.subtle.digest('SHA-384', bytes)),
     async hkdfSha384(secret, salt, info, length) {
+        if (Buffer.from(info).includes('dv-call-secret')) {
+            usedKeys.push(secret);
+            if (gate.shut) {
+                gate.shut.ask();
+                await gate.shut.open;
+            }
+        }
         const key = await nodeCrypto.webcrypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveBits']);
         const how = { name: 'HKDF', hash: 'SHA-384', salt, info };
         return new Uint8Array(await nodeCrypto.webcrypto.subtle.deriveBits(how, key, length * 8));
@@ -344,6 +363,17 @@ const steps = {
     },
     holds: async step => Boolean((await pairOf(step)).secret),
     keysLeft: () => usedKeys.filter(key => key.some(byte => byte !== 0)).length,
+    async inTurn(step) {
+        const done = [];
+        for (const one of step.steps) done.push(await steps[one.do](one));
+        return done;
+    },
+    hold: () => shutGate(),
+    held: () => gate.shut.asked,
+    letGo() {
+        gate.shut.letGo();
+        gate.shut = null;
+    },
     together: step => Promise.all(step.steps.map(one => steps[one.do](one))),
     zeroed: () => zeroed(drawn),
     openedZeroed: () => zeroed(openedHalves),

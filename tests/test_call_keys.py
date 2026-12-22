@@ -23,6 +23,7 @@ import pytest
 
 import call_keys_reference as ref
 from _js_source import strip_comments
+from cryptography.exceptions import InvalidTag
 
 pytestmark = pytest.mark.unit
 
@@ -847,6 +848,29 @@ def test_the_newest_pair_secret_is_the_one_in_use(page):
     made = make(ada, 1, members)
     key = ref.wrap_key(pairs[1], CALL, 1, ref.list_hash(members, ada.name), ada.name, ben.name)
     assert ref.open_secret(key, seal_for(ada, ben)["sealed"]).hex() == made["secret"]
+
+
+@pytest.mark.parametrize("meanwhile", ["paired anew", "closed"])
+def test_a_library_that_reads_late_does_not_seal_with_zeros(page, meanwhile):
+    """The pair's own secret is overwritten while the key for the secret of the call is made of it. Read then, it is all
+    zeros, and the vault can make the same key: it knows everything else that goes in."""
+    ada, ben = page.join("ada"), ref.Tab.new(CALL)
+    heard = ada.offered(ben, ben.offer("server", ada.public_key), "server")
+    pair = ben.answered(heard["answer"])
+    members = people(ada, ben)
+    made = make(ada, 1, members)
+    to_ben = {"tab": "ada", "to": ben.public_key, "kind": "server"}
+    ends = {"do": "offered", "message": ben.offer("server", ada.public_key), **to_ben} if meanwhile == "paired anew" \
+        else {"do": "close", **to_ben}
+    page.do("hold")
+    sent, _ = page.do("together", steps=[{"do": "sealFor", **to_ben},
+                                         {"do": "inTurn", "steps": [{"do": "held"}, ends, {"do": "letGo"}]}])
+    listed = ref.list_hash(members, ada.name)
+    with pytest.raises(InvalidTag):
+        ref.open_secret(ref.wrap_key(bytes(32), CALL, 1, listed, ada.name, ben.name), sent["sealed"])
+    key = ref.wrap_key(pair, CALL, 1, listed, ada.name, ben.name)
+    assert ref.open_secret(key, sent["sealed"]).hex() == made["secret"]
+    assert page.do("keysLeft") == 0
 
 
 def test_a_closed_pair_seals_and_opens_nothing(room):

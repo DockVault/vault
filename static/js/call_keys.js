@@ -35,6 +35,10 @@
  *                                             the sealed bytes. Fails for a public key that is not one
  *     openFrom(privateKey, info, sealed)      fails when it does not open
  *
+ * A method reads or copies the bytes it is given before it waits for anything, and keeps none of them: this file
+ * overwrites a secret as soon as it is done with it, and one read later would be zeros, which the vault knows too. The
+ * bytes a method answers with are this file's own from then on, and are overwritten as well.
+ *
  * Every byte is a Uint8Array. What a method here answers has a `result`: 'new', 'same' (a message heard before: do
  * what was done then), 'old' (left behind: do nothing) or 'refused' with a `why`. After 'old' and 'refused' everything
  * is as if the message had never come. Refused as 'list' or 'keeper': the vault says that somebody holds a key whom
@@ -561,8 +565,14 @@ const CallKeys = (() => {
         async wrapKey(pair, { number, list }, keeper, receiver) {
             if (!pair.secret) return null;
             const { primitives, call } = this.tab;
-            return primitives.hkdfSha384(pair.secret, new Uint8Array(0), fields(text(LABELS.secret), text(call),
-                uint32(number), list, fromUrl(keeper, 48), fromUrl(receiver, 48)), SECRET_BYTES);
+            // A copy: a new pairing, or the end of this one, overwrites the pair's own while this is worked on.
+            const secret = pair.secret.slice();
+            try {
+                return await primitives.hkdfSha384(secret, new Uint8Array(0), fields(text(LABELS.secret), text(call),
+                    uint32(number), list, fromUrl(keeper, 48), fromUrl(receiver, 48)), SECRET_BYTES);
+            } finally {
+                secret.fill(0);
+            }
         }
 
         async took({ number, list, names }, secret, mine) {
