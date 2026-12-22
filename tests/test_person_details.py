@@ -83,6 +83,8 @@ def test_a_full_name_is_kept_as_it_was_written(given, kept):
     "Ada\nLovelace", "Ada\tLovelace", "Ada\u202eecalevoL", "\u2066Ada", "Ada\u200f", "Ada\u061c", "Ada\u200b",
     "Ada\ufeff", "Ada\u2028", "Ada\u00a0L", "Ada\x00", "\ud800", "\ue000Ada", "x" * 101, "x" * 5000, "123", "...",
     "a" + "\u0301" * 6, 7, ["Ada"],
+    # Letters by their kind, and drawn as nothing: alone they would be a name nobody can see.
+    "\u3164", "\u115f", "\u1160", "\uffa0", "\u2800", "Ada\u3164",
 ])
 def test_a_full_name_that_hides_something_is_refused_and_not_repeated(given):
     with pytest.raises(pd.Refused) as refused:
@@ -91,28 +93,25 @@ def test_a_full_name_that_hides_something_is_refused_and_not_repeated(given):
 
 
 @pytest.mark.parametrize("given, kept", [
-    ("+30 210 555 0142", "+30 210 555 0142"), (" 2105550142 ", "2105550142"), ("142", "142"), ("+1  425", "+1  425"),
-    ("", None), ("  ", None), (None, None), ("+123456789012345", "+123456789012345")])
-def test_a_phone_number_is_kept_as_typed(given, kept):
+    ("+30 210 555 0142", "+30 210 555 0142"), (" 2105550142 ", "2105550142"), ("142", "142"), ("+1  425", "+1 425"),
+    ("", None), ("  ", None), (None, None), ("+123456789012345", "+123456789012345"),
+    # The ways people write one, and the standard's own examples for a provider's.
+    ("210-555-0142", "210 555 0142"), ("(210) 555.0142", "210 555 0142"), ("030/123 456", "030 123 456"),
+    ("+1 (425) 555-1212", "+1 425 555 1212"), ("+56 (2) 687 2400", "+56 2 687 2400"), ("(+30) 210 555", "+30 210 555"),
+    ("210\u00a0555\u20130142", "210 555 0142"), ("+1-2-3-4-5-6-7-8-9-0-1-2-3-4-5", "+1 2 3 4 5 6 7 8 9 0 1 2 3 4 5")])
+def test_the_marks_written_between_a_numbers_digits_become_spaces(given, kept):
     assert pd.clean_phone(given) == kept
 
 
 @pytest.mark.parametrize("given", [
-    "12", "+", "+ ", "1234567890123456", "210-555", "(210) 555", "210+555", "++30210", "abc", "٣٤٥٦٧", "210\n555",
-    "210\u202e555", "1" + " " * 40 + "23", "tel:+30210555", "210\t555", 2105550142])
+    "12", "+", "+ ", "-", "()", "1-2", "1234567890123456", "1234-5678-9012-3456", "210+555", "++30210", "abc", "٣٤٥٦٧",
+    "210\n555", "210\u202e555", "1" + " " * 200 + "23", "tel:+30210555", "210\t555", "+1 (604) 555-1234;ext=5678",
+    2105550142, ["+1 425 555 1212"], {"n": 1}, True])
 def test_a_phone_number_that_is_none_is_refused_without_being_repeated(given):
     with pytest.raises(pd.Refused) as refused:
         pd.clean_phone(given)
-    assert str(refused.value) == pd.PHONE_REFUSED
-
-
-def test_a_providers_number_is_taken_in_the_form_the_standard_shows():
-    assert pd.of_a_provider(pd.PHONE, "+1 (425) 555-1212") == "+1 425 555 1212"
-    assert pd.of_a_provider(pd.PHONE, "+56 (2) 687 2400") == "+56 2 687 2400"
-    for bad in ("+1 (604) 555-1234;ext=5678", "ring me", ["+1 425 555 1212"], {"n": 1}, True):
-        with pytest.raises(pd.Refused):
-            pd.of_a_provider(pd.PHONE, bad)
-    assert pd.of_a_provider(pd.FULL_NAME, " Ada  Lovelace") == NAME
+    assert str(refused.value) == pd.PHONE_REFUSED == (
+        "A phone number has 3 to 15 digits, and can have spaces and a + in front.")
 
 
 # --------------------------------------------------------------------------- one's own
@@ -149,7 +148,7 @@ def test_the_audit_log_says_which_changed_and_never_the_value(town, root):
         assert value not in text, value
 
 
-@pytest.mark.parametrize("body", [{"phone": "+30 210-555"}, {"full_name": "Ada\u202e"}, {"phone": "1" * 50}])
+@pytest.mark.parametrize("body", [{"phone": "+30 210 ext 5"}, {"full_name": "Ada\u202e"}, {"phone": "1" * 50}])
 def test_a_refused_value_changes_nothing_and_is_not_repeated(town, body):
     w = town
     _give(w, w.ada, full_name=NAME, phone=PHONE)

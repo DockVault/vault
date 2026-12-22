@@ -314,7 +314,7 @@ def details_in(row, claims: dict) -> tuple:
             continue
         claim = claim_name(row, vault_name, default)
         try:
-            value = person_details.of_a_provider(name, claims.get(claim))
+            value = person_details.clean(name, claims.get(claim))
         except person_details.Refused:
             said[name] = "refused"
             log.warning("sso provider %s: its claim for the %s cannot be used and was left out",

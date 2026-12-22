@@ -8,8 +8,9 @@
 - Who reads them: the person and the administrators, and anyone else only through app/core/person_card.py, which decides
   what one person may see of another.
 - A full name is shown as it was written, on one line: at most MAX_NAME characters, at least one letter, and none that
-  is a control, a line break or a mark that changes the direction of the text around it.
-- A phone number is digits and spaces, with a + allowed in front, as typed. The vault never calls it, sends nothing to
+  is a control, a line break, a letter that draws nothing or a mark that changes the direction of the text around it.
+- A phone number is digits and spaces, with a + allowed in front. The brackets, dots, hyphens and slashes people and
+  providers write between the digits become spaces. The vault never calls it, sends nothing to
   it, and never takes it as proof of who somebody is: nothing signs in, links, recovers or confirms with it, and no
   search reads it. The logs and the audit log say that it changed, never what it is.
 """
@@ -34,13 +35,14 @@ MAX_MARKS = 4                            # marks one after another on one letter
 
 NAME_TOO_LONG = f"The full name is too long: {MAX_NAME} characters at most."
 NAME_REFUSED = "The full name must be on one line and have at least one letter, with no hidden characters."
-PHONE_REFUSED = (f"The phone number can have digits and spaces, and a + in front: {MIN_DIGITS} to {MAX_DIGITS} digits, "
-                 f"{MAX_PHONE} characters at most.")
+PHONE_REFUSED = f"A phone number has {MIN_DIGITS} to {MAX_DIGITS} digits, and can have spaces and a + in front."
 
 # Two joiners that Persian, Hindi and other scripts write inside a word. Every other format character is refused.
 _JOINERS = "\u200c\u200d"
+# Korean letters, and a pattern of dots, that are drawn as nothing: a name of them alone looks like no name.
+_DRAWN_AS_NOTHING = "\u115f\u1160\u3164\uffa0\u2800"
 _PHONE = re.compile(r"\+?[0-9 ]+")
-_PROVIDER_MARKS = re.compile(r"[().\-/\u00a0\u2010\u2011\u2012\u2013]")
+_PHONE_MARKS = re.compile(r"[().\-/\u00a0\u2010\u2011\u2012\u2013]")
 
 
 class Refused(ValueError):
@@ -71,7 +73,7 @@ def clean_name(value) -> Optional[str]:
     marks = 0
     for ch in text:
         kind = unicodedata.category(ch)
-        if (kind[0] == "C" and ch not in _JOINERS) or (kind[0] == "Z" and ch != " "):
+        if (kind[0] == "C" and ch not in _JOINERS) or (kind[0] == "Z" and ch != " ") or ch in _DRAWN_AS_NOTHING:
             raise Refused(NAME_REFUSED)
         marks = marks + 1 if kind[0] == "M" else 0
         if marks > MAX_MARKS:
@@ -85,14 +87,18 @@ def clean_name(value) -> Optional[str]:
 
 
 def clean_phone(value) -> Optional[str]:
-    """``value`` as a phone number, or None when it is empty; Refused when it is none. Kept as typed but for the
-    spaces around it."""
+    """``value`` as a phone number, or None when it is empty; Refused when it is none. The marks written between the
+    digits (``210-555-0142``, ``(210) 555.0142``) become spaces, several spaces one, and those around it go."""
     if value is None:
         return None
     if not isinstance(value, str):
         raise Refused(PHONE_REFUSED)
-    text = value.strip(" ")
+    if len(value) > 4 * MAX_PHONE:
+        raise Refused(PHONE_REFUSED)
+    text = re.sub(" +", " ", _PHONE_MARKS.sub(" ", value)).strip(" ")
     if not text:
+        if value.strip(" "):
+            raise Refused(PHONE_REFUSED)        # marks alone: not a field left empty, which would remove the number
         return None
     if len(text) > MAX_PHONE or not _PHONE.fullmatch(text) \
             or not MIN_DIGITS <= sum(ch.isdigit() for ch in text) <= MAX_DIGITS:
@@ -105,15 +111,6 @@ _CLEAN = {FULL_NAME: clean_name, PHONE: clean_phone}
 
 def clean(field: str, value) -> Optional[str]:
     return _CLEAN[field](value)
-
-
-def of_a_provider(field: str, value) -> Optional[str]:
-    """What a provider's claim gives for ``field``, or None when it gives nothing. The brackets, dots and hyphens a
-    provider writes between a number's digits (the standard's own example is ``+1 (425) 555-1212``) become spaces.
-    Refused as clean() refuses."""
-    if field == PHONE and isinstance(value, str):
-        value = re.sub(" +", " ", _PROVIDER_MARKS.sub(" ", value))
-    return clean(field, value)
 
 
 def _ids(user_ids: Iterable) -> list:
