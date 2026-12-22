@@ -405,6 +405,20 @@ out({ during, after: tabs.map((t) => [t.cues, !!t.ringing]), held: locks.held.ma
     assert "dockvault.ring" not in out["held"]
 
 
+def test_the_tab_in_front_rings_also_when_it_hears_of_the_call_a_moment_after_the_others():
+    """Each tab hears of a call on a line of its own; the one in front, which draws, up to a third of a second later
+    on a busy computer."""
+    out = _node("""
+const front = tab('front', { at: true }), back = tab('back');
+back.Live.ring(true);
+await pass(300);
+front.Live.ring(true);
+await pass(5000);
+out([front.cues, back.cues]);
+""")
+    assert out == [["ring"], []]
+
+
 def test_with_no_tab_in_front_one_of_them_rings_and_one_that_can_make_no_sound_leaves_it_to_another():
     out = _node("""
 const tabs = [tab('silent', { sound: false }), tab('b'), tab('c')];

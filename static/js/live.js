@@ -347,6 +347,7 @@
     const RING = 'dockvault.ring';
     const TALK = 'dockvault.talking';       // held by a tab in such a call
     const RING_LOOK_MS = 300;               // between two looks at whether this tab may ring
+    const RING_BEHIND_MS = 400;             // what a tab not in front waits: a busy one in front hears of the call later
     let ringing = null;                     // this tab wants to ring: {over, sounds, stop, stopped}
 
     function ring(on) {
@@ -372,7 +373,7 @@
         const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
         const audio = window.Sounds.context();      // woken by the next press where the page may make no sound yet
         while (!one.over && !(await mayRing(audio))) await wait(RING_LOOK_MS);
-        if (!one.over && !inFront()) await wait(NOT_IN_FRONT_MS);
+        if (!one.over && !inFront()) await wait(RING_BEHIND_MS);
         if (one.over) return;
         if (!navigator.locks) { sound(one); return; }
         const asked = Date.now();
