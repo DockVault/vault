@@ -70,6 +70,9 @@ def test_the_process_counts_them_from_its_own_memory(monkeypatch):
     monkeypatch.setenv("ADMIN_SURFACE", "on_demand")
     monkeypatch.setattr(fm.memory_limit, "is_memory", lambda path: path == fm.tempfile.gettempdir())
     assert fm.forms().budget == 102 * MiB and fm.forms() is fm.forms()
+    monkeypatch.setattr(fm, "_forms", None)
+    monkeypatch.setattr(H, "_turns", H._Turns(8, None, 1024 * MiB, own=True))
+    assert fm.forms().budget == (1024 - 318 - 28 - 8 * 64) * MiB, "all the hashes that may run"
 
 
 # ---- the line ----------------------------------------------------------------------------------------------------
@@ -92,10 +95,9 @@ def test_one_at_a_time_where_two_do_not_fit_and_in_the_order_they_came(clock):
     send = _send(forms, order, now, most)
 
     async def all_of_them():
-        await asyncio.gather(*(send(n, 60 if n % 2 == 0 else 1, "one") for n in range(8)))
+        await asyncio.gather(*(send(n, 60, "one") for n in range(8)))
     run_coroutine(all_of_them())
-    assert order == list(range(8))
-    assert most[0] == 2, "a small one fits beside a large one, two large ones do not"
+    assert order == list(range(8)) and most[0] == 1
     assert not forms._held and not forms._line
 
 
@@ -182,7 +184,7 @@ def test_the_line_is_not_endless_nor_one_accounts(clock, monkeypatch, most, of_o
         await asyncio.sleep(0)
         began = clock[0]
         with pytest.raises(fm.NoRoom):
-            await forms.take(1, newcomer)
+            await forms.take(60 * MiB, newcomer)
         assert clock[0] == began, "refused at once"
         for w in waiting:
             w.cancel()
@@ -208,9 +210,10 @@ def test_other_work_that_took_the_memory_is_waited_for_a_hash_to_spare(clock):
     run_coroutine(go())
 
 
-@pytest.mark.parametrize("free,in_the_end", [(76, True), (75, False)])
-def test_one_alone_is_let_in_at_the_end_of_its_wait_without_the_spare(clock, free, in_the_end):
-    """A vault that has grown for good refuses nobody for ever. Mutation: refused all the same: caught."""
+@pytest.mark.parametrize("free,in_the_end", [(108, True), (107, False)])
+def test_one_alone_is_let_in_at_the_end_of_its_wait_with_a_smaller_spare(clock, free, in_the_end):
+    """A vault that has grown for good refuses nobody for ever, but with 84 MiB free a file of 52 ended the web server.
+    Mutations: refused all the same; let in without any spare: caught."""
     forms = fm.FormsInMemory(130 * MiB, free=lambda: free * MiB)
     began = clock[0]
 
@@ -218,10 +221,136 @@ def test_one_alone_is_let_in_at_the_end_of_its_wait_without_the_spare(clock, fre
         if in_the_end:
             (await forms.take(60 * MiB)).let_go()
         else:
-            with pytest.raises(fm.NoRoom):
+            with pytest.raises(fm.TooMuch) as said:
                 await forms.take(60 * MiB)
+            assert said.value.limit == 59 * MiB, "and is told what would fit"
     run_coroutine(go())
     assert clock[0] - began == pytest.approx(fm.WAIT_SECONDS, abs=0.5)
+
+
+def test_beside_another_large_one_nobody_is_told_that_it_can_never_fit(clock):
+    """Mutation: the last look also while one is on its way: caught."""
+    forms = fm.FormsInMemory(130 * MiB, free=lambda: 90 * MiB)
+
+    async def go():
+        held = forms._give(20 * MiB, "a")
+        with pytest.raises(fm.NoRoom) as said:
+            await forms.take(40 * MiB)
+        assert not isinstance(said.value, fm.TooMuch)
+        held.let_go()
+        with pytest.raises(fm.TooMuch) as said:
+            await forms.take(50 * MiB)
+        assert said.value.limit == 42 * MiB
+        forms._free = lambda: 30 * MiB
+        with pytest.raises(fm.TooMuch) as said:
+            await forms.take(50 * MiB)
+        assert said.value.limit == fm.SMALLEST_CAP, "small ones have a line of their own"
+    run_coroutine(go())
+
+
+# ---- small ones --------------------------------------------------------------------------------------------------
+
+KIB = 1024
+
+
+def test_what_a_body_takes_beside_itself_as_it_was_measured():
+    """The most of six each, in MiB: (body, beside)."""
+    for kind, seen in ((fm.FILE, ((0.1, 1.5), (1, 1.8), (2, 5.4), (5, 13.5), (58, 16.5))),
+                       (fm.IMAGE, ((0.1, 1.3), (1, 9.6), (4.9, 48.6))),
+                       (fm.TEXT, ((0.95, 8.6), (2.86, 12.7), (5.72, 27.3), (4.58, 14.4), (7.44, 16.2)))):
+        for body, beside in seen:
+            assert kind.with_its_body(int(body * MiB)) >= (body + beside - 1) * MiB, (kind, body)
+    assert fm.FILE.with_its_body(60 * MiB) == 76 * MiB
+    assert fm.FILE.with_its_body(100 * KIB) < 3 * MiB
+
+
+def _least(free=75):
+    """A vault of 384 MiB with its SFTP server: no budget, and 75 MiB free, 11 beside a password check."""
+    assert fm.budget_for(384 * MiB, H.at_rest({"VAULT_COMBINED_SFTP": "on"}), 1, True) == 0
+    return fm.FormsInMemory(0, free=lambda: free * MiB, hashing=lambda: _least.hashing)
+
+
+_least.hashing = False
+
+
+@pytest.mark.parametrize("beside", [False, True])
+@pytest.mark.parametrize("body,kind", [(100 * KIB, fm.FILE), (1 * MiB, fm.FILE)])
+def test_a_logo_is_let_in_at_once_in_the_smallest_vault_also_beside_a_file(clock, body, kind, beside):
+    """It waited 20 seconds with nobody else there, for a hash's worth that such a vault never has. Mutations: a hash's
+    worth asked for; a small one behind a large one in one line; 16 MiB counted for every body: caught."""
+    forms, began = _least(), clock[0]
+
+    async def go():
+        if beside:
+            large = await forms.take(8 * MiB, "a")
+            waiting = asyncio.ensure_future(forms.take(8 * MiB, "c"))
+            await asyncio.sleep(0)
+            assert not waiting.done() and large
+        (await forms.take(body, "b", kind)).let_go()
+        assert clock[0] == began
+        if beside:
+            waiting.cancel()
+    run_coroutine(go())
+
+
+def test_very_small_ones_are_not_endless_without_a_hashs_worth(clock):
+    """Mutation: their sum not asked: caught."""
+    forms = _least()
+
+    async def go():
+        held = [await forms.take(MiB, str(n)) for n in range(3)]          # 5.5 MiB each
+        return held
+    monkey, fm.WAIT_SECONDS = fm.WAIT_SECONDS, 0.0
+    try:
+        with pytest.raises(fm.NoRoom):
+            run_coroutine(go())
+    finally:
+        fm.WAIT_SECONDS = monkey
+    assert len(forms._held) == 2
+
+
+def test_one_larger_small_one_needs_no_hashs_worth_while_no_password_is_checked(clock, monkeypatch):
+    """Mutations: let in while one is; two of them at once: caught."""
+    monkeypatch.setattr(fm, "WAIT_SECONDS", 0.0)
+    forms = _least()
+
+    async def go():
+        monkeypatch.setattr(_least, "hashing", True)
+        with pytest.raises(fm.NoRoom):
+            await forms.take(5 * MiB, "a")
+        monkeypatch.setattr(_least, "hashing", False)
+        first = await forms.take(5 * MiB, "a")
+        with pytest.raises(fm.NoRoom):
+            await forms.take(5 * MiB, "b")
+        first.let_go()
+        with pytest.raises(fm.NoRoom):
+            await forms.take(8 * MiB, "b", fm.IMAGE)                      # 90 of 75
+    run_coroutine(go())
+
+
+def test_a_small_one_leaves_the_large_ones_their_sum(clock):
+    """Mutation: small ones counted into it: caught."""
+    forms = _small(free=400 * MiB)
+
+    async def go():
+        for n in range(4):
+            await forms.take(5 * MiB, str(n))
+        await forms.take(60 * MiB, "large")
+    run_coroutine(go())
+    assert clock[0] == 1000.0
+
+
+def test_whether_a_password_is_checked_is_asked_of_the_turns(monkeypatch):
+    """Mutation: never asked: caught."""
+    monkeypatch.setattr(fm, "_forms", None)
+    turns = H._Turns(1, None, 512 * MiB, own=True)
+    monkeypatch.setattr(H, "_turns", turns)
+    forms = fm.forms()
+    assert not forms._hashing()
+    index = turns.take(1)
+    assert forms._hashing()
+    turns.give_back(index)
+    assert not forms._hashing()
 
 
 def test_beside_another_one_a_hash_must_still_fit_and_what_is_to_come_is_counted(clock, monkeypatch):
@@ -253,10 +382,56 @@ def test_memory_that_cannot_be_read_holds_nothing_back():
     run_coroutine(go())
 
 
+def test_a_body_that_stopped_coming_gives_its_place_up_whoever_waits():
+    """Its sender may be gone, and its own account could send nothing any more. Mutation: only for somebody else:
+    caught."""
+    place = _small()._give(60 * MiB, "a")
+    assert not place.gives_up(fm.STILL_SECONDS - 1) and place.gives_up(fm.STILL_SECONDS)
+
+
+def test_two_slow_senders_that_come_again_at_once_do_not_end_each_other_in_turn(clock):
+    """Neither ever stored anything. Mutation: whoever waits ends a slow one: caught."""
+    forms = _small(free=194 * MiB)
+
+    def lasts(account):
+        place = forms._give(60 * MiB, account, 60 * MiB)
+        clock[0] += fm.SLOW_AFTER_SECONDS + 1
+        return place
+    a, waiting = lasts("a"), fm._Waiting("b")
+    forms._line.append(waiting)
+    assert a.too_slow(), "b had no turn yet"
+    a.let_go()
+    forms._line[:] = [fm._Waiting("a")]
+    b = lasts("b")
+    assert not b.too_slow(), "a comes again at once"
+    b.let_go()
+    forms._line[:] = [fm._Waiting("b")]
+    again = lasts("a")
+    assert not again.too_slow(), "b had its turn after a"
+    forms._line.append(fm._Waiting("c"))
+    assert again.too_slow(), "c had none"
+
+
+def test_no_body_takes_longer_than_its_length_needs_at_the_slowest_while_anybody_waits(clock):
+    """Mutations: no longest time; one's own requests not asked: caught."""
+    forms = _small(free=194 * MiB)
+    place = forms._give(30 * MiB, "a", 20 * MiB)
+    longest = int(fm.SLOW_AFTER_SECONDS + 20 * MiB / fm.SLOW_BYTES_A_SECOND)
+    for _ in range(longest):
+        clock[0] += 1
+        place.came(fm.SLOW_BYTES_A_SECOND - 1000)
+    clock[0] += 1
+    assert not place.too_slow(), "it keeps nobody waiting"
+    forms._line.append(fm._Waiting("a"))
+    assert place.too_slow()
+    clock[0] -= 2
+    assert not place.too_slow()
+
+
 def test_a_slow_body_gives_its_place_up_only_when_somebody_else_waits(clock):
     """Mutations: the speed since the start instead of the last seconds; one's own waiting ones counted: caught."""
     forms = _small(free=194 * MiB)
-    place = forms._give(60 * MiB, "a")
+    place = forms._give(60 * MiB, "a", 60 * MiB)
     place.came(59 * MiB)                                          # all but the last of it, and then nothing
     for _ in range(20):                                           # looked at every five seconds, as the middleware does
         clock[0] += 5
@@ -265,7 +440,8 @@ def test_a_slow_body_gives_its_place_up_only_when_somebody_else_waits(clock):
     assert not place.too_slow(), "nobody but its own account"
     forms._line.append(fm._Waiting("b"))
     assert place.too_slow()
-    steady = forms._give(60 * MiB, "a")
+    forms._served.clear()
+    steady = forms._give(60 * MiB, "a", 60 * MiB)
     for _ in range(60):
         clock[0] += 1
         steady.came(fm.SLOW_BYTES_A_SECOND)
@@ -273,7 +449,8 @@ def test_a_slow_body_gives_its_place_up_only_when_somebody_else_waits(clock):
     for _ in range(int(fm.SLOW_WINDOW_SECONDS)):
         clock[0] += 1
     assert steady.too_slow()
-    fresh = forms._give(60 * MiB, "a")
+    forms._served.clear()
+    fresh = forms._give(60 * MiB, "a", 60 * MiB)
     clock[0] += fm.SLOW_AFTER_SECONDS - 1
     assert not fresh.too_slow()
     clock[0] += 1
@@ -282,7 +459,8 @@ def test_a_slow_body_gives_its_place_up_only_when_somebody_else_waits(clock):
 
 # ---- the request -------------------------------------------------------------------------------------------------
 
-def _post(forms, pieces, *, declared, app=None, whole=True, on_empty=lambda: None):
+def _post(forms, pieces, *, declared, app=None, whole=True, on_empty=lambda: None, path=FILES,
+          on_piece=lambda: None):
     """The (status, body, headers) of one POST through the middleware, and how many pieces were read. ``whole=False``:
     the pieces are not all of it, and nothing more comes."""
     sent, read = [], [0]
@@ -297,6 +475,7 @@ def _post(forms, pieces, *, declared, app=None, whole=True, on_empty=lambda: Non
         if read[0] >= len(pieces):
             return on_empty() or await asyncio.Event().wait()
         read[0] += 1
+        on_piece()
         return {"type": "http.request", "body": pieces[read[0] - 1], "more_body": not whole or read[0] < len(pieces)}
 
     async def send(message):
@@ -313,7 +492,7 @@ def _post(forms, pieces, *, declared, app=None, whole=True, on_empty=lambda: Non
                    else (b"transfer-encoding", b"chunked"))
 
     async def go():
-        await middleware({"query_string": b"", **_scope("POST", FILES, headers)}, receive, send)
+        await middleware({"query_string": b"", **_scope("POST", path, headers)}, receive, send)
     run_coroutine(go())
     start = next(m for m in sent if m["type"] == "http.response.start")
     return (start["status"], b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body"),
@@ -372,11 +551,138 @@ def test_a_body_that_stands_still_makes_room_for_those_who_wait(clock, monkeypat
         await receive()
     place = forms._give(60 * MiB, "a")
 
-    async def take(body, account):
+    async def take(body, account, kind):
         return place
     monkeypatch.setattr(forms, "take", take)
     (status, body, _), read = _post(forms, [b"x"], declared=60 * MiB, app=app, whole=False)
     assert (status, read) == (408, 1) and b"came too slowly" in body and not forms._held
+
+
+def _slow_vault(monkeypatch, *waiting):
+    """A place for one large file, and those who wait for it."""
+    monkeypatch.setattr(bl, "_SLOW_LOOK_SECONDS", 0.001)
+    forms = _small(free=194 * MiB)
+
+    def joined():
+        if not forms._line:
+            forms._line.extend(fm._Waiting(w) for w in waiting)
+    return forms, joined
+
+
+async def _stored(send):
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"stored"})
+
+
+@pytest.mark.parametrize("path,size", [(FILES, 60), ("/notes", 8)])
+@pytest.mark.parametrize("piece,status", [(150 * KIB, 200), (KIB, 408)])
+def test_a_body_that_comes_is_measured_as_it_arrives(clock, monkeypatch, piece, status, path, size):
+    """Somebody waits; a piece every two seconds, for eighty. Mutations: the place not told what came (a fast body is
+    ended, too); the speed not looked at as it arrives: caught."""
+    forms, joined = _slow_vault(monkeypatch, "b")
+
+    def on_piece():
+        joined()
+        clock[0] += 2
+    (said, body, _), read = _post(forms, [b"x" * piece] * 40, declared=size * MiB, path=path, on_piece=on_piece)
+    assert said == status and (read == 40) is (status == 200) and not forms._held
+
+
+@pytest.mark.parametrize("path", [FILES, "/notes"])
+def test_a_body_that_is_whole_is_too_slow_no_more(clock, monkeypatch, path):
+    """Its last piece came late, and the framework listens on while the answer is made. Mutations: looked at once it is
+    whole; the wait after it looked at: caught."""
+    forms, joined = _slow_vault(monkeypatch, "b")
+
+    def on_piece():
+        joined()
+        clock[0] += fm.SLOW_AFTER_SECONDS + 5
+
+    async def app(scope, receive, send):
+        assert not (await receive())["more_body"]
+        clock[0] += fm.STILL_SECONDS * 2
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(receive(), 0.05)
+        await _stored(send)
+    (status, _, _), _ = _post(forms, [b"x"], declared=9 * MiB if path == FILES else 3 * MiB, app=app, path=path,
+                              on_piece=on_piece)
+    assert status == 200
+
+
+@pytest.mark.parametrize("path,hint", [(FILES, True), ("/notes", False), ("/email/resources", False)])
+def test_a_body_that_stopped_coming_is_ended_with_nobody_waiting(clock, monkeypatch, path, hint):
+    """A laptop put to sleep: its own account could send nothing more until the vault started again. Mutations: only
+    where somebody waits; the pointer to the uploader of files said to everybody: caught."""
+    forms, _ = _slow_vault(monkeypatch)
+
+    def on_empty():
+        clock[0] += fm.STILL_SECONDS
+    (status, body, _), read = _post(forms, [b"x"], declared=3 * MiB, whole=False, path=path, on_empty=on_empty)
+    assert (status, read) == (408, 1) and b"Nothing was stored" in body and (b"/uploads" in body) is hint
+    assert not forms._held
+
+
+@pytest.mark.parametrize("mine,status", [("b", 200), ("a", 408)])
+def test_the_places_are_those_of_the_accounts_that_ask(clock, monkeypatch, mine, status):
+    """One's own request does not end one's slow body, somebody else's does. Mutation: everybody one account: caught."""
+    forms, joined = _slow_vault(monkeypatch, "b")
+    monkeypatch.setattr(ls, "session_claims", lambda authorization: {"sub": mine})
+
+    async def app(scope, receive, send):
+        joined()
+        assert {p.account for p in forms._held} == {mine}
+        more = True
+        while more:
+            clock[0] += 5
+            more = (await receive())["more_body"]
+        await _stored(send)
+    (said, _, _), _ = _post(forms, [b"x"] * 10, declared=60 * MiB, app=app)
+    assert said == status
+
+
+def test_a_file_that_would_not_fit_with_nobody_else_there_is_told_what_would(clock):
+    """Mutation: told to try again: caught."""
+    forms = _small(free=84 * MiB)
+    (status, body, _), read = _post(forms, [b"x"], declared=52 * MiB)
+    assert (status, read) == (413, 0)
+    assert b"The limit for this request is 36 MiB. This server's memory has room for no more" in body
+    assert b"/uploads" in body
+
+
+def test_a_long_text_takes_a_place_and_a_short_one_none(clock, monkeypatch):
+    """24 notes of 7.4 MB at once ended the web server. Mutations: texts not counted; the short ones too: caught."""
+    forms, seen = _small(free=194 * MiB), []
+
+    async def app(scope, receive, send):
+        seen.append([p.size for p in forms._held])
+        assert len((await receive())["body"]) in (4, 3 * MiB)
+        await _stored(send)
+    for path in ("/notes", "/email/templates"):
+        assert _post(forms, [b"x" * MiB] * 3, declared=3 * MiB, app=app, path=path)[0][0] == 200
+    assert _post(forms, [b"x"] * 4, declared=None, app=app, path="/notes")[0][0] == 200, "it may be 8 MiB"
+    assert _post(forms, [b"x"] * 4, declared=MiB, app=app, path="/notes")[0][0] == 200
+    assert _post(forms, [b"x"] * 4, declared=None, app=app, path="/vaults")[0][0] == 200, "no more than 1 MiB"
+    text = fm.TEXT.with_its_body
+    assert seen == [[text(3 * MiB)], [text(3 * MiB)], [text(8 * MiB)], [], []] and not forms._held
+    monkeypatch.setattr(fm, "WAIT_SECONDS", 0.0)
+    forms._free = lambda: 20 * MiB
+    (status, body, headers), read = _post(forms, [b"x"], declared=7 * MiB, app=app, path="/notes")
+    assert (status, read) == (503, 0) and headers[b"retry-after"] == b"5" and b"file" not in body
+
+
+def test_a_text_is_counted_also_where_files_take_no_memory():
+    """A /tmp on a disk. Mutation: no budget, so let in: caught."""
+    forms = fm.FormsInMemory(None, free=lambda: 20 * MiB)
+
+    async def go():
+        assert await forms.take(60 * MiB, "a")
+        fm.WAIT_SECONDS, was = 0.0, fm.WAIT_SECONDS
+        try:
+            with pytest.raises(fm.NoRoom):
+                await forms.take(7 * MiB, "a", fm.TEXT)
+        finally:
+            fm.WAIT_SECONDS = was
+    run_coroutine(go())
 
 
 @pytest.mark.parametrize("ends", ["the client goes away", "too large", "too slow", "whole"])

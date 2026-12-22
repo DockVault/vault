@@ -48,7 +48,8 @@ its bytes are counted, never held here.
 
 A form the framework writes to /tmp whole (``spooled``) also takes a place among those that are on their way, before
 it is read, so that together they never take more memory than the server has (app/core/forms_in_memory.py): with no
-place yet it waits a while, then it is answered 503 with Retry-After.
+place yet it waits a while, then it is answered 503 with Retry-After. So does a JSON body of more than 1 MiB, which is
+held here until it is whole.
 
 Kept free of the application's imports at module level (live_session imports the database only when
 it is first asked) so it is unit-testable offline.
@@ -97,6 +98,8 @@ class BodyRule:
     hint: Optional[str] = None    # added to the refusal: where a body this large should go instead
     line: Optional[str] = None    # the whole refusal, one line of plain text, where a person reads it in a terminal
     spooled: bool = False         # the framework writes the form to /tmp: it takes a place (forms_in_memory)
+    kind: forms_in_memory.Kind = forms_in_memory.TEXT   # what a request takes beside its body, where it takes a place
+    slow_hint: str = forms_in_memory.TRY_AGAIN    # added to the 408 of a body that came too slowly
 
 
 PUBLIC = BodyRule("public", PUBLIC_LIMIT)
@@ -166,6 +169,7 @@ ROUTE_RULES: Sequence[Tuple[Tuple[str, ...], str, BodyRule, str]] = (
      "it arrives after the link is checked"),
     (_POST, "/vaults/{vault_id}/files",
      BodyRule("multipart_upload", None, stream=True, needs_session=True, largest_file=True, spooled=True,
+              kind=forms_in_memory.FILE, slow_hint=forms_in_memory.IN_PARTS,
               hint="Send a larger file, or several files together, with the resumable uploader "
                    "(POST /vaults/{vault_id}/uploads)."),
      "a multipart upload, spooled whole to /tmp (memory) before the handler runs: at most the "
@@ -173,14 +177,14 @@ ROUTE_RULES: Sequence[Tuple[Tuple[str, ...], str, BodyRule, str]] = (
      "the form's framing; each file is then held to the largest file and the quotas by the handler"),
     (_POST, "/settings/brand/asset/{slot}",
      BodyRule("brand_asset", 2 * MiB + _MULTIPART_HEADROOM, stream=True, needs_session=True,
-              spooled=True),
+              spooled=True, kind=forms_in_memory.FILE),
      "a logo or favicon, at most 2 MB"),
     (_PUT, "/account/photo",
      BodyRule("profile_photo", 256 * KiB, needs_session=True),
      "a person's own photo, a 256 by 256 PNG (app/core/photo_png.py, MAX_UPLOAD_BYTES)"),
     (_POST, "/email/resources",
      BodyRule("email_image", 5 * MiB + _MULTIPART_HEADROOM, stream=True, needs_session=True,
-              spooled=True),
+              spooled=True, kind=forms_in_memory.IMAGE),
      "an email template image, at most 5 MB"),
     (_POST, "/notes",
      BodyRule("note", LARGE_TEXT_LIMIT, needs_session=True),
@@ -253,6 +257,15 @@ def too_large_detail(limit: int, hint: Optional[str] = None) -> str:
 
 def too_large_body(limit: int, hint: Optional[str] = None) -> bytes:
     return json.dumps({"detail": too_large_detail(limit, hint)}).encode()
+
+
+def _for_want_of_memory(rule: BodyRule) -> BodyRule:
+    """``rule`` where the server's memory sets its limit, so that a refusal says so."""
+    return replace(rule, hint=" ".join(filter(None, (forms_in_memory.WHY_LESS, rule.hint))))
+
+
+def _too_slow_body(rule: BodyRule) -> bytes:
+    return json.dumps({"detail": f"{forms_in_memory.TOO_SLOW} {rule.slow_hint}"}).encode()
 
 
 async def _refuse_too_large(send, limit: int, rule: BodyRule) -> None:
@@ -360,14 +373,27 @@ class BodyTooLarge(HTTPException):
 
 
 class BodyTooSlow(HTTPException):
-    """Raised out of receive() when a body comes too slowly while others wait for the memory it holds."""
+    """Raised out of receive() when a body comes too slowly, or no more, for the memory it holds."""
 
-    def __init__(self):
-        super().__init__(status_code=408, detail=json.loads(forms_in_memory.SLOW_BODY)["detail"])
+    def __init__(self, hint: str = forms_in_memory.TRY_AGAIN):
+        super().__init__(status_code=408, detail=f"{forms_in_memory.TOO_SLOW} {hint}")
 
 
 # How often a body that stands still is looked at, while it holds memory others may wait for.
 _SLOW_LOOK_SECONDS = 5.0
+
+
+async def _next_of(receive, place):
+    """The client's next message, while its body holds ``place``: BodyTooSlow once it is waited for no longer. The
+    seconds it is silent are those it is waited for, not those the application takes with what came."""
+    waiting, since = asyncio.ensure_future(receive()), forms_in_memory._clock()
+    try:
+        while not (await asyncio.wait({waiting}, timeout=_SLOW_LOOK_SECONDS))[0]:
+            if place.gives_up(forms_in_memory._clock() - since):
+                raise BodyTooSlow()
+        return waiting.result()
+    finally:
+        waiting.cancel()
 
 
 async def _answer(send, status: int, body: bytes, headers=(), content_type: bytes = b"application/json") -> None:
@@ -452,11 +478,14 @@ class BodyLimitMiddleware:
         if limit is None:
             await self.app(scope, receive, send)
             return
-        forms = (self.forms or forms_in_memory.forms)() if rule.spooled else None
-        if forms is not None:
+        forms, asked = None, rule
+        if rule.spooled or not rule.stream and limit > forms_in_memory.UNCOUNTED_TEXT and (
+                length is None or length > forms_in_memory.UNCOUNTED_TEXT):
+            forms = (self.forms or forms_in_memory.forms)()
+        if rule.spooled:
             room = forms.largest(limit)       # what the server's memory has room for, where that is less
             if room < limit:
-                limit, rule = room, replace(rule, hint=" ".join(filter(None, (forms_in_memory.WHY_LESS, rule.hint))))
+                limit, rule = room, _for_want_of_memory(asked)
         if length is not None and length > limit:
             # Refused on the declaration: nothing is read, and the server discards the rest. For a person at a
             # terminal the first piece is asked for, so that the refusal gets through to them.
@@ -468,30 +497,47 @@ class BodyLimitMiddleware:
             try:
                 # A body that declares no length may be as long as the limit lets it.
                 claims = live_session.session_claims(authorization) or {}
-                place = await forms.take(length if length is not None else limit, str(claims.get("sub", "")))
+                place = await forms.take(length if length is not None else limit, str(claims.get("sub", "")),
+                                         rule.kind)
+            except forms_in_memory.TooMuch as much:
+                await _refuse_too_large(send, much.limit, _for_want_of_memory(asked))
+                return
             except forms_in_memory.NoRoom:
-                await _answer(send, 503, forms_in_memory.BUSY_BODY, forms_in_memory.BUSY_HEADERS)
+                await _answer(send, 503, forms_in_memory.BUSY_BODY if rule.largest_file else forms_in_memory.BUSY_WORDS,
+                              forms_in_memory.BUSY_HEADERS)
                 return
             try:
-                await self._counted(scope, receive, send, limit, rule, place)
+                if rule.stream:
+                    await self._counted(scope, receive, send, limit, rule, place)
+                else:
+                    await self._buffered(scope, receive, send, limit, rule, place)
             finally:
                 place.let_go()
         elif rule.stream:
             await self._counted(scope, receive, send, limit, rule)
         else:
-            await self._buffered(scope, receive, send, limit)
+            await self._buffered(scope, receive, send, limit, rule)
 
-    async def _buffered(self, scope, receive, send, limit):
+    async def _buffered(self, scope, receive, send, limit, rule, place=None):
         """Read the whole body (at most `limit` bytes) before the application runs, then hand it on
         as one message. The application would have read it whole anyway; this way a body over the
         limit never reaches it, and a handler that swallows read errors cannot act on half a body."""
         parts, received = [], 0
         while True:
-            message = await receive()
+            try:
+                message = await (receive() if place is None else _next_of(receive, place))
+            except BodyTooSlow:
+                await _answer(send, 408, _too_slow_body(rule))
+                return
             if message.get("type") != "http.request":
                 return   # the client went away mid-body; there is no one to answer
             chunk = message.get("body") or b""
             received += len(chunk)
+            if place is not None:
+                place.came(len(chunk))
+                if message.get("more_body", False) and place.too_slow():
+                    await _answer(send, 408, _too_slow_body(rule))
+                    return
             if received > limit:
                 await _answer(send, 413, too_large_body(limit))
                 return
@@ -530,14 +576,10 @@ class BodyLimitMiddleware:
             """The client's next message. While a place is held, a body that stands still is noticed too."""
             if place is None or state["whole"]:
                 return await receive()
-            waiting = asyncio.ensure_future(receive())
             try:
-                while not (await asyncio.wait({waiting}, timeout=_SLOW_LOOK_SECONDS))[0]:
-                    if place.too_slow():
-                        raise trip(BodyTooSlow)
-                return waiting.result()
-            finally:
-                waiting.cancel()
+                return await _next_of(receive, place)
+            except BodyTooSlow:
+                raise trip(partial(BodyTooSlow, rule.slow_hint)) from None
 
         async def counted_receive():
             if state["tripped"]:
@@ -552,7 +594,7 @@ class BodyLimitMiddleware:
                 if place is not None:
                     place.came(count)
                     if not state["whole"] and place.too_slow():
-                        raise trip(BodyTooSlow)
+                        raise trip(partial(BodyTooSlow, rule.slow_hint))
             return message
 
         async def guarded_send(message):
@@ -568,7 +610,7 @@ class BodyLimitMiddleware:
             if not state["tripped"]:
                 raise
         if state["tripped"] and not state["started_at_trip"]:
-            if state["tripped"] is BodyTooSlow:
-                await _answer(send, 408, forms_in_memory.SLOW_BODY)
+            if state["tripped"].func is BodyTooSlow:
+                await _answer(send, 408, _too_slow_body(rule))
             else:
                 await _refuse_too_large(send, limit, rule)
