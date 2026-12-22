@@ -103,6 +103,35 @@ def test_the_account_answer_leaves_the_owners_numbers_out_for_a_temporary_creden
                                       "zero_knowledge_entitled", "public_links_entitled"}
 
 
+def test_the_owners_address_is_left_out_for_a_temporary_credential(db, monkeypatch):
+    """The credential may be somebody else's. Mutations: the address left in the account's answer, or in the
+    permissions' the web app asks for at its start: caught."""
+    from app.core import endpoint_permissions
+    ada = _person(db)
+    monkeypatch.setattr(endpoint_permissions, "get_user_permissions", lambda user_id, db: [
+        {"endpoint_group": "VAULT_VIEW"}])
+    own = run_coroutine(api.get_current_user_info(current_user=ada, db=db))
+    assert own.email == "ada@example.com"
+    assert run_coroutine(api.get_user_permissions(ada.id, current_user=ada, db=db)).email == "ada@example.com"
+    _as_temporary(ada)
+    body = json.loads(run_coroutine(api.get_current_user_info(current_user=ada, db=db)).body)
+    assert set(api.OWNER_ADDRESS) == {"email", "email_confirmed"} and not set(api.OWNER_ADDRESS) & set(body)
+    held = run_coroutine(api.get_user_permissions(ada.id, current_user=ada, db=db))
+    assert held.email is None and held.granted_groups == ["VAULT_VIEW"], "what the page draws its buttons from stays"
+
+
+def test_the_owners_ssh_keys_are_refused_to_a_temporary_credential(db):
+    """Mutation: the list answered as before: caught."""
+    ada = _person(db)
+    assert api._ssh_key_target_user(ada.id, ada, db).id == ada.id, "the owner lists their own"
+    _as_temporary(ada)
+    for write, said in ((False, "A temporary credential cannot read its owner's SSH keys."),
+                        (True, "A temporary credential cannot manage SSH keys; use an interactive session.")):
+        with pytest.raises(HTTPException) as refused:
+            api._ssh_key_target_user(ada.id, ada, db, write=write)
+        assert (refused.value.status_code, refused.value.detail) == (403, said)
+
+
 def test_a_temporary_credentials_sign_in_answer_leaves_them_out_too(db):
     ada = _person(db, storage=5 * 1024 ** 3, vaults=2, file_size=50 * MB, zk=True, links=False)
     from starlette.requests import Request
@@ -110,7 +139,7 @@ def test_a_temporary_credentials_sign_in_answer_leaves_them_out_too(db):
                       "scheme": "http", "server": ("vault", 80)})   # no X-DV-Client: the token in the body
     body = json.loads(api._login_answer(script, "t", ada, is_temporary=True).body)
     assert body["access_token"] == "t" and body["is_temporary"] is True and body["user"]["username"] == "ada"
-    assert not set(api.OWNER_NUMBERS) & set(body["user"])
+    assert not set(api.OWNER_NUMBERS | api.OWNER_ADDRESS) & set(body["user"])
     own = json.loads(api._login_answer(script, "t", ada).body)
     assert own["access_token"] == "t" and own["user"]["vault_limit"] == 2, "the owner's own sign-in answers as before"
     # A sign-in does not read the full name and the phone number: absent, since null would say there are none.

@@ -1220,12 +1220,13 @@ def _login_answer(request, access_token: str, user, is_temporary: bool = False, 
     """A sign-in's answer, LoginResponse: for the web app's page the session in its cookie and the marker in the
     body, for any other client the token in the body (session_cookie.session_answer). The account in it goes without
     its full name and phone number (OWNER_DETAILS: they are not read here, and null would say there are none; GET
-    /users/me has them), and a temporary credential's without its owner's limits and extras (OWNER_NUMBERS). Absent,
-    not null: the answer is sent as it is, never through the route's response model, which would put them back."""
+    /users/me has them), and a temporary credential's without its owner's limits and extras (OWNER_NUMBERS) and email
+    address (OWNER_ADDRESS). Absent, not null: the answer is sent as it is, never through the route's response model,
+    which would put them back."""
     body = LoginResponse(access_token=access_token, user=UserResponse.model_validate(user),
                          is_temporary=is_temporary, is_scoped_temp=is_scoped_temp).model_dump(
         mode="json", by_alias=True, exclude={"access_token", "token_type"})
-    left_out = OWNER_DETAILS | OWNER_NUMBERS if is_temporary else OWNER_DETAILS
+    left_out = OWNER_DETAILS | OWNER_NUMBERS | OWNER_ADDRESS if is_temporary else OWNER_DETAILS
     body["user"] = {k: v for k, v in body["user"].items() if k not in left_out}
     answer = session_answer(request, body, access_token)
     return JSONResponse(content=answer) if isinstance(answer, dict) else answer
@@ -13285,18 +13286,22 @@ OWNER_NUMBERS = frozenset({"storage_quota_bytes", "vault_limit", "file_size_limi
 # The owner's full name and phone number: a temporary credential's answers leave them out too.
 OWNER_DETAILS = frozenset(person_details.Details._fields)
 
+# And the owner's email address, with whether it is confirmed: a credential may have been given to someone else.
+OWNER_ADDRESS = frozenset({"email", "email_confirmed"})
+
 
 @app.get("/users/me", response_model=UserResponse)
 async def get_current_user_info(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
     Get current user information. A temporary credential's answer leaves out the owner's limits and extras
-    (OWNER_NUMBERS), and their full name and phone number (OWNER_DETAILS): the fields are absent, not null (null would
-    mean "the deployment's default").
+    (OWNER_NUMBERS), their full name and phone number (OWNER_DETAILS) and their email address (OWNER_ADDRESS): the
+    fields are absent, not null (null would mean "the deployment's default").
     """
     answer = UserResponse.model_validate(current_user)
     answer.email_confirmed = email_confirmation.confirmed(current_user)
     if getattr(current_user, "_is_temp_session", False):
-        return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_NUMBERS | OWNER_DETAILS)))
+        return JSONResponse(content=jsonable_encoder(answer,
+                                                     exclude=set(OWNER_NUMBERS | OWNER_DETAILS | OWNER_ADDRESS)))
     return person_details.onto(db, answer, current_user.id)
 
 
@@ -16787,8 +16792,8 @@ def _ssh_key_target_user(user_id, current_user, db, *, write=False):
     A stored SSH key is a persistent SFTP auth factor that outlives a temporary credential's
     time-box, so a temp session must not CREATE or REMOVE one — not on another account and not
     even on its own owning account (which would let the credential holder keep SFTP access after
-    the credential expires). Reads (listing keys) stay allowed for self. An admin acting on
-    another user must be an INTERACTIVE admin."""
+    the credential expires). Nor does it list them: it may have been given to someone else, who reads
+    nothing of its owner's own account. An admin acting on another user must be an INTERACTIVE admin."""
     is_self = current_user.id == user_id
     is_temp = getattr(current_user, "_is_temp_session", False)
     if not is_self:
@@ -16799,10 +16804,11 @@ def _ssh_key_target_user(user_id, current_user, db, *, write=False):
                 status_code=403,
                 detail="This action requires an interactive admin session, not a temporary credential.",
             )
-    elif write and is_temp:
+    elif is_temp:
         raise HTTPException(
             status_code=403,
-            detail="A temporary credential cannot manage SSH keys; use an interactive session.",
+            detail=("A temporary credential cannot manage SSH keys; use an interactive session." if write else
+                    "A temporary credential cannot read its owner's SSH keys."),
         )
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
@@ -33464,7 +33470,8 @@ async def get_user_permissions(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    """Return grantable permissions for the current user or an admin-selected user."""
+    """Return grantable permissions for the current user or an admin-selected user. A temporary credential's answer
+    leaves out its owner's email address (null); the web app draws its buttons from the rest."""
     from app.core.api_catalog import GRANTABLE_API_CATALOG
     from app.core.endpoint_permissions import get_user_permissions as get_perms
 
@@ -33497,7 +33504,7 @@ async def get_user_permissions(
     return UserPermissionsResponse(
         user_id=target_user.id,
         username=target_user.username,
-        email=target_user.email,
+        email=None if getattr(current_user, "_is_temp_session", False) else target_user.email,
         role=str(target_user.role),
         granted_groups=granted_groups,
         permissions=permissions,

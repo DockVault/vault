@@ -99,8 +99,8 @@ def test_temp_admin_cannot_plant_ssh_key_on_own_account(temp_admin_client):
     assert temp_admin_client.delete(
         f"/users/{own_id}/ssh-keys/00000000-0000-0000-0000-000000000000"
     ).status_code == 403
-    # reading its own keys stays allowed (a read is no escalation) — must not 403
-    assert temp_admin_client.get(f"/users/{own_id}/ssh-keys").status_code in (200, 304)
+    # Nor does it list them: it may have been given to somebody else.
+    assert temp_admin_client.get(f"/users/{own_id}/ssh-keys").status_code == 403
 
 
 def test_interactive_admin_not_blocked_by_ssh_temp_gate(admin):
