@@ -74,7 +74,7 @@ def test_zero_and_invalid_stored_values_fall_back_per_field():
     policy = resolve_api_rate_limit_policy(
         _defaults(),
         {
-            "rate_limit_api_default": 7,
+            "rate_limit_api_default": 107,
             "rate_limit_api_default_window": 0,
             "rate_limit_api_auth": True,
             "rate_limit_api_auth_window": "5",
@@ -84,7 +84,7 @@ def test_zero_and_invalid_stored_values_fall_back_per_field():
             "rate_limit_api_download_window": API_RATE_LIMIT_MAX_WINDOW_SECONDS + 1,
         },
     )
-    assert policy["default"] == RateLimitRule(7, 60)
+    assert policy["default"] == RateLimitRule(107, 60)
     assert policy["auth"] == RateLimitRule(10, 60)
     assert policy["upload"] == RateLimitRule(20, 9)
     assert policy["download"] == RateLimitRule(50, 60)
@@ -93,7 +93,7 @@ def test_zero_and_invalid_stored_values_fall_back_per_field():
 def test_policy_cache_is_bounded_and_replace_is_immediate():
     now = [100.0]
     loads = []
-    stored = {"rate_limit_api_default": 9}
+    stored = {"rate_limit_api_default": 109}
 
     def load():
         loads.append(now[0])
@@ -105,18 +105,18 @@ def test_policy_cache_is_bounded_and_replace_is_immediate():
         ttl_seconds=5,
         clock=lambda: now[0],
     )
-    assert cache.get()["default"].limit == 9
-    assert cache.get()["default"].limit == 9
+    assert cache.get()["default"].limit == 109
+    assert cache.get()["default"].limit == 109
     assert loads == [100.0]
 
-    cache.replace({"rate_limit_api_default": 4, "rate_limit_api_auth_window": 12})
-    assert cache.get()["default"].limit == 4
+    cache.replace({"rate_limit_api_default": 104, "rate_limit_api_auth_window": 12})
+    assert cache.get()["default"].limit == 104
     assert cache.get()["auth"].window == 12
     assert loads == [100.0]
 
-    stored["rate_limit_api_default"] = 11
+    stored["rate_limit_api_default"] = 111
     now[0] += 6
-    assert cache.get()["default"].limit == 11
+    assert cache.get()["default"].limit == 111
     assert loads == [100.0, 106.0]
 
 
@@ -127,7 +127,7 @@ def test_policy_cache_keeps_last_known_policy_when_reload_fails():
     def load():
         if fail[0]:
             raise RuntimeError("database unavailable")
-        return {"rate_limit_api_download": 3}
+        return {"rate_limit_api_download": 63}
 
     cache = ApiRateLimitPolicyCache(
         _defaults(),
@@ -135,10 +135,10 @@ def test_policy_cache_keeps_last_known_policy_when_reload_fails():
         ttl_seconds=2,
         clock=lambda: now[0],
     )
-    assert cache.get()["download"].limit == 3
+    assert cache.get()["download"].limit == 63
     fail[0] = True
     now[0] = 3.0
-    assert cache.get()["download"].limit == 3
+    assert cache.get()["download"].limit == 63
 
 
 def _request(*, authorization=None):

@@ -13,8 +13,9 @@ previously read `settings.*` directly with no override path.
 Security properties (relied on by the auth throttles, so they are enforced HERE, not at the call site):
   * FAIL-SAFE: an absent / malformed / out-of-bounds custom value resolves to the DEPLOYMENT default,
     never to "unlimited" or "disabled". A bad override can only ever fall back to the shipped limit.
-  * BOUNDED: a custom override is accepted only within [minimum, maximum]. A fat-finger cannot set a
-    limit so high it is effectively off, nor so low it locks everyone out.
+  * BOUNDED: a custom override is accepted only within the limit's bounds (custom_min, custom_max). A
+    fat-finger cannot set a limit so high it is effectively off, nor so low, or over so long a window, that
+    nobody can open a page and put it right. One stored by an earlier release outside them is not used.
   * DEPLOYMENT IS READ-ONLY: the deployment value is never written from the API; only the custom
     override is persisted (validated by :func:`validate_override`). The API refuses writes to the
     deployment-managed keys elsewhere.
@@ -36,6 +37,8 @@ from app.core.config import settings
 from app.core.rate_limiter import (
     API_RATE_LIMIT_MAX_REQUESTS,
     API_RATE_LIMIT_MAX_WINDOW_SECONDS,
+    API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
+    API_RATE_LIMIT_SAVED_MIN,
 )
 
 # Bounds for the dedicated (non general-API) throttles. The attempt-counter ceiling is deliberately a
@@ -52,8 +55,9 @@ class RateLimitSpec:
 
     key            -- the blob override key AND the field name the settings API accepts.
     deployment_attr-- the `settings` attribute holding the environment default.
-    minimum/maximum-- inclusive bounds a custom override must satisfy (deployment default is also
-                      clamped into this range as a final safety when resolving).
+    minimum/maximum-- inclusive bounds the deployment value is clamped into as a final safety when
+                      resolving, and a custom override must satisfy (custom_min and custom_max may narrow
+                      them for the override).
     unit           -- "requests" | "seconds" | "attempts" | "minutes" (UI label only).
     group          -- coarse grouping for the UI ("login" | "vault" | "sftp" | "api").
     label          -- short human label.
@@ -77,6 +81,12 @@ class RateLimitSpec:
     # clamping a deliberate deployment .env value (for example, cap the login-attempts override at 1000
     # so a fat-finger can't widen the brute-force window, while the operator's env value is untouched).
     custom_max: Optional[int] = None
+    # Floor of an ADMIN CUSTOM override, where the deployment's own value may be lower. Defaults to `minimum`. The
+    # general API's have one (rate_limiter.API_RATE_LIMIT_SAVED_MIN): they count every request of everybody, so one set
+    # too low shuts out the administrators who would put it right. The throttles above them count wrong passwords and
+    # failed keys only: they refuse a guess, never a page or a session already signed in, and an administrator locked
+    # out by one is let in again on the host (unlock). So those keep the range they had.
+    custom_min: Optional[int] = None
 
 
 # NOTE: `max_login_attempts` and `lockout_duration` keep their LEGACY blob key names (the login
@@ -187,6 +197,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API default requests",
         "Requests per window allowed on general API endpoints not covered by a more specific bucket.",
         "Triggers on ordinary API traffic that exceeds the default bucket.",
+        custom_min=API_RATE_LIMIT_SAVED_MIN["default"],
     ),
     RateLimitSpec(
         "rate_limit_api_default_window", "rate_limit_api_default_window", 1,
@@ -194,6 +205,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API default window",
         "The window over which the default-bucket requests are counted.",
         "Applies to the default request bucket above.",
+        custom_max=API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
     ),
     RateLimitSpec(
         "rate_limit_api_auth", "rate_limit_api_auth", 1, API_RATE_LIMIT_MAX_REQUESTS, "requests",
@@ -201,6 +213,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API auth requests",
         "Requests per window allowed on authentication endpoints (login, token, invite, reset).",
         "Triggers on bursts against /auth endpoints.",
+        custom_min=API_RATE_LIMIT_SAVED_MIN["auth"],
     ),
     RateLimitSpec(
         "rate_limit_api_auth_window", "rate_limit_api_auth_window", 1,
@@ -208,6 +221,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API auth window",
         "The window over which auth-endpoint requests are counted.",
         "Applies to the auth request bucket above.",
+        custom_max=API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
     ),
     RateLimitSpec(
         "rate_limit_api_upload", "rate_limit_api_upload", 1, API_RATE_LIMIT_MAX_REQUESTS, "requests",
@@ -215,6 +229,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API upload operations",
         "Upload OPERATIONS (start + complete) per window — not per chunk.",
         "Triggers when many uploads are started/completed in quick succession.",
+        custom_min=API_RATE_LIMIT_SAVED_MIN["upload"],
     ),
     RateLimitSpec(
         "rate_limit_api_upload_window", "rate_limit_api_upload_window", 1,
@@ -222,6 +237,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API upload window",
         "The window over which upload operations are counted.",
         "Applies to the upload-operations bucket above.",
+        custom_max=API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
     ),
     RateLimitSpec(
         "rate_limit_api_upload_chunk", "rate_limit_api_upload_chunk", 1, API_RATE_LIMIT_MAX_REQUESTS,
@@ -230,6 +246,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "Per-CHUNK upload PUTs per window. One resumable upload is many chunks, so keep this high "
         "enough that a large file never trips it mid-transfer.",
         "Triggers only on an extreme chunk-PUT rate.",
+        custom_min=API_RATE_LIMIT_SAVED_MIN["upload_chunk"],
     ),
     RateLimitSpec(
         "rate_limit_api_upload_chunk_window", "rate_limit_api_upload_chunk_window", 1,
@@ -237,6 +254,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API upload-chunk window",
         "The window over which chunk PUTs are counted.",
         "Applies to the upload-chunk bucket above.",
+        custom_max=API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
     ),
     RateLimitSpec(
         "rate_limit_api_download", "rate_limit_api_download", 1, API_RATE_LIMIT_MAX_REQUESTS,
@@ -244,6 +262,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API download requests",
         "File-content downloads per window (headroom for many files / byte-range requests).",
         "Triggers on a high download request rate.",
+        custom_min=API_RATE_LIMIT_SAVED_MIN["download"],
     ),
     RateLimitSpec(
         "rate_limit_api_download_window", "rate_limit_api_download_window", 1,
@@ -251,6 +270,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API download window",
         "The window over which downloads are counted.",
         "Applies to the download bucket above.",
+        custom_max=API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
     ),
     RateLimitSpec(
         "rate_limit_api_poll", "rate_limit_api_poll", 1, API_RATE_LIMIT_MAX_REQUESTS, "requests",
@@ -259,6 +279,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "Timer-polled read endpoints (security events, notifications, audit, monitor). Kept lenient "
         "so normal polling never trips the shared default bucket.",
         "Triggers only if a client polls these read endpoints far above the normal rate.",
+        custom_min=API_RATE_LIMIT_SAVED_MIN["poll"],
     ),
     RateLimitSpec(
         "rate_limit_api_poll_window", "rate_limit_api_poll_window", 1,
@@ -266,6 +287,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API poll window",
         "The window over which polled reads are counted.",
         "Applies to the poll bucket above.",
+        custom_max=API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
     ),
     RateLimitSpec(
         "rate_limit_api_call", "rate_limit_api_call", 1, API_RATE_LIMIT_MAX_REQUESTS, "requests",
@@ -275,6 +297,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "each person with each other one and sends a few hundred signals a person in its first minute.",
         "Triggers if an account sends call signals far above what a six-person call needs; a request "
         "without a valid sign-in is counted in the default bucket instead.",
+        custom_min=API_RATE_LIMIT_SAVED_MIN["call"],
     ),
     RateLimitSpec(
         "rate_limit_api_call_window", "rate_limit_api_call_window", 1,
@@ -282,6 +305,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "API call signalling window",
         "The window over which call signalling is counted.",
         "Applies to the call signalling bucket above.",
+        custom_max=API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
     ),
 )
 
@@ -368,14 +392,19 @@ def _custom_ceiling(spec: RateLimitSpec) -> int:
     return spec.custom_max if spec.custom_max is not None else spec.maximum
 
 
+def _custom_floor(spec: RateLimitSpec) -> int:
+    """The lower bound an admin CUSTOM override may take (custom_min, else minimum)."""
+    return spec.custom_min if spec.custom_min is not None else spec.minimum
+
+
 def _valid_custom(value: object, spec: RateLimitSpec) -> Optional[int]:
     """Return the custom override as an int iff it is a real, in-bounds integer; else None (meaning
     'no usable override' -> caller uses the deployment default). Booleans are rejected (bool is an int
-    subclass, and a stored `true` must never coerce to 1). Bounded by the custom ceiling, which may be
-    tighter than the deployment clamp maximum."""
+    subclass, and a stored `true` must never coerce to 1). Bounded by the custom floor and ceiling, which may be
+    tighter than the deployment clamp's."""
     if isinstance(value, bool) or not isinstance(value, int):
         return None
-    if spec.minimum <= value <= _custom_ceiling(spec):
+    if _custom_floor(spec) <= value <= _custom_ceiling(spec):
         return value
     return None
 
@@ -409,9 +438,12 @@ def validate_override(key: str, value: object) -> None:
         raise ValueError(f"{key} must be an integer")
     if value == 0:
         return
-    ceiling = _custom_ceiling(spec)
-    if not (spec.minimum <= value <= ceiling):
-        raise ValueError(f"{key} must be {spec.minimum}..{ceiling} (or 0 to use the deployment default)")
+    floor, ceiling = _custom_floor(spec), _custom_ceiling(spec)
+    if not (floor <= value <= ceiling):
+        why = (f". Everybody's requests count here, the administrators' too: beyond this, nobody could open the page "
+               f"to put it right. The server's operator can set another in .env ({spec.deployment_attr.upper()})."
+               if spec.group == "api" and spec.minimum <= value <= spec.maximum else "")
+        raise ValueError(f"{key} must be {floor}..{ceiling} (or 0 to use the deployment default){why}")
 
 
 def describe_all(blob: Optional[Mapping]) -> list[dict]:
@@ -426,7 +458,7 @@ def describe_all(blob: Optional[Mapping]) -> list[dict]:
             "description": spec.description,
             "when": spec.when,
             "unit": spec.unit,
-            "min": spec.minimum,
+            "min": _custom_floor(spec),
             "max": _custom_ceiling(spec),
             "deployment": deployment_default(spec.key),
             "custom": custom_value(spec.key, blob),

@@ -102,7 +102,7 @@ def test_a_password_that_was_refused_opens_the_vault_once_it_is_the_vaults(admin
 def test_the_request_limit_still_stops_one_that_repeats_for_ever(admin, member):
     """A repeat counts nothing at the vault's limit; the limit on an account's requests counts it like any other."""
     client, path, key = member
-    limits = {"rate_limit_api_default": 20, "rate_limit_api_poll": 20}
+    limits = {"rate_limit_api_default": 100, "rate_limit_api_poll": 60}      # the least that may be saved
     before = admin.get("/settings").json()
     restore = {name: before.get(name, 0) for name in limits}
     # The low limit holds for the save that takes it away too. An administrator of its own has made no other request
@@ -114,7 +114,7 @@ def test_the_request_limit_still_stops_one_that_repeats_for_ever(admin, member):
         answer = editor.put("/settings", json=limits)
         assert answer.status_code == 200, answer.text
         seen = [client.session.get(client._url(path), headers={"X-Vault-Password": "the old one"}, timeout=30)
-                for _ in range(45)]
+                for _ in range(125)]
     finally:
         put_back_or_stop(editor, restore, "The API rate-limit policy")
         admin.delete_user(person["id"])

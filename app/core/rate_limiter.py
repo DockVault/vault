@@ -32,6 +32,25 @@ API_RATE_LIMIT_CLASSES = ("default", "auth", "upload", "upload_chunk", "download
 API_RATE_LIMIT_MAX_REQUESTS = 1_000_000
 API_RATE_LIMIT_MAX_WINDOW_SECONDS = 86_400
 
+# What may be SAVED for a class, on the Settings pages: at least this many requests, over a window of a minute at most.
+# These limits count everybody's requests, the administrators' too. One request a day, saved by mistake or on purpose,
+# shut the whole vault, and nobody could take it back: the page that would was refused with the rest. So a saved value
+# always leaves room to open a page, sign in with a second factor and put a limit right, and whoever is over one waits
+# a minute at most. A value outside these is refused when it is saved, and one that a release before 0.41.0 took is not
+# used: the deployment's own is. The deployment's (RATE_LIMIT_API_* in .env) keeps the whole range above: whoever writes
+# .env can also change it back.
+#
+# Counted in a browser, 0.41.0. An administrator, on the administration: the page before signing in 4 default and 1
+# auth; signing in with a code from an app 41 default, 4 auth and 2 poll; opening Settings 13 default; saving a limit 2
+# default. Together 60 default, 5 auth and 2 poll; opening the page afresh in between, 44 default, 3 auth and 2 poll
+# more. A person, on the web: signing in 33 default, 4 auth and 1 poll in all, the page opened afresh 33, 3 and 1. A
+# page left open reads the poll class once or twice a minute, Activity more often. The other classes are people's files
+# and calls: ten small files up in a minute (two requests each), 3 GB in pieces of 5 MB, a file a second down, and what
+# one person sends in the first minute of a call.
+API_RATE_LIMIT_SAVED_MIN = MappingProxyType({
+    "default": 100, "auth": 10, "upload": 20, "upload_chunk": 600, "download": 60, "poll": 60, "call": 300})
+API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS = 60
+
 
 @dataclass(frozen=True)
 class RateLimitRule:
@@ -184,7 +203,8 @@ def resolve_api_rate_limit_policy(
     defaults: Mapping[str, RateLimitRule],
     overrides: Mapping[str, object] | None,
 ) -> Mapping[str, RateLimitRule]:
-    """Apply positive stored fields; zero/invalid fields retain deployment defaults."""
+    """Apply the stored fields that may be saved (API_RATE_LIMIT_SAVED_MIN, API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS);
+    zero, invalid ones and ones that would shut everybody out retain the deployment defaults, each by itself."""
     overrides = overrides if isinstance(overrides, Mapping) else {}
     resolved = {}
     for category in API_RATE_LIMIT_CLASSES:
@@ -196,14 +216,14 @@ def resolve_api_rate_limit_policy(
             if (
                 isinstance(limit, int)
                 and not isinstance(limit, bool)
-                and 0 < limit <= API_RATE_LIMIT_MAX_REQUESTS
+                and API_RATE_LIMIT_SAVED_MIN[category] <= limit <= API_RATE_LIMIT_MAX_REQUESTS
             )
             else fallback.limit,
             window
             if (
                 isinstance(window, int)
                 and not isinstance(window, bool)
-                and 0 < window <= API_RATE_LIMIT_MAX_WINDOW_SECONDS
+                and 0 < window <= API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS
             )
             else fallback.window,
         )

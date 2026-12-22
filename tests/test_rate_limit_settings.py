@@ -3,6 +3,8 @@ deployment-value-is-read-only convention, and the lockout `0 = permanent` edge c
 import pytest
 
 from app.core import rate_limit_settings as rls
+from app.core.rate_limiter import (API_RATE_LIMIT_CLASSES, API_RATE_LIMIT_SAVED_MIN, RateLimitRule,
+                                   resolve_api_rate_limit_policy)
 
 pytestmark = pytest.mark.unit
 
@@ -75,6 +77,67 @@ def test_describe_all_shape_and_readonly_deployment():
     assert r2["effective"] == r2["deployment"]
     # Groups cover the extension surface the auditor asked for.
     assert {row["group"] for row in rows} >= {"login", "vault", "sftp", "api"}
+
+
+CLASSES = sorted(API_RATE_LIMIT_CLASSES)
+# What one minute of an administrator's work asked for in a browser, by class (the figures in rate_limiter.py): the
+# page before signing in, the sign-in with a code, Settings opened and a limit saved.
+ONE_REPAIR = {"default": 4 + 41 + 13 + 2, "auth": 1 + 4, "poll": 2}
+
+
+@pytest.mark.parametrize("category", CLASSES)
+def test_a_saved_request_limit_always_leaves_room_to_put_it_right(category):
+    """Below its floor, or over a window longer than a minute, a limit of a class is refused with a sentence that says
+    why and who may still set it; at them it is taken, by the save, by the Settings page and by the requests."""
+    key, floor = f"rate_limit_api_{category}", API_RATE_LIMIT_SAVED_MIN[category]
+    window = f"{key}_window"
+    for name, bad, bounds in ((key, 1, f"{floor}..1000000"), (key, floor - 1, f"{floor}..1000000"),
+                              (window, 61, "1..60"), (window, 86400, "1..60")):
+        with pytest.raises(ValueError) as said:
+            rls.validate_override(name, bad)
+        assert f"{name} must be {bounds} (or 0 " in str(said.value)
+        assert "nobody could open the page to put it right" in str(said.value) and name.upper() in str(said.value)
+    for name, good in ((key, floor), (window, 60), (window, 1), (key, 0), (window, 0)):
+        rls.validate_override(name, good)
+    rows = {r["key"]: r for r in rls.describe_all({key: floor, window: 60})}
+    assert (rows[key]["min"], rows[key]["custom"], rows[key]["effective"]) == (floor, floor, floor)
+    assert (rows[window]["min"], rows[window]["max"], rows[window]["custom"]) == (1, 60, 60)
+    assert floor >= ONE_REPAIR.get(category, 1)
+    # What .env.example ships is taken too: ticking Override on the page starts from the deployment's value.
+    shipped = type(rls.settings).model_fields
+    rls.validate_override(key, shipped[key].default)
+    rls.validate_override(window, shipped[window].default)
+
+
+@pytest.mark.parametrize("category", CLASSES)
+def test_a_limit_an_earlier_release_saved_that_shuts_everybody_out_is_not_used(category, monkeypatch):
+    """One request a day, taken by a release before 0.41.0 and still stored: neither the requests nor the Settings page
+    go by it, so a vault it had shut opens at the update. Each half falls back by itself, and one from .env is used as
+    it is, whatever it says."""
+    key, window = f"rate_limit_api_{category}", f"rate_limit_api_{category}_window"
+    defaults = {name: RateLimitRule(1234, 45) for name in API_RATE_LIMIT_CLASSES}
+    old = {key: 1, window: 86400}
+    assert resolve_api_rate_limit_policy(defaults, old)[category] == RateLimitRule(1234, 45)
+    assert resolve_api_rate_limit_policy(defaults, {key: 5000, window: 86400})[category] == RateLimitRule(5000, 45)
+    assert resolve_api_rate_limit_policy(defaults, {key: 1, window: 30})[category] == RateLimitRule(1234, 30)
+    monkeypatch.setattr(rls.settings, key, 1, raising=False)
+    monkeypatch.setattr(rls.settings, window, 86400, raising=False)
+    for blob in (old, {}):
+        rows = {r["key"]: r for r in rls.describe_all(blob)}
+        assert [tuple(rows[name][word] for word in ("custom", "effective", "deployment")) for name in (key, window)] == [
+            (None, 1, 1), (None, 86400, 86400)]
+    own = {**defaults, category: RateLimitRule(1, 86400)}
+    assert resolve_api_rate_limit_policy(own, old)[category] == RateLimitRule(1, 86400)
+
+
+def test_the_limits_of_a_guess_keep_their_range():
+    """They count wrong passwords and refused keys, never a page: one try and a day's window can still be saved."""
+    others = [spec for spec in rls.REGISTRY if spec.group != "api"]
+    assert {spec.group for spec in others} == {"login", "vault", "sftp"} and not [s for s in others if s.custom_min]
+    for key, value in (("max_login_attempts", 1), ("rate_limit_login_window_seconds", 86400),
+                       ("rate_limit_vault_attempts", 1), ("rate_limit_vault_window_seconds", 86400)):
+        rls.validate_override(key, value)
+        assert rls.resolve(key, {key: value}) == value
 
 
 def test_deployment_default_clamps_a_bad_env_value(monkeypatch):

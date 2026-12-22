@@ -133,8 +133,8 @@ def test_the_call_class_is_registered_with_settings_of_its_own():
     for key in ("rate_limit_api_call", "rate_limit_api_call_window"):
         assert key in rate_limit_settings.OVERRIDE_KEYS and rate_limit_settings.SINCE[key] == "0.40.0"
     defaults = {name: RateLimitRule(10, 60) for name in API_RATE_LIMIT_CLASSES}
-    policy = resolve_api_rate_limit_policy(defaults, {"rate_limit_api_call": 7, "rate_limit_api_call_window": 30})
-    assert policy["call"] == RateLimitRule(7, 30) and policy["default"] == RateLimitRule(10, 60)
+    policy = resolve_api_rate_limit_policy(defaults, {"rate_limit_api_call": 307, "rate_limit_api_call_window": 30})
+    assert policy["call"] == RateLimitRule(307, 30) and policy["default"] == RateLimitRule(10, 60)
 
 
 def test_two_accounts_behind_one_address_do_not_share_a_budget(send):

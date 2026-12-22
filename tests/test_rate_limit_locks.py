@@ -60,9 +60,9 @@ def test_locking_one_limit_leaves_the_others(locks):
 
 
 def test_the_general_api_buckets_read_only_the_unlocked_overrides(locks):
-    blob = {"rate_limit_api_default": 50, "rate_limit_api_poll": 70, "unrelated": 1}
+    blob = {"rate_limit_api_default": 150, "rate_limit_api_poll": 170, "unrelated": 1}
     locks("rate_limit_api_default")
-    assert api._rate_limit_overrides_in_force(blob) == {"rate_limit_api_poll": 70, "unrelated": 1}
+    assert api._rate_limit_overrides_in_force(blob) == {"rate_limit_api_poll": 170, "unrelated": 1}
     locks("")
     assert api._rate_limit_overrides_in_force(blob) == blob
     assert rls.unlocked_overrides(None) == {}
@@ -70,7 +70,7 @@ def test_the_general_api_buckets_read_only_the_unlocked_overrides(locks):
 
 def test_the_general_api_loader_leaves_a_locked_override_out(locks, monkeypatch):
     class Row:
-        value = {"rate_limit_api_default": 50, "rate_limit_api_poll": 70}
+        value = {"rate_limit_api_default": 150, "rate_limit_api_poll": 170}
 
     class Query:
         def filter(self, *_a):
@@ -91,7 +91,7 @@ def test_the_general_api_loader_leaves_a_locked_override_out(locks, monkeypatch)
     locks("rate_limits")
     assert api._load_stored_api_rate_limit_overrides() == {}
     locks("")
-    assert api._load_stored_api_rate_limit_overrides() == {"rate_limit_api_default": 50, "rate_limit_api_poll": 70}
+    assert api._load_stored_api_rate_limit_overrides() == {"rate_limit_api_default": 150, "rate_limit_api_poll": 170}
 
 
 def _refusal(payload):
@@ -134,13 +134,13 @@ def test_a_saved_override_of_a_locked_bucket_never_reaches_the_general_api_polic
             model.__table__.create(engine)
         db = sessionmaker(bind=engine)()
         try:
-            db.add(SystemSetting(key="global", value={"rate_limit_api_default": 50}))
+            db.add(SystemSetting(key="global", value={"rate_limit_api_default": 150}))
             db.commit()
             locks("rate_limit_api_default")
-            run_coroutine(api.update_settings(payload={"rate_limit_api_poll": 70},
+            run_coroutine(api.update_settings(payload={"rate_limit_api_poll": 170},
                                               request=SimpleNamespace(headers={}, client=None),
                                               current_user=admin, db=db))
         finally:
             db.close()
             engine.dispose()
-    assert replaced == [{"rate_limit_api_poll": 70}]
+    assert replaced == [{"rate_limit_api_poll": 170}]
