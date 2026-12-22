@@ -87,10 +87,26 @@ packages is responsible for shipping their security fixes to its users.
 ## Licence
 
 The vault is licensed under AGPL-3.0. The two packages are published under the Apache License 2.0, so that an app of any
-licence can use them. The copyright holder, DockVault, is the sole holder of the files they are built from, and licenses
-those files under Apache-2.0 as they appear in the packages. The same files in the vault stay under AGPL-3.0. A later
-contribution to one of them (the five scripts above, or `packages/`) needs the contributor agreement, which allows
-DockVault to license it on any terms; without it, the contribution could not be part of the packages.
+licence can use them. The same files in the vault stay under AGPL-3.0.
+
+This needs the agreement of everybody who wrote a part of the files the packages are built from:
+
+- the five scripts above, and `docs/crypto-suites.json`, whose text `crypto_suites.js` holds;
+- `packages/`;
+- `app/api`, `app/routers` and `app/core/models.py`: the names, texts and shapes of the routes become the types of
+  `@dockvault/api`.
+
+Before a version is published, each person with a change in one of these files must have signed a contributor agreement
+that covers them and lets DockVault license that work under Apache-2.0.
+
+`packages/authors.mjs` holds the list of those people, by the address of their commits. `npm run build` runs it first,
+and stops when a commit after version 0.40.0 changed one of these files and its author, or a co-author it names, is not
+on the list. It says which commit, and what to do. The authors up to 0.40.0 were looked through by hand. It needs the
+whole history, follows a renamed file, and cannot see work that was pasted in from somewhere else. A commit's author is
+what its writer put there, so it is a reminder and not a proof.
+
+It holds back only the packages. It is not one of the vault's own tests, and a change to the vault waits for no
+agreement. To build the packages for yourself without it: `npm run build --workspaces`.
 
 ## Publishing
 

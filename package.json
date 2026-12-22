@@ -11,7 +11,7 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "build": "npm run build --workspaces",
+    "build": "node packages/authors.mjs && npm run build --workspaces",
     "typecheck": "tsc -p packages/tsconfig.json"
   },
   "devDependencies": {
