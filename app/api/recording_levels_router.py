@@ -22,18 +22,19 @@ from __future__ import annotations
 
 from typing import Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import audit_privacy as ap
 from app.core import fixed_step_up, run_admins
 from app.core.database import get_db
 from app.core.models import AuditPrivacyPolicy, User
 
-router = APIRouter(tags=["Recording levels"])
+router = api_router(tags=["Recording levels"])
 
 STATEMENT_TIMEOUT_MS = 5000
 HISTORY_LIMIT = 50

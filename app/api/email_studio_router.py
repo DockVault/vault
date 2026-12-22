@@ -19,13 +19,14 @@ import re
 import uuid
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
+from fastapi import Depends, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, defer, joinedload
 
+from app.api.route import api_router
 from app.core.database import get_db
 from app.core.models import EmailAction, EmailProfile, EmailResource, EmailTemplate, User
 from app.core import email_sanitize, email_send, fixed_step_up, mail_relay, run_admins
@@ -94,7 +95,7 @@ async def _settings_open_to(request: Request, admin: User = Depends(require_inte
 
 # Router-level gate: EVERY route below requires an interactive admin session. Individual routes that
 # need the admin User object still add `Depends(require_interactive_admin)` as a parameter.
-router = APIRouter(tags=["Email Studio"],
+router = api_router(tags=["Email Studio"],
                    dependencies=[Depends(require_interactive_admin), Depends(_settings_open_to)])
 
 # Creating, saving, deleting or testing a sending profile is under a step-up the matrix cannot switch off: the

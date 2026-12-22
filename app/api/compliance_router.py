@@ -49,7 +49,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import anyio
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi import Body, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import event
@@ -57,6 +57,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user, require_interactive_admin
 from app.core import auditor_rights as rights
 from app.core import fixed_step_up
@@ -67,7 +68,7 @@ from app.core.admin_power import acts_as_admin
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Compliance"])
+router = api_router(tags=["Compliance"])
 
 STEP_UP_GRANT_PROPOSE = fixed_step_up.compliance_step_up("compliance.grant.propose")
 STEP_UP_GRANT_APPROVE = fixed_step_up.compliance_step_up("compliance.grant.approve")

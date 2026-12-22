@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import account_targets, fixed_step_up
 from app.core import room_settings as rs
@@ -19,7 +20,7 @@ from app.core.database import get_db
 from app.core.endpoint_permissions import guarded_in_code
 from app.core.models import RoleEnum, User
 
-router = APIRouter(tags=["Rooms"])
+router = api_router(tags=["Rooms"])
 # Handing a room over opens what its people wrote and keep in it to the person it goes to: confirmed every time.
 _hand_over_step_up = fixed_step_up.guard("admin.room.hand_over")
 

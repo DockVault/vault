@@ -31,12 +31,13 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.activity_viewer import require_activity_viewer
 from app.api.managed_settings_router import limit_statements
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import fixed_step_up
 from app.core import run_admins
@@ -46,7 +47,7 @@ from app.core import tripwire_expected as expected
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Detection"])
+router = api_router(tags=["Detection"])
 
 _step_up = fixed_step_up.guard(tripwire.MODE_STEP_UP)
 

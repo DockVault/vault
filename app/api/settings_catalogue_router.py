@@ -17,11 +17,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import Depends
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.managed_settings_router import limit_statements
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import settings_catalogue as catalogue
 from app.core import settings_registry as registry
@@ -29,7 +30,7 @@ from app.core.data_requirements import running_version
 from app.core.database import get_db
 from app.core.models import User, UserPreference
 
-router = APIRouter(tags=["Managed settings"])
+router = api_router(tags=["Managed settings"])
 
 
 def last_seen(db: Session, user: User) -> Optional[str]:

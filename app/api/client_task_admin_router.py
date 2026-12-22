@@ -23,19 +23,20 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import Depends, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.client_tasks_router import limit_statements
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import client_task_admin as cta
 from app.core import fixed_step_up
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Client tasks"])
+router = api_router(tags=["Client tasks"])
 
 _step_up = fixed_step_up.guard(cta.STEP_UP_ACTION)
 

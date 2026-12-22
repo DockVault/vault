@@ -15,11 +15,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.managed_settings_router import limit_statements, refusal
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import admin_access
 from app.core import admin_access_settings as aas
@@ -31,7 +32,7 @@ from app.core.database import get_db
 from app.core.models import User
 from app.core.safe_log import log_failure
 
-router = APIRouter(tags=["Administration access"])
+router = api_router(tags=["Administration access"])
 _step_up = fixed_step_up.guard(aas.STEP_UP_ACTION)
 # The answer to a clear when the list narrowed nothing.
 NOTHING_NARROWED = aas.NOTHING_NARROWED

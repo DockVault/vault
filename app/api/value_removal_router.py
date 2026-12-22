@@ -25,13 +25,14 @@ from __future__ import annotations
 import uuid
 from typing import Dict
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.audit_integrity_router import answer_from_view
 from app.api.recording_levels_router import STEP_UP_ACTION, limit_statements
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import audit_chain_policy_seals as chain_seals
 from app.core import audit_integrity
@@ -44,7 +45,7 @@ from app.core import settings_registry as registry
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Recording levels"])
+router = api_router(tags=["Recording levels"])
 # The reason a 409 gives when the levels in force are not the ones the preview showed (the page makes it again).
 LEVELS_CHANGED = "levels-changed"
 

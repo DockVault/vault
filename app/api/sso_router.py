@@ -24,13 +24,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text as sa_text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user, require_interactive_admin
 from app.core import account_targets
 from app.core import sign_in_browser
@@ -45,7 +46,7 @@ from app.services import sso_groups
 from app.services import sign_in as _sign_in
 from app.services import sso_sign_in as sso
 
-router = APIRouter(tags=["Single sign-on"])
+router = api_router(tags=["Single sign-on"])
 log = logging.getLogger("dockvault.sso")
 
 START_LIMIT = 30                     # starts per address per START_WINDOW, beside the state store's abandoned cap

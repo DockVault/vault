@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import os
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import audit_privacy as ap
 from app.core import page_files
@@ -32,7 +33,7 @@ from app.core.database import get_db
 from app.core.models import AuditPrivacyPolicy, User
 from app.core.paths import PROJECT_ROOT
 
-router = APIRouter(tags=["Recording notice"])
+router = api_router(tags=["Recording notice"])
 
 STATEMENT_TIMEOUT_MS = 5000
 HISTORY_LIMIT = 50

@@ -15,15 +15,16 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.activity_viewer import require_activity_viewer
+from app.api.route import api_router
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Activity search"])
+router = api_router(tags=["Activity search"])
 
 
 class Filters(BaseModel):

@@ -1,0 +1,257 @@
+"""A route that ends has let its locks go before the event loop goes on to another request (app/core/request_end.py),
+however it ended, and every route of the app is of the class that sees to it (app/api/route.py)."""
+import asyncio
+import inspect
+import json
+
+import pytest
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from fastapi.routing import APIRoute, _IncludedRouter
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session, sessionmaker
+
+from _async_run import run_coroutine
+from app.api.route import Route, api_router
+from app.core import database, request_end
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def served(monkeypatch, tmp_path):
+    """An app of one router, on a database of one table, and what its routes saw: whether the request's session still
+    may hold a lock at the first moment another request could run."""
+    engine = create_engine(f"sqlite:///{tmp_path}/vault.db", connect_args={"check_same_thread": False})
+    with engine.begin() as on:
+        on.execute(text("CREATE TABLE things (name TEXT)"))
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    app, router, seen = FastAPI(), api_router(), []
+
+    def write(db):
+        db.execute(text("INSERT INTO things VALUES ('one')"))
+        assert request_end.holds_a_lock(db)
+
+    def look_next(db):
+        asyncio.get_running_loop().call_soon(lambda: seen.append(request_end.holds_a_lock(db)))
+
+    @router.get("/refuses")
+    async def refuses(db: Session = Depends(database.get_db)):
+        write(db)
+        look_next(db)
+        raise HTTPException(status_code=409, detail="no")
+
+    @router.get("/breaks")
+    async def breaks(db: Session = Depends(database.get_db)):
+        write(db)
+        look_next(db)
+        raise ValueError("broken")
+
+    @router.get("/waits")
+    async def waits(db: Session = Depends(database.get_db)):
+        write(db)
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            look_next(db)
+            raise
+
+    @router.get("/forgets")
+    async def forgets(db: Session = Depends(database.get_db)):
+        write(db)
+        look_next(db)
+        return {"names": db.execute(text("SELECT name FROM things")).scalars().all()}
+
+    @router.get("/streams")
+    async def streams(db: Session = Depends(database.get_db)):
+        write(db)
+
+        def rows():
+            yield str(db.execute(text("SELECT count(*) FROM things")).scalar())
+        return StreamingResponse(rows())
+
+    @router.get("/reads")
+    async def reads(db: Session = Depends(database.get_db)):
+        db.execute(select(1))
+        asyncio.get_running_loop().call_soon(lambda: seen.append(db.in_transaction()))
+        return {}
+
+    def refuses_first(db: Session = Depends(database.get_db)):
+        write(db)
+        seen.append(db)
+        raise HTTPException(status_code=403, detail="no")
+
+    @router.get("/guarded")
+    async def guarded(allowed=Depends(refuses_first)):
+        return {}
+
+    @router.get("/in-a-thread")
+    def in_a_thread(refuse: bool, db: Session = Depends(database.get_db)):
+        write(db)
+        seen.append(db)
+        if refuse:
+            raise HTTPException(status_code=409, detail="no")
+        return {}
+
+    app.include_router(router)
+    app.state.seen, app.state.engine = seen, engine
+    return app
+
+
+async def _get(app, path):
+    """The status and the body of a GET, asked of ``app`` with no server between."""
+    path, _, query = path.partition("?")
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": query.encode(), "root_path": "",
+             "headers": [(b"host", b"vault")], "client": ("127.0.0.1", 1), "server": ("vault", 80)}
+    sent, asked = [], []
+
+    async def receive():
+        if asked:
+            await asyncio.sleep(3600)       # the client stays
+        asked.append(1)
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+    try:
+        await app(scope, receive, send)
+    except ValueError:
+        pass                                # answered with a 500 first
+    return sent[0]["status"], b"".join(m.get("body", b"") for m in sent[1:])
+
+
+def _ask(app, path):
+    return run_coroutine(_get(app, path))
+
+
+@pytest.mark.parametrize("path, status", [("/refuses", 409), ("/breaks", 500), ("/forgets", 200)])
+def test_a_route_that_ends_holds_no_lock_when_the_loop_goes_on(served, path, status):
+    """Mutations: let_go only for an HTTPException, only for an error, or after an await; each caught."""
+    answered, body = _ask(served, path)
+    assert answered == status and served.state.seen == [False]
+    if path == "/forgets":
+        assert json.loads(body) == {"names": ["one"]}, "the answer was made before the transaction ended"
+    with served.state.engine.connect() as on:
+        assert on.execute(text("SELECT count(*) FROM things")).scalar() == 0, "what a route did not commit is not kept"
+
+
+def test_a_request_that_is_cancelled_holds_no_lock(served):
+    async def go():
+        asked = asyncio.create_task(_get(served, "/waits"))
+        await asyncio.sleep(0.2)
+        asked.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asked
+    run_coroutine(go())
+    assert served.state.seen == [False]
+
+
+def test_an_answer_that_is_sent_in_pieces_may_go_on_with_the_session(served):
+    assert _ask(served, "/streams") == (200, b"0")
+
+
+def test_a_transaction_that_only_read_is_left_to_the_worker_thread(served):
+    """It holds nothing anybody waits for, and ending it costs the loop a round trip."""
+    assert _ask(served, "/reads")[0] == 200 and served.state.seen == [True]
+
+
+def test_what_a_refusal_before_the_route_locked_is_let_go_too(served, monkeypatch):
+    held = []
+    ended = request_end.let_go
+    monkeypatch.setattr(request_end, "let_go", lambda: (ended(), held.append(
+        [request_end.holds_a_lock(db) for db in served.state.seen])))
+    assert _ask(served, "/guarded")[0] == 403 and held == [[False]]
+
+
+@pytest.mark.parametrize("refuse", [True, False])
+def test_a_route_in_a_worker_thread_lets_its_locks_go_there(served, refuse):
+    """The loop may answer another request between the thread's end and this request's next step."""
+    ended = []
+    (route,) = [r for r in _routes(served) if r.path == "/in-a-thread"]
+    request_end.begin()
+    db = next(opened := database.get_db())
+    try:
+        route.endpoint(refuse=refuse, db=db)
+    except HTTPException:
+        pass
+    ended.append(request_end.holds_a_lock(db))
+    opened.close()
+    assert ended == [False]
+
+
+def test_the_end_of_one_request_leaves_anothers_transaction_alone(served, monkeypatch):
+    noted, note = [], request_end.of_the_request
+    monkeypatch.setattr(request_end, "of_the_request", lambda db: (note(db), noted.append(db)))
+
+    async def go():
+        waits = asyncio.create_task(_get(served, "/waits"))
+        await asyncio.sleep(0.2)
+        await _get(served, "/reads")
+        still = request_end.holds_a_lock(noted[0])
+        waits.cancel()
+        await asyncio.gather(waits, return_exceptions=True)
+        return still
+    assert run_coroutine(go())
+
+
+@pytest.mark.parametrize("statement, may", [
+    ("SELECT users.id FROM users WHERE users.id = 1", False),
+    ("SELECT users.id FROM users WHERE users.id = 1 FOR UPDATE", True),
+    ("SELECT 1 FROM users FOR NO KEY UPDATE OF users NOWAIT", True),
+    ("SELECT 1 FROM users FOR  SHARE", True),
+    ("SELECT 1 FROM users FOR KEY SHARE", True),
+    ("SELECT pg_advisory_xact_lock(1, 2)", True),
+    ("SELECT pg_try_advisory_xact_lock(1)", True),
+    ("SELECT files.forwarded FROM files", False),
+    ("SET LOCAL lock_timeout = '2s'", False),
+    ("SAVEPOINT sa_savepoint_1", False),
+    ("INSERT INTO audit_logs (id) VALUES (1)", True),
+    ("\n  update users set name = 'x'", True),
+    ("WITH gone AS (DELETE FROM notes RETURNING id) SELECT count(*) FROM gone", True),
+    ("LOCK TABLE audit_logs", True),
+])
+def test_which_statements_may_lock(statement, may):
+    assert request_end.may_lock(statement) is may
+
+
+def test_a_commit_and_a_rollback_let_go(served):
+    with database.SessionLocal() as db:
+        for ends in (db.commit, db.rollback):
+            db.execute(text("INSERT INTO things VALUES ('two')"))
+            assert request_end.holds_a_lock(db)
+            ends()
+            assert not request_end.holds_a_lock(db)
+            db.execute(select(1))
+            assert not request_end.holds_a_lock(db), "the next transaction only read"
+
+
+def test_a_transaction_whose_connection_was_lost_can_still_be_rolled_back(served):
+    """Mutation: the notes of a lost connection asked for: the rollback itself raised."""
+    with database.SessionLocal() as db:
+        db.execute(text("INSERT INTO things VALUES ('two')"))
+        db.connection().invalidate()
+        assert not request_end.holds_a_lock(db)
+        db.rollback()
+        assert db.execute(text("SELECT count(*) FROM things")).scalar() == 0
+
+
+def _routes(app):
+    def walk(routes):
+        for r in routes:
+            if isinstance(r, _IncludedRouter):
+                yield from walk(r.original_router.routes)
+            elif isinstance(r, APIRoute):
+                yield r
+    return list(walk(app.router.routes))
+
+
+def test_every_route_of_the_app_is_of_the_class_that_lets_go():
+    from app.api import api_server
+    routes = _routes(api_server.app)
+    assert len(routes) > 500
+    others = [r.path for r in routes if not isinstance(r, Route)]
+    assert others == [], "make its router with app/api/route.py's api_router"
+    in_threads = [r for r in routes if not inspect.iscoroutinefunction(inspect.unwrap(r.endpoint))]
+    assert len(in_threads) > 150
+    assert [r.path for r in in_threads if r.endpoint.__code__.co_filename != inspect.getfile(Route)] == []

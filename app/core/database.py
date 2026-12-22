@@ -12,6 +12,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
+from app.core import request_end
 from app.core.config import (
     RuntimeBootstrapError,
     RuntimeNotReady,
@@ -409,8 +410,9 @@ def init_db():
 
 
 def get_db() -> Session:
-    """FastAPI dependency yielding one database session."""
+    """FastAPI dependency yielding one database session, noted as the request's own (app/core/request_end.py)."""
     db = SessionLocal()
+    request_end.of_the_request(db)
     try:
         yield db
     finally:

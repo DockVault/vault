@@ -14,18 +14,19 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, StrictStr
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.managed_settings_router import limit_statements
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import admin_power, whats_new
 from app.core.database import get_db
 from app.core.models import User, UserPreference
 
-router = APIRouter(tags=["Account"])
+router = api_router(tags=["Account"])
 
 
 class WhatsNewSeen(BaseModel):

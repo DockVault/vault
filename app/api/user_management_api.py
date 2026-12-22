@@ -9,7 +9,7 @@ import os
 import hashlib
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Request, Response
+from fastapi import Depends, HTTPException, status, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -17,6 +17,7 @@ from sqlalchemy import func, and_, or_
 from pydantic import BaseModel, EmailStr, Field
 
 from app.api.answers import HeldChanges
+from app.api.route import api_router
 from app.core.admin_power import acts_as_admin, holds_admin_role, is_admin_role
 from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
@@ -266,7 +267,7 @@ class UserActivityItem(BaseModel):
 # Router Setup
 # =============================================================================
 
-router = APIRouter(prefix="/api/user-management", tags=["user-management"])
+router = api_router(prefix="/api/user-management", tags=["user-management"])
 
 # =============================================================================
 # User Management Endpoints

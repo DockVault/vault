@@ -4,6 +4,7 @@ it stands (linked, refused or held, lapsed) with the dates the vault keeps. For 
 as the provider list is; a read that asks no step-up and records nothing; one provider's accounts never under
 another's; nothing of what the provider said about the person beyond that. And every sentence that sends an
 administrator there names the page. Offline, through the ASGI app against the in-memory store."""
+import inspect
 import types
 import uuid
 from datetime import datetime, timedelta
@@ -314,7 +315,7 @@ def test_the_route_is_an_interactive_administrators():
              if path == "/admin/sso/providers/{provider_id}/identities"]
     assert len(found) == 1 and found[0].methods == {"GET"}
     assert require_interactive_admin in {d.call for d in found[0].dependant.dependencies}
-    assert found[0].endpoint is A.list_provider_identities
+    assert inspect.unwrap(found[0].endpoint) is A.list_provider_identities     # past what app/api/route.py adds
 
 
 def test_every_sentence_that_sends_an_administrator_to_the_identities_names_the_page(monkeypatch):

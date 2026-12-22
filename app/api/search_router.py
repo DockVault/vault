@@ -12,16 +12,17 @@ event loop. Nothing is written to the audit log.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import search as search_core
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Search"])
+router = api_router(tags=["Search"])
 
 UNAVAILABLE = "Search is temporarily unavailable."
 

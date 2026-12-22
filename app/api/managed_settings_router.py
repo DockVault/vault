@@ -43,11 +43,12 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import audit_chain_policy as chain_policy
 from app.core import audit_chain_policy_seals as chain_seals
@@ -60,7 +61,7 @@ from app.core.database import get_db
 from app.core.models import User
 from app.core.safe_log import log_failure
 
-router = APIRouter(tags=["Managed settings"])
+router = api_router(tags=["Managed settings"])
 
 # How long any statement of these routes may run.
 STATEMENT_TIMEOUT_MS = 5000

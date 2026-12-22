@@ -22,11 +22,12 @@ import logging
 import uuid
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core.admin_power import is_admin_role
 from app.core import account_targets, fixed_step_up, run_admins, sso_presets, sso_settings
@@ -36,7 +37,7 @@ from app.services import sso_group_mappings as mappings
 from app.services import sso_groups
 from app.services import sso_providers as providers
 
-router = APIRouter(tags=["Single sign-on administration"])
+router = api_router(tags=["Single sign-on administration"])
 log = logging.getLogger("dockvault.sso")
 
 STEP_UP_ACTION = "admin.auth_policy.write"

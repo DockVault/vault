@@ -58,6 +58,7 @@ from app.core.config import bootstrap_entrypoint
 bootstrap_entrypoint("API")
 
 from app.core.database import get_db, init_db, check_db_connection, redis_probe_ping
+from app.api.route import Route
 from app.core import account_targets
 from app.core import vault_attempt_throttle
 from app.core import link_terminal
@@ -235,6 +236,7 @@ app = FastAPI(
     redoc_url="/redoc" if settings.environment == "development" else None,
     openapi_url="/openapi.json" if settings.environment == "development" else None
 )
+app.router.route_class = Route      # a route that ends has let its locks go; the routers' are of this class too
 
 @app.exception_handler(FileServiceError)
 async def _file_service_error_handler(request: StarletteRequest, exc: FileServiceError):

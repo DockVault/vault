@@ -1,0 +1,85 @@
+"""A request that ends holds no lock when the event loop goes on to the next one.
+
+The web server answers every request on one event loop, and most routes work on a synchronous database session there.
+A route that takes a lock (a row FOR UPDATE, a turn, a row it wrote) keeps it until its transaction ends. Many routes
+refuse after that, by raising, and the session's own end came too late: the framework closes it in a worker thread
+(get_db), after it has given the loop back, and for an answer after it has sent it. The next request that wanted the
+same lock began on the loop in between, and waited for it there, up to the connection's lock_timeout (5 s). While it
+waited the loop did nothing else: the thread that would have let the lock go was not even started, and nobody was
+answered. Eight equal requests of one person that were refused held everybody up for half a minute.
+
+So the transaction ends where the route ends. app/api/route.py calls ``let_go`` as the first thing after a route,
+however it ended: an answer (made by then, whatever rows it was made of), any error, a cancellation. What a route wants
+kept it has committed: nothing committed it after this before either, since closing a session rolls it back.
+
+``of_the_request`` notes the session get_db makes for the request that is being answered. A session that a route opens
+for itself is not noted: it closes that where it uses it, and a task it started may still be using one of its own.
+
+Only a transaction that may hold a lock is ended here; one that only read is left to get_db, off the loop, as before.
+``may_lock`` says which statements may: everything but a plain read."""
+import re
+from contextvars import ContextVar
+from functools import lru_cache
+
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+_sessions: ContextVar = ContextVar("sessions_of_the_request", default=None)
+_ON = "transaction_on"          # in Session.info: the connection of the session's transaction
+_LOCKS = "may_hold_a_lock"      # in Connection.info: a statement that may lock ran in the open transaction
+
+_READS = re.compile(r"\s*(SELECT|SHOW|SET|SAVEPOINT|RELEASE|ROLLBACK)\b", re.IGNORECASE)
+_LOCKING_READ = re.compile(r"\bFOR\s+(NO\s+KEY\s+)?(UPDATE|(KEY\s+)?SHARE)\b|\bpg_(try_)?advisory", re.IGNORECASE)
+
+
+@lru_cache(maxsize=4096)
+def may_lock(statement: str) -> bool:
+    return not _READS.match(statement) or _LOCKING_READ.search(statement) is not None
+
+
+@event.listens_for(Engine, "before_cursor_execute")
+def _note_a_lock(conn, cursor, statement, parameters, context, executemany):
+    if may_lock(statement):
+        conn.info[_LOCKS] = True
+
+
+@event.listens_for(Engine, "commit")
+@event.listens_for(Engine, "rollback")
+def _forget_the_locks(conn):
+    if not conn.invalidated:            # a lost connection took its notes with it, and asking for them raises
+        conn.info.pop(_LOCKS, None)
+
+
+@event.listens_for(Session, "after_begin")
+def _note_the_connection(session, transaction, connection):
+    session.info[_ON] = connection
+
+
+def begin():
+    """Begin to note the sessions of the request being answered."""
+    _sessions.set([])
+
+
+def of_the_request(db) -> None:
+    """Note ``db`` as the request's own session, where a request is being answered."""
+    noted = _sessions.get()
+    if noted is not None:
+        noted.append(db)
+
+
+def holds_a_lock(db) -> bool:
+    """Whether ``db`` has an open transaction that may hold a lock."""
+    on = db.info.get(_ON)
+    return on is not None and not (on.closed or on.invalidated) and on.in_transaction() and _LOCKS in on.info
+
+
+def let_go() -> None:
+    """End the transactions of the request's sessions that may hold a lock. Never raises: a connection that cannot
+    roll back is gone, and its locks with it."""
+    for db in _sessions.get() or ():
+        try:
+            if holds_a_lock(db):
+                db.rollback()
+        except Exception:  # noqa: BLE001 -- the route's own answer or error is what the request ends with
+            pass

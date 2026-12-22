@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.managed_settings_router import limit_statements, refusal
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import account_targets, fixed_step_up
 from app.core import run_admins
@@ -26,7 +27,7 @@ from app.core.database import get_db
 from app.core.models import User
 from app.core.safe_log import log_failure
 
-router = APIRouter(tags=["Sign-in settings"])
+router = api_router(tags=["Sign-in settings"])
 _step_up = fixed_step_up.guard(ws_settings.STEP_UP_ACTION)
 
 

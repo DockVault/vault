@@ -12,16 +12,17 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import account_targets, fixed_step_up, run_admins
 from app.core.database import get_db
 from app.core.models import SsoAdminRequest, SsoProvider, User
 from app.services import sso_groups
 
-router = APIRouter(tags=["Single sign-on administration"])
+router = api_router(tags=["Single sign-on administration"])
 log = logging.getLogger("dockvault.sso")
 
 STEP_UP_ACTION = "admin.auth_policy.write"

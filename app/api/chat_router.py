@@ -19,12 +19,13 @@ import uuid
 from contextlib import contextmanager
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import chat
 from app.core import chat_settings as cs
@@ -34,7 +35,7 @@ from app.core import search as search_core
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Chat"])
+router = api_router(tags=["Chat"])
 
 
 def _raise(exc: chat.ChatError):

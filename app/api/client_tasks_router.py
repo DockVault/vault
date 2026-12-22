@@ -27,12 +27,13 @@ import logging
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import client_tasks as ct
 from app.core.database import get_db
@@ -40,7 +41,7 @@ from app.core.models import ClientTaskProgress, User
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["Client tasks"])
+router = api_router(tags=["Client tasks"])
 
 STATEMENT_TIMEOUT_MS = 5000
 

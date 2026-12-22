@@ -2,7 +2,7 @@
 ECC Router - FastAPI router for ECC Zero-Trust encryption endpoints
 Implements ECC P-384 based key management and vault wrapping.
 """
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 from sqlalchemy import select
@@ -15,6 +15,7 @@ import base64
 import os
 import json
 import uuid
+from app.api.route import api_router
 from app.core.admin_power import acts_as_admin
 from app.core import contacts
 from app.core.database import get_db
@@ -54,7 +55,7 @@ from app.core.zk_temp_access import (
 from cryptography.hazmat.primitives import serialization
 from datetime import datetime, timezone, timedelta
 
-router = APIRouter(tags=["ECC - Elliptic Curve Cryptography"])
+router = api_router(tags=["ECC - Elliptic Curve Cryptography"])
 # A session: an Authorization header, or the web app's session cookie (app/core/session_cookie.py).
 from app.core.session_cookie import SessionBearer  # noqa: E402
 security_scheme = SessionBearer()

@@ -12,17 +12,18 @@ process-level config: they are a liveness probe and operational capability flags
 branding, and must not depend on a DB read.
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import Depends
 from sqlalchemy.orm import Session
 from typing import Dict, Any
 
+from app.api.route import api_router
 from app.config.branding import branding
 from app.config.effective import get_effective_branding, branding_public_payload, brand_asset_urls
 from app.core import admin_power, deployment_profile
 from app.core.account_policy import effective_account_policy
 from app.core.database import get_db
 
-router = APIRouter(tags=["Information"])
+router = api_router(tags=["Information"])
 
 
 def _social_links(cfg) -> Dict[str, str]:

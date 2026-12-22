@@ -12,12 +12,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import push_notices
 from app.core import web_push
@@ -25,7 +26,7 @@ from app.core.push_notices import ADDED_ACTION, REMOVED_ACTION
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Notices"])
+router = api_router(tags=["Notices"])
 
 
 class Keys(BaseModel):

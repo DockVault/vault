@@ -7,18 +7,19 @@ to reduce network traffic and latency for frequently-polled data.
 """
 from datetime import datetime, timedelta, timezone
 from typing import List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
+from fastapi import Depends, HTTPException, status, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, select
 
+from app.api.route import api_router
 from app.core.admin_power import acts_as_interactive_admin, holds_admin_role
 from app.core.database import get_db
 from app.core.models import User, Vault, vault_members, TemporaryCredential, AuditLog, ActiveSession, RoleEnum
 from app.core.endpoint_permissions import require_endpoint_permission
 from app.core.response_hash_utils import handle_conditional_response
 
-router = APIRouter(prefix="/api/dashboard", tags=["dashboard"])
+router = api_router(prefix="/api/dashboard", tags=["dashboard"])
 # A session: an Authorization header, or the web app's session cookie (app/core/session_cookie.py).
 from app.core.session_cookie import SessionBearer  # noqa: E402
 security_scheme = SessionBearer()

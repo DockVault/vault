@@ -26,10 +26,11 @@ from __future__ import annotations
 
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import audit_chain_format as fmt
 from app.core import audit_archive, audit_integrity
@@ -37,7 +38,7 @@ from app.core import fixed_step_up
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["Audit log integrity"])
+router = api_router(tags=["Audit log integrity"])
 
 # What the page says the chain does, and does not, give.
 CLAIM = ("Tamper-evident against changes made in the database without the server's key; not against the "

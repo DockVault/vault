@@ -19,17 +19,18 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import vault_unlock_receipts as receipts
 from app.core.database import get_db
 from app.core.models import User, Vault
 
-router = APIRouter(tags=["Activity"])
+router = api_router(tags=["Activity"])
 
 STATEMENT_TIMEOUT_MS = 5000
 ACTION = "activity_vault_unlocked"

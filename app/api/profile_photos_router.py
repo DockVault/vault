@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user, require_interactive_admin, require_step_up
 from app.core import photo_png
 from app.core import profile_photo_settings
@@ -29,7 +30,7 @@ from app.core.endpoint_permissions import require_endpoint_permission
 from app.core.models import User
 from app.core.response_hash_utils import check_if_none_match
 
-router = APIRouter(tags=["Profile photos"])
+router = api_router(tags=["Profile photos"])
 
 # Private: no cache between the vault and the person may keep a photo. The browser may, for a day without asking: a
 # question for each person at each page load made a page of a hundred people a second slower. After the day it asks,

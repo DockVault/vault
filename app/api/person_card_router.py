@@ -13,15 +13,16 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import contacts, person_card, profile_photos
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter(tags=["People"])
+router = api_router(tags=["People"])
 
 
 def _charge(user) -> None:
