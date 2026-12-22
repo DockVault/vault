@@ -508,4 +508,7 @@ def test_joining_a_department_is_checked_under_the_department_lock():
     shares = _once(body, "_shares_opened_by_joining(")
     assert lock < check < _once(body, "user_groups.insert()")
     assert lock < shares < _once(body, "user_groups.insert()")
+    # What it opens to the others added (refused to a temporary administrator on a personal deployment).
+    assert lock < _once(body, "_refuse_opening_to_others(db, current_user, group_id,") < _once(
+        body, "user_groups.insert()")
     _refusal_is_recorded(body, "department_membership")

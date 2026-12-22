@@ -545,6 +545,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("vault_cap_denied", "security", "Vault action outside the credential's rights refused", "warning"),
     AuditAction("vault_scope_denied", "security", "Vault outside the granted scope refused", "warning"),
     AuditAction("vault_self_access_refused", "security", "Self-granted vault access refused", "warning"),
+    # A temporary administrator on a personal deployment, adding people to a department that would open somebody else's
+    # vault or shared item to them: refused, nobody added (app/core/run_admins.py refuse_opening).
+    AuditAction("group_members_add_refused", "security", "Members not added to a department that opens vaults",
+                "warning"),
     # A detection (app/core/tripwire.py), written by the server with no one acting: the detector and the evidence its
     # filter lets through, never a decoy's value. A decoy's value in a response; the same value sent in a request,
     # where the response only echoes it; a check that fires each detector once with a value made for the test.

@@ -1,0 +1,356 @@
+"""On a personal deployment (DEPLOYMENT_PROFILE=personal) a temporary administrator is kept from the people's content
+(app/core/run_admins.py, kept_from_people), offline on a real database: tests/test_run_admin_refusals.py's world, each
+request sent through the application as the account it names.
+
+Whoever runs such a deployment does not read the files of the people on it, so an account made for one run of its
+administration may not become one of them (their password, a reset link, their address, their passkeys and second
+factor), open their vaults to anyone, or read the words they wrote. Each step is refused with one sentence that says
+who can, before anything is written. The same step from an administrator with an account of its own goes ahead, and so
+does a temporary administrator's on a standard deployment, so each refusal is this rule's own."""
+import json
+import uuid
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_host_accounts import _insert, _person, _rows, _session, _vault, world  # noqa: E402,F401
+from test_run_admin_link import linked  # noqa: E402,F401
+from test_run_admin_refusals import _call, _refused_and_unchanged, _sign_in_requests, _state, team  # noqa: E402,F401
+from test_run_admins import running  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core import run_admins  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def personal(team, monkeypatch):
+    """The team (a standing administrator ``root``, a temporary one, an account of each kind the administration
+    admits), on a personal deployment, with a person ``ann`` who holds a vault, an address and a session."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "deployment_profile", "personal")
+    team.standard = lambda: monkeypatch.setattr(settings, "deployment_profile", "standard")
+    team.ann = _person(team.w, "ann", email="ann@example.com")
+    team.vault_of_ann = _vault(team.w, team.ann, "Letters to my doctor")
+    _session(team.w, team.ann)
+    return team
+
+
+# --------------------------------------------------------------------------- sign-in details
+
+def test_nobodys_sign_in_details_are_changed_by_it(personal):
+    """A person's password, a reset link (made, or sent by email), the second factor, the address (through each route)
+    and its confirmation, and a passkey's removal: each refused with the sentence that names the person and the host,
+    and nothing changed: no link, no change recorded, the sessions as they were. So for an account that may view or
+    manage users and for an auditor; for an administrator with the sentence that says the host cannot either."""
+    w = personal.w
+    people = {"ann": personal.ann, **{k: personal.managers[k] for k in ("viewer", "manager", "auditor")}}
+    for kind, uid in people.items():
+        for method, path, body in _sign_in_requests(w, uid, sftp=False, confirm=kind != "auditor"):
+            _refused_and_unchanged(personal, personal.temporary, method, path, body, uid, run_admins.NO_PERSONS_SIGN_IN)
+        assert _rows(w, "password_reset_tokens", user_id=uid) == []
+        assert _rows(w, "credential_changes", target_user_id=uid) == []
+    boss = personal.managers["administrator"]
+    for method, path, body in _sign_in_requests(w, boss, sftp=False):
+        _refused_and_unchanged(personal, personal.temporary, method, path, body, boss,
+                               run_admins.NO_SIGN_IN_DETAILS_HERE)
+
+
+def test_the_sentence_names_who_can_and_is_true(personal, capsys):
+    """The person, under Your account, and the server's operator on the host, whose reset-password works for a person
+    there."""
+    from test_host_accounts import _host, _named
+    assert "Your account" in run_admins.NO_PERSONS_SIGN_IN and "reset-password" in run_admins.NO_PERSONS_SIGN_IN
+    answer, code, _err = _host(capsys, "reset-password", *_named("ann"))
+    assert code == 0 and answer["ok"] is True, answer
+
+
+def test_an_administrator_of_its_own_and_a_standard_deployment_go_ahead(personal):
+    """The same requests: an administrator with an account of its own makes them on the personal deployment, and a
+    temporary administrator on a standard one, each the first change to that person."""
+    w = personal.w
+
+    def makes(actor):
+        for body in ({"password": "Another-Passw0rd!77"}, {"email": f"n-{uuid.uuid4().hex[:6]}@example.com"}):
+            who = _person(w, "p-" + uuid.uuid4().hex[:6], email=f"p-{uuid.uuid4().hex[:6]}@example.com")
+            assert _call(w, actor, "PATCH", f"/users/{who}", body)[0] == 200
+        for path in ("/users/{}/reset-link", "/users/{}/second-factor/reset"):
+            who = _person(w, "p-" + uuid.uuid4().hex[:6], email=f"p-{uuid.uuid4().hex[:6]}@example.com")
+            assert _call(w, actor, "POST", path.format(who))[0] == 200
+    makes(personal.root)
+    personal.standard()
+    makes(personal.temporary)
+
+
+def test_an_edit_that_keeps_the_address_still_saves(personal):
+    """The Edit user dialog sends the address it read with every save: unchanged, it is no change of the sign-in
+    details, so the full name beside it is saved."""
+    w = personal.w
+    status, answer = _call(w, personal.temporary, "PATCH", f"/users/{personal.ann}",
+                           {"email": "ann@example.com", "role": "user", "is_active": True, "full_name": "Ann Example"})
+    assert status == 200 and answer["full_name"] == "Ann Example", answer
+    assert _rows(w, "credential_changes", target_user_id=personal.ann) == []
+
+
+def _held(w, target, by, kind="reset_link"):
+    now = datetime.utcnow()
+    return _insert(w, "credential_changes", kind=kind, target_user_id=target, requested_by_id=by,
+                   requested_by_name="root", requested_at=now, expires_at=now + timedelta(days=2), status="held")
+
+
+def test_a_held_change_is_not_approved_by_it_and_may_be_denied(personal, monkeypatch):
+    """A change to a person's sign-in details that waits for a second administrator: the temporary administrator's
+    approval is refused with the same sentence, before the rule on who may approve is asked (an administrator of long
+    standing passes that one), and the request keeps waiting. Denying it opens nothing, and stays open to it."""
+    from app.core import credential_changes as cc
+    w = personal.w
+    monkeypatch.setattr(cc, "approval_refusal", lambda db, change, approver: None)
+    change = _held(w, personal.ann, personal.root)
+    before = _state(w, personal.ann)
+    answer = _call(w, personal.temporary, "POST", f"/admin/credential-requests/{change}/approve")
+    assert answer == (403, {"detail": run_admins.NO_PERSONS_SIGN_IN}), answer
+    assert _state(w, personal.ann) == before and _rows(w, "credential_changes", id=change)[0]["status"] == "held"
+    status, answer = _call(w, personal.temporary, "POST", f"/admin/credential-requests/{change}/deny")
+    assert status == 200 and _rows(w, "credential_changes", id=change)[0]["status"] == "denied", answer
+
+
+def test_the_users_page_is_told_why_and_only_for_the_accounts_it_may_not_change(personal):
+    """GET /users and GET /users/{id} say why the viewer may not change an account's sign-in details, so the page
+    offers no control for them: for everyone but itself, to a temporary administrator on a personal deployment. To an
+    administrator with an account of its own, and on a standard deployment, nothing is said."""
+    w = personal.w
+
+    def said(viewer):
+        status, rows = _call(w, viewer, "GET", "/users")
+        assert status == 200, rows
+        listed = {uuid.UUID(r["id"]): r["sign_in_details_refused"] for r in rows}
+        for uid in (personal.ann, personal.root, personal.temporary):
+            status, one = _call(w, viewer, "GET", f"/users/{uid}")
+            assert status == 200 and one["sign_in_details_refused"] == listed[uid], one
+        return listed
+    listed = said(personal.temporary)
+    assert listed.pop(personal.temporary) is None
+    admins = {personal.root, personal.managers["administrator"], personal.managers["temporary"]}
+    assert listed == {uid: run_admins.NO_SIGN_IN_DETAILS_HERE if uid in admins else run_admins.NO_PERSONS_SIGN_IN
+                      for uid in listed} and personal.ann in listed
+    assert set(said(personal.root).values()) == {None}
+    personal.standard()
+    assert set(said(personal.temporary).values()) == {None}
+
+
+def test_what_opens_nothing_stays_open_to_it(personal):
+    """Ending a person's sessions, locking and unlocking, switching off and on, and deleting the account (of a person
+    who owns no vault: an account that owns one is deleted by nobody here, so no vault goes to anyone else)."""
+    w = personal.w
+    bob = _person(w, "bob")
+    for method, path, body in (("POST", "/users/{}/terminate-sessions", None),
+                               ("PATCH", "/users/{}", {"is_locked": True}),
+                               ("PATCH", "/users/{}", {"is_locked": False}),
+                               ("PATCH", "/users/{}", {"is_active": False}),
+                               ("PATCH", "/users/{}", {"is_active": True}), ("POST", "/users/{}/delete", None)):
+        status, answer = _call(w, personal.temporary, method, path.format(bob), body)
+        assert status == 200, (method, path, body, answer)
+    assert _rows(w, "users", id=bob) == []
+    assert _call(w, personal.temporary, "POST", f"/users/{personal.ann}/delete")[0] == 409
+
+
+# --------------------------------------------------------------------------- vaults
+
+def _group(w, name):
+    return _insert(w, "groups", name=name, created_at=datetime.utcnow(), updated_at=datetime.utcnow())
+
+
+def _access(w, vault):
+    return (_rows(w, "vault_members", vault_id=vault), _rows(w, "vault_group_access", vault_id=vault))
+
+
+def test_it_neither_sees_nor_changes_who_reaches_somebodys_vault(personal):
+    """Who has access to a person's vault, a member added or removed, and a department given access or taken off it:
+    each refused, the vault's access as it was. An administrator with an account of its own reads them, and so does a
+    temporary one on a standard deployment."""
+    w, vault = personal.w, personal.vault_of_ann
+    bob, staff = _person(w, "bob"), _group(w, "Staff")
+    _insert(w, "vault_members", vault_id=vault, user_id=bob, read_permission=True, write_permission=False,
+            delete_permission=False, manage_permission=False, added_at=datetime.utcnow())
+    _insert(w, "vault_group_access", vault_id=vault, group_id=staff, permission="read", added_at=datetime.utcnow())
+    accomplice, before = _person(w, "carol"), _access(w, vault)
+    reads = (("GET", f"/vaults/{vault}/permissions", None), ("GET", f"/vaults/{vault}/group-access", None))
+    writes = (("POST", f"/vaults/{vault}/permissions", {"user_id": str(accomplice), "level": "read"}),
+              ("DELETE", f"/vaults/{vault}/permissions/{bob}", None),
+              ("POST", f"/vaults/{vault}/group-access", {"group_id": str(staff), "permission": "write"}),
+              ("DELETE", f"/vaults/{vault}/group-access/{staff}", None))
+    for method, path, body in reads + writes:
+        status, answer = _call(w, personal.temporary, method, path, body)
+        assert status == 403 and answer["detail"].startswith("Only the vault owner"), (method, path, answer)
+    assert _access(w, vault) == before
+    for method, path, _body in reads:
+        assert _call(w, personal.root, method, path)[0] == 200
+    personal.standard()
+    for method, path, _body in reads:
+        assert _call(w, personal.temporary, method, path)[0] == 200
+
+
+def test_no_rule_that_admits_an_administrator_to_a_vault_admits_it(personal):
+    """Each place that asks whether an account decides about a vault, a zero-knowledge vault's keys, how long somebody's
+    link lasts, or a vault's deletion: yes for its owner and for an administrator with an account of its own, no for the
+    temporary one, whose own vault stays its own; and yes for it on a standard deployment."""
+    from app.api import ecc_router
+    from app.core.authorization import PermissionDeniedError, PermissionService
+    from app.services.vault_service import VaultService
+    w = personal.w
+
+    def says(uid, owner=personal.ann):
+        with w.factory() as db:
+            user = db.get(m.User, uid)
+            vault = db.query(m.Vault).filter(m.Vault.owner_id == owner).first()
+            return [api._is_vault_owner_or_admin(vault, user), api._can_manage_vault(db, vault, user),
+                    ecc_router._is_owner_or_admin(vault, user), ecc_router._can_manage_vault(db, vault, user),
+                    PermissionService(db).can_manage_vault(user, vault.id), api._may_extend(db, user, vault.owner_id)]
+    assert says(personal.ann) == says(personal.root) == [True] * 6
+    assert says(personal.temporary) == [False] * 6
+    _vault(w, personal.temporary, "its own")
+    assert says(personal.temporary, owner=personal.temporary) == [True] * 6
+    with w.factory() as db:
+        with pytest.raises(PermissionDeniedError):
+            VaultService(db, PermissionService(db)).delete_vault_rows(personal.vault_of_ann,
+                                                                      db.get(m.User, personal.temporary))
+    assert len(_rows(w, "vaults", id=personal.vault_of_ann)) == 1
+    personal.standard()
+    assert says(personal.temporary) == [True] * 6
+
+
+def test_no_check_of_a_vault_asks_for_an_administrator_past_the_rule():
+    """The places above ask run_admins.rules_others_vaults, never the administrator's power alone: a new one that
+    compares a vault's owner "or an administrator" with acts_as_admin is found here."""
+    import re
+    root = Path(api.__file__).resolve().parent.parent
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"owner_id.*(?:==|!=).*\b(?:or|and)\b.*acts_as_admin\(", line):
+                found.append(f"{path.relative_to(root.parent).as_posix()}:{number} {line.strip()}")
+    assert found == [], found
+
+
+def test_a_department_that_opens_a_vault_takes_nobody_from_it(personal, monkeypatch):
+    """Adding a person to a department that has access to somebody's vault, or that a live share names: refused with the
+    sentence, nobody added (the harmless one of the same request neither), and recorded with what it would have opened.
+    A department that opens nothing takes people from it, and so does one that opens only what the person holds
+    already; an administrator with an account of its own adds to each. (Past the refusal the route asks PostgreSQL's
+    JSON for the shares too, which this database has not: the step after it answers here in its place.)"""
+    from app.core import access_notices
+    w = personal.w
+    bob, carol = _person(w, "bob"), _person(w, "carol")
+    opening, shared, plain = _group(w, "Opening"), _group(w, "Shared"), _group(w, "Plain")
+    _insert(w, "vault_group_access", vault_id=personal.vault_of_ann, group_id=opening, permission="read",
+            added_at=datetime.utcnow())
+    share = str(uuid.uuid4())
+    past = (418, {"detail": "past the refusal"})
+
+    def reach(*_a):
+        raise api.HTTPException(status_code=past[0], detail=past[1]["detail"])
+    monkeypatch.setattr(access_notices, "Reach", reach)
+    monkeypatch.setattr(api, "_shares_opened_by_joining",
+                        lambda db, user, gid: [share] if gid == shared and user.id == bob else [])
+    for group in (opening, shared):
+        # The owner of the vault may join it: she gains nothing by it.
+        body = {"user_ids": [str(personal.ann), str(carol), str(bob)]}
+        answer = _call(w, personal.temporary, "POST", f"/groups/{group}/members", body)
+        assert answer == (403, {"detail": run_admins.NO_WAY_INTO_VAULTS}), answer
+        assert _rows(w, "user_groups", group_id=group) == []
+    first, second = [r["details"] for r in _rows(w, "audit_logs", action="group_members_add_refused")]
+    assert (first["vault_ids"], first["share_ids"]) == ([str(personal.vault_of_ann)], [])
+    assert (second["vault_ids"], second["share_ids"]) == ([], [share])
+    for actor, group, who in ((personal.temporary, plain, bob), (personal.temporary, opening, personal.ann),
+                              (personal.root, opening, bob), (personal.root, shared, bob)):
+        assert _call(w, actor, "POST", f"/groups/{group}/members", {"user_ids": [str(who)]}) == past
+    personal.standard()
+    assert _call(w, personal.temporary, "POST", f"/groups/{opening}/members", {"user_ids": [str(bob)]}) == past
+
+
+# --------------------------------------------------------------------------- what people wrote
+
+SECRET = "Results of my blood test"
+
+
+def _links(w, owner, vault):
+    now = datetime.utcnow()
+    common = dict(owner_id=owner, token_len=22, secret_kind="none", use_count=0, view_count=0, revoked=False,
+                  created_at=now, message=SECRET, expires_at=now + timedelta(days=1))
+    _insert(w, "note_public_links", token_hash=uuid.uuid4().hex, title_snapshot=SECRET, body_snapshot=SECRET, **common)
+    pub = {k: v for k, v in common.items() if k in w.md.tables["public_links"].c}
+    _insert(w, "public_links", token_hash=uuid.uuid4().hex, vault_id=vault, target_type="file", **pub)
+    rec = {k: v for k, v in common.items() if k in w.md.tables["receivers"].c}
+    _insert(w, "receivers", token_hash=uuid.uuid4().hex, vault_id=vault, label=SECRET, kind="standard", paused=False,
+            upload_count=0, reserved_bytes=0, **rec)
+
+
+LISTS = {"/admin/note-links": ("links", {"title", "message"}), "/admin/public-links": ("links", {"message"}),
+         "/admin/receivers": ("receivers", {"label", "message"})}
+
+
+def test_the_lists_of_links_do_not_show_it_what_people_wrote(personal):
+    """A note's title, an upload link's label and the message on any link are null for it, with words_shown false (so
+    the page does not say there are none) and may_extend false; whose link it is, its state and its dates stay. No word
+    of theirs is anywhere in the answer, whole or paged. Everyone else reads the lists as before."""
+    w = personal.w
+    _links(w, personal.ann, personal.vault_of_ann)
+    for path, (key, words) in LISTS.items():
+        status, whole = _call(w, personal.root, "GET", path)
+        assert status == 200 and [whole[key][0][word] for word in words] == [SECRET] * len(words), whole
+        assert "words_shown" not in whole[key][0] and "may_extend" not in whole[key][0]
+        for asked in (path, path + "?limit=5"):
+            status, answer = _call(w, personal.temporary, "GET", asked)
+            (row,) = answer[key]
+            assert status == 200 and SECRET not in repr(answer), answer
+            assert {word: row[word] for word in words} == dict.fromkeys(words)
+            assert (row["words_shown"], row["may_extend"]) == (False, False)
+            assert (row["owner"], row["status"]) == ("ann", "active")
+            left = {k: v for k, v in row.items() if k not in words | {"words_shown", "may_extend"}}
+            assert left == {k: v for k, v in whole[key][0].items() if k not in words}
+    personal.standard()
+    for path, (key, words) in LISTS.items():
+        assert SECRET in repr(_call(w, personal.temporary, "GET", path)[1])
+
+
+def test_the_client_tasks_page_names_vaults_by_their_ids_to_it(personal, monkeypatch):
+    """The overview, the answer of an action and the export: a vault's name is not in them for a temporary
+    administrator on a personal deployment, its id is; the people are named, as on the Users page. An administrator
+    with an account of its own sees the name."""
+    from app.api import client_task_admin_router as router
+    from app.core import client_tasks as ct
+    w = personal.w
+    task = ct.ClientTask(key="test.vault", version=1, trigger=ct.PRODUCT, mode=ct.BACKGROUND, scope=ct.SCOPE_VAULT,
+                         needs=(), access_before_done=ct.OLD_WAY,
+                         steps=(ct.TaskStep("move", ("GET /client-tasks/mine",)),),
+                         audit=("client_task_completed",), derive_done=lambda db, user_id=None, vault_id=None: False,
+                         modes=(ct.BLOCKING,), says="A change.")
+    monkeypatch.setattr(ct, "CATALOG", (task,))
+    monkeypatch.setattr(router, "_guarded", lambda db, user, request: None)
+    monkeypatch.setattr(router, "limit_statements", lambda db: None)
+    with w.factory() as db:
+        row = m.ClientTaskProgress(task_key="test.vault", task_version=1, vault_id=personal.vault_of_ann)
+        db.add(row)
+        db.commit()
+        unit = str(row.id)
+    name, vid = "Letters to my doctor", str(personal.vault_of_ann)
+
+    def answers(actor):
+        mode = {"key": "test.vault", "version": 1, "unit_ids": [unit], "mode": "blocking"}
+        out = [_call(w, actor, "GET", "/admin/client-tasks"), _call(w, actor, "POST", "/admin/client-tasks/mode", mode)]
+        assert [status for status, _body in out] == [200, 200], out
+        with pytest.raises(json.JSONDecodeError) as csv:        # the export is no JSON: its text is what was refused
+            _call(w, actor, "GET", "/admin/client-tasks/export")
+        assert csv.value.doc.startswith("task,version,"), csv.value.doc
+        return [repr(out[0]), repr(out[1]), csv.value.doc]
+    for answer in answers(personal.temporary):
+        assert name not in answer and vid in answer, answer
+    for answer in answers(personal.root):
+        assert name in answer, answer

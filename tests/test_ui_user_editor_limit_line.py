@@ -51,7 +51,7 @@ def _page() -> str:
     dialog = _element(INDEX, INDEX.index('<div id="edit-user-modal"'))
     functions = "".join(_function(name) for name in (
         "limitsFromHost", "limitsSetHere", "accountsMadeHere", "settingsKnown", "showEditUserModal",
-        "renderUserQuotaField", "addQuotaChange"))
+        "_editAddressAllowed", "renderUserQuotaField", "addQuotaChange"))
     # The dialog stands where it stands on the page: in the dashboard's screen, shown, in the dialogs' own <div>.
     return f"""<!DOCTYPE html>
 <html lang="en">

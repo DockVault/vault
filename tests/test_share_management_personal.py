@@ -71,7 +71,9 @@ def _deployment(monkeypatch, *, personal, admin_power):
     administrator here (on a personal deployment's web address it never does)."""
     from app.core.config import settings
     monkeypatch.setattr(settings, "deployment_profile", "personal" if personal else "standard")
-    monkeypatch.setattr(S, "acts_as_admin", lambda account: admin_power and S.holds_admin_role(account))
+    from app.core import admin_power as power
+    for module in (S, power):       # extending asks it through app/core/run_admins.py rules_others_vaults
+        monkeypatch.setattr(module, "acts_as_admin", lambda account: admin_power and S.holds_admin_role(account))
 
 
 def _refusal(call):

@@ -46,14 +46,14 @@ def test_the_host_and_a_temporary_administrator_never_send_each_other_the_work(m
     """An administrator's sign-in details: under the personal profile the host refuses them, and so does a temporary
     administrator. Neither answer names the other as the way: each names the person and another administrator. On a
     standard deployment the temporary administrator's answer names the host, which does it there; and so it does, under
-    either profile, for an account that only holds a grant, which the host resets."""
+    either profile, for an account that is no administrator, which the host resets."""
     from types import SimpleNamespace
     from fastapi import HTTPException
     from app.core import run_admins
 
-    temporary = SimpleNamespace(admin_run_id="a" * 32)
+    temporary = SimpleNamespace(id=1, admin_run_id="a" * 32)
     monkeypatch.setattr(run_admins, "reaches_a_manager", lambda db, target: True)
-    boss, viewer = SimpleNamespace(role=m.RoleEnum.ADMIN), SimpleNamespace(role=m.RoleEnum.USER)
+    boss, viewer = SimpleNamespace(id=2, role=m.RoleEnum.ADMIN), SimpleNamespace(id=3, role=m.RoleEnum.USER)
 
     def refused(target):
         with pytest.raises(HTTPException) as said:
@@ -69,7 +69,8 @@ def test_the_host_and_a_temporary_administrator_never_send_each_other_the_work(m
     assert "the host cannot either" in here and "temporary administrator cannot set them either" in host
     for said in (here, host):
         assert "The person can (a recovery code" in said and "another administrator with an account of its own" in said
-    assert refused(viewer) == run_admins.NO_SIGN_IN_DETAILS
+    assert refused(viewer) == run_admins.NO_PERSONS_SIGN_IN
+    assert "on the host (reset-password, reset-second-factor)" in run_admins.NO_PERSONS_SIGN_IN
     _profile(monkeypatch, "standard")
     assert refused(boss) == refused(viewer) == run_admins.NO_SIGN_IN_DETAILS
     for command in RESETS:

@@ -15,6 +15,9 @@ one, or one for a person's:
     case of its letters A to Z (drawn_in_any_case), before anything is looked up or counted: a sign-in matches a
     username and counts its failures in that fold (app/core/username_identity.py), so the drawn name in capitals
     would reach the count kept for the drawn name itself.
+
+What it may not do is refused by the refuse_* functions below, each with a sentence that says who can. On a personal
+deployment (app/core/deployment_profile.py) it is kept from the people's content too: kept_from_people.
 """
 import re
 import unicodedata
@@ -99,6 +102,14 @@ NO_SIGN_IN_DETAILS = (f"A temporary administrator cannot change the sign-in deta
 NO_SIGN_IN_DETAILS_HERE = ("A temporary administrator cannot change an administrator's sign-in details, and on this "
                            "deployment the host cannot either. The person can (a recovery code signs in without the "
                            "authenticator app), or another administrator with an account of its own.")
+# Under the personal profile it changes nobody's but its own (kept_from_people): whoever sets a person's password, holds
+# a reset link to it or chooses where one is sent signs in as that person and opens their files.
+NO_PERSONS_SIGN_IN = ("On this deployment a temporary administrator cannot change anyone's sign-in details. The person "
+                      "can, under Your account. When they cannot sign in, the server's operator can help on the host "
+                      "(reset-password, reset-second-factor).")
+NO_WAY_INTO_VAULTS = ("On this deployment a temporary administrator cannot add anyone to this department: it reaches "
+                      "vaults or shared items they could then open. The owner of those can share them with the person, "
+                      "or an administrator with an account of its own can add them.")
 # After "<who> already changed <name>'s sign-in details on <date>. " (api_server._credential_change): refused at once,
 # never held, since nobody could approve it before its run ends.
 NO_SECOND_CHANGE = ("A temporary administrator cannot ask for a second change within 14 days: no one could approve it "
@@ -154,6 +165,46 @@ def reaches_a_manager(db, target) -> bool:
     if any(holds_groups_by_standing(db, target, group) for group in admin_run.MANAGEMENT_GROUPS):
         return True
     return privileged_accounts.kind(db, target) == privileged_accounts.AUDITOR_RIGHT
+
+
+def kept_from_people(actor) -> bool:
+    """Whether ``actor`` is a temporary administrator on a personal deployment (app/core/deployment_profile.py). Whoever
+    runs such a deployment does not read the files of the people on it, so an account made for one run of its
+    administration is kept from them: it changes nobody's sign-in details but its own (refuse_sign_in_details), decides
+    nothing about a vault that is somebody else's (rules_others_vaults), adds nobody to a department that opens one
+    (refuse_opening), and is not shown the words people wrote themselves (their vaults' names, their notes' titles,
+    what they wrote on their links). Ending sessions, and switching off, locking, unlocking or deleting an account,
+    stay open to it: none of them opens anything.
+
+    Not among these: the mail server and the wording of the emails, which are set in the administration alone. Reset
+    links and sign-in codes go through that server, so whoever sets it could have them sent to themselves; each such
+    change is recorded."""
+    from app.core import deployment_profile
+    return is_one(actor) and deployment_profile.is_personal()
+
+
+def rules_others_vaults(actor) -> bool:
+    """Whether an administrator's power gives ``actor`` a say over a vault, a share or a link that is somebody else's:
+    who reaches it, and how long it lasts. An administrator's, but a temporary one's on a personal deployment. Asked
+    wherever a vault's owner "or an administrator" may; the vault's own rule on who reads it
+    (PermissionService.get_vault_permissions) knows no administrator at all."""
+    from app.core.admin_power import acts_as_admin
+    return acts_as_admin(actor) and not kept_from_people(actor)
+
+
+# What people wrote themselves in the administration's lists of links: a note's title, an upload link's label, the
+# message on a link.
+WORDS = ("title", "label", "message")
+
+
+def without_words(viewer, row: dict) -> dict:
+    """``row``, one of the administration's lists of links, as ``viewer`` may see it: for a temporary administrator on a
+    personal deployment (kept_from_people) without the words people wrote (WORDS are null, and ``words_shown`` false,
+    so the page says "Not shown" and not that there are none), and with ``may_extend`` false, since it does not decide
+    how long somebody else's link lasts (rules_others_vaults). Unchanged for anyone else."""
+    if kept_from_people(viewer):
+        row.update({key: None for key in WORDS if key in row}, words_shown=False, may_extend=False)
+    return row
 
 
 def _refused(sentence):
@@ -215,15 +266,34 @@ def refuse_its_sign_in_details(target) -> None:
 
 
 def refuse_sign_in_details(db, actor, target) -> None:
-    """Refuse a temporary administrator ``actor`` a change to the sign-in details of ``target`` when the administration
-    admits it (403, NO_SIGN_IN_DETAILS; NO_SIGN_IN_DETAILS_HERE for an administrator under the personal profile, whose
-    details the host refuses to change too)."""
+    """Refuse a temporary administrator ``actor`` a change to the sign-in details of ``target`` (403) when the
+    administration admits it (NO_SIGN_IN_DETAILS), and under the personal profile whoever it is
+    (no_sign_in_details_here). Its own never come here (api_server._credential_change)."""
+    here = no_sign_in_details_here(actor, target)
+    if here is not None:
+        raise _refused(here)
     if is_one(actor) and reaches_a_manager(db, target):
-        from app.core import deployment_profile
-        from app.core.admin_power import holds_admin_role
-        if deployment_profile.is_personal() and holds_admin_role(target):
-            raise _refused(NO_SIGN_IN_DETAILS_HERE)
         raise _refused(NO_SIGN_IN_DETAILS)
+
+
+def no_sign_in_details_here(actor, target):
+    """Why ``actor``, a temporary administrator on a personal deployment, may not change the sign-in details of
+    ``target``, any account but its own: NO_SIGN_IN_DETAILS_HERE for an administrator, whose details the host refuses to
+    change too, else NO_PERSONS_SIGN_IN. None for any other ``actor``, and for its own account. The Users page offers
+    none of these changes where this says why (UserResponse.sign_in_details_refused)."""
+    from app.core.admin_power import holds_admin_role
+    if not kept_from_people(actor) or target is None or target.id == actor.id:
+        return None
+    return NO_SIGN_IN_DETAILS_HERE if holds_admin_role(target) else NO_PERSONS_SIGN_IN
+
+
+def refuse_opening(actor, opened) -> None:
+    """Refuse ``actor``, when it is a temporary administrator on a personal deployment, adding people to a department
+    that gives one of them a vault or a shared item they could not open before (``opened``: which; 403,
+    NO_WAY_INTO_VAULTS). Its people share by hand with their own contacts, so such a department is one from before the
+    deployment became personal. Asked by POST /groups/{id}/members before anything is written."""
+    if opened and kept_from_people(actor):
+        raise _refused(NO_WAY_INTO_VAULTS)
 
 
 def refuse_ending_sessions(db, actor, target) -> None:
@@ -421,7 +491,7 @@ CHANGES_NOTHING = frozenset((
     "access_denied", "account_change_refused_role", "admin_access_refused_outside", "admin_access_denied",
     "device_access_denied", "endpoint_permission_denied", "id_scope_denied", "mail_relay_change_refused",
     "password_reset_link_refused", "vault_cap_denied", "vault_scope_denied", "vault_self_access_refused",
-    "tripwire_mode_refused", "client_task_progress_mismatch",
+    "tripwire_mode_refused", "client_task_progress_mismatch", "group_members_add_refused",
     # What a check or a detector found, and what the server did about it on its own.
     "audit_integrity_failed", "audit_rows_sealed_late", "tripwire_response_hit", "tripwire_decoy_presented",
     "tripwire_heartbeat_missing", "tripwire_expected", "device_secret_reuse_revoke", "device_secret_reuse_suspend",

@@ -9047,11 +9047,13 @@ function fillCredentialChangeNotes() {
     document.querySelectorAll('.credential-change-note').forEach(note => {
         const u = (usersView.users || []).find(x => x.id === note.getAttribute('data-user-id'));
         const lines = [];
+        // Why this administrator changes none of the account's sign-in details, in place of the controls for them.
+        if (u && u.sign_in_details_refused) lines.push(u.sign_in_details_refused);
         if (u && u.credential_change) lines.push(credentialChangeNoteText(u.credential_change));
         if (u && u.second_factor_reset_pending) {
             lines.push('Second factor reset: they set up a new one at their next sign-in.');
         }
-        if (u && u.email_confirm_wanted) {
+        if (u && u.email_confirm_wanted && !u.sign_in_details_refused) {
             // Only administrators read this list, and Confirm address is offered on every such row. Whether the
             // person can confirm it themselves is whether the vault sends email (GET /settings, read after the
             // list is drawn: the notes are filled again then).
@@ -9361,6 +9363,8 @@ function renderUserDetail(u) {
     const created = People.whenPlaceholder(u.created_at);
     const inGroups = new Set((u.groups || []).map(g => g.id));
     const addable = usersView.groups.filter(g => !inGroups.has(g.id));
+    // Whether this administrator changes how the account signs in (the server says why not, and the note shows it).
+    const signIn = !u.sign_in_details_refused;
     return `
         <div class="row-detail">
             <div class="detail-meta">
@@ -9416,11 +9420,11 @@ function renderUserDetail(u) {
                     ? `<button class="btn btn-sm btn-success unlock-user-btn" data-user-id="${u.id}">${iconSvg('unlock', 'icon-sm')} Unlock</button>` : ''}
                 ${!u.is_locked
                     ? `<button class="btn btn-sm btn-warning lock-user-btn" data-user-id="${u.id}">${iconSvg('lock', 'icon-sm')} Lock</button>` : ''}
-                <button class="btn btn-sm btn-secondary change-password-btn" data-user-id="${u.id}">${iconSvg('key', 'icon-sm')} Change Password</button>
-                ${u.email ? `<button class="btn btn-sm btn-secondary send-reset-link-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('key', 'icon-sm')} Send reset link</button>` : ''}
-                <button class="btn btn-sm btn-secondary copy-reset-link-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('link', 'icon-sm')} Copy reset link</button>
-                ${(u.second_factor_enabled || _passkeysHeld(u) > 0) && u.username !== currentUser.username ? `<button class="btn btn-sm btn-secondary reset-second-factor-btn" data-user-id="${u.id}">${iconSvg('shield', 'icon-sm')} Reset second factor</button>` : ''}
-                ${currentUser.role === 'admin' && u.email_confirm_wanted && u.username !== currentUser.username ? `<button class="btn btn-sm btn-secondary confirm-email-btn" data-user-id="${u.id}">${iconSvg('check', 'icon-sm')} Confirm address</button>` : ''}
+                ${signIn ? `<button class="btn btn-sm btn-secondary change-password-btn" data-user-id="${u.id}">${iconSvg('key', 'icon-sm')} Change Password</button>` : ''}
+                ${signIn && u.email ? `<button class="btn btn-sm btn-secondary send-reset-link-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('key', 'icon-sm')} Send reset link</button>` : ''}
+                ${signIn ? `<button class="btn btn-sm btn-secondary copy-reset-link-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('link', 'icon-sm')} Copy reset link</button>` : ''}
+                ${signIn && (u.second_factor_enabled || _passkeysHeld(u) > 0) && u.username !== currentUser.username ? `<button class="btn btn-sm btn-secondary reset-second-factor-btn" data-user-id="${u.id}">${iconSvg('shield', 'icon-sm')} Reset second factor</button>` : ''}
+                ${signIn && currentUser.role === 'admin' && u.email_confirm_wanted && u.username !== currentUser.username ? `<button class="btn btn-sm btn-secondary confirm-email-btn" data-user-id="${u.id}">${iconSvg('check', 'icon-sm')} Confirm address</button>` : ''}
                 ${currentUser.role === 'admin' && u.role !== 'admin' ? `<button class="btn btn-sm btn-secondary manage-perms-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('shield', 'icon-sm')} Permissions</button>` : ''}
                 ${currentUser.role === 'admin' && u.username !== currentUser.username ? `<button class="btn btn-sm btn-warning terminate-user-sessions-btn" data-user-id="${u.id}">${iconSvg('alert-triangle', 'icon-sm')} Terminate Sessions</button>` : ''}
                 ${currentUser.role === 'admin' && u.has_photo ? `<button class="btn btn-sm btn-secondary remove-photo-btn" data-user-id="${u.id}">${iconSvg('image', 'icon-sm')} Remove photo</button>` : ''}
@@ -9609,6 +9613,9 @@ function renderUserPasskeys(userId, keys, root = document) {
         host.appendChild(_el('span', 'text-tertiary text-sm', 'No passkeys.'));
         return;
     }
+    // Not offered where this administrator changes none of the account's sign-in details (its note says why).
+    const account = (usersView.users || []).find(x => x.id === userId);
+    const mayRemove = !(account && account.sign_in_details_refused);
     const day = (value) => {
         const d = parseServerTime(value);
         return d ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
@@ -9636,11 +9643,13 @@ function renderUserPasskeys(userId, keys, root = document) {
         const state = _passkeyStateText(key, false, day);
         if (state) text.appendChild(_el('div', state.cls, state.text));
         item.appendChild(text);
-        const remove = _el('button', 'btn btn-sm btn-danger user-passkey-remove-btn', 'Remove');
-        remove.type = 'button';
-        remove.setAttribute('aria-label', 'Remove the passkey ' + (key.label || 'with no name'));
-        remove.addEventListener('click', () => removeUserPasskey(userId, key, remove));
-        item.appendChild(remove);
+        if (mayRemove) {
+            const remove = _el('button', 'btn btn-sm btn-danger user-passkey-remove-btn', 'Remove');
+            remove.type = 'button';
+            remove.setAttribute('aria-label', 'Remove the passkey ' + (key.label || 'with no name'));
+            remove.addEventListener('click', () => removeUserPasskey(userId, key, remove));
+            item.appendChild(remove);
+        }
         host.appendChild(item);
     });
 }
@@ -10566,6 +10575,7 @@ function showEditUserModal(userId) {
             document.getElementById('edit-user-id').value = user.id;
             document.getElementById('edit-user-username').value = user.username;
             document.getElementById('edit-user-email').value = user.email || '';
+            _editAddressAllowed(user);
             if (window.PersonDetails) PersonDetails.fillEdit(user);
             document.getElementById('edit-user-role').value = user.role;
             document.getElementById('edit-user-active').checked = user.is_active;
@@ -10577,6 +10587,20 @@ function showEditUserModal(userId) {
         .catch(error => {
             showError('Failed to load user: ' + error.message);
         });
+}
+
+// The edit dialog's address: read only, with why under it, where this administrator changes none of the account's
+// sign-in details (GET /users/{id} sign_in_details_refused). The dialog's other changes save as usual.
+function _editAddressAllowed(user) {
+    const input = document.getElementById('edit-user-email');
+    const why = document.getElementById('edit-user-email-refused');
+    const refused = user.sign_in_details_refused || '';
+    if (!input || !why) return;
+    input.readOnly = !!refused;
+    why.textContent = refused;
+    why.hidden = !refused;
+    if (refused) input.setAttribute('aria-describedby', 'edit-user-email-refused');
+    else input.removeAttribute('aria-describedby');
 }
 
 // The per-account quota is a three-way choice, because "no override" and "unlimited" are
@@ -17125,7 +17149,8 @@ function _toLocalInputValue(d) {
 // creation plus its type's maximum), or its expiry is at least a minute short of it (the dialog works in
 // minutes). An item already at its ceiling is offered no Extend: every date would be refused.
 function _canExtendExpiry(item) {
-    if (!item) return false;
+    // may_extend false: the server says this administrator does not decide how long somebody else's link lasts.
+    if (!item || item.may_extend === false) return false;
     const ceiling = parseServerTime(item.extend_ceiling);
     const current = parseServerTime(item.expires_at);
     if (!ceiling || !current) return true;
@@ -25912,7 +25937,8 @@ function renderAdminNoteLinks(data) {
         if (hex) { const dot = _el('span', 'nl-color-dot'); dot.style.background = hex; typeTd.appendChild(dot); }
         typeTd.appendChild(_el('span', '', l.tag_name || '—'));
         tr.appendChild(typeTd);
-        tr.appendChild(_el('td', '', l.title || 'Untitled note'));
+        // Words a person wrote can be kept from this administrator (words_shown false).
+        tr.appendChild(_el('td', '', l.words_shown === false ? 'Not shown' : (l.title || 'Untitled note')));
         tr.appendChild(_el('td', '', _NOTE_LINK_STATUS_LABEL[l.status] || l.status));
         tr.appendChild(_el('td', '', l.secret_kind === 'password' ? 'Password' : (l.secret_kind === 'pin' ? 'PIN' : 'None')));
         tr.appendChild(_el('td', '', l.expires_at ? _fmtLinkExpiry(l.expires_at).replace(/^Expires /, '') : 'Never'));
@@ -28334,7 +28360,7 @@ function renderAdminReceivers(data) {
     receivers.forEach(r => {
         const tr = _el('tr');
         tr.appendChild(_ownerCell(r));
-        tr.appendChild(_el('td', '', r.label || '—'));
+        tr.appendChild(_el('td', '', r.words_shown === false ? 'Not shown' : (r.label || '—')));
         tr.appendChild(_el('td', '', r.tag_name || '—'));
         tr.appendChild(_el('td', '', _RC_STATUS_LABEL[r.status] || r.status));
         tr.appendChild(_el('td', '', _rcExpiryText(r)));

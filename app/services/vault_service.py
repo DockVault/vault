@@ -1239,14 +1239,14 @@ class VaultService:
         # Owner-or-admin deletion — a read-only / shared member must not delete. NOTE:
         # the delete route runs get_vault() first, which gates READ with no
         # admin special-case, so a non-member admin is already blocked upstream; this admin arm
-        # covers an admin who is a member. Fails closed.
-        from app.core.admin_power import acts_as_admin
+        # covers an admin who is a member (not a temporary one on a personal deployment). Fails closed.
+        from app.core import run_admins
         if getattr(vault, 'room_id', None) is not None:
             # A secure room's vault is deleted by its room (app/core/rooms.py), which asks who may and deletes it
             # with delete_vaults_rows_at_once: never here, for anyone.
             from app.core.authorization import PermissionDeniedError
             raise PermissionDeniedError("A secure room's vault is deleted from its room.")
-        elif vault.owner_id != user.id and not acts_as_admin(user):
+        elif vault.owner_id != user.id and not run_admins.rules_others_vaults(user):
             from app.core.authorization import PermissionDeniedError
             raise PermissionDeniedError("Only the vault owner or an admin can delete this vault")
         

@@ -561,13 +561,11 @@ def test_a_temporary_administrator_may_reset_a_persons_password_and_second_facto
                                                 "first."), answer
 
 
-@pytest.mark.parametrize("profile", ["standard", "personal"])
-def test_a_temporary_administrators_second_change_is_refused_at_once(team, monkeypatch, profile):
+def test_a_temporary_administrators_second_change_is_refused_at_once(team):
     """A person's password set by the temporary administrator, then their address: the second change within 14 days
     is refused at once (409), not held, though another administrator could approve it; its sentence names the host.
-    Under the personal profile too. The same second change from an administrator of its own is held for approval."""
-    from app.core.config import settings
-    monkeypatch.setattr(settings, "deployment_profile", profile)
+    The same second change from an administrator of its own is held for approval. (Under the personal profile the
+    first is refused already: tests/test_run_admin_kept_from_people.py.)"""
     w = team.w
     for actor in (team.temporary, team.root):
         ann = _person(w, "ann-" + uuid.uuid4().hex[:6], email="a-" + uuid.uuid4().hex[:6] + "@example.com")

@@ -724,8 +724,10 @@ class PermissionService:
         """True if the user may manage this vault's membership/access: a global
         admin, the owner, or a member granted the 'manage' permission (Manager role).
         Does NOT cover destructive/ownership actions (delete vault, rotate keys,
-        change password) — those stay owner-only at their endpoints."""
-        if acts_as_admin(user):
+        change password) — those stay owner-only at their endpoints. A temporary administrator
+        on a personal deployment is no admin here (app/core/run_admins.py rules_others_vaults)."""
+        from app.core import run_admins
+        if run_admins.rules_others_vaults(user):
             return True
         perms = self.get_vault_permissions(user, vault_id)
         return bool(perms and perms.get('manage'))

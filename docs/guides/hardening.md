@@ -295,6 +295,18 @@ past its run; it leaves behind no credential of its own that signs in. A step it
 sentence that says who can take it: an administrator with an account of their own, the person themselves (under Your
 account), or the server's operator on the host.
 
+Under the personal profile (`DEPLOYMENT_PROFILE=personal`) it is kept from people's files as well. It changes nobody's
+sign-in details but its own (a reset link made or sent, a password, an address or its confirmation, a passkey, a second
+factor): the person can, under Your account, and the server's operator can on the host. It cannot see or change who has
+access to somebody else's vault, extend somebody else's link or share, or add people to a department that opens a
+vault or a shared item to them. The lists of links and the Client tasks page do not show it what people wrote: a note's
+title, a link's label and message, a vault's name. Ending sessions, and switching off, locking, unlocking or deleting a
+person's account, stay open to it.
+
+It also still sets the mail server and the wording of the emails, which are set nowhere else. Reset links and sign-in
+codes go through that server, so whoever chooses it could have them sent to themselves. Each change is in Activity:
+look there for one that nobody asked for.
+
 ### What can stand after it
 
 What it changes in people's accounts and in settings stays after it is gone. None of it lets its own account back

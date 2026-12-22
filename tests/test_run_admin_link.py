@@ -73,8 +73,9 @@ def _made(capsys):
 
 def _ask(w, method, path, body=None, headers=()):
     """(status, answer) of one request through the application, on the world's database, with ``headers`` (pairs
-    of strings) besides its content type."""
+    of strings) besides its content type. ``path`` may carry a query (``?limit=5``)."""
     factory = w.factory
+    path, _, query = path.partition("?")
 
     def db_dep():
         session = factory()
@@ -87,7 +88,7 @@ def _ask(w, method, path, body=None, headers=()):
     async def drive():
         payload = json.dumps(body).encode() if body is not None else b""
         scope = {"type": "http", "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
-                 "query_string": b"", "headers": [(b"content-type", b"application/json"),
+                 "query_string": query.encode(), "headers": [(b"content-type", b"application/json"),
                                                   *((k.lower().encode(), v.encode()) for k, v in headers)],
                  "client": (ADDRESS, 1234), "server": ("testserver", 80), "scheme": "https"}
         chunks = []

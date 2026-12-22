@@ -61,8 +61,8 @@ def _node(body: str):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     code = PRELUDE + "".join(_function(n) for n in ("limitsFromHost", "limitsSetHere", "accountsMadeHere",
-                                                     "settingsKnown", "showEditUserModal", "renderUserQuotaField",
-                                                     "addQuotaChange"))
+                                                     "settingsKnown", "showEditUserModal", "_editAddressAllowed",
+                                                     "renderUserQuotaField", "addQuotaChange"))
     done = subprocess.run([node, "-"], input=code + "\n(async () => {\n" + body + "\n})().catch((e) => { "
                           "console.error(e && e.stack || e); process.exit(1); });",
                           capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT),

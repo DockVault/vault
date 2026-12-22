@@ -1514,6 +1514,10 @@ class UserResponse(BaseModel):
     # Whether confirming the address would let a provider's sign-in find the account (some provider links by
     # email, and the account is one such a link may reach): the Users page offers the confirmation then.
     email_confirm_wanted: bool = False
+    # Why the viewer may not change this account's sign-in details, or None: a temporary administrator on a personal
+    # deployment changes nobody's but its own (app/core/run_admins.py no_sign_in_details_here), so the Users page
+    # offers none of those changes and says this instead. Filled in by the admin users list and GET /users/{id}.
+    sign_in_details_refused: Optional[str] = None
     # New sign-ins to this account are paused by failed ones ({scope: "address" | "account",
     # addresses, until}), or None. Sessions carry on; an administrator's unlock clears it. Filled in
     # by the admin users list.
@@ -8086,7 +8090,8 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
     whole request is refused with 409: this rolls the session back, records the refusal, and raises.
 
     A temporary administrator (app/core/run_admins.py) changes its own details as anyone does; nobody else changes
-    them (403). It changes no details of an account the administration admits (403), and asks for no second change
+    them (403). It changes no details of an account the administration admits (403), on a personal deployment none of
+    anyone's (403), and asks for no second change
     within the window: that would wait for an approval nobody could give before its run ends, so it is refused at
     once (409, recorded), with the host's actions named."""
     from app.core import credential_changes as cc
@@ -13078,7 +13083,7 @@ async def list_users(
     held = sso_freshness.held_among(db, [u for u in users if (freshness.get(str(u.id)) or {}).get("lapsed")])
     from app.services import sso_sign_in
     confirm_wanted = sso_sign_in.confirmed_address_wanted_among(db, users)
-    from app.core import sso_only
+    from app.core import run_admins, sso_only
     password_notes = sso_only.password_set_notes(db, users)
     photos = profile_photos.versions_for(db, user_ids)
     have_photos = profile_photos.holders(db, user_ids)
@@ -13105,6 +13110,7 @@ async def list_users(
         item.passkey_held_count = passkeys_held.get(user.id, 0)
         item.email_confirmed = email_confirmation.confirmed(user)
         item.email_confirm_wanted = user.id in confirm_wanted
+        item.sign_in_details_refused = run_admins.no_sign_in_details_here(current_user, user)
         item.sso_providers = provider_names.get(user.id, [])
         block = blocks.get(user.id)
         if block is not None:
@@ -16071,6 +16077,8 @@ async def get_user(
     # (app/core/temp_scope.py).
     if getattr(current_user, "_is_temp_session", False):
         return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_DETAILS)))
+    from app.core import run_admins
+    answer.sign_in_details_refused = run_admins.no_sign_in_details_here(current_user, user)
     return person_details.onto(db, answer, user.id)
 
 
@@ -16945,6 +16953,10 @@ async def approve_credential_request(
     refusal (403) says which of those applied."""
     from app.core import credential_changes as cc
     change, target = _open_credential_request(db, change_id)
+    # What a temporary administrator may not change itself it does not approve either (app/core/run_admins.py): an
+    # approved reset link is handed to who approves it.
+    from app.core import run_admins
+    run_admins.refuse_sign_in_details(db, current_user, target)
     refusal = cc.approval_refusal(db, change, current_user.id)
     if refusal is not None:
         requester, target_id = change.requested_by_name, change.target_user_id
@@ -18227,11 +18239,13 @@ def _parse_new_expiry(raw) -> datetime:
 
 
 def _may_extend(db, current_user, owner_id) -> bool:
-    """The maker, or an administrator in their own session; never a temporary credential."""
+    """The maker, or an administrator in their own session; never a temporary credential, nor a temporary administrator
+    on a personal deployment for what somebody else made (app/core/run_admins.py rules_others_vaults)."""
+    from app.core import run_admins
     from app.core.temp_scope import is_scoped
     if is_scoped(current_user) or getattr(current_user, "_is_temp_session", False):
         return False
-    return owner_id == current_user.id or acts_as_admin(current_user)
+    return owner_id == current_user.id or run_admins.rules_others_vaults(current_user)
 
 
 async def _in_a_worker_thread(db, fn, /, *args):
@@ -18908,8 +18922,10 @@ async def admin_list_note_links(
     snapshot).
     With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
     all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
-    place of ``active_count``."""
+    place of ``active_count``. A temporary administrator on a personal deployment is not shown what the person wrote
+    (run_admins.without_words)."""
     page = paging.asked(page)
+    from app.core import run_admins
     _CAP = 1000
     query = db.query(NoteLink).order_by(NoteLink.created_at.desc(), NoteLink.id)
     links, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
@@ -18918,7 +18934,8 @@ async def admin_list_note_links(
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for l in links if _notelink_status(l) == "active")
-    rows = [_notelink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links]
+    rows = [run_admins.without_words(current_user, _notelink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)))
+            for l in links]
     if page is not None:
         return paging.envelope("links", rows, total, page, page_active_count=active, capped=False)
     return {"links": rows, "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
@@ -19934,8 +19951,10 @@ async def admin_list_public_links(
     (NEVER a token or URL).
     With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
     all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
-    place of ``active_count``."""
+    place of ``active_count``. A temporary administrator on a personal deployment is not shown what the person wrote
+    (run_admins.without_words)."""
     page = paging.asked(page)
+    from app.core import run_admins
     _CAP = 1000
     query = db.query(PublicLink).order_by(PublicLink.created_at.desc(), PublicLink.id)
     links, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
@@ -19944,7 +19963,8 @@ async def admin_list_public_links(
     tags = {t.id: t for t in db.query(NoteLinkTag).filter(NoteLinkTag.id.in_(tag_ids)).all()} if tag_ids else {}
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for l in links if _notelink_status(l) == "active")
-    rows = [_publiclink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id)) for l in links]
+    rows = [run_admins.without_words(
+        current_user, _publiclink_admin_dict(l, tags.get(l.tag_id), owners.get(l.owner_id))) for l in links]
     if page is not None:
         return paging.envelope("links", rows, total, page, page_active_count=active, capped=False)
     return {"links": rows, "active_count": active, "total": len(links), "capped": len(links) >= _CAP}
@@ -21572,8 +21592,10 @@ async def admin_list_receivers(
     (_receiver_public_dict: kept_days_after_close, vault_goes_when_empty), which the revoke's confirmation says.
     With ``limit`` a page of them, newest first (app/core/paging.py): ``total`` is then how many there are in
     all, ``capped`` false, ``skip`` and ``limit`` added, and ``page_active_count`` (the active rows of the page) in
-    place of ``active_count``."""
+    place of ``active_count``. A temporary administrator on a personal deployment is not shown what the person wrote
+    (run_admins.without_words)."""
     page = paging.asked(page)
+    from app.core import run_admins
     _CAP = 1000
     query = db.query(Receiver).order_by(Receiver.created_at.desc(), Receiver.id)
     rows, total = paging.take(query, page) if page is not None else (query.limit(_CAP).all(), None)
@@ -21583,7 +21605,8 @@ async def admin_list_receivers(
     owners = {u.id: u for u in db.query(User).filter(User.id.in_(owner_ids)).all()} if owner_ids else {}
     active = sum(1 for r in rows if _receiver_status(r) == "active")
     keep_days = receiver_policy.keep_days_after_close(_global_settings_blob(db))
-    listed = [_receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id), keep_days) for r in rows]
+    listed = [run_admins.without_words(current_user, _receiver_admin_dict(r, tags.get(r.tag_id), owners.get(r.owner_id),
+                                                                          keep_days)) for r in rows]
     if page is not None:
         return paging.envelope("receivers", listed, total, page, page_active_count=active, capped=False)
     return {"receivers": listed, "active_count": active, "total": len(rows), "capped": len(rows) >= _CAP}
@@ -23828,6 +23851,7 @@ async def add_group_members(
                 status_code=403,
                 detail="You cannot add yourself to this department: it has access to vaults or "
                        "shared items you cannot otherwise open. Ask another administrator.")
+    _refuse_opening_to_others(db, current_user, group_id, [uid for uid in payload.user_ids if uid not in existing])
     # The owners are told, in this transaction, of the vaults and shared items joining gives the new members
     # (app/core/access_notices.py).
     from app.core import access_notices
@@ -26248,7 +26272,9 @@ async def set_vault_storage(
 def _is_vault_owner_or_admin(vault, current_user) -> bool:
     if getattr(vault, "room_id", None) is not None:
         return False    # a secure room's vault: the room decides who reaches it (app/core/rooms.py)
-    return vault.owner_id == current_user.id or acts_as_admin(current_user)
+    # A temporary administrator on a personal deployment has no say over somebody else's vault (app/core/run_admins.py).
+    from app.core import run_admins
+    return vault.owner_id == current_user.id or run_admins.rules_others_vaults(current_user)
 
 
 def _vault_member_manages(db, vault_id, user_id) -> bool:
@@ -26314,6 +26340,23 @@ def _gains_own_access(db, vault, user, grant: dict) -> bool:
         return False
     held = PermissionService(db).get_vault_permissions(user, vault.id) or {}
     return any(grant.get(k) and not held.get(k) for k in _VAULT_PERMISSION_KEYS)
+
+
+def _refuse_opening_to_others(db, current_user, group_id, joining) -> None:
+    """A temporary administrator on a personal deployment opens nobody's vault to anyone (app/core/run_admins.py):
+    adding ``joining``, ids of accounts, to a department that would give one of them a vault or a shared item is
+    refused as a whole, and recorded as joining it oneself is. Nothing is asked for anyone else."""
+    from app.core import run_admins
+    if not run_admins.kept_from_people(current_user):
+        return
+    people = db.query(User).filter(User.id.in_(joining)).all()
+    opened = {vid for person in people for vid in _vaults_opened_by_joining(db, person, group_id)}
+    shares = {sid for person in people for sid in _shares_opened_by_joining(db, person, group_id)}
+    if opened or shares:
+        _audit_access_change(db, current_user, "group_members_add_refused", "group", str(group_id),
+                             {"user_ids": [str(p.id) for p in people], "vault_ids": sorted(opened),
+                              "share_ids": sorted(shares)}, status="refused")
+    run_admins.refuse_opening(current_user, opened or shares)
 
 
 def _vaults_opened_by_joining(db, user, group_id) -> list:

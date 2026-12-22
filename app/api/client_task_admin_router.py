@@ -77,7 +77,7 @@ def client_tasks_overview(request: Request, inactive_days: Optional[int] = Query
     """What the page shows."""
     _guarded(db, current_user, request)
     try:
-        answer = cta.overview(db, inactive_days=inactive_days)
+        answer = cta.overview(db, inactive_days=inactive_days, viewer=current_user)
     except cta.Refused as refused:
         return _refused(db, refused)
     db.commit()
@@ -89,7 +89,7 @@ def export_client_tasks(request: Request, current_user: User = Depends(require_i
                         db: Session = Depends(get_db)):
     """The units as CSV, with its audit row."""
     _guarded(db, current_user, request)
-    answer = cta.overview(db)
+    answer = cta.overview(db, viewer=current_user)
     units = answer["units"]
     cta.export_audit(db, current_user, units=len(units), unchecked=answer["unchecked"])
     db.commit()
@@ -98,7 +98,7 @@ def export_client_tasks(request: Request, current_user: User = Depends(require_i
                     headers={"Content-Disposition": f"attachment; filename={name}", "Cache-Control": "no-store"})
 
 
-def _act(db: Session, do, inactive_days: Optional[int]) -> Any:
+def _act(db: Session, viewer: User, do, inactive_days: Optional[int]) -> Any:
     """The action, committed with its audit row, answered with what it changed and the page as it now stands (so
     the page needs no second step-up to show it)."""
     try:
@@ -108,7 +108,7 @@ def _act(db: Session, do, inactive_days: Optional[int]) -> Any:
         return _refused(db, refused)
     db.commit()
     limit_statements(db)        # the page read after the commit runs under the same limit
-    answer["overview"] = cta.overview(db, inactive_days=inactive_days)
+    answer["overview"] = cta.overview(db, inactive_days=inactive_days, viewer=viewer)
     return answer
 
 
@@ -117,8 +117,8 @@ def start_client_task(body: StartBody, request: Request, current_user: User = De
                       db: Session = Depends(get_db)):
     """Start an administrator's task for the units chosen."""
     _guarded(db, current_user, request)
-    return _act(db, lambda: cta.start(db, current_user, key=body.key, version=body.version, units=body.units,
-                                      mode=body.mode), body.inactive_days)
+    return _act(db, current_user, lambda: cta.start(db, current_user, key=body.key, version=body.version,
+                                                    units=body.units, mode=body.mode), body.inactive_days)
 
 
 @router.post("/admin/client-tasks/mode")
@@ -126,8 +126,8 @@ def set_client_task_mode(body: ModeBody, request: Request, current_user: User = 
                          db: Session = Depends(get_db)):
     """Make units not finished blocking or background, as the task allows."""
     _guarded(db, current_user, request)
-    return _act(db, lambda: cta.set_mode(db, current_user, key=body.key, version=body.version,
-                                         unit_ids=body.unit_ids, mode=body.mode), body.inactive_days)
+    return _act(db, current_user, lambda: cta.set_mode(db, current_user, key=body.key, version=body.version,
+                                                       unit_ids=body.unit_ids, mode=body.mode), body.inactive_days)
 
 
 @router.post("/admin/client-tasks/deadline")
@@ -135,8 +135,8 @@ def set_client_task_deadline(body: UnitsBody, request: Request,
                              current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
     """End the wait for the person's yes: the units run at the next sign-in."""
     _guarded(db, current_user, request)
-    return _act(db, lambda: cta.end_wait(db, current_user, key=body.key, version=body.version,
-                                         unit_ids=body.unit_ids), body.inactive_days)
+    return _act(db, current_user, lambda: cta.end_wait(db, current_user, key=body.key, version=body.version,
+                                                       unit_ids=body.unit_ids), body.inactive_days)
 
 
 @router.post("/admin/client-tasks/cancel")
@@ -144,5 +144,5 @@ def cancel_client_task(body: UnitsBody, request: Request, current_user: User = D
                        db: Session = Depends(get_db)):
     """Cancel units not finished."""
     _guarded(db, current_user, request)
-    return _act(db, lambda: cta.cancel(db, current_user, key=body.key, version=body.version,
-                                       unit_ids=body.unit_ids), body.inactive_days)
+    return _act(db, current_user, lambda: cta.cancel(db, current_user, key=body.key, version=body.version,
+                                                     unit_ids=body.unit_ids), body.inactive_days)

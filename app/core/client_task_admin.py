@@ -176,11 +176,16 @@ def inactive_days_of(value) -> int:
     return value
 
 
-def overview(db, *, inactive_days: Optional[int] = None, now=None, clock=None) -> dict:
-    """Everything the page shows, in one answer. ``clock`` is the done checks' time budget's (time.monotonic)."""
+def overview(db, *, inactive_days: Optional[int] = None, now=None, clock=None, viewer=None) -> dict:
+    """Everything the page shows, in one answer. ``clock`` is the done checks' time budget's (time.monotonic). To a
+    ``viewer`` who is a temporary administrator on a personal deployment vaults go by their ids, never by the names
+    people gave them (app/core/run_admins.py kept_from_people)."""
+    from app.core import run_admins
     days = inactive_days_of(inactive_days)
     when = _now(now)
     known, unknown, people, vaults, truncated, unchecked = _units(db, clock)
+    if run_admins.kept_from_people(viewer):
+        vaults = {}
     tasks: Dict[tuple, dict] = {}
     for task in ct.CATALOG:
         tasks[task.ident] = {
@@ -257,13 +262,15 @@ def formula_safe(value):
 
 
 def csv_text(units: Iterable[dict]) -> str:
-    """The export: a header and a row per unit, every value through formula_safe."""
+    """The export: a header and a row per unit, every value through formula_safe. A vault is named by its name, or by
+    its id where the page does not show the name (overview's ``viewer``)."""
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
     writer.writerow(CSV_COLUMNS)
     for u in units:
+        vault = u["vault"] or {}
         values = (u["key"], u["version"], u["scope"], (u["person"] or {}).get("username") or "",
-                 (u["vault"] or {}).get("name") or "", u["state"], u["reported_state"],
+                 vault.get("name") or vault.get("id") or "", u["state"], u["reported_state"],
                  "yes" if u.get("checked", True) else "no", u["mode"], u["items_done"],
                  "" if u["items_total"] is None else u["items_total"], u["attempts"], u["last_error_code"] or "",
                  u["started"] or "", u["updated"] or "", u["finished"] or "")

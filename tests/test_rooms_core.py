@@ -4553,7 +4553,7 @@ def test_what_someone_held_to_rooms_made_is_not_made_to_last_longer(deal, monkey
     api = importlib.import_module("app.api.api_server")
     w = deal
     monkeypatch.setattr(R, "externals_only_through_rooms", lambda: only_rooms)
-    monkeypatch.setattr(api, "acts_as_admin", lambda user: user.username.startswith("ada"))
+    monkeypatch.setattr("app.core.admin_power.acts_as_admin", lambda user: user.username.startswith("ada"))
     later = (datetime.utcnow() + timedelta(days=2)).replace(microsecond=0)
 
     def extend(caller, maker):
@@ -4699,7 +4699,7 @@ def test_the_vaults_own_delete_route_never_deletes_a_room_vault(monkeypatch):
     refusal = route.index('detail="A secure room\'s vault is deleted from its room."')
     assert route.index('if getattr(vault, "room_id", None) is not None:') < refusal < route.index(
         "if not _is_vault_owner_or_admin(vault, current_user):")
-    monkeypatch.setattr(api, "acts_as_admin", lambda user: True)
+    monkeypatch.setattr("app.core.admin_power.acts_as_admin", lambda user: True)
     an_administrator = SimpleNamespace(id=uuid.uuid4())
     assert api._is_vault_owner_or_admin(SimpleNamespace(room_id=uuid.uuid4(), owner_id=None), an_administrator) is False
     assert api._is_vault_owner_or_admin(SimpleNamespace(room_id=None, owner_id=uuid.uuid4()), an_administrator) is True

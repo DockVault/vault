@@ -38,7 +38,10 @@ any endpoint, on either surface:
   request, as an ended one;
 - a person's limits and extras, and accounts, come from the host command only: PATCH /users/{id} with a limit or an
   extra answers 403 (LIMITS_FROM_HOST), and so does POST /users (ACCOUNTS_FROM_HOST), before any account is read or
-  written (the second factor either route asks is taken before that).
+  written (the second factor either route asks is taken before that);
+- a temporary administrator, made from the host for one run of the administration, is kept from the people's content:
+  it changes nobody's sign-in details but its own, has no say over a vault that is somebody else's, adds nobody to a
+  department that opens one, and is not shown the words people wrote (app/core/run_admins.py, kept_from_people).
 
 It requires ADMIN_SURFACE=on_demand (administration from the host, never at the web address): started otherwise, or
 with an .env line that sets a pinned value to another one (DIRECTORY_DISCOVERY=prefix, SHARE_WITH_CONTACTS_ONLY=false,

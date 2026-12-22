@@ -199,7 +199,9 @@ ZK_ORPHAN_GRACE_SECONDS = 300
 def _is_owner_or_admin(vault: Vault, user: User) -> bool:
     if getattr(vault, "room_id", None) is not None:
         return False    # a secure room's vault: the room decides (app/core/rooms.py)
-    return str(vault.owner_id) == str(user.id) or acts_as_admin(user)
+    # As api_server._is_vault_owner_or_admin: not a temporary administrator on a personal deployment.
+    from app.core import run_admins
+    return str(vault.owner_id) == str(user.id) or run_admins.rules_others_vaults(user)
 
 
 def _member_row(db: Session, vault_id, user_id):
