@@ -789,6 +789,12 @@ class Share(Base):
         Index('idx_share_creator', 'creator_id'),
         Index('idx_share_vault', 'vault_id'),
         Index('idx_share_token', 'link_token_hash'),
+        # What a deleted file or folder is looked up by: without them each file deleted read the whole table. An older
+        # database gets them, and a public link's two, from app/core/background_maintenance.py.
+        Index('idx_share_target_file', 'target_file_id', postgresql_where=text('target_file_id IS NOT NULL'),
+              sqlite_where=text('target_file_id IS NOT NULL')),
+        Index('idx_share_target_folder', 'target_folder_id', postgresql_where=text('target_folder_id IS NOT NULL'),
+              sqlite_where=text('target_folder_id IS NOT NULL')),
         # GIN indexes for the JSONB @> containment used by the direct-push "shared with me" scan.
         Index('idx_share_aud_users', 'audience_user_ids', postgresql_using='gin'),
         Index('idx_share_aud_depts', 'audience_department_ids', postgresql_using='gin'),
@@ -1208,6 +1214,12 @@ class File(Base):
         Index('idx_file_vault', 'vault_id'),
         Index('idx_file_folder', 'folder_id'),
         Index('idx_file_expires', 'expires_at'),
+        # What a deleted account's files are found by: without them, deleting one read this table through twice. An
+        # older database gets them from app/core/background_maintenance.py.
+        Index('idx_file_uploaded_by', 'uploaded_by', postgresql_where=text('uploaded_by IS NOT NULL'),
+              sqlite_where=text('uploaded_by IS NOT NULL')),
+        Index('idx_file_modified_by', 'modified_by', postgresql_where=text('modified_by IS NOT NULL'),
+              sqlite_where=text('modified_by IS NOT NULL')),
         # DB-level dedup backstop: one file name per (vault, folder). name_bi is the
         # per-vault HMAC blind index (Standard) or the client blind index (ZK). NULL
         # folder_id (vault-root files) is folded to a fixed sentinel so two root files
@@ -2233,6 +2245,9 @@ class ChatMessage(Base):
         UniqueConstraint('conversation_id', 'sender_id', 'client_id', name='uq_chat_message_client'),
         Index('idx_chat_message_conversation', 'conversation_id', 'seq'),
         Index('idx_chat_message_created', 'created_at'),
+        # What a deleted account's messages are found by, as its files are (idx_file_uploaded_by).
+        Index('idx_chat_message_sender', 'sender_id', postgresql_where=text('sender_id IS NOT NULL'),
+              sqlite_where=text('sender_id IS NOT NULL')),
     )
 
 
@@ -2713,6 +2728,12 @@ class PublicLink(Base):
     __table_args__ = (
         Index('idx_public_link_owner', 'owner_id'),
         Index('idx_public_link_vault', 'vault_id'),
+        # As a share's (above).
+        Index('idx_public_link_target_file', 'target_file_id', postgresql_where=text('target_file_id IS NOT NULL'),
+              sqlite_where=text('target_file_id IS NOT NULL')),
+        Index('idx_public_link_target_folder', 'target_folder_id',
+              postgresql_where=text('target_folder_id IS NOT NULL'),
+              sqlite_where=text('target_folder_id IS NOT NULL')),
     )
 
 

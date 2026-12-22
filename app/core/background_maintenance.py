@@ -120,6 +120,35 @@ STEPS: list[Step] = [
     create_index("ix_audit_logs_case_id",
                  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_audit_logs_case_id ON audit_logs (case_id) "
                  "WHERE case_id IS NOT NULL"),
+    # What PostgreSQL looks for at every row that is deleted, because it names the row. Without an index it reads the
+    # whole table through each time. A new database has these from the start (app/core/models.py). Partial: a row that
+    # names nothing is not looked for.
+    #
+    # The shares and public links of a file or a folder, which go with it: 2,000 files were deleted in 3 s with 10,000
+    # shares and 10,000 links in the deployment, and in 0.14 s with these.
+    create_index("idx_share_target_file",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_share_target_file ON shares (target_file_id) "
+                 "WHERE target_file_id IS NOT NULL"),
+    create_index("idx_share_target_folder",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_share_target_folder ON shares (target_folder_id) "
+                 "WHERE target_folder_id IS NOT NULL"),
+    create_index("idx_public_link_target_file",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_public_link_target_file ON public_links "
+                 "(target_file_id) WHERE target_file_id IS NOT NULL"),
+    create_index("idx_public_link_target_folder",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_public_link_target_folder ON public_links "
+                 "(target_folder_id) WHERE target_folder_id IS NOT NULL"),
+    # The files an account added or changed last, which stay without its name, and its messages, which go with it. Once
+    # for each account deleted, but these are a deployment's largest tables: 1.2 GB were read with a million of each.
+    create_index("idx_file_uploaded_by",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_file_uploaded_by ON files (uploaded_by) "
+                 "WHERE uploaded_by IS NOT NULL"),
+    create_index("idx_file_modified_by",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_file_modified_by ON files (modified_by) "
+                 "WHERE modified_by IS NOT NULL"),
+    create_index("idx_chat_message_sender",
+                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_chat_message_sender ON chat_messages (sender_id) "
+                 "WHERE sender_id IS NOT NULL"),
 ]
 
 _STATE_SQL = text(
