@@ -1040,7 +1040,12 @@ def chain_lock(engine, st: Optional[ChainState] = None, *, wait: float = 30.0):
     a connection of its own. Every writer, the server's and a host command's in a process of its own, holds it from
     its head record check through its commit and its record's write, so a reader that takes its snapshot and reads
     the head record under it sees each writer's seals in both or in neither. Raises ChainBusy when the lock is not
-    free within ``wait`` seconds."""
+    free within ``wait`` seconds.
+
+    On Postgres the advisory lock alone keeps everyone else out, this process's own writers too: each takes it on a
+    connection of its own. The mutex beside it is a second line of defence there, and keeps those who wait in this
+    process from each holding a connection meanwhile. Elsewhere (the offline tests' SQLite, one process) it is the
+    only lock."""
     lock = ChainWriter(engine, st, wait=wait, writer="reader")
     lock._take_mutex()
     try:

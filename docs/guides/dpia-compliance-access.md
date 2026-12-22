@@ -94,6 +94,15 @@ case (see the hardening guide).
 | Records kept too long | | Case records for ever by default, events six years after the close | |
 | The server's operator reading vaults outside the app | | Out of the product's reach: see the hardening guide | |
 
+**How far the second person is independent.** The rule refuses an approver who made whoever proposed the auditor's
+right, whoever created the auditor's account or the auditor an administrator, or was made one by them, directly or
+through others. It does not refuse two administrators who were both made by a third: an administrator who makes two
+others can have one of them create an auditor's account and propose its right, and the other approve the right and its
+cases. Every new administrator is announced to the others and waits 14 days before approving anything. Where the first
+administrator made all the others and also creates the auditor's account, no administrator can approve, and the
+server's operator does it on the host. **[fill in: who makes administrators here, and who creates auditors'
+accounts: best someone who did not make the other administrators]**
+
 ## 5. Measures and decision
 
 **[fill in: the measures you add (policies, training, who may be an auditor, how cases are documented, how exports
