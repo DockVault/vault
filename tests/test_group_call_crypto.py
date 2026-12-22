@@ -1,0 +1,601 @@
+"""The encrypted connections of a group call between browsers (static/js/group_call_crypto.js), run in Node: up to six
+tabs with their real lists and keys, over pretended connections and a pretended vault (tests/js/mesh_of_tabs.js).
+
+- Every two people have a secret of their own, which nobody else has; whoever comes later offers.
+- Who left takes theirs along; another window gets a new one; nobody who is not on the list is connected to.
+- A vault that takes a key away, puts in another one, adds a line or changes a certificate gets no connection, and only
+  the person it was done to is shown so.
+- When both sides offer at once one offer stands; an offer repeated keeps its secret; a second answer starts over.
+- With no answer from the vault for 75 seconds a call of three or more stops, one between two goes on.
+"""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PRELUDE = r"""
+const { Vault, fast, rest } = require('./tests/js/mesh_of_tabs.js');
+const vault = new Vault();
+const join = async (...who) => {
+    const tabs = [];
+    for (const w of who) { tabs.push(await vault.tab(w)); await vault.quiet(); }
+    return tabs;
+};
+const out = (o) => { console.log(JSON.stringify(o)); process.exit(0); };
+const until = async (fits, ms = 8000) => {
+    for (let left = ms; left > 0 && !fits(); left -= 5) await rest(5);
+    return !!fits();
+};
+// What stands with each of the others on one tab, in a word each.
+const stands = (tab) => Object.fromEntries(Object.entries(tab.each()).map(([who, one]) => [who,
+    one.wrong || (one.connected ? 'connected' : one.late ? 'late' : one.flows ? 'flows' : 'waits')]));
+// A vault that changes the setup messages of one kind from one person to another.
+const meddle = (from, to, type, change) => {
+    vault.change = (tab, ev) => {
+        if (tab.who === to && ev.signal && ev.signal.type === type && ev.actor_id === vault.idOf(from)) {
+            return change(ev) || ev;
+        }
+        return ev;
+    };
+};
+"""
+
+
+def run(script):
+    node = shutil.which("node")
+    if not node:
+        if os.environ.get("CI"):
+            pytest.fail("Node.js is needed for this test in CI")
+        pytest.skip("Node.js is not installed")
+    r = subprocess.run([node, "-"], input=PRELUDE + "(async () => {" + script + "})().catch((e) => { "
+                       "console.error(e); process.exit(1); });", capture_output=True, text=True, encoding="utf-8",
+                       cwd=ROOT, timeout=90)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+# ---- coming and going
+
+def test_six_people_have_a_secret_for_every_two_of_them():
+    got = run("""
+const all = await join('ada', 'ben', 'tom', 'kim', 'lea', 'max');
+const offers = all.map((t) => vault.log.filter(([who, what]) => who === t.who && what === 'offer').length);
+out([vault.complete, offers, all.map((t) => t.made), all.map((t) => new Set(t.mesh.seal.given).size),
+     all.map((t) => t.stopped)]);""")
+    # Whoever comes later offers to all who were there, so nobody offers twice.
+    assert got == [True, [5, 4, 3, 2, 1, 0], [5] * 6, [5] * 6, [None] * 6]
+
+
+def test_six_people_who_come_at_the_same_moment():
+    assert run("""
+await Promise.all(['ada', 'ben', 'tom', 'kim', 'lea', 'max'].map((w) => vault.tab(w)));
+out([await until(() => vault.complete), vault.places.length]);""") == [True, 6]
+
+
+def test_everybody_on_the_list_is_shown_and_nobody_else():
+    got = run("""
+vault.change = (tab, ev) => (ev.signal ? null : ev);        // no setup message arrives
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const three = [stands(ada), stands(tom)];
+vault.leaves(ben);
+await vault.quiet();
+out([three, stands(ada), stands(tom), ada.mesh.nameOf(ben.id), ada.mesh.nameOf(tom.id)]);""")
+    assert got == [[{"ben": "waits", "tom": "waits"}, {"ada": "waits", "ben": "waits"}], {"tom": "waits"},
+                   {"ada": "waits"}, None, "tom"]
+
+
+def test_who_left_takes_the_connection_and_its_secret_along():
+    got = run("""
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const [gone, stays] = [ada.to('ben').link, ada.to('tom').link];
+const { pc } = ada.to('ben');
+const [secret, kept] = [gone.secret, stays.secret];
+vault.leaves(ben, { stays: true });          // ben's page goes on listening
+await vault.quiet();
+ben.mesh.tryAgain(ada.id);                   // and tries to come back in
+await vault.quiet();
+const pair = await ada.mesh.tab.meet('direct', ben.mesh.tab.publicKey);
+out([!!secret, gone.secret, gone.over, pc.signalingState, pair.again(), ada.to('ben'), kept === stays.secret,
+     vault.complete, stands(ada), ada.mesh.seal.given.length]);""")
+    assert got == [True, None, True, "closed", None, None, True, True, {"tom": "connected"}, 2]
+
+
+def test_somebody_who_offers_without_being_on_the_list_gets_nothing():
+    got = run("""
+fast(20);
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+vault.leaves(tom, { stays: true });
+await vault.quiet();
+const made = ada.made;
+// The vault passes on what somebody offers who is not on the list any more.
+vault.passes = (ev) => { const to = vault.places.find((p) => p.id === ev.to); if (to) vault.gives(to, ev); };
+tom.mesh.tryAgain(ada.id);
+await vault.quiet();
+const kept = ada.mesh.early.size;
+await until(() => !ada.mesh.early.size);
+await vault.quiet();
+out([kept, ada.mesh.early.size, ada.made - made, stands(ada), ada.stopped, vault.log.some((l) => l[0] === 'read')]);""")
+    assert got == [1, 0, 0, {"ben": "connected"}, None, True]
+
+
+def test_another_window_of_the_same_person():
+    got = run("""
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const before = [ada.to('ben').link.secret, ada.to('tom').link.secret];
+await vault.tab('ben');
+await vault.quiet();
+const after = [ada.to('ben').link.secret, ada.to('tom').link.secret];
+out([vault.complete, before[0] !== after[0], before[1] === after[1], ada.to('ben').device, stands(ada)]);""")
+    assert got == [True, True, True, "ben-4", {"ben": "connected", "tom": "connected"}]
+
+
+def test_an_offer_that_comes_before_the_word_that_somebody_joined():
+    got = run("""
+const [ada] = await join('ada');
+let held = null;
+vault.change = (tab, ev) => {
+    if (tab === ada && ev.call_event === 'change') { held = ev; return null; }
+    return ev;
+};
+await join('ben');
+const { made } = ada;
+vault.says(ada, held);                         // the change comes after all: it is an old one by now
+await vault.quiet();
+out([!!held, vault.complete, made, ada.made, vault.log.filter((l) => l[0] === 'read').length]);""")
+    assert got == [True, True, 1, 1, 1]
+
+
+def test_a_change_that_never_came_is_noticed_by_the_vaults_number():
+    got = run("""
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+vault.change = (tab, ev) => (tab === ada && ev.call_event === 'change' ? null : ev);
+vault.leaves(ben);
+await vault.quiet();
+const before = stands(ada);
+ada.mesh.word(vault.info());
+await vault.quiet();
+out([before, stands(ada), ada.to('ben')]);""")
+    assert got == [{"ben": "connected", "tom": "connected"}, {"tom": "connected"}, None]
+
+
+def test_the_word_that_a_tab_left_ends_its_connection_and_the_list_decides():
+    """The word alone keeps nobody out for good: they are still on the list, so they are shown, and can come back."""
+    got = run("""
+fast(10);
+const [ada, ben] = await join('ada', 'ben');
+ada.mesh.left(ben.id, 'another-window');
+const other = stands(ada);
+ada.mesh.left(ben.id, ben.device);
+const after = [stands(ada), ada.to('ben')];
+await until(() => vault.log.some((l) => l[0] === 'read'));
+await vault.quiet();
+ada.mesh.tryAgain(ben.id);
+out([other, after, stands(ada), await until(() => vault.complete)]);""")
+    assert got == [{"ben": "connected"}, [{"ben": "waits"}, None], {"ben": "waits"}, True]
+
+
+def test_somebody_new_who_offers_nothing_is_said_to_be_out_of_reach():
+    got = run("""
+fast(100);
+const [ada] = await join('ada');
+vault.change = (tab, ev) => (ev.signal ? null : ev);
+const [ben] = await join('ben');
+const late = await until(() => ada.each().ben.late);
+vault.change = (tab, ev) => ev;
+ada.mesh.tryAgain(ben.id);
+out([late, await until(() => stands(ada).ben === 'connected')]);""")
+    assert got == [True, True]
+
+
+# ---- what goes out and comes in
+
+def test_what_a_page_sends_goes_through_the_link_of_each_person():
+    got = run("""
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const wants = () => ['ben', 'tom'].map((w) => ada.to(w).link.wants);
+const before = JSON.stringify(wants());
+Object.assign(ada, { sound: null, picture: 'a screen', shows: 'screen' });
+ada.mesh.sends();
+out([JSON.parse(before), wants()]);""")
+    one, two = {"audio": "ada's voice as microphone", "video": None}, {"audio": None, "video": "a screen as screen"}
+    assert got == [[one, one], [two, two]]
+
+
+def test_a_track_is_played_once_a_frame_of_it_opened():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const { link, stream, shows } = ada.to('ben');
+const before = stream.getTracks().length;
+ada.mesh.seal.on.opened(link, 'video', 'screen');
+const after = stream.getTracks().map((t) => t.kind);
+ada.mesh.seal.on.opened(link, 'video', 'camera');
+// A line of a connection that is no more brings nothing.
+vault.leaves(ben);
+await vault.quiet();
+ada.mesh.seal.on.opened(link, 'audio', 'microphone');
+out([before, after, stream.getTracks().length, shows]);""")
+    assert got == [0, ["video"], 1, {"video": "camera"}]
+
+
+def test_candidates_wait_for_the_connection_they_belong_to():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const [one, two] = [ada.to('ben'), ben.to('ada')];
+const right = one.pc.candidates.join() === two.pc.fingerprint && two.pc.candidates.join() === one.pc.fingerprint;
+const from = (gen, name) => ({ call_event: 'signal', actor_id: ben.id, device: ben.device,
+    signal: { type: 'candidates', gen, candidates: [{ candidate: name }] } });
+await ada.mesh.signal(from(one.theirs - 1, 'of an old one'));
+await ada.mesh.signal(from(one.theirs + 1, 'of one to come'));
+await ada.mesh.signal(from(one.theirs, 'of this one'));
+out([right, one.pc.candidates.slice(1)]);""")
+    assert got == [True, ["of this one"]]
+
+
+# ---- offers
+
+@pytest.mark.parametrize("first, second", [("ada", "ben"), ("ben", "ada")])
+def test_when_both_offer_at_once_the_larger_id_stands(first, second):
+    got = run(f"""
+vault.idOf('{first}');                          // the ids are in this order, whoever comes first
+const [ada, ben] = await join('ada', 'ben');
+const before = ada.to('ben').link.secret;
+ada.mesh.tryAgain(ben.id);
+ben.mesh.tryAgain(ada.id);
+const done = await until(() => vault.complete && ada.to('ben').link.secret !== before);
+await vault.quiet();
+out([done, vault.complete, ada.to('ben').offerer, ben.to('ada').offerer, ada.made, ben.made]);""")
+    larger = second == "ada"
+    # The one whose offer stood made one connection for it, the other one its own and one to answer with.
+    assert got == [True, True, larger, not larger, 2 if larger else 3, 3 if larger else 2]
+
+
+def test_an_offer_that_never_came_is_made_again_when_the_other_side_offers():
+    """The larger id's offer was lost. The other one's does not stand against it, and is no crossing any more."""
+    got = run("""
+fast(20);
+const [ada] = await join('ada');
+vault.change = (tab, ev) => (tab === ada && ev.signal ? null : ev);
+const [ben] = await join('ben');
+vault.change = (tab, ev) => ev;
+await rest(150);
+ada.mesh.tryAgain(ben.id);
+out([await until(() => vault.complete), ben.again, ben.made, ben.to('ada').offerer]);""")
+    assert got == [True, 1, 1, True]
+
+
+def test_an_offer_given_up_does_not_stand_against_a_new_one():
+    got = run("""
+const [ada] = await join('ada');
+vault.change = (tab, ev) => (tab === ada && ev.signal ? null : ev);
+const [ben] = await join('ben');
+vault.change = (tab, ev) => ev;
+ben.to('ada').unreachable = true;              // the page tried often enough
+ada.mesh.tryAgain(ben.id);
+out([await until(() => vault.complete), ben.again, ben.made, ben.to('ada').offerer]);""")
+    assert got == [True, 0, 2, False]
+
+
+def test_the_side_that_answered_asks_for_new_addresses():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const before = ada.to('ben').link.secret;
+ada.sends(ada.to('ben'), { type: 'restart' });
+ben.sends(ben.to('ada'), { type: 'restart' });         // the side that offers is asked, not the other
+await vault.quiet();
+out([ada.again, ben.again, ben.to('ada').pc.restarts, vault.complete, ada.to('ben').link.secret === before]);""")
+    assert got == [0, 1, 1, True, True]
+
+
+def test_an_offer_on_another_network_keeps_the_secret():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const [one, two] = [ada.to('ben'), ben.to('ada')];
+const before = one.link.secret;
+two.tries = 1;
+await ben.mesh.offersAgain(two, 1);
+await vault.quiet();
+const tried = two.tried;
+await ben.mesh.offersAgain(two, 7);            // not the page's last try any more
+await vault.quiet();
+out([two.pc.restarts, tried, vault.complete, one.link.secret === before, one.link.secrets, two.link.secrets, ada.made,
+     ada.to('ben') === one, vault.log.filter((l) => l[1] === 'answer').length]);""")
+    assert got == [1, 1, True, True, 1, 1, 1, True, 2]
+
+
+def test_an_answer_to_an_offer_replaced_since_is_left():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const two = ben.to('ada');
+const held = [];
+vault.change = (tab, ev) => {
+    if (tab === ben && ev.signal && ev.signal.type === 'answer') { held.push(ev); return null; }
+    return ev;
+};
+two.tries = 1;
+await ben.mesh.offersAgain(two, 1);
+await vault.quiet();
+two.pc.signalingState = 'stable';              // the browser lets a new offer take the place of the first
+two.tries = 2;
+await ben.mesh.offersAgain(two, 2);
+await vault.quiet();
+await ben.mesh.signal(held[0]);
+const after = two.pc.signalingState;
+await ben.mesh.signal(held[1]);
+out([held.length, after, two.pc.signalingState, vault.complete]);""")
+    assert got == [2, "have-local-offer", "stable", True]
+
+
+def test_a_side_that_lost_its_connection_answers_anew_and_the_other_starts_over():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const before = ada.to('ben').link.secret;
+ada.mesh.left(ben.id, ben.device);             // ada's side is gone; ben does not know it
+const two = ben.to('ada');
+two.tries = 1;
+await ben.mesh.offersAgain(two, 1);            // the same number and half as before
+const done = await until(() => vault.complete);
+await vault.quiet();
+const given = ada.mesh.seal.given;
+out([done, given.length, new Set(given).size, given[0] === before, ben.made]);""")
+    # Three secrets at ada's: the first, one for the offer said again, and that of the connection ben then made.
+    assert got == [True, 3, 3, True, 2]
+
+
+def test_an_old_offer_and_an_old_answer_do_nothing():
+    got = run("""
+const heard = [];
+vault.change = (tab, ev) => { if (ev.signal && ev.signal.half) heard.push([tab, ev]); return ev; };
+const [ada, ben] = await join('ada', 'ben');
+await ben.mesh.tryAgain(ada.id);
+await vault.quiet();
+const before = [ada.to('ben'), ben.to('ada'), ada.to('ben').link.secret];
+const messages = heard.slice();
+for (const [tab, ev] of messages) await tab.mesh.signal(structuredClone(ev));
+await vault.quiet();
+out([messages.length, before[0] === ada.to('ben'), before[1] === ben.to('ada'), before[2] === ada.to('ben').link.secret,
+     vault.complete, ada.made]);""")
+    assert got == [4, True, True, True, True, 2]
+
+
+def test_a_connection_that_did_not_come_to_be_gets_a_new_half():
+    got = run("""
+const [ada] = await join('ada');
+let broken = 0;
+const { page } = ada.mesh;
+const { open } = page;
+page.open = (peer) => { broken += 1; if (broken === 1) throw new Error('the browser would not'); return open(peer); };
+const offers = [];
+vault.change = (tab, ev) => { if (tab === ada && ev.signal && ev.signal.type === 'offer') offers.push(ev); return ev; };
+const [ben] = await join('ben');
+const first = ada.each().ben.flows;
+await ada.mesh.signal(structuredClone(offers[0]));
+out([broken, first, await until(() => vault.complete), ada.stopped]);""")
+    assert got == [2, False, True, None]
+
+
+# ---- a vault that changes what it passes on
+
+def test_a_key_taken_off_the_list():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+vault.change = (tab, ev) => {
+    if (ev.whole && tab.who === 'tom') delete ev.whole.keys[ada.mesh.tab.name];
+    return ev;
+};
+const [tom] = await join('tom');
+out([stands(tom), tom.to('ada'), tom.stopped, tom.mesh.seal.given.length]);""")
+    assert got == [{"ada": "no-keys", "ben": "connected"}, None, None, 1]
+
+
+# An answer has no key in it.
+@pytest.mark.parametrize("what, kind, to", [
+    ("key", "offer", "ada"), ("half", "offer", "ada"), ("gen", "offer", "ada"), ("half", "answer", "tom"),
+    ("gen", "answer", "tom")])
+def test_keys_taken_out_of_a_message(what, kind, to):
+    got = run(f"""
+fast(10);
+meddle('{"tom" if to == "ada" else "ada"}', '{to}', '{kind}', (ev) => {{ delete ev.signal.{what}; }});
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const [here, there] = {'[ada, "tom"]' if to == "ada" else '[tom, "ada"]'};
+const first = stands(here);
+// Taken out later, it does not take down what stands.
+vault.change = (tab, ev) => ev;
+await rest(300);
+here.mesh.tryAgain(vault.idOf(there));
+await until(() => vault.complete);
+const {{ peer }} = here.each()[there];
+await here.mesh.signal({{ actor_id: vault.idOf(there), device: peer.device, signal: {{ type: 'offer', sdp: '' }} }});
+out([first, stands(here), here.stopped]);""")
+    other = "tom" if to == "ada" else "ada"
+    assert got == [{"ben": "connected", other: "no-keys"}, {"ben": "connected", other: "connected"}, None]
+
+
+def test_another_key_under_the_same_name_ends_the_call_here():
+    got = run("""
+const other = await CallKeys.join(window.CallPrimitives, vault.id);
+const [ada, ben] = await join('ada', 'ben');
+vault.change = (tab, ev) => {
+    if (ev.whole && tab.who === 'tom') ev.whole.keys[ada.mesh.tab.name] = other.publicKey;
+    return ev;
+};
+const [tom] = await join('tom');
+out([tom.stopped, tom.made, tom.mesh.seal.over, vault.log.filter((l) => l[1] === 'offer').length]);""")
+    assert got == ["list", 0, True, 1]
+
+
+def test_another_person_put_in_the_place_of_one_is_not_connected_to():
+    """The vault gives one page a key of its own for ada, name and all. Ada's own offer does not fit it, and what is
+    offered to the made-up key ada cannot open."""
+    got = run("""
+fast(20);
+const other = await CallKeys.join(window.CallPrimitives, vault.id);
+const put = (told, was) => {
+    if (!told) return;
+    [...(told.people || []), ...(told.joined || [])].forEach((p) => { if (p[2] === was.name) p[2] = other.name; });
+    if (told.keys[was.name]) { delete told.keys[was.name]; told.keys[other.name] = other.publicKey; }
+};
+const [ada, ben] = await join('ada', 'ben');
+vault.change = (tab, ev) => { if (tab.who === 'tom') put(ev.whole, ada.mesh.tab); return ev; };
+const [tom] = await join('tom');
+const at = [stands(tom).ada === 'connected', stands(ada).tom === 'connected'];
+await until(() => stands(ada).tom === 'changed');
+ada.mesh.tryAgain(tom.id);
+await until(() => stands(tom).ada === 'changed');
+out([at, stands(tom), ada.mesh.seal.given.length, tom.mesh.seal.given.length, tom.stopped]);""")
+    assert got == [[False, False], {"ada": "changed", "ben": "connected"}, 1, 1, None]
+
+
+def test_somebody_put_on_one_pages_list_only():
+    got = run("""
+const extra = await CallKeys.join(window.CallPrimitives, vault.id);
+const [ada, ben] = await join('ada', 'ben');
+vault.change = (tab, ev) => {
+    if (ev.whole && tab.who === 'tom') {
+        ev.whole.people.push(['user-900', 'kim', extra.name]);
+        ev.whole.keys[extra.name] = extra.publicKey;
+    }
+    return ev;
+};
+const [tom] = await join('tom');
+out([stands(tom), stands(ada), tom.mesh.shown().length, ada.mesh.shown().length]);""")
+    assert got == [{"ada": "connected", "ben": "connected", "kim": "waits"}, {"ben": "connected", "tom": "connected"},
+                   4, 3]
+
+
+@pytest.mark.parametrize("kind, to", [("offer", "ada"), ("answer", "tom")])
+def test_another_line_in_the_text_ends_that_connection_alone(kind, to):
+    other = "tom" if to == "ada" else "ada"
+    got = run(f"""
+meddle('{other}', '{to}', '{kind}', (ev) => {{
+    ev.signal.sdp += 'm=audio 9 UDP/TLS/RTP/SAVPF 111\\r\\na=mid:3\\r\\na=rtpmap:111 opus/48000/2\\r\\n';
+}});
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const here = {to};
+out([stands(here), here.to('{other}'), here.mesh.seal.given.length, here.stopped]);""")
+    assert got == [{"ben": "connected", other: "changed"}, None, 1, None]
+
+
+@pytest.mark.parametrize("kind, to", [("offer", "ada"), ("answer", "tom")])
+def test_another_certificate_in_the_text_gets_no_secret(kind, to):
+    other = "tom" if to == "ada" else "ada"
+    got = run(f"""
+fast(20);
+meddle('{other}', '{to}', '{kind}', (ev) => {{
+    ev.signal.sdp = ev.signal.sdp.replace(/(a=fingerprint:sha-256 )\\S+/, '$1' + Array(32).fill('AB').join(':'));
+}});
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const here = {to};
+const first = here.each().{other}.flows;
+await until(() => stands(here).{other} === 'changed');
+out([first, stands(here), here.mesh.seal.given.length, here.stopped]);""")
+    assert got == [False, {"ben": "connected", other: "changed"}, 1, None]
+
+
+# ---- something is wrong
+
+def test_somebody_of_whom_nothing_opens_gets_a_new_connection():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const { link } = ada.to('ben');
+const before = link.secret;
+ada.mesh.seal.on.deaf(link, 1);
+const first = [stands(ada), ada.made];
+ada.mesh.seal.on.deaf(link, 0);
+const over = stands(ada);
+ada.mesh.seal.on.deaf(link, 1);
+ada.mesh.seal.on.deaf(link, 2);
+await until(() => vault.complete && ada.to('ben').link.secret !== before);
+const again = [ada.made, vault.complete, stands(ada)];
+ada.mesh.seal.on.opened(ada.to('ben').link, 'audio', 'microphone');
+out([first, over, again, stands(ada)]);""")
+    connected, not_heard = {"ben": "connected"}, {"ben": "cannot-hear"}
+    assert got == [[not_heard, 1], connected, [2, True, not_heard], connected]
+
+
+def test_a_connection_that_never_opens_anything_is_given_up():
+    got = run("""
+fast(50);
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const made = ada.made;
+for (let n = 0; n < 400 && stands(ada).ben !== 'changed'; n += 1) {
+    const peer = ada.to('ben');
+    if (peer) ada.mesh.seal.on.deaf(peer.link, 2);
+    await rest(10);
+}
+const given_up = [stands(ada), ada.made - made, ada.to('ben')];
+ada.mesh.tryAgain(ben.id);
+out([given_up, await until(() => vault.complete)]);""")
+    assert got == [[{"ben": "changed", "tom": "connected"}, 5, None], True]
+
+
+def test_a_worker_that_does_not_take_a_secret_ends_the_call_here():
+    got = run("""
+const [ada] = await join('ada');
+ada.mesh.seal.refuses = true;
+await join('ben');
+out([ada.stopped, ada.mesh.seal.over, ada.books.size]);""")
+    assert got == ["worker", True, 0]
+
+
+@pytest.mark.parametrize("why", ["worker", "alarm"])
+def test_the_calls_own_trouble_ends_it_here(why):
+    got = run(f"""
+const [ada, ben] = await join('ada', 'ben');
+ada.mesh.seal.on.trouble('{why}');
+ada.mesh.seal.on.trouble('{why}');
+const made = ada.made;
+await ada.mesh.change(null);
+ben.mesh.tryAgain(ada.id);
+await vault.quiet();
+out([ada.stopped, ada.mesh.seal.over, ada.made - made, ada.mesh.tab.privateKey]);""")
+    assert got == [why, True, 0, None]
+
+
+@pytest.mark.parametrize("people, stops", [(["ada", "ben"], None), (["ada", "ben", "tom"], "vault")])
+def test_a_vault_that_does_not_answer(people, stops):
+    got = run(f"""
+fast(50);
+const tabs = await join(...{json.dumps(people)});
+const [ada] = tabs;
+await until(() => performance.now() > 100000);
+vault.down = true;
+ada.mesh.word(vault.info());
+const heard = [ada.stopped, performance.now()];
+await until(() => ada.stopped || performance.now() - heard[1] > 100000);
+out([heard[0], ada.stopped, ada.stopped ? performance.now() - heard[1] : 0, ada.mesh.seal.over]);""")
+    assert got[:2] == [None, stops] and got[3] is bool(stops)
+    # From its last answer: 75 seconds and what a beat takes.
+    assert 75000 <= got[2] < 85000 if stops else True
+
+
+def test_a_page_that_slept_asks_before_it_stops():
+    got = run("""
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const now = performance.now;
+let slept = 0;
+performance.now = () => now() + slept;
+await rest(1100);
+const before = ada.asked;
+slept = 600000;
+await until(() => ada.asked > before);
+const asked = [ada.asked - before, ada.stopped];
+ada.mesh.word(vault.info());                    // the vault answers
+await rest(5500);
+out([asked, ada.stopped]);""")
+    assert got == [[1, None], None]
+
+
+def test_a_tab_taken_off_the_list_asks_the_vault_at_once():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const before = ada.asked;
+ada.mesh.change({ n: vault.n + 1, path: 'mesh', joined: [], left: [ada.mesh.tab.name], keys: {} });
+out([before, ada.asked]);""")
+    assert got == [0, 1]
