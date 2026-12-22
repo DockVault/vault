@@ -12,7 +12,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from test_ui_room_changes import _add, _open, _ours
-from test_ui_room_own_page import NAME, ROW, _admin_of, _held, _tab, _wait_for
+from test_ui_room_own_page import NAME, ROW, _admin_of, _answers, _held, _tab, _wait_for
 from test_ui_rooms import (_channel, _channel_bar_button, _login, _ok, _pair,
                            _signed_in_and_listening, _write, errors, people)  # noqa: F401 -- two are fixtures
 
@@ -173,7 +173,7 @@ def test_a_half_written_message_goes_with_the_session(page: Page, people, errors
     _signed_in_and_listening(page, bob_u)
     _open(page, "Nightjar deal")
     page.locator(BOX).fill("half a sentence")
-    page.evaluate("() => navigateToSection('dashboard')")                   # kept, for when they come back
+    _tab(page, "People")                                                    # kept, for when they come back
     assert page.evaluate("() => Chat._state.drafts.size") == 1
     assert page.evaluate("() => { Chat.reset(); return Chat._state.drafts.size; }") == 0
     _signed_out_and_in(page, bob_u)
@@ -458,7 +458,7 @@ def test_a_refusal_on_the_page_is_not_said_twice(page: Page, people, errors):  #
     _signed_in_and_listening(page, bob_u)
     _open(page, "Whinchat deal")
     _with_a_file(page, "the terms as agreed")
-    page.route(re.compile(r"/files/check$"), lambda route: route.fulfill(
+    _answers(page, r"/files/check$", lambda route: route.fulfill(
         status=400, json={"detail": "Files of this type are not taken here."}))
     page.keyboard.press("Enter")
     expect(page.locator(f"{CHIP} .chat-chip-why")).to_have_count(1, timeout=8000)

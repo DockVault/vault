@@ -49,11 +49,18 @@ def _admin_of(people, name):  # noqa: F811
     return ada, bob_u, room
 
 
+def _answers(page: Page, pattern, answer):
+    """``answer`` is given the requests that match, from the next press on."""
+    page.route(re.compile(pattern), answer)
+    # While the page still reads what it opened with, a request made at once after this went past it now and then
+    # (2 of 40 times), and none did after a short wait.
+    page.wait_for_timeout(100)
+
+
 def _held(page: Page, pattern, method="GET"):
     """The requests that match wait in the list, for the test to let them go on."""
     held = []
-    page.route(re.compile(pattern),
-               lambda route: held.append(route) if route.request.method == method else route.fallback())
+    _answers(page, pattern, lambda route: held.append(route) if route.request.method == method else route.fallback())
     return held
 
 
@@ -74,7 +81,7 @@ def _once(page: Page, pattern):
             return route.continue_()
         refused.append(route.request.url)
         return route.fulfill(status=503, json={"detail": "Try again."})
-    page.route(re.compile(pattern), answer)
+    _answers(page, pattern, answer)
     return refused
 
 
@@ -350,8 +357,8 @@ def test_a_role_the_server_refuses_goes_back(page: Page, people, errors):  # noq
     _tab(page, "People")
     role = page.locator(f"{ROW} select")
     expect(role).to_have_value("admin")
-    page.route(re.compile(rf"/rooms/{room['id']}/members/[^/]+$"),
-               lambda route: route.fulfill(status=409, json={"detail": "Not now."}))
+    _answers(page, rf"/rooms/{room['id']}/members/[^/]+$",
+             lambda route: route.fulfill(status=409, json={"detail": "Not now."}))
     role.select_option("member")
     expect(page.locator("#toast-container", has_text="Not now.")).to_be_visible()
     expect(role).to_have_value("admin", timeout=6000)

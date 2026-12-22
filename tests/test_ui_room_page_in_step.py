@@ -20,7 +20,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from test_ui_room_changes import GONE, LINE, SAID, _add, _again, _open, _ours
-from test_ui_room_own_page import LINK, NAME, ROW, _admin_of, _held, _role, _tab, _wait_for
+from test_ui_room_own_page import LINK, NAME, ROW, _admin_of, _answers, _held, _role, _tab, _wait_for
 from test_ui_rooms import (_channel, _channel_bar_button, _domain, _login, _ok, _pair,
                            _signed_in_and_listening, _write, errors, people)  # noqa: F401 -- two are fixtures
 
@@ -174,7 +174,7 @@ def test_what_was_not_changed_is_not_filling_in(page: Page, people, errors, what
     _open(page, "Curlew deal")
     if what == "a refused tick":
         _tab(page, "Settings")
-        page.route(re.compile(r"/second-factor$"), lambda r: r.fulfill(status=409, json={"detail": "Not here."}))
+        _answers(page, r"/second-factor$", lambda r: r.fulfill(status=409, json={"detail": "Not here."}))
         page.get_by_label(FACTOR).click()
         expect(page.locator("#toast-container .toast", has_text="Not here.")).to_be_visible(timeout=8000)
         expect(page.get_by_label(FACTOR)).not_to_be_checked()

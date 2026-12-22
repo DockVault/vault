@@ -15,7 +15,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from test_ui_room_changes import LINE, SAID, _add, _open, _ours
-from test_ui_room_own_page import LINK, NAME, ROW, _admin_of, _held, _role, _tab, _wait_for
+from test_ui_room_own_page import LINK, NAME, ROW, _admin_of, _answers, _held, _role, _tab, _wait_for
 from test_ui_rooms import (_channel, _channel_bar_button, _domain, _ok, _pair,
                            _signed_in_and_listening, _write, errors, people)  # noqa: F401 -- two are fixtures
 
@@ -199,8 +199,8 @@ def test_what_cannot_be_opened_leaves_the_page_as_it_was(page: Page, people, err
     box.fill("half a sentence")
     asked = {"channel": rf"/rooms/{room['id']}/channels$", "tab": rf"/rooms/{room['id']}/members$",
              "room": rf"/rooms/{there['id']}$", "list": r"/rooms$"}[what]
-    page.route(re.compile(asked), lambda route: route.fulfill(status=503, json={"detail": "Try again."})
-               if route.request.method == "GET" else route.fallback())
+    _answers(page, asked, lambda route: route.fulfill(status=503, json={"detail": "Try again."})
+             if route.request.method == "GET" else route.fallback())
     if what == "channel":
         page.locator(".rooms-channel-item", has_text="Berths").click()
     elif what == "tab":
@@ -667,7 +667,7 @@ def test_the_last_press_on_the_second_factor_decides(page: Page, people, errors)
             return route.fallback()
         sent.append(json.loads(route.request.post_data)["required"])
         return held.append(route)
-    page.route(re.compile(rf"/rooms/{room['id']}/second-factor$"), answer)
+    _answers(page, rf"/rooms/{room['id']}/second-factor$", answer)
     box = page.get_by_label("Ask for a sign-in with a second factor")
     box.click()
     _wait_for(page, lambda: held)
