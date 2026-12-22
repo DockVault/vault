@@ -1070,6 +1070,7 @@ jobs:
         env:
           FILE: ${{ runner.temp }}/npm/dockvault-${{ matrix.package }}-${{ needs.validate.outputs.version }}.tgz
           SHA256: ${{ needs.packages.outputs[format('{0}_sha256', matrix.package)] }}
+        shell: bash
         run: echo "${SHA256}  ${FILE}" | sha256sum --check --strict -
 
       # The npm tag follows the image's: `latest` only for the highest version there is. For that one no tag is

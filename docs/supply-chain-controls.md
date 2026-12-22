@@ -23,6 +23,9 @@ proof of a hosted setting.
   audited, because nothing they name enters the image: `tests/requirements-test.lock` holds the test tools, and
   `package-lock.json` the TypeScript compiler that checks the npm packages' types. A test
   (`tests/test_dependency_audit.py`) fails when there is another lock file, or another npm package.
+- No step on a release's way passes a failure over unsaid. `tests/test_release_failures_are_heeded.py` reads every
+  workflow and script a release run uses for `|| true`, `set +e`, a pipe without `pipefail`, `continue-on-error`, and an
+  `if:` that lets a job or a step run after a failed one. The places where one is meant stand there with their reason.
 - A release builds the already-tested commit into a throwaway registry on the build machine, before
   any registry authentication. The images that build needs, the emulator for arm64, BuildKit and that
   registry, are named by digest in `release.yml`. It reads the digests of the index and of each platform's image once,
