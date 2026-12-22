@@ -83,6 +83,47 @@ def test_shared_tab_lists_opens_and_claims(page: Page, admin):
         admin.delete_vault(v2["id"])
 
 
+@pytest.mark.parametrize("size, scheme", [((1440, 900), "light"), ((375, 812), "dark")],
+                         ids=["desktop light", "phone dark"])
+def test_the_claim_box_sends_a_shares_token_and_nothing_else(page: Page, admin, size, scheme):
+    """A public link pasted with its key is named and stays on the page; a share's token goes without what follows
+    its #. The forms a paste can take are in tests/test_claim_box_reads_only_the_token.py."""
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    admin.put("/settings", json={"sharing_enabled": True})
+    vault = admin.create_vault(name=unique("uiClaim"))
+    person = admin.create_user(role="user")
+    try:
+        share = _share(admin, vault["id"], _tag(admin))
+        page.goto("/")
+        page.evaluate("(theme) => localStorage.setItem('theme', theme)", scheme)
+        _login(page, person["_username"], person["_password"])
+        assert page.evaluate("() => document.documentElement.getAttribute('data-theme')") == scheme
+        page.evaluate("() => document.querySelector('.sidebar-item[data-section=\"shared\"]').click()")
+        expect(page.locator("#shared-list")).to_contain_text("Nothing shared with you yet", timeout=10000)
+        sent = []
+        page.on("request", lambda r: sent.append((r.url, r.post_data)) if r.method == "POST" else None)
+
+        key = "1" + "K" * 48
+        pasted = f"https://vault.example/p/{'t' * 43}#{key}"
+        page.fill("#claim-link-input", pasted)
+        page.click("#claim-link-btn")
+        said = page.get_by_text("This is a public link. Open it in a new tab.").first
+        expect(said).to_be_visible(timeout=5000)
+        box = said.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= size[0], box
+        expect(page.locator("#claim-link-input")).to_have_value(pasted)
+        assert not [s for s in sent if "/shares/claim" in s[0]], sent
+
+        page.fill("#claim-link-input", f"{share['link_token']}#{key}")
+        page.press("#claim-link-input", "Enter")
+        expect(page.locator(f'#shared-list [data-share-id="{share["id"]}"]')).to_be_visible(timeout=10000)
+        assert [body for url, body in sent if "/shares/claim" in url] == [f'{{"token":"{share["link_token"]}"}}']
+        assert not [s for s in sent if key in s[0] or key in (s[1] or "")], sent
+    finally:
+        admin.delete_user(person["id"])
+        admin.delete_vault(vault["id"])
+
+
 def test_shared_tab_empty_state(page: Page, admin):
     """A user with no claimed shares sees the empty state + the claim box."""
     admin.put("/settings", json={"sharing_enabled": True})

@@ -5782,23 +5782,38 @@ function wireClaimLinkBox() {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
 }
 
-// A share link may be a full URL (…?token=XYZ or …/something/XYZ) or a bare token; pull out the token.
-function extractShareToken(raw) {
-    const v = (raw || '').trim();
-    if (!v) return '';
-    const m = v.match(/[?&]token=([^&\s]+)/);
-    // decodeURIComponent throws URIError on a malformed percent sequence (e.g. "%zz"); fall back to
-    // the raw match so a mangled paste still produces a token attempt (that then fails cleanly).
-    if (m) { try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; } }
-    if (v.includes('/')) { const parts = v.split(/[/?#]/).filter(Boolean); return parts[parts.length - 1] || v; }
-    return v;
+// A share's token, as POST /shares makes it: 32 random bytes in 43 characters. A share has no address of its own, so an
+// address counts as a share link only when it carries such a token as ?token=.
+const SHARE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+// The vault's other links, by the start of their path: each opens a page of its own and cannot be claimed.
+const OTHER_LINK = /(?:^|\/)(p|l|u)\/[A-Za-z0-9_-]{20,}\/?(?:\?|$)/;
+const OTHER_LINK_IS = { p: 'a public link', l: 'a link to a note', u: 'an upload link' };
+
+// What was pasted into the claim box: the token to send, or why there is none. What follows a # is cut off before
+// anything else reads the text, because a link can carry a key there that must never reach the server. The rest is sent
+// only when it is a share's token: the last part of any other address may be somebody's secret too.
+function readShareLink(raw) {
+    const pasted = (raw || '').trim();
+    if (!pasted) return { why: 'Paste a share link or token first' };
+    const v = pasted.split('#')[0].trim();
+    if (SHARE_TOKEN.test(v)) return { token: v };
+    const other = v.match(OTHER_LINK);
+    if (other) return { why: `This is ${OTHER_LINK_IS[other[1]]}. Open it in a new tab.` };
+    const query = v.match(/[?&]token=([^&\s]+)/);
+    if (query) {
+        let token = query[1];
+        try { token = decodeURIComponent(token); } catch (e) { /* a mangled paste: read as it stands */ }
+        if (SHARE_TOKEN.test(token)) return { token };
+    }
+    if (/[/?]/.test(v)) return { why: 'This address is not a share link. Nothing was sent.' };
+    return { why: 'This is not a share link or token. Check that you copied all of it. Nothing was sent.' };
 }
 
 async function claimShareLink(raw) {
     const btn = document.getElementById('claim-link-btn');
     if (btn && btn.disabled) return;  // a claim is already in flight (guards the Enter-key path too)
-    const token = extractShareToken(raw);
-    if (!token) { showToast('Paste a share link or token first', 'error'); return; }
+    const { token, why } = readShareLink(raw);
+    if (!token) { showToast(why, 'error'); return; }
     if (btn) btn.disabled = true;
     try {
         await apiRequest('/shares/claim', { method: 'POST', body: JSON.stringify({ token }) });
