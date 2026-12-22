@@ -97,8 +97,8 @@ def open_browser(playwright, engine: str, who: str, sources: Sources, folder: Pa
             env={**os.environ, "MOZ_LOG": "RtpLogger:5,timestamp", "MOZ_LOG_FILE": str(log),
                  "MOZ_DISABLE_CONTENT_SANDBOX": "1"})
         return browser, log
-    # Only the one source file that writes packets down: with more of them the browser takes seconds to say what it sent,
-    # and the page rightly ends a call whose numbers it cannot read.
+    # Only the one source file that writes packets down: with more of them the browser takes seconds to say what it
+    # sent, and the page rightly ends a call whose numbers it cannot read.
     browser = playwright.chromium.launch(args=[
         "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
         f"--use-file-for-fake-audio-capture={sources.sound(who)}",

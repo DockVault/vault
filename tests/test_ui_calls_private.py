@@ -251,6 +251,11 @@ def test_without_anybody_in_between_the_numbers_are_the_same(people):
 
 # ---- What a vault may change on the way -----------------------------------------------------------------------------
 
+def _why(person) -> list:
+    """The reason this page gives for the end of the call."""
+    return person.page.locator(".call-ended[data-why]").evaluate_all("(all) => all.map((n) => n.dataset.why)")
+
+
 def _parts(sdp: str) -> list:
     return re.split(r"(?=^m=)", sdp, flags=re.M)
 
@@ -319,8 +324,7 @@ def test_what_a_vault_changes_on_the_way_ends_the_call_and_nothing_leaves(people
     for one in (a, b):
         one.page.wait_for_function(ended, timeout=30000)
     assert changed
-    said = [one.page.locator(".call-ended[data-why]").evaluate_all("(all) => all.map((n) => n.dataset.why)")
-            for one in (a, b)]
+    said = [_why(one) for one in (a, b)]
     print(what, kind, said)
     assert "changed" in said[0] + said[1], said
     for one in (a, b):
@@ -330,6 +334,75 @@ def test_what_a_vault_changes_on_the_way_ends_the_call_and_nothing_leaves(people
         all_of_them, _ = people.packets(one, a, b)
         left = [p for p in all_of_them if p.out and p.payload]
         assert not left, f"{len(left)} packets left {one.who}'s browser"
+
+
+@pytest.mark.parametrize("where, what", [("offer", "key"), ("offer", "half"), ("answer", "half"), ("answered", "key")])
+def test_a_vault_that_takes_the_keys_out_gets_no_call(people, where, what):
+    a, b = people.open("ada"), people.open("bob")
+    took = []
+
+    def strip(event):
+        about = event.get("about_keys") if where == "answered" else event.get("signal")
+        if _is(event, where) and about and what in about:
+            took.append(about.pop(what))
+            if where == "answered":
+                event["about_keys"] = about or None
+        return [event]
+    (b if where == "offer" else a).vault.change = strip
+    people.call(a, b, "video", "accept-video")
+    if where == "answered":
+        # The vault is asked for it once more and says it: a message that was lost looks the same.
+        cw.hears(a, b, seconds=40)
+        sealed = True
+    else:
+        for one in (a, b):
+            one.page.wait_for_function("() => !window.Calls.inCall()", timeout=30000)
+        assert "no-keys" in _why(a) + _why(b)
+        sealed = False
+    assert took
+    for one in (a, b):
+        packets, names = people.packets(one, a, b)
+        left = [f for _, f in cw.sounds(packets, names, out=True)]
+        assert bool(left) == sealed and all(key == 0 for key, _ in cw.seals(left))
+        assert sealed or not [p for p in packets if p.out and p.payload]
+
+
+@pytest.mark.parametrize("what", ["a line more", "another codec", "another certificate", "another key"])
+def test_a_change_during_a_call_lets_nothing_readable_out(people, bench, what):
+    """The vault asks the caller for a new offer, as the other page would after a break, and changes it on the way."""
+    a, b = people.open("ada"), people.open("bob")
+    people.call(a, b)
+    cw.hears(a, b, seconds=40)
+    a.page.wait_for_timeout(1500)
+    changed = []
+
+    def spoil(event):
+        signal = event.get("signal") or {}
+        if signal.get("type") == "offer":
+            if what == "another key":
+                signal["key"] = keys.b64(keys.key_from_seed(os.urandom(32)).public_key)
+            else:
+                signal["sdp"] = SPOILS[what](signal["sdp"])
+            changed.append(signal)
+        return [event]
+    b.vault.change = spoil
+    last = next(e for _, e in reversed(a.vault.told) if e.get("signal"))
+    a.vault.tell({**last, "signal": {"type": "restart"}})
+    cw.until(a.page, lambda: changed, 10, "ada offered nothing")
+    a.page.wait_for_timeout(8000)
+    going = [one.page.evaluate("() => window.Calls.inCall()") for one in (a, b)]
+    print(what, "goes on", going, _why(a), _why(b))
+    assert going[0] == going[1]
+    if going[0]:
+        cw.hears(a, b, seconds=5)           # as if that text had never come
+        assert what in ("another certificate", "another key")
+    else:
+        assert "changed" in _why(a) + _why(b)
+    for one in (a, b):
+        packets, names = people.packets(one, a, b)
+        sound = [f for _, f in cw.sounds(packets, names, out=True)]
+        assert bench.sound(sound, one.who)["share"] < 0.05
+        assert {key for key, _ in cw.seals(sound)} == {0} and not cw.strangers(packets, names)
 
 
 # ---- Nothing before there is a secret -------------------------------------------------------------------------------
@@ -598,12 +671,9 @@ def cable(people):
         one.close()
 
 
+@between_all
 @pytest.mark.parametrize("seconds", [4, 15])
-def test_a_break_in_the_line_and_back(people, cable, seconds, engine, request):
-    if engine == "firefox" and seconds > 10:
-        request.applymarker(pytest.mark.xfail(strict=True, reason=(
-            "Firefox finds the way again and keeps the connection as failed, in a call without keys as well: only a "
-            "new connection would help")))
+def test_a_break_in_the_line_and_back(people, cable, seconds):
     a, b = people.open("ada"), people.open("bob")
     line = cable(a, b)
     people.call(a, b)
