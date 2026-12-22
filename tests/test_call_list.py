@@ -768,18 +768,27 @@ def test_the_brake_does_not_hold_when_most_of_the_call_has_no_secret():
     assert r.ask("ben") is not None
 
 
+def test_nor_when_most_of_the_call_holds_another_secret_than_the_keeper():
+    r = Room("ada", "ben", "cy", "dee", "eve")
+    r.call.turns, r.call.took_over_at = 5, r.now
+    r.tag("ada", OTHER), r.tag("ben"), r.tag("cy")
+    r.wait(1.9)
+    assert r.tag("dee")[0] is None and r.keeper == "ada"
+    r.wait(0.1)
+    assert r.tag("dee")[0] is not None and r.keeper == "ben"
+
+
 def test_pages_that_stopped_outvote_nobody():
-    r = Room("ada", "ben", "cy", "dee", "eve", "fay")
+    r = Room("ada", "ben", "cy", "dee", "eve", "fay", "hal")
     r.secret()
     r.wait(100)
     r.join("gus")
     r.call.lone_ask_at = r.now
-    r.tag("eve", OTHER)
-    r.stop("eve"), r.stop("fay")
+    r.tag("eve", OTHER), r.tag("fay", OTHER)
+    r.stop("eve"), r.stop("fay"), r.stop("hal")
     r.tag("ada")
-    assert r.tag("fay", OTHER) == (None, {}) and r.places["fay"].tag_n != r.call.number
-    r.stop("ben"), r.stop("cy")
-    assert r.tag("dee", OTHER)[0] is None and r.keeper == "ada"          # one of the two others, not three of them
+    assert r.tag("hal", OTHER) == (None, {}) and r.places["hal"].tag_n != r.call.number
+    assert r.tag("dee", OTHER)[0] is None and r.keeper == "ada"          # one of four, not three with the stopped
 
 
 def test_stopping_takes_back_what_the_page_said_before():

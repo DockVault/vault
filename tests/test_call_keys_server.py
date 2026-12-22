@@ -698,6 +698,48 @@ def test_while_the_server_could_hear_nobody_nobody_counts_as_silent(server, monk
     assert net.changes()[1]["next"] == kn("cy")
 
 
+@pytest.mark.parametrize("why", ["stopped", "marks"])
+def test_nor_when_another_page_becomes_keeper_right_after(server, monkeypatch, why):
+    """The next in line stays the next: that nobody heard from bob is the server's doing."""
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy", "dee"):
+        net.join(who)
+    net.secret()
+    net.wait(40)
+    monkeypatch.setattr(gc, "_STARTED", gc.datetime.utcnow() - timedelta(seconds=5))
+    with _db(net.w) as db:                                               # bob is the only one who has not spoken yet
+        places = db.query(m.ChatGroupCallParticipant)
+        places.update({"tag_n": None, "tag": None})
+        places.filter(m.ChatGroupCallParticipant.user_id != net.ids["bob"]).update({"seen_at": gc.datetime.utcnow()})
+        db.commit()
+    if why == "stopped":
+        net.say("ada", type="stopped")
+    else:
+        net.say("ada", type="tag", n=4, tag=OTHER_TAG)
+        with _db(net.w) as db:                                           # one page alone changes nobody for now
+            db.query(m.ChatGroupCall).update({"lone_ask_at": gc.datetime.utcnow()})
+            db.commit()
+        for who in ("cy", "dee"):
+            assert net.changes() is None
+            net.say(who, type="tag", n=4, tag=TAG)
+    assert net.changes()[1]["keeper"] == kn("bob")
+
+
+def test_nor_is_the_keeper_when_a_page_asks_right_after(server, monkeypatch):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy"):
+        net.join(who)
+    net.wait(10)
+    monkeypatch.setattr(gc, "_STARTED", gc.datetime.utcnow() - timedelta(seconds=1))
+    net.say("cy", type="no-secret", n=3)
+    assert net.changes() is None
+    monkeypatch.setattr(gc, "_STARTED", gc.datetime.utcnow() - timedelta(seconds=2))
+    net.say("cy", type="no-secret", n=3)
+    assert net.changes()[1]["keeper"] == kn("bob")
+
+
 def test_a_page_whose_asks_changed_two_keepers_is_told_that_it_is_the_cause(server):
     net = server
     net.start("ada")

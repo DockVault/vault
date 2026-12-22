@@ -281,6 +281,18 @@ def test_somebody_who_joins_while_the_call_goes_back_to_the_browsers_is_told_the
     assert c.run(c.step("ben", "back"))["change"] is None
 
 
+def test_going_back_to_the_browsers_twice_at_once_is_one_change_and_no_deadlock(call):
+    c = call("ann", "ben", "cy")
+    with c.engine.connect() as held:
+        held.execute(text("SELECT 1 FROM chat_group_calls WHERE id = :c FOR SHARE"), {"c": c.id})
+        both = [c.spawn([c.step(who, "back")]) for who in ("ann", "ben")]
+        _until(lambda: _waiting(c.url, "SELECT count(*) > 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                                "AND datname = current_database()"), "both wait for the call")
+        held.commit()
+    changes = [_out(p)["change"] for p in both]
+    assert sorted(change["n"] for change in changes if change) == [4] and None in changes
+
+
 def test_an_account_deleted_while_the_keeper_marks_its_secret_costs_one_more_try(call):
     c = call("ann", "ben", "cy", "dee")
     c.run(c.step("dee", "say", type="tag", n=4, tag=TAG))
