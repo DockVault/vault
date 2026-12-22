@@ -13868,6 +13868,17 @@ def _sanitize_preferences(data) -> dict:
     return kept
 
 
+def _preferences_with(stored, given: dict) -> dict:
+    """What a save of ``given`` writes over the account's ``stored`` preferences: those this release knows, as
+    _sanitize_preferences reads them, with what is given; and whatever it does not know as it stands. A later release
+    wrote that, and finds it again after this one ran for a while. No request writes an entry this release does not
+    know (_sanitize_preferences), and no answer shows one."""
+    stored = stored if isinstance(stored, dict) else {}
+    known = {*_PREF_ALLOWED, *_PREF_PATTERNS, *_PREF_CHECKS}
+    return {**{key: value for key, value in stored.items() if key not in known},
+            **_sanitize_preferences(stored), **given}
+
+
 class PreferencesUpdate(BaseModel):
     """Partial update of the current user's UI preferences. Every field is
     optional — only the ones provided change; the rest are left as stored."""
@@ -16000,7 +16011,8 @@ async def update_my_preferences(
     db: Session = Depends(get_db),
 ):
     """Merge the provided (whitelisted) preferences into the current user's saved
-    set and return the merged result. Creates the row lazily on first use."""
+    set and return the merged result. Creates the row lazily on first use. An entry this
+    release does not know stays stored, and is not in the answer (_preferences_with)."""
     incoming = _sanitize_preferences(update.model_dump(exclude_none=True))
     if getattr(current_user, "_is_temp_session", False):
         incoming = {k: v for k, v in incoming.items() if k not in _PREF_NOT_FOR_TEMP_SESSIONS}
@@ -16009,8 +16021,7 @@ async def update_my_preferences(
     row = (db.query(UserPreference)
              .filter(UserPreference.user_id == current_user.id)
              .with_for_update().first())
-    merged = dict(_sanitize_preferences(row.preferences) if row else {})
-    merged.update(incoming)
+    merged = _preferences_with(row.preferences if row else {}, incoming)
     if row:
         row.preferences = merged  # reassign (not in-place mutate) so SQLAlchemy tracks the change
     else:
@@ -16023,14 +16034,13 @@ async def update_my_preferences(
         row = (db.query(UserPreference)
                  .filter(UserPreference.user_id == current_user.id)
                  .with_for_update().first())
-        merged = dict(_sanitize_preferences(row.preferences) if row else {})
-        merged.update(incoming)
+        merged = _preferences_with(row.preferences if row else {}, incoming)
         if row:
             row.preferences = merged
         else:
             db.add(UserPreference(user_id=current_user.id, preferences=merged))
         db.commit()
-    return merged
+    return _sanitize_preferences(merged)
 
 
 def _keep_welcome_tour_seen(db: Session, user_id, when: str) -> str:

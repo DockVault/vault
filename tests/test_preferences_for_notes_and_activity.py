@@ -68,3 +68,48 @@ def test_the_page_does_not_call_the_hide_setting_a_local_one():
     comment = html[start:html.index("-->", start)]
     assert "local" not in comment
     assert "saved on the account" in " ".join(comment.split())
+
+
+# --------------------------------------------------------------------------- what this release does not know
+
+def _saved(stored, **given):
+    """What the account holds after PUT /users/me/preferences with ``given`` over ``stored``, and the answer."""
+    import uuid
+
+    from _async_run import run_coroutine
+    from _kept_db import kept_database
+    api = _api()
+    from app.core.models import RoleEnum, User, UserPreference
+    with kept_database() as (make, _engine):
+        session = make()
+        ann = User(id=uuid.uuid4(), username="ann", password_hash="x", role=RoleEnum.USER, is_active=True)
+        session.add(ann)
+        session.commit()
+        if stored is not None:
+            session.add(UserPreference(user_id=ann.id, preferences=stored))
+            session.commit()
+        answer = run_coroutine(api.update_my_preferences(update=api.PreferencesUpdate(**given), current_user=ann,
+                                                         db=session))
+        session.expire_all()
+        kept = session.query(UserPreference).filter(UserPreference.user_id == ann.id).one().preferences
+        session.close()
+    return kept, answer
+
+
+def test_a_save_keeps_what_a_later_release_stored_and_answers_only_what_it_knows():
+    """Mutations: the unknown entry dropped, or answered: caught."""
+    later = {"theme": "dark", "from_a_later_release": {"seen": "0.42.0"}}
+    kept, answer = _saved(later, theme="light")
+    assert kept == {"theme": "light", "from_a_later_release": {"seen": "0.42.0"}}
+    assert answer["theme"] == "light" and "from_a_later_release" not in answer
+
+
+def test_a_known_preference_with_a_value_that_is_none_of_its_own_is_still_dropped():
+    """Mutation: every stored entry kept as it stands: caught."""
+    kept, _answer = _saved({"theme": "mauve", "density": "compact"}, call_sounds="bells")
+    assert "theme" not in kept and kept["call_sounds"] == "bells"
+
+
+def test_no_request_writes_an_entry_the_vault_does_not_know():
+    kept, answer = _saved(None, theme="dark", from_a_later_release="x")
+    assert kept == {"theme": "dark"} and "from_a_later_release" not in answer
