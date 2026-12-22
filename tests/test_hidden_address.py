@@ -68,7 +68,9 @@ def circle(square):
 
 
 MODES = [{}, {"directory_discovery": "exact_username"}, {"directory_discovery": "off"},
-         {"share_with_contacts_only": True}, {"directory_search_scope": "same_department"}]
+         {"share_with_contacts_only": True},
+         {"directory_discovery": "exact_username", "share_with_contacts_only": True},
+         {"directory_search_scope": "same_department"}]
 
 
 @pytest.mark.parametrize("mode", MODES)
