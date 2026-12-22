@@ -18,7 +18,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_host_accounts import _insert, _person, _rows, _session, _vault, world  # noqa: E402,F401
+from test_host_accounts import _file, _insert, _person, _rows, _session, _vault, world  # noqa: E402,F401
 from test_run_admin_link import linked  # noqa: E402,F401
 from test_run_admin_refusals import _call, _refused_and_unchanged, _sign_in_requests, _state, team  # noqa: E402,F401
 from test_run_admins import running  # noqa: E402,F401
@@ -163,8 +163,8 @@ def test_the_users_page_is_told_why_and_only_for_the_accounts_it_may_not_change(
 
 
 def test_what_opens_nothing_stays_open_to_it(personal):
-    """Ending a person's sessions, locking and unlocking, switching off and on, and deleting the account (of a person
-    who owns no vault: an account that owns one is deleted by nobody here, so no vault goes to anyone else)."""
+    """Ending a person's sessions, locking and unlocking, switching off and on, and deleting the account of a person
+    who has no main vault yet (an account that owns any other vault is deleted by nobody, so no file goes with one)."""
     w = personal.w
     bob = _person(w, "bob")
     for method, path, body in (("POST", "/users/{}/terminate-sessions", None),
@@ -176,6 +176,60 @@ def test_what_opens_nothing_stays_open_to_it(personal):
         assert status == 200, (method, path, body, answer)
     assert _rows(w, "users", id=bob) == []
     assert _call(w, personal.temporary, "POST", f"/users/{personal.ann}/delete")[0] == 409
+
+
+def _main_vault(w, user):
+    vault = _vault(w, user, "My vault")
+    _insert(w, "default_vaults", user_id=user, vault_id=vault, created_at=datetime.utcnow())
+    return vault
+
+
+@pytest.mark.parametrize("files", [1, 0], ids=["with a file in it", "empty"])
+def test_it_deletes_nobody_who_has_a_main_vault(personal, files):
+    """The main vault goes with its owner's account, files and all. So a temporary administrator deletes nobody who has
+    one, with a file in it or empty alike (its answer tells no more of a person's vault): the sentence names switching
+    the account off, which it may do, and the host's commands. The account, the vault, the file
+    and its bytes stay, and the try is recorded with whose account it was and nothing of the vault. An administrator
+    with an account of its own goes ahead, and so does a temporary one on a standard deployment."""
+    from app.core import host_operator
+    w = personal.w
+    bob, cy = _person(w, "bob"), _person(w, "cy")
+    vaults = {uid: _main_vault(w, uid) for uid in (bob, cy)}
+    kept = [_rows(w, "files", id=_file(w, vaults[uid], 12, uploaded_by=uid))[0] for uid in (bob, cy) for _ in
+            range(files)]
+    refused = (403, {"detail": run_admins.NO_DELETING})
+    assert _call(w, personal.temporary, "POST", f"/users/{bob}/delete") == refused
+    assert _rows(w, "users", id=bob) and _rows(w, "vaults", id=vaults[bob]) and _rows(w, "default_vaults", user_id=bob)
+    assert _rows(w, "files", vault_id=vaults[bob]) == kept[:files]
+    assert all(Path(row["storage_path"]).exists() for row in kept)
+    rows = _rows(w, "audit_logs", action=run_admins.REFUSED_ACTION)
+    assert [(r["user_id"], str(r["resource_id"]), r["details"]) for r in rows] == [
+        (personal.temporary, str(bob), {"kind": "account", "target_username": "bob"})]
+    assert _call(w, personal.temporary, "PATCH", f"/users/{bob}", {"is_active": False})[0] == 200
+    for command, option in (("suspend", None), ("delete-person", "--with-data")):
+        assert command in run_admins.NO_DELETING and command in host_operator.ACTIONS
+        assert option is None or option in run_admins.NO_DELETING
+    assert _call(w, personal.root, "POST", f"/users/{bob}/delete")[0] == 200
+    personal.standard()
+    assert _call(w, personal.temporary, "POST", f"/users/{cy}/delete")[0] == 200
+    assert not [row for row in _rows(w, "vaults") if row["id"] in vaults.values()]
+    assert not any(Path(row["storage_path"]).exists() for row in kept)
+
+
+def test_a_main_vault_made_while_it_deletes_the_account_is_read(personal, monkeypatch):
+    """The person's first sign-in makes their main vault. One made just before the deletion takes its turn at the
+    person's vaults is read under that turn, and the account stays."""
+    from app.core import account_limits
+    w = personal.w
+    bob, real = _person(w, "bob"), account_limits.take_vault_turn
+
+    def turn(db, user_id):
+        if not _rows(w, "default_vaults", user_id=bob):
+            _main_vault(w, bob)
+        return real(db, user_id)
+    monkeypatch.setattr(account_limits, "take_vault_turn", turn)
+    assert _call(w, personal.temporary, "POST", f"/users/{bob}/delete") == (403, {"detail": run_admins.NO_DELETING})
+    assert _rows(w, "users", id=bob) and _rows(w, "default_vaults", user_id=bob)
 
 
 # --------------------------------------------------------------------------- vaults

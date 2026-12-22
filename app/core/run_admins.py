@@ -115,16 +115,28 @@ NO_DETAILS = ("On this deployment a temporary administrator does not see people'
 DETAILS_KEPT = "Not shown to a temporary administrator on this deployment. The person can change it."
 NO_VAULT_LIST = ("On this deployment a temporary administrator is not shown whose vaults there are. An auditor, or an "
                  "administrator with an account of its own, can look them up.")
+# The person's main vault goes with their account, with every file in it (api_server.delete_user), and nobody but them
+# can say what it holds. Refused with an empty one too: "empty" would tell.
+NO_DELETING = ("On this deployment a temporary administrator cannot delete a person who has a main vault: their files "
+               "would go with the account. Disable the account instead: it then signs in no more and keeps its files. "
+               "The server's operator can do either on the host (suspend, or delete-person --with-data).")
 NO_WAY_INTO_VAULTS = ("On this deployment a temporary administrator cannot add anyone to this department: it reaches "
                       "vaults or shared items they could then open. The owner of those can share them with the person, "
                       "or an administrator with an account of its own can add them.")
 # Under the personal profile it reads the settings that decide who can sign in and where the vault's mail goes, and
 # changes none of them (SETTINGS_OPEN, refuse_settings): reset links and sign-in codes go through that mail, so whoever
 # sets it can have anybody's sent to themselves. An administrator with an account of its own can, on the page; the mail
-# server and password reset, the server's operator on the host too (host_operator: mail-server, password-reset).
+# server, password reset and the main sign-in rules, the server's operator on the host too (host_operator: mail-server,
+# password-reset, settings).
 NO_SETTINGS = ("On this deployment a temporary administrator cannot change how people sign in, or where messages and "
                "links lead. An administrator with an account of its own can. The server's operator sets the mail "
-               "server and password reset on the host.")
+               "server, password reset and the main sign-in rules on the host (mail-server set, password-reset, "
+               "settings set).")
+# The same for a setting that has nothing to do with either (SIGN_IN_AND_LINKS says which have).
+NO_THIS_SETTING = ("On this deployment a temporary administrator cannot change this setting. An administrator with an "
+                   "account of its own can.")
+NO_LESS_RECORDED = ("On this deployment a temporary administrator cannot have the audit log record less than it does "
+                    "now. An administrator with an account of its own can.")
 # What a Settings page says above such settings, each marked "Read only" (app/core/settings_catalogue.py ``kept``).
 SETTING_KEPT = ("On this deployment a temporary administrator can read the settings marked Read only here, but not "
                 "change them.")
@@ -190,11 +202,14 @@ def kept_from_people(actor) -> bool:
     """Whether ``actor`` is a temporary administrator on a personal deployment (app/core/deployment_profile.py). Whoever
     runs such a deployment does not read the files of the people on it, so an account made for one run of its
     administration is kept from them: it changes nobody's sign-in details but its own (refuse_sign_in_details), decides
-    nothing about a vault that is somebody else's (rules_others_vaults), adds nobody to a department that opens one
+    nothing about a vault that is somebody else's (rules_others_vaults), sends people nothing of its own past the rule
+    that binds everyone there (their contacts only: app/core/contacts.py), adds nobody to a department that opens one
     (refuse_opening), changes no setting that decides who can sign in or where the vault's mail goes (refuse_settings),
-    and is not shown the words people wrote themselves (their vaults' names, their notes' titles, what they wrote on
-    their links), nor their full names and phone numbers (details_kept). Ending sessions, and switching off, locking,
-    unlocking or deleting an account, stay open to it: none of them opens anything."""
+    is not shown the words people wrote themselves (their vaults' names, their notes' titles, what they wrote on
+    their links), nor their full names and phone numbers (details_kept), and deletes nobody who has a main vault, whose
+    files would go with them (refuse_deleting). Ending sessions, and switching off, locking or unlocking an account,
+    stay open to it: none of them opens anything, and each can be undone. So does deleting an account without a main
+    vault: one that owns any vault is deleted by nobody, so no file goes with it."""
     from app.core import deployment_profile
     return is_one(actor) and deployment_profile.is_personal()
 
@@ -235,6 +250,18 @@ def refuse_standing(db, actor, target) -> None:
     api_server._account_lost_standing first, which asks this before anything else."""
     if is_one(actor) and reaches_a_manager(db, target):
         raise _refused(NO_STANDING)
+
+
+def refuse_deleting(db, actor, target, main_vault) -> None:
+    """Refuse ``actor``, when it is a temporary administrator on a personal deployment, the deletion of ``target`` while
+    they have a main vault (``main_vault``, None for none; 403, NO_DELETING), and record it: what stands in it goes with
+    the account. Whether anything does is not asked. api_server.delete_user asks this in its own transaction, once it
+    holds the person's turn at the vaults they own: a main vault being made for them now is read, or is not made. An
+    account the administration admits is refused first as anywhere (refuse_standing)."""
+    refuse_standing(db, actor, target)
+    if main_vault is not None and kept_from_people(actor):
+        record_refusal(db, actor, "account", target=target)
+        raise _refused(NO_DELETING)
 
 
 def refuse_role_change(actor) -> None:

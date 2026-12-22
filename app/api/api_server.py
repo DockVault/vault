@@ -17254,6 +17254,11 @@ async def delete_user(
     main = default_vault.find(db, user.id)
     main_id = main.vault_id if main is not None else None
 
+    # A temporary administrator on a personal deployment deletes nobody's files (app/core/run_admins.py). Under the turn
+    # above, so no main vault, and no file in one, comes between this and the delete.
+    from app.core import run_admins
+    run_admins.refuse_deleting(db, current_user, user, main_id)
+
     # Their zero-knowledge key rows go with the account, so the vaults whose current key they were given
     # record, before the delete and in its transaction, that they owe a rotation. This locks those vault
     # rows, and comes before the last-administrator check, which locks every administrator's row: vault
