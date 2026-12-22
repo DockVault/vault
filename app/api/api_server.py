@@ -12768,11 +12768,13 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
     
     Client must send: {"type": "auth", "token": "JWT_TOKEN_HERE"}
     The web app's page holds no token: it sends {"type": "auth", "session": "<its session's id>"}, and the socket is
-    the session cookie's when the cookie holds that session (app/core/session_cookie.py: socket_token).
+    the session cookie's when the cookie holds that session (app/core/session_cookie.py: socket_token). It adds a name
+    for this socket ("line") and those of its earlier ones that this one replaces ("replaces": live_feed.take_over).
     """
     import asyncio
     from app.core import live_feed as _live_feed
-    from app.core.monitor_feed import SOCKET_REFUSED_CLOSE, SOCKET_SLOTS, TOO_MANY_SOCKETS, slot_key
+    from app.core.monitor_feed import (AUTH_WAIT_SECONDS, SOCKET_REFUSED_CLOSE, SOCKET_SLOTS, TOO_MANY_SOCKETS,
+                                       slot_key)
 
     # Accept the WebSocket connection
     await websocket.accept()
@@ -12783,11 +12785,11 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
     temporary_credential_id = None
 
     try:
-        # Wait for authentication message (timeout after 5 seconds)
+        # Wait for the authentication message: it takes a whole round trip, seconds on a slow network
         try:
             auth_message = await asyncio.wait_for(
                 websocket.receive_json(),
-                timeout=5.0
+                timeout=AUTH_WAIT_SECONDS
             )
         except asyncio.TimeoutError:
             await websocket.send_json({
@@ -12868,14 +12870,16 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
 
         # One account holds at most SOCKETS_PER_ACCOUNT live sockets in this process; a temporary credential's
         # sockets are counted on their own, per credential, never among the account's, and all of an account's
-        # credentials together hold at most TEMPORARY_SOCKETS_PER_ACCOUNT (slot_key).
-        if not SOCKET_SLOTS.take(slot_key(user_id, temporary_credential_id if is_temporary else None)):
+        # credentials together hold at most TEMPORARY_SOCKETS_PER_ACCOUNT (slot_key). A page that makes its line anew
+        # takes the place of its earlier one, which ends here if it has not yet.
+        place = slot_key(user_id, temporary_credential_id if is_temporary else None)
+        if not _live_feed.take_over(auth_message.get("replaces"), place) and not SOCKET_SLOTS.take(place):
             print("[WS] live socket refused: the limit of live connections for this session's place is reached")
             await websocket.send_json({"type": "error", "message": TOO_MANY_SOCKETS})
             # Its own code, so the web app waits longer before it tries again (static/js/app.js).
             await websocket.close(code=SOCKET_REFUSED_CLOSE)
             return
-        slot_of = slot_key(user_id, temporary_credential_id if is_temporary else None)
+        slot_of = place
 
         # Send connection success message
         await websocket.send_json({
@@ -12913,7 +12917,8 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         live = _live_feed.for_this_loop(sessions_ended=_ws_sessions_ended, sees_activity=_ws_sees_activity,
                                         judge_outside=_access.socket_refused)
         member = live.join(websocket, viewer, session_token=session_token, user_id=str(user_id),
-                           is_temporary=bool(is_temporary), refused_outside=_refused_outside, ends_at=token_exp)
+                           is_temporary=bool(is_temporary), refused_outside=_refused_outside, ends_at=token_exp,
+                           line=auth_message.get("line"), place=place)
         if member.receives and not await live.subscribed():
             raise RuntimeError("the live sockets' subscription is not standing")
 
@@ -12979,8 +12984,9 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
         except:
             pass
     finally:
-        # The socket's slot first, so nothing below can keep it from being given back.
-        if slot_of is not None:
+        # The socket's slot first, so nothing below can keep it from being given back: unless the socket that replaced
+        # this one holds it now.
+        if slot_of is not None and (member is None or member.place is not None):
             SOCKET_SLOTS.give_back(slot_of)
         # Then its place among the process's live sockets: its last frames, its session check and, with the last
         # socket that receives frames, the subscription.

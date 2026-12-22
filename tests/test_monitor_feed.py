@@ -78,11 +78,12 @@ def test_the_socket_makes_no_redis_call_and_holds_no_subscription_of_its_own():
     # It joins the process's live sockets with its own session, its viewer, its outside-the-rule mark and its
     # token's end ...
     assert ("member = live.join(websocket, viewer, session_token=session_token, user_id=str(user_id), "
-            "is_temporary=bool(is_temporary), refused_outside=_refused_outside, ends_at=token_exp)") in src
+            "is_temporary=bool(is_temporary), refused_outside=_refused_outside, ends_at=token_exp, "
+            "line=auth_message.get('line'), place=place)") in src
     assert ("live = _live_feed.for_this_loop(sessions_ended=_ws_sessions_ended, sees_activity=_ws_sees_activity, "
             "judge_outside=_access.socket_refused)") in src
     # ... after its place is taken, and leaves in the finally, after the place is given back.
-    assert src.index("slot_of = slot_key(") < src.index("live.join(")
+    assert src.index("slot_of = place") < src.index("live.join(")
     final = _try_with_finally(handler).finalbody
     assert "live.leave(member)" in ast.unparse(final[1:])
     assert "live.leave" not in ast.unparse(final[0])
@@ -161,18 +162,22 @@ def test_the_socket_takes_a_slot_after_its_session_is_checked_and_always_gives_i
     # Nothing holds a slot before the socket's session is checked; the slot is taken before the socket joins the
     # process's live sockets, and a socket past the number is told why and closed.
     assert src.index("slot_of = None") < src.index("try:")
-    take = src.index("if not SOCKET_SLOTS.take(slot_key(user_id, temporary_credential_id if is_temporary else None)):")
+    take = src.index("if not _live_feed.take_over(auth_message.get('replaces'), place) "
+                     "and (not SOCKET_SLOTS.take(place)):")
+    assert src.index("place = slot_key(user_id, temporary_credential_id if is_temporary else None)") < take
     assert src.index("verify_access_token(token)") < take < src.index("live.join(")
-    refusal = src[take:src.index("slot_of = slot_key(user_id, temporary_credential_id if is_temporary else None)")]
+    refusal = src[take:src.index("slot_of = place")]
     assert "'message': TOO_MANY_SOCKETS" in refusal and "return" in refusal
     # Closed with a code of its own, after the sentence, so the web app can tell it from any other close.
     assert refusal.index("'message': TOO_MANY_SOCKETS") < refusal.index("websocket.close(code=SOCKET_REFUSED_CLOSE)")
     assert refusal.count("websocket.close(") == 1
     from app.core.monitor_feed import SOCKET_REFUSED_CLOSE
     assert SOCKET_REFUSED_CLOSE == 4429
-    # Every way out of the handler's try runs its finally, whose first statement gives the slot back.
+    # Every way out of the handler's try runs its finally, whose first statement gives the slot back, unless the socket
+    # that replaced this one holds it (tests/test_live_feed.py counts them).
     first = ast.unparse(_try_with_finally(handler).finalbody[0])
-    assert first == "if slot_of is not None:\n    SOCKET_SLOTS.give_back(slot_of)", first
+    assert first == ("if slot_of is not None and (member is None or member.place is not None):\n"
+                     "    SOCKET_SLOTS.give_back(slot_of)"), first
     from app.core.monitor_feed import TOO_MANY_SOCKETS
     assert TOO_MANY_SOCKETS == "Too many live connections for this account; close another tab."
 
@@ -196,7 +201,7 @@ def test_the_slot_is_taken_after_every_session_check_and_recorded_at_once():
     # The session's checks (in a thread) end with the account's own: active and not locked.
     check = ast.unparse(_function("_ws_handshake_check"))
     assert check.index("raise ValueError('Account inactive or locked')") > check.index("is_token_denylisted(")
-    assert ast.unparse(body[i + 1]) == "slot_of = slot_key(user_id, temporary_credential_id if is_temporary else None)"
+    assert ast.unparse(body[i + 1]) == "slot_of = place"
 
 
 # --- A temporary credential's sockets: counted on their own, and given nothing to forward ---
@@ -261,7 +266,7 @@ def test_a_refused_socket_is_logged_without_naming_its_session():
 def test_the_socket_is_given_its_tokens_end():
     src = ast.unparse(_handler())
     assert "token_exp = payload.get('exp')" in src
-    assert "ends_at=token_exp)" in src
+    assert "ends_at=token_exp, " in src
 
 
 def test_the_check_asks_every_five_seconds():

@@ -5,9 +5,12 @@ run under Node with a stand-in WebSocket, recorded timers, and a clock and a ran
 
 A page wakes when its tab is shown again, the network is back or another one, the page comes back from the browser's
 memory, or the computer slept. A line that is down then connects at once, whatever wait is running, and what was missed
-is fetched at once. A line that looks open is asked: any frame within four seconds keeps it, none makes it anew. The
-waits after a server that restarted stay random and a page nobody looks at waits a random moment more, so many pages
-never come back at the same moment; a page the server turned away for its number of tabs keeps its minute.
+is fetched at once. A line that looks open is asked: any frame within fifteen seconds keeps it, none begins another
+beside it. The old line stays until the server has taken the new one, and whichever speaks first is the page's: on a
+slow network an answer takes seconds and a new line several times as long. A page that is shown asks every thirty
+seconds by itself. The waits after a server that restarted stay random and a page nobody looks at waits a random moment
+more, so many pages never come back at the same moment; a page the server turned away for its number of tabs keeps its
+minute.
 
 A socket closed for its session (4401; a refused handshake, 1008) makes the page ask the server at once and sign out
 on the answer alone.
@@ -141,7 +144,7 @@ out({{ waited, opened, left, fetch, catchUps }});
 
 
 @pytest.mark.parametrize("how", sorted(WAKES))
-def test_a_line_that_looks_open_and_is_dead_is_made_anew_within_seconds(how):
+def test_a_line_that_looks_open_and_is_dead_is_made_anew(how):
     out = _node(f"""
 steady();
 const dead = current(), before = sockets.length;
@@ -149,12 +152,13 @@ const dead = current(), before = sockets.length;
 {WAKES[how]}
 const asks = pings(dead), waited = waits();
 fire(APP_SOCKET_ANSWER_MS);
-const opened = sockets.length - before;
+const opened = sockets.length - before, meanwhile = dead.readyState;
 open(current());
-out({{ asks, waited, opened, fetch: waits(), state: dead.readyState }});
+out({{ asks, waited, opened, meanwhile, fetch: waits(), state: dead.readyState }});
 """)
-    assert out["asks"] == 1 and out["waited"] == [4000], "asked once, however often the page wakes meanwhile"
+    assert out["asks"] == 1 and out["waited"] == [15000], "asked once, however often the page wakes meanwhile"
     assert out["opened"] == 1 and out["state"] == 3
+    assert out["meanwhile"] == 1, "the old line stays until the new one is taken"
     assert out["fetch"] == [0]
 
 
@@ -190,9 +194,170 @@ current().readyState = FakeSocket.OPEN;
 current().onopen();
 clock += 60000;
 hidden(); shown();
-out({ fresh, old, untaken: sockets.length - before });
+out({ fresh, old, untaken: sockets.length - before, kept: sockets.slice(-2).map((ws) => ws.readyState) });
 """)
-    assert out == {"fresh": 0, "old": 1, "untaken": 2}
+    assert out == {"fresh": 0, "old": 1, "untaken": 2, "kept": [1, 0]}, "one the browser took stays beside the new one"
+
+
+def test_on_a_slow_network_looking_at_the_page_never_throws_a_try_away():
+    """Looked at every seven seconds, with a round trip of six: the handshake takes twelve, the server's answer six
+    more. The try goes on to its end, and the page has its line."""
+    out = _node("""
+steady();
+closed(current(), 1006);
+fire();
+const before = sockets.length;
+const ws = current();
+const look = () => { hidden(); shown(); };
+clock += 7000; look();
+clock += 5000;
+ws.readyState = FakeSocket.OPEN;
+ws.onopen();
+clock += 2000; look();
+clock += 7000; look();
+clock += 7000; look();                   // twenty-eight seconds old, sixteen since its handshake
+ws.onmessage({ data: JSON.stringify({ type: 'connected' }) });
+out({ more: sockets.length - before, state: window.dockvaultSocketState, ws: ws.readyState });
+""")
+    assert out == {"more": 0, "state": "open", "ws": 1}
+
+
+LATE = """
+const told = [];
+window.dispatchEvent = (e) => { if (e.type === 'dockvault:activity') told.push(e.detail.events[0]); return true; };
+const say_ = (ws, n) => ws.onmessage({ data: JSON.stringify({ type: 'activity', events: [n] }) });
+steady();
+const old = current();
+hidden(); shown();
+fire(APP_SOCKET_ANSWER_MS);
+const next = current();
+"""
+
+
+def test_a_line_that_answers_late_is_kept_and_the_try_beside_it_dropped():
+    """Nothing was missed on it, so nothing is fetched again either; and the page's line is open again."""
+    out = _node(LATE + """
+const doubted = window.dockvaultSocketState;
+say_(old, 'late');
+out({ doubted, two: next !== old, told, now: window.dockvaultSocketState, old: old.readyState,
+      next: next.readyState, waits: waits() });
+""")
+    assert out == {"doubted": "connecting", "two": True, "told": ["late"], "now": "open", "old": 1, "next": 3,
+                   "waits": []}
+
+
+def test_a_line_that_answers_once_the_new_one_has_told_the_server_gives_way_to_it():
+    """The server lets the old one go as it reads the new one's first message, so the new one is waited for. What the
+    old one still says is heard, until the server has taken the new one: from then on only that one is."""
+    out = _node(LATE + """
+next.readyState = FakeSocket.OPEN;
+next.onopen();
+say_(old, 'before');
+const both = [old.readyState, next.readyState];
+next.onmessage({ data: JSON.stringify({ type: 'connected' }) });
+say_(old, 'twice');
+say_(next, 'after');
+out({ both, told, now: window.dockvaultSocketState, old: old.readyState, next: next.readyState, fetch: waits() });
+""")
+    assert out == {"both": [1, 1], "told": ["before", "after"], "now": "open", "old": 3, "next": 1, "fetch": [0]}
+
+
+def test_the_server_closing_the_old_line_leaves_the_new_one_on_its_way():
+    out = _node(LATE + """
+next.readyState = FakeSocket.OPEN;
+next.onopen();
+closed(old, 1000);
+const between = [waits(), next.readyState, window.dockvaultSocketState];
+next.onmessage({ data: JSON.stringify({ type: 'connected' }) });
+out({ between, now: window.dockvaultSocketState, more: sockets.length - 1 - sockets.indexOf(next), fetch: waits() });
+""")
+    assert out == {"between": [[], 1, "connecting"], "now": "open", "more": 0, "fetch": [0]}
+
+
+def test_a_try_that_fails_leaves_the_old_line_which_may_answer_yet():
+    out = _node(LATE + """
+closed(next, 1006);
+const failed = [old.readyState, window.dockvaultSocketState, waits()];
+fire();                                  // the next try, beside it again
+const again = [old.readyState, current().readyState, current() !== next];
+say_(old, 'late');
+out({ failed, again, told, old: old.readyState, now: window.dockvaultSocketState, waits: waits() });
+""")
+    assert out == {"failed": [1, "closed", [3000]], "again": [1, 0, True], "told": ["late"], "old": 1, "now": "open",
+                   "waits": []}
+
+
+def test_there_are_never_more_than_two_and_each_names_the_ones_the_server_may_still_hold():
+    out = _node(LATE + """
+const named = (ws) => ws.sent.find((f) => f.type === 'auth');
+const names = [named(old)];
+const open_ = () => sockets.filter((ws) => ws.readyState < 2).length;
+const most = [open_()];
+let last = next;
+for (let i = 0; i < 4; i++) {            // each is taken by the browser, and the server never says a word
+    last.readyState = FakeSocket.OPEN;
+    last.onopen();
+    names.push(named(last));
+    clock += 60000;
+    hidden(); shown();
+    last = current();
+    most.push(open_());
+}
+open(last);
+names.push(named(last));
+closeAppSocket();
+connectAppSocket();
+open(current());
+out({ most, replaces: names.map((n) => (n.replaces || []).map((id) => names.findIndex((m) => m.line === id))),
+      lines: new Set(names.map((n) => n.line)).size, shape: names.every((n) => /^[0-9a-f]{32}$/.test(n.line)),
+      afresh: named(current()).replaces });
+""")
+    assert out["most"] == [2] * 5
+    assert out["replaces"] == [[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 3, 4]]
+    assert out["lines"] == 6 and out["shape"] is True, "each socket has a name of its own"
+    assert out["afresh"] == [], "whoever signs in next names nothing of the last person's"
+
+
+def test_a_page_that_is_shown_asks_every_thirty_seconds_and_one_that_waits_or_is_hidden_does_not():
+    """Nothing wakes a page that stays in front, so a line cut without a word would be found out by nobody."""
+    out = _node("""
+steady();
+const ws = current();
+const tick = () => intervals.filter((i) => i.ms === APP_SOCKET_ASK_MS).forEach((i) => i.fn());
+const r = {};
+tick();
+r.shown = [pings(ws), waits()];
+ws.onmessage({ data: JSON.stringify({ type: 'pong' }) });
+document.visibilityState = 'hidden';
+tick();
+r.hidden = [pings(ws), waits()];
+document.visibilityState = 'visible';
+tick();
+fire(APP_SOCKET_ANSWER_MS);
+r.cut = [sockets.length - 1 - sockets.indexOf(ws), current().readyState];
+steady();
+closed(current(), 1012);                 // the server restarts: the wait is left to its time
+const n = sockets.length;
+clock += 60000;
+tick();
+r.restarted = [sockets.length - n, waits()];
+r.every = APP_SOCKET_ASK_MS;
+out(r);
+""")
+    assert out == {"shown": [1, [15000]], "hidden": [1, []], "cut": [1, 0], "restarted": [0, [1500]], "every": 30000}
+
+
+def test_a_call_on_another_network_has_a_new_line_at_once_beside_the_old_one():
+    out = _node("""
+steady();
+const old = current();
+renewAppSocket();
+const next = current();
+const during = [next !== old, old.readyState, window.dockvaultSocketState];
+open(next);
+out({ during, after: [old.readyState, window.dockvaultSocketState], fetch: waits().length });
+""")
+    assert out == {"during": [True, 1, "connecting"], "after": [3, "open"], "fetch": 1}
 
 
 def test_wakes_in_a_row_do_not_hammer_the_server_and_a_failed_try_waits_the_shortest_time():
@@ -274,6 +439,42 @@ say('window', 'pageshow', { persisted: false });
 out({ refused, signedOut, ended, opened: sockets.length - before });
 """)
     assert out == {"refused": [0, [60000]], "signedOut": [0, []], "ended": 0, "opened": 0}
+
+
+def test_a_clock_set_back_does_not_keep_a_page_from_waking():
+    out = _node("""
+down(5);
+const before = sockets.length;
+clock -= 3600000;
+hidden(); shown();
+out({ opened: sockets.length - before });
+""")
+    assert out == {"opened": 1}
+
+
+def test_a_page_that_wakes_catches_up_at_once_and_once_and_the_next_reconnects_are_spread_out():
+    out = _node("""
+steady();
+closed(current(), 1012);
+fire();
+open(current());                               // back by itself: what it missed is fetched in a random moment
+const spread = waits();
+clock += 60000;
+closed(current(), 1006);
+clock += 5000;
+hidden(); shown();
+open(current());                               // woken: at once, and what waited goes
+const woken = waits();
+fire(0);
+clock += 60000;
+closed(current(), 1012);
+fire();
+open(current());
+out({ spread, woken, next: waits(), catchUps });
+""")
+    assert len(out["spread"]) == 1 and out["spread"][0] > 1000, out
+    assert out["woken"] == [0] and out["next"] == out["spread"], out
+    assert out["catchUps"] == 1
 
 
 def test_signing_out_ends_the_question_whether_the_line_lives():

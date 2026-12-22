@@ -11386,7 +11386,9 @@ async function submitGroupTemplate() {
 // that used to read the whole deployment's activity from this socket was removed in 0.33.0; the
 // Activity page replaced it.
 
-let appSocket = null;
+let appSocket = null;         // the line; or, while there is none, the newest try for one
+let appSocketNext = null;     // a try beside it, while the line may still answer (besideAppSocket)
+let appSocketsLeft = [];      // the ids of the sockets the server may still hold for this page
 let appSocketReconnectTimer = null;   // single pending reconnect timer (coalesced; never stacks)
 // The server closes a socket with this code when the account already holds as many live connections as it may
 // (app/core/monitor_feed.py). The tab then tries again after a minute, and nothing opens it sooner.
@@ -11403,9 +11405,11 @@ const APP_SOCKET_NOT_TAKEN_CLOSE = 1008;
 const APP_SOCKET_RETRY_FIRST_MS = 2000;
 const APP_SOCKET_RETRY_MAX_MS = 60000;
 const APP_SOCKET_STEADY_MS = 30000;
+// How many of its earlier sockets a page names to the server (openAppSocket).
+const APP_SOCKET_LEFT_MOST = 8;
 let appSocketRetries = 0;     // tries in a row since the socket last stayed open (or since sign-in)
 let appSocketOpenedAt = 0;    // when the current socket opened (0: it has not)
-let appSocketTriedAt = 0;     // when the current socket was made
+let appSocketTriedAt = 0;     // when the newest try was made, or its handshake was through
 let appSocketAsked = null;    // the wait for an answer to "are you there" (wakeAppSocket), or null
 let appSocketWoken = false;   // the next open follows a wake: what was missed is fetched at once, not spread out
 
@@ -11450,7 +11454,7 @@ function scheduleAppSocketReconnect(refused) {
     appSocketReconnectTimer = setTimeout(() => {
         appSocketReconnectTimer = null;
         appSocketRefused = false;
-        if (authToken) connectAppSocket();
+        if (authToken) tryAppSocket();
     }, wait);
 }
 
@@ -11483,70 +11487,163 @@ function appSocketAnswered() {
     appSocketAsked = null;
 }
 
+// The line said something, whatever it is: it lives. One that had been doubted is the page's line again, and a try
+// begun beside it is dropped, unless its handshake is through: that one has told the server whose place it takes, and
+// takes it in a moment.
+function appSocketHeard() {
+    appSocketAnswered();
+    if (!appSocketOpenedAt || window.dockvaultSocketState === 'open') return;
+    if (appSocketNext && appSocketNext.readyState === WebSocket.OPEN) return;
+    dropAppSocketNext();
+    clearTimeout(appSocketReconnectTimer);
+    appSocketReconnectTimer = null;
+    appSocketRefused = false;
+    appSocketRetries = 0;
+    appSocketWoken = false;
+    setAppSocketState('open');
+}
+
+function dropAppSocketNext() {
+    const ws = appSocketNext;
+    appSocketNext = null;          // first, so that its close event means nothing
+    if (ws) ws.close();
+}
+
+// A direct (re)connect: whatever stands or waits is dropped, any pending auto-reconnect with it (they never stack).
 function connectAppSocket() {
-    // A direct (re)connect supersedes any pending auto-reconnect — don't let them stack.
     clearTimeout(appSocketReconnectTimer);
     appSocketReconnectTimer = null;
     appSocketRefused = false;
     appSocketAnswered();
-    if (appSocket) appSocket.close();
-    appSocketTriedAt = Date.now();
+    dropAppSocketNext();
+    const old = appSocket;
+    appSocket = null;
+    if (old) old.close();
+    appSocketOpenedAt = 0;
+    appSocket = openAppSocket();
+}
 
+// A try beside the line, which stays until the new one has said "connected": on a slow network the line may only be
+// late with its answer, and closing it would leave the page without one for as long as a new one takes to make. It is
+// asked once more, and whichever speaks first is the page's line. Never more than two: the older goes when another
+// is needed, as the other has told the server that it takes its place.
+function besideAppSocket() {
+    clearTimeout(appSocketReconnectTimer);
+    appSocketReconnectTimer = null;
+    appSocketRefused = false;
+    appSocketAnswered();
+    if (appSocketNext && appSocketNext.readyState === WebSocket.OPEN) {
+        const old = appSocket;
+        appSocket = appSocketNext;
+        appSocketNext = null;
+        appSocketOpenedAt = 0;
+        old.close();
+    }
+    dropAppSocketNext();
+    pingAppSocket(appSocket);
+    appSocketNext = openAppSocket();
+}
+
+function pingAppSocket(ws) {
+    try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) { /* its close event follows */ }
+}
+
+function tryAppSocket() {
+    if (appSocket && appSocket.readyState === WebSocket.OPEN) besideAppSocket();
+    else connectAppSocket();
+}
+
+// Makes a socket; null when the browser refuses to (a later try is then scheduled). The caller puts it in its place,
+// the line's or the one beside it. Once it is in neither, nothing that happens to it counts any more: a page can close
+// one socket and open another in the same moment, and their events come in any order.
+function openAppSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/monitor`;
+    appSocketTriedAt = Date.now();
     setAppSocketState('connecting');
+    let ws;
     try {
-        // Capture this specific socket so its handlers can tell whether they still belong to the
-        // current connection: connect may close a live socket and immediately open a new one, and a
-        // close/open handshake has no ordering guarantee — a stale event from a superseded socket must
-        // not touch shared state (re-arm the reconnect) for the live one.
-        const ws = new WebSocket(wsUrl);
-        appSocket = ws;
-
-        ws.onopen = () => {
-            if (appSocket !== ws) return;   // superseded by a newer connect
-            clearTimeout(appSocketReconnectTimer);
-            appSocketReconnectTimer = null;
-            // The socket is the session cookie's: the first message names the session (never the URL), and the
-            // server takes the cookie only for the session named. The socket is open for the page once the server
-            // has taken it (appSocketSignedIn).
-            if (authToken) ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken) }));
-        };
-        ws.onmessage = (event) => {
-            if (appSocket === ws) appSocketAnswered();   // whatever it says, the line lives
-            try {
-                const frame = JSON.parse(event.data);
-                if (frame && frame.type === 'connected') {
-                    if (appSocket === ws) appSocketSignedIn();
-                    return;
-                }
-                handleSocketFrame(frame);
-            } catch (error) {
-                console.error('Failed to read a socket frame:', error);
-            }
-        };
-        ws.onerror = () => {
-            if (appSocket === ws) setAppSocketState('error');   // onclose follows and reconnects
-        };
-        ws.onclose = (event) => {
-            // A stale close from a socket already replaced must not re-arm the reconnect (it would
-            // tear down the healthy replacement 5s later).
-            if (appSocket !== ws) return;
-            appSocketAnswered();
-            setAppSocketState('closed');
-            // A socket that stayed open a while starts the waits again from the shortest.
-            if (appSocketOpenedAt && Date.now() - appSocketOpenedAt >= APP_SOCKET_STEADY_MS) appSocketRetries = 0;
-            appSocketOpenedAt = 0;
-            scheduleAppSocketReconnect(!!event && event.code === APP_SOCKET_REFUSED_CLOSE);
-            if (event && (event.code === APP_SOCKET_ENDED_CLOSE || event.code === APP_SOCKET_NOT_TAKEN_CLOSE)) {
-                appSocketSessionEnded();
-            }
-        };
+        ws = new WebSocket(wsUrl);
     } catch (error) {
         console.error('Failed to open the socket:', error);
         setAppSocketState('error');
         scheduleAppSocketReconnect();
+        return null;
     }
+    // Its name with the server, known to this page alone.
+    const line = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        (b) => b.toString(16).padStart(2, '0')).join('');
+    const counts = () => ws === appSocket || ws === appSocketNext;
+
+    ws.onopen = () => {
+        if (!counts()) return;
+        clearTimeout(appSocketReconnectTimer);
+        appSocketReconnectTimer = null;
+        appSocketTriedAt = Date.now();
+        // The socket is the session cookie's: the first message names the session (never the URL), and the
+        // server takes the cookie only for the session named. The socket is open for the page once the server
+        // has taken it (appSocketSignedIn). It takes the place of this page's earlier ones, which the server may
+        // still hold when their network went without a word: they do not count towards the account's number.
+        if (!authToken) return;
+        ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken), line, replaces: appSocketsLeft }));
+        appSocketsLeft = appSocketsLeft.concat(line).slice(-APP_SOCKET_LEFT_MOST);
+    };
+    ws.onmessage = (event) => {
+        if (!counts()) return;
+        if (ws === appSocket) appSocketHeard();
+        try {
+            const frame = JSON.parse(event.data);
+            if (frame && frame.type === 'connected') appSocketTaken(ws, line);
+            else if (ws === appSocket) handleSocketFrame(frame);
+        } catch (error) {
+            console.error('Failed to read a socket frame:', error);
+        }
+    };
+    ws.onerror = () => {
+        if (counts()) setAppSocketState('error');   // onclose follows and reconnects
+    };
+    ws.onclose = (event) => {
+        // A stale close from a socket already replaced must not re-arm the reconnect (it would tear down the
+        // healthy replacement).
+        if (!counts()) return;
+        if (event && event.wasClean) appSocketsLeft = appSocketsLeft.filter((id) => id !== line);
+        if (ws === appSocket) {
+            appSocketAnswered();
+            // A socket that stayed open a while starts the waits again from the shortest.
+            if (appSocketOpenedAt && Date.now() - appSocketOpenedAt >= APP_SOCKET_STEADY_MS) appSocketRetries = 0;
+            appSocketOpenedAt = 0;
+        }
+        if (ws === appSocket && appSocketNext) {
+            appSocket = appSocketNext;               // the try beside it goes on in its place
+            appSocketNext = null;
+            appSocketRetries = Math.max(appSocketRetries, 1);
+        } else {
+            if (ws === appSocketNext) appSocketNext = null;      // the line beside it stays: it may answer yet
+            setAppSocketState('closed');
+            scheduleAppSocketReconnect(!!event && event.code === APP_SOCKET_REFUSED_CLOSE);
+        }
+        if (event && (event.code === APP_SOCKET_ENDED_CLOSE || event.code === APP_SOCKET_NOT_TAKEN_CLOSE)) {
+            appSocketSessionEnded();
+        }
+    };
+    return ws;
+}
+
+// The server took this one: it is the page's line, and the one it was made beside goes.
+function appSocketTaken(ws, line) {
+    if (ws === appSocketNext) {
+        const old = appSocket;
+        appSocket = ws;
+        appSocketNext = null;
+        if (old) old.close();
+    } else if (appSocketNext && appSocketNext.readyState !== WebSocket.OPEN) {
+        dropAppSocketNext();
+    }
+    appSocketsLeft = appSocketsLeft.slice(appSocketsLeft.indexOf(line));     // the server has let the earlier ones go
+    clearTimeout(appSocketReconnectTimer);
+    appSocketReconnectTimer = null;
+    appSocketRefused = false;
+    appSocketSignedIn();
 }
 
 // The server closed the socket for its session: the page asks it for the account now, and signs out with the reason
@@ -11646,6 +11743,8 @@ function closeAppSocket() {
     appSocketCatchUpTimer = null;
     appSocketAnswered();
     appSocketWoken = false;
+    dropAppSocketNext();
+    appSocketsLeft = [];
     if (appSocket) {
         const ws = appSocket;
         appSocket = null;          // first, so its onclose does not schedule a reconnect
@@ -11654,14 +11753,14 @@ function closeAppSocket() {
     setAppSocketState('closed');
 }
 
-// The network under a call changed or came back (static/js/calls.js, group_calls.js): the socket is opened anew at
-// once, whatever it looks like, as one on a network that is gone can look open for minutes, and a call's setup
-// messages come through it. What was missed meanwhile is fetched again, as after any unplanned close. A refused
-// socket still waits its minute.
+// The network under a call changed or came back (static/js/calls.js, group_calls.js): a socket is opened anew at
+// once, whatever the line looks like, as one on a network that is gone can look open for minutes, and a call's setup
+// messages come through it. The line counts as open again once either of them speaks. What was missed meanwhile is
+// fetched again, as after any unplanned close. A refused socket still waits its minute.
 function renewAppSocket() {
     if (!authToken || appSocketRefused) return;
     appSocketRetries = Math.max(appSocketRetries, 1);
-    connectAppSocket();
+    tryAppSocket();
 }
 
 // (Re)open the socket if it isn't open. A cheap no-op when it's connected; covers a socket that
@@ -11680,34 +11779,41 @@ function ensureAppSocket() {
 
 // The page wakes: its tab is shown again, the network is back or another one, the page comes back from the browser's
 // memory, or the computer slept. A line that is down connects at once, whatever wait is running; a try begun before
-// that can hang on a network that is gone, so one older than APP_SOCKET_TRY_MS is begun again. A line that looks open
-// is asked whether it is: any frame within APP_SOCKET_ANSWER_MS says so (every server answers a ping), and without one
-// it is made anew. What was missed is then fetched at once.
+// that can hang on a network that is gone, so another is begun when it is older than APP_SOCKET_TRY_MS (counted anew
+// once its handshake is through, and from then on it is kept beside the new one). A line that looks open is asked
+// whether it is: any frame within APP_SOCKET_ANSWER_MS says so (every server answers a ping), and without one another
+// is made beside it (besideAppSocket). What was missed is then fetched at once. A page that is shown asks every
+// APP_SOCKET_ASK_MS by itself, as nothing wakes it: a line cut without a word would leave the person in front of a
+// page that hears nothing, while their phone stays silent for them. The waits are long enough for a slow network,
+// where an answer takes seconds and a new line four times as long.
 //
 // The waits after a server that restarted stay random (appSocketRetryDelay): nothing here follows from what the server
 // does, so a thousand pages waiting for it wake one by one, as their people come back to them. Wakes one after the
 // other (a tab shown, hidden and shown) open a line at most every APP_SOCKET_WAKE_MS, and a server that turned the page
 // away for its number of tabs is not asked before its minute is over.
 const APP_SOCKET_WAKE_MS = 2000;
-const APP_SOCKET_ANSWER_MS = 4000;
-const APP_SOCKET_TRY_MS = 5000;
+const APP_SOCKET_ANSWER_MS = 15000;
+const APP_SOCKET_TRY_MS = 20000;
+const APP_SOCKET_ASK_MS = 30000;
 
 function wakeAppSocket() {
     if (!authToken || appSocketRefused) return;
     const ws = appSocket;
-    const since = Date.now() - appSocketTriedAt;
-    if (ws && appSocketOpenedAt && ws.readyState === WebSocket.OPEN) {
+    if (ws && appSocketOpenedAt && ws.readyState === WebSocket.OPEN && window.dockvaultSocketState === 'open') {
         askAppSocket(ws);
         return;
     }
-    const trying = ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN);
+    const newest = appSocketNext || ws;
+    const trying = appSocketReconnectTimer === null && newest
+        && (newest.readyState === WebSocket.CONNECTING || newest.readyState === WebSocket.OPEN);
+    const since = Date.now() - appSocketTriedAt;
     if (since >= 0 && since < (trying ? APP_SOCKET_TRY_MS : APP_SOCKET_WAKE_MS)) return;
     reopenAppSocket();
 }
 
 function askAppSocket(ws) {
     if (appSocketAsked !== null) return;
-    try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) { /* its close event follows */ }
+    pingAppSocket(ws);
     appSocketAsked = setTimeout(() => {
         appSocketAsked = null;
         if (appSocket === ws && authToken) reopenAppSocket();
@@ -11719,7 +11825,7 @@ function askAppSocket(ws) {
 function reopenAppSocket() {
     appSocketRetries = 1;
     appSocketWoken = true;
-    connectAppSocket();
+    tryAppSocket();
 }
 
 // What tells the page that it wakes. A network that comes back does so for every page behind it at the same moment:
@@ -11746,6 +11852,11 @@ setInterval(() => {
     appSocketClockAt = Date.now();
     if (slept > (document.visibilityState === 'visible' ? APP_SOCKET_CLOCK_MS : APP_SOCKET_SLEPT_MS)) wakeAppSocket();
 }, APP_SOCKET_CLOCK_MS);
+// A page that is shown asks now and then. One that waits for its next try leaves it to its time: that is what keeps
+// the pages of a server that restarted from coming back together.
+setInterval(() => {
+    if (document.visibilityState === 'visible' && appSocketReconnectTimer === null) wakeAppSocket();
+}, APP_SOCKET_ASK_MS);
 
 // What a catch-up frame fetches again (appSocketCatchUpSoon): what a lost notification frame would have
 // refreshed. The bell and the page that shows (static/js/follow.js); the notice banners, which check again;

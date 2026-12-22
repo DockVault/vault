@@ -140,8 +140,10 @@ class Socket:
     """One connection to the application's /ws/monitor, over ASGI. ``sent`` holds the frames the server sent (parsed),
     ``closed`` the close code once the server closed it."""
 
-    def __init__(self, app, person: Person, client=("198.51.100.77", 1234)):
+    def __init__(self, app, person: Person, client=("198.51.100.77", 1234), late=0.0, **names):
         self.app, self.person, self.client = app, person, client
+        # How long after its accept the first message comes, and what the page adds to it: line, replaces.
+        self.late, self.names = late, names
         self.sent = []
         self.closed = None
         self.accepted = False
@@ -155,8 +157,12 @@ class Socket:
 
     async def open(self):
         await self._inbox.put({"type": "websocket.connect"})
-        await self._inbox.put({"type": "websocket.receive",
-                               "text": json.dumps({"type": "auth", "token": self.person.token})})
+        first = {"type": "websocket.receive",
+                 "text": json.dumps({"type": "auth", "token": self.person.token, **self.names})}
+        if self.late:
+            asyncio.get_running_loop().call_later(self.late, self._inbox.put_nowait, first)
+        else:
+            await self._inbox.put(first)
         scope = {"type": "websocket", "asgi": {"version": "3.0"}, "http_version": "1.1",
                  "path": "/ws/monitor", "raw_path": b"/ws/monitor", "query_string": b"", "root_path": "",
                  "scheme": "ws", "server": ("localhost", 80), "client": self.client,

@@ -582,7 +582,12 @@ message, so its messages are bounded too (`app/core/websocket_guard.py`):
 - one account holds at most ten live sockets per server process (each of its temporary credentials
   has ten of its own, and all of its temporary credentials together at most twenty;
   `app/core/monitor_feed.py`). A socket past its number is told why and closed with code 4429, and
-  the page tries again after a minute;
+  the page tries again after a minute. A page that opens a new line because the old one gives no
+  answer names the old one in its first message (at most eight, each a random name the page gave it):
+  the server closes that one first and the new one takes its place in the ten, so a slow network
+  does not use up an account's ten with lines that nobody hears any more;
+- a socket that sends no first message is closed after 15 seconds, and a page in front of somebody
+  asks once every 30 seconds whether its line still stands: one short message and one short answer;
 - all the live sockets of a server process share one Redis subscription, on one connection of its own
   (the server's Redis commands never share it), read by one task on the event loop with no thread
   (`app/core/live_feed.py`, `database.live_feed_redis`). Each socket is sent its own frames from a

@@ -36,12 +36,18 @@ hub; Redis publishes to every subscriber, so no process needs to know another's 
   close code of its own (CLOSE_SESSION_ENDED), after which its page signs out at once. The
   Activity right of a socket that still has it is asked again at the same tick, once for each account, after those
   closes; a right that cannot be asked is no right, for that account only.
+- A page whose line gave no answer makes another before it lets the first go (static/js/app.js), and names the ones it
+  leaves (each socket's own random id, known to its page alone). Those of them that are still held here, for the same
+  account, end before the new one joins (take_over), so no frame reaches a page twice; the place of one of them in the
+  account's number goes to the new one, so a page that came back from a dead network is not turned away for its own
+  dead lines.
 - A socket's token closes it at the token's end: a timer on the loop, and each check by the wall clock (the loop's
   clock does not count a host's sleep).
 """
 import asyncio
 import json
 import random
+import re
 import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -87,9 +93,19 @@ DOWN = "down"                 # failed or dropped, to be made again
 SESSION_ENDED = "session"
 TOKEN_ENDED = "token"
 BEHIND = "behind"
+REPLACED = "replaced"
 LEFT = "left"
 
+# How a page names a socket, and how many of its earlier ones it may name with a new one.
+_LINE = re.compile(r"[0-9a-f]{32}")
+LINES_NAMED = 8
+
 _END = object()
+
+
+def line_of(value):
+    """A socket's name as its page gave it, or None for anything else."""
+    return value if isinstance(value, str) and _LINE.fullmatch(value) else None
 
 
 class _Silent(Exception):
@@ -99,7 +115,7 @@ class _Silent(Exception):
 class Member:
     """One open socket as its process's hub holds it. The socket's own task sends what next_frame() gives it."""
 
-    def __init__(self, websocket, viewer, claims, refused_outside):
+    def __init__(self, websocket, viewer, claims, refused_outside, line=None, place=None):
         self.websocket = websocket
         self.viewer = viewer
         self.claims = claims
@@ -108,6 +124,10 @@ class Member:
         self.refused_outside = refused_outside
         self.frames = asyncio.Queue(QUEUE_FRAMES)
         self.why = None
+        # Its page's name for it, and its place in the account's number (monitor_feed.slot_key): None once a socket
+        # that replaced this one holds the place.
+        self.line = line
+        self.place = place
         # The task that sends this socket's frames: cancelled when the socket ends, even mid-send.
         self.sender = None
         # When the socket's token ends, by the wall clock (None: never), and the loop's timer set for it.
@@ -176,9 +196,10 @@ class Hub:
 
     # --- sockets ---------------------------------------------------------------------------------------------------
 
-    def join(self, websocket, viewer, *, session_token, user_id, is_temporary, refused_outside, ends_at=None):
+    def join(self, websocket, viewer, *, session_token, user_id, is_temporary, refused_outside, ends_at=None,
+             line=None, place=None):
         claims = {"sub": str(user_id), "session_token": session_token, "is_temporary": bool(is_temporary)}
-        member = Member(websocket, viewer, claims, refused_outside)
+        member = Member(websocket, viewer, claims, refused_outside, line_of(line), place)
         self._members[member] = True
         if member.receives:
             self._receiving[member] = True
@@ -192,6 +213,18 @@ class Hub:
             member.ends_at = float(ends_at)
             member.timer = self.loop.call_later(max(0.0, member.ends_at - time.time()), member.end, TOKEN_ENDED)
         return member
+
+    def take_over(self, lines, place) -> bool:
+        """End the sockets of ``place`` that a page names as the ones its new socket replaces. True: the new one has the
+        place of one of them, which is not given back; any other's is, by its own end."""
+        named = {line_of(value) for value in lines[:LINES_NAMED]} - {None} if isinstance(lines, list) else set()
+        got = False
+        for member in list(self._members) if named else ():
+            if member.line in named and member.why is None and member.place is not None and member.place == place:
+                if not got:
+                    got, member.place = True, None
+                member.end(REPLACED)
+        return got
 
     def leave(self, member) -> None:
         if self._members.pop(member, None) is None:
@@ -495,6 +528,12 @@ def for_this_loop(**hooks) -> Hub:
     if hub is None:
         hub = _hubs[loop] = Hub(loop, **hooks)
     return hub
+
+
+def take_over(lines, place) -> bool:
+    """Hub.take_over for the running loop's hub, which there is none of before the first socket."""
+    hub = _hubs.get(asyncio.get_running_loop())
+    return hub is not None and hub.take_over(lines, place)
 
 
 def stats() -> dict:

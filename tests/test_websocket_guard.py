@@ -225,19 +225,21 @@ def test_a_socket_refused_for_too_many_connections_waits_a_minute_and_nothing_op
     app_js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     assert f"const APP_SOCKET_REFUSED_CLOSE = {SOCKET_REFUSED_CLOSE};" in app_js
     connect = _js_function(app_js, "function connectAppSocket() {")
-    onclose = connect.split("ws.onclose = (event) => {", 1)[1].split("};", 1)[0]
+    opened = _js_function(app_js, "function openAppSocket() {")
+    onclose = opened.split("ws.onclose = (event) => {", 1)[1].split("\n    };", 1)[0]
     assert "scheduleAppSocketReconnect(!!event && event.code === APP_SOCKET_REFUSED_CLOSE);" in onclose
-    assert onclose.index("if (appSocket !== ws) return;") < onclose.index("scheduleAppSocketReconnect(")
+    assert "const counts = () => ws === appSocket || ws === appSocketNext;" in opened
+    assert onclose.index("if (!counts()) return;") < onclose.index("scheduleAppSocketReconnect(")
     reconnect = _js_function(app_js, "function scheduleAppSocketReconnect(refused) {")
     assert "appSocketRefused = refused === true;" in reconnect
     timer = reconnect.split("setTimeout(() => {", 1)[1]
-    assert timer.index("appSocketRefused = false;") < timer.index("connectAppSocket();")
+    assert timer.index("appSocketRefused = false;") < timer.index("tryAppSocket();")
     # Navigation (ensureAppSocket) does not open it while the minute runs, nor while any other wait runs; signing
     # out, or a direct connect at sign-in, clears the wait.
     ensure = _js_function(app_js, "function ensureAppSocket() {")
     assert ensure.lstrip().startswith("if (!authToken || appSocketRefused || appSocketReconnectTimer !== null) return;")
     assert "appSocketRefused = false;" in _js_function(app_js, "function closeAppSocket() {")
-    assert "appSocketRefused = false;" in connect.split("const protocol", 1)[0]
+    assert connect.index("appSocketRefused = false;") < connect.index("openAppSocket();")
     # The only other call (a socket that could not be made) schedules the backed-off retry.
     calls = [c.split(")", 1)[0] for c in app_js.split("scheduleAppSocketReconnect(")[1:]]
     assert sorted(calls) == sorted(["refused", "", "!!event && event.code === APP_SOCKET_REFUSED_CLOSE"]), calls
@@ -364,11 +366,12 @@ def test_the_server_options_are_small_messages_without_compression():
 
 
 def test_the_largest_sign_in_message_the_page_sends_fits_twice_over():
-    """The page signs in with {"type": "auth", "session": <the session's id>} (static/js/app.js
-    connectAppSocket: the token is in the cookie, which the socket's handshake carries); another client sends
+    """The page signs in with {"type": "auth", "session": <the session's id>} and the names of this socket and of the
+    ones it replaces (static/js/app.js openAppSocket: the token is in the cookie, which the socket's handshake
+    carries); another client sends
     {"type": "auth", "token": ...}, and the largest token carries the longest username a sign-in accepts and every
     claim a sign-in adds. The page's one other message is the ping with which it asks whether the line still answers
-    (askAppSocket)."""
+    (pingAppSocket)."""
     set_bare_api_env()
     import secrets
     import uuid
@@ -378,11 +381,14 @@ def test_the_largest_sign_in_message_the_page_sends_fits_twice_over():
                                  "amr": ["pwd", "recovery"], "mfa_at": 4_102_444_800})
     message = json.dumps({"type": "auth", "token": token})
     assert 2 * len(message.encode()) <= wg.WS_MESSAGE_LIMIT <= 8 * KiB, len(message)
-    page = json.dumps({"type": "auth", "session": "0" * 32})
-    assert len(page.encode()) < len(message.encode())
+    from app.core.live_feed import LINES_NAMED
+    page = json.dumps({"type": "auth", "session": "0" * 32, "line": "0" * 32, "replaces": ["0" * 32] * LINES_NAMED})
+    assert 2 * len(page.encode()) <= wg.WS_MESSAGE_LIMIT
     app_js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     assert app_js.count("ws.send(") == 2
-    assert "ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken) }))" in app_js
+    assert ("ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken), line, replaces: appSocketsLeft }))"
+            in app_js)
+    assert f"const APP_SOCKET_LEFT_MOST = {LINES_NAMED};" in app_js, "the server reads as many names as the page sends"
     assert "ws.send(JSON.stringify({ type: 'ping' }))" in app_js
 
 

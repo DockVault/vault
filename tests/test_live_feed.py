@@ -12,7 +12,8 @@ when the guarantee breaks:
   seconds and one check; the check is one statement whatever the number of sockets;
 - a socket whose client reads too slowly is closed and delays no other; the event loop stays responsive with 500
   sockets, and the loop's default thread pool is not used per socket;
-- the subscription survives Redis going away and comes back; a socket opened while it is away is refused as before.
+- the subscription survives Redis going away and comes back; a socket opened while it is away is refused as before;
+- a page's new socket takes the place of its earlier ones, which end first, and nobody else's.
 """
 import asyncio
 import json
@@ -29,7 +30,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 import app.api.api_server as S  # noqa: E402
-from app.core import admin_access, database, live_feed, socket_frames  # noqa: E402
+from app.core import admin_access, database, live_feed, monitor_feed, socket_frames  # noqa: E402
 from app.core import websocket_guard as wg  # noqa: E402
 from app.services import auth_service  # noqa: E402
 from _live_socket_harness import LoopLag, Sessions, Socket, leave_all, open_all  # noqa: E402
@@ -215,6 +216,132 @@ async def until(condition, timeout=10.0, step=0.01):
 
 def owners(socket):
     return [f["event"]["owner_user_id"] for f in socket.frames("event")]
+
+
+# --------------------------------------------------------------------------- a page's new socket and its earlier ones
+
+def _line(n):
+    return f"{n:032x}"
+
+
+async def _joins(world, person, **names):
+    """One more socket of ``person``: it, once the server has answered it and it has joined (or was refused)."""
+    before = live_feed.stats()["open"]
+    socket = await Socket(S.app, person, **names).open()
+    await asyncio.wait_for(socket.connected.wait(), 30)
+    if socket.closed is None:
+        named = len(names.get("line", "")) == 32
+        assert await until(lambda: any(m.line == names["line"] for m in getattr(world.hub(), "_members", ()))
+                           if named else live_feed.stats()["open"] == before + 1)
+    return socket
+
+
+@pytest.fixture
+def slots(monkeypatch):
+    fresh = monitor_feed.SocketSlots()
+    monkeypatch.setattr(monitor_feed, "SOCKET_SLOTS", fresh)
+    return fresh
+
+
+def test_a_page_that_comes_back_from_a_dead_network_is_not_turned_away_for_its_own_dead_line(world, slots):
+    """Ten tabs of one account, whose network went without a word: the server holds all ten. Each comes back with a new
+    socket that names its old one; that one ends, and no tab waits a minute for its turn."""
+    ana, quinn = world.sessions.people(2)
+    place = monitor_feed.slot_key(ana.user_id)
+
+    async def scenario():
+        others = await world.open([quinn])
+        old = []
+        for n in range(monitor_feed.SOCKETS_PER_ACCOUNT):
+            old.append(await _joins(world, ana, line=_line(n), replaces=[]))
+        assert slots.held(place) == 10
+        unnamed = await _joins(world, ana)
+        assert unnamed.closed == monitor_feed.SOCKET_REFUSED_CLOSE, "the account's number is full"
+        new = []
+        for n in range(monitor_feed.SOCKETS_PER_ACCOUNT):
+            new.append(await _joins(world, ana, line=_line(100 + n), replaces=[_line(n)]))
+        assert [s.closed for s in new] == [None] * 10
+        assert await until(lambda: all(s.closed == live_feed.CLOSE_NORMAL for s in old)), [s.closed for s in old]
+        assert slots.held(place) == 10, "the places went over: none was given back, none taken twice"
+        world.broker.publish(EVENTS, nudge(ana))
+        assert await until(lambda: all(len(s.frames("event")) == 1 for s in new))
+        assert all(s.frames("event") == [] for s in old), "nothing reaches a page twice"
+        await leave_all(new + others)
+        assert slots.held(place) == 0
+        assert world.hub().stats()["open"] == 0
+
+    world.run(scenario)
+
+
+def test_a_page_names_every_line_the_server_may_still_hold_and_one_place_is_enough(world, slots):
+    ana = world.sessions.person()
+    place = monitor_feed.slot_key(ana.user_id)
+
+    async def scenario():
+        old = [await _joins(world, ana, line=_line(n)) for n in range(1, 4)]
+        assert slots.held(place) == 3
+        new = await _joins(world, ana, line=_line(9), replaces=[_line(7), _line(1), _line(2)])
+        assert await until(lambda: old[0].closed is not None and old[1].closed is not None)
+        assert old[2].closed is None and new.closed is None
+        assert await until(lambda: slots.held(place) == 2), slots.held(place)
+        await leave_all([old[2], new])
+        assert slots.held(place) == 0
+
+    world.run(scenario)
+
+
+@pytest.mark.parametrize("replaces", [
+    None, "0" * 32, 7, {"a": 1}, [_line(5)],
+    [None, 3, ["x"], {}, "", "0" * 31, "G" * 32, "0" * 31 + "1\n"],
+])
+def test_names_that_name_nothing_end_nothing(world, slots, replaces):
+    ana = world.sessions.person()
+
+    async def scenario():
+        old = await _joins(world, ana, line=_line(1))
+        odd = await _joins(world, ana, line="not a name", replaces=[])
+        new = await _joins(world, ana, line=_line(2), replaces=replaces)
+        await asyncio.sleep(0.05)
+        assert [s.closed for s in (old, odd, new)] == [None] * 3
+        assert [m.line for m in world.hub()._members] == [_line(1), None, _line(2)]
+        assert slots.held(monitor_feed.slot_key(ana.user_id)) == 3
+        await leave_all([old, odd, new])
+
+    world.run(scenario)
+
+
+def test_nobody_ends_the_socket_of_another_account_or_of_another_kind_of_session(world, slots):
+    ana, quinn = world.sessions.people(2)
+    guest = world.sessions.temporary(ana)
+
+    async def scenario():
+        hers = await _joins(world, ana, line=_line(1))
+        guests = await _joins(world, guest, line=_line(2))
+        named = [_line(1), _line(2)]
+        others = [await _joins(world, quinn, line=_line(3), replaces=named),
+                  await _joins(world, guest, line=_line(4), replaces=[_line(1)])]
+        await asyncio.sleep(0.05)
+        assert [s.closed for s in (hers, guests, *others)] == [None] * 4
+        own = await _joins(world, guest, line=_line(5), replaces=named)
+        assert await until(lambda: guests.closed is not None)
+        assert hers.closed is None and own.closed is None
+        await leave_all([hers, own, *others])
+        assert slots._held == {}
+
+    world.run(scenario)
+
+
+def test_a_first_message_that_takes_seconds_over_a_slow_network_is_waited_for(world, slots):
+    """The page can only say whose it is once it has heard that it was accepted: a whole round trip later."""
+    ana = world.sessions.person()
+
+    async def scenario():
+        await world.open([ana])
+        slow = await _joins(world, ana, late=5.4, line=_line(1))
+        assert slow.closed is None and slow.errors() == []
+
+    world.run(scenario)
+    assert monitor_feed.AUTH_WAIT_SECONDS == 15.0
 
 
 # --------------------------------------------------------------------------- many sockets, one connection

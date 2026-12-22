@@ -15,6 +15,10 @@ SOCKETS_PER_ACCOUNT = 10
 TEMPORARY_SOCKETS_PER_ACCOUNT = 20
 _TEMPORARY_TOTAL = "temporary-credentials-of:"
 
+# How long a socket just accepted may take to say whose it is. The page can only send that once it has heard that it was
+# accepted, so it arrives a whole round trip later, which on a slow network takes seconds.
+AUTH_WAIT_SECONDS = 15.0
+
 # The close code of a socket past that number (a private-use code): the web app tries again after a minute.
 SOCKET_REFUSED_CLOSE = 4429
 # What a socket past that number is told before it is closed.
