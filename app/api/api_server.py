@@ -6837,6 +6837,9 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
             _audit_accept_failure(db, prefix, client_ip, reason="email_required")
             raise HTTPException(status_code=400, detail="An email address is required.")
         if body_email:
+            # One invitation has a few tries at an address, counted before anything is said of it and whatever it is:
+            # an address refused here and not counted would go on being refused in words when a taken one no longer is.
+            _count_address_try(f"invitation:{inv.id}")
             # ASCII-only, same as self-signup (uniform across all three account-creation surfaces):
             # a unicode IDN domain would otherwise slip the ASCII/punycode allow/deny gate.
             if not signup_email_is_ascii(body_email):
@@ -6888,13 +6891,10 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
             db.query(User.id).filter(User.username == account_username).first() is not None:
         _audit_accept_failure(db, prefix, client_ip, reason="username_taken")
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
-    # An address in use is refused in the words of any address not taken here, and one invitation has a few tries at an
-    # address, counted before it is looked up and whatever it is.
-    if not inv.email and acct_email:
-        _count_address_try(f"invitation:{inv.id}")
-        if email_in_use(db, acct_email):
-            _audit_accept_failure(db, prefix, client_ip, reason="email_in_use")
-            raise HTTPException(status_code=400, detail=INVITED_ADDRESS_REFUSED)
+    # An address in use is refused in the words of any address not taken here (its try is counted at (d)).
+    if not inv.email and acct_email and email_in_use(db, acct_email):
+        _audit_accept_failure(db, prefix, client_ip, reason="email_in_use")
+        raise HTTPException(status_code=400, detail=INVITED_ADDRESS_REFUSED)
     try:
         role = RoleEnum(inv.role)
     except ValueError:
@@ -13138,8 +13138,11 @@ async def request_email_change(
             verify_password, body.current_password, user.password_hash):
         raise HTTPException(status_code=400, detail="Your current password is required and must be correct.")
     # The step-up an administrator may ask for this change, as at PATCH /users/me: asked whatever the address, and
-    # before a code is minted, so no code exists that was not stepped up for.
-    _enforce_step_up(db, current_user, request, "account.change_email")
+    # before a code is minted, so no code exists that was not stepped up for. A request that brings no proof is told
+    # so here and counts nothing; a proof brought is spent only once the limit below has let the request through.
+    proof_brought = bool(request.headers.get("X-Second-Factor"))
+    if not proof_brought:
+        _enforce_step_up(db, current_user, request, "account.change_email")
     # Cap the outbound-email request per user — the code lands in a requester-chosen inbox.
     allowed, _, reset = _rl.check_rate_limit(identifier=str(user.id), limit=3, window=300,
                                              prefix="email_change_code")
@@ -13148,6 +13151,8 @@ async def request_email_change(
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                             detail="Too many email-change requests; please wait a few minutes.",
                             headers={"Retry-After": str(retry_after_seconds(reset, 300))})
+    if proof_brought:
+        _enforce_step_up(db, current_user, request, "account.change_email")
     new_email = normalize_email(body.new_email)
     # A one-time code bound to (email_change, this user, the new address), whatever the address: minting one ends any
     # earlier code, so one minted only for a free address would show, by an earlier code still working, that this one
@@ -13322,7 +13327,9 @@ async def confirm_email_change(
     if not result.ok or not result.destination:
         raise HTTPException(status_code=400, detail="That code is invalid or has expired.")
     new_email = result.destination
-    # Re-check uniqueness at apply time — the address may have been taken since the request.
+    # Re-check uniqueness at apply time — the address may have been taken since the request. The database's own index
+    # refuses it below too, but not everywhere: a deployment that already held one address in two spellings runs
+    # without that index (app/core/email_identity.py), and there this look is the only one.
     if email_in_use(db, new_email, exclude_user_id=user.id):
         raise HTTPException(status_code=400, detail=OWN_ADDRESS_REFUSED)
     old_email = user.email

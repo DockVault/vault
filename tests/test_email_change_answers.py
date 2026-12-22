@@ -20,8 +20,9 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _async_run import run_coroutine  # noqa: E402
 from test_host_accounts import PASSWORD, _person, _rows, world  # noqa: E402,F401
-from test_account_places import _as, _audit_reasons, _quiet, _refused, _req  # noqa: E402
+from test_account_places import _as, _audit_reasons, _quiet, _raw, _refused, _req  # noqa: E402
 from test_answers_alike_whoever_exists import _accept, people  # noqa: E402,F401
 from test_deployment_profile import _get, _put, _save, _stored, deployment  # noqa: E402,F401
 
@@ -126,6 +127,7 @@ def direct(people, monkeypatch):
         return True, 0, 0
     monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", limit)
     monkeypatch.setattr(security, "verify_password", lambda given, stored: given == PASSWORD)
+    w.step_up = api._enforce_step_up
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
     monkeypatch.setattr(api.UserResponse, "model_validate", classmethod(lambda cls, user: {"email": user.email}))
     return w
@@ -258,7 +260,7 @@ def test_the_code_asks_for_the_step_up_a_direct_change_asks_for(coded, monkeypat
     w = coded
     asked = []
 
-    def step_up(db, user, request, action):
+    def step_up(db, user, request, action, **kw):
         asked.append(action)
         raise api.HTTPException(status_code=403, detail="step up")
     monkeypatch.setattr(api, "_enforce_step_up", step_up)
@@ -267,6 +269,43 @@ def test_the_code_asks_for_the_step_up_a_direct_change_asks_for(coded, monkeypat
     assert asked == ["account.change_email"] * 3 and w.minted == [] and w.later == [] and w.checked == []
     status, said = _refused(lambda: _change(w, w.bob, email="free@example.com"))
     assert status == 400 and "verification" in said and len(asked) == 3
+
+
+def test_too_many_requests_cost_nobody_a_second_factor(coded, monkeypatch):
+    """The limit is asked before the proof is spent, and only once there is one: a request without it is told to bring
+    it and counts nothing (otherwise each code would cost two of the three). Mutations: the proof spent before the
+    limit; the limit asked before the proof is asked for: caught."""
+    from app.core import second_factor
+    w = coded
+    w.asked, w.spent, w.open = [], [], True
+    monkeypatch.setattr(api, "_enforce_step_up", w.step_up)
+    monkeypatch.setattr(api, "_sf_requirement_for", lambda db, user, action: (
+        {"password": False, "otp": action == "account.change_email", "must_enroll": False}, True))
+    monkeypatch.setattr(api, "_sf_step_up_methods", lambda *a: ["totp"])
+    monkeypatch.setattr(api, "_current_session_hash", lambda request: "session")
+    monkeypatch.setattr(second_factor, "consume_step_up_receipt",
+                        lambda db, *, user, action, receipt, session_hash: w.spent.append(receipt) or
+                        receipt == "proof")
+
+    def limit(identifier, limit, window, prefix="rate_limit", fail_open=True, entry_id=None):
+        w.asked.append((prefix, limit, window))
+        return w.open, 0, 0
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", limit)
+
+    def ask(**headers):
+        request = _req()
+        request.headers.update({k.replace("_", "-"): v for k, v in headers.items()})
+        return _as(w, w.bob, api.request_email_change, request=request, body=api.EmailChangeRequest(
+            new_email="free@example.com", current_password=PASSWORD)).status_code
+    status, said = _refused(ask)
+    assert (status, said["reason"], w.asked, w.spent) == (403, "step_up_required", [], [])
+    w.open = False
+    assert _refused(lambda: ask(X_Second_Factor="proof"))[0] == 429
+    assert w.asked == [("email_change_code", 3, 300)] and w.spent == [] and w.minted == []
+    w.open = True
+    assert _refused(lambda: ask(X_Second_Factor="made up"))[0] == 403 and w.minted == []
+    assert ask(X_Second_Factor="proof") == 202
+    assert w.spent == ["made up", "proof"] and w.minted == ["free@example.com"]
 
 
 def test_a_mail_server_in_trouble_is_said_for_every_address(coded, monkeypatch):
@@ -327,10 +366,68 @@ def test_a_code_whose_address_was_taken_meanwhile_is_refused_in_the_same_words(d
     assert _rows(w, "users", username="bob")[0]["email"] == "bob@example.com"
 
 
+def test_the_look_before_the_write_finds_an_address_the_database_would_take_twice(direct, monkeypatch):
+    """Where two accounts already held one address in two spellings, the start cannot build the index that keeps
+    addresses apart in any case (app/core/email_identity.py): there only the look refuses it, and the database takes
+    "carol@" beside "Carol@". Mutation: the look left out at the confirmation: caught."""
+    w = direct
+    with w.factory() as db:
+        db.get(m.User, w.carol).email = "Carol@Example.com"
+        db.commit()
+    monkeypatch.setattr(otp_service, "verify", lambda db, **kw: SimpleNamespace(
+        ok=True, destination="carol@example.com"))
+    assert _refused(lambda: _as(w, w.bob, api.confirm_email_change, request=_req(),
+                                body=api.EmailChangeConfirm(code="c0de"))) == OWN
+    assert _rows(w, "users", username="bob")[0]["email"] == "bob@example.com"
+
+
+def test_ten_tries_at_a_code_and_no_more(coded, monkeypatch):
+    """Whatever the code's own three wrong tries say (a new code starts them again). Mutations: no limit at the
+    confirmation; another number: caught."""
+    w = coded
+    judged, tries = [], []
+
+    def limit(identifier, limit, window, prefix="rate_limit", fail_open=True, entry_id=None):
+        if prefix != "email_change_confirm":
+            return True, 0, 0
+        tries.append((identifier, window))
+        return len(tries) <= limit, 0, 0
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", limit)
+    monkeypatch.setattr(otp_service, "verify",
+                        lambda db, **kw: judged.append(kw["code"]) or SimpleNamespace(ok=False, destination=None))
+    answers = [_refused(lambda: _as(w, w.bob, api.confirm_email_change, request=_req(),
+                                    body=api.EmailChangeConfirm(code=str(n))))[0] for n in range(12)]
+    assert answers == [400] * 10 + [429] * 2 and judged == [str(n) for n in range(10)]
+    assert set(tries) == {(str(w.bob), 300)}
+
+
+@pytest.mark.parametrize("route", ["request", "confirm"])
+def test_a_temporary_credential_neither_asks_for_a_code_nor_uses_one(coded, monkeypatch, route):
+    """It acts for its owner within what it was given, and the owner's address is not part of that. Mutation: either
+    route's refusal left out: caught."""
+    w = coded
+    monkeypatch.setattr(otp_service, "verify", lambda db, **kw: SimpleNamespace(
+        ok=True, destination="free@example.com"))
+    call, body = {
+        "request": (api.request_email_change, api.EmailChangeRequest(new_email="free@example.com",
+                                                                     current_password=PASSWORD)),
+        "confirm": (api.confirm_email_change, api.EmailChangeConfirm(code="c0de"))}[route]
+
+    def go():
+        with w.factory() as db:
+            me = db.get(m.User, w.bob)
+            me._is_temp_session = True
+            return run_coroutine(_raw(call)(current_user=me, db=db, request=_req(), body=body))
+    assert _refused(go) == (403, "Temporary credentials cannot change account settings.")
+    assert w.minted == [] and _rows(w, "users", username="bob")[0]["email"] == "bob@example.com"
+
+
 # --------------------------------------------------------------------------- an invitation
 
 def test_an_invitations_typed_address_is_refused_in_one_set_of_words_with_a_few_tries(direct, monkeypatch):
-    """Mutations: a taken address said to be in use; tries not counted, or counted only for a taken one: caught."""
+    """Past the tries every address is answered alike too: a refused domain that was not counted would go on being
+    refused in words, and a taken address no longer, which tells the two apart. Mutations: a taken address said to be
+    in use; tries not counted, counted only for a taken one, or counted after the domain is judged: caught."""
     w = direct
     policy = {**api._account_policy(None), "signup_email_domain_mode": "denylist",
               "signup_email_domains": ["example.org"]}
@@ -341,10 +438,10 @@ def test_an_invitations_typed_address_is_refused_in_one_set_of_words_with_a_few_
     assert set(answers.values()) == {INVITED}, answers
     assert _audit_reasons(w, "account_invitation_accept_failed") == ["email_in_use", "email_domain", "email_non_ascii"]
     (inv,) = _rows(w, "account_invitations", username="erin")
-    assert w.tries == [(f"invitation:{inv['id']}", *api.ADDRESS_TRIES, False)]
-    w.left = 1
-    assert {_refused(lambda: _accept(w, made["token"], email))[0]
-            for email in ("carol@example.com", "erin@example.com")} == {429}
+    assert w.tries == [(f"invitation:{inv['id']}", *api.ADDRESS_TRIES, False)] * 3
+    w.left = 3
+    past = ("carol@example.com", "erin@example.org", "erin@ex\u00e4mple.com", "erin@example.com")
+    assert {_refused(lambda: _accept(w, made["token"], email))[0] for email in past} == {429}
     assert not _rows(w, "users", username="erin")
     w.left = 100
     assert _accept(w, made["token"], "erin@example.com") == {"ok": True, "username": "erin"}
