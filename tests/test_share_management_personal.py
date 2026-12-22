@@ -7,6 +7,9 @@ is not there, in the words a missing share gets; extending the same share answer
 routes answered 403 "Only the share's creator or an admin can manage it." while refusing the administrator. Elsewhere
 nothing changes: 403 with that sentence for a person who is neither, and the list for an administrator.
 
+A temporary administrator on a personal deployment is answered the same way although its power applies where it signs
+in: a share names who holds somebody's files, and is not its to end (app/core/run_admins.py rules_others_vaults).
+
 Extending a share answers anyone but its maker and an administrator who acts as one 404, on every deployment, in the
 same words: "Share not found.", as for a share that is not there. Before, it said "Not found.".
 """
@@ -72,7 +75,7 @@ def _deployment(monkeypatch, *, personal, admin_power):
     from app.core.config import settings
     monkeypatch.setattr(settings, "deployment_profile", "personal" if personal else "standard")
     from app.core import admin_power as power
-    for module in (S, power):       # extending asks it through app/core/run_admins.py rules_others_vaults
+    for module in (S, power):       # these routes ask it through app/core/run_admins.py rules_others_vaults
         monkeypatch.setattr(module, "acts_as_admin", lambda account: admin_power and S.holds_admin_role(account))
 
 
@@ -126,6 +129,32 @@ def test_on_a_personal_deployment_anyone_but_the_creator_is_answered_as_for_a_sh
     world["db"].expire_all()
     assert world["share"].status == "active"
     assert world["db"].query(m.ShareClaim).filter(m.ShareClaim.revoked.is_(True)).count() == 0
+
+
+def test_a_temporary_administrator_is_answered_so_too_where_its_power_applies(world, monkeypatch):
+    """With administrator power applying, as at the administration on demand: an administrator with an account of its
+    own sees who holds the share, and a temporary one is answered 404 by all three routes and by the extension. On a
+    standard deployment the temporary one manages it too. Mutation: acts_as_admin alone back in
+    _load_manageable_share: caught."""
+    _deployment(monkeypatch, personal=True, admin_power=True)
+    db, share_id = world["db"], world["share"].id
+    world["temporary"] = _user(db, "run-admin-0123456789abcdef0123", m.RoleEnum.ADMIN)
+    world["temporary"].admin_run_id = "0123456789abcdef0123456789abcdef"
+    db.commit()
+    said = _manage(world, "temporary", share_id)
+    assert said == {"claims": (404, NOT_THERE), "revoke": (404, NOT_THERE), "kick": (404, NOT_THERE)}, said
+    assert _extend(world, "temporary", share_id) == (404, NOT_THERE)
+    db.expire_all()
+    assert world["share"].status == "active"
+    assert db.query(m.ShareClaim).filter(m.ShareClaim.revoked.is_(True)).count() == 0
+
+    def holders(who):
+        listed = run_coroutine(inspect.unwrap(S.list_share_claims)(share_id=share_id, current_user=world[who], db=db,
+                                                                   page=None))
+        return [c["user_id"] for c in listed]
+    assert holders("root") == [str(world["pia"].id)]
+    _deployment(monkeypatch, personal=False, admin_power=True)
+    assert holders("temporary") == [str(world["pia"].id)]
 
 
 def test_on_a_personal_deployment_the_creator_still_manages_their_share(world, monkeypatch):

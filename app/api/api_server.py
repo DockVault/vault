@@ -11402,8 +11402,10 @@ async def get_temp_credential_password(
     # Same ownership + confinement guard as the sibling temp-cred mutations: a
     # non-admin may only read its own credential; a scoped temp session only those it
     # created. Defense-in-depth — retrieve_temp_password currently always returns None,
-    # but if that ever changes this endpoint must not become a cross-user password IDOR.
-    if not acts_as_admin(current_user) and temp_cred.user_id != current_user.id:
+    # but if that ever changes this endpoint must not become a cross-user password IDOR. Nor one for a temporary
+    # administrator on a personal deployment: such a password opens its owner's files.
+    from app.core import run_admins
+    if temp_cred.user_id != current_user.id and not run_admins.rules_others_vaults(current_user):
         raise HTTPException(status_code=403, detail="Access denied")
     _guard_temp_session_cred_mutation(current_user, temp_cred, 'view')
 
@@ -22964,17 +22966,19 @@ async def list_my_shares(
 
 
 def _load_manageable_share(db: Session, share_id, current_user: User) -> Share:
-    """Fetch a share the caller may MANAGE (revoke / kick): the creator or a global admin. A temp
-    session can never manage a share. Raises the mapped HTTPException on any failure (fail-closed).
-    On a personal deployment nobody but its creator manages a share where administrator power does not apply
-    (an administrator acts as a person at the web address): anyone else is answered as for a share that is not
-    there, 404, as extending it answers them (extend_share), and never told that an administrator could."""
+    """Fetch a share the caller may MANAGE (list who holds it / revoke / kick): the creator or an administrator who
+    rules other people's vaults (run_admins.rules_others_vaults, so not a temporary one on a personal deployment). A
+    temp session can never manage a share. Raises the mapped HTTPException on any failure (fail-closed).
+    On a personal deployment anyone else (an administrator too where their power does not apply, at the web address)
+    is answered as for a share that is not there, 404, as extending it answers them (extend_share), and never told
+    that an administrator could."""
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="A temporary session cannot manage shares.")
     share = db.query(Share).filter(Share.id == share_id).first()
     if not share:
         raise HTTPException(status_code=404, detail="Share not found.")
-    if share.creator_id != current_user.id and not acts_as_admin(current_user):
+    from app.core import run_admins
+    if share.creator_id != current_user.id and not run_admins.rules_others_vaults(current_user):
         from app.core import deployment_profile
         if deployment_profile.is_personal():
             raise HTTPException(status_code=404, detail="Share not found.")

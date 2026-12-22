@@ -226,17 +226,63 @@ def test_no_rule_that_admits_an_administrator_to_a_vault_admits_it(personal):
     assert says(personal.temporary) == [True] * 6
 
 
-def test_no_check_of_a_vault_asks_for_an_administrator_past_the_rule():
-    """The places above ask run_admins.rules_others_vaults, never the administrator's power alone: a new one that
-    compares a vault's owner "or an administrator" with acts_as_admin is found here."""
-    import re
+# Where the application asks "the person whose it is, or an administrator" with the administrator's power alone, so a
+# temporary administrator on a personal deployment too, and why nothing of a person's content comes of it.
+ITS_OWN_OR_ANY_ADMINISTRATORS = {
+    "deactivate_temp_credential": "ends a sign-in",
+    "deactivate_temp_credential_by_id": "ends a sign-in",
+    "delete_temp_credential": "ends a sign-in",
+    "delete_temp_credential_by_id": "ends a sign-in",
+    "terminate_temp_credential_sessions": "ends a sign-in",
+    "_device_for_account_or_404": "suspends or revokes a device: ends its sign-ins",
+    "get_user": "one account's row, without what it is not shown",
+    "get_user_detail": "one account's row, without what it is not shown",
+    "get_user_storage": "how much an account holds",
+    "get_user_plan": "how much an account may hold",
+    "get_user_activity": "the audit log's rows of one account, without names",
+    "list_user_temp_credentials": "how many sign-ins an account made, without the words written on them",
+}
+
+
+def _or_an_administrator(source: str):
+    """The functions of ``source`` that ask "is this theirs, or do they act as an administrator" in one condition:
+    acts_as_admin joined by "and" or "or" with a comparison of ids (an owner's, a creator's, a sender's, an
+    uploader's: any of them)."""
+    import ast
+    tree = ast.parse(source)
+
+    def calls_it(node):
+        return any(isinstance(c, ast.Call) and str(getattr(c.func, "id", getattr(c.func, "attr", ""))).endswith(
+            "acts_as_admin") for c in ast.walk(node))
+
+    def compares_ids(node):
+        return any(isinstance(c, ast.Compare) and any(
+            str(getattr(side, "id", getattr(side, "attr", ""))).lower().endswith("id")
+            for side in ast.walk(c) if isinstance(side, (ast.Name, ast.Attribute))) for c in ast.walk(node))
+
+    def walk(node, function):
+        for child in ast.iter_child_nodes(node):
+            name = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else function
+            if isinstance(child, ast.BoolOp) and calls_it(child) and compares_ids(child):
+                yield name
+            yield from walk(child, name)
+    return set(walk(tree, "?"))
+
+
+def test_no_check_of_somebody_elses_thing_asks_for_an_administrator_past_the_rule():
+    """The places above ask run_admins.rules_others_vaults, never the administrator's power alone. A new one that
+    compares whose something is (its owner, creator, sender or uploader) "or an administrator" with acts_as_admin is
+    found here, until somebody says why it opens nothing (ITS_OWN_OR_ANY_ADMINISTRATORS)."""
     root = Path(api.__file__).resolve().parent.parent
-    found = []
+    found = set()
     for path in sorted(root.rglob("*.py")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if re.search(r"owner_id.*(?:==|!=).*\b(?:or|and)\b.*acts_as_admin\(", line):
-                found.append(f"{path.relative_to(root.parent).as_posix()}:{number} {line.strip()}")
-    assert found == [], found
+        found |= _or_an_administrator(path.read_text(encoding="utf-8"))
+    assert found == set(ITS_OWN_OR_ANY_ADMINISTRATORS)
+    # The finder itself: each way of asking it, and none where no one's id is compared.
+    for line in ("vault.owner_id == user.id or acts_as_admin(user)", "not acts_as_admin(me) and note.sender_id != me.id",
+                 "str(f.uploaded_by_id) != str(me.id) and not power.acts_as_admin(me)"):
+        assert _or_an_administrator(f"def here(user, me, f):\n    return {line}\n") == {"here"}, line
+    assert _or_an_administrator("def here(me):\n    return acts_as_admin(me) and may(me)\n") == set()
 
 
 def test_a_department_that_opens_a_vault_takes_nobody_from_it(personal, monkeypatch):
