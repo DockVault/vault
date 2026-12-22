@@ -11520,6 +11520,9 @@ const APP_SOCKET_RETRY_MAX_MS = 60000;
 const APP_SOCKET_STEADY_MS = 30000;
 let appSocketRetries = 0;     // tries in a row since the socket last stayed open (or since sign-in)
 let appSocketOpenedAt = 0;    // when the current socket opened (0: it has not)
+let appSocketTriedAt = 0;     // when the current socket was made
+let appSocketAsked = null;    // the wait for an answer to "are you there" (wakeAppSocket), or null
+let appSocketWoken = false;   // the next open follows a wake: what was missed is fetched at once, not spread out
 
 // How long try number ``retries`` (0 for the first) waits, given a random number in [0, 1): half to all of the
 // first wait doubled ``retries`` times, never more than APP_SOCKET_RETRY_MAX_MS.
@@ -11547,7 +11550,8 @@ function setAppSocketState(state) {
 function appSocketSignedIn() {
     appSocketOpenedAt = Date.now();
     setAppSocketState('open');
-    if (appSocketRetries > 0) appSocketCatchUpSoon();
+    if (appSocketRetries > 0) appSocketCatchUpSoon(appSocketWoken);
+    appSocketWoken = false;
 }
 
 // Schedule at most ONE pending reconnect. Any newer schedule (or a direct connect) cancels the prior
@@ -11572,16 +11576,26 @@ function scheduleAppSocketReconnect(refused) {
 // closed in the same way. Either way the page fetches again what such frames would have refreshed
 // (appSocketCatchUp), once, at a random moment within APP_SOCKET_CATCH_UP_SPREAD_MS, so the tabs of one server do
 // not all ask at the same moment (the bell polls every minute anyway). Frames and opens that come while it waits
-// add nothing; a sign-out cancels it.
+// add nothing; a sign-out cancels it. ``now``: the page woke (wakeAppSocket), which happens to one page and not to
+// every tab of the server, and somebody may be looking at it: fetched at once, one that waits already too.
 const APP_SOCKET_CATCH_UP_SPREAD_MS = 30000;
 let appSocketCatchUpTimer = null;
 
-function appSocketCatchUpSoon() {
-    if (appSocketCatchUpTimer !== null) return;
+function appSocketCatchUpSoon(now) {
+    if (appSocketCatchUpTimer !== null) {
+        if (!now) return;
+        clearTimeout(appSocketCatchUpTimer);
+    }
     appSocketCatchUpTimer = setTimeout(() => {
         appSocketCatchUpTimer = null;
         if (authToken) appSocketCatchUp();
-    }, Math.round(APP_SOCKET_CATCH_UP_SPREAD_MS * Math.random()));
+    }, now ? 0 : Math.round(APP_SOCKET_CATCH_UP_SPREAD_MS * Math.random()));
+}
+
+// The question whether the line lives (askAppSocket) is answered, or its socket is gone.
+function appSocketAnswered() {
+    clearTimeout(appSocketAsked);
+    appSocketAsked = null;
 }
 
 function connectAppSocket() {
@@ -11589,7 +11603,9 @@ function connectAppSocket() {
     clearTimeout(appSocketReconnectTimer);
     appSocketReconnectTimer = null;
     appSocketRefused = false;
+    appSocketAnswered();
     if (appSocket) appSocket.close();
+    appSocketTriedAt = Date.now();
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws/monitor`;
@@ -11612,6 +11628,7 @@ function connectAppSocket() {
             if (authToken) ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken) }));
         };
         ws.onmessage = (event) => {
+            if (appSocket === ws) appSocketAnswered();   // whatever it says, the line lives
             try {
                 const frame = JSON.parse(event.data);
                 if (frame && frame.type === 'connected') {
@@ -11630,6 +11647,7 @@ function connectAppSocket() {
             // A stale close from a socket already replaced must not re-arm the reconnect (it would
             // tear down the healthy replacement 5s later).
             if (appSocket !== ws) return;
+            appSocketAnswered();
             setAppSocketState('closed');
             // A socket that stayed open a while starts the waits again from the shortest.
             if (appSocketOpenedAt && Date.now() - appSocketOpenedAt >= APP_SOCKET_STEADY_MS) appSocketRetries = 0;
@@ -11728,6 +11746,8 @@ function closeAppSocket() {
     appSocketOpenedAt = 0;
     clearTimeout(appSocketCatchUpTimer);
     appSocketCatchUpTimer = null;
+    appSocketAnswered();
+    appSocketWoken = false;
     if (appSocket) {
         const ws = appSocket;
         appSocket = null;          // first, so its onclose does not schedule a reconnect
@@ -11759,6 +11779,75 @@ function ensureAppSocket() {
         connectAppSocket();
     }
 }
+
+// The page wakes: its tab is shown again, the network is back or another one, the page comes back from the browser's
+// memory, or the computer slept. A line that is down connects at once, whatever wait is running; a try begun before
+// that can hang on a network that is gone, so one older than APP_SOCKET_TRY_MS is begun again. A line that looks open
+// is asked whether it is: any frame within APP_SOCKET_ANSWER_MS says so (every server answers a ping), and without one
+// it is made anew. What was missed is then fetched at once.
+//
+// The waits after a server that restarted stay random (appSocketRetryDelay): nothing here follows from what the server
+// does, so a thousand pages waiting for it wake one by one, as their people come back to them. Wakes one after the
+// other (a tab shown, hidden and shown) open a line at most every APP_SOCKET_WAKE_MS, and a server that turned the page
+// away for its number of tabs is not asked before its minute is over.
+const APP_SOCKET_WAKE_MS = 2000;
+const APP_SOCKET_ANSWER_MS = 4000;
+const APP_SOCKET_TRY_MS = 5000;
+
+function wakeAppSocket() {
+    if (!authToken || appSocketRefused) return;
+    const ws = appSocket;
+    const since = Date.now() - appSocketTriedAt;
+    if (ws && appSocketOpenedAt && ws.readyState === WebSocket.OPEN) {
+        askAppSocket(ws);
+        return;
+    }
+    const trying = ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN);
+    if (since >= 0 && since < (trying ? APP_SOCKET_TRY_MS : APP_SOCKET_WAKE_MS)) return;
+    reopenAppSocket();
+}
+
+function askAppSocket(ws) {
+    if (appSocketAsked !== null) return;
+    try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) { /* its close event follows */ }
+    appSocketAsked = setTimeout(() => {
+        appSocketAsked = null;
+        if (appSocket === ws && authToken) reopenAppSocket();
+    }, APP_SOCKET_ANSWER_MS);
+}
+
+// Opened now. Should it fail (the network of a computer that just woke takes a moment), the tries start again from the
+// shortest wait. The count is not 0, so the open catches up on what was missed.
+function reopenAppSocket() {
+    appSocketRetries = 1;
+    appSocketWoken = true;
+    connectAppSocket();
+}
+
+// What tells the page that it wakes. A network that comes back does so for every page behind it at the same moment:
+// the page somebody looks at connects at once, one nobody sees within a few seconds.
+const APP_SOCKET_HIDDEN_SPREAD_MS = 5000;
+const APP_SOCKET_CLOCK_MS = 10000;
+const APP_SOCKET_SLEPT_MS = 90000;    // more than a browser delays the timers of a hidden page (a minute)
+
+function wakeAppSocketForTheNetwork() {
+    if (document.visibilityState === 'visible') wakeAppSocket();
+    else setTimeout(wakeAppSocket, Math.round(APP_SOCKET_HIDDEN_SPREAD_MS * Math.random()));
+}
+
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wakeAppSocket(); });
+window.addEventListener('pageshow', (event) => { if (event.persisted && !_pageEnded) wakeAppSocket(); });
+window.addEventListener('online', wakeAppSocketForTheNetwork);
+if (navigator.connection && typeof navigator.connection.addEventListener === 'function') {
+    navigator.connection.addEventListener('change', wakeAppSocketForTheNetwork);
+}
+// A computer that sleeps with the vault on its screen tells the page nothing: the clock has jumped when it wakes.
+let appSocketClockAt = Date.now();
+setInterval(() => {
+    const slept = Date.now() - appSocketClockAt - APP_SOCKET_CLOCK_MS;
+    appSocketClockAt = Date.now();
+    if (slept > (document.visibilityState === 'visible' ? APP_SOCKET_CLOCK_MS : APP_SOCKET_SLEPT_MS)) wakeAppSocket();
+}, APP_SOCKET_CLOCK_MS);
 
 // What a catch-up frame fetches again (appSocketCatchUpSoon): what a lost notification frame would have
 // refreshed. The bell and the page that shows (static/js/follow.js); the notice banners, which check again;

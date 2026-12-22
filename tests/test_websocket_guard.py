@@ -364,10 +364,11 @@ def test_the_server_options_are_small_messages_without_compression():
 
 
 def test_the_largest_sign_in_message_the_page_sends_fits_twice_over():
-    """The page's one message is {"type": "auth", "session": <the session's id>} (static/js/app.js
+    """The page signs in with {"type": "auth", "session": <the session's id>} (static/js/app.js
     connectAppSocket: the token is in the cookie, which the socket's handshake carries); another client sends
     {"type": "auth", "token": ...}, and the largest token carries the longest username a sign-in accepts and every
-    claim a sign-in adds."""
+    claim a sign-in adds. The page's one other message is the ping with which it asks whether the line still answers
+    (askAppSocket)."""
     set_bare_api_env()
     import secrets
     import uuid
@@ -380,8 +381,9 @@ def test_the_largest_sign_in_message_the_page_sends_fits_twice_over():
     page = json.dumps({"type": "auth", "session": "0" * 32})
     assert len(page.encode()) < len(message.encode())
     app_js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    assert app_js.count("ws.send(") == 1
+    assert app_js.count("ws.send(") == 2
     assert "ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken) }))" in app_js
+    assert "ws.send(JSON.stringify({ type: 'ping' }))" in app_js
 
 
 def _calls(path, name):
