@@ -1,0 +1,39 @@
+/* The account menu (static/js/account-menu.js), over both skins. The skins draw the menu's box, its rows and the
+   pickers; here is how its parts share the height, and the Appearance panel. */
+
+/* The header and Appearance stay, the list of items scrolls when the window is too short for them all. The menu
+   itself does not clip, so the panel can stand beside it. */
+.profile-menu.active .profile-dropdown { display: flex; flex-direction: column; }
+.profile-dropdown { overflow: visible; }
+.profile-dropdown-header, .appearance { flex: 0 0 auto; }
+.profile-dropdown-items { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+
+.appearance { position: relative; }
+.appearance-chevron { width: 14px; height: 14px; margin-left: auto; transform: rotate(90deg); }
+#appearance-btn[aria-expanded="true"] { background: var(--hover-overlay); color: var(--text-primary); }
+.profile-dropdown-item { font-family: inherit; }
+.profile-dropdown-item:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--brand-secondary); }
+
+.appearance-panel {
+    position: absolute; top: 0; right: calc(100% + 6px); width: 264px;
+    max-height: calc(100vh - var(--navbar-height) - 6.5rem);
+    max-height: calc(100dvh - var(--navbar-height) - 6.5rem);
+    overflow-y: auto; overscroll-behavior: contain;
+    padding: var(--space-xs) 0 var(--space-sm);
+    background: var(--surface-0); border: 1px solid var(--line, var(--surface-3));
+    border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+}
+/* The eight backgrounds in one line. */
+.appearance-panel .accent-swatches { gap: .4rem; }
+
+@media (max-width: 860px) {
+    /* No room beside the menu: the panel opens under its row, and the whole menu scrolls. */
+    .profile-dropdown { min-width: 260px; overflow-y: auto; overscroll-behavior: contain; }
+    .profile-dropdown-items { flex: 0 0 auto; overflow: visible; }
+    .appearance-panel {
+        position: static; width: auto; max-height: none; overflow: visible;
+        background: var(--surface-1); border-width: 1px 0; border-radius: 0; box-shadow: none;
+    }
+    .appearance-chevron { transform: none; }
+    #appearance-btn[aria-expanded="true"] .appearance-chevron { transform: rotate(180deg); }
+}

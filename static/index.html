@@ -42,8 +42,10 @@
     <link rel="stylesheet" href="/static/css/calls.css?v=20261221a" integrity="sha384-5IAf7Fvu984EJqjchy2mKVCmFq+lYsXzakvyu+7lQET8V6sbThIael6/syuWuh9i">
     <link rel="stylesheet" href="/static/css/group_calls.css?v=20261221a" integrity="sha384-wltYUQht652i+Fr18SMZbljVo4O7n7oN01QhrEXSlWj1x7xb3TItp2bcs9S0B1/M">
     <link rel="stylesheet" href="/static/css/search.css?v=20261221a" integrity="sha384-rw4K87Qg1W8pOBOkdjS72E1naWdxjH+XyBlY8HrBMZY5CPqCmqv3vJZy/3/XecJH">
+    <!-- The account menu (static/js/account-menu.js). -->
+    <link rel="stylesheet" href="/static/css/account-menu.css?v=20261222a" integrity="sha384-mdf1UBsi6N1hlGrZJhxciQQaRLfou1sNt9ILR3OHyW6dVp1v08uvDfGek/zwDDPR">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
-    <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-J5zVyomDvi9yOSgyj9aQqDWWbLd2/q+WE25pDvMJnQEJKg/jC32FSHNt/lhVM6pU">
+    <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-K5PKjcb3jI3CHmZoitoTVkOy1omR5dWwDTi7CxSPYrqaY80nPzuhgGLfg2vigK+y">
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
     <!-- Auth boot: picks the first-paint screen from whether a session token is
          cached, so an expired/logged-out load never flashes the app shell, and stops
@@ -119,6 +121,7 @@
         <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
         <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
         <symbol id="i-filter" viewBox="0 0 24 24"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></symbol>
+        <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h9M19 6h1M4 12h1M11 12h9M4 18h7M17 18h3"/><circle cx="16" cy="6" r="3"/><circle cx="8" cy="12" r="3"/><circle cx="14" cy="18" r="3"/></symbol>
         <symbol id="i-list" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></symbol>
         <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
         <symbol id="i-menu" viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></symbol>
@@ -343,7 +346,8 @@
                 </div>
 
                 <div class="profile-menu">
-                    <button id="profile-btn" class="profile-btn">
+                    <button id="profile-btn" class="profile-btn" type="button" aria-label="Account menu"
+                            aria-expanded="false" aria-controls="profile-dropdown">
                         <div class="profile-avatar" id="profile-avatar">AD</div>
                     </button>
                     <div id="profile-dropdown" class="profile-dropdown">
@@ -355,45 +359,57 @@
                             </div>
                         </div>
                         <div class="profile-dropdown-divider"></div>
-                        <div class="accent-picker">
-                            <span class="accent-picker-label">Accent color</span>
-                            <div class="accent-swatches" role="group" aria-label="Accent color">
-                                <button type="button" class="accent-swatch" data-accent="teal" style="background:#0f766e" aria-label="Teal" title="Teal"></button>
-                                <button type="button" class="accent-swatch" data-accent="indigo" style="background:#4f46e5" aria-label="Indigo" title="Indigo"></button>
-                                <button type="button" class="accent-swatch" data-accent="violet" style="background:#7c3aed" aria-label="Violet" title="Violet"></button>
-                                <button type="button" class="accent-swatch" data-accent="rose" style="background:#e11d48" aria-label="Rose" title="Rose"></button>
-                                <button type="button" class="accent-swatch" data-accent="orange" style="background:#ea580c" aria-label="Orange" title="Orange"></button>
-                                <button type="button" class="accent-swatch" data-accent="sky" style="background:#0284c7" aria-label="Sky" title="Sky"></button>
+                        <!-- How the page looks, folded away behind one row (static/js/account-menu.js): a panel beside
+                             the menu, or under its row on a phone. theme.js and tables.js own the choices. -->
+                        <div class="appearance">
+                            <button class="profile-dropdown-item" id="appearance-btn" type="button"
+                                    aria-expanded="false" aria-controls="appearance-panel">
+                                <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg>
+                                <span>Appearance</span>
+                                <svg class="icon appearance-chevron" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+                            </button>
+                            <div id="appearance-panel" class="appearance-panel" role="group" aria-label="Appearance" hidden>
+                                <div class="accent-picker">
+                                    <span class="accent-picker-label">Accent color</span>
+                                    <div class="accent-swatches" role="group" aria-label="Accent color">
+                                        <button type="button" class="accent-swatch" data-accent="teal" style="background:#0f766e" aria-label="Teal" title="Teal"></button>
+                                        <button type="button" class="accent-swatch" data-accent="indigo" style="background:#4f46e5" aria-label="Indigo" title="Indigo"></button>
+                                        <button type="button" class="accent-swatch" data-accent="violet" style="background:#7c3aed" aria-label="Violet" title="Violet"></button>
+                                        <button type="button" class="accent-swatch" data-accent="rose" style="background:#e11d48" aria-label="Rose" title="Rose"></button>
+                                        <button type="button" class="accent-swatch" data-accent="orange" style="background:#ea580c" aria-label="Orange" title="Orange"></button>
+                                        <button type="button" class="accent-swatch" data-accent="sky" style="background:#0284c7" aria-label="Sky" title="Sky"></button>
+                                    </div>
+                                </div>
+                                <div class="accent-picker">
+                                    <span class="accent-picker-label">Background</span>
+                                    <div class="accent-swatches" role="group" aria-label="Background color">
+                                        <button type="button" class="bg-swatch" data-bg="slate" style="background:#64748b" aria-label="Slate" title="Slate"></button>
+                                        <button type="button" class="bg-swatch" data-bg="graphite" style="background:#6b7280" aria-label="Graphite" title="Graphite"></button>
+                                        <button type="button" class="bg-swatch" data-bg="navy" style="background:#1e3a8a" aria-label="Navy" title="Navy"></button>
+                                        <button type="button" class="bg-swatch" data-bg="ocean" style="background:#3f7f8c" aria-label="Ocean" title="Ocean"></button>
+                                        <button type="button" class="bg-swatch" data-bg="forest" style="background:#4b7d5e" aria-label="Forest" title="Forest"></button>
+                                        <button type="button" class="bg-swatch" data-bg="warm" style="background:#a89a82" aria-label="Warm" title="Warm"></button>
+                                        <button type="button" class="bg-swatch" data-bg="ember" style="background:#a3624a" aria-label="Ember" title="Ember"></button>
+                                        <button type="button" class="bg-swatch" data-bg="plum" style="background:#7e6a96" aria-label="Plum" title="Plum"></button>
+                                    </div>
+                                </div>
+                                <div class="accent-picker ui-picker">
+                                    <span class="accent-picker-label">Interface</span>
+                                    <div class="ui-switch" role="group" aria-label="Interface style">
+                                        <button type="button" class="ui-choice" data-ui-choice="v1" title="The original interface">Classic</button>
+                                        <button type="button" class="ui-choice" data-ui-choice="v2" title="The new interface">Console</button>
+                                    </div>
+                                </div>
+                                <div class="accent-picker ui-picker">
+                                    <span class="accent-picker-label">Density</span>
+                                    <div class="ui-switch" role="group" aria-label="Table density">
+                                        <button type="button" class="ui-choice density-choice" data-density="comfortable" title="Roomier rows">Comfortable</button>
+                                        <button type="button" class="ui-choice density-choice" data-density="compact" title="More rows on the screen">Compact</button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
-                        <div class="accent-picker">
-                            <span class="accent-picker-label">Background</span>
-                            <div class="accent-swatches" role="group" aria-label="Background color">
-                                <button type="button" class="bg-swatch" data-bg="slate" style="background:#64748b" aria-label="Slate" title="Slate"></button>
-                                <button type="button" class="bg-swatch" data-bg="graphite" style="background:#6b7280" aria-label="Graphite" title="Graphite"></button>
-                                <button type="button" class="bg-swatch" data-bg="navy" style="background:#1e3a8a" aria-label="Navy" title="Navy"></button>
-                                <button type="button" class="bg-swatch" data-bg="ocean" style="background:#3f7f8c" aria-label="Ocean" title="Ocean"></button>
-                                <button type="button" class="bg-swatch" data-bg="forest" style="background:#4b7d5e" aria-label="Forest" title="Forest"></button>
-                                <button type="button" class="bg-swatch" data-bg="warm" style="background:#a89a82" aria-label="Warm" title="Warm"></button>
-                                <button type="button" class="bg-swatch" data-bg="ember" style="background:#a3624a" aria-label="Ember" title="Ember"></button>
-                                <button type="button" class="bg-swatch" data-bg="plum" style="background:#7e6a96" aria-label="Plum" title="Plum"></button>
-                            </div>
-                        </div>
-                        <div class="accent-picker ui-picker">
-                            <span class="accent-picker-label">Interface</span>
-                            <div class="ui-switch" role="group" aria-label="Interface style">
-                                <button type="button" class="ui-choice" data-ui-choice="v1" title="Classic — the original interface">Classic</button>
-                                <button type="button" class="ui-choice" data-ui-choice="v2" title="Console — the new enterprise interface">Console</button>
-                            </div>
-                        </div>
-                        <div class="accent-picker ui-picker">
-                            <span class="accent-picker-label">Density</span>
-                            <div class="ui-switch" role="group" aria-label="Table density">
-                                <button type="button" class="ui-choice density-choice" data-density="comfortable" title="Roomier rows">Comfortable</button>
-                                <button type="button" class="ui-choice density-choice" data-density="compact" title="More rows on the screen">Compact</button>
-                            </div>
-                        </div>
-                        <div class="profile-dropdown-divider"></div>
+                        <div class="profile-dropdown-items">
                         <button class="profile-dropdown-item" id="encryption-key-btn">
                             <svg class="icon"><use href="#i-key"/></svg>
                             <span>Encryption key</span>
@@ -446,6 +462,7 @@
                             <svg class="icon"><use href="#i-logout"/></svg>
                             <span>Logout</span>
                         </button>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -4737,6 +4754,7 @@
     <script src="/static/js/settings-menu.js?v=20261222a" integrity="sha384-ZMEiRbGYqDz467IynagW6m7MH+H4+qHdNMkmLAKLKxczCPaiivwasA8kZz8fYxU7"></script>
     <script src="/static/js/notice-banner.js?v=20261125a" integrity="sha384-Gwrp+h6U6MW6v1xH2Sv7QZRgVw93vTyahL2vae3U0S2uvqrM8Qlv+IOrJ13gCqxg"></script>
     <script src="/static/js/welcome-tour.js?v=20261213a" integrity="sha384-pCeOE8Dg3byUnzBunRLWt67Zz1G5CCH95B/xVt4vYG9ZG5H69VfrVfgeO7Sqt+nz"></script>
+    <script src="/static/js/account-menu.js?v=20261222a" integrity="sha384-fiKb04iSs40JFjZpMfvxAgJ6o2ZF+ccQpnhZwMqA5kg4j8acocirX4a6jTNyW0ci"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-2J/uXI9lGLTHbQnp7AYasPlKzG5xRMAqZLn9LwYUMkxbVGCr3VCVfB4+/LRlgFr/"></script>
     <script src="/static/js/compliance.js?v=20261222a" integrity="sha384-uVEHv/ar8RCy2ZPIAj3hwWDCNTSRoh82jL6cndGdTA9NUcfk6Z6PVThTffAtDgww"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-n+5oC6OIcsmybs2PsBN6jXJpUags+SCuB8dTlH+IW7xveMjl6SCXOUOfzCGs1GRe"></script>

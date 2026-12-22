@@ -15,6 +15,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from _account_menu import open_appearance
+
 pytestmark = pytest.mark.ui
 
 
@@ -80,13 +82,8 @@ def _skin_state(page: Page):
     )
 
 
-def _open_profile_dropdown(page: Page):
-    page.click("#profile-btn")
-    expect(page.locator(".profile-menu.active")).to_be_visible()
-
-
 def _switch_skin(page: Page, choice: str):
-    _open_profile_dropdown(page)
+    open_appearance(page)
     with page.expect_navigation(wait_until="load", timeout=15000):
         page.click(f'.ui-choice[data-ui-choice="{choice}"]')
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
@@ -99,7 +96,7 @@ def test_default_skin_is_console(logged_in: Page):
     assert st["v2disabled"] is False
     assert st["v1disabled"] is True
     # The switcher shows Console as selected.
-    _open_profile_dropdown(logged_in)
+    open_appearance(logged_in)
     expect(logged_in.locator('.ui-choice[data-ui-choice="v2"]')).to_have_class(
         re.compile(r"\bselected\b")
     )
@@ -121,7 +118,7 @@ def test_switch_to_classic_persists_and_back(logged_in: Page):
     assert st["ui"] is None and st["v1disabled"] is False
 
     # The switcher reflects the choice and can switch back to Console.
-    _open_profile_dropdown(page)
+    open_appearance(page)
     expect(page.locator('.ui-choice[data-ui-choice="v1"]')).to_have_class(
         re.compile(r"\bselected\b")
     )
@@ -164,7 +161,7 @@ def test_theme_accent_background_sync_from_server(page: Page, fresh_user):
     assert page.get_attribute("html", "data-theme") == "light"
     page.click("#theme-toggle")
     assert page.get_attribute("html", "data-theme") == "dark"
-    _open_profile_dropdown(page)
+    open_appearance(page)
     page.click('.accent-swatch[data-accent="indigo"]')
     page.click('.bg-swatch[data-bg="navy"]')
     assert page.get_attribute("html", "data-accent") == "indigo"
@@ -201,7 +198,7 @@ def test_console_keeps_theme_accent_and_background_axes(logged_in: Page):
     assert dark_bg != light_bg
 
     # Accent picker: choosing indigo re-tints the brand token.
-    _open_profile_dropdown(page)
+    open_appearance(page)
     page.click('.accent-swatch[data-accent="indigo"]')
     assert page.get_attribute("html", "data-accent") == "indigo"
     brand = page.evaluate(
@@ -276,7 +273,7 @@ def test_every_background_swatch_retints_the_page(logged_in: Page):
         page.click("#theme-toggle")
     assert page.get_attribute("html", "data-theme") == "dark"
 
-    _open_profile_dropdown(page)
+    open_appearance(page)
     names = page.eval_on_selector_all(
         ".bg-swatch[data-bg]", "els => els.map(e => e.getAttribute('data-bg'))"
     )
@@ -361,7 +358,7 @@ def test_selected_nav_item_picks_up_the_chosen_accent(logged_in: Page):
             }"""
         )
 
-    _open_profile_dropdown(page)
+    open_appearance(page)
     page.click('.accent-swatch[data-accent="teal"]')
     teal = active_nav_layer()
     assert teal and teal != "none", (

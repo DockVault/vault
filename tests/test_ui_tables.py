@@ -13,6 +13,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
+from _account_menu import open_appearance
 from _ui_hand_over import replaced
 from _users_ui import search_users
 
@@ -117,7 +118,7 @@ def test_the_density_switch_is_kept_for_the_account(page: Page, admin):
     try:
         _login(page, u["_username"], u["_password"])
         assert page.evaluate("() => document.documentElement.getAttribute('data-density')") is None
-        page.click("#profile-btn")
+        open_appearance(page)
         page.click('.density-choice[data-density="compact"]')
         assert page.evaluate("() => document.documentElement.getAttribute('data-density')") == "compact"
         page.wait_for_timeout(600)

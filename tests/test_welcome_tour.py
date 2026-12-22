@@ -614,11 +614,14 @@ def test_the_words_share_one_cell_and_the_account_menu_scrolls_in_a_short_window
     sizer = body(".wt-sizer")
     assert re.search(r"display:\s*grid", sizer) and re.search(r"visibility:\s*hidden", sizer)
     assert re.search(r"grid-area:\s*1\s*/\s*1", body(".wt-sizer > *"))
-    # The account menu, where the tour is offered again, scrolls when the window is shorter than it: at any width.
-    menu = [b for h, b in _top_level_rules(ROOT / "static" / "css" / "mobile.css") if h == ".profile-dropdown"]
-    assert len(menu) == 1
-    assert re.search(r"max-height:\s*calc\(100dvh - var\(--navbar-height\)", menu[0])
-    assert re.search(r"overflow-y:\s*auto", menu[0])
+    # The account menu, where the tour is offered again, is no taller than the window at any width, and its list of
+    # items scrolls when there is no room for all of them.
+    def rule(sheet, selector):
+        found = [b for h, b in _top_level_rules(ROOT / "static" / "css" / sheet) if h == selector]
+        assert len(found) == 1, (sheet, selector)
+        return found[0]
+    assert re.search(r"max-height:\s*calc\(100dvh - var\(--navbar-height\)", rule("mobile.css", ".profile-dropdown"))
+    assert re.search(r"overflow-y:\s*auto", rule("account-menu.css", ".profile-dropdown-items"))
 
 
 def test_on_a_short_screen_the_preview_gives_way_before_the_card_scrolls():

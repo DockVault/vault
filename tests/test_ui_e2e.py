@@ -11,6 +11,7 @@ import uuid
 
 import pytest
 from playwright.sync_api import Page, expect
+from _account_menu import open_appearance
 from _settings_ui import leave_settings, open_settings, show_advanced
 from _sf_helpers import confirm_a_credential_made_in_the_page
 from _ui_hand_over import expect_reason, replaced
@@ -505,14 +506,14 @@ def test_logout_returns_to_login(logged_in: Page):
 # --- June-16 appearance work: background palettes + centered empty states ----
 
 def test_background_palette_picker(logged_in: Page):
-    """The profile dropdown exposes the background palettes; choosing one sets
+    """Appearance in the account menu holds the background palettes; choosing one sets
     [data-bg] on <html> + marks it selected, and Slate (default) clears it.
 
     Membership of the set is owned by tests/test_ui_theme_palette.py, which
     holds the picker, both skins' CSS and the server allowlist to one list;
     this test pins the picker's own behaviour."""
     page = logged_in
-    page.click("#profile-btn")
+    open_appearance(page)
     swatches = page.locator(".bg-swatch[data-bg]")
     expect(swatches).to_have_count(8)
     expect(swatches.first).to_be_visible()
