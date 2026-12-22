@@ -13,9 +13,9 @@ export class VaultApiError extends Error {
         this.headers = response.headers;
         this.body = body;
         this.detail = detail;
-        // The vault names some refusals for programs: {"detail": {"reason": "...", "message": "..."}}.
-        this.reason = detail !== null && typeof detail === 'object' && typeof detail.reason === 'string'
-            ? detail.reason : null;
+        // The vault names some refusals for programs, beside the sentence or in its place: {"detail": "...", "reason":
+        // "..."} or {"detail": {"reason": "...", "message": "..."}}. Read in the order the web app reads them in.
+        this.reason = [body?.reason, detail?.reason].find(reason => typeof reason === 'string') ?? null;
     }
 }
 

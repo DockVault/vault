@@ -23,14 +23,22 @@ version of the vault writes one.
 
 The API's types are not kept in the repository. `packages/api/openapi.py` loads the app and writes the OpenAPI
 document of its routes, and `packages/api/build.mjs` makes the types from it at each build. A schema keyword the build
-does not know stops it. Where a route declares no shape for its answer, the type is `unknown`. A route that reads its
-body itself declares it for the document (`openapi_extra`); a test finds one that does not.
+does not know stops it. What the framework cannot see of a route:
+
+- An answer. Where a route declares no shape for it, the type is `unknown`. A route that declares one and builds an
+  answer itself may answer something else too, such as a sign-in that needs a second factor. It names its other answers
+  under `responses` (`app/api/answers.py`), and the test holds a list of these routes, each of them read.
+- A header it reads by itself: the receipt of a step-up, the proof of a key. `packages/api/headers.py` finds each in the
+  app's source and adds it to every route that reaches it. One it does not know stops the build.
+- A body it reads by itself. The route declares it for the document (`openapi_extra`); a test finds one that does not.
+
+`/ws/monitor`, the live monitor's WebSocket, is not in the document and so not in the package.
 
 `packages/<name>/dist` holds what is published. The source folder's `package.json` is private, so npm refuses to publish
 the folder by mistake.
 
     npm ci --ignore-scripts
-    npm run build          # needs Python with requirements.lock installed (PYTHON names another interpreter)
+    npm run build          # needs the whole git history, and Python with requirements.lock (PYTHON names another one)
     npm run typecheck
     python packages/run_vectors.py packages/crypto/dist/index.js
 
@@ -41,10 +49,11 @@ the folder by mistake.
   with its reason in the file: it is about the server's decompression.
 - `tests/test_ui_shared_packages.py` imports the built module in Chromium and reads the pinned vectors of every format.
 - `tests/test_shared_packages.py` compares the package with the served files line by line, the types with the module's
-  members, and the operations with the app's routes.
+  members, with the parameters of every method and with what the main methods answer, and the operations with the app's
+  routes, their headers and their answers.
 - `packages/types.check.mts` is compiled, never run: uses that must compile, and uses that must not. This needs
   TypeScript, so it runs with `npm run typecheck` and in the release workflow's `packages` job, not in the vault's own
-  test lanes.
+  test lanes. The examples of the two READMEs are in it.
 
 ## Versions
 
@@ -52,8 +61,17 @@ A package has the version of the vault it was built from, and is published with 
 alone. A release of a maintenance line publishes its packages under the npm tag `release-X.Y`, so `latest` stays with
 the highest version, as the image's tag does.
 
-Until 1.0 a new minor version (0.41 to 0.42) may change either package's interface, and a patch version (0.41.0 to
-0.41.1) does not. An app should pin the exact version, or `~0.41.0`, and never a range that admits the next minor.
+The promise covers what the packages themselves are: the exports of `@dockvault/crypto` that its types name, and
+`createVaultClient`, `call`, `raw` and `VaultApiError` of `@dockvault/api`. Until 1.0 a new minor version (0.41 to 0.42)
+may break them, and a patch version (0.41.0 to 0.41.1) does not.
+
+**It does not cover the operations.** They are the vault's: any version may change or remove one, or ask more of a
+request than before, and a patch does so where security needs it. Vault 0.33.2 did: from then on a change of a
+zero-knowledge vault's keys needs a proof in a header. The release notes name such a change, and the types of that
+version show it. No version of the package protects an app from it, because the vault it talks to is updated by somebody
+else.
+
+So pin the exact version of both packages, and take the new one when a vault release comes out.
 
 ### What counts as a breaking change
 
@@ -61,11 +79,11 @@ Until 1.0 a new minor version (0.41 to 0.42) may change either package's interfa
   error code that changes its meaning; a format that is no longer read. A member whose name starts with `_` is not
   part of the interface. A new export, a new optional argument and a new error code are not breaking, so an app must
   handle a code it does not know.
-- `@dockvault/api`: `createVaultClient`, `call`, `raw` or `VaultApiError` changing. The operations are the vault's:
-  one that is removed or takes something else is a change of the API, and appears in the types of the version that
-  made it.
+- `@dockvault/api`: `createVaultClient`, `call`, `raw` or `VaultApiError` changing what they take or answer. A changed
+  operation is not a breaking change of the package.
 
-Every breaking change is named in the release notes of its version, with what an app does instead.
+The release notes of a version name every breaking change of a package, and every operation that was removed, changed or
+asks for more, each with what an app does instead.
 
 ### Formats
 
@@ -80,9 +98,14 @@ app that writes to an older vault writes what that vault's own web app would hav
 
 The packages follow the vault's [supported versions](../../.github/SECURITY.md): until 1.0 only the newest release
 gets fixes, and a security fix in a package is a new release of the vault and of both packages. An app may talk to a
-vault older or newer than its package. It should read the vault's version, treat a 404 or a 405 for an operation as
-"this vault does not have it", and offer the update when it meets an `_UNSUPPORTED` code. An app built on these
-packages is responsible for shipping their security fixes to its users.
+vault older or newer than its package.
+
+It learns what that vault has from its version: `GET /version` answers it as `version` (`"0.41.0"`), without a sign-in.
+Compare it with the version that brought the operation. Do not read it from a status: a 404 is mostly about the thing
+asked for, and an older vault may answer 422 for an address it does not have. An app that meets a refusal it does not
+know, or an `_UNSUPPORTED` code, should offer its own update.
+
+An app built on these packages is responsible for shipping their security fixes to its users.
 
 ## Licence
 

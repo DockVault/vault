@@ -4,19 +4,16 @@ It needs Chromium and Node, and no deployment: the page and the module are answe
 of this machine, where a browser offers WebCrypto."""
 import base64
 import json
-import os
 import shutil
-import subprocess
-from pathlib import Path
 
 import pytest
 
+from _shared_packages import ROOT, package
 from browser_crypto_vectors import READ_PINNED_FORMATS, expected_readings, load_browser_vectors
 from crypto_reference_vectors import p384_private_pem
 
 pytestmark = [pytest.mark.ui, pytest.mark.crypto_compatibility]
 
-ROOT = Path(__file__).resolve().parent.parent
 VECTORS = ROOT / "tests" / "fixtures" / "crypto"
 ADDRESS = "http://localhost:9"
 
@@ -68,10 +65,7 @@ def built(tmp_path_factory):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is not installed")
-    out = tmp_path_factory.mktemp("crypto")
-    subprocess.run([node, str(ROOT / "packages" / "crypto" / "build.mjs")], check=True, timeout=60, cwd=out,
-                   env={**os.environ, "DOCKVAULT_PACKAGES_OUT": str(out)})
-    return (out / "crypto" / "index.js").read_text(encoding="utf-8")
+    return (package(node, "crypto", tmp_path_factory.mktemp("crypto")) / "index.js").read_text(encoding="utf-8")
 
 
 @pytest.fixture

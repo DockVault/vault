@@ -5,19 +5,23 @@ Both are built here from the sources as they stand. The crypto package holds the
 the tests the scripts are held to; the API package names every route of the app and sends what its types say; neither
 can be published from its source folder, and neither enters the image."""
 import ast
+import importlib.util
+import inspect
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
+from _shared_packages import ROOT, build, package
+
 pytestmark = pytest.mark.unit
 
-ROOT = Path(__file__).resolve().parent.parent
 PACKAGES = ROOT / "packages"
 SCRIPTS = ("crypto_suites.js", "crypto_providers.js", "ecc_crypto.js", "zk_key_checks.js", "zk_passphrase.js")
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
@@ -31,30 +35,18 @@ def node():
     return found
 
 
-def _build(node, name, out, *arguments, root=ROOT):
-    env = {**os.environ, "DOCKVAULT_PACKAGES_OUT": str(out), "PYTHON": sys.executable, "PYTHONDONTWRITEBYTECODE": "1"}
-    return subprocess.run([node, str(root / "packages" / name / "build.mjs"), *arguments],
-                          capture_output=True, text=True, encoding="utf-8", env=env, cwd=out, timeout=180)
-
-
 @pytest.fixture(scope="module")
 def crypto(node, tmp_path_factory):
-    out = tmp_path_factory.mktemp("crypto")
-    done = _build(node, "crypto", out)
-    assert done.returncode == 0, done.stderr
-    return out / "crypto"
+    return package(node, "crypto", tmp_path_factory.mktemp("crypto"))
 
 
 @pytest.fixture(scope="module")
 def api(node, tmp_path_factory):
-    out = tmp_path_factory.mktemp("api")
-    done = _build(node, "api", out)
-    assert done.returncode == 0, done.stderr
-    return out / "api"
+    return package(node, "api", tmp_path_factory.mktemp("api"))
 
 
-def _ask(node, mode, package):
-    done = subprocess.run([node, str(ROOT / "tests" / "js" / "packages_check.mjs"), mode, str(package / "index.js")],
+def _ask(node, mode, built):
+    done = subprocess.run([node, str(ROOT / "tests" / "js" / "packages_check.mjs"), mode, str(built / "index.js")],
                           capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
@@ -69,21 +61,40 @@ def _source(path):
 
 @pytest.mark.parametrize("name", ["crypto", "api"])
 def test_what_is_published_names_its_version_its_source_and_its_licence(request, name):
-    package = request.getfixturevalue(name)
-    manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    built = request.getfixturevalue(name)
+    manifest = json.loads((built / "package.json").read_text(encoding="utf-8"))
     assert manifest["name"] == f"@dockvault/{name}" and manifest["version"] == VERSION
     assert manifest["license"] == "Apache-2.0"
     # npm compares it with the repository of the workflow that publishes, letter for letter.
     assert manifest["repository"] == {"type": "git", "url": "git+https://github.com/DockVault/vault.git",
                                       "directory": f"packages/{name}"}
     assert manifest["publishConfig"] == {"access": "public"}
+    assert manifest["bugs"] == {"url": "https://github.com/DockVault/vault/issues"}
     assert not {"private", "scripts", "dependencies", "peerDependencies", "optionalDependencies"} & set(manifest)
     for file in (manifest["types"], *manifest["exports"]["."].values()):
-        assert (package / file).is_file(), file
-    assert sorted(p.name for p in package.iterdir()) == ["LICENSE", "NOTICE", "README.md", "index.d.ts", "index.js",
-                                                         "package.json"]
-    assert "Apache License" in (package / "LICENSE").read_text(encoding="utf-8")
-    assert "Copyright DockVault" in (package / "NOTICE").read_text(encoding="utf-8")
+        assert (built / file).is_file(), file
+    assert sorted(p.name for p in built.iterdir()) == ["LICENSE", "NOTICE", "README.md", "index.d.ts", "index.js",
+                                                       "package.json"]
+    assert "Apache License" in (built / "LICENSE").read_text(encoding="utf-8")
+    assert "Copyright DockVault" in (built / "NOTICE").read_text(encoding="utf-8")
+    # Both say where a vulnerability goes: the page bugs names is public.
+    assert "/.github/SECURITY.md" in (built / "README.md").read_text(encoding="utf-8")
+
+
+def test_the_release_tests_the_files_it_publishes(node, tmp_path, monkeypatch):
+    """It names the folder of the unpacked files, and a build of this moment must not take their place."""
+    monkeypatch.setenv("DOCKVAULT_PACKED", str(tmp_path / "packed"))
+    assert package(node, "crypto", tmp_path) == tmp_path / "packed" / "crypto"
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["crypto", "api"])
+def test_the_example_of_the_readme_is_compiled(name):
+    """It stands, line for line, in the file the compiler reads, so it is code an app can start from."""
+    example = re.search(r"^```js\n(.*?)^```$", _source(PACKAGES / name / "README.md"), re.M | re.S).group(1)
+    example = re.sub(r"^import .*\n+", "", example)
+    compiled = _source(PACKAGES / "types.check.mts")
+    assert "".join(f"    {line}" if line.strip() else line for line in example.splitlines(True)) in compiled
 
 
 @pytest.mark.parametrize("name", ["crypto", "api"])
@@ -131,7 +142,7 @@ def test_the_crypto_package_is_the_served_scripts_word_for_word(crypto):
     ("ecc_crypto.js", "require('./crypto_suites.js')", "require('./other.js')"),
     ("zk_passphrase.js", "'use strict';\n", "'use strict';\nconst other = require('./other.js');\n"),
 ])
-def test_a_script_that_loads_in_another_way_stops_the_build(node, tmp_path, name, old, new):
+def test_a_script_that_loads_in_another_way_stops_thebuild(node, tmp_path, name, old, new):
     """Rather than a package that finds half of its code missing at its first use."""
     for part in ("static/js", "packages/crypto"):
         (tmp_path / part).mkdir(parents=True)
@@ -143,12 +154,12 @@ def test_a_script_that_loads_in_another_way_stops_the_build(node, tmp_path, name
                     ignore=shutil.ignore_patterns("dist"))
     out = tmp_path / "out"
     out.mkdir()
-    assert _build(node, "crypto", out, root=tmp_path).returncode == 0
+    assert build(node, "crypto", out, root=tmp_path).returncode == 0
     script = tmp_path / "static" / "js" / name
     text = _source(script)
     assert text.count(old) >= 1
     script.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
-    done = _build(node, "crypto", out, root=tmp_path)
+    done = build(node, "crypto", out, root=tmp_path)
     assert done.returncode != 0 and name in done.stderr, done.stderr
 
 
@@ -168,6 +179,82 @@ def test_the_crypto_types_name_what_the_module_has(node, crypto):
         assert members(f"export const {name}:") == set(names[name]), name
     codes = types[types.index("export type CryptoErrorCode"):types.index("export const CODES")]
     assert set(re.findall(r"'(\w+)'", codes)) == set(names["CODES"])
+
+
+def _between(text, at, ends):
+    """``text`` from ``at`` to the first of ``ends`` outside every bracket, cut at its commas."""
+    parts, start, depth = [], at, 0
+    for i in range(at, len(text)):
+        if depth == 0 and text[i] in ends:
+            return [part for part in (*parts, text[start:i].strip()) if part], i
+        if text[i] in "([{<":
+            depth += 1
+        elif text[i] in ")]}" or text[i] == ">" and text[i - 1] != "=":
+            depth -= 1
+        elif text[i] == "," and depth == 0:
+            parts.append(text[start:i].strip())
+            start = i + 1
+    raise AssertionError(text[at:at + 80])
+
+
+def _bare(text):
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+
+
+def test_the_crypto_types_give_each_method_the_parameters_it_has(node, crypto):
+    """The compiler never reads the JavaScript, so two parameters that changed places would show nowhere: an app would
+    compile, and seal its data under the wrong thing or not at all."""
+    code = (crypto / "index.js").read_text(encoding="utf-8")
+    types = _bare((crypto / "index.d.ts").read_text(encoding="utf-8"))
+    names = _ask(node, "names", crypto)
+    looked = 0
+    function = r"\n *(?:async )?function {}\("
+    for owner, head in (("ECCCryptoLibrary", r"\n    (?:async )?{}\("), ("ZkKeyChecks", function),
+                        ("ZkPassphrase", function)):
+        declared = types[re.search(rf"^export (?:class|const) {owner}\b", types, re.M).start():]
+        for name in names[owner]:
+            found = [m.end() for m in re.finditer(head.format(re.escape(name)), code)]
+            if not found and name.isupper():
+                continue                    # a constant
+            assert len(found) == 1, f"{owner}.{name}: {len(found)} functions of this name"
+            taken = [part.split("=", 1) for part in _between(_bare(code[found[0]:found[0] + 900]), 0, ")")[0]]
+            typed = _between(declared, re.search(rf"\n    {name}\(", declared).end(), ")")[0]
+            typed = [re.match(r"(\w+)(\??)\s*:", part).groups() for part in typed]
+            # One the code takes apart where it takes it has no name there.
+            assert [part[0].strip() if "{" not in part[0] else other[0] for part, other in zip(taken, typed)] == [
+                one for one, _ in typed] and len(taken) == len(typed), f"{owner}.{name}"
+            assert not [one for part, (one, may) in zip(taken, typed) if len(part) == 2 and not may], (
+                f"{owner}.{name}: the code can do without it")
+            looked += 1
+    assert looked > 55
+
+
+def _kind(types, text):
+    """What tests/js/packages_check.mjs calls a value of the type ``text``."""
+    text = text.strip()
+    text = re.sub(r"^Promise<(.*)>$", r"\1", text, flags=re.S)
+    if text in ("string", "number", "boolean", "CryptoKey", "Blob", "ArrayBuffer", "Uint8Array"):
+        return text
+    if text.startswith("{"):
+        members, _ = _between(text[1:].replace(";", ","), 0, "}")
+        pairs = (re.split(r"\??:\s*", member, maxsplit=1) for member in members)
+        return {name: _kind(types, one) for name, one in pairs}
+    named = re.search(rf"^export (?:type {text} =|interface {text}) ", types, re.M)
+    assert named, f"the test does not know the type {text}"
+    return _kind(types, _between(types, named.end(), ";\n")[0][0]) if "type" in named.group(0) else _kind(
+        types, types[named.end():types.index("}", named.end()) + 1])
+
+
+def test_the_crypto_types_say_what_the_main_methods_answer(node, crypto):
+    types = _bare((crypto / "index.d.ts").read_text(encoding="utf-8"))
+    library = types[types.index("export class ECCCryptoLibrary"):]
+    kinds = _ask(node, "kinds", crypto)
+    # The type says no more than that it is an object.
+    assert set(kinds.pop("encryptPrivateKeyV1")) == {"v", "kdf", "iter", "cipher", "salt", "iv", "ct"}
+    for name, kind in kinds.items():
+        _, end = _between(library, library.index(f"\n    {name}(") + len(name) + 6, ")")
+        [answer], _ = _between(library, end + 2, ";")
+        assert _kind(types, answer) == kind, name
 
 
 def test_the_crypto_package_works_without_a_page_and_asks_no_server(node, crypto):
@@ -247,11 +334,155 @@ def test_a_route_that_reads_its_body_itself_still_declares_it():
         assert "requestBody" in paths[path][method.lower()], operation
 
 
+# Every route that says what it answers and builds an answer itself, which nothing compares with what it says. Each was
+# read: it answers what its type names, and nothing else. One that is not here is read first, and what it answers
+# beside its response_model goes to its `responses` (app/api/answers.py).
+BUILDS_ITS_ANSWER = {
+    "GET /api/user-management/users": 'Array<Schemas["UserListItem"]>',
+    "GET /api/user-management/users/{user_id}": 'Schemas["UserDetailResponse"]',
+    "PUT /api/user-management/users/{user_id}": 'Schemas["UserUpdateResponse"] | Schemas["UserUpdateHeldResponse"]',
+    "GET /api/user-management/users/{user_id}/activity": 'Array<Schemas["UserActivityItem"]>',
+    "GET /api/user-management/users/{user_id}/temp-credentials": 'Array<Schemas["TempCredentialListItem"]>',
+    "GET /groups/{group_id}": 'Schemas["GroupDetailAnswer"]',
+    "GET /users": 'Schemas["UsersAnswer"]',
+    "GET /users/me": 'Schemas["UserResponse"]',
+    "PATCH /users/{user_id}": 'Schemas["UserResponse"] | Schemas["UserWithHeldChanges"]',
+    "POST /auth/login": 'Schemas["SignInAnswer"]',
+    "POST /users/{user_id}/ssh-keys": 'Schemas["SSHKeyResponse"] | Schemas["HeldChange"]',
+}
+
+
+def _operations(api):
+    """The members of each operation of the package's types, as text."""
+    types = (api / "index.d.ts").read_text(encoding="utf-8")
+    types = types[types.index("export interface Operations"):]
+    return dict(re.findall(r'^    "([A-Z]+ /[^"]*)": \{\n(.*?)^    \};$', types, re.M | re.S))
+
+
+def test_a_route_that_builds_its_own_answer_names_every_shape_it_has(api):
+    """The types would promise one answer where the route has two: a list where a page comes, a key where the change is
+    still waiting, a session where a second factor is missing."""
+    from app.api.api_server import app
+    from _route_walk import served_routes
+
+    def builds(function):
+        called = {getattr(part.func, "id", getattr(part.func, "attr", "")) for part in ast.walk(
+            ast.parse(inspect.cleandoc("\n" + inspect.getsource(function)))) if isinstance(part, ast.Call)}
+        return bool(called & {"Response", "JSONResponse", "StreamingResponse", "FileResponse", "PlainTextResponse"})
+    found = {f"{method} {path}" for path, route in served_routes(app.routes)
+             if getattr(route, "response_model", None) is not None and builds(inspect.unwrap(route.endpoint))
+             for method in route.methods}
+    assert found == set(BUILDS_ITS_ANSWER)
+    operations = _operations(api)
+    for name, shape in {**BUILDS_ITS_ANSWER,
+                        "POST /auth/second-factor/verify": 'Schemas["SecondStepAnswer"]'}.items():
+        assert f"\n        response: {shape};\n" in "\n" + operations[name], name
+
+
+def test_the_answers_beside_a_routes_own_are_as_described():
+    """Nothing in the app makes them from these shapes, so each is compared with what the routes build."""
+    from app.api import answers, api_server
+    from app.core import paging
+    from app.services import sign_in
+
+    def built(function, holding):
+        """The keys of the one answer in ``function`` that has the key ``holding``, and those given to it later."""
+        tree = ast.parse(inspect.cleandoc("\n" + inspect.getsource(function)))
+        [first] = [keys for keys in ({key.value for key in part.keys if isinstance(key, ast.Constant)}
+                                     for part in ast.walk(tree) if isinstance(part, ast.Dict)) if holding in keys]
+        later = {part.slice.value for part in ast.walk(tree) if isinstance(part, ast.Subscript)
+                 and isinstance(part.ctx, ast.Store) and getattr(part.value, "id", "") == "body"}
+        return first, later
+
+    def fields(model):
+        needed = {name for name, field in model.model_fields.items() if field.is_required()}
+        return needed, set(model.model_fields) - needed
+    assert built(sign_in.begin_pending, "second_factor_required") == fields(answers.SignInStep)
+    assert built(api_server.second_factor_login_verify, "recovery_code_used") == fields(answers.SecondFactorAccepted)
+
+    now = datetime(2026, 10, 1, 9, 0)
+    change = SimpleNamespace(id="r", kind="reset_link", status="held", target_user_id="c", summary=None,
+                             requested_by_name="alice", requested_by_id="a", requested_at=now, expires_at=now)
+    last = SimpleNamespace(requested_by_id="b", requested_by_name="bob", applied_at=now)
+    held = api_server._held_body(SimpleNamespace(change=change, last=last), SimpleNamespace(username="carol"), "a")
+    assert answers.HeldChange.model_validate(held).model_dump() == held
+
+    page = paging.envelope("users", [], 0, paging.Page(0, 1))
+    assert set(page) == set(api_server.UsersPage.model_fields)
+    assert set(page) - {"users"} == set(api_server.GroupDetailPage.model_fields) - set(
+        api_server.GroupDetailResponse.model_fields)
+
+
+def test_the_headers_a_route_reads_by_itself_are_in_the_types(api, headers):
+    """The receipt of a step-up, the proof of a key: no route declares them, so an app would learn of them from the
+    refusal alone."""
+    from app.api.api_server import app
+    from _route_walk import served_routes
+    operations = _operations(api)
+
+    def naming(header):
+        return {name for name, members in operations.items() if f'"{header}"?: string' in members}
+    assert naming("x-zk-key-proof") == {"POST /vaults", *READS_ITS_BODY["ecc_router.py", "_raw_body"]}
+    activity = {f"{one}{end}" for end in ("/events", "/export") for one in ("GET /activity", "POST /activity")}
+    activity = (activity - {"POST /activity/events"}
+                | {"POST /activity/events/search", "GET /activity/events/{event_id}"})
+    assert naming("x-activity-unlock") == activity
+    assert naming("x-case-unlock") >= activity | {"GET /activity/summary", "POST /activity/summary/search"}
+    stepped_up = naming("x-second-factor")
+
+    def asks(function):
+        """Whether the route itself asks for a step-up: by the decorator, by its function, or by a check that
+        fixed_step_up.guard made (which carries its action). The build finds those that leave it to another function."""
+        names = (function.__globals__.get(name) for name in function.__code__.co_names)
+        return bool(re.search(r"@require_step_up\(|_enforce_step_up\(", inspect.getsource(function))
+                    or any(callable(one) and isinstance(getattr(one, "action", None), str) for one in names))
+    plain = {f"{method} {path}" for path, route in served_routes(app.routes)
+             if getattr(route, "include_in_schema", False) and asks(inspect.unwrap(route.endpoint))
+             for method in route.methods}
+    assert len(plain) > 70 and plain <= stepped_up, (len(plain), plain - stepped_up)
+    assert stepped_up < set(operations) and not stepped_up & {
+        "GET /vaults", "POST /auth/login", "GET /version", "POST /auth/second-factor/step-up"}
+    readme = (api / "README.md").read_text(encoding="utf-8")
+    assert not [name for name in headers.KNOWN if f"- `{name.lower()}`: " not in readme]
+    named = set(re.findall(r"`((?:GET|POST) /[^`]+)`", readme))
+    assert named and named <= set(operations), named - set(operations)
+
+
+@pytest.fixture(scope="module")
+def headers():
+    spec = importlib.util.spec_from_file_location("package_headers", PACKAGES / "api" / "headers.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("reads", [
+    'request.headers.get("X-One")', 'request.headers["X-One"]', "request.headers.get(NAME)",
+    "request.headers.get(names.NAME)", "request.headers.get(OTHER)", "names.of(request)", "of(request)",
+    "through(request)", "given()._of(request)", "at_hand._of(request)",
+])
+def test_a_header_is_found_however_the_app_reads_it(headers, tmp_path, reads):
+    app = tmp_path / "app" / "core"
+    app.mkdir(parents=True)
+    (tmp_path / "app" / "__init__.py").write_text("")
+    (app / "names.py").write_text('NAME = "X-One"\ndef of(request):\n    return request.headers.get(NAME)\n_of = of\n')
+    (tmp_path / "app" / "routes.py").write_text(
+        f'NAME = "X-One"\ndef route(request):\n    from app.core import names\n    return {reads}\n'
+        "def through(request):\n    from .core.names import NAME as OTHER, of\n    return of(request)\n"
+        "def given():\n    from app.core import names as answered\n    return answered\n"
+        "def other():\n    at_hand = given()\n"
+        'def without(request):\n    return request.headers.get("Range"), request.headers.get("X-Forwarded-For")\n')
+    found = headers.readers(tmp_path)
+    assert found["app.routes", "route"] == {"X-One"} and found["app.routes", "without"] == set()
+    with pytest.raises(SystemExit, match="X-One"):
+        headers.declare({"paths": {}}, None, tmp_path)
+
+
 def _types(node, tmp_path, schema=None, **operation):
     document = {"info": {"version": VERSION}, "components": {"schemas": {"One": schema or {"type": "string"}}},
                 "paths": {"/x/{id}": {"post": {"responses": {"200": {}}, **operation}}}}
     (tmp_path / "in.json").write_text(json.dumps(document), encoding="utf-8")
-    done = _build(node, "api", tmp_path, str(tmp_path / "in.json"))
+    done = build(node, "api", tmp_path, str(tmp_path / "in.json"))
     text = (tmp_path / "api" / "index.d.ts").read_text(encoding="utf-8") if done.returncode == 0 else ""
     return done, text
 
@@ -316,9 +547,9 @@ def test_a_schema_the_build_cannot_write_stops_it(node, tmp_path, schema, word):
     assert done.returncode != 0 and word in done.stderr
 
 
-def test_a_document_of_another_version_stops_the_build(node, tmp_path):
+def test_a_document_of_another_version_stops_thebuild(node, tmp_path):
     (tmp_path / "in.json").write_text(json.dumps({"info": {"version": "0.0.1"}, "paths": {}}), encoding="utf-8")
-    done = _build(node, "api", tmp_path, str(tmp_path / "in.json"))
+    done = build(node, "api", tmp_path, str(tmp_path / "in.json"))
     assert done.returncode != 0 and "0.0.1" in done.stderr
 
 
@@ -340,10 +571,12 @@ def test_what_the_client_sends_and_what_it_makes_of_the_answer(node, api):
     assert answers["error"] == {"name": "VaultApiError", "flag": True, "status": 403, "reason": "step-up",
                                 "operation": "GET /x", "detail": {"reason": "step-up", "message": "m"},
                                 "message": "GET /x: 403"}
-    assert answers["raw"] == 403, "raw answers whatever the status"
+    assert answers["named"] == ["zk-key-proof-required", "beside", None, None, None, None, None]
+    assert answers["raw"] == 428, "raw answers whatever the status"
     assert answers["cut"] == {"name": "SyntaxError", "flag": False}, "an answer cut short is not a whole one"
     assert answers["cutRefusal"] == {"name": "VaultApiError", "status": 502, "body": '{"deta'}
-    assert out["asIs"] == {"text": "a,b", "textType": None, "signal": True, "duplex": "half", "noDuplex": None}
+    assert out["asIs"] == {"text": "a,b", "textType": None, "signal": True, "duplex": "half", "noDuplex": None,
+                           "signed": True}, "a proof is made over exactly JSON.stringify(body)"
 
 
 def test_a_request_that_would_go_elsewhere_is_not_sent(node, api):

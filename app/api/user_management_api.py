@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, and_, or_
 from pydantic import BaseModel, EmailStr, Field
 
+from app.api.answers import HeldChanges
 from app.core.admin_power import acts_as_admin, holds_admin_role, is_admin_role
 from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
@@ -202,6 +203,14 @@ class UserDetailResponse(BaseModel):
     
     class Config:
         from_attributes = True
+
+class UserUpdateResponse(UserDetailResponse):
+    """The account after an update. ``promotion_password_reset`` where the update made it an administrator and took
+    back a password somebody else had set: {emailed, reset_link, expires_in_minutes}."""
+    promotion_password_reset: Dict[str, Any] = {}
+
+class UserUpdateHeldResponse(UserUpdateResponse, HeldChanges):
+    """The account as it now stands, and the changes that wait for another administrator."""
 
 class UserUpdateRequest(BaseModel):
     """User update request"""
@@ -621,7 +630,8 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
     _announce_lost_standing(db, lost, request)
 
 
-@router.put("/users/{user_id}", response_model=UserDetailResponse)
+@router.put("/users/{user_id}", response_model=UserDetailResponse,
+            responses={200: {"model": UserUpdateResponse}, 202: {"model": UserUpdateHeldResponse}})
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
 async def update_user(

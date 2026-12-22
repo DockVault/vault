@@ -6,7 +6,7 @@ Provides REST endpoints for user management, vault operations, and administratio
 Performance: Key endpoints support ETag-based conditional responses to reduce traffic.
 """
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 import asyncio
 import contextlib
 import hashlib
@@ -27,7 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, RootModel, field_validator
 import sqlalchemy
 from sqlalchemy.orm import Session
 import io
@@ -116,6 +116,7 @@ from app.core.endpoint_permissions import (
     validate_endpoint_permission_contract,
 )
 from app.core.temp_scope import require_vault_cap, scope_denials_as_filter
+from app.api.answers import HeldChange, HeldChanges, SecondFactorAccepted, SignInStep
 from app.api.user_management_api import router as user_management_router
 from app.core.paths import PROJECT_ROOT
 from app.core.response_hash_utils import handle_conditional_response, compute_response_hash, check_if_none_match, create_cached_response, create_not_modified_response
@@ -1491,6 +1492,30 @@ class SSHKeyResponse(BaseModel):
 LoginResponse.model_rebuild()
 
 
+# What some routes answer beside their response_model, for the OpenAPI document (app/api/answers.py).
+class SignInAnswer(RootModel[Union[LoginResponse, SignInStep]]):
+    """The session, or the step the sign-in still needs: ``access_token`` is null then."""
+
+
+class SecondStepAnswer(RootModel[Union[SecondFactorAccepted, SignInStep]]):
+    """The session, or in rare cases one more step."""
+
+
+class UsersPage(BaseModel):
+    users: List[UserResponse]
+    total: int
+    skip: int
+    limit: int
+
+
+class UsersAnswer(RootModel[Union[List[UserResponse], UsersPage]]):
+    """The whole list, or with ``limit`` a page of it."""
+
+
+class UserWithHeldChanges(UserResponse, HeldChanges):
+    """The account as it now stands, and the changes that wait for another administrator."""
+
+
 # --- Organizational groups (departments) -----------------------------------
 class GroupCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
@@ -1556,6 +1581,17 @@ class GroupDetailResponse(GroupResponse):
     children: List[GroupResponse] = []
     # How many single sign-on group mappings name this department: they are removed with it.
     sso_group_mappings: int = 0
+
+
+class GroupDetailPage(GroupDetailResponse):
+    """With ``limit``: a page of the members, of ``total``."""
+    total: int
+    skip: int
+    limit: int
+
+
+class GroupDetailAnswer(RootModel[Union[GroupDetailResponse, GroupDetailPage]]):
+    """The department with all its members, or with ``limit`` with a page of them."""
 
 
 class GroupMembersAdd(BaseModel):
@@ -10220,7 +10256,7 @@ class SecondFactorVerifyRequest(BaseModel):
     code: str = ""
 
 
-@app.post("/auth/second-factor/verify")
+@app.post("/auth/second-factor/verify", responses={200: {"model": SecondStepAnswer}})
 async def second_factor_login_verify(
     body: SecondFactorVerifyRequest,
     request: Request,
@@ -10566,7 +10602,7 @@ async def _login_stage_token(
     return credentials
 
 
-@app.post("/auth/login", response_model=LoginResponse)
+@app.post("/auth/login", response_model=LoginResponse, responses={200: {"model": SignInAnswer}})
 async def login(
     login_request: LoginRequest,
     request: Request,
@@ -12778,7 +12814,10 @@ def _users_order(sort, direction):
     return ([column.is_(None)] if sort in ("email", "created", "last_sign_in") else []) + order
 
 
-@app.get("/users", response_model=List[UserResponse])
+# The document's 200 names UsersAnswer; the list's own schema, which would stand beside that name, is taken out.
+@app.get("/users", response_model=List[UserResponse], responses={200: {"model": UsersAnswer}},
+         openapi_extra={"responses": {"200": {"content": {"application/json": {
+             "schema": {"type": None, "items": None, "title": None}}}}}})
 @require_endpoint_permission("USER_VIEW")
 async def list_users(
     current_user: User = Depends(require_interactive_admin),
@@ -15869,7 +15908,7 @@ async def get_user_plan(
     return account_limits.plan_of(db, user)
 
 
-@app.patch("/users/{user_id}", response_model=UserResponse)
+@app.patch("/users/{user_id}", response_model=UserResponse, responses={202: {"model": UserWithHeldChanges}})
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
 async def update_user(
@@ -16364,7 +16403,7 @@ async def list_ssh_keys(
     return [_ssh_key_response(k, owner) for k in keys]
 
 
-@app.post("/users/{user_id}/ssh-keys", response_model=SSHKeyResponse)
+@app.post("/users/{user_id}/ssh-keys", response_model=SSHKeyResponse, responses={202: {"model": HeldChange}})
 async def add_ssh_key(
     user_id: uuid.UUID,
     body: SSHKeyCreate,
@@ -17054,7 +17093,7 @@ async def create_group(
     return out
 
 
-@app.get("/groups/{group_id}", response_model=GroupDetailResponse)
+@app.get("/groups/{group_id}", response_model=GroupDetailResponse, responses={200: {"model": GroupDetailAnswer}})
 async def get_group(
     group_id: uuid.UUID,
     current_user: User = Depends(require_interactive_admin),

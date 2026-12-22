@@ -1,5 +1,5 @@
-// The types of @dockvault/crypto. Written by hand beside the code they describe (static/js of the vault); a test holds
-// them to the built module, name by name.
+// The types of @dockvault/crypto. Written by hand beside the code they describe (static/js of the vault). A test holds
+// them to the built module: every name, every method's parameters, and what the main methods answer.
 
 /** Base64 text, standard alphabet, padded. */
 export type Base64 = string;
@@ -121,7 +121,10 @@ export class ECCCryptoLibrary {
     calculateFingerprint(publicKey: CryptoKey): Promise<string>;
 
     // The private key under a passphrase, and the recovery kit.
+    // Both take any passphrase, an empty one too: ask ZkPassphrase.problem first.
+    /** Writes the format the web app writes, which every version of the vault reads. Use this one. */
     encryptPrivateKey(privateKeyPEM: Pem, password: string): Promise<LegacyPrivateKeyEnvelope>;
+    /** Writes the next format. The web app reads it and does not write it yet: do not write it before it does. */
     encryptPrivateKeyV1(privateKeyPEM: Pem, password: string): Promise<PrivateKeyEnvelope>;
     /** @deprecated The oldest format only; decryptPrivateEnvelope reads every one. */
     decryptPrivateKey(encryptedBase64: Base64, password: string, saltBase64: Base64, iterations?: number): Promise<Pem>;
@@ -297,6 +300,6 @@ export const ZkKeyChecks: {
 export const ZkPassphrase: {
     readonly MIN_LENGTH: number;
     /** Why a new passphrase is refused, as a sentence in English, or null when it is not. */
-    problem(passphrase: string, account?: { username?: string; email?: string }): string | null;
-    weakForUnlock(passphrase: string, account?: { username?: string; email?: string }): boolean;
+    problem(pass: string, account?: { username?: string; email?: string }): string | null;
+    weakForUnlock(pass: string, account?: { username?: string; email?: string }): boolean;
 };

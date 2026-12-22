@@ -24,6 +24,41 @@ const modes = {
         return Object.fromEntries(Object.entries(built).map(([name, value]) => [name, own(value).sort()]));
     },
 
+    /** What the main methods answer: the kind of a value, and of each member of an object. */
+    async kinds() {
+        const kind = value => {
+            if (value === null) return 'null';
+            if (Array.isArray(value)) return `Array<${value.length ? kind(value[0]) : ''}>`;
+            const made = Object.prototype.toString.call(value).slice(8, -1);
+            if (made !== 'Object') return typeof value === 'object' ? made : typeof value;
+            return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, kind(one)]));
+        };
+        const crypto = new built.ECCCryptoLibrary();
+        const vaultId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301', objectId = '7d444840-9dc0-41d1-b245-5ffdce74fad2';
+        const recipientUserId = '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d', dekEpoch = 1;
+        const { privateKey, publicKey } = await crypto.generateKeypair();
+        const dek = await crypto.generateVaultDEK();
+        const pem = await crypto.exportPrivateKeyPEM(privateKey);
+        const bytes = new TextEncoder().encode('hello'), context = { vaultId, objectId, dekEpoch };
+        const sealed = await crypto.encryptFileV2(bytes, dek, context);
+        return Object.fromEntries(await Promise.all(Object.entries({
+            generateKeypair: () => crypto.generateKeypair(),
+            exportPublicKeyPEM: () => crypto.exportPublicKeyPEM(publicKey),
+            calculateFingerprint: () => crypto.calculateFingerprint(publicKey),
+            encryptPrivateKey: () => crypto.encryptPrivateKey(pem, 'a passphrase'),
+            encryptPrivateKeyV1: () => crypto.encryptPrivateKeyV1(pem, 'a passphrase'),
+            wrapVaultDEKV2: () => crypto.wrapVaultDEKV2(dek, publicKey, { vaultId, recipientUserId, dekEpoch }),
+            encryptFile: () => crypto.encryptFile(bytes, dek),
+            encryptFileV2: () => sealed,
+            encryptBlobV2: () => crypto.encryptBlobV2(new Blob([bytes]), dek, context),
+            decryptFile: () => crypto.decryptFile(sealed.bytes, dek, context),
+            encryptName: () => crypto.encryptName('n', dek, vaultId, 'name', dekEpoch, objectId),
+            nameBlindIndex: () => crypto.nameBlindIndex('n', dek, vaultId, dekEpoch),
+            sealKeyProofKey: () => crypto.sealKeyProofKey(dek, vaultId, dekEpoch),
+            dekCheck: () => crypto.dekCheck(dek, vaultId, dekEpoch),
+        }).map(async ([name, run]) => [name, kind(await run())])));
+    },
+
     /** The library where no page is: it works, and a wrap that would need the server asks nobody. */
     async alone() {
         const asked = [];
@@ -81,6 +116,15 @@ const modes = {
             answers.error = { name: error.name, flag: error.isVaultApiError, status: error.status, reason: error.reason,
                 operation: error.operation, detail: error.detail, message: error.message };
         }
+        // The other place the vault names a refusal in, and refusals that have none.
+        const named = [];
+        for (const body of ['{"detail":"A sentence.","reason":"zk-key-proof-required"}',
+            '{"detail":{"reason":"inside"},"reason":"beside"}', '{"detail":{"reason":5},"reason":{}}',
+            '{"detail":"A sentence."}', '[]', 'null', '"text"']) {
+            next = () => new Response(body, { status: 428, headers: { 'content-type': 'application/json' } });
+            try { await client.call('GET /x'); } catch (error) { named.push(error.reason); }
+        }
+        answers.named = named;
         answers.raw = (await client.raw('GET /x')).status;
         next = () => new Response('{"ok":tr', { headers: { 'content-type': 'application/json' } });
         try { await client.call('GET /x'); } catch (error) {
@@ -97,8 +141,11 @@ const modes = {
         const stop = new AbortController();
         await seen.call('PUT /x', { body: 'a,b', signal: stop.signal });
         await seen.call('PUT /x', { body: new Blob(['x']).stream() });
+        const signed = { b: 1, a: 'é"/', none: undefined, list: [null, 1.50], when: new Date(0) };
+        await seen.call('POST /x', { body: signed });
         const asIs = { text: inits[0].body, textType: inits[0].headers.get('content-type'),
-            signal: inits[0].signal === stop.signal, duplex: inits[1].duplex, noDuplex: inits[0].duplex ?? null };
+            signal: inits[0].signal === stop.signal, duplex: inits[1].duplex, noDuplex: inits[0].duplex ?? null,
+            signed: inits[2].body === JSON.stringify(signed) };
         const bare = [];
         for (const end of ['?', '#']) {
             await built.createVaultClient({ baseUrl: `https://v.example/vault/${end}`,

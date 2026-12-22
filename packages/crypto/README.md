@@ -27,8 +27,13 @@ const opened = await crypto.unwrapVaultDEK(wrap.wrappedDEK, wrap.ephemeralPublic
   Those three report a later format as `CONTENT_INVALID`. `decryptFile` makes the check itself. A name of a later
   format gives `CONTENT_AUTH_FAILED`.
 - Before you write under a vault key someone gave you, check it with `ZkKeyChecks.writeVerdict`.
-- Members whose names start with `_` are not part of the package's interface.
+- Before you encrypt a private key, for an account or for a recovery kit, ask `ZkPassphrase.problem`: `null` means the
+  passphrase will do. The methods that encrypt take any passphrase, an empty one too.
+- The interface is what the types name. An `ECCCryptoLibrary` has more properties than that (its settings, and members
+  whose names start with `_`): do not read them and do not set them.
 - It needs WebCrypto: Node 22 or later, or a browser page served over HTTPS or from this machine.
+- If your `tsconfig.json` sets `lib`, it needs `"DOM"` in it, also in an app for Node: the types name `CryptoKey` and
+  `Blob`.
 - Build your app for ES2017 or later. Where a build turns `async` functions into generators, some failures reject with
   the platform's own error instead of a `CryptoError`.
 

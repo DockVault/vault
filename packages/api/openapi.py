@@ -3,7 +3,8 @@
     python packages/api/openapi.py <file>
 
 It imports the app, so it needs the vault's requirements installed, and no database. Nothing is kept in the repository:
-the routes are the one description of the API, and the document is made from them for each build.
+the routes are the one description of the API, and the document is made from them for each build. The framework does not
+see the headers a route reads by itself: headers.py finds them in the app's source and adds them.
 """
 import base64
 import json
@@ -23,7 +24,10 @@ FIXED = {"ENVIRONMENT": "production", "ADMIN_SURFACE": "combined", "DEPLOYMENT_P
 def document() -> dict:
     sys.path.insert(0, str(ROOT))
     from app.api.api_server import app
-    return app.openapi()
+    from headers import declare
+    made = json.loads(json.dumps(app.openapi()))
+    declare(made, app, ROOT)
+    return made
 
 
 def main(target: str) -> int:

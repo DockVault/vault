@@ -6,6 +6,9 @@
   "license": "Apache-2.0",
   "author": "DockVault",
   "homepage": "https://dockvault.io",
+  "bugs": {
+    "url": "https://github.com/DockVault/vault/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/DockVault/vault.git",
