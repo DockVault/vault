@@ -33,6 +33,10 @@ deployment's secret, and a different password shares it once in four thousand mi
 the window ends). An attempt that could not be checked (no memory for the hash at that moment) is counted and
 leaves no mark: the same password may be right. In the DB fallback there are no marks, and every wrong attempt
 counts. All of it is one call, ``wrong_password``.
+
+A REFUSAL THAT SAYS NOTHING OF THE PASSWORD (a temporary passcode that is off, expired or used up) is no wrong
+attempt and never counts as one. How often it was refused is still counted, under a key of its own
+(``refused_times``), so that the audit log can say so now and then instead of at every try (``worth_a_row``).
 """
 import hashlib
 import hmac
@@ -60,6 +64,15 @@ if times == 1 then
     redis.call('INCR', KEYS[1])
     redis.call('EXPIRE', KEYS[1], ARGV[2])
     redis.call('EXPIRE', KEYS[2], ARGV[2])
+end
+return times
+"""
+
+# Count one refusal; the key goes a window after its first.
+_AGAIN = """
+local times = redis.call('INCR', KEYS[1])
+if times == 1 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
 end
 return times
 """
@@ -113,6 +126,26 @@ def wrong_password(rate_key: str, window: int, supplied, stored) -> int:
             if matches is False:
                 attempt = its_mark
     return burn(rate_key, window, attempt)
+
+
+def refused_times(key: str, window: int) -> int:
+    """Count one refusal that says nothing of the password given, and return how many there were under ``key`` in the
+    window, this one included. For the audit log alone: nothing is refused by this count. The database counts while
+    Redis is away; 1 when neither can, so the refusal is recorded."""
+    now = time.time()
+    if not redis_guard.guard_is_open(now):
+        try:
+            times = redis_guard.timed_redis(
+                "vault_attempt_throttle.refused_times", lambda: redis_client.eval(_AGAIN, 1, key, int(window)))
+            redis_guard.guard_record_success()
+            return int(times)
+        except Exception:  # noqa: BLE001 -- private failure, then the DB count
+            redis_guard.guard_record_failure(time.time())
+    try:
+        _db_burn(key, window)
+        return max(1, _db_count(key, window))
+    except Exception:  # noqa: BLE001 -- see the docstring
+        return 1
 
 
 def worth_a_row(times: int) -> bool:

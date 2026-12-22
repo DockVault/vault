@@ -53,6 +53,7 @@ _REGISTRY = {
         "_publiclink_issue_grant": ("B", 1), "_publiclink_consume_grant": ("B", 2),
         "_publiclink_discard_grant": ("B", 1),   # skip while open: the grant was never handed out
         "upload_file": ("E", 3),                 # space reservation: skip the eval when open -> fallback
+        "_first_address_refusal": ("D", 1),      # one row a refusal's length: with no answer it is recorded
     },                                           # (the live sockets share one subscription: core/live_feed.py)
     "core/link_attempts.py": {                   # wrong PINs and passwords on a link: locked or refused, before the
         "locked": ("B", 1), "record_wrong": ("B", 1), "forget_own": ("B", 1),   # socket, while the guard is open

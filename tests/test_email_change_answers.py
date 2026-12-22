@@ -9,8 +9,9 @@
   * With the code everything the person can see is the same for every address: the answer, the code minted (which ends
     an earlier one), and the mail server's own trouble.
   * An invitation that carries no address is accepted with one the person types: refused in one set of words whatever
-    the reason, with a few tries for each invitation.
+    the reason, with a few tries for each invitation; the refusal past them is recorded, once while it lasts.
 """
+import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -27,7 +28,7 @@ from test_answers_alike_whoever_exists import _accept, people  # noqa: E402,F401
 from test_deployment_profile import _get, _put, _save, _stored, deployment  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
-from app.core import account_policy as AP, deployment_profile as P, surfaces  # noqa: E402
+from app.core import account_policy as AP, database, deployment_profile as P, redis_guard, surfaces  # noqa: E402
 from app.core import email_actions, email_send, models as m, otp_service, rate_limiter, security  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -116,14 +117,22 @@ def test_the_personal_profile_takes_only_on_and_saves_nothing(deployment):
 @pytest.fixture
 def direct(people, monkeypatch):
     """The people of test_answers_alike_whoever_exists, on a vault without mail; w.tries is what the limiter was asked
-    and w.left how many it still allows."""
+    and w.left how many it still allows (a refusal lasts twenty minutes), and w.recorded the cache's notes that a
+    refusal was recorded, with the seconds each stays."""
     w = people
-    w.tries, w.left = [], 100
+    w.tries, w.left, w.recorded = [], 100, {}
+
+    class _Cache:
+        def set(self, key, value, nx=False, ex=None):
+            assert nx and value == "1"
+            return None if key in w.recorded else not w.recorded.update({key: ex})
+    monkeypatch.setattr(database, "redis_client", _Cache())
+    monkeypatch.setattr(redis_guard, "guard_is_open", lambda now: False)
 
     def limit(identifier, limit, window, prefix="rate_limit", fail_open=True, entry_id=None):
         if prefix == "address_try":
             w.tries.append((identifier, limit, window, fail_open))
-            return len(w.tries) <= w.left, 0, 0
+            return len(w.tries) <= w.left, 0, int(time.time()) + 1200
         return True, 0, 0
     monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", limit)
     monkeypatch.setattr(security, "verify_password", lambda given, stored: given == PASSWORD)
@@ -428,7 +437,8 @@ def test_a_temporary_credential_neither_asks_for_a_code_nor_uses_one(coded, monk
 def test_an_invitations_typed_address_is_refused_in_one_set_of_words_with_a_few_tries(direct, monkeypatch):
     """Past the tries every address is answered alike too: a refused domain that was not counted would go on being
     refused in words, and a taken address no longer, which tells the two apart. Mutations: a taken address said to be
-    in use; tries not counted, counted only for a taken one, or counted after the domain is judged: caught."""
+    in use; tries not counted, counted only for a taken one, or counted after the domain is judged; the refusal past
+    them not recorded, or at every try, or a refusal for the moment recorded as one: caught."""
     w = direct
     policy = {**api._account_policy(None), "signup_email_domain_mode": "denylist",
               "signup_email_domains": ["example.org"]}
@@ -444,6 +454,29 @@ def test_an_invitations_typed_address_is_refused_in_one_set_of_words_with_a_few_
     past = ("carol@example.com", "erin@example.org", "erin@ex\u00e4mple.com", "erin@example.com")
     assert {_refused(lambda: _accept(w, made["token"], email))[0] for email in past} == {429}
     assert not _rows(w, "users", username="erin")
+    # Recorded once for as long as it lasts, with the reason and never an address; then again.
+    failures = "account_invitation_accept_failed"
+    assert _audit_reasons(w, failures)[3:] == ["too_many_addresses"]
+    (row,) = [r for r in _rows(w, "audit_logs", action=failures) if r["details"]["reason"] == "too_many_addresses"]
+    assert set(row["details"]) == {"token_prefix", "reason"} and row["user_id"] is None
+    ((note, seconds),) = w.recorded.items()
+    assert note == f"address_try:invitation:{inv['id']}:recorded" and 1190 <= seconds <= 1200, "as long as the refusal"
+    assert not any(email in str(_rows(w, "audit_logs", action=failures)) for email in past)
+    w.recorded.clear()
+    assert _refused(lambda: _accept(w, made["token"], "erin@example.com"))[0] == 429
+    assert _audit_reasons(w, failures)[3:] == ["too_many_addresses"] * 2
+    # A try that could not be counted is refused for the moment, and is no try too many.
+    counted = rate_limiter.rate_limiter.check_rate_limit
+
+    def down(prefix="rate_limit", **kw):
+        if prefix == "address_try":
+            raise rate_limiter.RateLimiterUnavailable("down")
+        return counted(prefix=prefix, **kw)
+    w.recorded.clear()
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", down)
+    assert _refused(lambda: _accept(w, made["token"], "erin@example.com"))[0] == 503
+    assert _audit_reasons(w, failures)[3:] == ["too_many_addresses"] * 2 and not w.recorded
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", counted)
     w.left = 100
     assert _accept(w, made["token"], "erin@example.com") == {"ok": True, "username": "erin"}
     # An invitation that carries its address asks nothing of the person, and counts no try.

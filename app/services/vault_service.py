@@ -809,12 +809,13 @@ class VaultService:
         
         return vault
     
-    def _redeem_temp_passcode(self, user, vault, passcode, wrong) -> bool:
+    def _redeem_temp_passcode(self, user, vault, passcode, wrong, again) -> bool:
         """Redeem a temp-credential passcode as an alternative to the real vault password on a
         password-protected STANDARD vault. Returns True when a valid passcode was redeemed; False when
         no passcode applies (caller falls through to the real-password path). Raises InvalidPasswordError
         (``wrong(passcode, its hash)`` checks it and counts a wrong/absent-verifier one) when a passcode
-        was supplied but is wrong, expired, or used up. The passcode is a second server-side access
+        was supplied but is wrong, expired, or used up. ``again(why)`` counts a refusal that says nothing of
+        the passcode given, for the audit log alone. The passcode is a second server-side access
         gate — it does NOT re-encrypt content; caps/scope are still enforced independently."""
         if not passcode:
             return False
@@ -823,13 +824,16 @@ class VaultService:
 
         _cred_id = getattr(user, "_temp_cred_id", None)
 
-        def _fail(reason, message, times=1):
+        def _fail(reason, message, times=None):
             # Record the failed redemption (short reason code, NEVER the attempted passcode) and raise.
             # Auditing must never itself break redemption, so it is best-effort. The same wrong passcode
-            # again (its ``times``-th refusal) is recorded now and then, with that count.
+            # again (its ``times``-th refusal), and any at all while this credential's passcode is off, expired
+            # or used up, is recorded now and then, with that count: a program left running cannot fill the log.
             from app.core import vault_attempt_throttle
             try:
                 from app.services.audit_logger import AuditLogger
+                if times is None:
+                    times = again(f"{_cred_id}:{reason}")
                 if vault_attempt_throttle.worth_a_row(times):
                     AuditLogger(self.db).log_temp_passcode_failed(user, vault.id, _cred_id, reason, times=times)
             except Exception:
@@ -974,11 +978,15 @@ class VaultService:
                 # again counts nothing. Returns how many times this one was refused.
                 return vault_attempt_throttle.wrong_password(rate_key, window, supplied, stored)
 
+            def _again(why):
+                # Never one of the wrong attempts: a passcode that has expired must not lock the vault's owner out.
+                return vault_attempt_throttle.refused_times(f"{rate_key}:{why}", window)
+
             if require_password:
                 # A temp-credential passcode opens the vault in place of the real vault password. When a
                 # passcode is supplied (X-Vault-Passcode, via the request contextvar) it must be valid;
                 # otherwise fall through to the real-password check.
-                if not self._redeem_temp_passcode(user, vault, current_vault_passcode(), _wrong):
+                if not self._redeem_temp_passcode(user, vault, current_vault_passcode(), _wrong, _again):
                     if not vault_password:
                         raise PasswordRequiredError("Vault password is required", vault_id)
                     if _wrong(vault_password, vault.password_hash):

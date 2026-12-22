@@ -6947,6 +6947,18 @@ def _count_address_try(who: str) -> None:
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
 
 
+def _first_address_refusal(who: str, seconds: int) -> bool:
+    """Whether this is the first refusal by _count_address_try in the ``seconds`` it lasts for ``who``: the one that is
+    recorded. True as well when the cache cannot say."""
+    from app.core import redis_guard
+    from app.core.database import redis_client
+    unknown = object()
+    first = redis_guard.best_effort(
+        "api_server._first_address_refusal",
+        lambda: redis_client.set(f"address_try:{who}:recorded", "1", nx=True, ex=seconds), default=unknown)
+    return first is unknown or bool(first)
+
+
 async def _accept_invite(token: str, payload, request: Request, db: Session):
     """accept_invite's work, with the session it was given."""
     import time as _t
@@ -7031,7 +7043,16 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
         if body_email:
             # One invitation has a few tries at an address, counted before anything is said of it and whatever it is:
             # an address refused here and not counted would go on being refused in words when a taken one no longer is.
-            _count_address_try(f"invitation:{inv.id}")
+            invited = f"invitation:{inv.id}"
+            try:
+                _count_address_try(invited)
+            except HTTPException as refused:
+                # Recorded once for as long as it lasts, without the address: whoever is trying many of them can go
+                # on, and a row for each would let them fill the log.
+                if refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS and \
+                        _first_address_refusal(invited, int(refused.headers["Retry-After"])):
+                    _audit_accept_failure(db, prefix, client_ip, reason="too_many_addresses")
+                raise
             # ASCII-only, same as self-signup (uniform across all three account-creation surfaces):
             # a unicode IDN domain would otherwise slip the ASCII/punycode allow/deny gate.
             if not signup_email_is_ascii(body_email):

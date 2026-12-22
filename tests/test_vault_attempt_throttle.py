@@ -109,6 +109,26 @@ def test_burn_uses_the_db_without_touching_the_socket_while_the_breaker_is_open(
     assert fake.calls == [] and burned["n"] == 2, "the fallback keeps no marks: every wrong attempt counts"
 
 
+def test_a_refusal_that_is_no_wrong_attempt_is_counted_in_redis_then_in_the_db_then_as_the_first(monkeypatch):
+    """For the audit log's rows. Mutations: the database's count left out during an outage (each try would be the first
+    again); a lost count that raises, which would turn the refusal into a server error: caught."""
+    fake = _FakeRedis()
+    monkeypatch.setattr(V, "redis_client", fake)
+    assert V.refused_times("k:7:expired", 60) == 1
+    assert fake.calls == [("eval", 1, "k:7:expired", 60)]
+    fake.calls.clear()
+    held = {}
+    monkeypatch.setattr(V, "_db_burn", lambda key, window: held.__setitem__(key, held.get(key, 0) + 1))
+    monkeypatch.setattr(V, "_db_count", lambda key, window: held.get(key, 0))
+    R._cb_record_failure(time.time())
+    assert [V.refused_times("k:7:expired", 60) for _ in range(3)] == [1, 2, 3] and fake.calls == []
+
+    def _down(*a):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(V, "_db_burn", _down)
+    assert V.refused_times("k:7:expired", 60) == 1
+
+
 def test_over_limit_fails_closed_when_redis_and_the_db_are_both_unavailable(monkeypatch):
     fake = _FakeRedis(fail=True)
     monkeypatch.setattr(V, "redis_client", fake)

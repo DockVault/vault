@@ -542,8 +542,9 @@ class AuditLogger:
         times: int = 1,
     ):
         """A temp-credential passcode redemption failed (wrong / expired / used up / disabled). The
-        ``reason`` is a short code — NEVER the attempted passcode. ``times``: how often this same wrong one
-        was refused in a few minutes, when that is more than once."""
+        ``reason`` is a short code — NEVER the attempted passcode. ``times``: how often this same wrong one,
+        or any while the passcode is off, expired or used up, was refused in a few minutes, when that is more
+        than once."""
         self.log_action(
             action="temp_passcode_failed",
             status="failure",

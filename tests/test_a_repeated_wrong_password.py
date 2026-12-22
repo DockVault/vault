@@ -43,7 +43,13 @@ class _Store:
     def hexists(self, key, field):
         return field in self.marks.get(key, {})
 
-    def eval(self, script, keys, counter, marks, mark, window):
+    def eval(self, script, keys, counter, *args):
+        if script is V._AGAIN:
+            assert keys == 1
+            self.counts[counter] = self.counts.get(counter, 0) + 1
+            self.lives.setdefault(counter, args[0])
+            return self.counts[counter]
+        marks, mark, window = args
         assert script is V._BURN and keys == 2
         held = self.marks.setdefault(marks, {})
         held[mark] = held.get(mark, 0) + 1
@@ -166,15 +172,19 @@ def test_a_repeat_is_recorded_now_and_then_with_its_count(times, row):
     assert V.worth_a_row(times) is (row is not None)
 
 
-def test_a_wrong_passcode_again_counts_once_and_fills_no_log(store, hashed, monkeypatch):
+@pytest.fixture
+def passcodes(store, monkeypatch):
+    """A vault whose passcodes are redeemed by the real code: ``redeem(passcode, credential)``, the grant and the
+    switch it looks at, and the audit rows it left (their details)."""
     from app.core import settings_store, temp_passcode_policy
     from app.services import audit_logger
     rows = []
     monkeypatch.setattr(audit_logger.AuditLogger, "__init__", lambda self, db: None)
     monkeypatch.setattr(audit_logger.AuditLogger, "log_action", lambda self, **row: rows.append(row["details"]))
     monkeypatch.setattr(settings_store, "global_settings", lambda db: {})
-    monkeypatch.setattr(temp_passcode_policy, "passcodes_enabled", lambda s: True)
-    grant = SimpleNamespace(id=1, passcode_hash="1:right", passcode_expires_at=None, passcode_max_uses=None,
+    p = SimpleNamespace(rows=rows, on=True)
+    monkeypatch.setattr(temp_passcode_policy, "passcodes_enabled", lambda s: p.on)
+    p.grant = grant = SimpleNamespace(id=1, passcode_hash="1:right", passcode_expires_at=None, passcode_max_uses=None,
                             passcode_use_count=0)
 
     class _Db:
@@ -196,10 +206,18 @@ def test_a_wrong_passcode_again_counts_once_and_fills_no_log(store, hashed, monk
     svc.db = _Db()
     user = SimpleNamespace(id=uuid.uuid4(), role=RoleEnum.USER, _is_temp_session=True, _temp_cred_id=7)
     vault = SimpleNamespace(id=uuid.uuid4(), password_hash="1:vault")
-    key = f"rate_limit:vault:{vault.id}:{user.id}"
+    p.key = f"rate_limit:vault:{vault.id}:{user.id}"
 
-    def redeem(passcode):
-        return svc._redeem_temp_passcode(user, vault, passcode, lambda s, h: V.wrong_password(key, WINDOW, s, h))
+    def redeem(passcode, credential=7):
+        user._temp_cred_id = credential
+        return svc._redeem_temp_passcode(user, vault, passcode, lambda s, h: V.wrong_password(p.key, WINDOW, s, h),
+                                         lambda why: V.refused_times(f"{p.key}:{why}", WINDOW))
+    p.redeem = redeem
+    return p
+
+
+def test_a_wrong_passcode_again_counts_once_and_fills_no_log(store, hashed, passcodes):
+    redeem, rows, grant, key = passcodes.redeem, passcodes.rows, passcodes.grant, passcodes.key
     for _ in range(25):
         with pytest.raises(VS.InvalidPasswordError, match="^Invalid vault passcode$"):
             redeem("wrong")
@@ -214,6 +232,46 @@ def test_a_wrong_passcode_again_counts_once_and_fills_no_log(store, hashed, monk
     assert store.counts == {key: 2} and hashed == ["wrong", "right"]
     assert [row for row in rows if row.get("reason") == "no_passcode"] == [
         {"reason": "no_passcode", "temp_credential_id": "7"}]
+
+
+@pytest.mark.parametrize("reason, words", [("disabled", "Temporary vault passcodes are disabled"),
+                                           ("expired", "This vault passcode has expired"),
+                                           ("used_up", "This vault passcode has already been used")])
+def test_a_passcode_that_is_off_expired_or_used_up_fills_no_log_either(store, hashed, passcodes, reason, words):
+    """One row in a window, then one at the tenth try, whatever is typed: each try left one before. It is still no
+    wrong attempt, so a program that holds an old passcode locks nobody out of the vault. Mutations: a row for each
+    try; the refusals counted with the wrong attempts; one count for every credential: caught."""
+    from datetime import datetime, timedelta, timezone
+    if reason == "disabled":
+        passcodes.on = False
+    elif reason == "expired":
+        passcodes.grant.passcode_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    else:
+        passcodes.grant.passcode_max_uses = passcodes.grant.passcode_use_count = 1
+
+    def tries(n, credential):
+        for i in range(n):
+            with pytest.raises(VS.InvalidPasswordError, match=f"^{re.escape(words)}$"):
+                passcodes.redeem("right" if i % 2 else f"typed {i}", credential)
+    tries(25, 7)
+    first = {"reason": reason, "temp_credential_id": "7"}
+    assert passcodes.rows == [first, {**first, "times": 10}]
+    assert passcodes.key not in store.counts and hashed == []
+    tries(1, 8)
+    assert passcodes.rows[2:] == [{"reason": reason, "temp_credential_id": "8"}], "another credential has its own"
+    counted = f"{passcodes.key}:7:{reason}"
+    assert store.counts[counted] == 25 and store.lives[counted] == WINDOW
+    del store.counts[counted]                                   # the window is over
+    tries(1, 7)
+    assert passcodes.rows[3:] == [first]
+
+
+def test_the_vaults_gate_counts_such_a_refusal_apart_from_the_wrong_attempts():
+    """What get_vault hands the redemption: the count of its own, in the same window."""
+    import inspect
+    gate = inspect.getsource(VS.VaultService.get_vault)
+    assert 'refused_times(f"{rate_key}:{why}", window)' in gate
+    assert "_redeem_temp_passcode(user, vault, current_vault_passcode(), _wrong, _again)" in gate
 
 
 def test_a_check_that_failed_is_counted_and_does_not_refuse_the_right_password_after_it(store, monkeypatch):
@@ -248,7 +306,8 @@ def test_what_is_no_text_is_counted_each_time_and_marks_no_text(store):
 
 def test_every_check_of_such_a_password_is_the_one_call():
     """A place of its own could hash a repeat for nothing, or let a guess go uncounted. Each function that asks for
-    the limit checks and counts with ``wrong_password``, the limit first, and with nothing else."""
+    the limit checks and counts with ``wrong_password``, the limit first, and with nothing else (``worth_a_row`` and
+    ``refused_times`` say what is recorded, and count no guess)."""
     found = {}
     for path in sorted((ROOT / "app").rglob("*.py")):
         if path.name == "vault_attempt_throttle.py":
@@ -258,7 +317,7 @@ def test_every_check_of_such_a_password_is_the_one_call():
                 continue
             used = sorted((a.lineno, a.attr) for a in ast.walk(node) if isinstance(a, ast.Attribute)
                           and getattr(a.value, "id", "") == "vault_attempt_throttle")
-            names = [name for _line, name in used if name != "worth_a_row"]
+            names = [name for _line, name in used if name not in ("worth_a_row", "refused_times")]
             if names and node.name != "_wrong":
                 found[node.name] = names
     assert found == dict.fromkeys(
