@@ -22738,8 +22738,8 @@ def _share_eligible_ids(db: Session, current_user: User, user_ids) -> set:
     active, non-EXTERNAL accounts, and -- when the org sets directory_search_scope='same_department' -- accounts
     sharing a department with them, that the deployment's discovery policy and each person's own choice let them
     reach (with nothing set, every such account). An administrator acting with administrator power is bound by
-    neither the department nor the policy (they have the unrestricted /users directory). As strings, from one
-    statement."""
+    neither the department nor the policy (they have the unrestricted /users directory), but a temporary one on a
+    personal deployment is. As strings, from one statement."""
     return contacts.may_reach(db, current_user, [u for u in user_ids if u], contacts.policy(db), standing=True,
                               scope=_directory_search_scope(db))
 
@@ -22754,9 +22754,9 @@ def _validate_share_audience_users(db: Session, current_user: User, aud_users: l
     active, non-EXTERNAL accounts, in the creator's department under directory_search_scope='same_department', and
     within the discovery policy and each person's own choice (app/core/contacts.py), so a crafted POST /shares can't
     push a share to a user the picker would never surface. An administrator acting with administrator power is not
-    department-scoped or bound by the policy. One statement, and one non-enumerating 400 for the whole request when
-    any id is not one it may push to: unknown, out of reach, inactive or external answer alike, and the ids are not
-    echoed or counted."""
+    department-scoped or bound by the policy, but a temporary one on a personal deployment is. One statement, and one
+    non-enumerating 400 for the whole request when any id is not one it may push to: unknown, out of reach, inactive
+    or external answer alike, and the ids are not echoed or counted."""
     if not aud_users:
         return
     eligible = _share_eligible_ids(db, current_user, aud_users)
@@ -24559,7 +24559,7 @@ async def discovery_policy(
     takes, and ``one_by_one``: whether the contacts rule binds the caller for what names nobody one by one (a share to
     a department or to anyone inside by link, a vault's access for a department), which is then refused
     (contacts.bound_to_contacts: share_with_contacts_only, or default_reachable_by contacts, for anyone not acting with
-    administrator power)."""
+    administrator power, and for a temporary administrator on a personal deployment)."""
     pol = contacts.policy(db)
     return {**contacts.policy_answer(pol), "one_by_one": contacts.bound_to_contacts(current_user, pol)}
 

@@ -64,7 +64,8 @@ be active and not external: always where a place always asked it (a share, a not
 set, the policy or the person's own choice (ONCE_SET), so every mode answers a switched-off or external account as
 nobody. Under directory_search_scope ``same_department`` a share pushed to named people also needs a shared
 department, as it always did. An administrator acting with administrator power is bound by neither the rule nor the
-department, as the department never bound them. Someone a place already relates the actor to is outside the rule
+department, as the department never bound them; but a temporary administrator on a personal deployment is, as any
+person there (_reaches_everyone). Someone a place already relates the actor to is outside the rule
 there, as nothing new reaches them: a vault's member for a change of their level, their pending key or an invitation
 to set one up, and for the key lookup anyone who shares a vault with the actor (or the vault's next key could not be
 given to its members). With nothing set everyone passes the rule, so each place reaches whom it always did. The rule
@@ -473,6 +474,16 @@ def _acts_as_admin(actor) -> bool:
     return acts_as_admin(actor)
 
 
+def _reaches_everyone(actor) -> bool:
+    """Whether ``actor`` reaches people past the rule and the department: an administrator acting with administrator
+    power, but a temporary one on a personal deployment (app/core/run_admins.py rules_others_vaults), who has the
+    reach of a person there. A note, a vault of its own or a share from it would come to people who chose to be
+    reached by their contacts only, from an account nobody there knows. What it is shown of people's names and
+    addresses is not reach (names_shown, emails_shown, address_matches): the Users page lists them to it."""
+    from app.core import run_admins
+    return run_admins.rules_others_vaults(actor)
+
+
 def _acts_as_interactive_admin(actor) -> bool:
     from app.core.admin_power import acts_as_interactive_admin
     return acts_as_interactive_admin(actor)
@@ -526,7 +537,7 @@ def reach_conditions(actor, pol: Policy, *, standing=False, scope: Optional[str]
     choice is set); ``scope``, the deployment's directory_search_scope where a place always applied it
     (``same_department``: sharing a department with ``actor``; None where it never applied); and the rule
     (reach_rule). An administrator acting with administrator power passes the scope and the rule (``as_admin``: whether
-    ``actor`` does, where the place decides it itself, as the chat; None: read here). ``exempt``: a
+    ``actor`` does, where the place decides it itself, as the chat; None: read here, _reaches_everyone). ``exempt``: a
     condition on ``users`` for people the place already relates the actor to (a member of the vault in hand), who are
     outside all of it: the place reaches nobody new in them."""
     from sqlalchemy import and_, or_, true
@@ -534,7 +545,7 @@ def reach_conditions(actor, pol: Policy, *, standing=False, scope: Optional[str]
     stands = _standing(pol, standing)
     if stands is not None:
         conditions.append(stands)
-    if not (_acts_as_admin(actor) if as_admin is None else as_admin):
+    if not (_reaches_everyone(actor) if as_admin is None else as_admin):
         if scope == "same_department":
             conditions.append(same_department(actor.id))
         conditions.append(reach_rule(actor.id, pol, through_contacts=not _is_temporary(actor)))
@@ -617,10 +628,11 @@ def bound_to_contacts(actor, pol: Policy) -> bool:
     """Whether the contacts rule binds ``actor`` for what names nobody to check (a share to a department or to anyone
     inside by link, a vault's access for a department), which it then refuses (CONTACTS_ONLY_AUDIENCE,
     CONTACTS_ONLY_DEPARTMENT): when the deployment's own "who may share with a person" in force is contacts
-    (share_with_contacts_only, or default_reachable_by contacts), and ``actor`` does not act with administrator
-    power. A person's own reachable_by does not take them out of a department an administrator placed them in: a
+    (share_with_contacts_only, or default_reachable_by contacts), and ``actor`` does not reach everyone as an
+    administrator does (_reaches_everyone). A person's own reachable_by does not take them out of a department an
+    administrator placed them in: a
     department's share and access reach every member, as they always did."""
-    return reachable_in_force(None, pol) == CONTACTS and not _acts_as_admin(actor)
+    return reachable_in_force(None, pol) == CONTACTS and not _reaches_everyone(actor)
 
 
 def addresses_shown() -> bool:

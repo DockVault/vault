@@ -458,6 +458,80 @@ def test_an_administrator_without_administrator_power_in_the_request_is_bound(ca
     assert emails == {"max": None, "root": "root@example.com", "ann": None, "ben": None}
 
 
+@pytest.fixture
+def run_of_root(cast, monkeypatch):
+    """root made a temporary administrator of a personal deployment (``w.profile`` changes the deployment), with a
+    contact of its own, ann."""
+    from app.core.config import settings
+    w = cast
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == w.root).values(admin_run_id=uuid.uuid4().hex))
+    w.profile = lambda name: monkeypatch.setattr(settings, "deployment_profile", name)
+    w.profile("personal")
+    _befriend(w, w.root, w.ann)
+    return w
+
+
+def test_a_temporary_administrator_of_a_personal_deployment_reaches_people_as_a_person_does(run_of_root):
+    """It gives its own vault, a note or a share to whom a person there could: a contact, and nobody who may be reached
+    by their contacts only. Else a vault of its own, or a message in its words, would stand with anybody after its run.
+    An administrator with an account of its own is not bound, and neither is a temporary one on a standard
+    deployment."""
+    w = run_of_root
+    _own(w, w.ben, reachable_by="contacts")
+    assert _reaches(w, w.root, w.ben) == _all(False), "the person's own choice"
+    _own(w, w.ben, reachable_by=None)
+    _settings(w, share_with_contacts_only=True, directory_discovery="exact_username")
+    assert _reaches(w, w.root, w.ben) == _all(False), "the deployment's rule"
+    assert not _rows(w, "vault_members", user_id=w.ben) and not _rows(w, "notes", owner_id=w.ben)
+    assert _reaches(w, w.root, w.ann) == _all(True), "a contact"
+    _forget(w, w.ann)
+    w.profile("standard")
+    assert _reaches(w, w.root, w.ben) == _all(True)
+    _forget(w, w.ben)
+    w.profile("personal")
+    t = w.md.tables["users"]
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == w.root).values(admin_run_id=None))
+    assert _reaches(w, w.root, w.ben) == _all(True), "an account of its own"
+
+
+def test_nor_does_it_reach_everyone_by_a_department_or_a_link(run_of_root):
+    """What names nobody one by one: a share to a department or to anyone inside who has the link, and a department's
+    access to a vault, each refused it where people are reached by their contacts only. The page is told so, and offers
+    neither."""
+    w = run_of_root
+    _settings(w, default_reachable_by="contacts")
+    asks = [(C.CONTACTS_ONLY_AUDIENCE, lambda extra=extra: _call(w, api.create_share, w.root, request=_req(),
+                                                                 payload=api.ShareCreate(
+                                                                     vault_id=w.V, tag_id=w.tag, target_type="vault",
+                                                                     **extra)))
+            for extra in ({"claim_audience": "departments", "audience_department_ids": [w.dept]},
+                          {"claim_audience": "anyone_internal"})]
+    asks.append((C.CONTACTS_ONLY_DEPARTMENT, lambda: _call(w, api.grant_vault_group_access, w.root, vault_id=w.V,
+                                                           payload=api.VaultGroupAccessAdd(group_id=w.dept))))
+    def told():
+        return _call(w, api.discovery_policy, w.root)["one_by_one"]
+    for sentence, ask in asks:
+        assert _outcome(ask) == (403, sentence)
+    assert _rows(w, "shares") == [] and _rows(w, "vault_group_access", vault_id=w.V) == [] and told() is True
+    w.profile("standard")
+    for _sentence, ask in asks:
+        assert isinstance(_outcome(ask), dict)
+    assert told() is False
+
+
+def test_it_still_reads_the_addresses_it_works_with(run_of_root):
+    """What it may see of people is as before: the addresses on a member list, which the Users page gives it too."""
+    w = run_of_root
+    for who in (w.ann, w.ben):
+        _member(w, w.V, who)
+    _settings(w, share_with_contacts_only=True, directory_discovery="exact_username")
+    assert _emails(w, w.root) == {"max": "max@example.com", "root": "root@example.com", "ann": "ann@example.com",
+                                  "ben": "ben@example.com"}
+
+
 # --------------------------------------------------------------------------- someone already related
 
 CLOSED = (
