@@ -1568,7 +1568,10 @@
     function showSign(call) {
         if (!call.sign) return;
         const { wire } = call;
-        const on = !!wire && wire.flows && !wire.over;
+        // Connected once: only then has the other side taken this side's text, with the certificate the keys belong to.
+        // It stays so over a gap of the same connection; a new one begins anew.
+        if (wire && wire.pc.connectionState === 'connected') wire.met = true;
+        const on = !!wire && wire.flows && !!wire.met && !wire.over;
         call.sign.stands(on ? 'encrypted' : ['connecting', 'connected'].includes(call.state) ? 'making' : 'none',
             call.state === 'connected' && !call.reconnecting);
     }

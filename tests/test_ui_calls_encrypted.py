@@ -199,7 +199,8 @@ SIGN = """(() => {
         const sign = document.getElementById('call-sign');
         if (!sign || sign.dataset.state === 'plain' || sign.closest('[hidden]')) return;
         const now = [sign.dataset.state, sign.textContent, document.getElementById('call-checked').textContent,
-            window.Calls._state.call ? window.Calls._state.call.wire.flows : null];
+            window.Calls._state.call ? window.Calls._state.call.wire.flows : null,
+            window.Calls._state.call ? window.Calls._state.call.pc.connectionState === 'connected' : null];
         const last = window.__sign[window.__sign.length - 1];
         if (!last || last[0] !== now[0]) window.__sign.push(now);
     }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
@@ -212,8 +213,8 @@ def test_encrypted_is_never_said_early(two):  # noqa: F811
     _call(a, b, cid)
     for page in (a, b):
         assert page.evaluate("() => window.__sign") == [
-            ["making", "Setting up encryption", "Not checked", False],
-            ["encrypted", "Encrypted between the people in this call", "Not checked", True]]
+            ["making", "Setting up encryption", "Not checked", False, False],
+            ["encrypted", "Encrypted between the people in this call", "Not checked", True, True]]
     assert _of_the_page(two.errors) == [], two.errors
 
 
@@ -318,7 +319,7 @@ ANOTHER_CERTIFICATE = r"""(e) => {
 
 @pytest.mark.parametrize("kind", ["offer", "answer"])
 def test_another_certificate_put_in_ends_the_call(two, kind):  # noqa: F811
-    a, b, cid = two()
+    a, b, cid = two({"init": [SIGN]}, {"init": [SIGN]})
     told, other, name = (b, a, two.ada) if kind == "offer" else (a, b, two.bob)
     cp.meddle(told, ANOTHER_CERTIFICATE, kind)
     cp.ring(a, cid)
@@ -326,6 +327,9 @@ def test_another_certificate_put_in_ends_the_call(two, kind):  # noqa: F811
     _ended(told, "changed", CHANGED.format(name), timeout=20000)
     _ended_by_the_other(other)
     _nothing_was_sent(a, b)
+    # The one whose answer was changed on the way had both halves, and did not say "encrypted" for that alone.
+    for page in (a, b):
+        assert "encrypted" not in [one[0] for one in page.evaluate("() => window.__sign")]
 
 
 def test_another_key_put_in_ends_the_call(two):  # noqa: F811

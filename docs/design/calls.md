@@ -688,8 +688,10 @@ what it needs, not for its name (but for Firefox before 142, which could freeze 
 and offers no Accept, and says so on both sides. A page from before the update is told to reload.
 
 **What it says about itself** (`static/js/call_sign.js`). "Encrypted between the people in this call" only while the
-tracks go through the worker with a secret, and beside it "Not checked" until this person checked. What arrives is shown
-as a camera or a screen by what its seal says, not by a message beside it. Nothing says that a call is secure.
+tracks go through the worker with a secret, and once this connection has been up: the other side has then taken this
+side's text with the right certificate. A gap of the same connection does not take it away; a new connection begins
+anew. Beside it stands "Not checked" until this person checked. What arrives is shown as a camera or a screen by what
+its seal says, not by a message beside it. Nothing says that a call is secure.
 
 **Check this call.** Each page shows two numbers of eight digits, one for each person. Each reads their own aloud and
 presses Same or Different for what they hear. Only one's own ears count: what the other pressed is shown as what they
