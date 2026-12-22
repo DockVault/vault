@@ -308,6 +308,58 @@ def test_after_an_administrators_reset_such_an_account_sets_its_next_factor_up_a
     assert told[1][0] == "alice" and "a new one, with your own password, at your next sign-in." in told[1][1]
 
 
+@pytest.mark.parametrize("kind", NO_PASSWORD)
+def test_a_required_factor_gives_such_an_account_what_the_web_apps_step_ups_ask_for(monkeypatch, kind):
+    """The way out the refusal names (app/core/fixed_step_up.py, NOTHING_TO_CONFIRM_WITH), walked. Dana's account has
+    no password, no second factor, and a provider that cannot confirm her afresh: her page's session registers no
+    device, and she is told to ask an administrator to require a second factor. Setting one up from that session is
+    refused too, so nobody who took it over could. The administrator requires one; her next sign-in through the
+    provider sets it up; and the same request, confirmed with its code, goes through."""
+    from app.core import fixed_step_up, second_factor as sf
+    from app.core import session_cookie as sc
+    from app.core.models import Device, SystemSetting
+    from starlette.requests import Request
+    dana = _without_a_password(kind)
+    w = World(monkeypatch, [dana], mfa_mode="optional")
+    monkeypatch.setattr(w.S, "_audit_device", lambda *a, **kw: None)
+    monkeypatch.setitem(w.S.app.dependency_overrides, w.S.require_interactive_user, lambda: dana)
+    here = Request({"type": "http", "headers": [], "scheme": "https", "server": ("testserver", 80), "path": "/"})
+    page = {"Cookie": f"{sc.cookie_name(here)}=the-cookies-token", "X-DV-Client": "page"}
+
+    def register(**headers):
+        return _call_h(w.S, "POST", "/devices", {"label": "blue laptop"}, {**page, **headers})
+
+    action = "account.device.register_from_page"
+    status, refused = register()
+    assert status == 403 and refused["detail"]["reason"] == "enroll_required", refused
+    assert refused["detail"]["message"] == fixed_step_up.NOTHING_TO_CONFIRM_WITH
+    assert w.db.rows_of(Device) == []
+    with monkeypatch.context() as in_the_session:
+        in_the_session.setitem(w.S.app.dependency_overrides, w.S.get_enrolling_principal, lambda: (dana, None))
+        for path, body in ((ENROLL, {"current_password": ""}), ("/users/me/passkeys/register/options", {})):
+            assert _call_h(w.S, "POST", path, body, page)[0] == 409, path
+
+    w.db.rows_of(SystemSetting)[0].value = {"mfa_mode": "required"}         # the administrator's one change
+    _body, headers = w.held(dana)
+    seeds = []
+    totp_at_step = sf._totp_at_step
+    monkeypatch.setattr(sf, "_totp_at_step", lambda seed, step: seeds.append(seed) or totp_at_step(seed, step))
+    status, done = w.set_an_authenticator_up(headers)
+    assert status == 200 and done["enrolled"] is True, done
+
+    status, asked = register()
+    assert status == 403 and asked["detail"]["reason"] == "step_up_required", asked
+    assert asked["detail"]["methods"] == ["totp", "recovery"]
+    # The code of the next half minute: the one that finished the set-up is spent.
+    code = totp_at_step(seeds[0], sf.current_totp_step() + 1)
+    status, proved = _call_h(w.S, "POST", "/auth/second-factor/step-up",
+                             {"action": action, "method": "totp", "code": code}, page)
+    assert status == 200, proved
+    status, made = register(**{"X-Second-Factor": proved["receipt"]})
+    assert status == 200 and made["secret"] and len(w.db.rows_of(Device)) == 1, made
+    assert register(**{"X-Second-Factor": proved["receipt"]})[0] == 403         # one receipt, one device
+
+
 STATES = ["an authenticator", "a passkey that can be used", "a reset it has not answered",
           "passkeys kept while they are switched off", "a key that can no longer be used", "nothing"]
 

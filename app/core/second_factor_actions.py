@@ -135,8 +135,8 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # in its place: the session that makes one gives the password again, plus any second factor the account has
     # enrolled. A client that signed in itself and sends its token in a header is not asked: it holds what signs
     # in already. An account with no password it could type gives a fresh sign-in at its provider in its place;
-    # one whose provider cannot confirm it afresh gives its second factor alone, or nothing, and is not shut out
-    # of what every person may do (second_factor_policy.POLICY_PASSWORD_WHERE_POSSIBLE).
+    # one whose provider cannot confirm it afresh gives its second factor alone, and one that has none is refused
+    # and told who can help (second_factor_policy.POLICY_PASSWORD_WHERE_POSSIBLE).
     PAGE_DEVICE_REGISTER: ("Register a device from the web app", "password_where_possible"),
     PAGE_TEMP_CREDENTIAL: ("Create a temporary credential in the web app", "password_where_possible"),
 }

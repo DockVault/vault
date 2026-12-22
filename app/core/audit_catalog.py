@@ -115,6 +115,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("second_factor_failed", "sign_in", "Second-factor code rejected", "warning"),
     AuditAction("second_factor_recovery_regenerated", "sign_in", "Recovery codes replaced", "notice"),
     AuditAction("second_factor_recovery_used", "sign_in", "Signed in with a recovery code", "notice"),
+    # An account with no password, no provider that can confirm it and no second factor asked for something that needs
+    # one of them (app/core/fixed_step_up.py): at most one row per account and action in an hour.
+    AuditAction("step_up_not_possible", "sign_in", "Refused: the account has nothing to confirm the action with",
+                "notice"),
     AuditAction("step_up_password_failed", "sign_in", "Password re-check refused", "warning"),
     AuditAction("terminate_session", "sign_in", "Session ended remotely", "notice"),
     # At the first start that serves the administration another way (ADMIN_SURFACE): the row's details give the old

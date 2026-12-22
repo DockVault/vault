@@ -119,9 +119,10 @@ def resolve_action_requirement(*, require_otp, require_password, has_active_enro
 #   password_where_possible -- as password_always for every account that can meet the password part: with a
 #                        password it can type, or, for an account that has none, with a fresh sign-in at a provider
 #                        that can confirm it now. An account that can do neither (it signs in only through a
-#                        provider that cannot confirm it afresh) gives its second factor when it has one, and
-#                        nothing when it has none: for what an ordinary person does every day, where a step that
-#                        nobody at the account could ever pass would shut the person out.
+#                        provider that cannot confirm it afresh) gives its second factor alone, and is refused
+#                        when it has none: for what an ordinary person makes that goes on signing in after the
+#                        session. A step that asked nothing would guard nothing, and one that asked for a password
+#                        nobody at the account can type would not say what to do about it.
 POLICY_COMPLIANCE = "compliance"
 POLICY_PASSWORD_ALWAYS = "password_always"
 POLICY_FACTOR_WHEN_ENROLLED = "factor_when_enrolled"
@@ -140,8 +141,9 @@ def resolve_fixed_requirement(policy: str, *, active_method: Optional[str], has_
     auditor's grant). ``password_possible`` is read by the password_where_possible policy alone: whether the
     account can meet the password part at all (app/services/sso_sign_in.py, password_part_possible)."""
     if policy == POLICY_PASSWORD_WHERE_POSSIBLE:
-        return {"password": bool(password_possible), "otp": active_method is not None or has_passkey,
-                "must_enroll": False}
+        factor = active_method is not None or has_passkey
+        # Neither part: refused, never let through unasked (app/core/fixed_step_up.py, NOTHING_TO_CONFIRM_WITH).
+        return {"password": bool(password_possible), "otp": factor, "must_enroll": not (password_possible or factor)}
     if policy == POLICY_COMPLIANCE:
         strong = active_method == "totp" or has_passkey
         return {"password": True, "otp": strong, "must_enroll": not strong}

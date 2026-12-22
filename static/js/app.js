@@ -1205,6 +1205,8 @@ async function _apiRequestNow(endpoint, options = {}) {
             const sfDetail = data && data.detail;
             if (sfDetail && typeof sfDetail === 'object' && sfDetail.second_factor_required) {
                 if (sfDetail.reason === 'enroll_required') {
+                    // The server's own sentence, where it has one: some accounts cannot set one up from here.
+                    if (typeof sfDetail.message === 'string' && sfDetail.message) throw new Error(sfDetail.message);
                     throw new Error('You must set up two-factor authentication for this action. Enable it in your account settings.');
                 }
                 if (!options._sfRetried) {

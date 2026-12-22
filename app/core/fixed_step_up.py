@@ -11,7 +11,8 @@ second_factor_actions.FIXED_STEP_UP_ACTIONS instead has a policy fixed in code
                       included; an account without one gives the password alone.
     password_where_possible
                       as password_always, but an account that has no password it could type and no provider
-                      that can confirm it afresh is asked for its second factor alone, or for nothing.
+                      that can confirm it afresh is asked for its second factor alone; one that has no second
+                      factor either is refused, and told who can help (NOTHING_TO_CONFIRM_WITH).
 
 A route guards such an action by calling the function guard() returns, inside its body, before it changes
 anything: guard() is not a decorator, so it serves a plain-``def`` route as well as an ``async`` one. The
@@ -31,6 +32,47 @@ from app.core import second_factor_policy as pol
 
 # Every fixed action a route guards, filled by guard() as the route modules are imported.
 GUARDED: set = set()
+
+
+# What an account hears that has nothing to confirm a password_where_possible action with: no password it could type,
+# no provider that can confirm it afresh, no second factor. What these actions make goes on signing in after the
+# session, so a session alone is not enough. It is not told to add a passkey or an authenticator itself: from a
+# session both ask for a proof this account lacks, and must (whoever took a session over would add a factor of their
+# own, and pass with it). At a sign-in that asks for a second factor its provider's sign-in is the proof, and an
+# administrator can require one (app/services/sign_in.py, provider_proves_an_enrollment). In words the person can
+# forward.
+NOTHING_TO_CONFIRM_WITH = (
+    "Your account has nothing to confirm this with: it has no password and no second factor, and your organisation's "
+    "sign-in cannot confirm you here. Ask an administrator to require a second factor (Settings, Security, Two-factor "
+    "authentication). You then set one up at your next sign-in, and this works.")
+# One Activity row for such a refusal, per account and action in this many seconds: a page or a script that tries
+# again and again writes no more.
+REFUSAL_ROW_SECONDS = 3600
+
+
+def _record_nothing_to_confirm_with(db, user, action) -> None:
+    """Best-effort: the refusal stands whatever becomes of its row, and there is none while nothing can count."""
+    from app.api.api_server import _audit_change
+    from app.core.rate_limiter import rate_limiter
+    try:
+        first, _, _ = rate_limiter.check_rate_limit(identifier=f"{user.id}:{action}", limit=1,
+                                                    window=REFUSAL_ROW_SECONDS, prefix="step_up_not_possible",
+                                                    fail_open=False)
+    except Exception:  # noqa: BLE001
+        return
+    if first:
+        _audit_change(db, user, "step_up_not_possible", "user", user.id,
+                      details={"step_up": action, "reason": "nothing_to_confirm_with"}, status="failure")
+
+
+def must_enroll_refusal(db, user, action) -> HTTPException:
+    """The 403 for an account that cannot meet ``action``'s step-up until it holds a second factor. For an account
+    that has nothing to confirm a password_where_possible action with, it says who can help and is recorded."""
+    detail = {"second_factor_required": True, "action": action, "reason": "enroll_required", "methods": []}
+    if acts.fixed_policy(action) == pol.POLICY_PASSWORD_WHERE_POSSIBLE:
+        detail["message"] = NOTHING_TO_CONFIRM_WITH
+        _record_nothing_to_confirm_with(db, user, action)
+    return HTTPException(status_code=403, detail=detail)
 
 
 def requirement(db, user, action):
@@ -59,8 +101,7 @@ def enforce(db, user, request, action) -> None:
         raise HTTPException(status_code=403, detail="A temporary credential cannot do this.")
     req, has_active = requirement(db, user, action)
     if req["must_enroll"]:
-        raise HTTPException(status_code=403, detail={
-            "second_factor_required": True, "action": action, "reason": "enroll_required", "methods": []})
+        raise must_enroll_refusal(db, user, action)
     if not (req["password"] or req["otp"]):
         return
     receipt = request.headers.get("X-Second-Factor")
@@ -101,7 +142,8 @@ REQUIRES = {
     pol.POLICY_PASSWORD_ALWAYS: "Always: your password, and your second factor when you have one",
     pol.POLICY_FACTOR_WHEN_ENROLLED: "Your second factor, when you have one",
     pol.POLICY_PASSWORD_WHERE_POSSIBLE: ("Always: your password, or a sign-in at your organisation for an account "
-                                         "without one, and your second factor when you have one"),
+                                         "without one, and your second factor when you have one. An account with none "
+                                         "of these is refused"),
 }
 
 

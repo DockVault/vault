@@ -10444,8 +10444,7 @@ async def second_factor_step_up(
                             headers={"Retry-After": str(retry_after_seconds(reset, 300))})
     req, _has = _sf_requirement_for(db, current_user, body.action)
     if req["must_enroll"]:
-        raise HTTPException(status_code=403, detail={
-            "second_factor_required": True, "action": body.action, "reason": "enroll_required", "methods": []})
+        raise _fixed_step_up.must_enroll_refusal(db, current_user, body.action)
 
     # The factor is spent (committed) by its check, before the password is checked and the receipt is written: all of it
     # runs in one thread, on the turn the request holds, where a database connection is waited for. On the event loop
