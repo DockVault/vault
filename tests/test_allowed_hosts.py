@@ -240,7 +240,8 @@ def test_every_read_of_allowed_hosts_in_setup_takes_its_name_or_keeps_it_whole()
     """The host tool reads ALLOWED_HOSTS at four places for a name (a fresh volume set, a re-run's summary, the
     certificate's, and the name the administration on demand is opened at when .env has no SERVER_NAME), and each
     goes through _allowed_hosts_name. Every other read takes it as the address it is, with
-    its scheme and port: the address setup's summary gives first (_allowed_hosts_link_base), the note an update
+    its scheme and port: the address setup's summary gives first and the one verify-web checks when it is given
+    none (_allowed_hosts_link_base), the note an update
     gives on it (sign_in_address_note), what a setup re-run and a restart say before the vault is recreated there
     (_say_sign_in_address), and status's sign-in lines, whose every use of it judges it as an address
     (sign_in_address_note, passkey_host, allowed_hosts_port_note). One read keeps it, whole, for a fresh volume
@@ -260,7 +261,7 @@ def test_every_read_of_allowed_hosts_in_setup_takes_its_name_or_keeps_it_whole()
     for n in reads:
         by.setdefault(through(n), []).append(n)
     assert {name: len(found) for name, found in by.items()} == {
-        "_allowed_hosts_name": 4, "_allowed_hosts_link_base": 1, "sign_in_address_note": 1,
+        "_allowed_hosts_name": 4, "_allowed_hosts_link_base": 2, "sign_in_address_note": 1,
         "_say_sign_in_address": 2, "_allowed_hosts_names": 1, None: 2}, shown
     # The two read for no call: one is kept whole for a fresh volume set, and the other is status's sign-in lines',
     # every use of which judges it as an address.

@@ -18,6 +18,8 @@ Run with NO arguments for the interactive menu:
                    be reached from, and clearing the narrowing set in Settings
   Crypto           the crypto inventory: stored keys by the suite and kind that wrote them, and the
                    crypto providers in use (crypto inventory, --json for the same as JSON)
+  Web files        compare the web files a vault serves with the signed list its release was published
+                   with (verify-web, of any vault's address; its exit status is for a monitor)
 
 Or run a subcommand directly for unattended use:
 
@@ -65,6 +67,7 @@ MENU = [
     ("cases", "Cases - compliance access: approve an auditor right or a case when no administrator can"),
     ("audit", "Audit log - retention, verify the integrity chain, unarchive, compact"),
     ("crypto", "Crypto - inventory: stored keys by suite and kind, the crypto providers in use"),
+    ("verify-web", "Web files - compare what a vault serves with the signed list of its release"),
     ("tls", "Encryption - the connections to the database and the cache: status, turn on or off, renew the "
             "certificates"),
     ("tripwire", "Detection - test each detector: fire it once with a test-only decoy, report each output"),
@@ -6621,6 +6624,339 @@ def read_version_file(root):
         return open(os.path.join(root, "VERSION"), encoding="utf-8").read().strip() or "unknown"
     except OSError:
         return "unknown"
+
+
+# --- verify-web: the web files a vault serves, against its release's signed list -------------------------------
+# Each release since 0.39.1 publishes a list of its web files with their SHA-384 hashes, signed with the release key
+# (.github/scripts/web_manifest.py builds the list, sign_web_manifest.py signs it). The signature is checked first,
+# over the list's exact bytes, and nothing is compared with a list it does not hold for.
+#
+# It is checked here, in plain Python. The standard library verifies no ECDSA signature, and the host may have no
+# openssl (Windows brings none). The vault's image could do it, but the image is what is being judged: a changed one
+# would call its own list good. Everything the check handles is public (a key's public half, a published list), so
+# there is no secret its running time could give away. This tool signs nothing.
+WEB_LIST_FORMAT = "dockvault-verify/1"
+WEB_LIST_URL = "https://github.com/DockVault/vault/releases/download/v%s/dockvault-v%s-webfiles.json"
+# The first published release with a list.
+WEB_LIST_FIRST = "0.39.1"
+WEB_LIST_MAX_BYTES = 4 * 1024 * 1024
+# The public half of the key that signs every release's list: the first key of security/web-files-keys.json, held here
+# so that a copy of this file alone can check. The second key there, the maintainer's backup, signs lists only once the
+# release key has been revoked, so a list it signed is refused, as the browser extension does until then.
+RELEASE_KEY_SPKI = ("MHYwEAYHKoZIzj0CAQYFK4EEACIDYgAEmImFM9nfl9t1Byw36rTGd5b0zYotuFq83S+WuXFQ9c0KeYK+5N275M5ks5kD3w53"
+                    "paH08eFnw1NbQC1fcgLzG1O7f4s5AZF0yK5KraQ1fTNtlqYNaUXXRJKBb2sCa3qx")
+# How verify-web ends, for a monitor. 1 and 2 are left to a crash and to a wrong command line.
+VERIFY_WEB_EXITS = {
+    "released": 0,        # every web file is as released
+    "differs": 3,         # at least one is not
+    "signature": 4,       # the list's signature does not hold
+    "unpublished": 5,     # the vault runs no published release that has a list
+    "list": 6,            # the list could not be had or read
+    "vault": 7,           # the vault could not be reached, or not every file could be read
+}
+WEB_CHECK_SECONDS = 300   # for all the files together, so that a vault that answers drop by drop ends the check
+WEB_CHECK_WAIT = 15       # for one answer to begin, or to go on
+
+# The curve P-384 (SEC 2, secp384r1): y^2 = x^3 - 3x + b over the integers modulo p, and its base point of order n.
+_P384_P = 2 ** 384 - 2 ** 128 - 2 ** 96 + 2 ** 32 - 1
+_P384_B = 0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef
+_P384_N = 0xffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973
+_P384_G = (0xaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7,
+           0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f)
+# What a DER public key on P-384 begins with, up to the point's two coordinates of 48 bytes.
+_P384_SPKI_HEAD = bytes.fromhex("3076301006072a8648ce3d020106052b8104002203620004")
+
+
+def _p384_add(a, b):
+    """The sum of two points of P-384, each (x, y), or None for the point at infinity."""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    (x1, y1), (x2, y2) = a, b
+    # A division is a multiplication by the inverse, v^(p-2) modulo the prime p.
+    if x1 != x2:
+        slope = (y2 - y1) * pow(x2 - x1, _P384_P - 2, _P384_P)
+    elif (y1 + y2) % _P384_P == 0:
+        return None
+    else:
+        slope = (3 * x1 * x1 - 3) * pow(2 * y1, _P384_P - 2, _P384_P)
+    x3 = (slope * slope - x1 - x2) % _P384_P
+    return x3, (slope * (x1 - x3) - y1) % _P384_P
+
+
+def _p384_public_key(spki):
+    """The point of a DER public key on P-384 (uncompressed), or ValueError."""
+    if len(spki) != len(_P384_SPKI_HEAD) + 96 or not spki.startswith(_P384_SPKI_HEAD):
+        raise ValueError("not a P-384 public key")
+    x, y = int.from_bytes(spki[-96:-48], "big"), int.from_bytes(spki[-48:], "big")
+    if x >= _P384_P or y >= _P384_P or (y * y - (x * x * x - 3 * x + _P384_B)) % _P384_P:
+        raise ValueError("the public key is not a point of P-384")
+    return x, y
+
+
+def es384_verify(spki, signature, message):
+    """Whether `signature` (r and s, 48 bytes each) is ECDSA P-384 with SHA-384 over `message`, by the key whose DER
+    public half is `spki` (FIPS 186-5, 6.4.2). ValueError for a public key that is none."""
+    key = _p384_public_key(spki)
+    if len(signature) != 96:
+        return False
+    r, s = int.from_bytes(signature[:48], "big"), int.from_bytes(signature[48:], "big")
+    if not (0 < r < _P384_N and 0 < s < _P384_N):
+        return False
+    digest = int.from_bytes(hashlib.sha384(message).digest(), "big")
+    inverse = pow(s, _P384_N - 2, _P384_N)
+    u1, u2 = digest * inverse % _P384_N, r * inverse % _P384_N
+    # u1 * G + u2 * key, both multiplications in one pass over the bits.
+    steps = (None, _P384_G, key, _p384_add(_P384_G, key))
+    point = None
+    for bit in range(383, -1, -1):
+        point = _p384_add(_p384_add(point, point), steps[(u1 >> bit & 1) + 2 * (u2 >> bit & 1)])
+    return point is not None and point[0] % _P384_N == r
+
+
+class WebCheckStopped(Exception):
+    """verify-web has no verdict on the files: `outcome` is its key in VERIFY_WEB_EXITS, the text says why."""
+
+    def __init__(self, outcome, text):
+        super().__init__(text)
+        self.outcome = outcome
+
+
+def web_check_address(value):
+    """The address to check as scheme://host[:port], or ValueError in words. A bare name is taken as HTTPS. A user name
+    or a password is refused, as this check signs in nowhere, and so is a path: a vault answers at the root."""
+    from urllib.parse import urlsplit
+    text = (value or "").strip()
+    if text and "://" not in text:
+        text = "https://" + text
+    try:
+        parts = urlsplit(text)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        host = port = None
+    if not host or parts.scheme not in ("http", "https") or re.search(r"[\s\x00-\x1f\x7f\\]", text):
+        raise ValueError("give the vault's address, such as https://vault.example.com")
+    if "@" in parts.netloc:
+        raise ValueError("give the address without a user name or a password: this check signs in nowhere")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise ValueError("give the address without a path, such as %s://%s" % (parts.scheme, parts.netloc))
+    return "%s://%s%s" % (parts.scheme, "[%s]" % host if ":" in host else host, "" if port is None else ":%d" % port)
+
+
+def _web_opener(ca_files=(), follow=False):
+    """An opener that sends no cookie and no sign-in. It follows no redirect: a vault serves its files at their own
+    addresses, and one that sent this check elsewhere would choose what is compared. With `follow` (GitHub, which
+    answers a release's files from another host) it follows one that stays on HTTPS. `ca_files`: certificates to
+    trust beside this computer's own."""
+    import ssl
+    import urllib.request
+
+    class Redirects(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not follow or not newurl.lower().startswith("https://"):
+                return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    context = ssl.create_default_context()
+    for path in ca_files:
+        context.load_verify_locations(cafile=path)
+    if ca_files:
+        # Python 3.13 and later refuse a certificate without the extension that names its key's use, and the ones
+        # setup makes with openssl have none. This asks for a certificate's form, not for whom to trust.
+        context.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), Redirects())
+    opener.addheaders = [("User-Agent", "dockvault-tool")]
+    return opener
+
+
+def _web_read(opener, url, limit, until=None):
+    """(status, headers, body) of a GET, at most `limit` bytes of the body, whatever the status. OSError when there is
+    no answer, when it stops, or when time.monotonic() has passed `until`."""
+    import http.client
+    import time
+    import urllib.error
+    try:
+        try:
+            response = opener.open(url, timeout=WEB_CHECK_WAIT)
+        except urllib.error.HTTPError as refused:
+            response = refused
+        with response:
+            body = b""
+            while len(body) < limit:
+                if until is not None and time.monotonic() > until:
+                    raise OSError("the check ran out of time")
+                piece = response.read1(min(65536, limit - len(body)))
+                if not piece:
+                    break
+                body += piece
+            declared = response.headers.get("Content-Length") or ""
+            if declared.isdigit() and len(declared) < 16 and len(body) < min(limit, int(declared)):
+                raise OSError("the answer stopped before its end")
+            return response.getcode(), response.headers, body
+    except (http.client.HTTPException, UnicodeError) as exc:      # no HTTP answer, or a host name that cannot be one
+        raise OSError("the answer could not be read (%s)" % type(exc).__name__) from None
+
+
+def _why_no_answer(exc):
+    """What an OSError of _web_read says, on one line. A URLError's own text wraps the reason in brackets."""
+    reason = getattr(exc, "reason", None) or exc
+    return server_text(getattr(reason, "strerror", None) or str(reason) or type(reason).__name__)
+
+
+def vault_release(opener, origin):
+    """The version the vault at `origin` says it runs, X.Y.Z, from its public /version; WebCheckStopped otherwise."""
+    import ssl
+    try:
+        status, headers, body = _web_read(opener, origin + "/version", 65536)
+    except OSError as exc:
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            raise WebCheckStopped("vault", "This computer does not trust the certificate %s answers with (%s). For a "
+                                           "vault with a certificate of its own, name that file with --ca-file: it is "
+                                           "certs/cert.pem beside the vault's .env."
+                                  % (origin, server_text(reason.verify_message))) from None
+        raise WebCheckStopped("vault", "%s does not answer: %s." % (origin, _why_no_answer(exc))) from None
+    if 300 <= status < 400:
+        raise WebCheckStopped("vault", "%s sends this check on to %s. Give the address the vault itself answers at."
+                              % (origin, server_text(headers.get("Location")) or "another address"))
+    try:
+        version = json.loads(body.decode("utf-8"))["version"] if status == 200 else None
+    except (ValueError, LookupError, TypeError):
+        version = None
+    if not isinstance(version, str):
+        raise WebCheckStopped("vault", "%s answers (status %d), but not as a vault does." % (origin, status))
+    if not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", version):
+        raise WebCheckStopped("unpublished", "This vault says it runs version %s, which is no published release's: a "
+                                             "build of your own, or somebody's. There is no signed list to compare "
+                                             "it with."
+                              % (server_text(version)[:40] or "(empty)"))
+    return version
+
+
+def fetch_web_list(version, opener=None):
+    """The list of web files `version` was released with and its signature, as (bytes, bytes), from its page on
+    GitHub, and never from the vault. WebCheckStopped when there is none, or when it cannot be had."""
+    if compare_semver(version, WEB_LIST_FIRST) < 0:
+        raise WebCheckStopped("unpublished", "DockVault %s was released without a signed list of its web files: %s is "
+                                             "the first release that has one." % (version, WEB_LIST_FIRST))
+    opener = opener or _web_opener(follow=True)
+    url = WEB_LIST_URL % (version, version)
+    found = []
+    for address, limit in ((url, WEB_LIST_MAX_BYTES), (url + ".sig", 65536)):
+        try:
+            status, _headers, body = _web_read(opener, address, limit + 1)
+        except OSError as exc:
+            raise WebCheckStopped("list", "The signed list of DockVault %s could not be fetched: %s. Where there is no "
+                                          "way to GitHub, fetch %s and the same address with .sig at its end on "
+                                          "another computer, and name the first file with --list."
+                                  % (version, _why_no_answer(exc), url)) from None
+        if status == 404 and not found:
+            raise WebCheckStopped("unpublished", "DockVault has published no release %s with a signed list. A vault "
+                                                 "built from the source says the version that source is for: this is "
+                                                 "probably such a build, and there is nothing signed to compare it "
+                                                 "with." % version)
+        if status != 200 or len(body) > limit:
+            raise WebCheckStopped("list", "The signed list of DockVault %s could not be fetched: %s answered with "
+                                          "status %d." % (version, address, status))
+        found.append(body)
+    return tuple(found)
+
+
+def check_web_list_signature(raw, signature_file, spki=None):
+    """The id of the release key, when `signature_file` holds its signature over the bytes `raw`; WebCheckStopped
+    otherwise. The file is one entry {"alg", "keyid", "sig"}, or up to eight under "signatures"."""
+    spki = base64.b64decode(RELEASE_KEY_SPKI if spki is None else spki)
+    release_key = hashlib.sha256(spki).hexdigest()
+    try:
+        doc = json.loads(signature_file.decode("ascii"))
+        entries = doc["signatures"] if "signatures" in doc else [doc]
+        entries = [(e["alg"], e["keyid"], base64.b64decode(e["sig"], validate=True)) for e in entries]
+    except (ValueError, LookupError, TypeError):
+        entries = []
+    if not entries or len(entries) > 8:
+        raise WebCheckStopped("signature", "The signature file is not one a release publishes.")
+    ours = [sig for alg, keyid, sig in entries if alg == "ES384" and keyid == release_key]
+    if not ours:
+        raise WebCheckStopped("signature", "The list is not signed with DockVault's release key.")
+    if not any(es384_verify(spki, sig, raw) for sig in ours):
+        raise WebCheckStopped("signature", "The signature is not one over this list: one of the two files was "
+                                           "changed, or they are not of the same release.")
+    return release_key
+
+
+def read_web_list(raw):
+    """(version, files, routes) of a list whose signature was checked: {path: (SHA-384 in base64, size)}, and
+    {address: path} of the addresses that serve a listed file under another path. WebCheckStopped when it is not in the
+    form this tool reads."""
+    try:
+        doc = json.loads(raw.decode("ascii"))
+        if doc["format"] != WEB_LIST_FORMAT:
+            raise WebCheckStopped("list", "The list is in a form this tool does not know (%s). Use the dockvault.py of "
+                                          "the release you check, or a later one." % server_text(doc["format"])[:40])
+        version = doc["version"]
+        files = {path: (entry["sha384"], entry["size"]) for path, entry in doc["files"].items()}
+        routes = dict(doc["routes"])
+        whole = (re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) and files
+                 and all(re.fullmatch(r"/static/[A-Za-z0-9._/-]+", path) and re.fullmatch(r"[A-Za-z0-9+/]{64}", sha384)
+                         and type(size) is int and 0 <= size <= 256 * 1024 * 1024
+                         for path, (sha384, size) in files.items())
+                 and all(re.fullmatch(r"/(?:[A-Za-z0-9._*-][A-Za-z0-9._/*-]*)?", route) and path in files
+                         for route, path in routes.items()))
+    except (ValueError, LookupError, TypeError, AttributeError):
+        whole = False
+    if not whole:
+        raise WebCheckStopped("list", "The file is not a release's list of web files.")
+    return version, files, routes
+
+
+def check_web_file(opener, url, sha384, size, until=None):
+    """(state, why) of one address: "same", "differs", or "unread" where nothing can be said of the file because the
+    vault did not hand it over (no answer, too busy, an error of its own). That is asked once more."""
+    why = ""
+    for _attempt in range(2):
+        try:
+            # A little more than the file: enough to see that a longer answer is not it, or one that came compressed.
+            status, headers, body = _web_read(opener, url, size + 4096, until)
+        except OSError as exc:
+            why = _why_no_answer(exc)
+            continue
+        if status == 429 or status >= 500:
+            why = "the server answered with status %d" % status
+            continue
+        if status != 200:
+            return "differs", "not served: the server answered with status %d" % status
+        packed = (headers.get("Content-Encoding") or "identity").strip().lower()
+        if packed == "gzip":        # a proxy may compress what it was asked to send as it is
+            import zlib
+            try:
+                body = zlib.decompressobj(31).decompress(body, size + 1)
+            except zlib.error:
+                return "differs", "its compressed form cannot be read"
+        elif packed != "identity":
+            why = "it came compressed (%s), and this check asks for it as it is" % server_text(packed)[:40]
+            continue
+        if len(body) != size:
+            return "differs", ("longer than the %d bytes released" % size if len(body) > size
+                               else "%d bytes, released with %d" % (len(body), size))
+        if base64.b64encode(hashlib.sha384(body).digest()).decode("ascii") != sha384:
+            return "differs", "other content of the same size"
+        return "same", ""
+    return "unread", why
+
+
+def compare_web_files(opener, origin, files, routes, seconds=WEB_CHECK_SECONDS):
+    """[(address, state, why)] of every listed file, and of every address that serves one under another path, at
+    `origin`. A "*" in such an address stands for a link's token: any will do, as its page is one file for all of them
+    and opening it spends nothing."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    wanted = [(route.replace("*", "verify-web"), path) for route, path in sorted(routes.items())]
+    wanted += [(path, path) for path in sorted(files)]
+    until = time.monotonic() + seconds
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        checked = pool.map(lambda one: check_web_file(opener, origin + one[0], *files[one[1]], until=until), wanted)
+        return [(address, state, why) for (address, _path), (state, why) in zip(wanted, checked)]
 
 
 # --- secret <-> volume guardrail -------------------------------------------------------------
@@ -14663,6 +14999,113 @@ class DockVault:
         print(pal.paint("  Done: %s, recorded as the host operator's." % dict(CASE_ACTIONS)[action].split(" (")[0],
                         "green"))
 
+    def _own_web_address(self):
+        """The address this deployment's .env gives the vault: the first of ALLOWED_HOSTS that is one, else SERVER_NAME
+        with the published web port. "" without either."""
+        env = self._load_env()
+        name = str(env.get("SERVER_NAME") or "").strip()
+        port = _port_or(env.get("WEB_HOST_PORT"), 443)
+        return _allowed_hosts_link_base(env.get("ALLOWED_HOSTS")) or (
+            "" if not name else "https://%s" % name if port == 443 else "https://%s:%d" % (name, port))
+
+    def verify_web(self, args=None):
+        """Compare the web files a vault serves (`address`, or this deployment's) with the list its release was
+        published with: the release key's signature over the list first, then each file and each address that serves
+        one. The list comes from the release's page on GitHub, or from --list. Reads only; no cookie, password or token
+        is sent. The exit status says how it ended (VERIFY_WEB_EXITS)."""
+        pal = self.pal
+
+        def option(name):
+            return getattr(args, name, None) if args else None
+
+        def refuse(text):
+            print(pal.paint("ERROR: %s" % text, "red"))
+            raise SystemExit(2)
+        own = self._own_web_address()
+        address = option("address") or (own if args else ask("Address of the vault", pal, own))
+        list_file, signature_file = option("list"), option("signature")
+        if signature_file and not list_file:
+            refuse("--signature goes with --list")
+        try:
+            origin = web_check_address(address)
+        except ValueError as exc:
+            refuse(exc)
+        trusted = [option("ca_file")] if option("ca_file") else []
+        # The certificate setup made is one no computer trusts by itself. It is this deployment's own, so it is trusted
+        # for this deployment's address, and for no other.
+        cert = os.path.join(self._certs_dir(), "cert.pem")
+        if not trusted and os.path.isfile(cert) and origin.lower() == own.lower().rstrip("/"):
+            trusted = [cert]
+        try:
+            opener = _web_opener(trusted)
+        except OSError as exc:          # an ssl.SSLError is one
+            refuse("%s cannot be read as a certificate (%s)" % (trusted[0], _why_no_answer(exc)))
+        try:
+            differing = self._compare_with_release(opener, origin, list_file, signature_file)
+        except WebCheckStopped as stopped:
+            headline = {"signature": "The list's signature does not hold. Nothing was compared.",
+                        "unpublished": "Not a published release. Nothing was compared.",
+                        "list": "No list to compare with. Nothing was compared.",
+                        "vault": "The vault could not be checked."}[stopped.outcome]
+            print(pal.paint("  %s" % headline, "red" if stopped.outcome == "signature" else "yellow"))
+            print("  %s\n" % stopped)
+            raise SystemExit(VERIFY_WEB_EXITS[stopped.outcome])
+        if differing:
+            raise SystemExit(VERIFY_WEB_EXITS["differs"])
+
+    def _compare_with_release(self, opener, origin, list_file, signature_file):
+        """verify_web's work, printed. Whether a file differs; WebCheckStopped when there is no verdict."""
+        pal = self.pal
+        said = None
+        if list_file:
+            found = []
+            for path, limit in ((list_file, WEB_LIST_MAX_BYTES), (signature_file or list_file + ".sig", 65536)):
+                try:
+                    with open(path, "rb") as handle:
+                        found.append(handle.read(limit))
+                except OSError as exc:
+                    raise WebCheckStopped("list", "%s cannot be read (%s)." % (path, exc.strerror or exc)) from None
+            raw, signature = found
+        else:
+            said = vault_release(opener, origin)
+            print("  %s says it runs DockVault %s." % (origin, said))
+            raw, signature = fetch_web_list(said)
+        key = check_web_list_signature(raw, signature)
+        version, files, routes = read_web_list(raw)
+        print("  The list of DockVault %s's web files is signed with the release key (%s)." % (version, key[:12]))
+        said = said or vault_release(opener, origin)
+        if said != version:
+            raise WebCheckStopped("list", "%s says it runs DockVault %s, and this list is %s's. Name the list of the "
+                                          "release the vault runs." % (origin, said, version))
+        print("  Comparing %d files, and %d addresses that serve one of them, at %s ..."
+              % (len(files), len(routes), origin))
+        results = compare_web_files(opener, origin, files, routes)
+        differing = [(address, why) for address, state, why in results if state == "differs"]
+        unread = [(address, why) for address, state, why in results if state == "unread"]
+        for title, rows in (("Differs from the release:", differing), ("Could not be read:", unread)):
+            if rows:
+                print(pal.paint("\n  %s" % title, "yellow"))
+                for address, why in rows[:20]:
+                    print("    %s: %s" % (address, why))
+                if len(rows) > 20:
+                    print("    and %d more" % (len(rows) - 20))
+        if differing:
+            print(pal.paint("\n  NOT as released: %d of %d addresses do not serve DockVault %s's file."
+                            % (len(differing), len(results), version), "red"))
+            print("  A build of your own differs, and so does a vault behind a proxy or a content network that "
+                  "rewrites pages.\n  If it is neither, take the server for changed: type no password and no "
+                  "passphrase there until you know why.\n")
+            return True
+        if unread:
+            raise WebCheckStopped("vault", "%d of %d addresses could not be read, so there is no verdict; the "
+                                           "others serve what was released. Run the check again."
+                                  % (len(unread), len(results)))
+        print(pal.paint("  As released: every web file is DockVault %s's." % version, "green"))
+        print("  That is what the vault sent this computer, now. It does not say that %s is the newest release, and a "
+              "server\n  could send one person something else: see \"Checking the web files from the command line\" "
+              "in\n  docs/guides/hardening.md.\n" % version)
+        return False
+
     def handler(self, key):
         """Resolve a menu/command key to its bound handler, or None if unknown. A hyphenated command
         (e.g. change-passphrase) maps to the underscore method name."""
@@ -15054,6 +15497,21 @@ def build_parser():
                     help="inventory (the default): stored keys by suite and kind, and the crypto providers in use")
     cr.add_argument("--json", dest="json", action="store_true",
                     help="the inventory as JSON, with its schema_version, instead of text")
+
+    vw = parsers["verify-web"]
+    vw.add_argument("address", nargs="?", help="the vault's address, such as https://vault.example.com (default: the "
+                                               "one this deployment's .env names)")
+    vw.add_argument("--list", dest="list", metavar="FILE",
+                    help="the release's signed list, dockvault-vX.Y.Z-webfiles.json, from a file instead of from "
+                         "GitHub: for a computer with no way out, or to hold the vault to one release")
+    vw.add_argument("--signature", dest="signature", metavar="FILE",
+                    help="the list's signature (default: the file --list names, with .sig at its end)")
+    vw.add_argument("--ca-file", dest="ca_file", metavar="FILE",
+                    help="a certificate to trust beside this computer's own, for a vault with one of its own "
+                         "(certs/cert.pem beside its .env)")
+    vw.epilog = ("Exit status: 0 every file is as released; 3 a file differs; 4 the list's signature does not hold; "
+                 "5 not a published release with a list; 6 the list could not be had or read; 7 the vault could not "
+                 "be reached or read; 2 a wrong command line.")
 
     tw = parsers["tripwire"]
     tw.add_argument("tripwire_action", nargs="?", choices=("test",),

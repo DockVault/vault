@@ -485,7 +485,11 @@ python dockvault.py stop       # stop the containers, KEEP them (fast restart); 
 python dockvault.py down       # stop + REMOVE the containers (clears their secrets from Docker); asks first
 python dockvault.py restart    # recreate (down + start), health-checked; picks up .env changes
 python dockvault.py tls        # whether the connections to the database and the cache are encrypted, and until when
+python dockvault.py verify-web # whether the web files the vault serves are the ones its release was published with
 ```
+
+`verify-web` also takes the address of any other vault, and ends with a status a monitor can read: see
+[Checking the web files from the command line](docs/guides/hardening.md#checking-the-web-files-from-the-command-line).
 
 `python dockvault.py tls on` turns that encryption on for a running deployment (and puts the line back if the
 vault does not come back with it), `tls off` turns it off, and `tls renew` makes a new authority and certificates

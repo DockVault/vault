@@ -33,7 +33,7 @@ server that has been changed, by an attacker or by whoever runs it, or anything 
 send code that keeps a copy of your passphrase or of the files you open. Your browser cannot tell, on its own,
 that the code it received is not what DockVault released.
 
-Two things help you check:
+Three things help you check:
 
 - **The DockVault Verify browser extension** (Firefox first) compares every page and script a vault you add to it
   sends with the list of web files DockVault signs for each release, and warns you as soon as anything differs; in
@@ -43,6 +43,8 @@ Two things help you check:
   Subresource Integrity hash, so the browser refuses one whose bytes are not those the page names; the extension
   checks that the page itself, with those hashes, is the release's. A proxy or a content network in front of the
   vault that rewrites pages, scripts or styles stops the web app from loading.
+- **`python dockvault.py verify-web https://vault.example.com`** does the comparison from the command line, for any
+  vault you can reach, and for a monitor (see [below](#checking-the-web-files-from-the-command-line)).
 
 Two things such a check does not tell you:
 
@@ -57,6 +59,43 @@ Two things such a check does not tell you:
 
 The other way is the **DockVault desktop app** (in preview): it carries its own web code, installed on your
 computer, instead of taking it from the server each time you open a vault.
+
+### Checking the web files from the command line
+
+`python dockvault.py verify-web [address]` asks the vault which release it runs, fetches that release's list of web
+files and its signature from the release's page on GitHub, checks the signature with the release key this tool carries,
+and only then compares: each file on the list, and each address that serves one of them, such as the sign-in page.
+Without an address it checks the deployment of the checkout it runs in. It needs Python and nothing else, changes
+nothing, signs in nowhere, and sends no cookie, password or token. Run it from a computer other than the server's: on
+the server, whoever changed the vault could have changed the tool.
+
+It ends with a status a monitor can read:
+
+| Status | What it means |
+|---|---|
+| `0` | Every web file is as released. |
+| `3` | At least one file differs or is missing; it names them. |
+| `4` | The list's signature does not hold. Nothing was compared. |
+| `5` | Not a published release with a list: a build of your own, or a release before 0.39.1. |
+| `6` | The list could not be fetched or read, or it is another release's. |
+| `7` | The vault could not be reached, or not every file could be read: no verdict. |
+
+A vault with a certificate of its own needs `--ca-file certs/cert.pem` (a copy of that file is enough; it is not
+secret); the deployment of the checkout itself needs nothing. Where there is no way to GitHub, fetch the list and its
+signature elsewhere and name the first with `--list`; the second is expected beside it, or named with `--signature`:
+
+```bash
+curl -LO https://github.com/DockVault/vault/releases/download/v0.41.0/dockvault-v0.41.0-webfiles.json
+curl -LO https://github.com/DockVault/vault/releases/download/v0.41.0/dockvault-v0.41.0-webfiles.json.sig
+python dockvault.py verify-web https://vault.example.com --list dockvault-v0.41.0-webfiles.json
+```
+
+**What it cannot see.** It checks what the vault sent to this computer at this moment. A server that was changed can
+tell this check from a person's browser and send it the released files, or send changed files to one person only, or
+only at some times. The browser extension is the stronger check for the person who uses it, because it looks at what
+that person's own browser received. This command also does not look at the headers sent with a page, and it does not
+read the status file that names releases known not to be secure: like the extension, it cannot say that a release is the
+newest.
 
 Zero-knowledge also does not hide structure: how many vaults, files and folders there are, each file's size (to
 within a fixed overhead) and when it changed stay visible to whoever holds the disks.

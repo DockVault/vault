@@ -9,7 +9,8 @@ the end, under a heading such as "What 0.41.0 added".
 
 DockVault is software you run. Nothing described here leaves your deployment unless you configure it
 to: email goes through the SMTP server you set, the optional update check sends no personal data
-(see [SECURITY.md](../.github/SECURITY.md)), and there is no telemetry. **New in 0.40.0:** where a person
+(see [SECURITY.md](../.github/SECURITY.md)), `dockvault.py verify-web` fetches a release's public list from GitHub
+when you run it and sends nothing about the vault but the release it runs, and there is no telemetry. **New in 0.40.0:** where a person
 turns on notices for a device, each notice of a call or a message goes to that browser's push service
 (Google's `fcm.googleapis.com`, Mozilla's `updates.push.services.mozilla.com` or `push.services.mozilla.com`,
 Apple's `web.push.apple.com` or another `*.push.apple.com`, or Microsoft's `*.notify.windows.com`, and no other
