@@ -23057,6 +23057,11 @@ def _nudge_notified(user_ids, ntype: str, target: Optional[str]) -> None:
         print(f"Error broadcasting event: {e}")
 
 
+def _bell_changed(user) -> None:
+    """The person read or dismissed notifications: their other sessions read the bell's number again."""
+    _fire_offloop(_nudge_notified, [str(user.id)], "bell_changed", None)
+
+
 def _notification_dict(n) -> dict:
     return {
         "id": str(n.id),
@@ -23127,6 +23132,7 @@ async def mark_notification_read(
         n.is_read = True
         n.read_at = datetime.utcnow()
         db.commit()
+        _bell_changed(current_user)
     return {"ok": True}
 
 
@@ -23143,6 +23149,8 @@ async def mark_all_notifications_read(
                .update({Notification.is_read: True, Notification.read_at: datetime.utcnow()},
                        synchronize_session=False))
     db.commit()
+    if updated:
+        _bell_changed(current_user)
     return {"ok": True, "updated": updated}
 
 
@@ -23160,8 +23168,11 @@ async def dismiss_notification(
          .first())
     if not n:
         raise HTTPException(status_code=404, detail="Notification not found")
+    unread = not n.is_read
     db.delete(n)
     db.commit()
+    if unread:
+        _bell_changed(current_user)
     return {"ok": True}
 
 

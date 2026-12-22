@@ -65,6 +65,7 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 }
 .rooms-channel-item:hover { background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
 .rooms-channel-item.active { background: color-mix(in srgb, var(--brand-secondary) 12%, transparent); font-weight: 600; }
+.rooms-muted { flex: none; font-size: .6875rem; color: var(--text-tertiary); }
 .rooms-channel-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rooms-channel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--chat-canvas); }
 .rooms-channel-bar {

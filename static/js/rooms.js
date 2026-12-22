@@ -25,6 +25,8 @@
         counting: false,
         countAgain: false,
         countedAt: 0,        // when it was last asked
+        readAt: new Map(),   // when a channel was last read here, by its id
+        names: new Map(),    // a channel's name and its room's, for a line about it: {room, text} by the channel's id
         away: false,         // the live connection was gone: what grew meanwhile is told in one line
     };
 
@@ -247,6 +249,7 @@
     // question, and a steady stream at most once every COUNT_EVERY_MS.
     const COUNT_FIRST_MS = 400;
     const COUNT_EVERY_MS = 2000;
+    const READ_SETTLES_MS = 1000;    // a reading here may still be on its way to the server for this long
 
     function countSoon(first) {
         if (!R.config || !R.config.available) return;
@@ -275,22 +278,52 @@
         const now = new Map();
         (out.rooms || []).forEach((room) => (room.channels || []).forEach((c) => {
             // The channel being read shows nothing new while its reading is on its way to the server.
-            const unread = inView(c.id) ? 0 : c.unread;
+            const read = R.readAt.get(String(c.id));
+            const late = read !== undefined && R.countedAt < read + READ_SETTLES_MS;
+            if (late && c.unread) R.countAgain = true;       // counted before that reading arrived
+            const unread = inView(c.id) || late ? 0 : c.unread;
             now.set(String(c.id), { room: String(room.id), unread, muted: !!c.muted });
         }));
         R.counts = now;
         drawCounts();
         const away = R.away;
         R.away = false;
-        if (!before) return;
+        if (!before || !window.Live) return;
         let grown = 0;
+        const which = [];
         now.forEach((c, id) => {
+            if (!c.unread || c.muted) window.Live.seen(`chat:${id}`);        // read or muted, here or elsewhere
             const was = before.get(id);
-            if (was && !c.muted) grown += Math.max(0, c.unread - was.unread);
+            const more = was && !c.muted ? c.unread - was.unread : 0;
+            if (more > 0) { grown += more; which.push(id); }
         });
-        if (!grown || !window.Live) return;
-        if (away) window.Live.news(grown === 1 ? '1 new message while you were away' : `${grown} new messages while you were away`);
-        else window.Live.news('New message in a secure room');
+        if (!grown) return;
+        if (away) window.Live.away('rooms', grown, () => navigateToSection('rooms'));
+        else which.forEach(tellNew);
+    }
+
+    // One line for the channel, with its name and the room's, read through the person's own requests once and kept in
+    // this page only.
+    async function tellNew(id) {
+        const generation = R.generation;
+        const room = R.counts.get(id).room;
+        if (!R.names.has(id)) {
+            try {
+                const [channel, its] = await Promise.all([
+                    api(`/chat/conversations/${enc(id)}`), api(`/rooms/${enc(room)}`)]);
+                if (generation !== R.generation) return;
+                R.names.set(id, { room, text: `${channel.conversation.title || 'a channel'}, ${its.name}` });
+            } catch (_) { /* told without the names */ }
+        }
+        const c = R.counts && R.counts.get(id);
+        if (generation !== R.generation || !c || !c.unread || c.muted || inView(id)) return;
+        const name = R.names.get(id);
+        const where = name ? `in ${name.text}` : 'in a secure room';
+        window.Live.news({
+            key: `chat:${id}`, title: 'Secure rooms',
+            text: c.unread === 1 ? `New message ${where}` : `${c.unread} new messages ${where}`,
+            open: () => { want(room, id); navigateToSection('rooms'); },
+        });
     }
 
     function inView(channelId) {
@@ -317,13 +350,27 @@
         root.querySelectorAll('.rooms-channel-item[data-channel]').forEach((row) => {
             const c = R.counts.get(row.dataset.channel);
             window.Live.badge(row, c && !c.muted ? c.unread : 0, 'rooms-badge');
+            if (c) markMuted(row, c.muted);
         });
+        root.querySelectorAll('.rooms-mute[data-channel]').forEach((button) => {
+            const c = R.counts.get(button.dataset.channel);
+            if (c) drawMute(button, c.muted);
+        });
+    }
+
+    // The word on a muted channel's row.
+    function markMuted(row, on) {
+        const there = row.querySelector(':scope > .rooms-muted');
+        if (!on) { if (there) there.remove(); return; }
+        if (!there) row.appendChild(el('span', 'rooms-muted', 'Muted'));
     }
 
     // A channel was read here (static/js/chat.js): its number, the card's and the menu's go down at once.
     function channelRead(channelId) {
         const c = R.counts && R.counts.get(String(channelId));
+        if (window.Live) window.Live.seen(`chat:${channelId}`);
         if (!c || !c.unread) return;
+        R.readAt.set(String(channelId), Date.now());
         c.unread = 0;
         drawCounts();
     }
@@ -336,6 +383,8 @@
         R.countAgain = false;
         R.countedAt = 0;
         R.away = false;
+        R.readAt = new Map();
+        R.names = new Map();
         drawCounts();
     }
 
@@ -344,6 +393,8 @@
         if (!ev || !ev.room_id) return;
         const kind = ev.chat_event;
         const mine = myId() !== null && String(ev.actor_id) === myId();
+        // Renamed, perhaps: asked again when there is something to tell.
+        if (kind === 'members') R.names.forEach((n, id) => { if (n.room === String(ev.room_id)) R.names.delete(id); });
         if (kind === 'message' || kind === 'update' || kind === 'members' || (kind === 'read' && mine)) countSoon();
     });
     // What came while the live connection was gone was told to no one. Once it opens it needs a moment to subscribe.
@@ -515,6 +566,7 @@
             b.appendChild(el('span', 'rooms-channel-name', (c.channel === 'general' ? '# ' : '') + (c.title || 'Channel')));
             if (c.internal_only) b.appendChild(el('span', 'rooms-chip', 'Internal'));
             if (c.unread && !c.muted) window.Live.badge(b, c.unread, 'rooms-badge');
+            markMuted(b, !!c.muted);
             li.appendChild(b);
             list.appendChild(li);
         });
@@ -560,6 +612,10 @@
         search.append(icon('search'), el('span', null, 'Search'));
         acts.appendChild(search);
         acts.appendChild(btn('btn btn-ghost btn-sm', 'Files', () => channelFiles(channel)));
+        const mute = btn('btn btn-ghost btn-sm rooms-mute', null, () => toggleMute(channel));
+        mute.dataset.channel = String(channel.id);
+        acts.appendChild(mute);
+        drawMute(mute, muted(channel));
         // Add files: the channel's vault, its upload picker open. Only for someone who may add files there (not
         // someone from outside in a vault marked read-only, nor anyone in a closed room): shown once that is known.
         const add = btn('btn btn-ghost btn-sm rooms-add-files', 'Add files', () => channelFiles(channel, true));
@@ -589,6 +645,35 @@
         view = await window.Chat.mountChannel(frame, channel);
         search.hidden = !view;
         if (!view) frame.appendChild(el('p', 'text-secondary', 'Messages cannot be shown to this account.'));
+    }
+
+    // Muted: its new messages are in no number and nothing tells of them, on every device of the person's.
+    function muted(channel) {
+        const c = R.counts && R.counts.get(String(channel.id));
+        return c ? c.muted : !!channel.muted;
+    }
+
+    function drawMute(button, on) {
+        const word = on ? 'Unmute' : 'Mute';
+        if (button.dataset.muted === String(on)) return;
+        button.dataset.muted = String(on);
+        button.textContent = word;
+        button.title = on ? 'Count this channel’s new messages again, and tell of them'
+            : 'No number and no notice for this channel’s new messages';
+    }
+
+    async function toggleMute(channel) {
+        let out;
+        try {
+            out = await api(`/chat/conversations/${enc(channel.id)}`,
+                { method: 'PATCH', body: JSON.stringify({ muted: !muted(channel) }) });
+        } catch (e) { fail(e, 'Not changed'); return; }
+        channel.muted = !!out.conversation.muted;
+        const c = R.counts && R.counts.get(String(channel.id));
+        if (c) c.muted = channel.muted;
+        if (channel.muted && window.Live) window.Live.seen(`chat:${channel.id}`);
+        drawCounts();
+        showToast(channel.muted ? 'Muted: no number and no notice for this channel.' : 'Unmuted', 'info');
     }
 
     async function newChannel() {

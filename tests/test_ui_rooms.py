@@ -1187,7 +1187,7 @@ def test_what_came_while_the_connection_was_gone_is_counted_and_told_once(page: 
                   "[...m.addedNodes].filter((n) => /new message/i.test(n.textContent || '')).length; }))"
                   ".observe(document.getElementById('toast-container'), { childList: true }); window.__held = false; }")
     expect(page.locator(NUMBER)).to_have_text("2", timeout=60000)
-    expect(_toasts(page)).to_have_text(re.compile("2 new messages while you were away"))
+    expect(_toasts(page)).to_have_text(re.compile("While you were away.*2 new messages"))
     page.wait_for_timeout(4000)
     assert page.evaluate("() => window.__seen") == 1
 

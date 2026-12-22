@@ -34,6 +34,8 @@
         me: null,
         conversations: [],
         invitations: [],         // group chats this person is invited to and has not answered
+        answered: false,         // the list was read once since the sign-in
+        away: false,             // the live connection was gone: what grew meanwhile is told in one line
         byId: new Map(),
         threads: new Map(),      // conversation id -> {messages: [], hasOlder, loaded, loading}
         typing: new Map(),       // conversation id -> Map(user id -> timer)
@@ -196,12 +198,49 @@
         return S.threads.get(key);
     }
 
+    // The server's answer: numbers follow it, up and down, and what grew where nobody is looking is told once. The
+    // first answer after a sign-in is where counting starts, and tells nothing.
     function setConversations(list) {
+        const before = S.answered ? new Map(S.conversations.map((c) => [c.id, c])) : null;
+        S.answered = true;
         S.conversations = list || [];
+        S.conversations.forEach((c) => {
+            const was = before && before.get(c.id);
+            // The conversation in view shows nothing new, nor one read here since this answer was asked for.
+            if (visibleIn(c.id)) c.unread = 0;
+            else if (was && (was.last_read_seq || 0) > (c.last_read_seq || 0)) {
+                c.unread = was.unread;
+                c.last_read_seq = was.last_read_seq;
+            }
+        });
         S.byId = new Map(S.conversations.map((c) => [c.id, c]));
         S.channels.forEach((c, id) => S.byId.set(id, c));
         updateBadge();
         emit('list');
+        if (before) tellNew(before);
+    }
+
+    function tellNew(before) {
+        const away = S.away;
+        S.away = false;
+        if (!window.Live) return;
+        let grown = 0;
+        const which = [];
+        S.conversations.forEach((c) => {
+            if (!c.unread || c.muted) { window.Live.seen(`chat:${c.id}`); return; }      // here or elsewhere
+            const more = c.unread - ((before.get(c.id) || {}).unread || 0);
+            if (more > 0) { grown += more; which.push(c); }
+        });
+        if (!grown) return;
+        if (away) { window.Live.away('chats', grown, () => navigateToSection('chats')); return; }
+        which.forEach((c) => {
+            const who = (c.kind === 'group' && c.last_message && c.last_message.sender_name) || c.title || 'someone';
+            let text = c.unread === 1 ? 'New message' : `${c.unread} new messages`;
+            if (c.kind === 'group') text += ` in ${c.title}`;
+            if (c.kind !== 'group' || c.unread === 1) text += ` from ${who}`;
+            window.Live.news({ key: `chat:${c.id}`, title: 'Chats', text,
+                               open: () => { want(c.id); navigateToSection('chats'); } });
+        });
     }
 
     // A conversation as one route answers it. Only the list's answer carries the last message and the unread count
@@ -347,6 +386,7 @@
     async function markRead(id) {
         const c = conv(id);
         if (!c) return;
+        if (window.Live) window.Live.seen(`chat:${id}`);
         if (S.channels.has(String(id)) && window.Rooms && window.Rooms.channelRead) window.Rooms.channelRead(id);
         const seq = lastSeq(id);
         if (!seq || seq <= (c.last_read_seq || 0)) {
@@ -384,7 +424,6 @@
             if (t && t.loaded) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
             if (inRoom) return;
             refreshListSoon();
-            if (!mine) notifyNew(id);
             return;
         }
         if (kind === 'update') {
@@ -428,25 +467,14 @@
         }
     }
 
+    // Shown in front of the person (static/js/live.js, inFront).
     function visibleIn(id) {
-        if (document.hidden) return false;
+        if (window.Live ? !window.Live.inFront() : document.hidden) return false;
         const rooms = document.getElementById('rooms-section');
         if (S.channelView && S.channelView.id === id && rooms && rooms.classList.contains('active')) return true;
         if (S.floatView && S.floatView.id === id && !S.float.minimized) return true;
         const page = document.getElementById('chats-section');
         return !!(page && page.classList.contains('active') && S.activeId === id);
-    }
-
-    function notifyNew(id) {
-        if (visibleIn(id)) return;
-        setTimeout(() => {
-            const c = conv(id);
-            if (!c || c.muted || !c.unread) return;
-            const who = (c.last_message && c.last_message.sender_name) || c.title || 'someone';
-            if (typeof showToast === 'function') {
-                showToast(c.kind === 'group' ? `New message in ${c.title} from ${who}` : `New message from ${who}`, 'info');
-            }
-        }, LIST_REFRESH_MS + 300);
     }
 
     function showTyping(id, userId) {
@@ -828,7 +856,7 @@
                 const s = this.scroller;
                 this.stuckToBottom = s.scrollHeight - s.scrollTop - s.clientHeight < 48;
                 this.jump.hidden = this.stuckToBottom;
-                if (this.stuckToBottom && this.id) markRead(this.id);
+                if (this.stuckToBottom && this.id && visibleIn(this.id)) markRead(this.id);
             });
             this.show(null);
         }
@@ -3621,6 +3649,8 @@
         S.me = null;
         S.conversations = [];
         S.invitations = [];
+        S.answered = false;
+        S.away = false;
         S.byId = new Map();
         S.threads = new Map();
         S.typing.forEach((m) => m.forEach((t) => clearTimeout(t)));
@@ -3660,7 +3690,7 @@
     function catchUpThreads() {
         if (!S.ready) return;
         // Someone with only their rooms' channels has no list of conversations to ask for (the server refuses it).
-        if (!S.roomsOnly) loadConversations();
+        if (!S.roomsOnly) { S.away = S.answered; loadConversations(); }
         S.threads.forEach((t, id) => { if (t.loaded) loadThread(id, { after: lastSeq(id) }).catch(() => {}); });
     }
     window.addEventListener('dockvault:catch-up', catchUpThreads);
@@ -3669,11 +3699,14 @@
     window.addEventListener('dockvault:socket', (e) => {
         if (e.detail && e.detail.state === 'open') setTimeout(catchUpThreads, 1500);
     });
-    document.addEventListener('visibilitychange', () => {
-        if (document.hidden || !S.ready) return;
-        const id = (S.float && !S.float.minimized) ? S.float.id : S.activeId;
-        if (id && visibleIn(id)) markRead(id);
-    });
+    // Back in front of the person: what shows is read, a room's channel too.
+    function cameBack() {
+        if (!S.ready) return;
+        const shown = [S.channelView && S.channelView.id, S.floatView && S.floatView.id, S.activeId];
+        new Set(shown).forEach((id) => { if (id && visibleIn(id)) markRead(id); });
+    }
+    document.addEventListener('visibilitychange', cameBack);
+    window.addEventListener('focus', cameBack);
 
     // Signed in (app.js showScreen): the side menu's item and its count, and a floating window left open in this tab.
     window.addEventListener('dockvault:signed-in', () => { start(); });

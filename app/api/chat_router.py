@@ -354,6 +354,8 @@ def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, re
             chat.nudge(_members(db, conv.id), conv.id, "message", seq=conv.last_seq, actor=current_user.id, db=db)
         if body.muted is not None:
             chat.set_muted(db, current_user, conversation_id, body.muted)
+            # The caller's other sessions: a muted conversation is in none of their numbers.
+            chat.nudge([current_user.id], conversation_id, "read", actor=current_user.id, db=db)
         conv, member = chat.membership(db, conversation_id, current_user.id)
     except chat.ChatError as exc:
         _raise(exc)

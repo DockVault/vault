@@ -570,6 +570,21 @@ def test_delete_chat_for_me_hides_the_past_until_someone_writes_again(room):
 
 # --------------------------------------------------------------------------- live and retention
 
+def test_muting_tells_the_persons_own_sessions_and_nobody_else(room, monkeypatch):
+    import json
+    from app.api import api_server as api, chat_router
+    w = room
+    gid = _group(w, w.ada, "Tides", [w.bob, w.cy])
+    sent = []
+    monkeypatch.setattr(chat_router, "_charge", lambda *a, **k: True)
+    monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: sent.extend(json.loads(f) for f in frames))
+    with _db(w) as db:
+        out = chat_router.change_conversation(gid, chat_router.ConversationChange(muted=True), None, _me(db, w.bob), db)
+    assert out["conversation"]["muted"] is True
+    assert [(f["event"]["owner_user_id"], f["event"]["chat_event"], f["event"]["actor_id"]) for f in sent] == [
+        (str(w.bob), "read", str(w.bob))]
+
+
 def test_a_chat_nudge_reaches_its_own_account_only_and_carries_no_text(room, monkeypatch):
     import json
     from app.api import api_server as api

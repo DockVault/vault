@@ -11639,9 +11639,7 @@ function handleSocketFrame(data) {
     if (ev.type === 'login' && ev.is_temporary && currentUser &&
         String(ev.owner_user_id) === String(currentUser.id)) {
         showWarning(`Temporary credential ${ev.temp_username || ''} just signed in${ev.ip ? ' from ' + ev.ip : ''}`.trim());
-        // Reflect it on the bell right away — the durable row is persisted server-side and the exact
-        // list reconciles on the next poll / when the panel opens.
-        if (!isScopedTemp) { notifUnread = (notifUnread || 0) + 1; updateNotifBadge(); }
+        if (!isScopedTemp) refreshNotifUnread();        // the bell's number is the server's answer
     }
 }
 
@@ -11702,6 +11700,8 @@ function appSocketCatchUp() {
 let notifPollTimer = null;
 let notifItems = [];
 let notifUnread = 0;
+let notifNewest = null;     // when the newest notification read so far was written; null until the first answer
+let notifSeen = new Set();  // the ids of the last answer
 
 // Map a server-supplied notification target to an in-app section. Targets are short server-controlled
 // tokens, and we only ever navigate to a KNOWN sidebar section — never inject an arbitrary href.
@@ -11842,6 +11842,7 @@ async function loadNotifications() {
         notifItems = (data && data.notifications) || [];
         notifUnread = (data && data.unread_count) || 0;
         renderNotifications();
+        tellNewNotifications();
     } catch (e) { /* transient — keep the last rendered state */ }
 }
 
@@ -11856,6 +11857,23 @@ async function refreshNotifUnread() {
     } catch (e) { /* ignore a transient poll error */ }
 }
 
+// A notification written since the last answer is told in one line (static/js/live.js), which opens what it is about.
+// The first answer after a sign-in tells nothing. A sign-in with one of my temporary credentials has said so already.
+function tellNewNotifications() {
+    const at = (n) => { const t = parseServerTime(n.created_at); return t ? t.getTime() : 0; };
+    const first = notifNewest === null;
+    const fresh = first ? [] : notifItems.filter(n => !n.is_read && n.type !== 'temp_login' && !notifSeen.has(n.id)
+        && at(n) >= notifNewest);
+    notifNewest = notifItems.reduce((newest, n) => Math.max(newest, at(n)), notifNewest || 0);
+    notifSeen = new Set(notifItems.map(n => n.id));
+    if (!window.Live) return;
+    if (!notifUnread) window.Live.seen('bell');
+    if (!fresh.length || document.querySelector('.notif-menu.active')) return;
+    const one = fresh.length === 1 ? fresh[0] : null;
+    window.Live.news({ key: 'bell', title: 'Notifications', text: one ? one.title : `${fresh.length} new notifications`,
+        open: () => { if (one) onNotifClick(one); else document.getElementById('notif-btn').click(); } });
+}
+
 function startNotifPoll() {
     stopNotifPoll();
     notifPollTimer = setInterval(refreshNotifUnread, 60000);  // unread-count heartbeat
@@ -11867,6 +11885,9 @@ function stopNotifPoll() {
 function updateNotifBadge() {
     const badge = document.getElementById('notif-badge');
     if (!badge) return;
+    const bell = document.getElementById('notif-btn');
+    const much = notifUnread > 99 ? '99+' : String(notifUnread);
+    if (bell) bell.setAttribute('aria-label', notifUnread > 0 ? `Notifications, ${much} new` : 'Notifications');
     if (notifUnread > 0) { badge.textContent = notifUnread > 99 ? '99+' : String(notifUnread); badge.hidden = false; }
     else { badge.hidden = true; }
 }
@@ -11941,6 +11962,7 @@ async function dismissNotif(id) {
 function resetNotifications() {
     stopNotifPoll();
     notifItems = []; notifUnread = 0;
+    notifNewest = null; notifSeen = new Set();
     renderNotifications();
 }
 

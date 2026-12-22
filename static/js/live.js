@@ -1,7 +1,8 @@
 /*
  * What live updates show outside the page they are about: the numbers in the side menu, their sum where the menu does
- * not show, and one short line for something new. The pages that count (static/js/chat.js, static/js/rooms.js, static/js/compliance.js) say what the
- * server last answered; nothing here counts by itself, and nothing here asks the server.
+ * not show, and one short line for something new. The pages that count (static/js/chat.js, static/js/rooms.js,
+ * static/js/compliance.js) say what the server last answered; nothing here counts by itself, and nothing here asks
+ * the server.
  */
 (function () {
     'use strict';
@@ -45,6 +46,7 @@
     // Signed out: nothing is new to nobody.
     function reset() {
         Object.keys(counts).forEach((section) => setCount(section, 0));
+        Array.from(lines.keys()).forEach(seen);
         flash(null);
     }
 
@@ -93,10 +95,93 @@
         host.appendChild(made);
     }
 
-    // Something new that the person is not looking at: one line.
-    function news(text) {
-        if (typeof showToast === 'function') showToast(text, 'info');
+    // ------------------------------------------------------------------ something new
+
+    // In front of the person: this tab shows and has the keys. A conversation counts as read, and a line of news as
+    // seen, only then.
+    function inFront() { return document.visibilityState === 'visible' && document.hasFocus(); }
+
+    const NEWS_MS = 6000;       // how long a line stays, while in front of the person
+    const NEWS_MOST = 3;        // on the screen at once: a fourth takes the place of the oldest
+    const NEWS_TICK_MS = 250;
+    const lines = new Map();    // by key, oldest first: {node, text, open, left}
+    let ticking = null;
+
+    // One line about something new that the person is not looking at. ``key`` is what it is about (a conversation, the
+    // bell): a line about the same thing takes the new words and stays longer. ``open`` is what a click on it does.
+    function news({ key, title, text, open }) {
+        const box = document.getElementById('toast-container');
+        if (!box) return;
+        let line = lines.get(key);
+        if (!line) {
+            line = make(key);
+            lines.set(key, line);
+            box.appendChild(line.node);
+            if (lines.size > NEWS_MOST) seen(lines.keys().next().value);
+        }
+        line.title.textContent = title;
+        line.text.textContent = text;
+        line.open = open;
+        line.left = NEWS_MS;
+        if (!ticking) ticking = setInterval(tick, NEWS_TICK_MS);
     }
 
-    window.Live = { setCount, named, badge, news, flash, reset };
+    function make(key) {
+        const line = {};
+        const node = document.createElement('div');
+        node.className = 'toast toast-info toast-news';
+        node.setAttribute('role', 'status');
+        const go = document.createElement('button');
+        go.type = 'button';
+        go.className = 'toast-open';
+        line.title = document.createElement('span');
+        line.title.className = 'toast-title';
+        line.text = document.createElement('span');
+        line.text.className = 'toast-message';
+        go.append(line.title, line.text);
+        go.addEventListener('click', () => { const open = line.open; seen(key); if (open) open(); });
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'toast-close';
+        close.setAttribute('aria-label', 'Close');
+        close.textContent = '×';
+        close.addEventListener('click', () => seen(key));
+        node.append(go, close);
+        line.node = node;
+        return line;
+    }
+
+    // A line waits for the person to come back, and while they are on it.
+    function tick() {
+        if (!inFront()) return;
+        lines.forEach((line, key) => {
+            if (line.node.matches(':hover') || line.node.contains(document.activeElement)) return;
+            line.left -= NEWS_TICK_MS;
+            if (line.left <= 0) seen(key);
+        });
+    }
+
+    // Read, opened or closed: the line about it goes.
+    function seen(key) {
+        const line = lines.get(key);
+        if (!line) return;
+        lines.delete(key);
+        line.node.remove();
+        if (!lines.size) { clearInterval(ticking); ticking = null; }
+    }
+
+    // What came while the live connection was gone: one line for all of it, chats and rooms together. ``open`` leads to
+    // the page that told the most.
+    let missed = null;
+    function away(section, n, open) {
+        if (!lines.has('away')) missed = new Map();
+        missed.set(section, { n, open });
+        let sum = 0;
+        let most = null;
+        missed.forEach((m) => { sum += m.n; if (!most || m.n > most.n) most = m; });
+        news({ key: 'away', title: 'While you were away', open: most.open,
+               text: sum === 1 ? '1 new message' : `${written(sum)} new messages` });
+    }
+
+    window.Live = { setCount, named, badge, inFront, news, seen, away, flash, reset };
 })();

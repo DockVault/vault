@@ -18,6 +18,7 @@
 Each test runs the real code against a throwaway SQLite database with every table (tests/test_host_accounts.py's
 world). tests/test_lists_constant_pg.py counts each list's statements at 50 and 500 people on PostgreSQL.
 """
+import json
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -338,6 +339,31 @@ def _people(w, n, prefix):
 
 def _notified(w, **where):
     return sorted(str(r["user_id"]) for r in _rows(w, "notifications", **where))
+
+
+def test_reading_and_dismissing_tell_the_persons_other_sessions(notices, monkeypatch):
+    w = notices
+    monkeypatch.setattr(api, "_fire_offloop", lambda run, *args: run(*args))
+    bob, cy = _people(w, 2, "p")
+    for title in ("One", "Two", "Three", "Four"):
+        api._notify_users([bob, cy], "share_received", title, target="#shared")
+    told = lambda: [(e["type"], e["notification_type"], e["target"], e["owner_user_id"])  # noqa: E731
+                    for frames in w.published for e in (json.loads(f)["event"] for f in frames)]
+    mine = [r["id"] for r in _rows(w, "notifications", user_id=bob)]
+    ring = ("notification", "bell_changed", None, str(bob))
+
+    def as_bob(route, **kw):
+        w.published.clear()
+        with w.factory() as db:
+            run_coroutine(route(current_user=db.get(m.User, bob), db=db, **kw))
+        return told()
+
+    assert as_bob(api.mark_notification_read, notification_id=mine[0]) == [ring]
+    assert as_bob(api.mark_notification_read, notification_id=mine[0]) == []        # read already
+    assert as_bob(api.dismiss_notification, notification_id=mine[0]) == []          # in no number any more
+    assert as_bob(api.dismiss_notification, notification_id=mine[1]) == [ring]
+    assert as_bob(api.mark_all_notifications_read) == [ring]
+    assert as_bob(api.mark_all_notifications_read) == []
 
 
 def test_a_notice_to_500_people_takes_as_many_statements_as_one_to_50(notices):
