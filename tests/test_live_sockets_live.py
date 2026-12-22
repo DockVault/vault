@@ -30,7 +30,7 @@ import time
 import pytest
 
 from _async_run import run_coroutine
-from conftest import BASE_URL, ApiClient, configured_int_setting, unique
+from conftest import BASE_URL, ApiClient, configured_int_setting, personal, unique
 
 _API_CONTAINER = os.environ.get("VAULT_API_CONTAINER", "vault-api")
 _REDIS_CONTAINER = os.environ.get("VAULT_REDIS_CONTAINER", "vault-redis")
@@ -66,8 +66,10 @@ def _ws_url():
 
 def web_threads(container=_API_CONTAINER):
     """{pid: threads} of each web server process in the container, read from /proc."""
+    # Started as python by the split deployment, and by its full path where run_combined.py starts it.
     script = ('for p in /proc/[0-9]*; do c=$(tr "\\000" " " < $p/cmdline 2>/dev/null); '
-              'case "$c" in python*app.api.api_server*) echo "$(basename $p) $(grep ^Threads: $p/status)";; esac; done')
+              'case "${c%% *}" in python*|*/python*) ;; *) continue;; esac; '
+              'case "$c" in *app.api.api_server*) echo "$(basename $p) $(grep ^Threads: $p/status)";; esac; done')
     out = _docker("exec", container, "sh", "-c", script)
     assert out.returncode == 0, out.stderr
     found = {}
@@ -260,9 +262,11 @@ def test_many_sockets_share_one_subscription_and_stay_open(people, admin):
 
     # Every socket was accepted.
     assert all(s.connected_at for s in sockets)
-    # The web process held them all, on one subscription: its own count, and Redis' view of its connections.
+    # The web process held them all, on one subscription: its own count, and Redis' view of its connections. With the
+    # administration on an address of its own the count asked for is that process's, which holds none of these.
     first = readings[0]
-    assert first[2]["liveSockets"] >= len(sockets) and first[2]["liveFeed"] == "subscribed", first
+    if not personal():
+        assert first[2]["liveSockets"] >= len(sockets) and first[2]["liveFeed"] == "subscribed", first
     for at, threads, metrics, subs, clients in readings:
         assert subs == {c: 1 for c in CHANNELS}, (at, subs, numsub_before)
         assert clients == 1, (at, clients)

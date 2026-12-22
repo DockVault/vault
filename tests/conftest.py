@@ -1335,6 +1335,8 @@ RECEIVER_CAP_PINNED = ("DEPLOYMENT_PROFILE=personal: public_receiver_user_cap is
                        "it is refused")
 CALLS_AND_ROOMS_PINNED = ("DEPLOYMENT_PROFILE=personal: calls (chat_calls_enabled, chat_group_calls_enabled) and secure "
                           "rooms (rooms_enabled) are pinned off by the profile, so the test cannot have one")
+EMAIL_CHANGE_PINNED = ("DEPLOYMENT_PROFILE=personal: email_change_requires_verification is pinned on by the profile, "
+                       "so nobody changes their address without a code sent to it")
 NO_API_DESCRIPTION = ("ENVIRONMENT=production: the compose this mode runs serves no API description "
                       "(/openapi.json is served in development only)")
 ACCOUNTS_FROM_HOST = ("DEPLOYMENT_PROFILE=personal: accounts are made from the host, so POST /users is refused (403) "
@@ -1434,12 +1436,19 @@ PERSONAL_SKIPS = {
         AUDITORS_KEEP_AN_AUTHENTICATOR,
     "tests/test_data_requirements_live.py::test_the_sftp_process_refuses_to_start_too": NO_SFTP_PROCESS,
     "tests/test_email_triggers.py::test_invitation_email_sent_on_mint_carries_the_link": INVITATIONS_FROM_HOST,
+    "tests/test_api_account_policy.py::test_email_change_verification_gated_on_smtp": EMAIL_CHANGE_PINNED,
+    "tests/test_api_vault_groups.py::test_a_temporary_credential_is_told_none_and_changes_none":
+        NO_TEMPORARY_CREDENTIALS,
     "tests/test_email_triggers.py::test_temp_credential_issued_delivered_to_owner": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_call_quality.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_call_quality_pages.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_keep_signed_in.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_phone_and_laptop.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_reconnect.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_case_picker_channels_note.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_every_dialog_has_room.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_email_change.py::test_direct_email_change_when_unrestricted": EMAIL_CHANGE_PINNED,
     "tests/test_ui_chat_layout.py::test_messages_go_under_a_line_below_the_group_call_buttons":
         CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls.py": CALLS_AND_ROOMS_PINNED,
@@ -1639,6 +1648,10 @@ PERSONAL_SKIPS = {
     "tests/test_api_session_extend.py::test_a_temporary_credentials_session_knows_when_its_credential_ends":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_settings_policy.py::test_zero_knowledge_enabled_round_trip": ZERO_KNOWLEDGE_PINNED,
+    "tests/test_ui_key_reminder.py::test_allowed_later_or_set_up_elsewhere_it_follows_with_no_request_of_its_own":
+        ZERO_KNOWLEDGE_PINNED,
+    "tests/test_ui_key_reminder.py::test_the_line_waits_for_a_dialog_and_lets_a_notice_go_first":
+        ZERO_KNOWLEDGE_PINNED,
     "tests/test_api_share_audience_revocation.py::test_department_removal_cuts_live_share_access": NO_SHARE_BY_LINK,
     "tests/test_api_share_authz.py::test_disabling_sharing_org_wide_cuts_existing_access": SHARING_PINNED,
     "tests/test_api_share_claim.py::test_claim_departments_audience_enforced": NO_SHARE_BY_LINK,
@@ -1651,6 +1664,8 @@ PERSONAL_SKIPS = {
     "tests/test_api_move_copy.py::test_replace_same_name_requires_delete_authority_on_destination":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_move_copy.py::test_scoped_temp_cannot_copy_to_the_vault_root": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_auth_survives_cache_outage.py::test_mints_during_a_cache_outage_do_not_500_or_orphan":
+        NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_note_link_tags.py::test_tag_management_requires_interactive_admin": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_note_links.py::test_note_link_policy_filters_by_allowlist_and_temp": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_note_links.py::test_temp_session_cannot_create": NO_TEMPORARY_CREDENTIALS,
@@ -2327,6 +2342,13 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_retention.py": "Settings, Activity and records",
     "tests/test_ui_page_follows_its_notice.py::test_an_administrators_menu_counts_the_requests_that_wait_for_them":
         "Users, credential requests",
+    "tests/test_ui_person_card_places.py::test_an_administrators_pages": "Users, Groups and Activity",
+    "tests/test_ui_person_card_places.py::test_the_online_list_of_activity": "Activity",
+    "tests/test_ui_profile_photo.py::test_the_switch_on_accounts_and_access_hides_every_photo_and_shows_them_again":
+        "Settings, Accounts and access, and Users",
+    "tests/test_ui_profile_photo.py::test_an_administrator_removes_a_photo_on_the_users_page": "Users",
+    "tests/test_ui_profile_photo.py::test_an_administrator_who_removes_their_own_there_sees_it_gone_from_the_menu":
+        "Users",
     "tests/test_ui_settings_levels.py": "Settings",
     "tests/test_ui_settings_load_before_save.py": "Settings",
     "tests/test_ui_settings_mfa.py": "Settings, Second factor",

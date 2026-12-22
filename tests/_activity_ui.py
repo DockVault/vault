@@ -74,6 +74,12 @@ def rows(page: Page):
     return page.locator("#activity-rows tr.act-row")
 
 
+def key_line_height(page: Page) -> float:
+    """What the line about an encryption key not set up yet moves the page down by: 0 where it is not shown."""
+    return page.evaluate("""() => { const line = document.getElementById('key-line');
+        return line ? line.getBoundingClientRect().height : 0; }""")
+
+
 def failed_sign_in(anon, name=None) -> str:
     """A sign-in with a name no account has: one "Sign-in failed" event, named as typed."""
     name = name or unique("ghost")

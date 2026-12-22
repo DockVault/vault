@@ -9,7 +9,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from _activity_ui import activity_admin, login, open_activity, rows  # noqa: F401
+from _activity_ui import activity_admin, key_line_height, login, open_activity, rows  # noqa: F401
 
 pytestmark = pytest.mark.ui
 
@@ -45,7 +45,7 @@ def test_the_strip_takes_one_line_and_the_list_starts_near_the_top(page: Page, a
     with_strip = rows(page).first.bounding_box()["y"]
     page.evaluate("() => { document.getElementById('act-integrity').hidden = true; }")
     without = rows(page).first.bounding_box()["y"]
-    assert with_strip - without <= 60 and without < 450, (with_strip, without)
+    assert with_strip - without <= 60 and without < 450 + key_line_height(page), (with_strip, without)
 
 
 def test_details_hold_the_whole_head_and_what_the_chain_proves(page: Page, activity_admin):

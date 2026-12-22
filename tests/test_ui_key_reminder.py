@@ -11,7 +11,7 @@ from playwright.sync_api import Page, expect
 
 from _account_menu import open_account_menu, open_appearance
 from _ui_hand_over import sign_out
-from conftest import ApiClient, ensure_ecc_keypair, unique
+from conftest import ApiClient, ensure_ecc_keypair, personal, unique
 from test_ui_accessibility import _findings, _said
 from test_ui_zk_passphrase_and_hold import _type
 
@@ -283,6 +283,9 @@ def test_never_for_someone_from_outside_or_a_temporary_credential(browser, page:
     client = ApiClient()
     client.login(owner["_username"], owner["_password"])
     made = client.post("/auth/temp-credentials", json={"validity_minutes": 30, "note": unique("key")})
+    if personal():                                               # it makes no temporary credentials
+        assert made.status_code == 403, made.text
+        return
     assert made.status_code == 200, made.text
     context = browser.new_context(base_url=client.base_url)
     try:

@@ -90,10 +90,15 @@ def test_a_chat_gives_the_name_and_a_temporary_credential_or_somebody_from_outsi
     refusal = _card(ada_c, str(uuid.uuid4()))
     assert refusal.status_code == 404
     minted = ada_c.post("/auth/temp-credentials", json={"validity_minutes": 30, "password": ada["_password"]})
-    assert minted.status_code in (200, 201), minted.text
-    temp = ApiClient(BASE_URL)
-    temp.login(minted.json()["temp_username"], minted.json()["credential"])
-    for client in (temp, eve_c):
+    from_outside = [eve_c]
+    if personal():                              # it makes no temporary credentials
+        assert minted.status_code == 403, minted.text
+    else:
+        assert minted.status_code in (200, 201), minted.text
+        temp = ApiClient(BASE_URL)
+        temp.login(minted.json()["temp_username"], minted.json()["credential"])
+        from_outside.append(temp)
+    for client in from_outside:
         for person_id in (bob["id"], str(uuid.uuid4())):
             r = _card(client, person_id)
             assert (r.status_code, r.text) == (404, refusal.text)

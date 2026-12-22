@@ -34,7 +34,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _settings_ui import MENU, leave_settings, open_settings, show_advanced
-from conftest import ApiClient, unique
+from conftest import ApiClient, personal, unique
 
 pytestmark = [pytest.mark.ui, pytest.mark.timeout(900)]
 
@@ -242,9 +242,11 @@ def public_pages_on(admin):
             "public_receivers_enabled", "public_receiver_user_cap")
     before = admin.get("/settings").json()
     snap = {k: before.get(k) for k in keys}
+    if personal():                              # the profile sets this one itself
+        snap.pop("public_receiver_user_cap")
     r = admin.put("/settings", json={"public_note_links_enabled": True, "public_file_links_enabled": True,
                                      "public_note_link_user_cap": 100, "public_receivers_enabled": True,
-                                     "public_receiver_user_cap": 100})
+                                     **({} if personal() else {"public_receiver_user_cap": 100})})
     assert r.status_code == 200, r.text
     yield
     admin.put("/settings", json=snap)
@@ -310,7 +312,8 @@ def test_the_list_names_every_file_the_pages_load_with_the_served_hash(page: Pag
         expect(page.get_by_text("walk.txt").first).to_be_visible(timeout=10000)
 
         sections = _sections(page, walk)
-        tabs = _settings_pages(page, walk)
+        # Where the administration has an address of its own, the web address shows a person's pages alone.
+        tabs = [] if personal() else _settings_pages(page, walk)
         worker = _register_the_service_worker(page, walk)
 
         walk.at("recording notice")
@@ -341,8 +344,8 @@ def test_the_list_names_every_file_the_pages_load_with_the_served_hash(page: Pag
     documents = {load["path"] for load in walk.loads if load["type"] == "document"}
     for route in ("/", "/recording", links["note"], links["file"], links["upload"]):
         assert route in documents, f"the walk never loaded {route}"
-    assert {"activity", "vaults"} <= set(sections), sections
-    assert len(tabs) > 5, tabs
+    assert ({"vaults"} if personal() else {"activity", "vaults"}) <= set(sections), sections
+    assert personal() or len(tabs) > 5, tabs
     assert worker.get("registered"), "the service worker was not registered, so it was not checked"
     loaded = report["loaded_listed"]
     assert "/static/js/download-sw.js" in loaded

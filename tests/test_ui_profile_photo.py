@@ -362,7 +362,7 @@ def test_the_switch_on_accounts_and_access_hides_every_photo_and_shows_them_agai
         while not all(bob_c.get(address).status_code == status for _ in range(4)):
             assert time.monotonic() < end, f"the photo does not answer {status}"
             time.sleep(0.5)
-    other = browser.new_context(**browser_context_args)
+    other = browser.new_context(**{**browser_context_args, "base_url": BASE_URL})     # where a person signs in
     try:
         settings()
         _switch(page, admin_creds, False)

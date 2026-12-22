@@ -13,7 +13,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, audiences_of_a_tag, personal, to_its_people, unique
 from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
@@ -49,7 +49,8 @@ def _initials(locator) -> str:
 @pytest.fixture
 def world(admin):
     """Two users in one department; the first owns a vault with a file and has granted the second access,
-    shared the vault with them and sent them a note; the first also holds a temporary credential."""
+    shared the vault with them and sent them a note; the first also holds a temporary credential, where the deployment
+    makes them."""
     sharing_before = admin.get("/settings").json().get("sharing_enabled")
     admin.put("/settings", json={"sharing_enabled": True, "public_note_links_enabled": True})
     import uuid
@@ -67,23 +68,28 @@ def world(admin):
     assert r.status_code == 200, r.text
     granted = ca.post(f"/vaults/{vault['id']}/permissions", json={"user_id": b["id"], "level": "read"})
     assert granted.status_code in (200, 201), granted.text
-    tag = admin.post("/share-tags", json={"name": unique("tag"), "allowed_audiences": ["anyone_internal"],
-                                          "max_recipients_cap": 10, "auto_enroll_new_users": True}).json()
-    share = ca.post("/shares", json={"vault_id": vault["id"], "tag_id": tag["id"], "target_type": "vault",
-                                     "claim_audience": "anyone_internal"})
+    tag = admin.post("/share-tags", json={
+        "name": unique("tag"), "allowed_audiences": audiences_of_a_tag("anyone_internal"),
+        "max_recipients_cap": 10, "auto_enroll_new_users": True}).json()
+    share = ca.post("/shares", json=to_its_people({"vault_id": vault["id"], "tag_id": tag["id"], "target_type": "vault",
+                                                   "claim_audience": "anyone_internal"}, b["id"]))
     assert share.status_code == 200, share.text
     assert cb.post("/shares/claim", json={"token": share.json()["link_token"]}).status_code == 200
     note = ca.post("/notes", json={"title": unique("note"), "body": "for you"})
     assert note.status_code in (200, 201), note.text
     sent = ca.post(f"/notes/{note.json()['id']}/send", json={"recipient_user_id": b["id"]})
     assert sent.status_code in (200, 201), sent.text
-    cred = ca.post("/auth/temp-credentials", json={"validity_minutes": 30, "note": unique("tc")})
-    assert cred.status_code == 200, cred.text
+    cred = None
+    if not personal():
+        made = ca.post("/auth/temp-credentials", json={"validity_minutes": 30, "note": unique("tc")})
+        assert made.status_code == 200, made.text
+        cred = made.json()
     try:
         yield {"a": a, "b": b, "ca": ca, "cb": cb, "vault": vault, "group": group, "share": share.json(),
-               "cred": cred.json(), "token": token}
+               "cred": cred, "token": token}
     finally:
-        ca.post(f"/temp-creds/{cred.json()['temp_username']}/delete")
+        if cred:
+            ca.post(f"/temp-creds/{cred['temp_username']}/delete")
         ca.delete_vault(vault["id"])
         admin.delete(f"/groups/{group['id']}")
         admin.delete_user(a["id"])

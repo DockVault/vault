@@ -6,7 +6,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from _activity_ui import activity_admin, failed_sign_in, login, open_activity, open_activity_with_strip, rows, summary, total_of  # noqa: F401
+from _activity_ui import (activity_admin, failed_sign_in, key_line_height, login, open_activity,  # noqa: F401
+                          open_activity_with_strip, rows, summary, total_of)
 
 pytestmark = pytest.mark.ui
 
@@ -390,7 +391,7 @@ def test_the_band_stays_one_row_in_classic_at_1280_px(page: Page, activity_admin
         return s.getBoundingClientRect().height + parseFloat(st.marginTop) + parseFloat(st.marginBottom);
     }""")
     assert strip <= 60, strip
-    assert rows(page).first.bounding_box()["y"] < 450 + strip
+    assert rows(page).first.bounding_box()["y"] < 450 + strip + key_line_height(page)
 
 
 @pytest.mark.parametrize("skin", ["v2", "v1"])

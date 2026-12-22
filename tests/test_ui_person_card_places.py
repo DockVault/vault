@@ -70,6 +70,13 @@ def details(admin, world):  # noqa: F811
     return dict(world, names={a["id"]: "Ada Lovelace", b["id"]: "Bob Noyce"})
 
 
+def _strangers(client, person):
+    """``person`` is no contact of the one signed in as ``client``: on the personal profile the suite makes the people
+    of a test contacts of each other."""
+    if personal():
+        _ok(client.delete(f"/contacts/{person['id']}"))
+
+
 def _closed(page: Page):
     page.keyboard.press("Escape")
     expect(page.locator(CARD)).to_have_count(0)
@@ -190,9 +197,10 @@ def test_a_vault_its_files_its_members_and_what_was_shared(page: Page, details):
     page.click('[data-vault-tab="permissions"]')
     member = page.locator("#permissions-table-body tr", has_text=b["_username"]).locator("td").first
     card = _presses(page, member.locator(".person-chip"), "Bob Noyce")
-    # A member of the same vault, as the settings stand at first: the full name and the address, not the number.
+    # A member of the same vault, as the settings stand at first: the full name and the address, not the number. The
+    # personal profile holds the address back too.
     member.locator(".person-chip").click()
-    expect(card.locator('[data-field="email"]')).to_have_count(1)
+    expect(card.locator('[data-field="email"]')).to_have_count(0 if personal() else 1)
     expect(card.locator('[data-field="phone"]')).to_have_count(0)
     assert "phone" not in card.inner_text().lower()
     _closed(page)
@@ -360,6 +368,12 @@ def test_contacts_and_a_request_still_waiting(page: Page, admin, details):
     waiting = admin.create_user(username=unique("cleo"), role="user")
     try:
         ca, cb = details["ca"], details["cb"]
+        _strangers(ca, b)
+        _strangers(ca, waiting)
+        for person in (b, waiting):                        # found by the exact name, whatever is chosen at first
+            client = ApiClient(BASE_URL)
+            client.login(person["_username"], person["_password"])
+            _ok(client.put("/account/privacy", json={"findable_by": "anyone"}))
         assert ca.post("/contacts/requests", json={"username": b["_username"]}).status_code in (200, 201, 202)
         asked = _ok(cb.get("/contacts/requests"))["incoming"]
         assert cb.post(f"/contacts/requests/{asked[0]['id']}/accept").status_code in (200, 204)
@@ -468,6 +482,7 @@ def test_a_person_seen_nowhere_gives_nothing_away_to_the_page(page: Page, admin,
         _ok(c.patch("/users/me", json={"full_name": "Cleo Hidden", "phone": "+30 2310 000000"}))
         _ok(c.put("/account/privacy", json={"findable_by": "nobody"}))
         a = details["a"]
+        _strangers(details["ca"], stranger)
         _login(page, a["_username"], a["_password"])
         said = []
         for who in (stranger["id"], "00000000-0000-4000-8000-000000000000"):

@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_menu import APPEARANCE_PANEL, APPEARANCE_ROW, MENU, open_account_menu, open_appearance
+from conftest import personal
 
 pytestmark = pytest.mark.ui
 
@@ -33,6 +34,8 @@ def _login(page: Page, user, skin: str):
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     # The items of the account's own come once the session is known.
     expect(page.locator("#contacts-btn")).to_have_js_property("hidden", False, timeout=15000)
+    if personal():                                       # a person's own plan is one more row there
+        expect(page.locator("#my-plan-btn")).to_have_js_property("hidden", False, timeout=15000)
 
 
 def _box(page: Page, selector: str):
