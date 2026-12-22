@@ -12,10 +12,8 @@ So each of them takes a place here before its body is read. It counts as its bod
 
   * a **large** one (a body over SMALLEST_CAP): together they take at most what the vault has beyond itself at rest
     and its password hashes (``budget_for``), and a place is given only while that much is free now
-    (app/core/memory_limit.py, free_now) with one hash's worth to spare (BESIDE_LARGE), so files that arrive do not
-    cost somebody their sign-in. One that would be alone is let in without a hash's worth, where SPARE_ALONE is left
-    and no password is being checked, once it has waited ALONE_AFTER_SECONDS: a vault that has grown for good would
-    refuse everybody for ever;
+    (app/core/memory_limit.py, free_now) with one hash's worth and some more to spare (BESIDE_LARGE): a file takes
+    seconds or minutes to come, and somebody may sign in at any of them;
   * a **small** one (an email image, a note) stands in a line of its own and is let in beside the large ones, since it
     is through in a moment. One that is the only small one needs no hash's worth once it saw for QUIET_SECONDS that no
     password is being checked: a vault at its least memory never has one to spare, and it would wait for nothing. It
@@ -94,17 +92,14 @@ UNCOUNTED_TEXT = 1 * MiB
 # What stays free beside a large body: one hash, and 16 MiB for what asks nobody. With the hash alone, 4 files of 20 MB
 # and 25 people who signed in at once restarted a vault of 448 MiB that had grown to 344.
 BESIDE_LARGE = hash_slots.PER_HASH_BYTES + 16 * MiB
-# What stays free beside a large body that is let in without a hash's worth: measured with the administration open,
-# one of 52 MiB ended the web server where 84 were free.
-SPARE_ALONE = 32 * MiB
-ALONE_AFTER_SECONDS = 10.0
 # Of small ones that need no more than their own room: each at most, and all of them together.
 TINY = 8 * MiB
 TINY_TOGETHER = 16 * MiB
 QUIET_SECONDS = 1.0
 LARGE_ONES, SMALL_ONES, TINY_ONES = "large", "small", "tiny"
 LARGER_THAN = {LARGE_ONES: (), SMALL_ONES: (LARGE_ONES,), TINY_ONES: (LARGE_ONES, SMALL_ONES)}
-# How much more than right after its start a vault takes once it has worked for a while: measured, up to 25 MiB.
+# How much more than right after its start a vault takes once it has worked for a while: measured, up to 25 MiB. Long
+# notes added 50 to 75 more, until the connections that carried them were closed (app/core/database.py).
 GROWN_SINCE_THE_START = 28 * MiB
 SMALLEST_CAP = 8 * MiB
 WAIT_SECONDS = 20.0
@@ -277,7 +272,7 @@ class FormsInMemory:
     def _could(self, me: _Waiting) -> bool:
         """Whether it would fit with every place here given back."""
         free = self._free()
-        spare = SPARE_ALONE if me.line == LARGE_ONES else 0
+        spare = BESIDE_LARGE if me.line == LARGE_ONES else 0
         return free is None or me.size + spare <= free + self._given_back()
 
     def _large(self) -> list:
@@ -299,7 +294,7 @@ class FormsInMemory:
         me.could = self._could(me)
         me.could_once = me.could_once or me.could
 
-    def _fits(self, me: _Waiting, at_the_end: bool = False) -> bool:
+    def _fits(self, me: _Waiting) -> bool:
         size, line = me.size, me.line
         if line == LARGE_ONES:
             large = self._large()
@@ -309,10 +304,7 @@ class FormsInMemory:
         beside = BESIDE_LARGE if line == LARGE_ONES else hash_slots.PER_HASH_BYTES
         if left is None or size + beside <= left:
             return True
-        if line == LARGE_ONES:
-            may = at_the_end or _clock() - me.since >= ALONE_AFTER_SECONDS
-            return may and not self._large() and size + SPARE_ALONE <= left and not self._hashing()
-        if size > left:
+        if line == LARGE_ONES or size > left:
             return False
         alike = sum(p.size for p in self._held if p.line == line)
         if line == TINY_ONES:
@@ -358,9 +350,7 @@ class FormsInMemory:
             self._wake_the_next()
 
     def _at_the_end(self, me: _Waiting, body: int, kind: Kind, declared: bool) -> Place:
-        """The last look of the next in its line."""
-        if self._fits(me, at_the_end=True):
-            return self._give(me.size, me.account, body, me.line)
+        """What the next in its line gets that does not fit at the end of its wait."""
         left = self._left()
         if left is None or self._hashing() or (not declared and self._large()):
             raise NoRoom()
@@ -368,7 +358,7 @@ class FormsInMemory:
             raise NoRoom()                                    # it may fit once these are done
         # What there is with everything here given back; one that declared no length takes what there is beside it.
         room = left + sum(p.to_come() + p.given_back() for p in self._held) if declared else left
-        fits = kind.body_in(room - SPARE_ALONE)
+        fits = kind.body_in(room - BESIDE_LARGE)
         if declared or not self._held:
             fits = max(fits, min(SMALLEST_CAP, kind.body_in(room)))
         fits = min(fits // MiB * MiB, body)
