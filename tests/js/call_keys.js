@@ -18,7 +18,7 @@
 //   {"do": "meet", "tab", "kind", "key", "name"}      whether that public key is taken
 //   {"do": "make" | "take", "tab", "message"} and {"do": "sealFor", "tab", "to"}
 //   {"do": "begin", "tab", "round", "people"}, {"do": "promised" | "showed", "tab", "name", "value"}, {"do": "stop"}
-//   {"do": "listed", "tab", "people"}, {"do": "heard", "tab", "name", "fits"}, {"do": "state", "tab"}
+//   {"do": "listed", "tab", "people"}, {"do": "heard", "tab", "round", "name", "fits"}, {"do": "state", "tab"}
 //   {"do": "leave", "tab"}                            how many pairs still hold something afterwards
 //   {"do": "count", "tab"}    how many connections the tab has counted
 //   {"do": "together", "steps": [...]}                started at the same moment
@@ -119,7 +119,7 @@ const primitives = {
 // ---- Random orders of what happens to a check --------------------------------------------------------------------
 
 /** What is true of a check, worked out each time from everything that happened: the lists as they came (null for one
- *  that was refused), and each press with who it was for. The module instead changes a few values as it goes. */
+ *  that was refused), and each press that counts, with who it was for. The module changes a few values as it goes. */
 class Truth {
     constructor() {
         this.lists = [];
@@ -130,18 +130,26 @@ class Truth {
         return (this.lists[this.lists.length - 1] || []).slice(1);
     }
 
-    press(one, fits) {
-        this.pressed.push({ one, fits, at: this.lists.length - 1 });
+    press(one, fits, round) {
+        this.pressed.push({ one, fits, round, at: this.lists.length - 1 });
     }
 
-    stands(one) {
+    /** The presses that say a number was another one, for the second time in one round. */
+    wrong() {
+        return this.pressed.filter(({ one, fits, round }, i) => !fits && this.pressed.slice(0, i).some(
+            before => !before.fits && before.round === round && before.one.name === one.name));
+    }
+
+    /** `round` is the one whose numbers are shown now, or null. */
+    stands(one, round) {
         const since = at => this.lists.slice(at);
-        const wrong = this.pressed.some(({ one: was, fits, at }) => !fits
-            && (was.person === one.person || was.name === one.name) && this.stays(was, since(at)));
-        if (wrong) return 'wrong';
+        if (this.wrong().some(({ one: was, at }) => (was.person === one.person || was.name === one.name)
+            && this.stays(was, since(at)))) return 'wrong';
         const same = other => ['person', 'shown', 'name'].every(what => other[what] === one[what]);
-        return this.pressed.some(({ one: was, fits, at }) => fits && same(was)
-            && since(at).every(list => list && list.some(same))) ? 'right' : 'not checked';
+        const last = this.pressed.filter(({ one: was, at }) => (
+            same(was) && since(at).every(list => list && list.some(same)))).pop();
+        if (last && last.fits) return 'right';
+        return last && last.round === round ? 'again' : 'not checked';
     }
 
     /** Whether the one who read a wrong number has been there ever since, with that key or another. */
@@ -150,9 +158,8 @@ class Truth {
     }
 
     call() {
-        const last = this.lists[this.lists.length - 1];
-        if (this.pressed.some(({ one, fits, at }) => !fits && this.stays(one, this.lists.slice(at)))) return 'wrong';
-        const others = last ? this.others() : [];
+        if (this.wrong().some(({ one, at }) => this.stays(one, this.lists.slice(at)))) return 'wrong';
+        const others = this.others();
         return others.length && others.every(one => this.stands(one) === 'right') ? 'checked' : 'not checked';
     }
 }
@@ -236,11 +243,13 @@ async function playOrders({ runs, seed }) {
             happened.push(`round ${round}${shows ? '' : ', not finished'}`);
         };
         const press = async () => {
-            const one = truth.others()[chance(truth.others().length)], fits = chance(4) > 0;
-            const { result } = await checks.heard(one.name, fits);
-            if (shows) truth.press(one, fits);
-            happened.push(`${fits ? 'same' : 'different'} for ${one.person}, ${result}`);
-            return result === (shows ? 'new' : 'refused');
+            const one = truth.others()[chance(truth.others().length)], fits = chance(3) > 0;
+            // Now and then for the round before: another one began while this person was listening.
+            const meant = chance(4) ? round : round - 1, counts = shows && meant === round;
+            const { result } = await checks.heard(meant, one.name, fits);
+            if (counts) truth.press(one, fits, round);
+            happened.push(`${fits ? 'same' : 'different'} for ${one.person} in ${meant}, ${result}`);
+            return result === (counts ? 'new' : 'refused');
         };
         await list(make());
         for (let step = 0; step < 40; step++) {
@@ -251,10 +260,12 @@ async function playOrders({ runs, seed }) {
             else if (what < 10) await play(what < 9);
             else good = await press();
             const state = checks.state();
-            const says = [state.call, ...truth.others().map(one => (
+            const says = [state.call, state.round, state.earlier, ...truth.others().map(one => (
                 (state.people.find(other => other.name === one.name) || {}).is))];
-            const is = [truth.call(), ...truth.others().map(one => truth.stands(one))];
-            for (const value of new Set(is)) seen[value] = (seen[value] || 0) + 1;
+            const shown = shows ? round : null;
+            const is = [truth.call(), shown, truth.wrong().length > 0,
+                ...truth.others().map(one => truth.stands(one, shown))];
+            for (const value of new Set(is)) if (typeof value === 'string') seen[value] = (seen[value] || 0) + 1;
             if (!good || String(says) !== String(is)) {
                 wrong.push({ run, says, is, happened: happened.slice(-8) });
                 break;
@@ -318,7 +329,7 @@ const steps = {
     showed: step => checks.get(step.tab).showed(step.name, step.value),
     stop: step => checks.get(step.tab).stop(),
     listed: step => tabs.get(step.tab).checks.listed(step.people),
-    heard: step => tabs.get(step.tab).checks.heard(step.name, step.fits),
+    heard: step => tabs.get(step.tab).checks.heard(step.round, step.name, step.fits),
     state: step => tabs.get(step.tab).checks.state(),
     suspicious: step => tabs.get(step.tab).checks.suspicious,
     async leave(step) {

@@ -576,6 +576,8 @@ const CallKeys = (() => {
             // them then, { person, shown, name }. The key alone would not do: the vault may show it as somebody else.
             this.right = new Map();
             this.wrong = [];
+            // Whether a number was another one at any time in this call. Nothing takes that back.
+            this.earlier = false;
             this.turns = new Turns();
         }
 
@@ -608,30 +610,56 @@ const CallKeys = (() => {
             });
         }
 
-        /** What this person says of the number somebody read aloud, in the round just done: it was the one on that
-         *  tile, or it was not. Only their own ears count, never what others pressed. */
-        heard(name, fits) {
+        /** What this person says of the number somebody read aloud: it was the one on that tile, or it was not. Only
+         *  their own ears count, never what others pressed. `round` is the one whose number stood on the tile when they
+         *  listened: the vault can begin another round at the moment of the press, and what was said of one number is
+         *  nothing about the next.
+         *
+         *  The first "different" does not count yet: an ear slips, and the number is the same when it is read again. It
+         *  answers with 'again', and that person is not checked. A second one for the same number is 'wrong'. The
+         *  page asks for the number once more in between, and takes no press for those seconds, so that two quick
+         *  presses are not two answers. */
+        heard(round, name, fits) {
             return this.turns.take(() => {
-                if (!this.done) return refused('over');
+                if (!this.done || this.done.round !== round) return refused('over');
                 const one = this.here.people.find(there => there.name === name);
                 if (!one || name === this.tab.name || typeof fits !== 'boolean') return refused('malformed');
-                if (fits) this.right.set(name, one);
-                else this.wrong.push(one);
-                return { result: 'new' };
+                if (fits) {
+                    this.right.set(name, one);
+                } else {
+                    this.right.delete(name);
+                    if (this.done.different.has(name)) {
+                        this.wrong.push(one);
+                        this.earlier = true;
+                    }
+                    this.done.different.add(name);
+                }
+                return { result: 'new', is: this.stands(one) };
             });
         }
 
-        /** What the page shows: each of the others is 'right', 'wrong' or 'not checked', and the call is 'wrong' when
-         *  one of them is, 'checked' when all are right, 'not checked' otherwise. A wrong number stays until that
-         *  person leaves the call, whatever is read later. */
+        /** One of the others: 'right', 'wrong', 'again' (their number is to be read once more) or 'not checked'. */
+        stands(one) {
+            if (this.wrong.some(was => isThem(one, was))) return 'wrong';
+            if (this.right.has(one.name)) return 'right';
+            return this.done && this.done.different.has(one.name) ? 'again' : 'not checked';
+        }
+
+        /** What the page shows. The call is 'wrong' when one of the others is, 'checked' when all are right, 'not
+         *  checked' otherwise. A wrong number stays until that person leaves the call, whatever is read later.
+         *  `earlier` is true from the first wrong number until this tab leaves, for who leaves is the vault's word: the
+         *  one who was caught must not take the warning along.
+         *
+         *  `round` is the one whose numbers count now, null when there are none. When it is another one than before,
+         *  the number on every tile is another one, and the page takes no press for 3 seconds, also when these are the
+         *  first: whoever presses then still means what was there before. Nobody reads a number aloud in less. */
         state() {
-            const stands = one => (this.wrong.some(was => isThem(one, was)) ? 'wrong'
-                : this.right.has(one.name) ? 'right' : 'not checked');
             const others = this.here ? this.here.people.filter(one => one.name !== this.tab.name) : [];
-            const people = others.map(one => ({ person: one.person, name: one.name, is: stands(one) }));
+            const people = others.map(one => ({ person: one.person, name: one.name, is: this.stands(one) }));
             const call = this.wrong.length ? 'wrong'
                 : people.length && people.every(one => one.is === 'right') ? 'checked' : 'not checked';
-            return { call, people, roundsLeft: ROUNDS_AT_MOST - this.rounds };
+            const round = this.done ? this.done.round : null;
+            return { call, people, round, earlier: this.earlier, roundsLeft: ROUNDS_AT_MOST - this.rounds };
         }
 
         /** Whether so many rounds in a row did not finish that somebody may be breaking them off until one suits them.
@@ -671,6 +699,8 @@ const CallKeys = (() => {
             this.promises = new Map();
             this.values = new Map();
             this.state = 'promising';
+            // The names of those whose number was once said to be another one, in this round.
+            this.different = new Set();
             this.turns = new Turns();
         }
 

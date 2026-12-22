@@ -1010,15 +1010,26 @@ def stands(tab, *others):
     return [state["call"], *[each[other.name] for other in others]]
 
 
+def heard(tab, number, other, fits):
+    """This person listened to the other one's number in that round, and says whether it was the one on the tile."""
+    return tab.do("heard", round=number, name=other.name, fits=fits)
+
+
+def differs(tab, number, other):
+    """It was another one, and still when it was read again."""
+    assert heard(tab, number, other, False)["result"] == "new"
+    assert heard(tab, number, other, False) == {"result": "new", "is": "wrong"}
+
+
 def test_a_call_is_checked_once_everybody_was_heard(page):
     """Ada and Ben see the same numbers although Tom's real page took no part: the vault played Tom towards both.
     Tom says nothing, so nobody confirms him, and the call is not checked."""
     tabs = ada, ben, tom = [page.join(n) for n in ("ada", "ben", "tom")]
     check(tabs, 1)
     assert stands(ada, ben, tom) == ["not checked"] * 3
-    assert ada.do("heard", name=ben.name, fits=True) == {"result": "new"}
+    assert heard(ada, 1, ben, True) == {"result": "new", "is": "right"}
     assert stands(ada, ben, tom) == ["not checked", "right", "not checked"]
-    ada.do("heard", name=tom.name, fits=True)
+    heard(ada, 1, tom, True)
     assert stands(ada, ben, tom) == ["checked", "right", "right"]
     assert stands(ben, ada, tom) == ["not checked"] * 3, "what others pressed counts for nothing"
 
@@ -1027,13 +1038,13 @@ def test_a_wrong_number_stays_until_that_person_leaves(page):
     tabs = ada, ben, cam = [page.join(n) for n in ("ada", "ben", "cam")]
     moved, dan = page.join("ben again"), page.join("dan")
     check(tabs, 1)
-    ada.do("heard", name=cam.name, fits=True)
-    ada.do("heard", name=ben.name, fits=False)
+    heard(ada, 1, cam, True)
+    differs(ada, 1, ben)
     assert stands(ada, ben, cam) == ["wrong", "wrong", "right"]
-    ada.do("heard", name=ben.name, fits=True)
+    heard(ada, 1, ben, True)
     assert stands(ada, ben, cam) == ["wrong", "wrong", "right"], "it is not pressed away"
     check([ada, ben, cam, dan], 2)
-    ada.do("heard", name=ben.name, fits=True)
+    heard(ada, 2, ben, True)
     assert stands(ada, ben, cam, dan) == ["wrong", "wrong", "right", "not checked"], "nor by somebody who comes"
     ada.do("listed", people=shown(ada, moved, cam))
     assert stands(ada, moved, cam) == ["wrong", "wrong", "right"], "nor by going to another window"
@@ -1043,10 +1054,74 @@ def test_a_wrong_number_stays_until_that_person_leaves(page):
     assert stands(ada, cam)[0] == "not checked", "a list that was in no order ended what was heard"
 
 
+def test_what_was_said_of_one_number_does_not_count_for_the_next(page):
+    """Ada listens to Ben, which takes seconds. Meanwhile the vault puts in a key of its own as Ben's and plays another
+    round, in which it knows the numbers. Her press was for what she heard, and that number is gone."""
+    ada, ben, vault = (page.join(n) for n in ("ada", "ben", "vault"))
+    assert ada.do("state")["round"] is None
+    before = check([ada, ben], 1)[0][ada][ben.name]
+    assert ada.do("state")["round"] == 1
+    after = check([ada, vault], 2)[0][ada][vault.name]
+    assert ada.do("state")["round"] == 2, "by this the page knows that the numbers changed"
+    assert before != after
+    for number in (1, 3, None, "2"):
+        for fits in (True, False):
+            assert heard(ada, number, vault, fits) == refused("over")
+    assert stands(ada, vault) == ["not checked", "not checked"]
+    assert heard(ada, 2, vault, True) == {"result": "new", "is": "right"}, "the control"
+    ada.do("listed", people=shown(ada, ben))
+    assert ada.do("state")["round"] is None
+    begin(ada, 3, shown(ada, ben))
+    assert ada.do("state")["round"] is None, "no numbers yet"
+
+
+def test_a_number_that_is_another_one_is_read_again_first(page):
+    """One slip of the ear must not turn a call red for good. Until it was read again that person is not checked."""
+    ada, ben = page.join("ada"), page.join("ben")
+    check([ada, ben], 1)
+    assert heard(ada, 1, ben, True)["is"] == "right"
+    assert heard(ada, 1, ben, False) == {"result": "new", "is": "again"}
+    assert stands(ada, ben) == ["not checked", "again"], "also when it had been right"
+    assert heard(ada, 1, ben, True)["is"] == "right", "it was a slip"
+    assert stands(ada, ben) == ["checked", "right"]
+    assert heard(ada, 1, ben, False) == {"result": "new", "is": "wrong"}, "the second time for this number"
+    assert stands(ada, ben) == ["wrong", "wrong"]
+
+
+def test_a_second_time_is_for_the_same_number_and_the_same_person(page):
+    tabs = ada, ben, cam = [page.join(n) for n in ("ada", "ben", "cam")]
+    check(tabs, 1)
+    heard(ada, 1, ben, True)
+    assert [heard(ada, 1, other, False)["is"] for other in (ben, cam)] == ["again", "again"]
+    check(tabs, 2)
+    assert stands(ada, ben, cam) == ["not checked"] * 3, "another number, and what was right before did not come back"
+    assert heard(ada, 2, ben, False)["is"] == "again"
+    assert heard(ada, 2, ben, False)["is"] == "wrong"
+    assert stands(ada, ben, cam) == ["wrong", "wrong", "not checked"]
+
+
+def test_that_a_number_was_another_one_is_known_for_the_whole_call(page):
+    """Who leaves is the vault's word. The one who was just caught must not take the warning along."""
+    ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
+    check([ada, ben, cam], 1)
+    heard(ada, 1, cam, True)
+    heard(ada, 1, ben, False)
+    assert ada.do("state")["earlier"] is False, "not before it was read again"
+    differs(ada, 1, ben)
+    assert ada.do("state")["earlier"] is True
+    ada.do("listed", people=[shown(ada, ben, cam)[at] for at in (0, 2)])
+    assert stands(ada, cam) == ["checked", "right"], "true of who is there now"
+    assert ada.do("state")["earlier"] is True
+    for members in (None, shown(ada), shown(ada, ben, cam)):
+        ada.do("listed", people=members)
+        assert ada.do("state")["earlier"] is True
+    assert cam.do("state")["earlier"] is False
+
+
 def test_somebody_new_ends_a_check_and_somebody_who_leaves_does_not(page):
     ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
     check([ada, ben], 1)
-    ada.do("heard", name=ben.name, fits=True)
+    heard(ada, 1, ben, True)
     assert stands(ada, ben) == ["checked", "right"]
     ada.do("listed", people=shown(ada, ben, cam))
     assert stands(ada, ben, cam) == ["not checked", "right", "not checked"]
@@ -1058,7 +1133,7 @@ def test_the_same_person_with_another_key_has_not_been_heard(page):
     """Another window, or somebody who stole Ben's session."""
     ada, ben, again = (page.join(n) for n in ("ada", "ben", "ben again"))
     check([ada, ben], 1)
-    ada.do("heard", name=ben.name, fits=True)
+    heard(ada, 1, ben, True)
     ada.do("listed", people=shown(ada, again))
     assert stands(ada, again) == ["not checked", "not checked"]
     ada.do("listed", people=shown(ada, ben))
@@ -1070,7 +1145,7 @@ def test_a_right_number_does_not_pass_to_another_person_with_the_key(page):
     ada, ben = page.join("ada"), page.join("ben")
     members = shown(ada, ben)
     check([ada, ben], 1)
-    ada.do("heard", name=ben.name, fits=True)
+    heard(ada, 1, ben, True)
     others = {"person": "person-3", "shown": "Maria"}, {"shown": "Maria"}, {"person": "person-3"}
     for number, other in enumerate(others, 2):
         ada.do("listed", people=[members[0], {**members[1], **other}])
@@ -1078,7 +1153,7 @@ def test_a_right_number_does_not_pass_to_another_person_with_the_key(page):
         ada.do("listed", people=members)
         assert stands(ada, ben) == ["not checked", "not checked"], "and it does not come back"
         check([ada, ben], number)
-        ada.do("heard", name=ben.name, fits=True)
+        heard(ada, number, ben, True)
         assert stands(ada, ben) == ["checked", "right"], "the control"
 
 
@@ -1088,7 +1163,7 @@ def test_two_people_who_change_places_have_not_been_heard(page):
     for number, what in enumerate(("name", "shown", "person"), 1):
         check([ada, ben, cam], number, members)
         for other in (ben, cam):
-            ada.do("heard", name=other.name, fits=True)
+            heard(ada, number, other, True)
         assert stands(ada, ben, cam) == ["checked", "right", "right"]
         ada.do("listed", people=[members[0], {**members[1], what: members[2][what]},
                                  {**members[2], what: members[1][what]}])
@@ -1104,7 +1179,7 @@ def test_a_wrong_number_stays_on_a_key_shown_as_somebody_else(page, other):
     members = shown(ada, ben)
     for number, fits in ((1, True), (2, False)):
         check([ada, ben], number)
-        ada.do("heard", name=ben.name, fits=fits)
+        heard(ada, number, ben, True) if fits else differs(ada, number, ben)
     assert stands(ada, ben) == ["wrong", "wrong"]
     ada.do("listed", people=[members[0], {**members[1], **other}])
     assert stands(ada, ben) == ["wrong", "wrong"]
@@ -1114,7 +1189,7 @@ def test_a_wrong_number_stays_on_a_key_shown_as_somebody_else(page, other):
 def test_who_comes_back_with_the_same_key_begins_anew(page, fits):
     ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
     check([ada, ben], 1)
-    ada.do("heard", name=ben.name, fits=fits)
+    heard(ada, 1, ben, True) if fits else differs(ada, 1, ben)
     assert stands(ada, ben)[0] == ("checked" if fits else "wrong")
     ada.do("listed", people=shown(ada))
     assert stands(ada) == ["not checked"]
@@ -1124,28 +1199,28 @@ def test_who_comes_back_with_the_same_key_begins_anew(page, fits):
 
 def test_what_a_check_says_is_what_was_heard_in_any_order(page):
     """3,000 calls of 40 steps: people come, go, come back, change places, and get another key, id or name; lists that
-    are none; rounds that finish and rounds that do not; presses at any time. After each step the module must say what
-    follows from everything that happened."""
+    are none; rounds that finish and rounds that do not; presses at any time, also for the round before. After each step
+    the module must say what follows from everything that happened."""
     played = page.do("orders", runs=3000, seed=1)
     assert played["wrong"] == 0, json.dumps(played["first"], indent=1)
-    assert all(played["seen"][value] > 5000 for value in ("checked", "wrong", "right", "not checked")), played["seen"]
+    assert all(played["seen"][value] > 5000 for value in ("checked", "wrong", "right", "again", "not checked"))
 
 
 def test_what_was_read_counts_only_while_the_list_is_the_one_it_was_read_for(page):
     """The numbers are on the screen, somebody joins, and only then people press."""
     ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
-    assert ada.do("heard", name=ben.name, fits=True) == refused("over")
+    assert heard(ada, 1, ben, True) == refused("over")
     check([ada, ben], 1)
     ada.do("listed", people=shown(ada, ben, cam))
     ada.do("listed", people=shown(ada, ben))
-    assert ada.do("heard", name=ben.name, fits=True) == refused("over")
+    assert heard(ada, 1, ben, True) == refused("over")
     check([ada, ben], 2)
     begin(ada, 3, shown(ada, ben))
-    assert ada.do("heard", name=ben.name, fits=True) == refused("over"), "nor once a new round has begun"
+    assert heard(ada, 2, ben, True) == refused("over"), "nor once a new round has begun"
     check([ada, ben], 4)
-    for name, fits in ((ada.name, True), (cam.name, True), (ben.name, "yes"), (ben.name, None)):
-        assert ada.do("heard", name=name, fits=fits) == refused("malformed")
-    assert ada.do("heard", name=ben.name, fits=True) == {"result": "new"}
+    for other, fits in ((ada, True), (cam, True), (ben, "yes"), (ben, None)):
+        assert heard(ada, 4, other, fits) == refused("malformed")
+    assert heard(ada, 4, ben, True) == {"result": "new", "is": "right"}
     assert stands(ada, ben) == ["checked", "right"]
 
 
