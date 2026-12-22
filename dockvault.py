@@ -6974,10 +6974,15 @@ def check_web_file(opener, url, sha384, size, until):
         packed = (headers.get("Content-Encoding") or "identity").strip().lower()
         if packed == "gzip":        # a proxy may compress what it was asked to send as it is
             import zlib
+            unpacker = zlib.decompressobj(31)
             try:
-                body = zlib.decompressobj(31).decompress(body, size + 1)
+                body = unpacker.decompress(body, size + 1)
             except zlib.error:
                 return "differs", "its compressed form cannot be read"
+            # What follows the compressed file is no part of it for this tool, and may be for a browser.
+            if len(body) <= size and (not unpacker.eof or unpacker.unused_data):
+                return "differs", ("more follows its compressed form" if unpacker.eof
+                                   else "its compressed form has no end")
         elif packed != "identity":
             why = "it came compressed (%s), and this check asks for it as it is" % server_text(packed)[:40]
             continue

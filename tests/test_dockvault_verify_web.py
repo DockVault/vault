@@ -577,6 +577,21 @@ def test_a_proxy_that_compresses_anyway_is_read_and_a_bomb_is_not_unpacked(vault
     assert status == 7 and "compressed (br)" in said
 
 
+def test_bytes_behind_a_compressed_file_are_no_part_of_the_release(vault, release, capsys, tmp_path):
+    """A second compressed file behind the first, or anything else: this tool reads the first only, and another reader
+    may take both. A compressed file that has no end is not the released one either."""
+    whole, path = gzip.compress(FILES["/static/js/app.js"]), "/static/js/app.js"
+    for body, words in ((whole + gzip.compress(b"changed"), "more follows its compressed form"),
+                        (whole + b"changed", "more follows its compressed form"),
+                        (whole[:-8], "its compressed form has no end")):
+        vault.answers[path] = (200, {"Content-Encoding": "gzip"}, body)
+        status, said = _run(capsys, tmp_path, vault.address)
+        assert status == 3 and "%s: %s" % (path, words) in said, said
+    vault.answers["/static/js/empty.js"] = (200, {"Content-Encoding": "gzip"}, gzip.compress(b""))
+    vault.answers[path] = (200, {"Content-Encoding": "gzip"}, whole)
+    assert _run(capsys, tmp_path, vault.address)[0] == 0
+
+
 UNREADABLE = {
     "a length in a digit that is no number": _RAW_OK + b"Content-Length: \xb2\r\n\r\n{}",
     "a length that is a word": _RAW_OK + b"Content-Length: many\r\n\r\n{}",
