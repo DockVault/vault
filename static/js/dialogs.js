@@ -104,6 +104,13 @@
         snapshots.set(dialog, taken);
     }
 
+    // Take the values as they stand for those the dialog opened with: of ``some`` fields only, or of all of them.
+    function retake(dialog, some) {
+        const taken = snapshots.get(dialog);
+        if (!taken || !some) { snapshot(dialog); return; }
+        some.forEach((el) => taken.set(el, valueOf(el)));
+    }
+
     // Whether anything was typed or chosen in the dialog since it opened.
     function hasEdits(dialog) {
         // A dialog with pages keeps what was typed on a page that is not on screen, and says so itself.
@@ -374,5 +381,5 @@
     // `retake`: a dialog that builds its fields again while it is open (a page of several, a form drawn again after a
     // save) calls it once they are built, so that what is typed in the new fields counts as typed.
     window.Dialogs = { build, top, closeTop, closeLifted, backdropClick, backdropRelease, hasEdits, focusables, label,
-                       retake: snapshot };
+                       retake };
 })();

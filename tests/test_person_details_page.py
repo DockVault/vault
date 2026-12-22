@@ -3,6 +3,7 @@
   * "Your account" asks the server for them each time it opens, and is not editable before the answer;
   * only what was changed is sent, an emptied field as null, so a form left open puts nothing old back;
   * a value a sign-in provider gave says so;
+  * the values the server gave are not something typed, so the dialog still closes with a press beside it;
   * a sign-out empties both forms, and an answer that comes after it is drawn for nobody;
   * the browser's storage keeps neither value.
 """
@@ -34,11 +35,11 @@ global._usShowError = (m) => said.push('error: ' + m);
 global._usHideError = () => {};
 global.showSuccess = (m) => said.push(m);
 let me = { full_name: 'Ada', full_name_from: 'provider', phone: '142', phone_from: 'person' };
-let hold = null, fail = null;
+let hold = null, fail = null, sentence = null;
 global.apiRequest = async (path, options) => {
     sent.push([path, options.method || 'GET', options.body ? JSON.parse(options.body) : null]);
     if (hold) await hold;
-    if (fail) throw new Error(fail);
+    if (fail) throw Object.assign(new Error(fail), sentence ? { sentence } : {});
     if (options.method === 'PATCH') me = Object.assign({}, me, JSON.parse(options.body));
     return me;
 };
@@ -101,6 +102,34 @@ out([refused, said[1], locked()]);
     assert "could not be loaded" in got[1] and got[2] == [True] * 3
 
 
+def test_a_refusal_is_the_servers_own_sentence_without_the_name_of_the_field():
+    got = _node("""
+await D.open(); el('us-phone').value = 'x';
+fail = 'phone: Value error, A phone number is wrong.'; sentence = 'A phone number is wrong.'; await submit();
+out(said);
+""")
+    assert got == ["error: A phone number is wrong."]
+
+
+def test_what_the_server_gave_is_nothing_typed_and_what_is_typed_elsewhere_in_the_dialog_still_is():
+    got = _node("""
+const modal = add('div', 'user-settings-modal'); modal.className = 'modal active';
+modal.appendChild(form);
+for (const id of ['us-full-name', 'us-phone', 'us-details-save']) form.appendChild(el(id));
+const secret = add('input', 'us-new-pw'); modal.appendChild(secret);
+const opened = new Map();
+global.Dialogs = window.Dialogs = { retake: (dialog, some) => {
+    if (dialog !== modal) throw new Error('another dialog');
+    some.forEach((input) => opened.set(input.id, input.value)); } };
+secret.value = 'half a password';
+await D.open();
+const first = Object.fromEntries(opened);
+el('us-phone').value = '143'; await submit();
+out([first, Object.fromEntries(opened)]);
+""")
+    assert got == [{"us-full-name": "Ada", "us-phone": "142"}, {"us-full-name": "Ada", "us-phone": "143"}]
+
+
 def test_a_sign_out_empties_the_forms_and_a_late_answer_is_dropped():
     got = _node("""
 await D.open(); D.fillEdit(me);
@@ -109,6 +138,20 @@ const late = D.open(); D.reset(); go(); await late;
 out([values('us-'), values('edit-user-'), locked()]);
 """)
     assert got == [["", ""], ["", ""], [True] * 3]
+
+
+def test_details_saved_and_answered_after_a_sign_out_are_not_put_into_the_next_persons_form():
+    got = _node("""
+await D.open(); el('us-phone').value = '143';
+let go; hold = new Promise((r) => { go = r; });
+const saving = submit(); D.reset();
+hold = null; me = { full_name: 'Bob', full_name_from: 'person', phone: '200', phone_from: 'person' };
+await D.open();                                                          // the next person's own
+me = { full_name: 'Ada', full_name_from: 'provider', phone: '143', phone_from: 'person' };
+go(); await saving;
+out([values('us-'), locked(), said]);
+""")
+    assert got == [["Bob", "200"], [False] * 3, []]
 
 
 def test_the_edit_dialog_sends_only_what_was_changed():
@@ -140,3 +183,13 @@ def test_the_forms_that_set_them_are_these():
         phone = re.search(rf'<input type="tel" id="{prefix}-phone"[^>]*>', page).group(0)
         assert 'maxlength="100"' in name and 'maxlength="32"' in phone
         assert f'autocomplete="{fill}"' in name and f'autocomplete="{"tel" if fill == "name" else "off"}"' in phone
+        # What a number may be stands at each of them, before one is refused.
+        assert f'aria-describedby="{prefix}-phone-help"' in phone
+        assert re.search(rf'<small class="form-help" id="{prefix}-phone-help">Digits, spaces and a \+ in front\. ',
+                         page), prefix
+
+
+def test_the_forms_say_the_servers_sentence_alone_where_it_gave_one():
+    app = (JS / "app.js").read_text(encoding="utf-8")
+    for before in ("Could not create the invitation: ", "Failed to create user: ", "Failed to update user: "):
+        assert len(re.findall(rf"showError\((err|error)\.sentence \|\| '{before}' \+ \1\.message\);", app)) == 1, before

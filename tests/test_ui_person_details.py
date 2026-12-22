@@ -24,6 +24,8 @@ pytestmark = pytest.mark.ui
 
 SHOTS = os.environ.get("PERSON_CARD_SHOTS")
 NAME, NUMBER = "Ada Lovelace", "+30 210 123 4567"
+TYPED = "+30 (210) 123-4567"
+PHONE_REFUSED = "A phone number has 3 to 15 digits, and can have spaces and a + in front."
 
 
 def _ok(r, code=200):
@@ -84,7 +86,10 @@ def test_a_person_writes_and_removes_their_own(page: Page, person, errors):
     name.fill(NAME)
     number.fill("call me")
     save.click()
-    expect(page.locator("#user-settings-modal .alert-error, #us-error").first).to_be_visible(timeout=10000)
+    # One plain sentence, once, without the name the field has in the request.
+    said = page.locator("#user-settings-modal .alert-error, #us-error").first
+    expect(said).to_be_visible(timeout=10000)
+    expect(said).to_have_text(PHONE_REFUSED)
     expect(name).to_have_value(NAME)                                     # what was typed stays
     assert _mine(client) == (None, None)
     number.fill(NUMBER)
@@ -94,11 +99,25 @@ def test_a_person_writes_and_removes_their_own(page: Page, person, errors):
     assert _mine(client) == (NAME, NUMBER)
     kept = page.evaluate("() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])")
     assert NAME not in kept and NUMBER not in kept
+    # Saved is nothing left to save: a press beside the dialog closes it.
+    dialog = page.locator("#user-settings-modal")
+    page.mouse.click(5, 5)
+    expect(dialog).to_be_hidden(timeout=5000)
     # Again after a reload, and one of them removed by emptying it.
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.evaluate("() => openUserSettingsModal()")
     expect(number).to_have_value(NUMBER, timeout=10000)
+    # What the server gave is nothing typed either; something typed keeps the dialog.
+    page.mouse.click(5, 5)
+    expect(dialog).to_be_hidden(timeout=5000)
+    page.evaluate("() => openUserSettingsModal()")
+    expect(number).to_have_value(NUMBER, timeout=10000)
+    page.fill("#us-new-pw", "half a password")
+    page.mouse.click(5, 5)
+    page.wait_for_timeout(500)
+    expect(dialog).to_be_visible()
+    page.fill("#us-new-pw", "")
     number.fill("")
     save.click()
     expect(page.locator(".toast", has_text="Details saved").first).to_be_visible(timeout=10000)
@@ -118,7 +137,13 @@ def test_an_administrator_writes_them_and_finds_by_the_name(page: Page, admin, a
     expect(dialog).to_be_visible()
     full = "Ada " + unique("king")
     page.fill("#edit-user-full-name", full)
-    page.fill("#edit-user-phone", NUMBER)
+    page.fill("#edit-user-phone", "ask me")
+    page.click("#edit-user-form button[type=submit]")
+    _confirm_if_asked(page, admin_creds)
+    expect(page.locator(".toast", has_text="A phone number has").first).to_contain_text(PHONE_REFUSED)
+    assert page.locator(".toast", has_text="Value error").count() == 0
+    # As it stands on a business card: the marks between the digits are not refused, and are kept as spaces.
+    page.fill("#edit-user-phone", TYPED)
     page.click("#edit-user-form button[type=submit]")
     _confirm_if_asked(page, admin_creds)
     expect(dialog).to_be_hidden(timeout=15000)

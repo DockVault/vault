@@ -1367,7 +1367,12 @@ async function _apiRequestNow(endpoint, options = {}) {
                         return `${field}: ${err.msg}`;
                     })
                     .join(', ');
-                throw new Error(errorMsg || 'Validation failed');
+                const failed = new Error(errorMsg || 'Validation failed');
+                // Where the server refused each value in a sentence of its own, the sentences without the field's
+                // name in the request, each once: a form says them as they are.
+                const own = data.detail.map(err => /^Value error, ([^]+)$/.exec((err && err.msg) || ''));
+                if (own.length && own.every(Boolean)) failed.sentence = [...new Set(own.map(m => m[1]))].join(' ');
+                throw failed;
             } else {
                 // Simple validation error
                 throw new Error(data.detail);
@@ -8484,7 +8489,7 @@ async function submitInvite(e) {
         showInviteLink(res, '');
         loadInvites();
     } catch (err) {
-        showError('Could not create the invitation: ' + err.message);
+        showError(err.sentence || 'Could not create the invitation: ' + err.message);
     } finally {
         btn.disabled = false;
     }
@@ -10808,7 +10813,7 @@ document.getElementById('create-user-form').addEventListener('submit', async (e)
         document.getElementById('create-user-form').reset();
         loadUsers();
     } catch (error) {
-        showError('Failed to create user: ' + error.message);
+        showError(error.sentence || 'Failed to create user: ' + error.message);
     }
 });
 
@@ -29441,7 +29446,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 else if (taken) showError('Their password was reset, and no reset link could be made: set a new password for them');
                 loadUsers();
             } catch (error) {
-                showError('Failed to update user: ' + error.message);
+                showError(error.sentence || 'Failed to update user: ' + error.message);
             }
         });
     }

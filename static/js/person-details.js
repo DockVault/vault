@@ -26,6 +26,14 @@
         });
     }
 
+    // The values the server gave are not something typed: "Your account" still closes with a press beside it. Only these
+    // two fields: a password being typed in the same dialog stays something typed.
+    function untouched() {
+        const inputs = FIELDS.map((field) => inputOf('us-', field)).filter(Boolean);
+        const dialog = inputs.length && inputs[0].closest('.modal');
+        if (dialog && window.Dialogs) window.Dialogs.retake(dialog, inputs);
+    }
+
     // What the form changed: {field: text, or null where it was emptied}.
     function changed(prefix) {
         const changes = {};
@@ -63,6 +71,7 @@
             const me = await apiRequest('/users/me', { silent: true });
             if (mine !== asked) return;
             fill('us-', me, true);
+            untouched();
             able(true);
         } catch (_) {
             if (mine === asked) _usShowError('Your details could not be loaded. Close this window and open it again.');
@@ -80,9 +89,10 @@
             const me = await apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) });
             if (mine !== asked) return;
             fill('us-', me, true);
+            untouched();
             showSuccess('Details saved');
         } catch (err) {
-            if (mine === asked) _usShowError((err && err.message) || 'Could not save your details.');
+            if (mine === asked) _usShowError((err && (err.sentence || err.message)) || 'Could not save your details.');
         }
         if (mine === asked) able(true);
     }

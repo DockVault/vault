@@ -30,11 +30,13 @@ await _apiRequestNow('/auth/temp-credentials', { method: 'POST', body: '{}', sil
           (e) => { got = { settled: 'rejected', message: e.message, kind: e.constructor.name,
                            reason: e.reason === undefined ? null : e.reason,
                            field: e.field === undefined ? null : e.field,
+                           sentence: e.sentence === undefined ? null : e.sentence,
                            status: e.status === undefined ? null : e.status }; });
 await settle();
 out({ ...got, shown, signed_out: logouts, held: authToken === mine });
 """
 
+PHONE = "A phone number has 3 to 15 digits, and can have spaces and a + in front."
 LAPSED = {"reason": "sso_freshness_lapsed",
           "message": "Sign in through Contoso again before you make a temporary credential."}
 
@@ -54,6 +56,22 @@ def test_a_403_with_a_structured_detail_is_shown_as_its_sentence_and_keeps_its_r
     # A caller that asked for silence shows nothing and still gets the sentence and the reason.
     quiet = _refused(403, {"detail": LAPSED}, silent=True)
     assert quiet["shown"] == [] and quiet["message"] == LAPSED["message"] and quiet["reason"] == "sso_freshness_lapsed"
+
+
+def test_a_refused_value_carries_the_servers_own_sentence_once_and_without_the_name_of_the_field():
+    def refused(*messages):
+        return _refused(422, {"detail": [{"loc": ["body", field], "msg": msg} for field, msg in messages]})
+
+    one = refused(("phone", "Value error, " + PHONE))
+    assert one["sentence"] == PHONE and one["settled"] == "rejected" and one["message"] != PHONE
+    # The same sentence twice (a value refused in two readings of it) is one; two of them are both said.
+    assert refused(("phone", "Value error, " + PHONE), ("phone", "Value error, " + PHONE))["sentence"] == PHONE
+    both = refused(("full_name", "Value error, A name is wrong."), ("phone", "Value error, " + PHONE))
+    assert both["sentence"] == "A name is wrong. " + PHONE
+    # A refusal the server has no words of its own for is not taken for a sentence.
+    assert refused(("email", "field required"))["sentence"] is None
+    mixed = refused(("phone", "Value error, " + PHONE), ("email", "field required"))
+    assert mixed["sentence"] is None and PHONE in mixed["message"] and "email" in mixed["message"]
 
 
 @pytest.mark.parametrize("word", ["inactive", "terminated", "locked"])
