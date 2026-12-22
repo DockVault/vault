@@ -1,10 +1,10 @@
 """Every Clear-Site-Data value the server sends clears this origin's cache and storage, and never cookies.
 
-A browser applies "cookies" to the whole registrable domain, so a vault at vault.example.com answering an expired
-or malformed token with it signed the person out of every other site under example.com; the vault sets no cookie of
-its own. "storage" stays: the web app's sign-out on these refusals relies on the browser emptying this origin's
-storage. Held from the shared value, by a scan of the source for any other value, and by driving each refusal that
-sends the header (get_current_user's, POST /api/logout and the request-body limit's).
+A browser applies "cookies" to the whole registrable domain, so a vault at vault.example.com answering an expired or
+malformed token with it signed the person out of every other site under example.com; the vault removes its own cookie
+by its name, at a sign-out. "storage" stays: the web app's sign-out on these refusals relies on the browser emptying
+this origin's storage. Held from the shared value, by a scan of the source for any other value, and by driving each
+refusal that sends the header (get_current_user's, POST /api/logout and the request-body limit's).
 """
 import re
 from datetime import timedelta

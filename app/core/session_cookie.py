@@ -33,7 +33,13 @@ since (renewed it, or signed out and in again, perhaps as somebody else) is refu
 without Clear-Site-Data); the page then takes the renewed session or signs the tab out.
 
 Signing out ends the session on the server (POST /auth/sign-out, POST /api/logout), so a copy of the cookie stops
-working as well, and the answer removes the cookie from the browser.
+working as well, and the answer removes the cookie from the browser, by its name: this vault's own and no other, so
+never by Clear-Site-Data (app/core/site_data.py).
+
+A refusal removes no cookie. A browser removes a cookie by its name, whatever it holds, so a refusal of the earlier
+session that arrives after a renewal's or a sign-in's answer would take the new session out of the browser. What a
+refused session leaves there opens nothing; the page's sign-out, which follows the refusal, names that session, ended
+or not, and its answer removes the cookie. The next sign-in replaces one that stayed.
 
 A sign-in from the page replaces the cookie the browser held, and with it the only copy of the earlier session's
 token the browser had: no tab of that session could sign it out any more (the sign-out is sent with the cookie,
@@ -225,24 +231,16 @@ def cookie_token(conn: HTTPConnection) -> Optional[str]:
     named with the __Host- prefix is read: a browser keeps that one only as this host set it (Secure, Path=/, no
     Domain), while a cookie of the plain name can be set for this host by a page of a neighbouring name or by
     anything that answers on it over plain HTTP."""
-    return _held(conn)[1]
-
-
-def _held(conn: HTTPConnection) -> Tuple[Optional[str], Optional[str]]:
-    """This vault's session cookie on a request, as (the name it came under, its token); (None, None) for none."""
     base, secure = _plan(conn)
     cookies = conn.cookies
     names = (SECURE_PREFIX + base,) if secure else (SECURE_PREFIX + base, base)
-    for name in names:
-        if cookies.get(name):
-            return name, cookies[name]
-    return None, None
+    return next((cookies[name] for name in names if cookies.get(name)), None)
 
 
-def cookie_token_of_scope(scope) -> Optional[str]:
-    """cookie_token for an ASGI middleware, which has only the scope."""
+def named_cookie_token_of_scope(scope) -> Optional[str]:
+    """named_cookie_token for an ASGI middleware, which has only the scope."""
     try:
-        return cookie_token(HTTPConnection(scope))
+        return named_cookie_token(HTTPConnection(scope))
     except Exception:  # noqa: BLE001 -- unreadable headers carry no cookie
         return None
 
@@ -326,50 +324,6 @@ def clear_session_cookie(response, request: Request) -> None:
     response.delete_cookie(base, path="/", secure=secure, httponly=True, samesite="strict")
 
 
-def cookie_removal(conn: Optional[HTTPConnection], token: Optional[str]) -> Optional[str]:
-    """The Set-Cookie value with which the refusal of `token` takes this vault's session cookie out of the browser,
-    or None when the cookie stays.
-
-    A refused session's cookie is removed by name, this vault's own and no other. Never by asking the browser to
-    clear cookies with Clear-Site-Data (app/core/site_data.py): a browser applies that to every site of the
-    registrable domain and to every port of the host, so one vault's refusal would sign the browser out of the vault
-    beside it, whose session then stays open on its server with nothing left in the browser to end it.
-
-    The cookie stays when the request did not carry `token` in it (a script's Authorization header; a cookie that
-    holds another session by now), and when the token is refused only because it ran out: the page answers that
-    with a sign-out, which needs the cookie to name the session it ends and removes the cookie itself."""
-    if conn is None or not token:
-        return None
-    try:
-        if bearer_of(conn.headers):
-            return None
-        name, held = _held(conn)
-        if not name or not hmac.compare_digest(held.encode("utf-8", "surrogatepass"),
-                                               token.encode("utf-8", "surrogatepass")):
-            return None
-        from app.core.security import token_ran_out
-        if token_ran_out(token):
-            return None
-        from starlette.responses import Response
-        gone = Response()
-        gone.delete_cookie(name, path="/", secure=name.startswith(SECURE_PREFIX), httponly=True, samesite="strict")
-        return gone.headers["set-cookie"]
-    except Exception:  # noqa: BLE001 -- a refusal is never held up by its cookie
-        return None
-
-
-def without_its_cookie(conn: Optional[HTTPConnection], token: Optional[str], refusal: HTTPException) -> HTTPException:
-    """`refusal` (a 401 for the session of `token`), with the removal of this vault's session cookie added when
-    cookie_removal says the cookie goes. Any other refusal is returned as it is."""
-    if refusal.status_code != status.HTTP_401_UNAUTHORIZED:
-        return refusal
-    removal = cookie_removal(conn, token)
-    if not removal:
-        return refusal
-    return HTTPException(status_code=refusal.status_code, detail=refusal.detail,
-                         headers={**(refusal.headers or {}), "Set-Cookie": removal})
-
-
 def bearer_of(headers: Mapping) -> Optional[str]:
     """The token of a Bearer Authorization header, or None (a request's headers, or any mapping of them)."""
     auth = headers.get("authorization") or headers.get("Authorization") or ""
@@ -411,6 +365,15 @@ def refuse_cookie_token_as_bearer(token: Optional[str]) -> None:
     if is_cookie_token(token):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid authentication credentials",
                             headers={"WWW-Authenticate": "Bearer"})
+
+
+def named_cookie_token(conn: HTTPConnection) -> Optional[str]:
+    """The cookie's token when the request names the session it holds (SESSION_HEADER), or None. For what counts or
+    sizes a request before the authentication dependency has read it: the browser sends the cookie with a request
+    from another port of the host, or from a page on a neighbouring name, and such a request must not spend the
+    account's limits, or be given a signed-in caller's, on the cookie's word alone."""
+    token = cookie_token(conn)
+    return token if token and names_this_session(conn.headers.get(SESSION_HEADER), token) else None
 
 
 def token_of(request: Request) -> Tuple[Optional[str], bool]:

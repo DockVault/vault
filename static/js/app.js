@@ -44,8 +44,12 @@ if (authToken && !isSessionMarker(authToken)) {
     authToken = null;
     try { storage.removeItem('authToken'); storage.removeItem('authTokenAt'); } catch (_) {}
     try {
-        fetch(`${window.location.origin}/auth/sign-out`, { method: 'POST', headers: { 'Authorization': `Bearer ${storedToken}` } })
-            .catch(() => {});
+        // Nobody asked for this sign-out, so the devices that sign-in turned notices on for keep them (_sendSignOut).
+        fetch(`${window.location.origin}/auth/sign-out`, {
+            method: 'POST',
+            headers: { 'Authorization': `Bearer ${storedToken}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ notices: 'keep' })
+        }).catch(() => {});
     } catch (_) {}
 }
 try {
@@ -2268,7 +2272,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         const headers = { 'Content-Type': 'application/json', 'X-DV-Client': 'page' };
         // A sign-in a passkey started, waiting for its password: the stage's token says which account.
         if (_passwordStage) Object.assign(headers, authHeaders(_passwordStage.token));
-        const response = await fetch(`${API_BASE}/auth/login`, {
+        const response = await _signInFetch(`${API_BASE}/auth/login`, {
             method: 'POST',
             headers,
             body: JSON.stringify({
@@ -2634,7 +2638,7 @@ async function _ssoOnSignInScreen(back) {
     let wentOn = false;
     try { sessionStorage.setItem(SSO_FINISHING_KEY, JSON.stringify({ at: Date.now(), label })); } catch (_) {}
     try {
-        const resp = await fetch(`${API_BASE}/auth/finish`, {
+        const resp = await _signInFetch(`${API_BASE}/auth/finish`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DV-Client': 'page' },
             body: JSON.stringify({ code: back.value, verifier: back.flow.verifier })
         });
@@ -2862,7 +2866,7 @@ async function _passkeySignIn({ conditional = false } = {}) {
         const credential = await Passkeys.get(options, { conditional, signal: controller.signal });
         if (!current()) return;
         if (conditional) _passkeyHoldsPage();        // a passkey picked from the field's offer: a sign-in from here
-        const resp = await fetch(`${API_BASE}/auth/passkeys/sign-in/verify`, {
+        const resp = await _signInFetch(`${API_BASE}/auth/passkeys/sign-in/verify`, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DV-Client': 'page' },
             body: JSON.stringify({ challenge_id, credential })
         });
@@ -3245,7 +3249,7 @@ function renderVerifyCard(box, opts) {
         verify.disabled = true;
         try {
             const method = (mode === 'recovery') ? 'recovery' : primary;
-            const resp = await fetch(`${API_BASE}/auth/second-factor/verify`, {
+            const resp = await _signInFetch(`${API_BASE}/auth/second-factor/verify`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', ...authHeaders(preAuthToken) },
                 body: JSON.stringify({ method, code })
@@ -3283,7 +3287,7 @@ function renderVerifyCard(box, opts) {
                 }
                 const { challenge_id, options } = await start.json();
                 const credential = await Passkeys.get(options);
-                const resp = await fetch(`${API_BASE}/auth/second-factor/passkey/verify`, {
+                const resp = await _signInFetch(`${API_BASE}/auth/second-factor/passkey/verify`, {
                     method: 'POST', headers, body: JSON.stringify({ challenge_id, credential })
                 });
                 const d = await resp.json().catch(() => ({}));
@@ -3351,7 +3355,7 @@ function renderPasskeyEnrollment(box, opts) {
                 }
                 const { challenge_id, options } = await start.json();
                 const credential = await Passkeys.create(options);
-                const resp = await fetch(`${API_BASE}/users/me/passkeys/register/verify`, {
+                const resp = await _signInFetch(`${API_BASE}/users/me/passkeys/register/verify`, {
                     method: 'POST', headers, body: JSON.stringify({ challenge_id, credential, label: null })
                 });
                 const d = await resp.json().catch(() => ({}));
@@ -3420,8 +3424,9 @@ function renderEnrollmentWizard(box, opts) {
     // the set-up and the acknowledgement each answer 403 second_factor_required, and each spends a confirmation of
     // its own. The person is asked, and the same request goes once more with the receipt; declined, the refusal
     // comes back as it was. At a sign-in held for the set-up the factor is asked where the sign-in is held.
+    // Held at a sign-in, the answer may open the session: sent as a sign-in is (_signInFetch).
     async function send(url, init) {
-        const resp = await fetch(url, init);
+        const resp = await (preAuthToken ? _signInFetch : fetch)(url, init);
         if (preAuthToken || resp.status !== 403) return resp;
         const detail = await resp.clone().json().then((d) => d && d.detail, () => null);
         if (!detail || typeof detail !== 'object' || !detail.second_factor_required) return resp;
@@ -4056,16 +4061,49 @@ function _endServerSession(token, alsoAfter, asked) {
     return over;
 }
 
+// A sign-out's answer removes the session cookie from the browser, by its name. Arriving after a sign-in's answer it
+// would take the new session out of the browser. So a sign-in (_signInFetch) waits for the sign-outs on their way, at
+// most SIGN_IN_WAIT_MS, and then stops them, so that they remove nothing: the sign-in itself ends the session the
+// browser still holds. One stopped is sent again as above, naming its session, and is refused if the browser holds
+// another by then. No sign-out is sent while a sign-in is.
+const SIGN_IN_WAIT_MS = 3000;
+const _signOutCalls = new Set();     // what stops each sign-out on its way
+let _signInsSending = 0;
+
+function _callSignOut(init) {
+    const stop = new AbortController();
+    _signOutCalls.add(stop);
+    return fetch(`${API_BASE}/auth/sign-out`, { ...init, signal: stop.signal })
+        .finally(() => _signOutCalls.delete(stop));
+}
+
+async function _signInFetch(url, init) {
+    const until = Date.now() + SIGN_IN_WAIT_MS;
+    while (_signOutCalls.size && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 50));
+    _signOutCalls.forEach((stop) => stop.abort());
+    _signInsSending += 1;
+    try {
+        return await fetch(url, init);
+    } finally {
+        _signInsSending -= 1;
+    }
+}
+
 function _sendSignOut(token) {
     const owed = _signOutsOwed.get(token) || { timer: null, wait: 0, sending: false };
     if (owed.sending) return;
     if (owed.timer) { clearTimeout(owed.timer); owed.timer = null; }
+    if (_signInsSending) {                   // not beside a sign-in: its answer could arrive after the sign-in's
+        _signOutsOwed.set(token, owed);
+        owed.timer = setTimeout(() => _sendSignOut(token), 1000);
+        return;
+    }
     owed.sending = true;
     _signOutsOwed.set(token, owed);
     let answer;
     try {
         const keep = owed.keepNotices === true;
-        answer = fetch(`${API_BASE}/auth/sign-out`, {
+        answer = _callSignOut({
             method: 'POST', keepalive: true, cache: 'no-store',
             headers: keep ? { ...authHeaders(token), 'Content-Type': 'application/json' }
                 : { ...authHeaders(token) },

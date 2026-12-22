@@ -23,9 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
 
 
-def _fn(name: str) -> str:
-    """One top-level function of app.js, verbatim, up to its closing brace."""
-    start = JS.index(f"\nfunction {name}(") + 1
+def _fn(name: str, before: str = "") -> str:
+    """One top-level function of app.js, verbatim (without ``before``, its "async "), up to its closing brace."""
+    start = JS.index(f"\n{before}function {name}(") + 1 + len(before)
     return JS[start:JS.index("\n}\n", start) + 3]
 
 
@@ -42,11 +42,12 @@ def _block(head: str) -> str:
 
 SHIPPED = "".join(_line(f"const {name} =") for name in (
     "SIGN_OUT_WAIT_MS", "SIGN_OUT_RETRY_FIRST_MS", "SIGN_OUT_RETRY_MOST_MS", "_preferenceSaves", "_signOutsOwed",
-    "_signOutsOver", "SIGN_OUT_REPLACE_CAP_MS",
+    "_signOutsOver", "SIGN_OUT_REPLACE_CAP_MS", "SIGN_IN_WAIT_MS", "_signOutCalls",
 )) + "".join(_fn(name) for name in (
     "_endServerSession", "_sendSignOut", "_signOutAgain", "_retryAfterMs", "_tokenClaims", "_signOutOver",
-    "authHeaders",
-)) + _block("window.addEventListener('online',")
+    "authHeaders", "_callSignOut",
+)) + "let _signInsSending = 0;\nasync " + _fn("_signInFetch", "async ") + _block(
+    "window.addEventListener('online',")
 
 HARNESS = """
 let now = 1700000000000;
@@ -60,13 +61,21 @@ const window = { addEventListener(type, fn) { (listeners[type] = listeners[type]
 const API_BASE = '';
 const _tellOtherTabsSignedOut = () => {};
 const sent = [];
+const stopped = [];
 let answers = [];
 const fetch = (url, init) => {
-  sent.push({ at: now - START, url, auth: init.headers.Authorization, keepalive: init.keepalive,
-              body: init.body ?? null, type: init.headers['Content-Type'] ?? null });
+  sent.push({ at: now - START, url, auth: (init.headers || {}).Authorization, keepalive: init.keepalive,
+              body: init.body ?? null, type: (init.headers || {})['Content-Type'] ?? null });
   const a = answers.length ? answers.shift() : { status: 200 };
   if (a === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
-  if (a === 'pending') return new Promise(() => {});
+  if (a === 'pending') return new Promise((_, reject) => {
+    if (init.signal) init.signal.addEventListener('abort', () => {
+      stopped.push(now - START);
+      reject(new Error('stopped'));
+    });
+  });
+  const late = { status: a.status, headers: { get: () => null } };
+  if (a.after) return new Promise((resolve) => setTimeout(() => resolve(late), a.after));
   return Promise.resolve({ status: a.status, headers: { get: (k) => (k === 'Retry-After' ? (a.retryAfter ?? null) : null) } });
 };
 const START = now;
@@ -288,3 +297,83 @@ console.log(JSON.stringify(sent.map((s) => [s.url, s.body, s.type])));
     keep = ["/auth/sign-out", '{"notices":"keep"}', "application/json"]
     assert out == [keep, keep, ["/auth/sign-out", None, None]]
     assert "_endServerSession(endingToken, callsEnding, asked)" in JS and "const asked = _signOutAskedFor(how);" in JS
+
+
+def test_a_sign_in_waits_for_a_sign_out_on_its_way_and_never_longer_than_three_seconds():
+    """A sign-out's answer removes the session cookie by its name: after a sign-in's answer it would remove the new
+    session's. The sign-in is sent once the sign-out is answered; one still unanswered after three seconds is stopped
+    first; and with none on its way the sign-in goes at once."""
+    out = _run(TOKEN + """
+const signIn = async (first) => {
+  answers = first ? [first, { status: 200 }] : [{ status: 200 }];
+  const before = sent.length, began = now - START, stops = stopped.length;
+  const exp = Math.floor((now + 3600000) / 1000);
+  if (first) _endServerSession(tokenFor({ sub: 'u', session_token: 's' + before, exp }));
+  await settle();
+  _signInFetch('/auth/login', { method: 'POST' });
+  await advance(5000);
+  const login = sent.slice(before).find((s) => s.url === '/auth/login');
+  return { login: login.at - began, stopped: stopped.slice(stops).map((t) => t - began),
+           left: _signOutCalls.size, sending: _signInsSending };
+};
+console.log(JSON.stringify([await signIn(null), await signIn({ status: 200, after: 1200 }), await signIn('pending')]));
+""")
+    assert out == [{"login": 0, "stopped": [], "left": 0, "sending": 0},
+                   {"login": 1200, "stopped": [], "left": 0, "sending": 0},
+                   {"login": 3000, "stopped": [3000], "left": 0, "sending": 0}]
+
+
+def test_no_sign_out_is_sent_while_a_sign_in_is():
+    out = _run(TOKEN + """
+answers = [{ status: 200, after: 2500 }, { status: 200 }];
+_signInFetch('/auth/login', { method: 'POST' });
+await settle();
+_endServerSession(token);
+await advance(6000);
+console.log(JSON.stringify(sent.map((s) => [s.url, s.at])));
+""")
+    assert out == [["/auth/login", 0], ["/auth/sign-out", 3000]]
+
+
+def test_every_way_to_sign_in_on_the_page_waits_so():
+    """Every route that answers with a session, as the page calls it at a sign-in. The set-up's own sender sends the
+    acknowledgement so while a sign-in is held, and as any other request from Your account. The route list is the
+    server's: a new one that opens a session must be added here and sent so."""
+    api = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    opens, route = [], None
+    for line in api.splitlines():
+        if line.startswith("@app.post("):
+            route = line.split('"')[1]
+        elif route and ("session_answer(request" in line or "return _login_answer(request" in line):
+            opens.append(route)
+    sent_so = ["/auth/login", "/auth/finish", "/auth/passkeys/sign-in/verify", "/auth/second-factor/verify",
+               "/auth/second-factor/passkey/verify", "/users/me/passkeys/register/verify"]
+    others = ["/users/me/second-factor/recovery/acknowledge", "/auth/session/extend"]
+    assert set(opens) == {*sent_so, *others}, opens
+    for path in sent_so:
+        assert JS.count(f" fetch(`${{API_BASE}}{path}`") == 0, path
+        assert JS.count(f" _signInFetch(`${{API_BASE}}{path}`") == 1, path
+    assert "const resp = await (preAuthToken ? _signInFetch : fetch)(url, init);" in JS
+
+
+def test_the_token_an_earlier_release_stored_is_signed_out_with_its_notices_kept():
+    """The first page load after the upgrade ends the session whose token the page kept in the browser's storage.
+    Nobody asked for that sign-out: the devices that sign-in turned notices on for keep them, as after any other."""
+    start = JS.index("authToken = storage.getItem('authToken');")
+    node = shutil.which("node")
+    done = subprocess.run([node, "-"], capture_output=True, text=True, encoding="utf-8", timeout=60, input="""
+const kept = { authToken: 'aaa.bbb.ccc', authTokenAt: '1' };
+const storage = { getItem: (k) => kept[k] ?? null, removeItem: (k) => { delete kept[k]; } };
+const window = { location: { origin: 'https://vault.example' } };
+const isSessionMarker = (t) => t.startsWith('session.');
+const sent = [];
+const fetch = (url, init) => {
+  sent.push([url, init.method, init.headers.Authorization, init.body]);
+  return Promise.resolve({});
+};
+let authToken;
+""" + JS[start:JS.index("\n}\n", start) + 3] + "console.log(JSON.stringify({ sent, kept, authToken }));")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        "sent": [["https://vault.example/auth/sign-out", "POST", "Bearer aaa.bbb.ccc", '{"notices":"keep"}']],
+        "kept": {}, "authToken": None}

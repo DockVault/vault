@@ -317,21 +317,6 @@ SESSION_ENDED_HEADERS = [(b"www-authenticate", b"Bearer"),
                          (b"clear-site-data", CLEAR_SITE_DATA.encode())]
 
 
-def _session_ended_headers(scope, cookie_token=None):
-    """The headers of the 401 for a session that is over. When the web app's session cookie carried it
-    (`cookie_token`), the answer also removes that cookie, this vault's own and by its name, as get_current_user's
-    refusal does: app/core/session_cookie.py (cookie_removal) says when the cookie stays (a session that only ran
-    out keeps it for the sign-out that follows)."""
-    if not cookie_token:
-        return SESSION_ENDED_HEADERS
-    from starlette.requests import HTTPConnection
-    from app.core.session_cookie import cookie_removal
-    removal = cookie_removal(HTTPConnection(scope), cookie_token)
-    if not removal:
-        return SESSION_ENDED_HEADERS
-    return SESSION_ENDED_HEADERS + [(b"set-cookie", removal.encode("latin-1"))]
-
-
 SESSION_UNCHECKED_BODY = json.dumps(
     {"detail": "Your sign-in could not be checked just now. Try again in a moment."}).encode()
 SESSION_UNCHECKED_HEADERS = [(b"retry-after", b"5")]
@@ -372,7 +357,7 @@ class BodyLimitMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        declared = authorization = by_cookie = None
+        declared = authorization = None
         has_cookie = False
         chunked = False
         for key, value in scope.get("headers") or ():
@@ -385,11 +370,12 @@ class BodyLimitMiddleware:
             elif key == b"cookie":
                 has_cookie = True
         if authorization is None and has_cookie:
-            # The web app's page sends its session in this vault's session cookie, not in a header.
-            from app.core.session_cookie import cookie_token_of_scope
-            token = cookie_token_of_scope(scope)
+            # The web app's page sends its session in this vault's session cookie, not in a header. Only a request
+            # that names that session: a cookie alone, sent by the browser for a page of another port or of a
+            # neighbouring name, is held to what anyone may send.
+            from app.core.session_cookie import named_cookie_token_of_scope
+            token = named_cookie_token_of_scope(scope)
             if token:
-                by_cookie = token
                 authorization = b"Bearer " + token.encode("latin-1", "ignore")
         length = None
         if declared is not None:
@@ -411,7 +397,7 @@ class BodyLimitMiddleware:
             else:
                 state = await (self.caller or live_session.caller_state)(authorization)
                 if state == live_session.ENDED:
-                    await _answer(send, 401, SESSION_ENDED_BODY, _session_ended_headers(scope, by_cookie))
+                    await _answer(send, 401, SESSION_ENDED_BODY, SESSION_ENDED_HEADERS)
                     return
                 if state == live_session.UNKNOWN:
                     await _answer(send, 503, SESSION_UNCHECKED_BODY, SESSION_UNCHECKED_HEADERS)

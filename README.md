@@ -1387,6 +1387,10 @@ them, but a README-only reader can miss them (the off-host key backup is always 
 - **Pass requests through unchanged.** A reverse proxy must forward the `X-ZK-Key-Proof` request header and
   the request body as they are (no re-encoding of JSON bodies): changes to a zero-knowledge vault's keys carry a
   proof over the body's exact bytes, and are refused without it. Stock nginx and HAProxy do this by default.
+  The web app's session is in a cookie, so nothing in front may drop, rename or rewrite `Cookie`, `Set-Cookie`,
+  `X-DV-Client` or `X-DV-Session`: without them nobody can sign in to the web app. Have the proxy send
+  `X-Forwarded-Proto: https`, and write the first `ALLOWED_HOSTS` entry as `https://name`, so that the vault marks
+  that cookie Secure.
   Nothing in front of the vault may rewrite its pages, scripts or styles (minify them, or add code to them)
   either: the pages name the hash of each, and a browser refuses one that differs.
 - **Restrict network exposure:** publish only the web/API (and SFTP if used) ports; keep Postgres/Redis on the

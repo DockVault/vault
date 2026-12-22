@@ -615,7 +615,7 @@
     // nobody's now, and it is ended on the server rather than left open.
     function endUnwantedSession(token) {
         try {
-            fetch(`${API_BASE}/auth/sign-out`, { method: 'POST', headers: sessionHeaders(token) })
+            _callSignOut({ method: 'POST', headers: sessionHeaders(token) })
                 .then((r) => r.text()).catch(() => {});
         } catch (_) {}
     }

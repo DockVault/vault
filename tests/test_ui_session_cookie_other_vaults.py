@@ -1,15 +1,15 @@
-"""A vault that refuses a session takes its own cookie out of the browser, and no other vault's.
+"""A sign-out takes this vault's own cookie out of the browser and no other vault's, and a refusal takes none.
 
 A real browser, and two stand-ins for two vaults that answer with the vault's own code: the sign-in's answer
-(session_cookie.session_answer), the admission of a request (SessionBearer) and the refusal of a session that has
-ended (get_current_user's, with the headers the vault sends). No running vault is needed.
+(session_cookie.session_answer), the admission of a request (SessionBearer), the refusal of a session that has
+ended (get_current_user's, with the headers the vault sends) and the sign-out's removal (clear_session_cookie).
 
 - Two vaults on two ports of localhost, over plain HTTP: a browser sends a host's cookies to every port of it.
 - Two vaults on sibling host names, over HTTPS: a browser applies Clear-Site-Data's "cookies" to the whole
   registrable domain, both names.
 
-In each, the first vault refuses its session as ended. The browser then holds no cookie of the first vault, still
-holds the second vault's, and the second vault still answers its session.
+In each, the first vault refuses its session as ended, and its page signs out. The browser then holds no cookie of the
+first vault, still holds the second vault's, and the second vault still answers its session.
 """
 import asyncio
 import datetime
@@ -52,6 +52,7 @@ class _Vault:
 
     def __init__(self, tls=None):
         self.ended = set()
+        self.held_arrived, self.let_go = threading.Event(), threading.Event()
         vault = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -91,10 +92,13 @@ class _Vault:
                 if self.path == "/":
                     self._send(200, [("Content-Type", "text/html")], PAGE)
                     return
+                if self.path == "/held":        # judged, and answered, only once the test lets it go
+                    vault.held_arrived.set()
+                    vault.let_go.wait(20)
                 self._answer(vault.me)
 
             def do_POST(self):
-                self._answer(vault.sign_in)
+                self._answer({"/renew": vault.renew, "/sign-out": vault.sign_out}.get(self.path, vault.sign_in))
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         if tls:
@@ -108,15 +112,28 @@ class _Vault:
                                      "amr": ["pwd"]})
         return sc.session_answer(request, {"user": {"id": "u-1"}}, token)
 
+    def renew(self, request):
+        """A renewal: the session the cookie holds is over, and the answer sets the next one's cookie."""
+        self.ended.add(verify_access_token(sc.cookie_token(request))["session_token"])
+        return self.sign_in(request)
+
+    def sign_out(self, request):
+        """The admission and the removal POST /auth/sign-out makes: a session that has ended may sign out too."""
+        from starlette.responses import JSONResponse
+        asyncio.run(sc.SessionBearer()(request))
+        response = JSONResponse({"signed_out": True})
+        sc.clear_session_cookie(response, request)
+        return response
+
     def me(self, request):
         """The vault's own admission and refusal: SessionBearer, then get_current_user, whose look at the session
         is stood in for (it is over when the test ended it)."""
         credentials = asyncio.run(sc.SessionBearer()(request))
-        return asyncio.run(self._current_user(credentials, request))
+        return asyncio.run(self._current_user(credentials))
 
-    async def _current_user(self, credentials: HTTPAuthorizationCredentials, request):
+    async def _current_user(self, credentials: HTTPAuthorizationCredentials):
         from starlette.responses import JSONResponse
-        await api_server.get_current_user(credentials=credentials, db=None, request=request)
+        await api_server.get_current_user(credentials=credentials, db=None)
         return JSONResponse({"signed_in": True})
 
     def close(self):
@@ -192,7 +209,10 @@ def _one_vault_refuses_and_the_other_stays(context, first, second, ended, names)
     status, body = page_a.evaluate(CALL, ["/me", "GET", sid_a])
     assert status == 401 and body == {"detail": "Invalid authentication credentials"}
 
-    # The first vault's cookie is gone from the browser; the second vault's is where it was, and still opens it.
+    # The refusal left both cookies. The page signs out: the first vault's cookie is gone from the browser; the second
+    # vault's is where it was, and still opens it.
+    assert _session_of(context, first, name_a) == token_a
+    assert page_a.evaluate(CALL, ["/sign-out", "POST", sid_a]) == [200, {"signed_out": True}]
     assert _session_of(context, first, name_a) is None
     assert _session_of(context, second, name_b) == token_b
     assert page_b.evaluate(CALL, ["/me", "GET", sid_b]) == [200, {"signed_in": True}]
@@ -230,3 +250,32 @@ def test_a_refusal_on_one_host_name_leaves_the_vault_on_a_sibling_name_signed_in
         chromium.close()
         a.close()
         b.close()
+
+
+def test_a_late_refusal_of_a_renewed_session_leaves_the_new_sessions_cookie(browser, session_check):
+    """A request leaves with the session's cookie, and is judged only after the page has renewed the session and the
+    browser holds the next one's cookie. Its refusal arrives last. A browser removes a cookie by its name, whatever
+    it holds: a refusal that removed it would take the renewed session out of the browser and sign the person out."""
+    vault = _Vault()
+    vault.ended = session_check
+    context = browser.new_context()
+    try:
+        page, origin, name = context.new_page(), f"http://localhost:{vault.port}", f"dv_session_{vault.port}"
+        old_sid = _sign_in(page, origin)
+        old = _session_of(context, origin, name)
+        page.evaluate(f"([sid]) => {{ window.late = ({CALL})(['/held', 'GET', sid]); }}", [old_sid])
+        assert vault.held_arrived.wait(10)
+        status, body = page.evaluate(CALL, ["/renew", "POST", old_sid])
+        assert status == 200
+        new_sid, new = body["session"].rsplit(".", 1)[1], _session_of(context, origin, name)
+        assert new and new != old and new_sid != old_sid
+
+        vault.let_go.set()
+        status, _body = page.evaluate("() => window.late")
+        assert status == 401
+        assert _session_of(context, origin, name) == new
+        assert page.evaluate(CALL, ["/me", "GET", new_sid]) == [200, {"signed_in": True}]
+    finally:
+        vault.let_go.set()
+        context.close()
+        vault.close()

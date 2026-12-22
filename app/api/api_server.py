@@ -2101,20 +2101,14 @@ async def a_token_of_this_vault(credentials: HTTPAuthorizationCredentials = Depe
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(session_security),
     db: Session = Depends(get_db),
-    request: Request = None,
 ) -> User:
     """
     Dependency to get current authenticated user from JWT token.
     For temporary credentials, validates that the session is still active.
 
-    A session of the web app's page that is refused here as over has this vault's own session cookie removed in the
-    same answer (app/core/session_cookie.py: cookie_removal says when, and why never by Clear-Site-Data).
+    A refusal removes no cookie from the browser (app/core/session_cookie.py says why).
     """
-    try:
-        return _user_for_token(credentials.credentials, db)
-    except HTTPException as refusal:
-        from app.core.session_cookie import without_its_cookie
-        raise without_its_cookie(request, credentials.credentials, refusal) from None
+    return _user_for_token(credentials.credentials, db)
 
 
 def _user_for_token(token, db) -> User:

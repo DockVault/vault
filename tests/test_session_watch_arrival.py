@@ -40,6 +40,7 @@ globalThis.document = { getElementById: () => null, addEventListener: () => {}, 
 globalThis.setTimeout = () => 0; globalThis.clearTimeout = () => {};
 globalThis.setInterval = () => 0; globalThis.clearInterval = () => {};
 globalThis.API_BASE = '';
+globalThis._callSignOut = (init) => fetch(`${API_BASE}/auth/sign-out`, init);      // static/js/app.js
 globalThis.authToken = token;
 const asked = [];
 let answer = () => Promise.resolve({ ok: true, status: 200,

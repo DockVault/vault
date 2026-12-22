@@ -56,6 +56,7 @@ globalThis.clearTimeout = () => {};
 globalThis.setInterval = (fn) => { intervals.push(fn); return 1; };
 globalThis.clearInterval = () => {};
 globalThis.API_BASE = '';
+globalThis._callSignOut = (init) => fetch(`${API_BASE}/auth/sign-out`, init);      // static/js/app.js
 globalThis.authToken = mine;
 store.set('authToken', mine);
 let logouts = 0;

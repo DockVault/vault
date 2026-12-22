@@ -900,9 +900,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         signed out or a temporary credential's, can use up that session's sign-out. A token that names
         no session is counted by address.
         """
-        # The session's token: an Authorization header's, or the web app's session cookie's.
-        from app.core.session_cookie import token_of
-        bearer = token_of(request)[0]
+        # The session's token: an Authorization header's, or the web app's session cookie's when the request names
+        # that session. The cookie alone, which the browser also sends for a page of another port or of a
+        # neighbouring name, is counted by address: it must not use up the account's budget.
+        from app.core.session_cookie import bearer_of, named_cookie_token
+        bearer = bearer_of(request.headers) or named_cookie_token(request)
 
         if sign_out:
             if bearer:
