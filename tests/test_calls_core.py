@@ -337,7 +337,12 @@ def test_setup_messages_are_rebuilt_from_webrtcs_fields_and_bounded():
         "type": "candidate", "candidate": {"candidate": cand["candidate"], "sdpMid": "0", "sdpMLineIndex": 0}}
     # The end-of-candidates marker: an empty candidate.
     assert clean({"type": "candidate", "candidate": {"candidate": "", "sdpMid": None, "sdpMLineIndex": None}})
-    bad = [None, [], "offer", {"type": "bye"}, {"type": "offer"}, {"type": "offer", "sdp": 5},
+    # An offer to connect anew has a number, which its answer gives back; the person called asks for one with nothing.
+    assert clean({"type": "offer", "sdp": SDP, "try": 3}) == {"type": "offer", "sdp": SDP, "try": 3}
+    assert clean({"type": "answer", "sdp": SDP, "try": calls.MAX_TRY})["try"] == calls.MAX_TRY
+    assert clean({"type": "restart", "sdp": SDP, "try": 1, "evil": 1}) == {"type": "restart"}
+    bad = [{"type": "offer", "sdp": SDP, "try": n} for n in (0, -1, True, "1", 1.5, calls.MAX_TRY + 1)] + [
+           None, [], "offer", {"type": "bye"}, {"type": "offer"}, {"type": "offer", "sdp": 5},
            {"type": "offer", "sdp": "hello"}, {"type": "answer", "sdp": "v=0" + "a" * calls.MAX_SDP},
            {"type": "candidate"}, {"type": "candidate", "candidate": "candidate:1"},
            {"type": "candidate", "candidate": {"candidate": "not a candidate"}},
@@ -351,6 +356,15 @@ def test_setup_messages_are_rebuilt_from_webrtcs_fields_and_bounded():
         with pytest.raises(chat.ChatError) as e:
             clean(data)
         assert e.value.status == 400, data
+
+
+def test_the_vaults_default_sounds_are_the_first_set_until_an_administrator_picks_another(phone):
+    w = phone
+    with _db(w) as db:
+        assert calls.config(_me(db, w.ada))["sounds"] == cs.SOUND_SETS[0] == "motif"
+    w.set(CALL_SOUNDS="piano")
+    with _db(w) as db:
+        assert calls.config(_me(db, w.ada))["sounds"] == "piano"
 
 
 # --------------------------------------------------------------------------- the socket

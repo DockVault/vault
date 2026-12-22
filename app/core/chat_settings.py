@@ -61,14 +61,18 @@ REACH_CONTACTS = "contacts"
 REACH_EVERYONE = "everyone"
 REACH_CHOICES = (REACH_DIRECTORY, REACH_CONTACTS, REACH_EVERYONE)
 
+# The sets of call sounds the web app has (static/js/call-sounds/, one file each), the first being the default.
+CALL_SOUNDS = "chat_call_sounds"
+SOUND_SETS = ("motif", "chime", "bells", "piano")
+
 KEYS = (ENABLED, REACH, GROUPS, MAX_GROUP, ALLOW_EDIT, EDIT_WINDOW, ALLOW_DELETE_ALL, DELETE_WINDOW, TYPING,
         RECEIPTS, PRESENCE, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS, CALLS, CALL_VIDEO, CALL_SCREEN, CALL_RELAY_ONLY,
-        GROUP_CALLS)
+        GROUP_CALLS, CALL_SOUNDS)
 
 
-def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, **extra):
+def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, since=SINCE, **extra):
     registry.register(registry.SettingSpec(key=key, kind=kind, default=default, group=GROUP, page=PAGE,
-                                           since=SINCE, level=level, label=label, help=help_, step_up=STEP_UP,
+                                           since=since, level=level, label=label, help=help_, step_up=STEP_UP,
                                            **extra))
 
 
@@ -110,6 +114,10 @@ _spec(GROUP_CALLS, "bool", False, "Group calls (preview)",
       "once. Needs calls turned on. There is no media server: each person sends their sound and picture to every "
       "other person in the call, so a phone on mobile data, or any slow connection, may struggle as the call grows. "
       "Off until an administrator turns it on.")
+_spec(CALL_SOUNDS, "enum", SOUND_SETS[0], "Sounds of calls",
+      "What a call sounds like when it rings, loses its connection and has it back. Each person may pick another "
+      "set, and hear them, under Your account.", choices=SOUND_SETS, level=registry.ADVANCED,
+      since="0.41.0")
 _spec(GROUPS, "bool", True, "Group chats",
       "Whether people may make group conversations and add people to the ones there are. Off: people already in a "
       "group keep reading and writing in it, and may leave it.", level=registry.ADVANCED)

@@ -155,6 +155,7 @@
         const cfg = await api('/chat/calls/config');
         cfg._at = Date.now();
         C.config = cfg;
+        window.Sounds.vaultDefault(cfg.sounds);
         return cfg;
     }
 
@@ -261,6 +262,9 @@
             pendingRemote: [], startedAt: 0, answeredAt: null, timers: [], muted: false, camOn: false, sharing: false,
             peerState: { mic: true, cam: false, screen: false }, restarted: false, ready: null,
             quality: null, offerSent: false,
+            // The connection lost and made again (watchLink): whether it is lost now and since when, the number of
+            // the last offer to connect anew, when one last went or came (or was asked for: ``asked``).
+            reconnecting: false, lostAt: 0, link: null, tries: 0, offeredAt: 0, asked: false, renewed: false,
             // The stream the voice goes out in, apart from the picture's (local). A browser keeps the sound and the
             // picture of one stream in step: on a slow upload the picture waits to be sent, and the voice waited with
             // it, late by as long. In a call the voice comes first; the picture may show a moment after it.
@@ -289,9 +293,12 @@
     function sendSignal(call, data) {
         call.sendChain = call.sendChain.then(() => {
             if (C.call !== call || !call.id) return null;
-            return post(`/chat/calls/${encodeURIComponent(call.id)}/signal`, { device: DEVICE, data }).catch((e) => {
-                if (e && e.status === 409) finish('ended');
+            const path = `/chat/calls/${encodeURIComponent(call.id)}/signal`;
+            const sent = post(path, { device: DEVICE, data }).catch((e) => {
+                if (e && e.status === 409 && C.call === call) finish('ended');
             });
+            // In order, but never held up for long: a request on a network that went away can hang for minutes.
+            return Promise.race([sent, new Promise((go) => { later(call, go, 4000); })]);
         });
         return call.sendChain;
     }
@@ -353,13 +360,13 @@
             window.Sounds.quiet();
             if (!call.startedAt) call.startedAt = Date.now();
             call.state = 'connected';
-            call.reconnecting = false;
+            watchLink(call);
             watchSpeech(call);
             adaptPicture(call);
-        } else if (s === 'disconnected') {
-            call.reconnecting = true;
+        } else if (call.state === 'connected' && (s === 'disconnected' || s === 'failed')) {
+            lose(call);
         } else if (s === 'failed') {
-            call.reconnecting = true;
+            // Never connected so far: once more with new addresses, then given up.
             if (call.role === 'caller' && !call.restarted) {
                 call.restarted = true;
                 restartIce(call);
@@ -369,12 +376,113 @@
         render();
     }
 
+    // ---- the connection lost, and made again (static/js/call_connection.js)
+
+    // From the first time the call connects: looks twice a second whether anything arrives, and listens to what the
+    // device says of its network.
+    function watchLink(call) {
+        const N = window.CallConnection;
+        if (!N || call.link) return;
+        call.link = {
+            flow: N.flow(() => {
+                if (call.dc && call.dc.readyState === 'open') {
+                    try { call.dc.send(JSON.stringify({ t: 'ping' })); } catch (_) { /* closed */ }
+                }
+            }),
+            doubtUntil: 0, reading: false,
+        };
+        call.unwatch = N.watch({
+            lost: () => { if (C.call === call) lose(call); },
+            // Back, or on another network: the old addresses are gone, so new ones are offered at once, lost or not.
+            back: () => { if (C.call === call) { freshStart(call); restartIce(call); } },
+            doubt: () => { call.link.doubtUntil = performance.now() + N.DOUBT_FOR_MS; },
+            // The other side's setup messages come through the socket: what it sent before was missed.
+            socket: () => {
+                if (C.call !== call || !call.reconnecting) return;
+                if (waitsForAnswer(call)) call.offeredAt = 0;
+                restartIce(call);
+            },
+        });
+        every(call, () => { checkLink(call); }, N.POLL_MS);
+    }
+
+    async function checkLink(call) {
+        const N = window.CallConnection;
+        const link = call.link;
+        if (C.call !== call || link.reading) return;
+        link.reading = true;
+        let report = null;
+        try { report = await call.pc.getStats(); } catch (_) { /* closed */ } finally { link.reading = false; }
+        if (C.call !== call) return;
+        const now = performance.now();
+        if (report) link.flow.note(report, now);
+        if (!call.reconnecting) {
+            const most = now < link.doubtUntil ? N.DOUBT_MS : N.STALL_MS;
+            if (!N.online() || link.flow.silent(now) >= most) lose(call);
+            return;
+        }
+        if (N.online() && call.pc.connectionState === 'connected' && link.flow.cameSince(call.lostAt)
+            && link.flow.silent(now) < N.DOUBT_MS) {
+            regain(call);
+            return;
+        }
+        if (now - call.lostAt >= N.GIVE_UP_MS) {
+            // Given up, unless the other side is still heard after all (a device that is wrong about its network).
+            if (link.flow.silent(now) >= N.STALL_MS || call.pc.connectionState !== 'connected') hangUp('failed');
+            return;
+        }
+        if (!N.online()) return;
+        const since = now - call.offeredAt;
+        if (since >= (waitsForAnswer(call) ? N.UNANSWERED_MS : N.UNCONNECTED_MS)) {
+            if (!call.renewed) freshStart(call);
+            restartIce(call);
+        }
+    }
+
+    // Whether this side's last offer, or its last request for one, is still without an answer.
+    function waitsForAnswer(call) {
+        return call.role === 'caller' ? call.pc.signalingState === 'have-local-offer' : call.asked;
+    }
+
+    function lose(call) {
+        if (call.reconnecting || call.state !== 'connected') return;
+        call.reconnecting = true;
+        call.lostAt = performance.now();
+        call.renewed = false;
+        window.Sounds.cue('lost');
+        if (window.CallConnection.online()) restartIce(call);
+        render();
+    }
+
+    function regain(call) {
+        call.reconnecting = false;
+        window.Sounds.cue('back');
+        render();
+    }
+
+    // The network changed under the page: what still waits on the old one is not waited for, and the app's socket,
+    // which can look open for minutes on a network that is gone, is opened anew.
+    function freshStart(call) {
+        call.renewed = true;
+        call.sendChain = Promise.resolve();
+        call.offeredAt = 0;
+        if (typeof renewAppSocket === 'function') renewAppSocket();
+    }
+
+    // New network addresses for the connection. Only the caller offers them, so two offers never cross; the person
+    // called asks for them instead. Each offer has a number, which its answer gives back (onSignal).
     async function restartIce(call) {
+        const now = performance.now();
+        if (call.offeredAt && now - call.offeredAt < 1000) return;      // just made
+        call.offeredAt = now;
+        if (call.role !== 'caller') { call.asked = true; sendSignal(call, { type: 'restart' }); return; }
         try {
+            call.tries += 1;
+            const n = call.tries;
             const offer = await call.pc.createOffer({ iceRestart: true });
             await call.pc.setLocalDescription(offer);
-            sendSignal(call, { type: 'offer', sdp: call.pc.localDescription.sdp });
-        } catch (_) { /* the end timer stands */ }
+            sendSignal(call, { type: 'offer', sdp: call.pc.localDescription.sdp, try: n });
+        } catch (_) { /* tried again (checkLink), or ended by the timer of a call that never connected */ }
     }
 
     function later(call, fn, ms) {
@@ -648,7 +756,11 @@
         if (!call || call.id !== ev.call_id || ev.to_device !== DEVICE || !call.pc) return;
         const data = ev.signal || {};
         try {
-            if (data.type === 'offer') {
+            if (data.type === 'restart') {
+                if (call.role === 'caller' && call.state === 'connected') restartIce(call);
+            } else if (data.type === 'offer') {
+                call.offeredAt = performance.now();
+                call.asked = false;
                 await call.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
                 if (call.role === 'callee' && !call.attached) {
                     call.attached = true;
@@ -662,10 +774,12 @@
                 }
                 const answer = await call.pc.createAnswer();
                 await call.pc.setLocalDescription(answer);
-                sendSignal(call, { type: 'answer', sdp: call.pc.localDescription.sdp });
+                sendSignal(call, Object.assign({ type: 'answer', sdp: call.pc.localDescription.sdp },
+                    data.try ? { try: data.try } : null));
                 flushRemote(call);
             } else if (data.type === 'answer') {
-                if (call.pc.signalingState === 'have-local-offer') {
+                // An answer to an offer replaced since is left: its addresses do not fit the one that stands.
+                if (call.pc.signalingState === 'have-local-offer' && (!data.try || data.try === call.tries)) {
                     await call.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
                     flushRemote(call);
                 }
@@ -674,7 +788,8 @@
                 else call.pendingRemote.push(data.candidate);
             }
         } catch (_) {
-            if (C.call === call) hangUp('failed');
+            // A call being connected again tries again (checkLink); one that never connected is over.
+            if (C.call === call && call.state !== 'connected') hangUp('failed');
         }
     }
 
@@ -747,6 +862,9 @@
         C.early = [];
         window.Sounds.quiet();
         call.timers.forEach((t) => { clearTimeout(t); clearInterval(t); });
+        if (call.unwatch) call.unwatch();
+        if (call.lostPanel) call.lostPanel.remove();
+        dock(null);
         if (call.speech) call.speech.stop();
         try { if (call.dc) call.dc.close(); } catch (_) { /* closed */ }
         try { if (call.pc) call.pc.close(); } catch (_) { /* closed */ }
@@ -1005,7 +1123,6 @@
         if (call.state === 'preparing') return 'Starting…';
         if (call.state === 'ringing') return 'Calling…';
         if (call.state === 'connecting') return 'Connecting…';
-        if (call.reconnecting) return 'Reconnecting…';
         return clock((Date.now() - startOf(call)) / 1000);
     }
 
@@ -1017,7 +1134,7 @@
         const call = C.call;
         tellLive();
         const r = root();
-        if (!call) { r.replaceChildren(); r.className = 'call-root'; returnFocus(); return; }
+        if (!call) { dock(null); r.replaceChildren(); r.className = 'call-root'; returnFocus(); return; }
         // The control that had the focus keeps it through the redraw (each change of the call redraws it).
         // (The call itself, focused as it opened, has no key: it takes the focus again.)
         const focusedKey = r.contains(document.activeElement)
@@ -1039,6 +1156,7 @@
         frame.replaceChildren();
         frame.setAttribute('role', 'region');
         frame.setAttribute('aria-label', `Call with ${call.peer.username}`);
+        if (!call.lostPanel && window.CallConnection) call.lostPanel = window.CallConnection.lostPanel();
 
         // The other person: their picture, or their initials with a ring that moves while they speak.
         const main = el('div', 'call-main');
@@ -1093,8 +1211,8 @@
         if (call.view === 'full') main.appendChild(selfWrap);
         frame.appendChild(main);
 
-        // How the connection is doing, once connected: bars and a word.
-        const signal = call.state === 'connected' && window.CallQuality
+        // How the connection is doing, once connected and while it is not lost: bars and a word.
+        const signal = call.state === 'connected' && !call.reconnecting && window.CallQuality
             ? window.CallQuality.mark(call.quality ? call.quality.shown : 'good', call.peer.username) : null;
 
         // The bar above (full view): who, how long, and the button that shrinks the call.
@@ -1153,6 +1271,11 @@
         }
         controls.appendChild(keyed(roundButton('is-danger is-wide', 'phone-off', call.state === 'ringing' ? 'Cancel' : 'Leave', () => hangUp('ended')), 'leave'));
         frame.appendChild(controls);
+        if (call.lostPanel) {
+            frame.toggleAttribute('data-lost', call.reconnecting);
+            frame.append(call.lostPanel.node);
+            showLost(call);
+        }
         if (devices) {
             if (call.view === 'full') controls.appendChild(devices);
             else closeDevices();
@@ -1173,6 +1296,19 @@
         attachRemote(call);
         if (self.srcObject) self.play().catch(() => {});
         if (call.view === 'mini') frame.addEventListener('dblclick', miniDoubleClick);
+        dock(call.view === 'mini' ? call : null, frame);
+    }
+
+    // The call made small: a tab at the edge of a touch screen, a window to drag with a mouse (call_dock.js).
+    function dock(call, frame) {
+        const K = window.CallDock;
+        if (!K) return;
+        if (!call) { K.clear('pair'); return; }
+        K.show('pair', frame, {
+            name: call.peer.username, initials: initials(call.peer.username),
+            muted: call.state === 'connected' && !call.peerState.mic, lost: call.reconnecting,
+            time: call.reconnecting && call.lostPanel ? call.lostPanel.time() : '', open: expand,
+        });
     }
 
     // A double click on the small window (not on one of its buttons) opens the call.
@@ -1209,7 +1345,18 @@
         return document.activeElement === to;
     }
 
+    // Over the whole call while its connection is lost, with the time since; gone once it is back.
+    function showLost(call) {
+        if (!call.lostPanel) return;
+        const was = call.lostPanel.time();
+        if (call.reconnecting) call.lostPanel.show((performance.now() - call.lostAt) / 1000);
+        else call.lostPanel.hide();
+        const frame = C.root && C.root.firstElementChild;
+        if (call.view === 'mini' && call.lostPanel.time() !== was && frame) dock(call, frame);
+    }
+
     function tick(call) {
+        showLost(call);
         const st = document.getElementById('call-status');
         const text = statusText(call);
         if (st && st.textContent !== text) st.textContent = text;

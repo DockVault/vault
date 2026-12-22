@@ -39,7 +39,7 @@
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
     <link rel="stylesheet" href="/static/css/chat.css?v=20261222a" integrity="sha384-9ivIYwo+J++59cVoQmD4nF4dEwMPY1zCN2oAoJdvrr32V+fWuSKGmk3IThPtSg1J">
     <link rel="stylesheet" href="/static/css/rooms.css?v=20261222a" integrity="sha384-w6fPJ7il60/hTOFjPw0w26xPpuJ+huhMcrAUHF5LVfdfG8Q7dABE0C2KjQJocmYM">
-    <link rel="stylesheet" href="/static/css/calls.css?v=20261221a" integrity="sha384-5IAf7Fvu984EJqjchy2mKVCmFq+lYsXzakvyu+7lQET8V6sbThIael6/syuWuh9i">
+    <link rel="stylesheet" href="/static/css/calls.css?v=20261221a" integrity="sha384-peja85/71/A4r/R1QAykJIKV0MBXaTydeRixwjAMwq8KNQoY9Dxd8JjD3/PGtp9Y">
     <link rel="stylesheet" href="/static/css/group_calls.css?v=20261221a" integrity="sha384-wltYUQht652i+Fr18SMZbljVo4O7n7oN01QhrEXSlWj1x7xb3TItp2bcs9S0B1/M">
     <link rel="stylesheet" href="/static/css/search.css?v=20261221a" integrity="sha384-ICLl9NtUCjK9CzVOjMH69KaQVkaId7ICoPI2Kz0e3sdnkVvnEt0nPu4C+I85d/pS">
     <!-- "Your encryption key is not set up yet" (static/js/key-reminder.js). -->
@@ -4347,6 +4347,11 @@
                                 </div>
                             </div>
 
+                            <div class="us-section" id="us-call-sounds" hidden>
+                                <h4 class="us-section-title">Call sounds</h4>
+                                <div class="form-group" id="us-call-sounds-body"></div>
+                            </div>
+
                             <div class="us-section">
                                 <h4 class="us-section-title">Privacy</h4>
                                 <label class="checkbox-row"><input type="checkbox" id="us-never-remember-pw"><span>Never remember vault passwords in this browser</span></label>
@@ -4812,7 +4817,7 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-XPP3QDA3fdLryAeasaP6SckDnH593sRsZ5MuQUxX9aRBDoUuTw7RZKJa2+jZwe5l"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-rxC7EOlkWnz7qyRIA4SEXWvpibdwVQua2iXDLKlEshewCosKnYB+vkLrnZ6Suex4"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-vq2xWGDlC3SlTI5DXzssTO6Gj/GEMuSym8DQoSdvps/1dht3lv2hDCYlWZ7IILxS"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-r4KGwl6/mc14e6OSkVdVeD6HpjxHGqn7SrcLjUUfrYi+k6nAzuX+CZnjGkt14KZ0"></script>
@@ -4844,9 +4849,16 @@
     <script src="/static/js/chat.js?v=20261222a" integrity="sha384-YMVGEUXbuhs1eOTJQS7xPDVC4wMxuIW33kX08mQ6nOPM9xyCWEv2umrzFlEzWmz7"></script>
     <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-Q4YbB6vGFOfxIm7xUVqSccxc8pZXKC4r2vEvpoyckamTXEinYWzL5okDB0NX7pFd"></script>
     <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
-    <script src="/static/js/sounds.js?v=20261222a" integrity="sha384-yBmHVOUbYrSdTrmflZAtA/0Q2U7VaGtCaGsCeHnCNcuGeG3MRQ3eS2ym7YlS2Xhl"></script>
-    <script src="/static/js/calls.js?v=20261222a" integrity="sha384-GecL7+JEDl3HZJHS7IZ6IWLKhsCQF7M5mC0fJ3razQ/HvDwjnfjIg4K1t6cPsZ1i"></script>
-    <script src="/static/js/group_calls.js?v=20261222a" integrity="sha384-5hnez2uAzIe9brtX4mhaj15d46ejj9+DrMdNMLhOg7amrfzw+0KafQcAoU2nIp6d"></script>
+    <!-- The sets of call sounds (static/js/sounds.js), the first being the default. -->
+    <script src="/static/js/call-sounds/motif.js?v=20261222a" integrity="sha384-+kAENyvl4s/BnYStA2BNW47ZVlkn9jhr7aSM1apWhGoztbb0teMeBiCusHIzEGQw"></script>
+    <script src="/static/js/call-sounds/chime.js?v=20261222a" integrity="sha384-kCE2MK323cGyU0d8m2CQoyK43/nrZTO/svIa9w20MuZiVrhgjIpto3bUjCmeI86t"></script>
+    <script src="/static/js/call-sounds/bells.js?v=20261222a" integrity="sha384-p7myVzKkNlXYC1gikCvQHck1EQ7eGd52ZlTLL1L7x1K+BbriX5TCpTUmuWq+H1A5"></script>
+    <script src="/static/js/call-sounds/piano.js?v=20261222a" integrity="sha384-MLIe8DDL3HzOA97QBsEbab6Bjz0ar0NYWdRPUyFiX2wLKAQSqei7OEVudbBeCHtv"></script>
+    <script src="/static/js/sounds.js?v=20261222a" integrity="sha384-Mgh19I9RhFo6FT52WVV2aXGr4dx9ycTIN/t+Meau+z2UV3e/W/gC1Z+zya9cxUNs"></script>
+    <script src="/static/js/call_dock.js?v=20261222a" integrity="sha384-5roUKqBGYWTYKqCgwX5HtgZPNe5DBnaZVV4/IRtMnwMc77+LTOMbKW1JlLkS+7PX"></script>
+    <script src="/static/js/call_connection.js?v=20261222a" integrity="sha384-qlR5XX7sL9ECabU4HIbQu6+p7bL+2EkqQYrN1HDCUW7oczArJjwX62oPEnCs49IG"></script>
+    <script src="/static/js/calls.js?v=20261222a" integrity="sha384-pguc3iYgNRbtf+WsdaC+83IFffHgnsLlWrPXinjpvB+HuYw2IBOlpZcScvm7y8pE"></script>
+    <script src="/static/js/group_calls.js?v=20261222a" integrity="sha384-fdyLzI2qgRnCrAhxgFNqZuUOs9VcF/AaUkDuVuecDVw3nL+FGLDgclGc1gZW4nmS"></script>
     <script src="/static/js/search.js?v=20261222a" integrity="sha384-xTCFsO5XcRj/gahGz1OZNi5ad8mCYPrsFh5N4OBTyoZqCE6Os13lqmCQs54GJAAm"></script>
     <script src="/static/js/push.js?v=20261222a" integrity="sha384-fILYbLgn23xFSkmRIzWUE2R3GeYZlXlJLb+uFw5miGlZXagy3CXhdmizAiik/XwT"></script>
 </body>

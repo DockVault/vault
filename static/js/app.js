@@ -5585,6 +5585,7 @@ function applyVaultOrderPrefs(prefs) {
     state.vaultsOpen = pick(p.vaults_open, ['all', 'default'], 'vaultsOpen', 'all');
     // Whether the person's own groups are shown (static/js/vault-groups.js); on until they turn it off.
     state.vaultShowGroups = p.vault_show_groups !== 'off';
+    if (window.Sounds) window.Sounds.choose(p.call_sounds);
 }
 
 // Persist to the account, and to localStorage as an immediate local fallback. Best-effort: an
@@ -10149,6 +10150,10 @@ function openUserSettingsModal() {
         ['us-cur-pw', 'us-new-pw', 'us-new-pw2', 'us-new-email', 'us-email-cur-pw'].forEach(id => {
             const e = document.getElementById(id); if (e) e.value = '';
         });
+        if (window.Sounds && window.Calls) {
+            window.Sounds.settings(false);
+            window.Calls.loadConfig().then((cfg) => window.Sounds.settings(!!cfg.available), () => {});
+        }
         const se = document.getElementById('us-sftp-enabled'); if (se) se.checked = currentUser.sftp_enabled !== false;
         const sp = document.getElementById('us-sftp-pw-auth'); if (sp) sp.checked = currentUser.sftp_password_auth !== false;
         // Point the reusable SSH-key list/inputs at the current user, then load their keys —
@@ -11679,6 +11684,16 @@ function closeAppSocket() {
         ws.close();
     }
     setAppSocketState('closed');
+}
+
+// The network under a call changed or came back (static/js/calls.js, group_calls.js): the socket is opened anew at
+// once, whatever it looks like, as one on a network that is gone can look open for minutes, and a call's setup
+// messages come through it. What was missed meanwhile is fetched again, as after any unplanned close. A refused
+// socket still waits its minute.
+function renewAppSocket() {
+    if (!authToken || appSocketRefused) return;
+    appSocketRetries = Math.max(appSocketRetries, 1);
+    connectAppSocket();
 }
 
 // (Re)open the socket if it isn't open. A cheap no-op when it's connected; covers a socket that

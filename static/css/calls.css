@@ -326,3 +326,72 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 /* Empty, it stays in the page (a live region shown only when it speaks may not be read out), but takes no room. */
 .call-hint:empty { padding: 0; border: 0; background: none; }
 .call-mini .call-hint, .group-call-stage.is-mini .call-hint { font-size: .75rem; padding: .3rem .55rem; }
+
+/* ---- the connection lost (static/js/call_connection.js) ---------------------------------- */
+/* Over the whole call, its buttons above it: nobody misses that the other side no longer hears them. */
+.call-lost {
+    position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; padding: 1rem;
+    background: rgba(8, 12, 18, .86); backdrop-filter: blur(3px);
+}
+.call-lost[hidden] { display: none; }
+.call-lost-box {
+    display: flex; align-items: center; gap: 1rem; max-width: 100%;
+    padding: 1rem 1.25rem; border-radius: 14px; background: #2a1215; color: #fff;
+    border: 1px solid rgba(248, 113, 113, .55); box-shadow: 0 18px 50px rgba(0, 0, 0, .5);
+}
+.call-lost-spin {
+    flex: none; width: 28px; height: 28px; border-radius: 999px;
+    border: 3px solid rgba(255, 255, 255, .25); border-top-color: #fca5a5; animation: spin 900ms linear infinite;
+}
+.call-lost-title { font-weight: 600; font-size: 1.1rem; }
+.call-lost-sub { color: #fecaca; font-size: var(--text-sm, .875rem); }
+.call-lost-time { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 1.1rem; }
+.call-root [data-lost] .call-controls, .call-root [data-lost] .call-top { position: relative; z-index: 3; }
+.call-mini .call-lost { padding: .5rem; place-items: start center; }
+.call-mini .call-lost-box { gap: .6rem; padding: .55rem .75rem; }
+.call-mini .call-lost-spin { width: 18px; height: 18px; border-width: 2px; }
+.call-mini .call-lost-title, .call-mini .call-lost-time { font-size: var(--text-sm, .875rem); }
+.call-mini .call-lost-sub { font-size: var(--text-xs, .75rem); }
+@media (prefers-reduced-motion: reduce) { .call-lost-spin { animation-duration: 3s; } }
+
+/* ---- the choice of sounds, under Your account -------------------------------------------- */
+.us-call-sounds-plays { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+
+/* ---- a call made small on a touch screen: a tab at its edge (static/js/call_dock.js) ----- */
+[data-docked].call-mini, [data-docked].call-stage { display: none; }
+.call-tab {
+    position: fixed; z-index: 1300; display: flex; align-items: center; gap: .3rem;
+    min-width: 72px; min-height: 52px; padding: .3rem .55rem .3rem .25rem; margin: 0;
+    background: #101820; color: #fff; border: 1px solid rgba(255, 255, 255, .16);
+    box-shadow: 0 8px 26px rgba(2, 6, 23, .45); cursor: pointer;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    transition: top 160ms ease, background 160ms ease;
+}
+.call-tab[data-side="right"] { right: 0; border-right: 0; border-radius: 16px 0 0 16px; }
+.call-tab[data-side="left"] {
+    left: 0; border-left: 0; border-radius: 0 16px 16px 0; flex-direction: row-reverse; padding: .3rem .25rem .3rem .55rem;
+}
+.call-tab-arrow { display: grid; }
+.call-tab-arrow .icon { width: 18px; height: 18px; }
+.call-tab[data-side="right"] .call-tab-arrow .icon:last-child,
+.call-tab[data-side="left"] .call-tab-arrow .icon:first-child { display: none; }
+.call-tab-face { position: relative; display: grid; place-items: center; width: 40px; height: 40px; }
+.call-tab-who {
+    display: grid; place-items: center; width: 36px; height: 36px; border-radius: 999px;
+    background: #0f766e; font-weight: 600; font-size: .85rem;
+}
+.call-tab-muted {
+    position: absolute; right: -3px; bottom: -3px; display: grid; place-items: center; width: 20px; height: 20px;
+    border-radius: 999px; background: #b91c1c; border: 2px solid #101820;
+}
+.call-tab-muted[hidden], .call-tab .call-lost-spin[hidden] { display: none; }
+.call-tab-muted .icon { width: 11px; height: 11px; }
+.call-tab .call-lost-spin { position: absolute; inset: 0; width: 40px; height: 40px; }
+.call-tab-time { font-variant-numeric: tabular-nums; font-size: .8rem; font-weight: 600; }
+.call-tab-time:empty { display: none; }
+.call-tab.is-lost { background: #7f1d1d; border-color: #fca5a5; }
+.call-tab.is-held { transition: none; background: #1f2f3d; box-shadow: 0 14px 40px rgba(2, 6, 23, .65); }
+.call-tab:focus-visible { outline: 3px solid #5eead4; outline-offset: 2px; }
+@media (pointer: fine) { .call-mini, .call-stage.is-mini { cursor: grab; } }
+.call-mini[data-moving], .call-stage.is-mini[data-moving] { cursor: grabbing; user-select: none; }
+@media (prefers-reduced-motion: reduce) { .call-tab { transition: none; } }

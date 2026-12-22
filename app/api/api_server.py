@@ -37,6 +37,7 @@ from pathlib import Path
 
 # Importing this module is itself the API launch contract (including ASGI import-string
 # launchers), so runtime settings must be installed before the app or middleware captures them.
+from app.core.chat_settings import SOUND_SETS as CALL_SOUND_SETS
 from app.core.config import bootstrap_entrypoint
 bootstrap_entrypoint("API")
 
@@ -13538,12 +13539,14 @@ _PREF_ALLOWED = {
     "activity_page_size": {"25", "50", "100", "all"},
     "activity_live": {"on", "off"},
     "activity_range": {"24h", "7d", "30d", "all"},
+    # The sounds of a call (static/js/sounds.js): one of the sets, or the vault's default.
+    "call_sounds": {"vault", *CALL_SOUND_SETS},
 }
 
 # Preferences that belong to the account's own pages, which a temporary credential's session cannot
-# open (Notes, Activity): such a session may read them but not change them for the account.
+# open or change (Notes, Activity, Your account): such a session may read them but not change them for the account.
 _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size", "activity_live",
-                                         "activity_range"})
+                                         "activity_range", "call_sounds"})
 
 
 # Preferences the app writes itself rather than picks from a list, each kept only when its value has the shape
@@ -13622,6 +13625,7 @@ class PreferencesUpdate(BaseModel):
     activity_range: Optional[str] = None
     density: Optional[str] = None
     tables: Optional[str] = None
+    call_sounds: Optional[str] = None
 
 
 def _why_a_factor_is_set_up_again(db, user) -> Optional[str]:

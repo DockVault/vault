@@ -86,7 +86,10 @@ CONFIG_LIMIT = (30, 60, "chat_call_config")
 CALLER_LOCK = 0x636c
 
 DEVICE = re.compile(r"[A-Za-z0-9_-]{8,32}")
-SIGNAL_TYPES = ("offer", "answer", "candidate")
+# ``restart`` carries nothing: the person called asks the caller, the side that offers, for new network addresses.
+SIGNAL_TYPES = ("offer", "answer", "candidate", "restart")
+# The number of an offer to connect anew, at most (``try``), which its answer gives back.
+MAX_TRY = 10000
 MAX_SDP = 32 * 1024
 MAX_CANDIDATE = 1024
 MAX_MID = 64
@@ -444,11 +447,19 @@ def clean_signal(data) -> dict:
     if not isinstance(data, dict) or data.get("type") not in SIGNAL_TYPES:
         raise chat.ChatError(400, "Not a call setup message.")
     kind = data["type"]
+    if kind == "restart":
+        return {"type": kind}
     if kind in ("offer", "answer"):
         sdp = data.get("sdp")
         if not isinstance(sdp, str) or not sdp.startswith("v=0") or len(sdp) > MAX_SDP:
             raise chat.ChatError(400, "Not a session description.")
-        return {"type": kind, "sdp": sdp}
+        out = {"type": kind, "sdp": sdp}
+        number = data.get("try")
+        if number is not None:
+            if not isinstance(number, int) or isinstance(number, bool) or not 0 < number <= MAX_TRY:
+                raise chat.ChatError(400, "Not a session description.")
+            out["try"] = number
+        return out
     cand = data.get("candidate")
     if not isinstance(cand, dict):
         raise chat.ChatError(400, "Not a network candidate.")
@@ -597,6 +608,7 @@ def config(user) -> dict:
         "ice_servers": ice_servers(user) if why is None else [],
         "ring_seconds": RING_SECONDS,
         "alive_seconds": ALIVE_SECONDS,
+        "sounds": cs.value(cs.CALL_SOUNDS),
     }
 
 

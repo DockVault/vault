@@ -133,6 +133,14 @@ def _page(browser, user, errors, init=()):
     return page
 
 
+def _of_the_page(errors: list) -> list:
+    """The errors that are the page's own. A setup message still on its way as a call ended (a late network address) is
+    refused (409: the call is over), and the browser notes every refused request on the console: the vault doing its
+    job. The page takes that answer as the call's end, and says and sends nothing more."""
+    refused = "Failed to load resource: the server responded with a status of 409"
+    return [e for e in errors if refused not in e]
+
+
 def _open_conversation(page: Page, title: str):
     expect(page.locator("#nav-chats")).to_be_visible(timeout=10000)
     page.click("#nav-chats")
@@ -320,9 +328,7 @@ def test_a_person_who_signs_in_while_rung_sees_the_call(media_browser, pair):
     _connected(b)
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
-    # A setup message still on its way as the call ended is refused (409), and the browser notes it.
-    refused = "Failed to load resource: the server responded with a status of 409"
-    assert [e for e in errors if refused not in e] == [], errors
+    assert _of_the_page(errors) == [], errors
 
 
 def _live(page: Page, kind: str) -> int:
@@ -427,10 +433,7 @@ def test_closing_the_tab_closes_the_calls_connection_at_once(media_browser, pair
         expect(b.locator(".call-stage, .call-mini")).to_have_count(0)
     a.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
     _none_stray(a)
-    # A setup message still on its way as the call ended (a late network address) is refused (409: the call is over),
-    # and the browser notes every refused request on the console: the vault doing its job, not an error of the page.
-    refused = "Failed to load resource: the server responded with a status of 409"
-    assert [e for e in errors if refused not in e] == [], errors
+    assert _of_the_page(errors) == [], errors
 
 
 def _set_call_setting(admin, key, field, value, what):
@@ -549,9 +552,7 @@ def test_accept_pressed_twice_during_another_call_answers_the_call(media_browser
             admin.delete_user(cy["id"])
         except Exception:  # noqa: BLE001
             pass
-    # A setup message of bob's call still on its way as it ended is refused (409), and the browser notes it.
-    refused = "Failed to load resource: the server responded with a status of 409"
-    assert [e for e in errors if refused not in e] == [], errors
+    assert _of_the_page(errors) == [], errors
 
 
 def test_no_connection_is_left_open_as_calls_are_placed_answered_and_ended(media_browser, pair, admin):

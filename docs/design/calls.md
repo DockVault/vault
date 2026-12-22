@@ -10,7 +10,8 @@ call fills the window: the other person's picture (or their initials, with a rin
 own picture small in the corner, and a bar of controls: mute, camera on or off, show a screen (the whole screen, a
 window or a browser tab), the microphone, camera and speaker in use, and Leave. "Shrink the call" turns it into a
 small window in the corner that stays while the person moves to any other page of the app; "Open the call" brings it
-back. The top of the call says how long it has lasted and "Encrypted between your browsers". With the keyboard, the
+back. The small window can be dragged elsewhere with the mouse. On a touch screen the call is instead a small tab at
+the edge of the screen (see "A call made small on a phone" below). The top of the call says how long it has lasted and "Encrypted between your browsers". With the keyboard, the
 call takes the focus when it fills the window, Tab goes round its controls without leaving it, Escape shrinks it, and
 the focus goes back where it was when the call shrinks or ends; a control keeps the focus while the call redraws.
 
@@ -23,8 +24,29 @@ is sent smaller and slower (a screen shown only slower, so its text stays readab
 connection is good again. Group calls show the same sign on each person's tile. See "How the connection is doing" in
 §2 for how it is measured.
 
-**Being called.** A card appears in the corner of whatever page the person is on, with who is calling, a ring tone
-(made by the page, no sound files), and Decline / Accept (and, for a video call, Accept with video). The page's title
+**The connection lost.** When nothing arrives any more, the call says so within about two seconds, over its whole view
+and in the small window: "Connection lost. Reconnecting...", with the time since. It is read out once, and a short
+sound plays, another when the connection is back. The call goes on by itself when it can. The controls stay in reach,
+so the person can also leave. The other side sees the screen too once it stops hearing this one. In a group call the
+screen is for this person's own network; one other person who cannot be heard is shown on their own tile. See
+"Noticing a lost connection" in §2.
+
+**A call made small on a phone** is a tab at the edge of the screen: an arrow, the other person's initials, whether
+they are muted (in a group call, whether one's own microphone is off), and the lost connection while there is one. A
+tap opens the call. Pressed for a second, the tab can be moved up and down and to the other side; its place is kept in
+that browser. It never covers the top bar, the main buttons or the box a message is written in: where one of them is in
+its place, it stands beside it until that is gone. With a keyboard, Enter opens the call and the arrow keys move the
+tab.
+
+**The sounds.** There are four sets, each with a ring, a sound for a lost connection and one for its return: Motif,
+Chime, Bells and Piano. Each person picks theirs under Your account, where each sound has a Play button; the choice is
+kept with the account. Until then the vault's default is used ("Sounds of calls" in Settings, Chats and rooms). The
+sounds are notes the page plays itself (`static/js/sounds.js`, `static/js/call-sounds/`): there are no sound files, and
+all four sets are scripts of the page like any other, so the sound of a lost connection is there when the network is
+not. If the sets' files did not arrive, a plain ring is played.
+
+**Being called.** A card appears in the corner of whatever page the person is on, with who is calling, a ring, and
+Decline / Accept (and, for a video call, Accept with video). The page's title
 blinks while it rings. The card never takes the focus, so a person typing goes on typing. Every tab of the person rings; answering in one stops the others. A page opened while a call
 rings shows the card at once.
 
@@ -128,8 +150,22 @@ Speed: the caller's browser prepares its connection (and gathers its network can
 the connection is made the moment the other side answers. Both sides open one audio and one video channel from the
 start, so turning the camera on in an audio call and showing a screen swap what is sent (`replaceTrack`) without a
 new negotiation. Mute, camera and screen states go on a data channel between the two browsers, not through the
-server. If the connection drops, the caller restarts it (an ICE restart) once; the call ends if it cannot be made
-again within 15 s.
+server. A connection that fails before the call ever connected is tried once more by the caller (an ICE restart), and
+the call ends if that has not worked within 15 s.
+
+**Noticing a lost connection** (`static/js/call_connection.js`). A browser calls a connection "disconnected" only after
+about five seconds, so the page looks for itself, twice a second, at how much has arrived. After one second of silence
+it sends a small message on the data channel, whose receipt is itself something that arrives, so an unplugged
+microphone is not taken for a lost connection. After two seconds of silence the connection counts as lost, after one
+while the app's own socket has just closed, and at once when the device says it is offline. A browser that does not
+count what arrives is judged by the connection's own state only.
+
+Both sides then set the connection up anew. Only the caller offers new addresses, so two offers never cross; the person
+called asks for them (`restart`, which carries nothing else). Each offer has a number (`try`) that its answer gives
+back, so a late answer to an earlier offer is ignored. This is done at once when the device comes back online or
+changes networks, whether or not the loss was noticed, and again after 3 s without an answer or 8 s without a
+connection. In a group call each pair does the same, the side that offered at the start offering again. After 45 s
+without the other side the call ends.
 
 **The picture sent.** A camera's picture goes at no more than 480 lines on its short side, 0.8 Mbit/s and 24 frames
 a second from a phone (a touch screen less than 600 points on its short side), and at no more than 720 lines,

@@ -1,7 +1,9 @@
 """The sounds of the web app (static/js/sounds.js), run in Node with a stand-in for the browser's audio.
 
 Every page script plays through one way in, Sounds.cue(name), so a sound is made, unlocked and stopped in one place.
-What a call sounds like is written here note by note.
+What a call sounds like while it rings on the other side, and the ring that plays when no set of sounds can be loaded,
+are written here note by note. The sets (static/js/call-sounds/) are scripts of the page like every other, each with its
+hash.
 """
 import json
 import os
@@ -37,9 +39,12 @@ const notes = [];
 let audio = null;
 let made = 0;
 class Param {
-    constructor(log) { this.log = log; }
+    constructor(log) { this.log = log; this.value = 1; }
     setValueAtTime(v, t) { this.log.push(['set', v, t]); }
     exponentialRampToValueAtTime(v, t) { this.log.push(['to', v, t]); }
+    linearRampToValueAtTime(v, t) { this.log.push(['line', v, t]); }
+    setTargetAtTime(v, t) { this.log.push(['near', v, t]); }
+    setValueCurveAtTime(v, t) { this.log.push(['curve', v.length, t]); }
 }
 globalThis.AudioContext = class {
     constructor() {
@@ -48,7 +53,7 @@ globalThis.AudioContext = class {
     }
     resume() { this.woken = (this.woken || 0) + 1; return Promise.resolve(); }
     createOscillator() {
-        const n = { frequency: {}, gain: null };
+        const n = { frequency: new Param([]), gain: null };
         notes.push(n);
         n.connect = (g) => { n.gain = g.log; n.out = g; return g; };
         n.start = (t) => { n.from = t; };
@@ -57,27 +62,44 @@ globalThis.AudioContext = class {
     }
     createGain() {
         const log = []; const g = { log, gain: new Param(log) };
-        g.connect = (to) => { g.to = to; };
+        g.connect = (to) => { g.to = to; return to; };
+        g.disconnect = () => { g.to = null; };
         return g;
     }
 };
+// The sets, in the order the page has them (none where SETS is false: no file arrived).
+const PAGE = fs.readFileSync('static/index.html', 'utf8');
+globalThis.document = { getElementById: () => null, createElement: () => ({}) };
+if (SETS) {
+    (PAGE.match(/\/static\/js\/call-sounds\/[a-z]+\.js/g) || []).forEach((file) => {
+        vm.runInThisContext(fs.readFileSync('.' + file, 'utf8'), { filename: file });
+    });
+}
+const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((go) => setImmediate(go)); };
 vm.runInThisContext(fs.readFileSync('static/js/sounds.js', 'utf8'), { filename: 'sounds.js' });
 const S = window.Sounds;
 const r = (v) => Math.round(v * 1e4) / 1e4;
+// How loud the last thing a note goes through before the speaker makes it; null for one that is not heard itself, but
+// shapes another's tone.
+const level = (g) => {
+    while (g.to && g.to !== 'speaker') g = g.to;
+    return g instanceof Param ? null : g.gain.value;
+};
 const heard = () => notes.splice(0).map((n) => [n.type, n.frequency.value, r(n.from), r(n.until),
-    n.gain.map(([k, v, t]) => [k, v, r(t)]), n.out.to]);
+    n.gain.map(([k, v, t]) => [k, v, r(t)]), level(n.out)]);
 const out = (o) => console.log(JSON.stringify(o));
 """
 
 
-def _node(script: str):
+def _node(script: str, sets=True):
     node = shutil.which("node")
     if not node:
         if os.environ.get("CI"):
             pytest.fail("Node.js is needed for this test in CI")
         pytest.skip("Node.js is not installed")
-    r = subprocess.run([node, "-"], input=PRELUDE + script, capture_output=True, text=True, encoding="utf-8",
-                       cwd=ROOT, timeout=60)
+    whole = (f"const SETS = {json.dumps(sets)};" + PRELUDE
+             + "(async () => {" + script + "})().catch((e) => { console.error(e); process.exit(1); });")
+    r = subprocess.run([node, "-"], input=whole, capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=60)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
@@ -87,7 +109,7 @@ def _note(freq, at, length, gain):
     def t(v):
         return round(v, 4)
     return ["sine", freq, t(at), t(at + length + 0.05),
-            [["set", 0.0001, t(at)], ["to", gain, t(at + 0.02)], ["to", 0.0001, t(at + length)]], "speaker"]
+            [["set", 0.0001, t(at)], ["to", gain, t(at + 0.02)], ["to", 0.0001, t(at + length)]], 1]
 
 
 def _ring(at):
@@ -99,25 +121,103 @@ def _outgoing(at):
     return [_note(440, at + 0.02, 1.0, 0.035), _note(480, at + 0.02, 1.0, 0.03)]
 
 
-def test_a_ring_is_three_rising_notes_twice_every_2_6_seconds_until_it_is_ended():
+def test_with_no_set_to_be_had_a_ring_is_three_rising_notes_twice_every_2_6_seconds_until_it_is_ended():
     got = _node("""
-S.cue('ring'); const first = heard();
-pass(2599); const early = heard();
-pass(1); const again = heard();
+press(); audio.state = 'running';
+S.cue('ring'); await settle(); const first = heard();
+pass(1000); const early = heard();
+pass(1600); const again = heard();                // set into the clock a little ahead of its time
 S.quiet(); pass(60000);
-out({ first, early, again, after: heard(), timers: timers.size });
-""")
-    assert got == {"first": _ring(0), "early": [], "again": _ring(2.6), "after": [], "timers": 0}
+S.cue('lost'); await settle();
+out({ first, early, again, after: heard(), timers: timers.size, sets: S.sets() });
+""", sets=False)
+    assert got["first"] == _ring(0) and got["early"] == [] and got["again"] == _ring(2.6)
+    assert got["after"] == [] and got["timers"] == 0
+    assert got["sets"] == []
 
 
 def test_the_outgoing_tone_is_a_soft_double_tone_every_4_seconds_and_takes_the_place_of_a_ring():
     got = _node("""
-S.cue('ring'); heard();
+press(); audio.state = 'running';
+S.cue('ring'); await settle(); heard();
 S.cue('outgoing'); const first = heard();
 pass(4000); const again = heard();
 out({ first, again, timers: timers.size });
 """)
     assert got == {"first": _outgoing(0), "again": _outgoing(4), "timers": 1}
+
+
+def test_a_ring_asked_for_before_the_page_may_sound_starts_when_it_may_and_is_not_played_late_in_a_heap():
+    got = _node("""
+S.cue('ring'); await settle();
+pass(9000); const held = heard();
+S.cue('lost'); await settle(); const lost = heard().length;
+audio.state = 'running'; pass(250); const starts = heard().map((n) => n[2]);
+out({ held, lost, least: Math.min(...starts), most: Math.max(...starts) });
+""")
+    assert got["held"] == [] and got["lost"] == 0
+    assert 9.2 < got["least"] and got["most"] < 9.25 + 3.1, "one playing, from now on"
+
+
+SETS = {"motif": ("Motif", {"ring": (3.0, 66), "lost": (1.2, 36), "back": (1.0, 56)}),
+        "chime": ("Chime", {"ring": (3.0, 102), "lost": (1.15, 30), "back": (1.0, 53)}),
+        "bells": ("Bells", {"ring": (3.0, 147), "lost": (1.2, 81), "back": (1.0, 88)}),
+        "piano": ("Piano", {"ring": (3.0, 124), "lost": (1.15, 63), "back": (1.0, 83)})}
+
+
+@pytest.mark.parametrize("key", list(SETS))
+def test_each_set_plays_its_ring_again_and_again_and_its_other_two_once(key):
+    """Lengths and numbers of tones as the sounds were made and compared with their recordings."""
+    got = _node("""
+S.choose(%s);
+press(); audio.state = 'running';
+const of = {};
+for (const name of ['ring', 'lost', 'back']) {
+    const from = audio.currentTime;
+    S.cue(name); await settle();
+    const first = heard();
+    if (name === 'ring') { pass(%d); of.again = heard().length; S.quiet(); }
+    else { pass(20000); of.late = (of.late || 0) + heard().length; }
+    of[name] = { tones: first.length, sines: first.every((n) => n[0] === 'sine'),
+                 level: first.map((n) => n[5]).filter((l) => l !== null),
+                 end: r(Math.max(...first.map((n) => n[3])) - from), length: window.CallSoundSets[%s].lengths[name] };
+}
+out({ of, timers: timers.size, sets: S.sets() });
+""" % (json.dumps(key), 3000, json.dumps(key)))
+    assert got["sets"] == [{"key": k, "name": v[0]} for k, v in SETS.items()]
+    for name, (length, tones) in SETS[key][1].items():
+        seen = got["of"][name]
+        assert (seen["length"], seen["tones"], seen["sines"], set(seen["level"])) == (length, tones, True, {0.5}), name
+        assert seen["end"] <= length + 0.2, (name, seen)
+    assert got["of"]["again"] == SETS[key][1]["ring"][1] and got["of"]["late"] == 0 and got["timers"] == 0
+
+
+def test_the_vaults_default_plays_until_the_person_picks_and_the_first_set_until_the_vault_says():
+    got = _node("""
+const now = [S.current()];
+S.vaultDefault('bells'); now.push(S.current());
+S.choose('piano'); now.push(S.current());
+S.choose('vault'); now.push(S.current());
+S.choose('no-such-set'); now.push(S.current());
+S.vaultDefault('gone'); S.choose(undefined); now.push(S.current());
+out(now);
+""")
+    assert got == ["motif", "bells", "piano", "bells", "bells", "motif"]
+
+
+def test_ending_a_ring_silences_what_was_set_into_the_clock_already():
+    got = _node("""
+press(); audio.state = 'running';
+S.cue('ring'); await settle();
+audio.currentTime = 0.5;
+const playing = notes.slice();
+S.quiet();
+let last = playing[1].out;
+while (last.to !== 'speaker') last = last.to || playing[0].out;
+out({ last: Math.max(...playing.map((n) => n.until)), end: last.log });
+""")
+    assert got["last"] <= 0.55
+    assert got["end"][-1] == ["line", 0, 0.53]
 
 
 def test_the_first_press_makes_the_audio_once_and_each_one_wakes_it():
@@ -131,7 +231,8 @@ out({ before, made, woken: audio.woken, same: S.context() === audio, heard: hear
 
 def test_an_unknown_name_plays_nothing_and_ends_nothing():
     got = _node("""
-S.cue('ring'); heard();
+press(); audio.state = 'running';
+S.cue('ring'); await settle(); heard();
 S.cue('no-such-sound'); S.cue('toString'); S.cue();
 out({ heard: heard(), timers: timers.size });
 """)
@@ -141,7 +242,7 @@ out({ heard: heard(), timers: timers.size });
 def test_a_browser_without_web_audio_plays_nothing_and_does_not_fail():
     got = _node("""
 globalThis.AudioContext = undefined;
-S.cue('ring'); press(); S.quiet();
+S.cue('ring'); S.cue('lost'); press(); await settle(); S.quiet();
 out({ made, timers: timers.size });
 """)
     assert got == {"made": 0, "timers": 0}
@@ -153,6 +254,10 @@ def test_only_the_sounds_script_makes_sound_and_it_is_loaded_before_the_calls():
            if re.search(r"\bcreateOscillator\(", p.read_text(encoding="utf-8")) and p.name != "sounds.js"]
     assert own == []
     page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    # The sets are scripts of the page, each with its hash: none is added later (tests/test_web_manifest.py).
+    tags = re.findall(r'<script src="/static/js/call-sounds/[a-z]+\.js\?v=[0-9a-z]+" integrity="sha384-', page)
+    assert len(tags) == 4
+    assert "<template" not in page[page.index("/static/js/call-sounds/"):page.index("/static/js/sounds.js?v=")]
     assert 0 < page.index("/static/js/sounds.js?v=") < page.index("/static/js/calls.js?v=")
 
 
