@@ -591,6 +591,15 @@
     max-width: 12rem;
 }
 .vault-sort-select:hover { color: var(--text-primary); }
+/* The Vaults page's controls stand in one line with the title where there is room. Else what changes the list comes
+   first, and what opens or makes a vault goes under it: none of them is squeezed or cut. A phone keeps its own flow. */
+.vaults-bar-part { display: contents; }
+@media (min-width: 641px) {
+    #vaults-section > .flex:first-child { align-items: baseline; gap: var(--space-md); }
+    #vaults-section > .flex:first-child > h2 { flex: none; }
+    #vaults-section > .flex:first-child > .flex, .vaults-bar-part { flex-wrap: wrap; justify-content: flex-end; }
+    .vaults-bar-part { display: flex; align-items: center; gap: var(--space-sm); }
+}
 /* The direction arrow is a glyph, not an icon sprite, so give it a predictable square footprint
    instead of inheriting the text-width of an arrow character.
    Selector is `button.vault-sort-dir` (0,1,1) on purpose: this file loads BEFORE both skin sheets,
@@ -2112,6 +2121,7 @@ details summary:hover {
     border: none;
     border-radius: var(--radius-sm);
     color: var(--text-primary);
+    font-family: inherit;
     font-size: var(--text-sm);
     text-align: left;
     cursor: pointer;

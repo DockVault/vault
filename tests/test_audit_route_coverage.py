@@ -120,6 +120,12 @@ NOT_RECORDED = {
         "the person's own favourites",
     ("app/api/api_server.py", "DELETE /vaults/{vault_id}/favorite"):
         "the person's own favourites",
+    ("app/api/vault_groups_router.py", "PUT /vaults/{vault_id}/group"):
+        "the person's own groups of vaults, as their favourites",
+    ("app/api/vault_groups_router.py", "POST /vault-groups/rename"):
+        "the person's own groups of vaults, as their favourites",
+    ("app/api/vault_groups_router.py", "POST /vault-groups/delete"):
+        "the person's own groups of vaults, as their favourites; no vault is touched",
     ("app/api/ecc_router.py", "POST /decompress-point"):
         "a calculation; nothing is stored",
     ("app/api/ecc_router.py", "POST /keys/register/challenge"):

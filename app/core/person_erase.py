@@ -699,6 +699,7 @@ COVERAGE: Dict[str, str] = {
                         "after its last failure or its lock's end (a lock with no end: 30 days), as from the cache",
     "user_groups": DELETED, "user_permissions": DELETED, "user_endpoint_permissions": DELETED,
     "temp_credential_vault_access": DELETED, "vault_favorites": DELETED, "vault_views": DELETED,
+    "personal_vault_groups": DELETED,
     "vault_members": DELETED, "vault_group_access": "access of groups; no person's name",
     "shares": DELETED, "share_claims": DELETED, "user_keypairs": DELETED, "vault_member_keys": DELETED,
     "vault_member_index_keys": DELETED, "zk_share_invites": DELETED, "zk_key_proof_challenges": DELETED,

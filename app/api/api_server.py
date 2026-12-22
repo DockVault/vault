@@ -1113,6 +1113,10 @@ app.include_router(search_router)
 # Each person's main vault, before GET /vaults/{vault_id} (app/api/default_vault_router.py).
 from app.api.default_vault_router import router as default_vault_router  # noqa: E402
 app.include_router(default_vault_router)
+
+# A person's own groups of vaults on the Vaults page (app/api/vault_groups_router.py).
+from app.api.vault_groups_router import router as vault_groups_router  # noqa: E402
+app.include_router(vault_groups_router)
 # Notices of calls and messages on phones and computers, through the browsers' push services (app/api/push_router.py).
 from app.api.push_router import router as push_router  # noqa: E402
 app.include_router(push_router)
@@ -13444,6 +13448,8 @@ _PREF_ALLOWED = {
     "vault_sort": {"name", "size", "files", "created", "viewed"},
     "vault_sort_dir": {"asc", "desc"},
     "vault_fav_group": {"first", "last", "mixed"},
+    # Whether the vault list shows the person's own groups (app/core/vault_groups.py) under their names.
+    "vault_show_groups": {"on", "off"},
     # What the Vaults item of the side menu opens: the list of vaults, or the person's main vault.
     "vaults_open": {"all", "default"},
     # How tightly the tables are drawn (static/js/tables.js).
@@ -13534,6 +13540,7 @@ class PreferencesUpdate(BaseModel):
     vault_sort: Optional[str] = None
     vault_sort_dir: Optional[str] = None
     vault_fav_group: Optional[str] = None
+    vault_show_groups: Optional[str] = None
     vaults_open: Optional[str] = None
     download_sink: Optional[str] = None
     hide_note_text: Optional[str] = None
@@ -24875,6 +24882,10 @@ async def list_vaults(
     # When did the CALLER last open each of these? One query, like fav_ids above — never per row.
     view_times = _vault_view_times(db, current_user)
 
+    # The caller's own word for each (app/core/vault_groups.py): told to nobody else.
+    from app.core import vault_groups as _vault_groups
+    _own_groups = _vault_groups.of(db, current_user)
+
     # Which of these are the dedicated drop vault behind an upload link (receiver)? Those "throwaway"
     # vaults are managed from the Upload Links page, so the client can keep them out of the main vault
     # list. One query over the listed vaults alone, flagged per row below.
@@ -24948,6 +24959,7 @@ async def list_vaults(
             'my_permission': _effective_vault_permission(vault, perms, current_user),
             'is_favorite': vault.id in fav_ids,
             'last_viewed_at': view_times.get(vault.id),
+            'group': _own_groups.get(vault.id),
             # True when this vault is the dedicated drop vault behind an upload link; the main Vaults
             # page hides these (they're managed from Upload Links), the ETag still covers them.
             'is_receiver': vault.id in _receiver_vault_ids,

@@ -775,7 +775,7 @@ link's row names its vault for the link's whole life and the database deletes it
 deletes the vault. It is deleted as every vault is (`VaultService.delete_vaults_rows_at_once`, then its directory),
 with a `vault_deleted` audit row carrying the link's id, the reason `upload_link_emptied` and how many rows of each
 kind the database deleted with the vault (`removed_with_vault`: folders, members, departments, favourites, last-viewed
-times, shares, public links, device grants and temporary-credential scopes; counts, never names), in the same
+times, people's own groups, shares, public links, device grants and temporary-credential scopes; counts, never names), in the same
 transaction. Asked by what ends a link or takes what is left out of its vault, once its own work has committed:
 revoking (the owner's and the administration's; a link whose vault holds nothing goes as it is revoked), Move to my
 vault (§3.3a), deleting a file or a folder of the vault, moving a file out of it; their answers say so

@@ -465,8 +465,8 @@ def test_something_in_use_keeps_the_vault_and_once_it_has_ended_the_audit_row_co
                             {"v": str(ended.drop)}).scalar_one()
     kind = "device_grants" if what == "device grant" else "temporary_credential_scopes"
     assert details["removed_with_vault"] == {
-        "folders": 0, "members": 0, "departments": 0, "favourites": 1, "views": 1, "shares": 0, "public_links": 0,
-        "device_grants": 0, "temporary_credential_scopes": 0, kind: 1}, details
+        "folders": 0, "members": 0, "departments": 0, "favourites": 1, "views": 1, "own_groups": 0, "shares": 0,
+        "public_links": 0, "device_grants": 0, "temporary_credential_scopes": 0, kind: 1}, details
 
 
 @pytest.mark.parametrize("what", ["another person's device grant", "another person's temporary credential",

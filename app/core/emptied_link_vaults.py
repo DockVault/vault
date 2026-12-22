@@ -9,9 +9,9 @@ below keeps it: a link's row names its vault for the link's whole life (receiver
 the row with the vault, as when the owner deletes the vault. It is deleted as every vault is
 (VaultService.delete_vaults_rows_at_once, then its directory), recorded as a ``vault_deleted`` audit row with the
 link's id, the reason and how many rows of each kind went with it (``removed_with_vault``: its folders, members and
-departments, people's favourites and last-viewed times of it, its ended shares and public links, its devices'
-grants and the temporary credentials' scopes naming it, which by then are ended or another person's; counts, never
-names), in the same transaction.
+departments, people's favourites, last-viewed times and own groups of it, its ended shares and public links, its
+devices' grants and the temporary credentials' scopes naming it, which by then are ended or another person's; counts,
+never names), in the same transaction.
 
 Asked:
 
@@ -181,15 +181,17 @@ def _goes(db, now: datetime) -> Optional[tuple]:
 def _what_goes_with_it(db, vault_id) -> dict:
     """How many rows of each kind the vault's deletion takes with it, the database deleting them with the vault: its
     folders, members and departments (none on the standard profile, where they keep it), the favourites and the
-    last-viewed times people kept of it, its shares (all ended: a live one keeps it), its public links (all revoked or
-    expired), its devices' grants (all revoked, of a device revoked or expired, or another person's) and the temporary
-    credentials' scopes naming it (all of a credential revoked, expired or finished, or another person's). Counts
-    only, never a name. Read in one statement, under the vault's lock, before the deletion."""
+    last-viewed times people kept of it, the groups of their own they put it in, its shares (all ended: a live one
+    keeps it), its public links (all revoked or expired), its devices' grants (all revoked, of a device revoked or
+    expired, or another person's) and the temporary credentials' scopes naming it (all of a credential revoked,
+    expired or finished, or another person's). Counts only, never a name. Read in one statement, under the vault's
+    lock, before the deletion."""
     from sqlalchemy import func, select
     from app.core.models import (DeviceGrant, Folder, PublicLink, Share, TempCredentialVaultAccess, vault_favorites,
-                                 vault_group_access, vault_members, vault_views)
+                                 personal_vault_groups, vault_group_access, vault_members, vault_views)
     tables = {"folders": Folder.__table__, "members": vault_members, "departments": vault_group_access,
-              "favourites": vault_favorites, "views": vault_views, "shares": Share.__table__,
+              "favourites": vault_favorites, "views": vault_views, "own_groups": personal_vault_groups,
+              "shares": Share.__table__,
               "public_links": PublicLink.__table__, "device_grants": DeviceGrant.__table__,
               "temporary_credential_scopes": TempCredentialVaultAccess.__table__}
     counted = db.execute(select(*(select(func.count()).select_from(t).where(t.c.vault_id == vault_id)

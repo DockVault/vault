@@ -84,6 +84,7 @@ account cannot be deleted while it owns vaults: transfer or delete them first.
 |---|---|---|---|---|
 | `groups`, `user_groups`, `user_permissions`, `user_endpoint_permissions` | Group names and descriptions; who belongs to which group with what role, who added them and when; granted permissions. | Access control. | Until changed. **New in 0.33.0:** a change of role resets an account's granted permissions (`user_endpoint_permissions`) to the new role's defaults, keeping those another administrator granted it. | An administrator; memberships and grants are deleted with the account. |
 | `vault_members`, `vault_group_access`, `vault_favorites`, `vault_views` | Who can use which vault and how, who added them and when; a person's starred vaults and when they last opened each. | Access control; the vault list's order. | Until changed. | The vault owner or an administrator; deleted with the account or the vault. |
+| `personal_vault_groups` **New in 0.41.0** | The word (free text, at most 40 characters) a person gave their own group of vaults, one row for each vault they put in one. Plain text: nobody else is shown it in the app, and whoever can read the database can read it. | The person's own order of the Vaults page. | Until the person changes or deletes the group. | The person; deleted with the account or the vault. |
 | `contacts`, `contact_requests` **New in 0.37.0** | `contacts`: the two accounts of each pair of people who accepted each other as contacts (their ids, the smaller first) and when. `contact_requests`: who asked whom to become contacts (the two ids), when, its state (waiting, declined, or withdrawn by its sender) and when it was declined; a withdrawn request is kept, so that asking again brings it back as it was and its sender cannot tell whether it had been declined. A request holds no message or text of any kind, and none is written for a request that was not delivered (to nobody by that name, or to someone hidden from the sender). | Letting people who know each other find and share with each other where the deployment limits it to contacts; a declined request keeps its sender from asking the same person again. | A contact until either person removes it; a request until it is accepted (then deleted), or until either account is deleted; a declined or withdrawn one stays. | Either person (removing the contact, withdrawing or answering the request); deleted with either account. |
 | `shares`, `share_claims` | Who shared what with which people or departments, limits, status; who claimed it, when they last used it, how many downloads. **New in 0.35.0:** `share_claims.preview_count`, how many times the claim previewed a file. | Sharing inside the deployment. | After expiry or revocation too, until the shared item, the vault or the sharer's account is deleted. | Deleting the item, the vault or the account. |
 | `user_keypairs`, `vault_member_keys`, `vault_member_index_keys`, `zk_share_invites` | Public keys, fingerprints, wrapped keys, who granted or revoked them. **New in 0.34.0:** `user_keypairs` records whether the key was set up within 14 days after an administrator changed the account's sign-in details, or while the account's password was one an administrator chose (yes or no, not when or which), shown beside the key to whoever shares a zero-knowledge vault with the account, and only to someone who could pick the account in the recipient picker. | Zero-knowledge vaults. | Until revoked or replaced. | Deleted with the account or the vault. |
@@ -547,7 +548,9 @@ square in the browser: only the finished 256 by 256 picture is sent, never the f
 
 **New in 0.41.0:** a person who can use zero-knowledge vaults and has no encryption key sees a line that says so.
 "Not now" keeps `dv_key_line_hidden` in local storage, the id of that sign-in, which hides the line until the next
-one. Signing out removes it.
+one. Signing out removes it. Which of a person's own groups are folded on the Vaults page is kept in
+`dv_vault_groups_folded` in local storage: a mark made from the account's id and the group's name for each, at most
+200, never the name itself. Signing out leaves them.
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
 sent again while the page stays open: when the browser is back online, after the wait the server asks
@@ -1209,8 +1212,8 @@ Chats and each person's main vault:
   set (empty for a link never given them, every link that ended before 0.40.0 among them, whose vault stays). A
   live grant of one of the owner's devices to sync the vault, or a live temporary credential of the owner's named
   for it, keeps it too; another person's keeps nothing. Its `vault_deleted` audit row counts what went with it, by
-  kind (`removed_with_vault`: favourites, last-viewed times, ended shares and public links, device grants,
-  credentials' scopes...), never a name.
+  kind (`removed_with_vault`: favourites, last-viewed times, people's own groups from 0.41.0, ended shares and
+  public links, device grants, credentials' scopes...), never a name.
 - The call relay (optional, `CALL_TURN_URLS`): it forwards a call's encrypted packets when the two browsers cannot
   reach each other. It sees the two network addresses and how much was sent, never the content, and its credentials
   are made for each person and expire (`CALL_TURN_TTL_SECONDS`). The relay this repository runs
@@ -1312,3 +1315,13 @@ A notice about access to a vault:
 
 - `notifications`: a person who is given access to a vault, by name and not through a department, is told in the app
   who gave it. The notice opens the vault (its target holds the vault's id) and does not name it.
+
+The Vaults page and the account menu:
+
+- `personal_vault_groups` (see [Access and collaboration](#access-and-collaboration)): a person's own groups of vaults,
+  the word they typed for each. Making, renaming and deleting a group is not in the audit log, as starring a vault
+  is not, and the requests carry the word in their body, never in the address, so no log of requests holds it.
+  `user_preferences` keeps whether the person shows their groups (`vault_show_groups`).
+- The browser: `dv_key_line_hidden` and `dv_vault_groups_folded` (see [The browser](#the-browser)). The server stores
+  nothing new for the reminder of a missing encryption key: it is worked out from the account's own settings and
+  keys each time the page asks.

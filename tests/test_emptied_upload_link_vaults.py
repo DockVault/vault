@@ -762,8 +762,8 @@ def test_a_suspended_device_still_keeps_an_emptied_vault(mia, monkeypatch):
 
 
 def _what_went(p, monkeypatch, folders):
-    """An ended link's emptied vault with what goes with it: two people's favourites and last-viewed times of it, an
-    ended share, a revoked public link, a revoked device grant, an expired temporary credential's scope, and
+    """An ended link's emptied vault with what goes with it: two people's favourites, last-viewed times and own groups
+    of it, an ended share, a revoked public link, a revoked device grant, an expired temporary credential's scope, and
     ``folders`` folders. The audit row of its deletion counts each kind, and names none."""
     link, vault = _link(p)
     for _ in range(folders):
@@ -771,19 +771,20 @@ def _what_went(p, monkeypatch, folders):
     for person in (p.id, p.owen):
         _insert(p.w, "vault_favorites", user_id=person, vault_id=vault)
         _insert(p.w, "vault_views", user_id=person, vault_id=vault, viewed_at=datetime.utcnow())
+        _insert(p.w, "personal_vault_groups", user_id=person, vault_id=vault, name="Scans")
     _give(p, vault, "share")()
     _give(p, vault, "public link")()
     _in_use(p, vault, "device grant")["grant revoked"]()
     _in_use(p, vault, "temporary credential")["credential expired"]()
     assert _revoke(p.w, p.id, link)["vault_deleted"] is True
     _went(p, link, vault, by=p.id)
-    for table in ("vault_favorites", "vault_views", "shares", "public_links", "device_grants",
+    for table in ("vault_favorites", "vault_views", "personal_vault_groups", "shares", "public_links", "device_grants",
                   "temp_credential_vault_access"):
         assert _rows(p.w, table, vault_id=vault) == [], table
     (row,) = [r for r in _rows(p.w, "audit_logs", action="vault_deleted") if r["resource_id"] == str(vault)]
     assert row["details"]["removed_with_vault"] == {
-        "folders": folders, "members": 0, "departments": 0, "favourites": 2, "views": 2, "shares": 1,
-        "public_links": 1, "device_grants": 1, "temporary_credential_scopes": 1}, row["details"]
+        "folders": folders, "members": 0, "departments": 0, "favourites": 2, "views": 2, "own_groups": 2,
+        "shares": 1, "public_links": 1, "device_grants": 1, "temporary_credential_scopes": 1}, row["details"]
 
 
 def test_under_the_personal_profile_the_audit_row_counts_what_went_with_the_vault(mia, monkeypatch):

@@ -177,6 +177,16 @@ vault_views = Table(
 )
 
 
+# The word each person put a vault under on their Vaults page ("Finance"); at most one for each person and vault
+# (app/core/vault_groups.py). Personal data, read for nobody but the person: both foreign keys cascade, as above.
+personal_vault_groups = Table(
+    'personal_vault_groups',
+    Base.metadata,
+    Column('user_id', UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True),
+    Column('vault_id', UUID(as_uuid=True), ForeignKey('vaults.id', ondelete='CASCADE'), primary_key=True),
+    Column('name', String(40), nullable=False),
+)
+
 
 class User(Base):
     """User model for authentication and authorization."""

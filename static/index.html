@@ -12,7 +12,7 @@
     <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-tMTyToQgc3elES0PNSRWlD6M+kIBwQH2qej3dJ85WtYBPcKlGEk6htVcxEekNqV2">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-Sp+NMbL/tOMopNBr9X+y7VQPt1t1r6WlgOj5B1nCn5hHJhW4dVkFZXczO4hUJy6L">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-F0my3qbSD72mwrxaLu+pL3vKaXO6/qwIPEbqhOhpYF5E/Fchj4C4lqiqoXmDccOH">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -46,8 +46,10 @@
     <link rel="stylesheet" href="/static/css/key-reminder.css?v=20261222a" integrity="sha384-p0Om8hbgyc4Huzs3GFuDffugQbb4sbvId8++dX225ZrE5iOlro1ZmWyQfBeWueXV">
     <!-- The account menu (static/js/account-menu.js). -->
     <link rel="stylesheet" href="/static/css/account-menu.css?v=20261222a" integrity="sha384-mdf1UBsi6N1hlGrZJhxciQQaRLfou1sNt9ILR3OHyW6dVp1v08uvDfGek/zwDDPR">
+    <!-- A person's own groups on the Vaults page (static/js/vault-groups.js). -->
+    <link rel="stylesheet" href="/static/css/vault-groups.css?v=20261222a" integrity="sha384-hzed6CqP+BRJRWd2N+NTcfaA3CvUHXfFKrsTDN3/tzJdtTOy1uylxfdP7zT8xzlf">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
-    <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-K5PKjcb3jI3CHmZoitoTVkOy1omR5dWwDTi7CxSPYrqaY80nPzuhgGLfg2vigK+y">
+    <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-Tj5OmtMEnRYkKYoZSM9+K13L9iL5y53JC7sFuZhJNu3mUKi9z1z4703mfAYvJmH4">
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
     <!-- Auth boot: picks the first-paint screen from whether a session token is
          cached, so an expired/logged-out load never flashes the app shell, and stops
@@ -726,6 +728,7 @@
                     <div class="flex justify-between items-center mb-lg">
                         <h2 class="text-2xl font-bold">My Vaults</h2>
                         <div class="flex items-center gap-sm">
+                            <div class="vaults-bar-part">
                             <div class="seg-filter" role="group" aria-label="Filter vaults">
                                 <button id="vault-filter-all" class="seg-btn active" type="button">All</button>
                                 <button id="vault-filter-fav" class="seg-btn" type="button"><svg class="icon icon-sm"><use href="#i-star"/></svg> Favorites</button>
@@ -753,6 +756,11 @@
                                     <option value="mixed">Favorites mixed in</option>
                                 </select>
                             </div>
+                            <!-- The person's own groups (static/js/vault-groups.js); there once they have one. -->
+                            <label class="vault-groups-switch" id="vault-groups-switch" hidden>
+                                <span class="dv-switch"><input type="checkbox" role="switch" id="vault-show-groups" checked><span class="dv-switch-track"></span></span>
+                                <span>Show groups</span>
+                            </label>
                             <div class="seg-filter" role="group" aria-label="Vault view">
                                 <button id="vaults-view-grid" class="seg-btn active" type="button" data-vaults-view="grid" title="Grid view" aria-label="Grid view"><svg class="icon icon-sm"><use href="#i-grid"/></svg></button>
                                 <button id="vaults-view-list" class="seg-btn" type="button" data-vaults-view="list" title="List view" aria-label="List view"><svg class="icon icon-sm"><use href="#i-list"/></svg></button>
@@ -764,6 +772,8 @@
                                 <svg class="icon"><use href="#i-lock" id="zk-lock-icon"/></svg>
                                 <span id="zk-lock-label">Locked</span>
                             </button>
+                            </div>
+                            <div class="vaults-bar-part">
                             <!-- What the Vaults item of the side menu opens (static/js/main-vault.js). -->
                             <select id="vaults-open-mode" class="vault-sort-select" aria-label="What Vaults opens"
                                     title="What the Vaults item of the side menu opens">
@@ -771,6 +781,7 @@
                                 <option value="default">Vaults opens: my main vault</option>
                             </select>
                             <button id="create-vault-btn" class="btn btn-primary"><svg class="icon"><use href="#i-plus"/></svg> Create Vault</button>
+                            </div>
                         </div>
                     </div>
 
@@ -4752,7 +4763,7 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-u5Vn2T8Z+oE+kZ9EjOff/xrAaAb02LkgDxTM1Vq6MD53tPLRcss02t2hOdcZr/3/"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-VNbkmEs1BPcLfAxSRpIrddtCkd2DqcjAHjsfSCw/XGXwvMy85DgyLDPenE/gnjbY"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-vq2xWGDlC3SlTI5DXzssTO6Gj/GEMuSym8DQoSdvps/1dht3lv2hDCYlWZ7IILxS"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-r4KGwl6/mc14e6OSkVdVeD6HpjxHGqn7SrcLjUUfrYi+k6nAzuX+CZnjGkt14KZ0"></script>
@@ -4778,6 +4789,7 @@
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-qnGmb14h1WHzpisWE5E6+XTqLlA6U07T5/9Y8udNyHkAape5DNmqmuHUkQx8Y8zV"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
     <script src="/static/js/live.js?v=20261222a" integrity="sha384-ZOU3t1WxAwpBhYNskKd44VY56dnwrFZuyTO1AySZg5AT9Lf2JFPC3nYLZPGmZhnt"></script>
+    <script src="/static/js/vault-groups.js?v=20261222a" integrity="sha384-O8zItl3xEFNi8kKd6MURxvvuZ34T2Z7adtMD7iaSFjBUATb5vhblJXyoNCCBnQg4"></script>
     <script src="/static/js/chat-picker.js?v=20261221a" integrity="sha384-y+308zSPaT/CCitkFNheH8mXP3xmmKaPU3DneRY+guzw4EfKpS/1mvPUlEEldAQQ"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
     <script src="/static/js/chat.js?v=20261222a" integrity="sha384-8XraZCsXqYP7jgAFaxkJfGbS8aanEXamWO7O1R2/HAsdXL1Z3a1ksR3/KMqjjPUC"></script>

@@ -53,6 +53,7 @@ from sqlalchemy import text
 #   0x7362  app/services/vault_service.py     the deployment's stored total of storage
 #   0x7443  app/services/auth_service.py      an account's cap on temporary credentials
 #   0x7663  app/core/account_limits.py        a person's turn at the vaults they own
+#   0x7667  app/core/vault_groups.py          a person's turn at their own groups of vaults
 #   0x7a6b  app/core/account_limits.py        the deployment's zero-knowledge vaults (PLAN_MAX_ZK_VAULTS)
 LOCK_CLASS = 0x6273
 BOOT = (LOCK_CLASS, 1)               # the start's database work

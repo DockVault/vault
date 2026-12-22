@@ -4749,6 +4749,7 @@ function logout(how, reason) {
     // same tab, and stop the unread-count poll.
     resetNotifications();
     window.KeyReminder?.reset();
+    window.VaultGroups?.reset();
 
     // Tear down any open vault session + its watchers.
     if (state.accessCheckInterval) { clearInterval(state.accessCheckInterval); state.accessCheckInterval = null; }
@@ -5571,6 +5572,8 @@ function applyVaultOrderPrefs(prefs) {
     state.vaultFavGroup = pick(p.vault_fav_group, VAULT_FAV_GROUPS, 'vaultFavGroup', 'first');
     // What the Vaults item opens: the list of vaults, or the person's main vault (static/js/main-vault.js).
     state.vaultsOpen = pick(p.vaults_open, ['all', 'default'], 'vaultsOpen', 'all');
+    // Whether the person's own groups are shown (static/js/vault-groups.js); on until they turn it off.
+    state.vaultShowGroups = p.vault_show_groups !== 'off';
 }
 
 // Persist to the account, and to localStorage as an immediate local fallback. Best-effort: an
@@ -5654,6 +5657,7 @@ function renderVaults() {
                 <p class="text-secondary">${favOnly ? 'Tap the star on a vault to pin it here for quick access.' : 'Create your first vault to start storing files securely'}</p>
             </div>
         `;
+        window.VaultGroups?.arrange(container, vaults);
         return;
     }
 
@@ -5714,6 +5718,8 @@ function renderVaults() {
     container.querySelectorAll('.vault-fav').forEach(btn => {
         btn.addEventListener('click', (e) => { e.stopPropagation(); toggleVaultFavorite(e.currentTarget.getAttribute('data-vault-id')); });
     });
+    // The person's own groups: each card's menu, and the cards under their groups.
+    window.VaultGroups?.arrange(container, vaults);
 }
 
 // ---- Shared with me (recipient tab) ----

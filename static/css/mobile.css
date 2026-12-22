@@ -70,6 +70,8 @@
 @media (max-width: 640px) {
     /* The same 16px page margin in both skins (Classic kept 24px, which a phone cannot spare). */
     .main-content { padding: var(--space-md); }
+    /* The top bar's buttons reach the edge of a narrow phone in Classic and no further. */
+    .notif-menu { margin-right: var(--space-sm); }
 
     /* Section headers (a title, then a group of actions) wrap instead of squeezing the title and
        pushing the actions past the right edge; the actions then wrap among themselves. */
