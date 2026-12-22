@@ -15,6 +15,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _async_run import run_coroutine  # noqa: E402
 from test_chat_core import _befriend, _db, _group, _list, _me, _members_of, _say, _status, room  # noqa: E402,F401
 from test_chat_privacy import _set, told  # noqa: E402,F401
 from test_host_accounts import _person, world  # noqa: E402,F401
@@ -274,7 +275,6 @@ def test_an_administrator_invites_too_and_their_row_names_whom(asked):
 
 def test_the_choice_is_one_of_the_persons_own_on_the_privacy_page(told, monkeypatch):
     """GET and PUT /account/privacy. Mutations: the field not written; the profile's default not said: caught."""
-    import asyncio
     w = told
     monkeypatch.setattr(api, "AuditLogger", lambda db: type("Log", (), {
         "log_action": lambda self, **kw: w.audited.append((kw["action"], kw["details"]))})())
@@ -282,7 +282,7 @@ def test_the_choice_is_one_of_the_persons_own_on_the_privacy_page(told, monkeypa
 
     def put(value):
         with _db(w) as db:
-            return asyncio.run(api.update_account_privacy(api.PrivacyUpdate(group_addable_by=value), None,
+            return run_coroutine(api.update_account_privacy(api.PrivacyUpdate(group_addable_by=value), None,
                                                           current_user=_me(db, w.bob), db=db))
     got = put("contacts")
     assert (got["group_addable_by"], got["default"]["group_addable_by"], got["in_force"]["group_addable_by"]) == (
@@ -296,7 +296,7 @@ def test_the_choice_is_one_of_the_persons_own_on_the_privacy_page(told, monkeypa
     assert put(None)["in_force"]["group_addable_by"] == "anyone"
     monkeypatch.setattr(settings, "deployment_profile", P.PERSONAL)
     with _db(w) as db:
-        got = asyncio.run(api.account_privacy(current_user=_me(db, w.bob), db=db))
+        got = run_coroutine(api.account_privacy(current_user=_me(db, w.bob), db=db))
     assert got["default"]["group_addable_by"] == got["in_force"]["group_addable_by"] == "nobody"
     assert contacts.read_choice("group_addable_by", "nobody") == "nobody"
 
