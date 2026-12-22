@@ -104,6 +104,9 @@ class Handover:
     purpose: str = "sign_in"
     verifier_hash: Optional[str] = None
     code_challenge: Optional[str] = None
+    # The browser a web sign-in through a provider was started in (app/core/sign_in_browser.py): asked for again by
+    # whoever redeems the code. None for a sign-in tied to no browser (the desktop app's).
+    browser_hash: Optional[str] = None
     # When the person authenticated at the identity provider (seconds since the epoch), when it said so.
     # What the provider session remembers for the provider's logouts: its session id and subject, and the hint the
     # provider's own logout takes (the ID token), encrypted, only when the provider logout option wants it.
@@ -148,7 +151,7 @@ class Handover:
             if type(getattr(handover, flag)) is not bool:
                 return None
         for text_field in ("client_ip", "provider_id", "pending_id", "verifier_hash", "code_challenge",
-                           "provider_sid", "provider_sub", "provider_logout_hint_enc"):
+                           "browser_hash", "provider_sid", "provider_sub", "provider_logout_hint_enc"):
             value = getattr(handover, text_field)
             if value is not None and not isinstance(value, str):
                 return None
@@ -202,7 +205,7 @@ HELD_SIGN_IN_ENDED = "sign-in code after its held sign-in ended"
 
 
 def take(code: str, *, verifier: Optional[str] = None, code_verifier: Optional[str] = None,
-         redis=None, refused: Optional[list] = None) -> Optional[Handover]:
+         browser_hash: Optional[str] = None, redis=None, refused: Optional[list] = None) -> Optional[Handover]:
     """Spend ``code`` and prove the caller is the tab or app that started the sign-in.
 
     ``refused``: a list the caller gives to learn of a code that was a real one and was refused for its proof:
@@ -212,7 +215,8 @@ def take(code: str, *, verifier: Optional[str] = None, code_verifier: Optional[s
     None when the code is unknown, spent, expired or not a code at all, when the record is not one this
     module wrote, and when the proof is missing or wrong: a wrong proof spends the code too (``GETDEL``
     comes first), so a stolen code gives one guess. The tab verifier is compared by its hash, the PKCE
-    verifier by its ``S256`` challenge, both in constant time.
+    verifier by its ``S256`` challenge, both in constant time. A record tied to a browser takes that browser's
+    hash as well (``browser_hash``: sign_in_browser.held_hash of the request that redeems it).
     """
     if not isinstance(code, str) or not code or len(code) > _MAX_CODE_LENGTH:
         return None
@@ -237,6 +241,9 @@ def take(code: str, *, verifier: Optional[str] = None, code_verifier: Optional[s
     elif handover.code_challenge:
         proved = (_is_pkce_verifier(code_verifier)
                   and hmac.compare_digest(pkce_challenge(code_verifier), handover.code_challenge))
+    if handover.browser_hash:
+        proved = (proved and isinstance(browser_hash, str)
+                  and hmac.compare_digest(browser_hash.encode("utf-8"), handover.browser_hash.encode("utf-8")))
     if proved:
         return handover
     if refused is not None:
@@ -245,7 +252,7 @@ def take(code: str, *, verifier: Optional[str] = None, code_verifier: Optional[s
 
 
 def from_result(result, *, verifier_hash: Optional[str] = None, code_challenge: Optional[str] = None,
-                purpose: str = "sign_in") -> Handover:
+                purpose: str = "sign_in", browser_hash: Optional[str] = None) -> Handover:
     """The record for a pipeline result (app/services/sign_in.SignInResult) that is about to be handed over."""
     return Handover(
         user_id=str(result.user.id), methods=list(result.methods), client_ip=result.client_ip,
@@ -253,7 +260,7 @@ def from_result(result, *, verifier_hash: Optional[str] = None, code_challenge: 
         user_verified=bool(result.user_verified), passwordless_allowed=bool(result.passwordless_allowed),
         pending_id=str(result.pending.id) if result.pending is not None else None,
         purpose=purpose, verifier_hash=verifier_hash, code_challenge=code_challenge,
-        ended=result.sessions_ended,
+        browser_hash=browser_hash, ended=result.sessions_ended,
         provider_sid=getattr(result, "provider_sid", None), provider_sub=getattr(result, "provider_sub", None),
         provider_logout_hint_enc=_encrypted(getattr(result, "provider_logout_hint", None)),
         provider_auth_time=(int(result.provider_auth_time.timestamp())

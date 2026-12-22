@@ -102,6 +102,7 @@ class LoginState:
     return_to: str = DEFAULT_RETURN_TO
     verifier_hash: Optional[str] = None          # the web app's tab verifier, hashed
     code_challenge: Optional[str] = None         # the desktop app's PKCE challenge
+    browser_hash: Optional[str] = None           # a web sign-in: the browser that started it (sign_in_browser.py)
     user_id: Optional[str] = None                # link, test, step_up: the signed-in account
     session_hash: Optional[str] = None           # link, test, step_up: the session that started it
     step_up_action: Optional[str] = None
@@ -127,8 +128,8 @@ class LoginState:
                 return None
         if record.purpose not in PURPOSES:
             return None
-        for name in ("verifier_hash", "code_challenge", "user_id", "session_hash", "step_up_action", "client_ip",
-                     "source"):
+        for name in ("verifier_hash", "code_challenge", "browser_hash", "user_id", "session_hash", "step_up_action",
+                     "client_ip", "source"):
             value = getattr(record, name)
             if value is not None and not isinstance(value, str):
                 return None
@@ -151,7 +152,8 @@ def _key(state: str) -> str:
 def begin(*, provider_id: str, purpose: str, source: str, client_ip: Optional[str] = None,
           verifier_hash: Optional[str] = None, code_challenge: Optional[str] = None, return_to=None,
           user_id: Optional[str] = None, session_hash: Optional[str] = None, step_up_action: Optional[str] = None,
-          extras: Optional[dict] = None, redis=None, now: Optional[float] = None) -> LoginState:
+          extras: Optional[dict] = None, browser_hash: Optional[str] = None, redis=None,
+          now: Optional[float] = None) -> LoginState:
     """Make and store the state of a new sign-in; the nonce and PKCE verifier are made here too. Raises
     :class:`TooManyAbandoned` above the cap for this source, :class:`Unavailable` without the store."""
     if purpose not in PURPOSES:
@@ -174,7 +176,7 @@ def begin(*, provider_id: str, purpose: str, source: str, client_ip: Optional[st
         return_to=return_to_or_default(return_to), verifier_hash=verifier_hash, code_challenge=code_challenge,
         user_id=str(user_id) if user_id is not None else None, session_hash=session_hash,
         step_up_action=step_up_action, client_ip=client_ip, source=source, started_at=int(now),
-        asked_at=float(now), extras=dict(extras or {}))
+        asked_at=float(now), extras=dict(extras or {}), browser_hash=browser_hash)
     try:
         # The memory of the providers' logouts is whole from this moment at the latest (logout_memory_reaches).
         r.set(LOGGED_OUT_REACH_KEY, repr(float(now)), nx=True)

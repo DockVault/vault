@@ -285,8 +285,26 @@ class Harness:
 
     def start(self, provider, verifier="tab-verifier", **body):
         payload = {"verifier_hash": _h(verifier), **body}
-        status, out, _ = _call(self.S, "POST", f"/auth/sso/{provider.id}/start", payload)
+        status, out, headers = _call(self.S, "POST", f"/auth/sso/{provider.id}/start", payload, self.sent())
+        self.keep(headers)
         return status, out
+
+    # The browser of the harness: it keeps the cookies the vault sets and sends them back.
+    def sent(self, **more):
+        kept = getattr(self, "cookies", {})
+        return {**({"Cookie": "; ".join(f"{name}={value}" for name, value in kept.items())} if kept else {}), **more}
+
+    def bound(self, provider):
+        """The hash of what this browser holds after a sign-in it started, for a state made without the route."""
+        from app.core import sign_in_browser
+        assert self.start(provider)[0] == 200
+        (value,) = self.cookies.values()
+        return sign_in_browser._hash(value)
+
+    def keep(self, headers):
+        name, _, value = headers.get("set-cookie", "").partition(";")[0].partition("=")
+        if name:
+            self.cookies = {**getattr(self, "cookies", {}), name: value}
 
     def start_link(self, provider, verifier="link-tab"):
         return _call(self.S, "POST", f"/users/me/identities/{provider.id}/start", {"verifier_hash": _h(verifier)})[:2]
@@ -300,12 +318,17 @@ class Harness:
 
     def callback(self, provider, state, code="c0de", **params):
         query = "&".join(f"{k}={v}" for k, v in {"state": state, "code": code, **params}.items() if v is not None)
-        status, body, headers = _call(self.S, "GET", f"/auth/sso/{provider.id}/callback?{query}")
+        status, body, headers = _call(self.S, "GET", f"/auth/sso/{provider.id}/callback?{query}", headers=self.sent())
         return status, headers.get("location", ""), body
 
     def finish(self, location, verifier="tab-verifier"):
         code = parse_qs(location.split("#", 1)[1])["sso"][0]
-        status, body, _ = _call(self.S, "POST", "/auth/finish", {"code": code, "verifier": verifier})
+        sent = self.sent(**{"X-DV-Client": "page"})
+        status, body, headers = _call(self.S, "POST", "/auth/finish", {"code": code, "verifier": verifier}, sent)
+        name, _, token = headers.get("set-cookie", "").partition(";")[0].partition("=")
+        if "dv_session" in name and isinstance(body, dict):
+            assert "access_token" not in body         # the session is in the browser's cookie, never in the body
+            body = {**body, "access_token": token}    # for the tests that read what the session holds
         return status, body
 
     def finish_link(self, location, verifier="link-tab"):

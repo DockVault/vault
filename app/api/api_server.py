@@ -695,11 +695,20 @@ def _install_access_log_redaction() -> None:
         lg.addFilter(_WebSocketLogRedactFilter())
 
 
+def _opener_policy_applies(request) -> bool:
+    """Whether the browser reached the vault in a way that makes it act on an opener policy: over HTTPS, or on this
+    computer."""
+    from app.core import session_cookie
+    return (session_cookie.taken_as_https(request)
+            or session_cookie.is_this_computer(session_cookie._host_and_port(request)[0]))
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """
     Security headers middleware addressing multiple OWASP findings:
     - Content Security Policy (CSP) - prevents XSS exploitation
     - X-Frame-Options - prevents clickjacking
+    - Cross-Origin-Opener-Policy - a window the page opens on another site is no longer the page's to read
     - X-Content-Type-Options - prevents MIME sniffing
     - Server header removal - reduces information disclosure
     - Cache control - prevents sensitive data caching
@@ -747,6 +756,13 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         
         # Security Header: Prevent clickjacking
         response.headers['X-Frame-Options'] = 'DENY'
+
+        # Security Header: Opener policy. A window the page opens on another site loses its tie to the page, and does
+        # not get it back when it returns to the vault: so a script on the page cannot read the one-time code an
+        # identity provider sends such a window back with (POST /auth/finish). Browsers act on it over HTTPS and on
+        # this computer, and report it as a mistake anywhere else: it is sent only there.
+        if _opener_policy_applies(request):
+            response.headers['Cross-Origin-Opener-Policy'] = 'same-origin'
         
         # Security Header: Remove server identification
         if 'server' in response.headers:
@@ -10734,6 +10750,8 @@ async def finish_sign_in(
     A sign-in that ended on another page (a passkey ceremony, a provider's redirect) comes back to the web app
     with a code in the URL fragment, never a session in a URL (app/core/sign_in_codes.py). The web app posts the
     code with the verifier its tab made before the redirect; the desktop app posts it with its PKCE verifier.
+    A web sign-in through a provider is redeemed only by the page (X-DV-Client) in the browser that started it
+    (app/core/sign_in_browser.py), so its session goes into that browser's cookie and never into a body.
     The code is spent by this call whatever the proof says, so a stolen code gives one guess; a wrong or missing
     proof, an unknown, spent or expired code, and a code for an account that is gone or inactive all get the
     same answer. The pipeline then asks its table (a step may still follow: the password for an administrator,
@@ -10756,7 +10774,11 @@ async def finish_sign_in(
                             headers={"Retry-After": str(retry_after_seconds(reset, 300))})
     why_not = []
     try:
+        from app.core import sign_in_browser
+        from app.core.session_cookie import wants_cookie
         handover = sign_in_codes.take(body.code, verifier=body.verifier, code_verifier=body.code_verifier,
+                                      browser_hash=(sign_in_browser.held_hash(request) if wants_cookie(request)
+                                                    else None),
                                       refused=why_not)
     except sign_in_codes.Unavailable:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

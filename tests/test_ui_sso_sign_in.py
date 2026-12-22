@@ -757,3 +757,30 @@ def test_a_page_opened_at_another_address_offers_no_provider_and_follows_a_hand_
             break
         page.wait_for_timeout(200)
     assert went == [f"{elsewhere}/?sso={PROVIDER}"] and starts == [], (went, starts)
+
+
+def test_a_window_the_page_opens_at_a_provider_is_not_the_page_s_to_read_when_it_comes_back(page: Page, base_url,
+                                                                                            fresh_user):
+    """A script on the page could otherwise open a provider's sign-in itself and read the code it comes back with."""
+    page.context.route("http://provider.example/**", lambda route: route.fulfill(
+        status=200, content_type="text/html",
+        body=f"<!doctype html><title>provider</title><script>setTimeout(() => "
+             f"location.replace('{base_url}/#sso=code-to-read'), 500)</script>"))
+    _login(page, fresh_user["_username"], fresh_user["_password"])
+    page.evaluate("""() => { window.__read = []; document.addEventListener('click', () => {
+        const w = window.open('http://provider.example/authorize');
+        window.__opened = !!w;
+        setInterval(() => { try { if (/sso=/.test(w.location.hash)) window.__read.push(w.location.hash);
+            const n = w.performance.getEntriesByType('navigation')[0];
+            if (n && /sso=/.test(n.name)) window.__read.push(n.name); } catch (e) { /* not ours to read */ } }, 1);
+        window.__handle = w; }, { once: true }); }""")
+    with page.context.expect_page() as opened:
+        page.mouse.click(640, 400)
+    window = opened.value
+    window.wait_for_url(f"{base_url}/**", timeout=15000)
+    window.wait_for_load_state("load")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("() => [window.__opened, window.__handle.closed]") == [True, True]
+    assert page.evaluate("() => window.__read") == []
+    assert window.evaluate("() => window.opener") is None
+    window.close()

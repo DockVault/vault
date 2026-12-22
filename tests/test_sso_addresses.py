@@ -37,7 +37,10 @@ def _harness(monkeypatch, allowed_hosts, **provider):
 
 
 def _start(h, p):
-    return _call(h.S, "POST", f"/auth/sso/{p.id}/start", {"verifier_hash": _h("tab-verifier")}, headers=FORGED)
+    status, out, headers = _call(h.S, "POST", f"/auth/sso/{p.id}/start", {"verifier_hash": _h("tab-verifier")},
+                                 headers=h.sent(**FORGED))
+    h.keep(headers)
+    return status, out, headers
 
 
 @pytest.mark.parametrize("allowed_hosts, address", [
@@ -59,7 +62,7 @@ def test_the_provider_is_given_the_configured_address_whatever_host_the_request_
     # to a place in the app, never to an address.
     state, _ = h.state_of(out["authorization_url"])
     query = f"state={state}&code=c0de&iss={ISSUER}"
-    status, _, headers = _call(h.S, "GET", f"/auth/sso/{p.id}/callback?{query}", headers=FORGED)
+    status, _, headers = _call(h.S, "GET", f"/auth/sso/{p.id}/callback?{query}", headers=h.sent(**FORGED))
     (data, _), = h.token_calls
     assert parse_qs(data.decode())["redirect_uri"] == [f"{address}/auth/sso/{p.id}/callback"]
     assert status == 302 and headers["location"].startswith("/#sso="), headers

@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import text as sa_text
@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user, require_interactive_admin
 from app.core import account_targets
+from app.core import sign_in_browser
 from app.core import sso_state
 from app.core.database import get_db
 from app.core.models import ExternalIdentity, SsoProvider, User
@@ -441,11 +442,13 @@ async def start_sign_in(
     provider_id: str,
     body: SsoStartRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ):
     """Start a single sign-on: the login state is made and the provider's authorization URL answered. The body
     carries the hash of the verifier the tab made (the web app) or a PKCE challenge (the desktop app); the sign-in
-    cannot be finished without the matching verifier. ``return_to`` is one of the app's own views."""
+    cannot be finished without the matching verifier. A web sign-in is tied to this browser as well, by a cookie of
+    its own (app/core/sign_in_browser.py). ``return_to`` is one of the app's own views."""
     api = _api()
     client_ip = api.get_client_ip(request)
     _limit_start(client_ip)
@@ -482,8 +485,9 @@ async def start_sign_in(
     from app.core import sign_in_lockout
     view = _provider_view(row)
     _release_database(db)
+    browser_hash = sign_in_browser.bind(request, response) if purpose == sso_state.SIGN_IN else None
     try:
-        url = await _provider_call(sso.start, view, purpose=purpose,
+        url = await _provider_call(sso.start, view, purpose=purpose, browser_hash=browser_hash,
                                    source=sign_in_lockout.source_of(client_ip), client_ip=client_ip,
                                    verifier_hash=body.verifier_hash, code_challenge=body.code_challenge,
                                    return_to=body.return_to, extras=extras, deadline=_provider_deadline())
@@ -542,6 +546,13 @@ async def sign_in_callback(
                details={"provider_id": login.provider_id, "reason": sso.PROVIDER_MIX_UP, "purpose": login.purpose})
         return _redirect("sso-error=" + sso.PROVIDER_MIX_UP, login)
     details = {"provider_id": login.provider_id, "purpose": login.purpose}
+    if login.purpose == sso_state.SIGN_IN and not sign_in_browser.same_browser(request, login.browser_hash):
+        # Started in another browser (an address handed on, or a start made elsewhere), or without its cookie: the
+        # provider is not asked who this is, and no code is made. The cookie is named by the vault's address: a vault
+        # that has lost its address since the start says that, not that the browser is another.
+        why = sso.NO_PUBLIC_ADDRESS if sso.address_refusal() else sso.OTHER_BROWSER
+        _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure", details={**details, "reason": why})
+        return _redirect("sso-error=" + why, login)
     if error is not None or not code:
         # Unsigned: anyone can send it. A reason, a row, and nothing else.
         _audit(db, "sso_sign_in_refused", ip=client_ip, status_="failure", details={**details, "reason": oc.PROVIDER_ERROR})
@@ -647,7 +658,7 @@ async def sign_in_callback(
                 handover_code = sign_in_codes.store(sso.held_invitation(
                     row, answer, invitation_id=invitation_id, provider_id=login.provider_id, client_ip=client_ip,
                     began_at=sso_state.began_at(login), verifier_hash=login.verifier_hash,
-                    code_challenge=login.code_challenge,
+                    code_challenge=login.code_challenge, browser_hash=login.browser_hash,
                     purpose="app" if login.purpose == sso_state.APP else "sign_in", username=chosen))
             except sign_in_codes.Unavailable:
                 return _refused_at_the_callback(db, login, row, oc.TEMPORARILY_UNAVAILABLE)
@@ -685,6 +696,7 @@ async def sign_in_callback(
         try:
             handover_code = sign_in_codes.store(sign_in_codes.from_result(
                 result, verifier_hash=login.verifier_hash, code_challenge=login.code_challenge,
+                browser_hash=login.browser_hash,
                 purpose="app" if login.purpose == sso_state.APP else "sign_in"))
         except sign_in_codes.Unavailable:
             return _refused_at_the_callback(db, login, row, oc.TEMPORARILY_UNAVAILABLE)

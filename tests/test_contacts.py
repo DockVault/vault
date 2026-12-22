@@ -1418,7 +1418,8 @@ def test_a_chosen_username_closes_through_a_provider_too(monkeypatch):
     assert status == 302 and location.startswith("/#sso="), location
     code = parse_qs(location.split("#", 1)[1])["sso"][0]
     status, body, _ = sso_call(h.S, "POST", "/auth/finish",
-                               {"code": code, "verifier": "tab-verifier", "username": "hijack"})
+                               {"code": code, "verifier": "tab-verifier", "username": "hijack"},
+                               h.sent(**{"X-DV-Client": "page"}))
     assert status == 200, body
     assert len(h.users_named("later")) == 1 and h.users_named("user-55667788") == [] and late.username_refusals == 5
     assert h.users_named("hijack") == [] and h.users_named("other") == []

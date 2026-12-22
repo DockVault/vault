@@ -37,6 +37,7 @@ log = logging.getLogger("dockvault.sso")
 
 # Reason codes of this module (the client's are in oidc_client).
 STATE_UNKNOWN = "state_unknown"
+OTHER_BROWSER = "other_browser"
 PROVIDER_MIX_UP = "provider_mix_up"
 PROVIDER_DISABLED = "provider_disabled"
 NO_ACCOUNT = "no_account"
@@ -100,6 +101,8 @@ REASON_TEXTS = {
     BUSY: "Signing in is busy right now. Try again in a moment.",
     oc.DISCOVERY_INVALID: "The provider's configuration could not be read. Contact your administrator.",
     STATE_UNKNOWN: "This sign-in is unknown or has expired. Start again.",
+    OTHER_BROWSER: ("This sign-in was started in another browser, or this browser did not keep its cookie. "
+                    "Start again here."),
     PROVIDER_MIX_UP: "The sign-in answer came back for another provider. Start again.",
     PROVIDER_DISABLED: "This sign-in method is not available.",
     # Said for every refusal with no account linked (the provider makes no accounts and nobody invited the person, or
@@ -341,7 +344,8 @@ def renew_details(db, row, user, answer) -> list:
 def start(row, *, purpose: str, source: str, client_ip: Optional[str], verifier_hash: Optional[str] = None,
           code_challenge: Optional[str] = None, return_to=None, user_id=None, session_hash: Optional[str] = None,
           step_up_action: Optional[str] = None, reauthenticate: bool = False, login_hint: Optional[str] = None,
-          extras: Optional[dict] = None, fetch=None, cache=None, resolve=None) -> str:
+          extras: Optional[dict] = None, browser_hash: Optional[str] = None, fetch=None, cache=None,
+          resolve=None) -> str:
     """Make the login state and return the authorization URL for ``row``. Raises :class:`Refusal`,
     :class:`oc.OidcError`, :class:`sso_state.TooManyAbandoned` or :class:`sso_state.Unavailable`."""
     why = usable_for(row, purpose)
@@ -353,7 +357,8 @@ def start(row, *, purpose: str, source: str, client_ip: Optional[str], verifier_
     provider = dataclasses.replace(provider, scopes=scopes_for(row, discovery))
     state = sso_state.begin(provider_id=str(row.id), purpose=purpose, source=source, client_ip=client_ip,
                             verifier_hash=verifier_hash, code_challenge=code_challenge, return_to=return_to,
-                            user_id=user_id, session_hash=session_hash, step_up_action=step_up_action, extras=extras)
+                            user_id=user_id, session_hash=session_hash, step_up_action=step_up_action, extras=extras,
+                            browser_hash=browser_hash)
     requested_acr = policy_of(row)["sso_requested_acr"] or None
     return oc.authorization_url(provider, discovery, redirect_uri=redirect_uri(row.id), state=state.state,
                                 nonce=state.nonce, code_verifier=state.code_verifier, reauthenticate=reauthenticate,
@@ -550,7 +555,7 @@ GROUP_NAME_MAX = 255                 # what a mapping can hold (sso_group_mappin
 
 
 def held_invitation(row, answer: ProviderAnswer, *, invitation_id, provider_id, client_ip, began_at, verifier_hash,
-                    code_challenge, purpose, username=None):
+                    code_challenge, purpose, username=None, browser_hash=None):
     """What the one-time sign-in code holds for an invitation that is being accepted through ``row``, until the
     tab that started the sign-in redeems it (app/core/sign_in_codes.Handover): the invitation, what the provider
     said of the person (the identity's key and display data, the groups; never a token but the provider's logout
@@ -566,7 +571,8 @@ def held_invitation(row, answer: ProviderAnswer, *, invitation_id, provider_id, 
     return sign_in_codes.Handover(
         user_id="", methods=[], client_ip=client_ip, provider_id=str(provider_id),
         provider_mfa_trusted=bool(mfa_trusted(row, answer)), purpose=purpose, verifier_hash=verifier_hash,
-        code_challenge=code_challenge, provider_sid=answer.sid, provider_sub=answer.subject,
+        code_challenge=code_challenge, browser_hash=browser_hash, provider_sid=answer.sid,
+        provider_sub=answer.subject,
         provider_logout_hint_enc=sign_in_codes._encrypted(answer.id_token if policy_of(row)["sso_idp_logout"] else None),
         provider_auth_time=int(answer.auth_time.timestamp()) if answer.auth_time is not None else None,
         provider_answered_at=began_at,

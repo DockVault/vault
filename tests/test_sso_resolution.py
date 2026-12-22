@@ -517,7 +517,7 @@ def test_an_invitation_that_cannot_be_completed_at_the_callback_makes_no_account
         from app.core import sso_state
         from app.services import sso_sign_in as sso
         url = sso.start(p, purpose=sso_state.SIGN_IN, source="s", client_ip="203.0.113.9", verifier_hash=_h("tab-verifier"),
-                        extras={"invitation_id": str(inv.id)})
+                        extras={"invitation_id": str(inv.id)}, browser_hash=h.bound(p))
     else:
         status, out = h.start(p, invitation=token)
         url = out["authorization_url"]
@@ -654,7 +654,7 @@ def test_an_administrators_invitation_is_accepted_with_the_form_never_through_a_
     from app.core import sso_state
     from app.services import sso_sign_in as sso
     url = sso.start(p, purpose=sso_state.SIGN_IN, source="s", client_ip="203.0.113.9", verifier_hash=_h("tab-verifier"),
-                    extras={"invitation_id": str(inv.id)})
+                    extras={"invitation_id": str(inv.id)}, browser_hash=h.bound(p))
     state, _ = h.state_of(url)
     status, location, _ = h.callback(p, state)
     assert location == "/#sso-error=administrator_invitation", location
