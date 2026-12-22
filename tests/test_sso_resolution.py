@@ -899,6 +899,7 @@ def test_a_restricted_provider_makes_an_account_at_the_first_sign_in(monkeypatch
     from app.core.models import RoleEnum
     assert user.role == RoleEnum.EXTERNAL and user.email == "alice@example.test" and user.created_by is None
     assert user.password_hash.startswith("argon2:") and user.sso_only is True and user.sftp_password_auth is False
+    assert user.sftp_password_off_by_admin is True                   # by the provider's rule, not by the person
     (identity,) = h.identities()
     assert identity.user_id == user.id and identity.linked_by == "jit"
     assert h.grants == [(str(user.id), str(user.role), False)]

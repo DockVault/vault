@@ -28,8 +28,11 @@ def turn(user, switch: str, on: bool, *, by_themselves: bool) -> None:
     """Turn ``switch`` of ``user`` on or off. What a person's own save leaves off stays as whoever turned it off."""
     if by_themselves and on == getattr(user, switch):
         return
-    setattr(user, switch, on)
-    setattr(user, HELD[switch], not on and not by_themselves)
+    held = not on and not by_themselves
+    if switch == ACCESS:
+        user.sftp_enabled, user.sftp_off_by_admin = on, held
+    else:
+        user.sftp_password_auth, user.sftp_password_off_by_admin = on, held
 
 
 def named(body) -> dict:

@@ -64,6 +64,20 @@ def _nameless(w):
     return vault
 
 
+def test_a_name_sealed_at_rest_is_read(world):
+    """A standard vault's name is sealed in the database, and its plain column empty. Mutation: the name read as a
+    column (it read "without a name"): caught."""
+    from app.core.security import encrypt_object_field
+    vault = m.Vault(id=uuid.uuid4(), name=None, type="standard", owner_id=world.olga.id)
+    vault.enc_name = encrypt_object_field(vault.id, vault.id, "Sealed plans", "name")
+    world.db.add(vault)
+    world.db.commit()
+    _hold(world, _case(world, "C-2026-0076", "hold_only"), vault)
+    world.db.expire_all()
+    assert _refused(world, world.olga)["error"].startswith(
+        'A vault olga owns ("Sealed plans") is under a legal hold until case C-2026-0076 ends: ')
+
+
 def test_the_vault_is_named_with_every_case_that_keeps_it(world):
     """Mutation: the vault not named (vault_text, as before): caught."""
     one, two = _case(world, "C-2026-0071", "hold_only"), _case(world, "C-2026-0072", "hold_only")

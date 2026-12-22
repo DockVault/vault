@@ -197,12 +197,13 @@ def owned_vault_keeping(db, vault_ids, now: Optional[datetime] = None) -> Option
 
 def owned_vaults_keeping(db, vault_ids, now: Optional[datetime] = None) -> list:
     """Every one of ``vault_ids`` (a person's vaults, in their order) that something keeps, as (its id, its name, what
-    keeps it): the name as the database holds it, a zero-knowledge vault's label, None when it has none (its real name
-    is sealed in the browser)."""
+    keeps it): a zero-knowledge vault's label, None when it has none (its real name is sealed in the browser). The
+    vaults are loaded whole: a standard vault's name is sealed at rest, and opened as its row is loaded."""
     from app.core.models import Vault
     kept = [(vault_id, vault_keeping(db, vault_id, now)) for vault_id in vault_ids]
     kept = [(vault_id, keeping) for vault_id, keeping in kept if keeping is not None]
-    names = dict(db.query(Vault.id, Vault.name).filter(Vault.id.in_([v for v, _k in kept])).all()) if kept else {}
+    named = db.query(Vault).filter(Vault.id.in_([v for v, _k in kept])).all() if kept else []
+    names = {vault.id: vault.name for vault in named}
     return [(vault_id, names.get(vault_id) or None, keeping) for vault_id, keeping in kept]
 
 

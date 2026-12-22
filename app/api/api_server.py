@@ -13293,8 +13293,6 @@ async def update_own_account(
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
         user_id = user.id
-        sftp = sftp_switches.named(body)
-        _refuse_sftp_held_off(db, user, request, sftp)
 
         audit_logger = AuditLogger(db)
         changes = []
@@ -13331,8 +13329,9 @@ async def update_own_account(
             _enforce_step_up(db, current_user, request, "account.change_password")
         if changing_email:
             _enforce_step_up(db, current_user, request, "account.change_email")
+        sftp = sftp_switches.named(body)
         if sftp:
-            # Asked again in the turn an administrator's change of the account takes, before anything is written.
+            # In the turn an administrator's change of the account takes, before anything of the save is written.
             _sessions_turn(db, user.id)
             sftp_switches.read_again(db, user)
             _refuse_sftp_held_off(db, user, request, sftp)

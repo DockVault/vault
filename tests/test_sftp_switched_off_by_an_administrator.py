@@ -12,7 +12,6 @@ turned it on again under "Your account".
 - A provider whose people hold no password, and an administrator made on the host: tests/test_sso_only.py,
   test_sso_resolution.py and test_run_admins.py. The page: tests/test_ui_sftp_held_off.py.
 """
-import asyncio
 import secrets
 import threading
 import time
@@ -28,6 +27,7 @@ set_bare_api_env()
 from sqlalchemy import create_engine, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
+from _async_run import run_coroutine  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from test_host_accounts import _person, _rows, world  # noqa: E402,F401
 from test_run_admin_kept_from_people import personal  # noqa: E402,F401
@@ -122,6 +122,8 @@ def test_a_switch_an_earlier_release_turned_on_holds_nothing(team, switch):
     _set(w, ann, **{switch: True, held: True})
     status, mine = _call(w, ann, "GET", "/users/me")
     assert (status, mine[switch], mine[held]) == (200, True, False)
+    # The page sends both boxes with every save: one that is on already is turned on by nobody.
+    assert _own(w, ann, **{switch: True, "full_name": "Ann A."})[0] == 200
     for on in (False, True):
         assert _own(w, ann, **{switch: on})[0] == 200 and _stands(w, ann, switch) == (on, False)
 
@@ -256,11 +258,11 @@ def test_of_two_saves_at_once_the_administrators_switch_holds(pg_url, monkeypatc
         try:
             with factory() as db:
                 if who == "administrator":
-                    asyncio.run(_endpoint(api.update_user)(
+                    run_coroutine(_endpoint(api.update_user)(
                         user_id=ann, user_update=api.UserUpdate(sftp_enabled=False), current_user=db.get(m.User, root),
                         db=db, request=request))
                 else:
-                    asyncio.run(_endpoint(api.update_own_account)(
+                    run_coroutine(_endpoint(api.update_own_account)(
                         body=api.SelfUpdate(sftp_enabled=True), request=request, current_user=db.get(m.User, ann),
                         db=db))
             answers[who] = 200

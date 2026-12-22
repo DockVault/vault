@@ -423,8 +423,10 @@ def test_a_custodians_account_is_kept_while_the_cases_hold_stands(admin):
 
 def test_the_owner_of_a_vault_a_hold_alone_keeps_is_refused_for_the_hold(admin, admins):
     """A hold an administrator places on a person's only vault opens no case about anyone: deleting the person is
-    refused for the hold all the same, recorded under its case, with the offer to disable them instead."""
+    refused for the hold all the same, recorded under its case, with the offer to disable them instead. The host's
+    delete-person refuses it too and names the vault, whose name is sealed in the database."""
     from _owner_notice_helpers import owner_with_vault
+    from test_host_operator_live import tool
     olga, olga_c, vid = owner_with_vault(admin)
     case = None
     try:
@@ -442,6 +444,12 @@ def test_the_owner_of_a_vault_a_hold_alone_keeps_is_refused_for_the_hold(admin, 
             assert _blocked(case["id"], "account") == "1"
             assert psql(f"SELECT details ->> 'target_user_id' FROM audit_logs WHERE action = 'hold_blocked_delete' "
                         f"AND case_id = '{case['id']}' AND details ->> 'kind' = 'account'") == olga["id"]
+        called = olga_c.get(f"/vaults/{vid}").json()["name"]
+        assert called and psql(f"SELECT count(*) FROM vaults WHERE id = '{vid}' AND name IS NULL") == "1"
+        answer = tool("delete-person", "--with-data", "--username", name, "--confirm-username", name)
+        assert answer["ok"] is False and answer["instead"] == "suspend", answer
+        assert answer["error"].startswith(
+            f'A vault {name} owns ("{called}") is under a legal hold until case {number} ends: '), answer
         assert psql(f"SELECT is_active FROM users WHERE id = '{olga['id']}'") == "t"
         assert psql(f"SELECT count(*) FROM vaults WHERE id = '{vid}'") == "1"
     finally:
