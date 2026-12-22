@@ -270,6 +270,59 @@ def test_what_is_for_administrators_is_told_only_while_their_power_applies(vault
     assert "switch" not in told["items"]["0.41.0"] and told["off"] == []
 
 
+def test_an_administrator_is_told_of_theirs_also_after_they_looked_without_that_power(vault):
+    """With the administration on demand the web app's address shows them nothing of theirs: having looked there is
+    not having seen it."""
+    boss = _somebody(vault, "boss", role=m.RoleEnum.ADMIN)
+    vault.set(admin_power, "acts_as_interactive_admin", lambda user: False)
+    _say(vault, boss, seen="0.42.0")
+    assert _stored(vault, boss) == {TOUR: _z(BEFORE), whats_new.SEEN: "0.42.0"}
+    assert _told(vault, boss)["new"] == [], "there they have seen everything"
+    vault.set(admin_power, "acts_as_interactive_admin", lambda user: True)
+    told = _told(vault, boss)
+    assert (told["new"], told["since"], told["dot"]) == (["0.41.0"], None, True)
+    assert told["first"] == "switch", "the window starts at theirs, after what they have seen"
+    assert told["card"] == {"words": ["the switch"], "more": False}, "and the card names no more than that"
+    assert _say(vault, boss, dismissed="0.42.0") == {"seen": "0.42.0", "dismissed": "0.42.0"}
+    assert whats_new.SEEN_AS_ADMINISTRATOR not in _stored(vault, boss), "a card put away is not What's new opened"
+    assert _say(vault, boss, seen="0.42.0") == {"seen": "0.42.0", "dismissed": "0.42.0"}
+    assert _stored(vault, boss)[whats_new.SEEN_AS_ADMINISTRATOR] == "0.42.0"
+    told = _told(vault, boss)
+    assert (told["new"], told["since"], told["first"], told["dot"], told["card"]) == ([], "0.42.0", None, False, None)
+
+
+def test_somebody_made_an_administrator_later_is_told_of_what_is_for_administrators(vault):
+    ada = _somebody(vault)
+    _say(vault, ada, seen="0.42.0", dismissed="0.42.0")
+    with vault.w.factory() as db:
+        db.get(m.User, ada).role = m.RoleEnum.ADMIN
+        db.commit()
+    told = _told(vault, ada)
+    assert (told["new"], told["first"], told["dot"]) == (["0.41.0"], "switch", True)
+    assert told["card"] is None, "they dismissed a later one"
+
+
+def test_the_last_visit_is_the_earlier_of_the_two_where_something_for_administrators_is_new(vault):
+    """The page draws "Everything above is new to you" by it."""
+    vault.file.write_text(json.dumps({"versions": [
+        {"version": v, "name": "x", "highlights": [_highlight(f"all-{i}"), _highlight(f"ours-{i}", "administrators")]}
+        for i, v in enumerate(("0.42.0", "0.41.0"))]}), encoding="utf-8")
+    whats_new.versions.cache_clear()
+    kept = {TOUR: _z(BEFORE), whats_new.SEEN: "0.42.0", whats_new.SEEN_AS_ADMINISTRATOR: "0.41.0"}
+    boss = _somebody(vault, "boss", role=m.RoleEnum.ADMIN, preferences=kept)
+    told = _told(vault, boss)
+    assert (told["since"], told["new"], told["first"]) == ("0.41.0", ["0.42.0"], "ours-0")
+    # Both new: the window starts at the first of all.
+    eve = _somebody(vault, "eve", role=m.RoleEnum.ADMIN)
+    told = _told(vault, eve)
+    assert (told["since"], told["new"], told["first"]) == (None, ["0.42.0", "0.41.0"], None)
+    # The administrators' record says nothing to somebody who is none.
+    bob = _somebody(vault, "bob", preferences={**kept, whats_new.SEEN: "0.41.0",
+                                               whats_new.SEEN_AS_ADMINISTRATOR: "0.42.0"})
+    told = _told(vault, bob)
+    assert (told["since"], told["new"], told["first"]) == ("0.41.0", ["0.42.0"], None)
+
+
 def test_a_feature_that_is_off_is_told_only_to_administrators_as_one_that_is_off(vault):
     ada, boss = _somebody(vault), _somebody(vault, "boss", role=m.RoleEnum.ADMIN)
     assert {"photo", "terminal", "call"}.isdisjoint(set(_told(vault, ada)["off"]))
@@ -374,59 +427,6 @@ def test_the_state_of_each_feature(vault, name, patches, blob, state):
     assert _call(vault, ada, lambda u, db: whats_new.feature_state(name, db, u, blob)) == state
 
 
-def test_a_feature_whose_state_cannot_be_read_is_not_told_of(vault):
-    def broken():
-        raise RuntimeError("no answer")
-    vault.set(profile_photo_settings, "enabled", broken)
-    boss = _somebody(vault, role=m.RoleEnum.ADMIN)
-    told = _told(vault, boss)
-    assert "photo" not in told["items"]["0.41.0"] + told["off"] and "plain" in told["items"]["0.41.0"]
-
-
-# --------------------------------------------------------------------------- who
-
-def test_a_temporary_credential_and_somebody_from_outside_have_no_whats_new(vault):
-    ada = _somebody(vault)
-    assert _told(vault, ada, temporary=True) is None
-    assert "temporary" in _refused(403, _say, vault, ada, temporary=True, seen="0.42.0")
-    vault.set(rooms, "is_external", lambda user: True)
-    assert _told(vault, ada) is None
-    assert "people of this vault" in _refused(403, _say, vault, ada, seen="0.42.0")
-    assert _stored(vault, ada) == {TOUR: _z(BEFORE)}
-
-
-def test_what_is_told_names_nobody(vault):
-    ada = _somebody(vault, "ada-lovelace")
-    assert "ada-lovelace" not in json.dumps(_told(vault, ada))
-    assert set(_told(vault, ada)) == {"version", "since", "items", "off", "new", "dot", "card"}
-
-
-def test_the_preferences_are_answered_whatever_happens_to_whats_new(vault):
-    ada = _somebody(vault, preferences={"theme": "dark", TOUR: _z(BEFORE)})
-
-    def broken(*a, **k):
-        raise RuntimeError("no")
-    vault.set(whats_new, "for_person", broken)
-    answer = _call(vault, ada, lambda u, db: run_coroutine(api.get_my_preferences(current_user=u, db=db)))
-    assert answer == {"theme": "dark", TOUR: _z(BEFORE)}
-
-
-@pytest.mark.parametrize("text", ["", "[]", "{}", '{"versions": [{"version": "next", "highlights": []}]}', "not json"])
-def test_a_file_that_cannot_be_read_tells_nobody_anything(vault, text):
-    vault.file.write_text(text, encoding="utf-8")
-    whats_new.versions.cache_clear()
-    told = _told(vault, _somebody(vault))
-    assert (told["items"], told["new"], told["dot"], told["card"]) == ({}, [], False, None)
-
-
-def test_a_vault_that_does_not_know_its_version_has_no_whats_new(vault):
-    _run(vault, "unknown")
-    ada = _somebody(vault)
-    assert _told(vault, ada) is None
-    assert _refused(400, _say, vault, ada, seen="0.42.0")
-
-
-# --------------------------------------------------------------------------- what is kept
 @pytest.mark.parametrize("offered", ["public_receivers_enabled", "public_file_links_enabled"])
 def test_links_are_told_of_to_whoever_may_make_one(vault, offered):
     """As the page's own button has it: the kind is on, the account includes public links, and a tag lets them."""
@@ -491,6 +491,59 @@ def test_vault_groups_are_told_of_to_whoever_has_or_may_have_another_vault_than_
     assert [state(make=NO), state(most=1, counted=True)] == [ON, ON], "one that somebody shares with them will do"
 
 
+def test_a_feature_whose_state_cannot_be_read_is_not_told_of(vault):
+    def broken():
+        raise RuntimeError("no answer")
+    vault.set(profile_photo_settings, "enabled", broken)
+    boss = _somebody(vault, role=m.RoleEnum.ADMIN)
+    told = _told(vault, boss)
+    assert "photo" not in told["items"]["0.41.0"] + told["off"] and "plain" in told["items"]["0.41.0"]
+
+
+# --------------------------------------------------------------------------- who
+
+def test_a_temporary_credential_and_somebody_from_outside_have_no_whats_new(vault):
+    ada = _somebody(vault)
+    assert _told(vault, ada, temporary=True) is None
+    assert "temporary" in _refused(403, _say, vault, ada, temporary=True, seen="0.42.0")
+    vault.set(rooms, "is_external", lambda user: True)
+    assert _told(vault, ada) is None
+    assert "people of this vault" in _refused(403, _say, vault, ada, seen="0.42.0")
+    assert _stored(vault, ada) == {TOUR: _z(BEFORE)}
+
+
+def test_what_is_told_names_nobody(vault):
+    ada = _somebody(vault, "ada-lovelace")
+    assert "ada-lovelace" not in json.dumps(_told(vault, ada))
+    assert set(_told(vault, ada)) == {"version", "since", "items", "off", "new", "first", "dot", "card"}
+
+
+def test_the_preferences_are_answered_whatever_happens_to_whats_new(vault):
+    ada = _somebody(vault, preferences={"theme": "dark", TOUR: _z(BEFORE)})
+
+    def broken(*a, **k):
+        raise RuntimeError("no")
+    vault.set(whats_new, "for_person", broken)
+    answer = _call(vault, ada, lambda u, db: run_coroutine(api.get_my_preferences(current_user=u, db=db)))
+    assert answer == {"theme": "dark", TOUR: _z(BEFORE)}
+
+
+@pytest.mark.parametrize("text", ["", "[]", "{}", '{"versions": [{"version": "next", "highlights": []}]}', "not json"])
+def test_a_file_that_cannot_be_read_tells_nobody_anything(vault, text):
+    vault.file.write_text(text, encoding="utf-8")
+    whats_new.versions.cache_clear()
+    told = _told(vault, _somebody(vault))
+    assert (told["items"], told["new"], told["dot"], told["card"]) == ({}, [], False, None)
+
+
+def test_a_vault_that_does_not_know_its_version_has_no_whats_new(vault):
+    _run(vault, "unknown")
+    ada = _somebody(vault)
+    assert _told(vault, ada) is None
+    assert _refused(400, _say, vault, ada, seen="0.42.0")
+
+
+# --------------------------------------------------------------------------- what is kept
 
 def test_only_a_version_this_vault_knows_is_kept_and_none_later_than_its_own(vault):
     ada = _somebody(vault)
@@ -548,7 +601,7 @@ def test_a_row_another_request_made_meanwhile_keeps_what_it_holds(vault):
 def test_put_cannot_set_them_and_keeps_them_and_only_a_version_is_read(vault):
     ada = _somebody(vault)
     _say(vault, ada, seen="0.41.0")
-    for key in (whats_new.SEEN, whats_new.DISMISSED):
+    for key in (whats_new.SEEN, whats_new.SEEN_AS_ADMINISTRATOR, whats_new.DISMISSED):
         assert key not in api.PreferencesUpdate.model_fields
         assert api._sanitize_preferences({key: "0.41.0"}) == {key: "0.41.0"}
         for bad in ("0.41", "latest", "0.41.0<b>", 41, None, True):

@@ -1,10 +1,12 @@
 """What a person has seen of What's new (app/core/whats_new.py).
 
     POST /users/me/whats-new   {"seen": "0.41.0"}: What's new was opened at this version, so the dot and the card go.
+                               While administrator power applies, it was opened with the administrators' highlights in
+                               it, which is kept beside it.
                                {"dismissed": "0.41.0"}: the dashboard's card was put away, and the dot stays.
 
-What is new is told with GET /users/me/preferences (``whats_new``), and the two versions are kept there with the
-account's display preferences, so another browser of theirs knows them too. A version is kept only when this vault knows
+What is new is told with GET /users/me/preferences (``whats_new``), and the versions are kept there with the account's
+display preferences, so another browser of theirs knows them too. A version is kept only when this vault knows
 it and it is not later than the vault's own, and a later one already kept stays: of two tabs, the later version wins.
 A preference like the look of the page, not a change to the vault, so not audited.
 """
@@ -19,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app.api.managed_settings_router import limit_statements
 from app.api.user_management_api import get_current_user
-from app.core import whats_new
+from app.core import admin_power, whats_new
 from app.core.database import get_db
 from app.core.models import User, UserPreference
 
@@ -53,6 +55,8 @@ def keep_whats_new(what: WhatsNewSeen, current_user: User = Depends(get_current_
         raise HTTPException(status_code=403, detail=why)
     given = {key: version for key, version in ((whats_new.SEEN, what.seen), (whats_new.DISMISSED, what.dismissed))
              if version is not None}
+    if what.seen is not None and admin_power.acts_as_interactive_admin(current_user):
+        given[whats_new.SEEN_AS_ADMINISTRATOR] = what.seen
     if not given:
         raise HTTPException(status_code=400, detail="Say which version was seen or dismissed.")
     if not all(whats_new.writable(version) for version in given.values()):

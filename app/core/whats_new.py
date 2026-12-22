@@ -15,8 +15,10 @@ feature this person cannot use here is left out, except that an administrator is
 the page marks it "Off on this vault". On a personal deployment (app/core/deployment_profile.py) what is off does not
 exist, so there it is left out for administrators too. A feature whose state cannot be read counts as not there.
 
-**What is new.** The versions after the one the person last opened What's new at (``SEEN``), up to the running one.
-Without that record:
+**What is new.** The versions after the one the person last opened What's new at (``SEEN``), up to the running one. The
+administrators' highlights go by a record of their own (``SEEN_AS_ADMINISTRATOR``), written only while administrator
+power applies: whoever looked at the web app's address first, where the administration on demand has its own, is told of
+them once it is open, and so is somebody made an administrator after they looked. Without that record:
 - an account made at or after the first start of a version has seen everything up to it (``FIRST_STARTS``: when each
   version first started on this vault), so a new account, which gets the welcome tour, is told of nothing;
 - nobody gets both: while the welcome tour is still to open for an account it is told of nothing, and one that closed
@@ -27,8 +29,9 @@ Without that record:
 **The switch** ``tell_whats_new`` (general settings, on): off, nobody gets the dot in the menu or the card on the
 dashboard. The menu's entry stays.
 
-The record is two display preferences, ``SEEN`` and ``DISMISSED`` (the version whose card was put away), written only
-by POST /users/me/whats-new (app/api/whats_new_router.py). An earlier release does not read them.
+The record is three display preferences, ``SEEN``, ``SEEN_AS_ADMINISTRATOR`` and ``DISMISSED`` (the version whose card
+was put away), written only by POST /users/me/whats-new (app/api/whats_new_router.py). An earlier release does not read
+them, and drops them when the person changes a preference there.
 """
 from __future__ import annotations
 
@@ -48,6 +51,7 @@ FILE = Path(__file__).resolve().parents[2] / "static" / "whats-new.json"
 
 FIRST = "0.41.0"                            # the first version that keeps what a person has seen
 SEEN = "whats_new_seen"                     # in the display preferences: the version What's new was last opened at
+SEEN_AS_ADMINISTRATOR = "whats_new_seen_as_administrator"    # the same, with the administrators' highlights in it
 DISMISSED = "whats_new_dismissed"           # and the one whose card was dismissed
 TOUR_CLOSED = "welcome_tour_seen_at"        # beside them: when the welcome tour was first closed
 VERSION_SHAPE = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
@@ -218,6 +222,7 @@ def _has_another_vault(db, user) -> bool:
 
 
 def _sftp(db, user, blob):
+    """SFTP, for somebody whose own is on: with it off their keys open nothing."""
     from app.core import deployment_profile, sftp_versions
     if deployment_profile.sftp_closed():
         return ABSENT
@@ -226,7 +231,6 @@ def _sftp(db, user, blob):
     return ON if user.sftp_enabled else ABSENT
 
 
-    """SFTP, for somebody whose own is on: with it off their keys open nothing."""
 def _on_demand(db, user, blob):
     from app.core import surfaces
     return _on(surfaces.deployment_mode() == surfaces.ON_DEMAND)
@@ -266,7 +270,11 @@ def _shown(highlight: dict, admin: bool, state: Callable[[str], str]) -> Optiona
 
 def record_first_start(db) -> None:
     """Keep when the running version first started on this vault. Called at the start, before the first administrator
-    is made, by the one process that does the start's work. Commits."""
+    is made, by the one process that does the start's work. Commits.
+
+    The time is what the host's clock said then, and is not corrected later. Where that clock was wrong, an account made
+    around the update can be told of the version it began on, or not be told of one that came after it. Nothing else
+    reads it."""
     from app.core import settings_store
     current = running()
     if current is None:
@@ -315,13 +323,19 @@ def _tour_due(preferences: dict) -> bool:
     return not preferences.get(TOUR_CLOSED) and not on_demand
 
 
-def last_visit(db, user, preferences: dict, current: str) -> Optional[str]:
+def last_visit(db, user, preferences: dict, current: str, record: str = SEEN) -> Optional[str]:
     """The version ``user`` last opened What's new at, or counts as having seen; None for somebody who was here before
-    the record began."""
-    seen = preferences.get(SEEN)
+    the record began. ``record``: SEEN, or SEEN_AS_ADMINISTRATOR for the administrators' highlights."""
+    seen = preferences.get(record)
     if registry.parse_version(seen) is not None:
         return seen
     return current if _tour_due(preferences) else _began_on(db, user, preferences, current)
+
+
+def _new_after(version: str, since: Optional[str]) -> bool:
+    """Whether ``version`` is new to somebody whose last visit was at ``since`` (None: before the record began)."""
+    asked = registry.parse_version(version)
+    return asked > registry.parse_version(since) if since else asked >= registry.parse_version(FIRST)
 
 
 # --------------------------------------------------------------------------- the answer
@@ -343,7 +357,9 @@ def for_person(db, user, preferences: dict) -> Optional[dict]:
     ``since``    the version of their last visit, or null when they were here before that was kept
     ``items``    per version, newest first, the ids of the highlights they are shown; versions without any left out
     ``off``      those of the ids that are off on this vault (administrators only)
-    ``new``      the versions that are new to them
+    ``new``      the versions that hold something new to them
+    ``first``    null, or the highlight of the newest of those at which the new ones start, where some before it are not
+                 new to them
     ``dot``      whether the menu says so
     ``card``     null, or what the dashboard's card names: {words, more}
     """
@@ -356,29 +372,35 @@ def for_person(db, user, preferences: dict) -> Optional[dict]:
     admin = acts_as_interactive_admin(user)
     state = functools.lru_cache(maxsize=None)(lambda name: feature_state(name, db, user, blob))
     now = registry.parse_version(current)
-    items, off, words = {}, [], {}
-    for version in versions():
-        if registry.parse_version(version["version"]) > now:
-            continue                        # the file may name a version that is still being prepared
-        mine = [(h, _shown(h, admin, state)) for h in version["highlights"]]
-        mine = [(h, how) for h, how in mine if how]
-        if mine:
-            items[version["version"]] = [h["id"] for h, _how in mine]
-            # What is off here has no place on the card, which cannot mark it as off.
-            words[version["version"]] = [h["short"] for h, how in mine if how == ON]
-            off += [h["id"] for h, how in mine if how == OFF]
     since = last_visit(db, user, preferences, current)
-    after = registry.parse_version(since)
-    new = [v for v in items
-           if (registry.parse_version(v) > after if after else
-               registry.parse_version(v) >= registry.parse_version(FIRST))]
+    theirs = last_visit(db, user, preferences, current, SEEN_AS_ADMINISTRATOR) if admin else None
+    items, off, news = {}, [], {}
+    for version in versions():
+        number = version["version"]
+        if registry.parse_version(number) > now:
+            continue                        # the file may name a version that is still being prepared
+        mine = [(h, how) for h, how in ((h, _shown(h, admin, state)) for h in version["highlights"]) if how]
+        if mine:
+            items[number] = [h["id"] for h, _how in mine]
+            off += [h["id"] for h, how in mine if how == OFF]
+            news[number] = [(h, how) for h, how in mine
+                            if _new_after(number, since if h["for"] == EVERYONE else theirs)]
+    new = [number for number, fresh in news.items() if fresh]
     tell = bool(new) and told(blob)
-    put_away = registry.parse_version(preferences.get(DISMISSED))
-    card = None
-    if tell and words[new[0]] and not (put_away and put_away >= registry.parse_version(new[0])):
-        first = words[new[0]]
-        card = {"words": first[:CARD_WORDS], "more": len(first) > CARD_WORDS}
-    return {"version": current, "since": since, "items": items, "off": off, "new": new, "dot": tell, "card": card}
+    card = first = None
+    if new:
+        # What is off here has no place on the card, which cannot mark it as off.
+        words = [h["short"] for h, how in news[new[0]] if how == ON]
+        start = news[new[0]][0][0]["id"]
+        first = start if start != items[new[0]][0] else None
+        put_away = registry.parse_version(preferences.get(DISMISSED))
+        if tell and words and not (put_away and put_away >= registry.parse_version(new[0])):
+            card = {"words": words[:CARD_WORDS], "more": len(words) > CARD_WORDS}
+    if any(h["for"] != EVERYONE for number in new for h, _how in news[number]):
+        # The administrators' highlights among them go by a visit of their own: the earlier of the two.
+        since = min(since, theirs, key=registry.parse_version) if since and theirs else None
+    return {"version": current, "since": since, "items": items, "off": off, "new": new, "first": first, "dot": tell,
+            "card": card}
 
 
 def beside_preferences(db, user, preferences: dict) -> dict:

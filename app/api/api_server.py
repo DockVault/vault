@@ -13976,13 +13976,15 @@ _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size",
 # POST /settings/catalogue/seen, app/api/settings_catalogue_router.py), when the account first closed the web
 # app's welcome tour (written only by POST /users/me/welcome-tour/seen, below), whether the person's notices
 # on phones and computers leave names out (written only by PUT /push/settings, app/api/push_router.py, which
-# refuses what notices refuse), and the versions whose What's new was opened and whose card was dismissed (written only
-# by POST /users/me/whats-new, app/api/whats_new_router.py). PUT /users/me/preferences sets none of them.
+# refuses what notices refuse), and the versions whose What's new was opened, also with the administrators' highlights in
+# it, and whose card was dismissed (written only by POST /users/me/whats-new, app/api/whats_new_router.py).
+# PUT /users/me/preferences sets none of them.
 WELCOME_TOUR_SEEN = "welcome_tour_seen_at"
 _PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}"),
                   WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"),
                   "push_hide_names": re.compile(r"on|off"),
-                  whats_new.SEEN: whats_new.VERSION_SHAPE, whats_new.DISMISSED: whats_new.VERSION_SHAPE}
+                  whats_new.SEEN: whats_new.VERSION_SHAPE, whats_new.DISMISSED: whats_new.VERSION_SHAPE,
+                  whats_new.SEEN_AS_ADMINISTRATOR: whats_new.VERSION_SHAPE}
 
 
 def _tables_preference_ok(value) -> bool:
