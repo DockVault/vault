@@ -996,6 +996,7 @@ function showPrompt(message, title = 'Enter value', options = {}) {
         inputEl.setAttribute('spellcheck', password ? 'false' : 'true');
         inputEl.placeholder = placeholder || '';
         inputEl.value = defaultValue || '';
+        confirmBtn.textContent = 'Confirm';     // not the word of the question before ("Delete", "Leave")
         confirmBtn.disabled = false;
 
         modal.classList.add('active');

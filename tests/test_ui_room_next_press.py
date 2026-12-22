@@ -308,7 +308,8 @@ def test_the_refusal_of_a_pick_given_up_changes_nothing(page: Page, people, erro
 # --------------------------------------------------------------------------- a question names its room
 
 def test_every_question_names_its_room_or_channel(page: Page, people, errors):  # noqa: F811
-    """Mutation: the name taken out of any of them: caught there."""
+    """Mutations: the name taken out of any of them; a question for a text with the button of the one before it
+    ("Leave" under "Add someone", showPrompt): caught there."""
     ada, bob_u, room = _admin_of(people, "Teal deal")
     _cy, cy_u = people("cy")
     _add(ada, room, cy_u)
@@ -323,13 +324,15 @@ def test_every_question_names_its_room_or_channel(page: Page, people, errors):  
     page.locator(".rooms-channel-item", has_text="Plans").click()
     expect(page.locator(TITLE)).to_have_text("Plans")
 
-    def asks(words):
+    def asks(words, button=None):
         dialog = page.locator(".modal.active, #confirm-modal.active").first
         expect(dialog).to_be_visible(timeout=8000)
         page.wait_for_timeout(150)
         text = dialog.inner_text()
         for word in words:
             assert word in text, (word, text)
+        if button:
+            expect(dialog.locator(".modal-footer .btn-primary")).to_have_text(button)
         page.keyboard.press("Escape")
         expect(dialog).to_be_hidden()
 
@@ -342,16 +345,16 @@ def test_every_question_names_its_room_or_channel(page: Page, people, errors):  
         asks(words)
     _tab(page, "People")
     page.get_by_role("button", name="Add someone from this vault").click()
-    asks(["Teal deal"])
+    asks(["Teal deal"], "Confirm")
     page.get_by_role("button", name=f"Remove {cy_u['_username']}").click()
-    asks([cy_u["_username"], "Teal deal"])
+    asks([cy_u["_username"], "Teal deal"], "Remove")
     page.locator(ROW, has_text=eve_u["_username"]).get_by_label("Overseer").click()
     asks([eve_u["_username"], "Teal deal"])
     page.get_by_role("button", name="Leave the room").click()
-    asks(['Leave "Teal deal"?'])
+    asks(['Leave "Teal deal"?'], "Leave")
     _tab(page, "Files")
     page.get_by_role("button", name="New room vault").click()
-    asks(["Teal deal"])
+    asks(["Teal deal"], "Confirm")
     _tab(page, "Settings")
     page.get_by_label("Domain or address to let in").fill("gmail.com")
     page.get_by_role("button", name="Let in", exact=True).click()
