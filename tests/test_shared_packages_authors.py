@@ -188,5 +188,7 @@ def test_every_file_the_packages_take_from_is_asked_about():
     assert {file for file in files if not any(
         file == one or one.endswith("/") and file.startswith(one) for one in packaged)} == set()
     build = (ROOT / "packages" / "crypto" / "build.mjs").read_text(encoding="utf-8")
-    scripts = {f"static/js/{name}" for name in re.findall(r"\b[a-z_]+\.js\b", build)} - {"static/js/index.js"}
-    assert len(scripts) == 5 and scripts <= set(packaged)
+    scripts = {f"static/js/{name}" for name in re.findall(r"(?<![\w-])[a-z_]+\.js\b", build)} - {"static/js/index.js"}
+    library = "static/js/vendor/noble/noble-pq.js"
+    assert "'noble-pq.js'" in build and (ROOT / library).is_file()
+    assert len(scripts) == 5 and scripts | {library} <= set(packaged)

@@ -30,6 +30,7 @@ export const PACKAGED = [
     'static/js/ecc_crypto.js',
     'static/js/zk_key_checks.js',
     'static/js/zk_passphrase.js',
+    'static/js/vendor/noble/noble-pq.js',
     'docs/crypto-suites.json',
     'app/api/',
     'app/routers/',

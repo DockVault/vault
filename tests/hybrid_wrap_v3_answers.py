@@ -76,6 +76,7 @@ KEYS = {
 WITHOUT = {
     "a library that does not arrive": "CRYPTO_UNAVAILABLE @ provider.load",
     "a library that answers wrongly": "CRYPTO_UNAVAILABLE @ provider.selfTest",
+    "no BigInt": "CRYPTO_UNAVAILABLE @ bigint",
     "no platform crypto": "CRYPTO_UNAVAILABLE @ subtle",
 }
 NO_LIBRARY = "CRYPTO_UNAVAILABLE @ provider.load"

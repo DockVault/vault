@@ -31,6 +31,7 @@ from app.core import crypto_stores as st  # noqa: E402
 from app.core import crypto_suites as cs  # noqa: E402
 from app.core import host_operator  # noqa: E402
 from app.core.crypto_providers import PycaKdf, ProviderSet  # noqa: E402
+from test_crypto_policy import _registry_without_post_quantum  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -214,8 +215,9 @@ def test_per_kind_every_suite_is_listed_and_counted_over_its_stores(database):
 
 
 def test_every_version_3_wrap_is_listed_and_none_is_counted_where_only_version_2_wraps_are_stored(database):
-    """A wrap counted here would be a version-2 row read as a hybrid one."""
-    answer = _answer(database(seed(Seeds())))
+    """A wrap counted here would be a version-2 row read as a hybrid one. The rows are what a build wrote that did not
+    have the version-3 wraps yet."""
+    answer = _answer(database(seed(Seeds(_registry_without_post_quantum()))))
     kinds = {k["kind"]: {x["suite"]: x["count"] for x in k["suites"]} for k in answer["kinds"]}
     version_3 = [s for s in REG.suites if s.kind.startswith("wrap-") and s.key_suite == "dv-key-mlkem1024-p384-cg"]
     assert len(version_3) == 5

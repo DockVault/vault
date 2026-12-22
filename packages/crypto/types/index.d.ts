@@ -177,8 +177,6 @@ export class ECCCryptoLibrary {
     openWrapV3(kind: 'linktoken', wrapped: Base64, options: OpenWrapV3Options): Promise<string>;
     openWrapV3(kind: 'teampriv', wrapped: Base64, options: OpenWrapV3Options):
         Promise<{ classicalPrivateKey: CryptoKey; hybridPrivateKey: HybridPrivateKey }>;
-    /** The 32-byte seed of a new hybrid key, for its owner's private-key envelope. Overwrite it once it is stored. */
-    newHybridSeed(): Promise<Uint8Array>;
     /** A copy of a hybrid public key that has the form of one. Rejects with KEY_UNUSABLE otherwise. */
     checkHybridPublicKey(publicKey: Uint8Array): Promise<Uint8Array>;
     /** Writes a wrap for somebody else. It cannot be opened here; for one's own key use sealAndOpenWrapV3. */
@@ -195,6 +193,11 @@ export class ECCCryptoLibrary {
     /** Gives a vault's team keys to one more person: opens and checks one's own wrap, and seals the same keys. */
     shareTeamKeysV3(wrapped: Base64, options: OpenWrapV3Options,
         recipient: { publicKey: Uint8Array; id: string; generation: number }): Promise<SealedWrapV3>;
+    /** Answers the vault's challenge that this device holds a hybrid key it has just registered. */
+    answerPossession(proof: {
+        sealedChallenge: Base64; challengeId: string; expiry: number; personId: string; componentId: string;
+        generation: number; privateKey: HybridPrivateKey;
+    }): Promise<Base64>;
     /** The vault key that both wraps of one epoch gave. Rejects where they differ: use no key of that epoch then. */
     sameVaultKey(keyOfVersion3: CryptoKey, keyOfVersion2: CryptoKey): Promise<CryptoKey>;
 

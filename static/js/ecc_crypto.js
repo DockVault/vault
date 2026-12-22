@@ -350,6 +350,11 @@ class ECCCryptoLibrary {
         if (!c || !c.subtle) {
             throw new CryptoError(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, 'subtle');
         }
+        // Every public point is checked with BigInt (crypto_providers.js), so a browser without it reads no key at
+        // all. It is told so here, before anything is asked of a person or judged.
+        if (typeof BigInt !== 'function') {
+            throw new CryptoError(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, 'bigint');
+        }
         return c.subtle;
     }
 
@@ -1789,7 +1794,7 @@ class ECCCryptoLibrary {
      * The seed of a new hybrid key, 32 random bytes, for its owner's private-key envelope. A seed that gives no key
      * is drawn again. The caller overwrites it once the envelope holds it.
      */
-    async newHybridSeed() {
+    async _newHybridSeed() {
         const kem = this._crypto().hybridKem('key.hybrid');
         const key = await kem.generate(n => this._randomBytes(n));
         try {
@@ -2042,7 +2047,7 @@ class ECCCryptoLibrary {
             this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, 'componentFingerprint');
         }
         const id = parseInt(keySuiteId, 16);
-        return this._fingerprint('dv-fingerprint-sha384',
+        return this._fingerprint('',
             new Uint8Array([id >> 8, id & 0xff]), this._u32(publicKey.length), publicKey);
     }
 
@@ -2063,14 +2068,15 @@ class ECCCryptoLibrary {
             const digits = await this.componentFingerprint(c.keySuiteId, c.publicKey);
             parts.push(Uint8Array.from(digits.match(/../g), pair => parseInt(pair, 16)));
         }
-        const fingerprint = await this._fingerprint('dv-fingerprint-sha384-person',
+        const fingerprint = await this._fingerprint('-person',
             new Uint8Array([parts.length]), ...parts);
         return { fingerprint, shown: fingerprint.slice(0, 40).match(/.{4}/g).join(' ') };
     }
 
-    /** SHA-384 over a label with its length, then the parts; in hex digits. @private */
-    async _fingerprint(label, ...parts) {
-        const name = new TextEncoder().encode(label);
+    /** SHA-384 over a label with its length, then the parts; in hex digits. The label is the suite's name and what
+     *  this fingerprint adds to it. @private */
+    async _fingerprint(added, ...parts) {
+        const name = new TextEncoder().encode(this._crypto().suiteName('fingerprint.sha384') + added);
         const digest = await this._crypto().hash('fingerprint.sha384').digest(
             this._concatBytes([new Uint8Array([name.length]), name, ...parts]));
         return this._hex(new Uint8Array(digest));
@@ -4819,7 +4825,6 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
 
     // The hybrid key type and the wraps of version 3. The reader answers each step itself. A writer that fails has
     // made no wrap, so its answer is never one about a wrap.
-    newHybridSeed: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     checkHybridPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     sealWrapV3: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     sealAndOpenWrapV3: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,

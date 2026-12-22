@@ -568,6 +568,50 @@ def test_the_page_unlocks_a_version_2_envelope_with_the_registered_key():
     assert out["key"] == "private ECDH false" and out["tasksAsked"] == ["unlock"], out
 
 
+@pytest.mark.parametrize("op", ["unlock", "change", "export", "restore", "set up"])
+@pytest.mark.parametrize("too_old", [True, False])
+def test_a_browser_without_bigint_is_told_so_before_anything_is_asked_of_the_person(op, too_old):
+    """Every public point is checked with BigInt, so such a browser opens no key: never a wrong passphrase or a
+    broken vault, and no passphrase typed for nothing. With BigInt the same run gets to its first question.
+
+    (mutations: leave the check out of `_subtle()`, or out of `eccLib()`; make the library after the questions in
+    zkRegisterNewKeypair -> red.)"""
+    node = shutil.which("node")
+    assert node, "Node is required"
+    app = APP_JS.read_text(encoding="utf-8")
+    own = "const real = new ECCCryptoLibrary();\nconst eccLib = () => real;\n"
+    first, rest = PAGE_HARNESS.split(own)
+    rest = rest[rest.index("let _zkUnlockInFlight"):].replace(
+        "answer('prompt', INPUT.passphrase)", "answer('prompt', null)")
+    run = {"unlock": "_zkUnlockOnce()", "change": "zkChangePassphrase()", "export": "zkExportRecoveryKey()",
+           "restore": "zkRestoreFromRecoveryKey(INPUT.kit)", "set up": "zkRegisterNewKeypair()"}[op]
+    script = (first + "const asked = []; let _eccLib = null; const loadPqLibrary = null;\n" + rest
+              + "const showConfirm = answer('confirm', true);\n"
+              + "".join(_function(app, n) for n in ("eccLib", "zkRegisterNewKeypair", *PAGE_FUNCTIONS))
+              + ("globalThis.BigInt = undefined;\n" if too_old else "") + f"""
+{run}.then(() => 'done', e => e.code ? e.code + ' @ ' + e.operation : e.message)
+  .then(got => console.log(JSON.stringify([got, asked])));
+""")
+    fixture = _v1()
+    envelope = json.dumps(fixture["expected"]["envelope"])
+    public = {"has_keypair": True, "user_id": "u", "fingerprint": "f",
+              "public_key": _scalar_key(fixture).public_key().public_bytes(
+                  serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()}
+    kit = json.dumps({"type": "dockvault-zk-recovery-key", "version": 1, "user_id": "u", "fingerprint": "f",
+                      "public_key": public["public_key"], "recovery": json.loads(envelope)})
+    request = {"module": str(CRYPTO_JS), "envelope": envelope, "kit": kit, "public": public, "passphrase": "x"}
+    done = subprocess.run([node, "-"], input=script.replace("__INPUT__", json.dumps(request)), capture_output=True,
+                          text=True, encoding="utf-8", timeout=60, cwd=str(ROOT))
+    assert done.returncode == 0, done.stdout + done.stderr
+    got, asked = json.loads(done.stdout.strip().splitlines()[-1])
+    questions = [one for one in asked if one in ("prompt", "confirm")]
+    if not too_old:
+        assert questions and got in ("Unlock cancelled.", "Cancelled.", "Setup cancelled."), (got, asked)
+        return
+    assert questions == [], (got, asked)
+    assert got == ("CRYPTO_UNAVAILABLE @ bigint" if op == "set up" else f"CRYPTO_UNAVAILABLE @ {op}"), got
+
+
 def test_the_page_refuses_to_unlock_with_another_accounts_registered_key():
     case = v2._case("minimal")
     out = _page("unlock", envelope=v2._text(case["text"]), public=_registered_public("other"),

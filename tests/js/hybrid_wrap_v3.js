@@ -422,8 +422,8 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         wrong = true;
         out.refused['a library that seals wrongly'] = await attempt();
 
-        const seed = await lib.newHybridSeed();
-        const again = await lib.newHybridSeed();
+        const seed = await lib._newHybridSeed();
+        const again = await lib._newHybridSeed();
         out.seed = [seed.length, toHex(seed) !== toHex(again), await settle(() => lib.hybridKeyFromSeed(seed, null)),
             (await lib.checkHybridPublicKey(recipientPublicKey)).length,
             await settle(() => lib.checkHybridPublicKey(recipientPublicKey.subarray(1)))];
@@ -690,6 +690,15 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             'a library that does not arrive': await open(async () => { throw new Error('offline'); }),
             'a library that answers wrongly': await open(
                 async () => ({ ...noble, sha3_256: () => new Uint8Array(32) })),
+            'no BigInt': await (async () => {
+                const kept = globalThis.BigInt;
+                globalThis.BigInt = undefined;
+                try {
+                    return await open(async () => noble);
+                } finally {
+                    globalThis.BigInt = kept;
+                }
+            })(),
             'no platform crypto': await open(async () => noble, () => {
                 throw Object.assign(new Error('none'),
                     { code: 'CRYPTO_UNAVAILABLE', operation: 'subtle', isCryptoError: true });
@@ -718,17 +727,21 @@ if (typeof require === 'function') {
         { filename: 'noble-pq.js' });
     // The suite of the proof of possession is reserved until the server has its route. Here the page's registry says
     // that it is in use, and nothing else of it is changed.
+    // A built package holds the registry inside it, so there nothing of the proof is asked but in the page's own run.
+    const packaged = Boolean(process.env.DV_BUILT_PACKAGE);
     const suites = require('../../static/js/crypto_suites.js');
     const inUse = s => (s && s.id === '0x0705' && s.status === 'reserved'
         ? Object.freeze({ ...s, status: 'allowed', usable: true }) : s);
-    require.cache[require.resolve('../../static/js/crypto_suites.js')].exports = { ...suites,
-        registry: { ...suites.registry, byName: name => inUse(suites.registry.byName(name)) } };
+    if (!packaged) {
+        require.cache[require.resolve('../../static/js/crypto_suites.js')].exports = { ...suites,
+            registry: { ...suites.registry, byName: name => inUse(suites.registry.byName(name)) } };
+    }
     hybridWrapV3({
         Library: require('../../static/js/ecc_crypto.js'), noble: page.loaded, subtle: webcrypto.subtle,
         vectors: read('hybrid-wrap-v3/hybrid-wrap-v3.json'),
         refusals: read('hybrid-wrap-v3/hybrid-wrap-v3-refusals.json'),
         fingerprints: read('fingerprint-sha384-v1/fingerprint-sha384-v1.json'),
-        registration: { accepted: read('pq-registration-v1/pq-registration-v1.json'),
+        registration: packaged ? null : { accepted: read('pq-registration-v1/pq-registration-v1.json'),
             refusals: read('pq-registration-v1/pq-registration-v1-refusals.json'),
             fresh: process.argv[2] ? JSON.parse(process.argv[2]) : null },
     }).then(out => process.stdout.write(JSON.stringify(out)), (error) => {

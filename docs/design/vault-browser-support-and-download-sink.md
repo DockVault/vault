@@ -26,6 +26,13 @@ calls without a guard, on both the upload and download paths.
 
 Source: [browser-compat-data `api/Blob.json`](https://github.com/mdn/browser-compat-data/blob/main/api/Blob.json).
 
+From 0.41.0 the encryption also needs **`BigInt`**: every public key is checked to lie on its curve before the
+browser's own crypto is given it. It came with Chrome 67, Edge 79, Firefox 68 and Safari 14 (desktop and iOS), so it
+raises no floor above
+([browser-compat-data's entry](https://github.com/mdn/browser-compat-data/blob/main/javascript/builtins/BigInt.json)).
+A browser without it opens no zero-knowledge vault, and is told that the browser is the reason before a passphrase
+is asked for (`CRYPTO_UNAVAILABLE`).
+
 The binding constraint is **iOS 14.5** (April 2021), a release later than desktop Safari 14
 (September 2020). Below that line, a zero-knowledge upload has never worked.
 

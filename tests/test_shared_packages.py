@@ -87,8 +87,10 @@ def test_what_is_published_names_its_version_its_source_and_its_licence(request,
     assert "Copyright The DockVault Authors" in notice
     for licence in sorted((ROOT / "docs" / "third-party" / "noble").glob("LICENSE-*")):
         included = licence.name.replace("LICENSE-noble-", "@noble/")
-        assert (_source(licence).strip() in notice) == (f"from {included} " in _made_of(built)
-                                                        or f", {included} " in _made_of(built)), licence.name
+        # By its heading too: two of them have the same text.
+        named = f"---- {included} ----\n\n{_source(licence).strip()}\n" in notice.replace("\r\n", "\n")
+        assert named == (included in re.findall(r"@noble/[\w-]+", _made_of(built))), licence.name
+        assert named or f"---- {included} ----" not in notice, licence.name
     # Both say where a vulnerability goes: the page bugs names is public.
     assert "/.github/SECURITY.md" in (built / "README.md").read_text(encoding="utf-8")
 
@@ -163,6 +165,7 @@ def test_a_script_that_loads_in_another_way_stops_the_build(node, tmp_path, name
         (tmp_path / part).mkdir(parents=True)
     for script in SCRIPTS:
         shutil.copy(ROOT / "static" / "js" / script, tmp_path / "static" / "js" / script)
+    shutil.copytree(ROOT / "static" / "js" / "vendor" / "noble", tmp_path / "static" / "js" / "vendor" / "noble")
     shutil.copy(ROOT / "VERSION", tmp_path / "VERSION")
     shutil.copy(PACKAGES / "assemble.mjs", tmp_path / "packages" / "assemble.mjs")
     shutil.copytree(PACKAGES / "crypto", tmp_path / "packages" / "crypto", dirs_exist_ok=True,

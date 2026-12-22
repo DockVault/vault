@@ -625,7 +625,7 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
     source = CLIENT.read_text(encoding="utf-8")
     uses = set(seen["selection"]["uses"])
     sites = re.compile(
-        r"this\._crypto\(\)\.(?:kem|hybridKem|kdf|mac|aead|keyWrap|hash)\((?P<call>[^)]*)\)"
+        r"this\._crypto\(\)\.(?:kem|hybridKem|kdf|mac|aead|keyWrap|hash|suiteName)\((?P<call>[^)]*)\)"
         r"|this\.(?:" + "|".join(_USE_FIRST) + r")\((?P<helper>[^,)]*)"
         r"|\b(?:const )?use = (?P<chosen>[^;]*);")
     named, passed_on, calls = set(), 0, 0
@@ -639,8 +639,8 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
             # A literal that is not a use must be one the choice compares against, never one it picks.
             assert all(f"=== '{name}'" in arg for name in literals if name not in uses), site.group(0)
             named.update(chosen)
-        elif arg in ("use", "kdfUse"):
-            # A use given by the caller, or (for a key derivation) one the version-2 table below names.
+        elif arg in ("use", "kdfUse", "wrap.use"):
+            # A use given by the caller, or one the tables below name: a key derivation of version 2, a wrap of 3.
             passed_on += 1
         else:
             assert len(literals) == 1 and arg == f"'{literals[0]}'" and literals[0] in uses, site.group(0)
@@ -660,10 +660,6 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
         named.add(name)
     assert calls > 100 and passed_on > 20
     assert named == uses
-    # Two labels that go into a digest begin with their suite's name: they are bytes both sides hash, no choice.
-    for label in ("'dv-fingerprint-sha384'", "'dv-fingerprint-sha384-person'"):
-        assert source.count(f"this._fingerprint({label},") == 1 == source.count(label), label
-        source = source.replace(label, "")
     for suite in crypto_suites.REGISTRY.suites:
         assert suite.name not in source, suite.name
 

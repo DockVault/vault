@@ -64,7 +64,8 @@ NO_PRIMITIVE = {"parsePrivateEnvelope", "parseRecoveryKitFile", "refuseNewerCont
 # Operations that came after the capture and have frozen vectors of their own, held by the harness named.
 HELD_BY_VECTORS = {
     "hybrid_wrap_v3.js": {"hybridKeyFromSeed", "hybridPublicKey", "forgetHybridKey", "openWrapV3", "sameVaultKey",
-                          "componentFingerprint", "personFingerprint"},
+                          "componentFingerprint", "personFingerprint", "checkHybridPublicKey", "sealWrapV3",
+                          "sealAndOpenWrapV3", "shareTeamKeysV3", "answerPossession"},
 }
 
 # The harness's fixed inputs, restated here so the frozen answers can be checked against them.

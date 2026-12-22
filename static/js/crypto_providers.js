@@ -337,8 +337,8 @@ const CryptoProviders = (() => {
         if (bytes.length !== curve.point || bytes[0] !== 0x04) {
             throw new TypeError(`a ${curve.namedCurve} point is ${curve.point} bytes, uncompressed`);
         }
-        // BigInt is called here, never written as a literal: a browser without it then loses this family alone, and
-        // does not fail to read the file.
+        // BigInt is called here, never written as a literal: a browser without it can still read this file, and its
+        // person is told that the browser is too old (_subtle() in ecc_crypto.js) instead of finding a broken page.
         const number = digits => BigInt(`0x${digits}`);
         const coordinate = from => number(Array.from(bytes.subarray(from, from + curve.coordinate),
             byte => byte.toString(16).padStart(2, '0')).join(''));
@@ -1224,6 +1224,8 @@ const CryptoProviders = (() => {
         }
 
         const set = {
+            // The name of the suite a use has, for a digest whose label is that name.
+            suiteName: use => useOf(use).suite.name,
             kem: use => bound(use, 'kem', keySuiteFor(use), p => p.suites()),
             hybridKem: use => bound(use, 'kem-hybrid', keySuiteFor(use), p => p.suites()),
             kdf: use => bound(use, 'kdf', algorithmFor(use, 'kdf'), p => p.algorithms()),

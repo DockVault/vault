@@ -15,7 +15,7 @@ LIBRARY = re.compile(r"/static/js/vendor/noble/noble-pq\.js")
 USE = """async () => {
     const lib = eccLib();
     try {
-        const seed = await lib.newHybridSeed();
+        const seed = await lib._newHybridSeed();
         const mine = await lib.hybridKeyFromSeed(seed, null);
         const id = '6f1b2c3d-0000-4000-8000-000000000001';
         const context = { subjectType: 'vault', subjectId: id, recipientType: 'user', recipientId: id,

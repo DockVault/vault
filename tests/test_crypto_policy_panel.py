@@ -34,6 +34,7 @@ from app.core.config import Settings  # noqa: E402
 from app.core.models import (AuditArchiveBlock, AuditLog, AuditSeal, ManagedSetting,  # noqa: E402
                              ManagedSettingChange, OtpCode, RoleEnum, SecondFactorAction, SecondFactorEnrollment,
                              SecondFactorRecoveryCode, SystemSetting, User)
+from test_crypto_policy import _registry_without_post_quantum  # noqa: E402
 from test_managed_settings_routes import _REAL_STEP_UP, chain, env, quiet  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
@@ -237,16 +238,24 @@ def test_the_page_lists_each_with_its_floor_and_where_it_is_set(panel):
                                                                               cp.KDF_COST_MAX)
     assert (rows[cp.PROFILE]["source"], rows[cp.PROFILE]["locked"]) == (reg.SOURCE_LOCKED, True)
     assert all(row["env"] == key.upper() for key, row in rows.items())
-    # Every row says whether the panel can change it now: only the post-quantum switch cannot, while no
-    # post-quantum wrap level is usable, and the page shows it read-only with that reason.
+    # Every row says whether the panel can change it now, and in this build it can change each of them. The
+    # post-quantum switch still says that it is recorded only, for as long as nothing reads the policy.
     assert all("unavailable" in row for row in out["settings"])
-    assert {key: row["unavailable"] for key, row in rows.items() if row["unavailable"]} == {
+    assert [key for key, row in rows.items() if row["unavailable"]] == []
+    assert cp.IN_EFFECT or cp._LATER in rows[PQ]["help"]
+
+
+def test_without_a_usable_post_quantum_level_the_page_shows_the_switch_read_only_with_the_reason(panel, monkeypatch):
+    monkeypatch.setattr(cp, "REGISTRY", _registry_without_post_quantum())
+    out = routes.get_managed_settings(current_user=panel.admin, db=panel.db)
+    assert {row["key"]: row["unavailable"] for row in out["settings"] if row["unavailable"]} == {
         PQ: cp.require_pq_unavailable()}
 
 
-def test_the_switch_shown_read_only_is_still_refused_by_the_route(panel):
+def test_the_switch_shown_read_only_is_still_refused_by_the_route(panel, monkeypatch):
     """The page draws it without a field, but a save sent to the route anyway is refused as before, and nothing
     is written."""
+    monkeypatch.setattr(cp, "REGISTRY", _registry_without_post_quantum())
     [row] = reg.describe([PQ])
     assert row["unavailable"]
     refused = _refused(panel, PQ, True, receipt=_receipt(panel))

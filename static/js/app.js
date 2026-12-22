@@ -17811,8 +17811,11 @@ function eccLib() {
         if (typeof ECCCryptoLibrary === 'undefined') {
             throw new Error('Encryption library failed to load — reload the page.');
         }
-        _eccLib = new ECCCryptoLibrary();
-        _eccLib.pqLoader = loadPqLibrary;
+        // A page whose browser cannot encrypt here is told so (CRYPTO_UNAVAILABLE) before it asks for a passphrase.
+        const lib = new ECCCryptoLibrary();
+        lib._subtle();
+        lib.pqLoader = loadPqLibrary;
+        _eccLib = lib;
     }
     return _eccLib;
 }
@@ -18287,6 +18290,7 @@ async function zkRegisterNewKeypair() {
     // never registered with their session, nor kept (see _zkSignOuts). Its derivation takes from a fraction of a
     // second to several seconds.
     const step = _zkSteps();
+    const lib = eccLib();      // before the first question: a browser that cannot encrypt here says so now
     // Prominent, acknowledged warning: the ZK passphrase is the ONLY key to the
     // user's zero-knowledge vaults, is never sent to the server, and cannot be reset or
     // recovered by anyone. Make the user ACTIVELY acknowledge irrecoverability (a dedicated
@@ -18311,7 +18315,6 @@ async function zkRegisterNewKeypair() {
     if (confirm === null) throw new Error('Setup cancelled.');
     if (confirm !== pass) throw new Error('Passphrases do not match.');
 
-    const lib = eccLib();
     const kp = await step(() => lib.generateKeypair());
     const publicPem = await step(() => lib.exportPublicKeyPEM(kp.publicKey));
     const privatePem = await step(() => lib.exportPrivateKeyPEM(kp.privateKey));
