@@ -518,6 +518,8 @@
 .epc-badge-system { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); }
 .epc-badge-inuse { background: var(--surface-3); color: var(--text-secondary); }
 .epc-badge-default { background: color-mix(in srgb, var(--success, #16a34a) 18%, transparent); color: var(--success, #16a34a); }
+.epc-badge-notsent { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning-strong, var(--warning)); white-space: nowrap; }
+.email-not-sent { font-size: var(--text-sm); color: var(--warning-strong, var(--warning)); margin: 4px 0; overflow-wrap: anywhere; }
 
 /* The editor card must let the dynamic-action dropdown escape (it otherwise clips against the card's
    `overflow:hidden`); the ID beats `.card`. */

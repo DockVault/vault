@@ -6,7 +6,12 @@ whoever runs it signs in as them. So a save and a binding refuse such a message,
 administrator, and one stored before that is not sent: the built-in wording is, and the Email page's list says so.
 """
 import json
+import os
+import re
+import shutil
+import subprocess
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -286,6 +291,50 @@ def test_the_list_knows_the_vaults_own_name(team, monkeypatch):  # noqa: F811
     assert mark() == email_sanitize.NOT_SENT
     status, answer = _call(w, team.root, "PUT", f"/email/templates/{row}", ours)
     assert (status, answer["detail"]) == (400, email_sanitize.SECRET_MISPLACED), "and it cannot be saved like that"
+
+
+APP = (Path(__file__).resolve().parents[1] / "static" / "js" / "app.js").read_text(encoding="utf-8")
+PAGE = r"""
+class El {
+    constructor(tag) { this.tagName = tag; this.children = []; this.className = ''; this.dataset = {}; this.text = ''; }
+    appendChild(n) { this.children.push(n); return n; }
+    setAttribute() {}
+    addEventListener() {}
+    set textContent(v) { this.text = String(v); this.children = []; }
+    get textContent() { return this.text + this.children.map(c => c.textContent).join(' '); }
+    set innerHTML(v) { throw new Error('innerHTML'); }
+    all(cls) { return this.children.flatMap(c => [...(c.className.split(' ').includes(cls) ? [c.textContent] : []),
+                                                  ...(c.all ? c.all(cls) : [])]); }
+}
+const document = { createElement: (tag) => new El(tag), createTextNode: (v) => ({ className: '', textContent: v }) };
+const openTemplateEditor = () => {}, openSendModal = () => {}, deleteTemplate = () => {}, openTestModal = () => {};
+const saveAction = () => {};
+"""
+
+
+def _page_function(name):
+    start = re.search(r"\nfunction " + re.escape(name) + r"\(", APP).start() + 1
+    return APP[start:APP.index("\n}\n", start) + 3]
+
+
+def test_the_page_shows_the_mark_on_the_card_and_at_the_email_that_uses_it():
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    code = PAGE + "".join(_page_function(name) for name in (
+        "emailNotSentLine", "buildEmailTemplateCard", "_earNotifyLabel", "buildActionRow")) + r"""
+const bad = { id: 'b', name: 'Ours', not_sent: 'Because <b>so</b>.' };
+const good = { id: 'g', name: 'Theirs', not_sent: null };
+const seen = (el) => [el.all('epc-badge-notsent'), el.all('email-not-sent')];
+const row = (template_id, category) =>
+    seen(buildActionRow({ key: 'k', name: 'n', category, template_id }, [bad, good]));
+console.log(JSON.stringify([seen(buildEmailTemplateCard(bad)), seen(buildEmailTemplateCard(good)),
+                            row('b', 'system'), row('g', 'system'), row(null, 'system'), row('b', 'locked')]));
+"""
+    done = subprocess.run([node, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          env=dict(os.environ))
+    assert done.returncode == 0, done.stdout + done.stderr
+    why, none = ["Because <b>so</b>."], [[], []]
+    assert json.loads(done.stdout) == [[["Not sent"], why], none, [[], why], none, none, none]
 
 
 # --------------------------------------------------------------------------- what the audit log says of a change

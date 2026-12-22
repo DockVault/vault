@@ -15008,6 +15008,13 @@ function renderEmailTemplatesGrid(templates) {
     grid.appendChild(add);
 }
 
+// Why a template of one's own does not go out, in the server's words: on its card, and at the email that uses it.
+function emailNotSentLine(t) {
+    const line = document.createElement('div');
+    line.className = 'email-not-sent'; line.textContent = t.not_sent;
+    return line;
+}
+
 function buildEmailTemplateCard(t) {
     const card = document.createElement('div');
     card.className = 'email-profile-card'; card.setAttribute('role', 'listitem'); card.dataset.templateId = t.id;
@@ -15028,7 +15035,13 @@ function buildEmailTemplateCard(t) {
             '” — change that action first to delete this template.';
         title.appendChild(badge);
     }
+    if (t.not_sent) {
+        const badge = document.createElement('span');
+        badge.className = 'epc-badge epc-badge-notsent'; badge.textContent = 'Not sent';
+        title.appendChild(badge);
+    }
     card.appendChild(title);
+    if (t.not_sent) card.appendChild(emailNotSentLine(t));
     const desc = document.createElement('div'); desc.className = 'epc-desc'; desc.textContent = t.description || ''; card.appendChild(desc);
     const meta = document.createElement('div'); meta.className = 'epc-meta';
     if (t.profile) {
@@ -15160,6 +15173,8 @@ function buildActionRow(a, templates) {
     controls.appendChild(test);
 
     const msg = document.createElement('span'); msg.className = 'ear-msg text-sm'; msg.setAttribute('role', 'status'); controls.appendChild(msg);
+    const used = locked ? null : templates.find(t => t.id === a.template_id);
+    if (used && used.not_sent) row.appendChild(emailNotSentLine(used));
     row.appendChild(controls);
     return row;
 }
