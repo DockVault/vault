@@ -1,7 +1,11 @@
 """The person's own main vault on the Vaults page, in real browsers: the first card under every sort, direction and
 favorites setting, told apart by a soft ring in the accent colour and by the word "Main", never by colour alone, and
 with nothing that moves. The Favorites filter applies to it like to any other vault.
+
+A Vaults page opened right after the sign-in, while the page still asks which vault is the main one, is loaded once.
 """
+import re
+
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -68,6 +72,42 @@ def test_it_is_first_under_every_order_and_a_filter_applies_to_it(page: Page, pe
     page.locator(MAIN).get_by_role("button", name="Toggle favorite").click()
     page.click("#vault-filter-fav")
     expect(page.locator("#vaults-list .vault-card")).to_have_count(2)
+    assert _cards(page)[0] == person["main"]
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["in the list", "made since"])
+def test_opened_right_after_the_sign_in_the_list_is_loaded_once(page: Page, person, known):
+    """The main vault is told while the list is still on its way. The list is asked for again only where it came
+    without that vault. Mutation: the page looked at before the list is there: it is loaded and drawn twice, caught."""
+    told, lists = [], []
+    page.route(re.compile(r"/vaults/default$"), lambda r: told.append(r))
+    page.route(re.compile(r"/vaults$"), lambda r: lists.append(r))
+    page.goto("/")
+    page.fill("#username", person["_username"])
+    page.fill("#password", person["_password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    page.evaluate("() => navigateToSection('vaults')")
+    page.wait_for_timeout(500)
+    assert (len(told), len(lists)) == (1, 1)
+    with page.expect_response(re.compile(r"/vaults/default$")):
+        told[0].continue_()
+    page.wait_for_timeout(500)
+    # The dashboard counts the vaults once the main one is there.
+    assert len(lists) == 2, "the page's list is asked for again while it is on its way"
+
+    first, dashboards = lists
+    page.unroute(re.compile(r"/vaults$"))
+    dashboards.continue_()
+    if known:
+        first.continue_()
+        expect(page.locator("#vaults-list .vault-card")).to_have_count(3)
+        page.evaluate("() => document.querySelectorAll('.vault-card').forEach((c) => { c.dataset.mine = '1'; })")
+        page.wait_for_timeout(1000)
+        expect(page.locator("#vaults-list .vault-card[data-mine]")).to_have_count(3)
+    else:
+        first.fulfill(json=[v for v in first.fetch().json() if v["id"] != person["main"]])
+        expect(page.locator("#vaults-list .vault-card")).to_have_count(3)
     assert _cards(page)[0] == person["main"]
 
 

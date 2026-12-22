@@ -143,17 +143,22 @@
         if (e.target.closest && e.target.closest('.sidebar-item[data-section="vaults"]')) setTimeout(syncToggle, 0);
     });
     // Everybody has a main vault: made at the first sign-in after this release (the server makes it once; later
-    // sign-ins only read it). A Vaults page already drawn without it is drawn again.
+    // sign-ins only read it). A Vaults page that came without it is loaded again. One still on its way is waited for,
+    // as it mostly has the vault: drawn twice, a card would go from under a finger, or with the focus.
     window.addEventListener('dockvault:signed-in', () => {
         reset();
         setTimeout(syncToggle, 0);
         if (typeof isScopedTemp !== 'undefined' && isScopedTemp) return;
-        main().then((out) => {
+        main().then(async (out) => {
             if (!out || !out.available) return;
+            for (let load = null; load !== state.vaultsLoading;) {
+                load = state.vaultsLoading;
+                try { await load; } catch (_) { /* the list says so itself */ }
+            }
             const list = document.getElementById('vaults-section');
-            const drawn = list && list.classList.contains('active') &&
-                !document.querySelector(`#vaults-list [data-vault-id="${out.vault_id}"]`);
-            if (drawn && typeof loadVaults === 'function') loadVaults().catch(() => {});
+            const without = list && list.classList.contains('active') &&
+                !(state.allVaults || []).some((v) => v.id === out.vault_id);
+            if (without && typeof loadVaults === 'function') loadVaults().catch(() => {});
         });
     });
 

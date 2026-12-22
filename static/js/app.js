@@ -5438,7 +5438,12 @@ document.querySelectorAll('.tab-btn').forEach(btn => {
 });
 
 // Load Vaults
-async function loadVaults() {
+function loadVaults() {
+    state.vaultsLoading = readVaultList();          // over once the list is drawn
+    return state.vaultsLoading;
+}
+
+async function readVaultList() {
     const container = document.getElementById('vaults-list');
     container.innerHTML = '<div class="spinner"></div>';
 
