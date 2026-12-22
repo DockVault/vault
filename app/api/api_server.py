@@ -15972,6 +15972,8 @@ async def get_user(
         )
 
     answer = UserResponse.model_validate(user)
+    # A second lock: a temporary credential does not get this far, since no scope gives it USER_VIEW
+    # (app/core/temp_scope.py).
     if getattr(current_user, "_is_temp_session", False):
         return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_DETAILS)))
     return person_details.onto(db, answer, user.id)
@@ -16268,7 +16270,8 @@ async def update_user(
             made.append(("password", outcome))
 
     # The person's full name and phone number: the audit row says which changed, never what it holds. Not a sign-in
-    # detail, so nobody's approval is asked for; a temporary credential changes neither.
+    # detail, so nobody's approval is asked for. A temporary credential changes neither: a second lock, since no
+    # scope gives it USER_MANAGE (app/core/temp_scope.py) and it does not get this far.
     details = {name: getattr(user_update, name) for name in person_details.FIELDS
                if name in user_update.model_fields_set}
     if details:

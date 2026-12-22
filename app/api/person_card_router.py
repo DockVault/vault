@@ -5,8 +5,9 @@
   id, an account that is gone, a person the caller is shown nowhere, a caller who may see no card. Every answer of the
   route comes no sooner than the lookup's least time (contacts.MIN_ANSWER_SECONDS), so that the time does not tell
   them apart either.
-  Charged per account, before anything is read; refused (503) while the count cannot be kept. Nothing is written to
-  the audit log. No answer is kept by a browser or a proxy: the app says so on every route but the pictures'.
+  Charged per account, before anything is read; refused (503) while the count cannot be kept. A temporary credential
+  sees no card, and spends nothing of its owner's count. Nothing is written to the audit log. No answer is kept by a
+  browser or a proxy: the app says so on every route but the pictures'.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user
-from app.core import contacts, person_card
+from app.core import contacts, person_card, profile_photos
 from app.core.database import get_db
 from app.core.models import User
 
@@ -41,9 +42,11 @@ def person_card_of(user_id: uuid.UUID, current_user: User = Depends(get_current_
                    db: Session = Depends(get_db)):
     """What the caller may see about the person: only the fields allowed, one refusal for everything else."""
     started = contacts.clock()
-    _charge(current_user)
+    nothing_for_them = profile_photos.temporary(current_user)
+    if not nothing_for_them:
+        _charge(current_user)
     try:
-        answer = person_card.card(db, current_user, user_id)
+        answer = None if nothing_for_them else person_card.card(db, current_user, user_id)
         if answer is None:
             raise HTTPException(status_code=404, detail=person_card.NOT_FOUND)
         return answer

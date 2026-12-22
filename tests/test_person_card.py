@@ -713,6 +713,20 @@ def test_asking_is_counted_for_the_account_and_refused_past_it_or_while_nothing_
         assert _card(w, w.ada, person)[0] == 503
 
 
+def test_a_temporary_credential_spends_nothing_of_its_owners_count(square, monkeypatch):
+    """It is answered as for nobody, whatever is left of the count, and no sooner than any other question."""
+    w = square
+    _befriend(w, w.ada, w.bob)
+    w.charged.clear()
+    assert _card(w, w.ada, w.bob, temp=True) == REFUSED
+    assert person_card.LIMIT[2] not in {prefix for prefix, _who in w.charged}
+    w.refuse.add(person_card.LIMIT[2])
+    monkeypatch.setattr(C, "MIN_ANSWER_SECONDS", 0.2)
+    started = time.monotonic()
+    assert _card(w, w.ada, w.bob, temp=True) == REFUSED
+    assert time.monotonic() - started >= 0.2
+
+
 def test_the_count_is_asked_to_refuse_when_it_cannot_be_kept(square, monkeypatch):
     from app.core import rate_limiter as limiter
     asked, real = [], limiter.rate_limiter.check_rate_limit
