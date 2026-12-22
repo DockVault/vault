@@ -42,6 +42,9 @@ function _accountToKeep(user) {
     return JSON.stringify(kept);
 }
 
+// Whether this load dropped a sign-in an earlier release kept: the sign-in screen says why it is there.
+let _earlierSignInDropped = false;
+
 // Initialize from storage
 authToken = storage.getItem('authToken');
 if (authToken && !isSessionMarker(authToken)) {
@@ -50,6 +53,7 @@ if (authToken && !isSessionMarker(authToken)) {
     // dropped, and the person signs in once more, into a session in the cookie.
     const storedToken = authToken;
     authToken = null;
+    _earlierSignInDropped = true;
     try { storage.removeItem('authToken'); storage.removeItem('authTokenAt'); } catch (_) {}
     try {
         // Nobody asked for this sign-out, so the devices that sign-in turned notices on for keep them (_sendSignOut).
@@ -28897,7 +28901,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Check for existing session BEFORE showing any screen. A token stored without its account is verified the same
     // way (enterAuthedSession fetches and stores the account).
     const hasSession = !!authToken;
-    if (!hasSession && signedOutNote === null) _showReasonNote(_nameNoteReason());
+    if (!hasSession && signedOutNote === null) {
+        _showReasonNote(_nameNoteReason() || (_earlierSignInDropped ? 'The vault was updated. Sign in again.' : ''));
+    }
     // The sign-in screen: a hash brought by this load (a copied link to an Activity search or to Your account) leaves
     // the address at once and is kept in memory only, to be opened after the sign-in (_hashForSignIn).
     if (!hasSession && location.hash) {

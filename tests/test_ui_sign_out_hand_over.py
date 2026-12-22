@@ -28,8 +28,8 @@ from playwright.sync_api import Page, expect
 from _account_change_helpers import signed_in
 from _sf_helpers import enroll_totp
 from _sign_out_helpers import session_row, tab_session
-from _ui_hand_over import (expect_reason, mark_old, new_folder_through_the_page, replaced, sign_in_on_the_tab,
-                           sign_out, still_old, wait_new_page)
+from _ui_hand_over import (expect_reason, expect_reason_once, mark_old, new_folder_through_the_page, replaced,
+                           sign_in_on_the_tab, sign_out, still_old, wait_new_page)
 from conftest import unique
 
 pytestmark = pytest.mark.ui
@@ -328,6 +328,26 @@ def test_a_sign_out_still_owed_when_the_next_person_signs_in_is_sent_before_the_
         page.wait_for_timeout(50)
     assert sent == [token.sid] * 2, f"{len(sent)} sign-outs sent for ana's session"
     assert session_row(token.token) == "f|t", "ana's session was left live when ben's sign-in replaced the page"
+
+
+def test_a_page_that_drops_the_sign_in_of_an_earlier_release_says_why(page: Page, two):
+    """A release before the session cookie kept the token itself in the browser. The page drops it, ends its session
+    on the server and says why the sign-in screen is there, once."""
+    ana, _ben, _ben_c, _vault = two
+    client = signed_in(ana)
+    page.goto("/")
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    expect_reason(page, None)
+    page.evaluate("(token) => { localStorage.setItem('authToken', token);"
+                  " localStorage.setItem('authTokenAt', JSON.stringify({ at: Date.now() })); }", client.token)
+    with page.expect_response(lambda r: _is_sign_out(r.request)) as ended:
+        page.reload()
+    assert ended.value.status == 200
+    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    expect_reason_once(page, "The vault was updated. Sign in again.")
+    assert page.evaluate("() => localStorage.getItem('authToken')") is None
+    assert client.get("/users/me").status_code == 401
+    sign_in_on_the_tab(page, ana)
 
 
 def test_after_a_two_factor_sign_in_the_sign_out_leaves_a_form_to_sign_in_with(page: Page, admin):
