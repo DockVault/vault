@@ -1,8 +1,8 @@
-"""UI: the dialogs a script makes (Dialogs.build in static/js/dialogs.js): the secure rooms' four, the temporary
-credential shown once and the password reset link shown once.
+"""UI: every dialog has room inside, and the dialogs a script makes with Dialogs.build (static/js/dialogs.js: the
+secure rooms' four, the temporary credential and the password reset link shown once) open, answer and close.
 
   * text and controls stand at least 12 px from the box's edge on every side, in both looks and themes, on a desktop
-    and on a phone;
+    and on a phone: in the built ones, in every dialog of index.html, and in those that a script still makes by hand;
   * a named X; its text clicked and Escape pressed, the dialog is off the page and what waited for it is answered;
     the focus is back on the button that opened it; it opens and works a second time;
   * what is shown once stays for a click beside it, and for Escape until it was copied;
@@ -11,6 +11,7 @@ credential shown once and the password reset link shown once.
 import pytest
 from playwright.sync_api import Page, expect
 
+from conftest import unique
 from test_ui_rooms import _login, _ok, _open_rooms, errors, people  # noqa: F401 -- errors and people are fixtures
 
 pytestmark = pytest.mark.ui
@@ -21,13 +22,19 @@ CREDENTIAL = """() => showTempCredsModal({ temp_username: 'temp_%s', credential:
     expires_at: '2030-01-01T00:00:00Z', validity_minutes: 60 })"""
 RESET = "() => _showResetLinkModal('https://vault.example/?reset=one-time', 'carol', 30)"
 # What stands nearer to an edge of the dialog's box than 12 px: its texts and its controls.
+# What a list or a body scrolls out of sight, or cuts at its own edge, is left out.
 CLOSE = """() => {
     const box = document.querySelector('.modal.active .modal-content');
     const edge = box.getBoundingClientRect();
     const near = [];
-    const check = (r, what) => {
+    const check = (n, r, what) => {
         if (!r.width || !r.height) return;
-        const gap = Math.min(r.left - edge.left, edge.right - r.right, r.top - edge.top);
+        for (let a = n; a !== box; a = a.parentElement) {
+            const s = getComputedStyle(a), c = a.getBoundingClientRect();
+            if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
+            if (r.bottom > c.bottom + 1 || r.right > c.right + 1 || r.left < c.left - 1 || r.top < c.top - 1) return;
+        }
+        const gap = Math.min(r.left - edge.left, edge.right - r.right, r.top - edge.top + box.scrollTop);
         if (gap < 12) near.push([what, Math.round(gap)]);
         const below = box.scrollHeight - (r.bottom - edge.top + box.scrollTop);
         if (below < 10.5) near.push([what, 'below', Math.round(below)]);
@@ -35,15 +42,43 @@ CLOSE = """() => {
     const words = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
     for (let n = words.nextNode(); n; n = words.nextNode()) {
         if (!n.textContent.trim() || !n.parentElement.checkVisibility()) continue;
+        if (n.parentElement.closest('.modal-close, option')) continue;
         const range = document.createRange();
         range.selectNodeContents(n);
-        check(range.getBoundingClientRect(), n.textContent.trim().slice(0, 30));
+        check(n.parentElement, range.getBoundingClientRect(), n.textContent.trim().slice(0, 30));
     }
-    box.querySelectorAll('input, button:not(.modal-close), select').forEach((c) => {
-        check(c.getBoundingClientRect(), c.tagName);
+    box.querySelectorAll('input, button:not(.modal-close), select, textarea').forEach((c) => {
+        if (c.checkVisibility()) check(c, c.getBoundingClientRect(), c.tagName + '#' + c.id);
     });
     return near;
 }"""
+# Everything the dialog can show at once: its hidden parts, and a sentence in every place that waits for one.
+SHOW_ALL = """() => document.querySelectorAll('.modal.active .modal-content *').forEach((n) => {
+    n.hidden = false;
+    if (n.style && n.style.display === 'none') n.style.display = '';
+    if (n.childNodes.length || !['P', 'DIV', 'SPAN', 'SMALL', 'H3', 'H4'].includes(n.tagName)) return;
+    if (!n.closest('svg, .person-chip, #act-filter-modal-body')) n.textContent = 'What is said here';
+})"""
+# The dialogs a script makes by hand (the files are listed in test_dialogs_built_once.py). A case's other forms are
+# the same sheet as the two here.
+BY_HAND = {
+    "a zero-knowledge vault in a credential": "() => _tcConfirmZkAck(() => {})",
+    "members of a department": "(id) => { openGroupMembersModal(id, 'Tides'); }",
+    "an upload link": """() => openReceiverInfoModal({ id: 'r', label: 'Invoices', status: 'active', upload_count: 0,
+        retention_days: 30 })""",
+    "files moved": """() => _rcShowMoveResult({ id: 'r', label: 'Invoices' }, { status: 'active', folder_id: 'f',
+        left: 3, moved: [{ name: 'a.txt', note: 'renamed' }], not_moved: [{ name: 'b.txt', reason: 'Too big.' }] })""",
+    "my plan": "() => { AccountPages.openMyPlan(); }",
+    "who can find me": "() => { AccountPages.openPrivacy(); }",
+    "contacts": "() => { AccountPages.openContacts(); }",
+    "files to attach": "() => { ChatPicker.open({}); }",
+    "a folder to choose": "() => { ChatPicker.chooseFolder({ vault_id: 'v', vault_name: 'Books' }); }",
+    "my photo": "() => { ProfilePhoto.openMine(); }",
+    "notices and sounds": "() => { Push.open(); }",
+    "access to my vaults": "() => { openMyAccess(); }",
+    "a new case": "() => { openNewCase({}); }",
+    "names revealed": "() => openRevealDialog({ id: 'x', timestamp: null })",
+}
 
 # Where the name and the address of someone to choose stand.
 PLACES = """() => [...document.querySelectorAll('.rooms-pick-row > span:not(.rooms-face)')].map((n) => {
@@ -175,6 +210,49 @@ def test_nothing_in_a_dialog_touches_its_edge(page: Page, room, errors, skin):  
         page.evaluate(RESET)
         measure("reset link")
     assert errors == []
+
+
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("width, height", SIZES)
+def test_nothing_touches_the_edge_of_the_other_dialogs(page: Page, admin, errors, skin, width, height):  # noqa: F811
+    """Every dialog that stands in index.html, and those a script makes by hand: as it opens, and with everything in
+    it shown that is hidden or empty at first."""
+    ada = admin.create_user(role="admin")
+    group = _ok(admin.post("/groups", json={"name": unique("tides")}))
+    _ok(admin.post(f"/groups/{group['id']}/members", json={"user_ids": [ada["id"]]}))
+    page.goto("/")
+    page.evaluate("(ui) => localStorage.setItem('ui', ui)", skin)
+    _login(page, ada["_username"], ada["_password"])
+    page.set_viewport_size({"width": width, "height": height})
+    page.add_style_tag(content="*, *::before, *::after "
+                       "{ animation-duration: 0s !important; transition: none !important; }")
+    close = {}
+
+    def measure(what):
+        expect(page.locator(DIALOG)).to_have_count(1, timeout=10000)
+        expect(page.locator(DIALOG)).to_have_css("opacity", "1")
+        close[what] = page.evaluate(CLOSE)
+        page.evaluate(SHOW_ALL)
+        close[what] += page.evaluate(CLOSE)
+
+    ids = page.evaluate("() => [...document.querySelectorAll('.modal')].map((m) => m.id)")
+    assert len(ids) > 40 and all(ids), ids
+    for one in ids:
+        page.evaluate("(id) => document.getElementById(id).classList.add('active')", one)
+        measure(one)
+        page.evaluate("(id) => document.getElementById(id).classList.remove('active')", one)
+    for what, opener in BY_HAND.items():
+        page.evaluate(opener, group["id"])
+        measure(what)
+        page.evaluate("() => document.querySelector('.modal.active').classList.remove('active')")
+        expect(page.locator(DIALOG)).to_have_count(0)
+    if width < 768:                                                     # the filters of Activity, a sheet on a phone
+        page.evaluate("() => navigateToSection('activity')")
+        page.click("#act-filter-btn")
+        measure("filters")
+    assert {what: near for what, near in close.items() if near} == {}
+    admin.delete(f"/groups/{group['id']}")
+    admin.delete_user(ada["id"])
 
 
 @pytest.mark.parametrize("what", list(ROOMS))

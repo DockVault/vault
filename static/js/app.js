@@ -25306,10 +25306,13 @@ async function openGroupMembersModal(groupId, groupName) {
             if (m.username) u.appendChild(People.chip({ id: m.id, username: m.username }, { small: true }));
             else u.textContent = '—';
             const e = document.createElement('td'); e.textContent = m.email || '—'; tr.appendChild(e);
+            e.style.overflowWrap = 'anywhere';                          // a long address breaks, the role stays in view
             const r = document.createElement('td'); r.textContent = m.group_role || m.role || '—'; tr.appendChild(r);
             tb.appendChild(tr);
         });
-        table.appendChild(tb); body.appendChild(table);
+        table.appendChild(tb);
+        const scroller = document.createElement('div'); scroller.className = 'data-table-wrapper';
+        scroller.appendChild(table); body.appendChild(scroller);
     }
     content.appendChild(header); content.appendChild(body); modal.appendChild(content);
     modal.addEventListener('click', (ev) => { if (Dialogs.backdropRelease(ev, modal)) modal.remove(); });

@@ -586,7 +586,7 @@ tr.act-more .btn, li.act-more .btn { margin-left: 8px; }
 .act-sheet-bottom .btn { min-height: 44px; justify-content: center; }
 #act-filter-modal .modal-header { flex: none; }
 #act-filter-modal .modal-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0; }
-#act-filter-modal .act-fp-foot { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+#act-filter-modal .act-fp-foot { padding-top: 12px; padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
 #act-filter-modal .act-fp-foot .btn { min-height: 44px; }
 #act-save-modal .modal-content { max-width: 420px; }
 #act-manage-modal .modal-content { max-width: 560px; }
