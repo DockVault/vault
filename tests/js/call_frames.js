@@ -22,6 +22,10 @@
 //   {"do": "asked", "stream"}              how often the worker asked for a whole picture: a receiver asks the sender,
 //                                          a sender asks its own camera
 //   {"do": "held", "line"}                 the numbers of the secrets a line still holds
+//   {"do": "together", "messages"}         sends these messages without waiting for an answer in between
+//   {"do": "count-on", "line", "to"}       sets the counters a line seals with, as after that many frames
+//   {"do": "uses", "line"}                 what the browser lets each key of a line do: those it seals with, and those
+//                                          it opens with
 //   {"do": "headers", "read", "write"}     the SFrame headers, alone: hex to [key number, counter] or null, and back
 //   {"do": "sframe", ...}                  one SFrame frame from a base key, sealed and opened
 //
@@ -191,10 +195,20 @@ async function main(request) {
         },
         said: () => said.splice(0),
         asked: step => streams.get(step.stream).asked,
+        together: step => Promise.all(step.messages.map(tell)),
+        'count-on': step => {
+            for (const key of frames.lines.get(step.line).held.at(-1).sending) key.next = step.to;
+            return true;
+        },
+        uses: async step => {
+            const held = frames.lines.get(step.line).held.at(-1);
+            const opens = await Promise.all(held.hearing.values());
+            return { sealing: held.sending.map(key => key.key.usages), opening: opens.map(key => key.key.usages) };
+        },
         held: step => (frames.lines.has(step.line) ? frames.lines.get(step.line).held.map(held => held.number) : null),
         'secret-after': () => hex(tell.last.secret),
         readable: async step => {
-            const key = await CallFrames.frameKey(raw(step.base), step.number);
+            const key = await CallFrames.frameKey(raw(step.base), step.number, 'encrypt');
             return webcrypto.subtle.exportKey('raw', key.key).then(() => true, () => false);
         },
         headers: step => ({
@@ -211,10 +225,11 @@ async function main(request) {
             }),
         }),
         async sframe(step) {
-            const key = await CallFrames.frameKey(raw(step.base), step.number);
+            const key = await CallFrames.frameKey(raw(step.base), step.number, 'encrypt');
+            const opener = await CallFrames.frameKey(raw(step.base), step.number, 'decrypt');
             const sealed = await CallFrames.sealWith(key, step.counter, raw(step.plain), raw(step.metadata));
             const given = raw(step.sealed);
-            const opened = await CallFrames.openWith(key, CallFrames.readHeader(given), given, raw(step.metadata))
+            const opened = await CallFrames.openWith(opener, CallFrames.readHeader(given), given, raw(step.metadata))
                 .then(hex, () => null);
             return { salt: hex(key.salt), sealed: hex(sealed), opened };
         },

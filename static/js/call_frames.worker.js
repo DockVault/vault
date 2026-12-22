@@ -28,12 +28,16 @@
  *
  * What the page sends (every message has an `id`, and gets one answer with the same `id`):
  *
- *     try                                            seal and open a known frame; the answer says whether that worked
+ *     try     format, messages                       the versions the page was written for. Seals and opens a known
+ *                                                    frame; the answer says whether that worked, and the versions of
+ *                                                    this file
  *     secret  kind 'direct': line, secret, me, peer  the secret of one connection, for both directions
  *     secret  kind 'server': line, secret, call, number, list, names, me
  *                                                    the secret of a call through a media server at one number
- *     left    line, number                           somebody left with this number: without a secret for it or a later
- *                                                    one, sending stops after 10 s
+ *     left    line, number                           somebody left with this number, also before the first secret:
+ *                                                    without a secret for it or a later one, sending stops after 10 s
+ *                                                    and older secrets open nothing more. A tab that is not sending
+ *                                                    yet, or any more, does not send under an older one at all
  *     stream  stream, side, media, line, source, from, even
  *                                                    what one sender or receiver carries; a source or a line of null
  *                                                    drops its frames. even: true for sound the browser was asked to
@@ -45,14 +49,18 @@
  *                                                    dropped
  *
  * What it sends by itself: 'opened' (the first frame of a stream opened, or its source changed), 'paused' and
- * 'resumed' (sending stopped for want of a new secret, and went on), 'ended' (a stream's frames stopped coming).
+ * 'resumed' (sending stopped for want of a new secret, and went on), 'newer' (a frame carries a number above that of
+ * the newest secret: perhaps a change was missed; at most once a second), 'ended' (a stream's frames stopped coming).
  *
  * Names are key names: SHA-384 of a tab's public key in base64url, 64 characters.
  */
 'use strict';
 
 const CallFrames = (() => {
+    // The version of the frame, and that of the messages between this file and the page. A page from before an update
+    // can get a newer worker: then it must not call.
     const FORMAT = 1;
+    const MESSAGES = 1;
     const SOURCES = Object.freeze({ microphone: 0, camera: 1, screen: 2 });
     const SOURCE_NAMES = Object.freeze(['microphone', 'camera', 'screen']);
     const SOURCES_OF = Object.freeze({ audio: Object.freeze([0]), video: Object.freeze([1, 2]) });
@@ -70,8 +78,9 @@ const CallFrames = (() => {
     const MAX_NUMBER = 2 ** 31 - 1;
     // Far more frames than any call sends, and far below where a counter would lose a digit.
     const MAX_COUNTER = 2 ** 40;
-    // A receiver remembers this many counters of each key.
-    const WINDOW = 1024;
+    // A receiver remembers this many counters of each key, by its source: 1.3 s of sound, some seconds of pictures.
+    // This is also how far apart a server can put frames in another order.
+    const WINDOWS = Object.freeze([64, 128, 128]);
 
     // The sizes a frame of sound is filled up to: the first holds what a browser makes of speech at 32 kbit/s, a rare
     // longer one gets the next. Longer than the last: the next multiple of the last.
@@ -85,15 +94,19 @@ const CallFrames = (() => {
     const EVEN_LEAST = 40;
 
     // Once a new secret is here, in milliseconds: how long the sender waits before it uses it, so that the others have
-    // it too; and how long the receiver keeps an older one, when somebody who knew it is gone and when nobody is.
-    const SWITCH_AFTER = 300;
+    // it too; and how long the receiver keeps an older one. Both when somebody who knew the older one is gone and when
+    // nobody is, for then nothing is urgent.
+    const SWITCH_AFTER_LEAVE = 300;
+    const SWITCH_AFTER_JOIN = 1000;
     const KEEP_AFTER_LEAVE = 2000;
     const KEEP_AFTER_JOIN = 10000;
     const KEEP_AT_MOST = 4;
-    // Somebody left and no new secret came: this long, then nothing more is sent.
+    // Somebody left and no new secret came: this long, then nothing more is sent or played.
     const STOP_AFTER = 10000;
     // At most one request for a whole picture in this time, for each stream.
     const ASK_EVERY = 1000;
+    // At most one word about a newer number in this time, for each line.
+    const NEWER_EVERY = 1000;
 
     const text = value => new TextEncoder().encode(value);
 
@@ -179,8 +192,9 @@ const CallFrames = (() => {
 
     // ---- One frame key and one frame ---------------------------------------------------------------------------
 
-    /** SFrame's own derivation (RFC 9605, section 4.4.2): a base key and a key number give the key and the salt. */
-    async function frameKey(baseBytes, keyNumber) {
+    /** SFrame's own derivation (RFC 9605, section 4.4.2): a base key and a key number give the key and the salt.
+     *  Its use is 'encrypt' or 'decrypt': no key does both (section 4.4.1). */
+    async function frameKey(baseBytes, keyNumber, use) {
         const base = await crypto.subtle.importKey('raw', baseBytes, 'HKDF', false, ['deriveKey', 'deriveBits']);
         const number = new Uint8Array(10);
         for (let i = 7, rest = keyNumber; i >= 0; i--, rest = Math.floor(rest / 256)) number[i] = rest % 256;
@@ -191,7 +205,7 @@ const CallFrames = (() => {
         });
         const [key, salt] = await Promise.all([
             crypto.subtle.deriveKey(how('SFrame 1.0 Secret key '), base, { name: 'AES-GCM', length: 256 }, false,
-                ['encrypt', 'decrypt']),
+                [use]),
             crypto.subtle.deriveBits(how('SFrame 1.0 Secret salt '), base, NONCE_BYTES * 8),
         ]);
         return { keyNumber, key, salt: new Uint8Array(salt) };
@@ -232,33 +246,34 @@ const CallFrames = (() => {
     const startsVp8 = data => data.length >= 10 && standsAlone(data)
         && data[3] === 0x9d && data[4] === 0x01 && data[5] === 0x2a;
 
-    /** Which counters of one key have been taken: the highest and the 1,023 below it. */
+    /** Which counters of one key have been taken: the highest, and those below it as far as the window reaches. */
     class Taken {
-        constructor() {
+        constructor(size) {
             this.highest = -1;
-            this.bits = new Uint32Array(WINDOW / 32);
+            this.size = size;
+            this.bits = new Uint32Array(size / 32);
         }
 
         /** '' for a counter that may still be taken, or the reason why not. */
         refuses(counter) {
             if (counter > this.highest) return '';
-            if (this.highest - counter >= WINDOW) return 'old';
-            const at = counter % WINDOW;
+            if (this.highest - counter >= this.size) return 'old';
+            const at = counter % this.size;
             return this.bits[at >>> 5] >>> (at & 31) & 1 ? 'repeat' : '';
         }
 
         /** Takes a counter whose frame opened. False when another copy of the frame was quicker. */
         take(counter) {
             if (this.refuses(counter)) return false;
-            if (counter - this.highest >= WINDOW) {
+            if (counter - this.highest >= this.size) {
                 this.bits.fill(0);
             } else {
                 for (let c = this.highest + 1; c < counter; c++) {
-                    const at = c % WINDOW;
+                    const at = c % this.size;
                     this.bits[at >>> 5] &= ~(1 << (at & 31));
                 }
             }
-            const at = counter % WINDOW;
+            const at = counter % this.size;
             this.bits[at >>> 5] |= 1 << (at & 31);
             if (counter > this.highest) this.highest = counter;
             return true;
@@ -284,18 +299,18 @@ const CallFrames = (() => {
             const root = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveBits']);
             this.root = root;
             this.sending = await Promise.all(SOURCE_NAMES.map(async (_, source) => {
-                const key = await this.derive(this.line.me, source);
+                const key = await this.derive(this.line.me, source, 'encrypt');
                 key.next = 0;
                 return key;
             }));
         }
 
-        async derive(name, source) {
+        async derive(name, source, use) {
             const info = this.line.info(name, this.number);
             const base = new Uint8Array(await crypto.subtle.deriveBits(
                 { name: 'HKDF', hash: 'SHA-384', salt: new Uint8Array(0), info }, this.root, SECRET_BYTES * 8));
             try {
-                return await frameKey(base, 4 * this.number + source);
+                return await frameKey(base, 4 * this.number + source, use);
             } finally {
                 base.fill(0);
             }
@@ -305,8 +320,8 @@ const CallFrames = (() => {
         heard(name, source) {
             const at = `${name} ${source}`;
             if (!this.hearing.has(at)) {
-                this.hearing.set(at, this.derive(name, source).then(key => {
-                    key.taken = new Taken();
+                this.hearing.set(at, this.derive(name, source, 'decrypt').then(key => {
+                    key.taken = new Taken(WINDOWS[source]);
                     return key;
                 }));
             }
@@ -323,16 +338,58 @@ const CallFrames = (() => {
         }
     }
 
+    /**
+     * Who left a line, as far as this tab was told: by the numbers of the changes, and which secrets that ends. It is
+     * there before the line's first secret, for the two come by different ways: a leave told early counts like any
+     * other.
+     */
+    class Leaves {
+        constructor() {
+            this.seals = 0;         // the lowest number this tab may still seal with
+            this.opens = 0;         // and open with
+            this.waits = new Map(); // the number somebody left with -> when older secrets end for want of a new one
+        }
+
+        /** Somebody who is talking goes on for a moment, until the new secret is here. Whoever is silent stays so. */
+        told(number, talking, now) {
+            if (number > this.opens && !this.waits.has(number)) this.waits.set(number, now + STOP_AFTER);
+            if (!talking) this.seals = Math.max(this.seals, number);
+        }
+
+        /** A secret for this number is here. */
+        came(number) {
+            for (const waiting of [...this.waits.keys()]) {
+                if (waiting <= number) this.waits.delete(waiting);
+            }
+        }
+
+        /** What was waited for did not come in time: what the one who left knows ends, for good and both ways. */
+        pass(now) {
+            for (const [number, deadline] of [...this.waits]) {
+                if (deadline > now) continue;
+                this.seals = Math.max(this.seals, number);
+                this.opens = Math.max(this.opens, number);
+                this.waits.delete(number);
+            }
+        }
+    }
+
     class Line {
-        constructor({ kind, me, peer, call }) {
+        constructor({ kind, me, peer, call }, leaves) {
             this.kind = kind;
             this.me = me;
             this.peer = peer;
             this.call = call;
             this.lists = new Map();
             this.held = [];         // the oldest first
-            this.waits = new Map(); // the number somebody left with -> when sending stops for want of a new secret
-            this.paused = false;
+            this.highest = -1;      // the number of the newest secret ever taken
+            this.leaves = leaves;
+            this.told = { paused: false, newer: -Infinity };
+        }
+
+        /** Whether there is a secret that nobody who left holds, as far as this tab knows, or its time is not over. */
+        get talking() {
+            return this.highest >= this.leaves.seals;
         }
 
         info(name, number) {
@@ -353,27 +410,25 @@ const CallFrames = (() => {
             return this.held.find(held => held.number === number);
         }
 
-        /** The secret the sender uses now: the newest that has been here long enough for the others to have it. A
-         *  newer one coming in does not start the wait again, so a stream of joins cannot hold a sender back. */
+        /** The secret the sender uses now: the newest that has been here long enough for the others to have it, or the
+         *  oldest it may use. A newer one coming in does not start the wait again, so a stream of joins cannot hold a
+         *  sender back. After a stop nothing older may be used, so the new one is used at once. */
         current(now) {
             this.wipeOld(now);
-            for (let i = this.held.length - 1; i >= 0; i--) {
-                if (this.held[i].from <= now) return this.held[i];
-            }
-            return this.held[0];
+            const mine = this.held.filter(held => held.number >= this.leaves.seals);
+            return mine.filter(held => held.from <= now).pop() || mine[0];
         }
 
         add(held, now) {
-            held.from = this.held.length ? now + SWITCH_AFTER : now;
+            const somebodyLeft = older => [...older.names].some(name => !held.names.has(name));
+            if (this.newest) held.from = now + (somebodyLeft(this.newest) ? SWITCH_AFTER_LEAVE : SWITCH_AFTER_JOIN);
             for (const older of this.held) {
-                const somebodyLeft = [...older.names].some(name => !held.names.has(name));
-                older.until = Math.min(older.until, now + (somebodyLeft ? KEEP_AFTER_LEAVE : KEEP_AFTER_JOIN));
+                older.until = Math.min(older.until, now + (somebodyLeft(older) ? KEEP_AFTER_LEAVE : KEEP_AFTER_JOIN));
             }
             this.held.push(held);
+            this.highest = held.number;
+            this.leaves.came(held.number);
             while (this.held.length > KEEP_AT_MOST) this.drop(this.held[0]);
-            for (const number of [...this.waits.keys()]) {
-                if (number <= held.number) this.waits.delete(number);
-            }
         }
 
         drop(held) {
@@ -383,16 +438,10 @@ const CallFrames = (() => {
         }
 
         wipeOld(now) {
+            this.leaves.pass(now);
             for (const held of this.held) {
-                if (held.until <= now) this.drop(held);
+                if (held.until <= now || held.number < this.leaves.opens) this.drop(held);
             }
-        }
-
-        stopped(now) {
-            for (const deadline of this.waits.values()) {
-                if (deadline <= now) return true;
-            }
-            return false;
         }
     }
 
@@ -436,6 +485,7 @@ const CallFrames = (() => {
         constructor(post) {
             this.post = post;
             this.lines = new Map();
+            this.leaves = new Map(); // of lines that have no secret yet
             this.streams = new Map();
             // A digest of every secret this tab was ever given. A secret that comes back would start a counter again
             // under a key that has been used, so it is refused for as long as the worker lives.
@@ -449,7 +499,7 @@ const CallFrames = (() => {
             const answer = body => this.post({ op: 'answer', id, ...body });
             const run = {
                 alive: () => ({ ok: true, streams: this.counts() }),
-                try: async () => ({ ok: await knownFrame() }),
+                try: () => this.tryOut(message),
                 stream: () => this.setStream(message),
                 left: () => this.somebodyLeft(message),
                 forget: () => this.forget(message),
@@ -467,6 +517,12 @@ const CallFrames = (() => {
             if (!inOrder) return step();
             this.order = this.order.then(step);
             return this.order;
+        }
+
+        async tryOut({ format, messages }) {
+            const versions = { format: FORMAT, messages: MESSAGES };
+            if (format !== FORMAT || messages !== MESSAGES) return { ok: false, why: 'version', ...versions };
+            return { ok: await knownFrame().catch(() => false), ...versions };
         }
 
         async takeSecret(message) {
@@ -506,17 +562,20 @@ const CallFrames = (() => {
                     && (direct || same(line.lists.get(number), list))) return { ok: true, result: 'same' };
                 throw new Refusal('used');
             }
-            if (line && line.newest && number <= line.highest) throw new Refusal('number');
+            if (line && number <= line.highest) throw new Refusal('number');
+            const leaves = line ? line.leaves : (!direct && this.leaves.get(id)) || new Leaves();
+            leaves.pass(performance.now());
+            if (number < leaves.opens) throw new Refusal('left');
 
             this.given.set(digest, place);
-            if (!line) line = new Line({ kind, me, peer, call });
+            if (!line) line = new Line({ kind, me, peer, call }, leaves);
+            this.leaves.delete(id);
             line.lists.set(number, list);
             const held = new Held(line, number, new Set(names));
             await held.open(secret);
             line.add(held, performance.now());
-            line.highest = number;
             this.lines.set(id, line);
-            this.sayPaused(id, line, performance.now());
+            this.sayPaused(id, line);
             // Not only when a frame asks: an old secret goes on time, also when nobody speaks.
             for (const older of line.held) {
                 if (older.until !== Infinity) {
@@ -528,12 +587,18 @@ const CallFrames = (() => {
 
         somebodyLeft({ line: id, number }) {
             const line = this.lines.get(id);
-            if (!isNumber(number) || (line && line.kind !== 'server')) throw new Refusal('malformed');
-            // Nothing is sent on a line that has no secret yet.
-            if (!line) throw new Refusal('no key');
-            if (line.highest < number && !line.waits.has(number)) {
-                line.waits.set(number, performance.now() + STOP_AFTER);
-            }
+            if (!isId(id) || !isNumber(number) || (line && line.kind !== 'server')) throw new Refusal('malformed');
+            if (!line && !this.leaves.has(id)) this.leaves.set(id, new Leaves());
+            const leaves = line ? line.leaves : this.leaves.get(id);
+            leaves.pass(performance.now());
+            leaves.told(number, Boolean(line) && line.talking, performance.now());
+            // Not only when a frame asks: the stop comes on time, and is told, also when nobody speaks.
+            setTimeout(() => {
+                const then = this.lines.get(id);
+                if (!then) return;
+                then.wipeOld(performance.now());
+                this.sayPaused(id, then);
+            }, STOP_AFTER + 1);
             return { ok: true };
         }
 
@@ -569,6 +634,7 @@ const CallFrames = (() => {
                 for (const held of [...line.held]) line.drop(held);
                 this.lines.delete(id);
             }
+            this.leaves.delete(id);
             return { ok: true };
         }
 
@@ -583,13 +649,21 @@ const CallFrames = (() => {
             return out;
         }
 
-        sayPaused(id, line, now) {
-            const paused = line.stopped(now);
-            if (paused !== line.paused) {
-                line.paused = paused;
+        sayPaused(id, line) {
+            const paused = !line.talking;
+            if (paused !== line.told.paused) {
+                line.told.paused = paused;
                 this.post({ op: paused ? 'paused' : 'resumed', line: id });
             }
             return paused;
+        }
+
+        /** Nobody vouches for this number: the frame cannot be opened. It is a reason to ask the vault, no more. */
+        sayNewer(id, line, number) {
+            const now = performance.now();
+            if (line.kind !== 'server' || number <= line.highest || now - line.told.newer < NEWER_EVERY) return;
+            line.told.newer = now;
+            this.post({ op: 'newer', line: id, number });
         }
 
         /** The sealed bytes of a frame, or the reason why it is not sent. */
@@ -603,10 +677,9 @@ const CallFrames = (() => {
             if (stream.media === 'video' && (standsAlone(data) || !stream.vp8)) stream.vp8 = startsVp8(data);
             if (stream.source === null || stream.source === undefined) return 'no source';
             const line = this.lines.get(stream.line);
-            const now = performance.now();
-            const held = line && line.current(now);
+            const held = line && line.current(performance.now());
+            if (line && this.sayPaused(stream.line, line)) return 'paused';
             if (!held) return 'no key';
-            if (this.sayPaused(stream.line, line, now)) return 'paused';
             if (stream.media === 'video' && !stream.vp8) return 'format';
             const key = held.sending[stream.source];
             if (key.next > MAX_COUNTER) return 'no key';
@@ -634,7 +707,9 @@ const CallFrames = (() => {
             const header = readHeader(rest);
             if (!header || rest.length < header.length + TAG_BYTES) return 'not sealed';
             const source = header.keyNumber % 4;
-            const held = line.at(Math.floor(header.keyNumber / 4), performance.now());
+            const number = Math.floor(header.keyNumber / 4);
+            this.sayNewer(stream.line, line, number);
+            const held = line.at(number, performance.now());
             if (!held || from === line.me || !held.names.has(from)) return 'no key';
             if (!SOURCES_OF[stream.media].includes(source)) return 'source';
             const key = await held.heard(from, source);
@@ -733,15 +808,16 @@ const CallFrames = (() => {
     /** Whether this browser seals the RFC's own frame to the bytes printed there, opens it, and refuses it changed. */
     async function knownFrame() {
         const bytes = value => Uint8Array.from(value.match(/../g), pair => parseInt(pair, 16));
-        const key = await frameKey(bytes(KNOWN.baseKey), KNOWN.keyNumber);
+        const [sealing, opening] = await Promise.all(['encrypt', 'decrypt'].map(
+            use => frameKey(bytes(KNOWN.baseKey), KNOWN.keyNumber, use)));
         const plain = text(KNOWN.plain);
         const metadata = text(KNOWN.metadata);
-        const sealed = await sealWith(key, KNOWN.counter, plain, metadata);
+        const sealed = await sealWith(sealing, KNOWN.counter, plain, metadata);
         if (hex(sealed) !== KNOWN.sealed) return false;
         const header = readHeader(sealed);
-        if (!same(await openWith(key, header, sealed, metadata), plain)) return false;
+        if (!same(await openWith(opening, header, sealed, metadata), plain)) return false;
         sealed[sealed.length - 1] ^= 1;
-        return openWith(key, header, sealed, metadata).then(() => false, () => true);
+        return openWith(opening, header, sealed, metadata).then(() => false, () => true);
     }
     // RFC 9605, appendix C.3, cipher suite 0x0005.
     const KNOWN = Object.freeze({
@@ -762,7 +838,8 @@ const CallFrames = (() => {
     }
 
     return Object.freeze({
-        FORMAT, SOURCES, start, writeHeader, readHeader, frameKey, sealWith, openWith, Taken, fields, knownFrame,
+        FORMAT, MESSAGES, SOURCES, start, writeHeader, readHeader, frameKey, sealWith, openWith, Taken, fields,
+        knownFrame,
     });
 })();
 

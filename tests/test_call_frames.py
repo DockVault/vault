@@ -178,6 +178,24 @@ def test_the_worker_seals_and_opens_the_rfcs_frame():
     assert bad["opened"] is None
 
 
+@pytest.mark.parametrize("counter", [7, 8, 2 ** 32 - 1, 2 ** 32, 2 ** 32 + 5, 2 ** 40, 2 ** 48 + 3])
+def test_the_nonce_holds_the_whole_counter(counter):
+    """Also where a counter no longer fits in 32 bits: cut there, two frames would share one nonce."""
+    base, metadata, plain = bytes(range(48)), b"\1", b"some sound"
+    sealed = ref.sframe_seal(base, 9, counter, metadata, plain)
+    [got] = run({"do": "sframe", "base": base.hex(), "number": 9, "counter": counter, "plain": plain.hex(),
+                 "metadata": metadata.hex(), "sealed": sealed.hex()})
+    assert got["sealed"] == sealed.hex() and got["opened"] == plain.hex()
+
+
+def test_a_frame_key_seals_or_opens_and_never_both():
+    """RFC 9605, section 4.4.1."""
+    results = run(server(5, SECRET), hears(line="room"), attach("in"),
+                  frames("in", in_room(BEN, 5, SECRET).seal(0, 0, SOUND[0])), {"do": "uses", "line": "room"})
+    assert out(results[3]) == [SOUND[0]]
+    assert results[4] == {"sealing": [["encrypt"]] * 3, "opening": [["decrypt"]]}
+
+
 def test_a_frame_key_cannot_be_read_back():
     [exported] = run({"do": "readable", "base": "00" * 32, "number": 1})
     assert exported is False
@@ -543,8 +561,8 @@ def test_a_camera_and_a_screen_are_told_apart_by_the_seal():
 
 def test_a_repeat_is_played_once_and_a_frame_too_old_never():
     ben = from_ben()
-    order = [0, 1, 0, 1, 5, 3, 3, 5, 4, 2000, 977, 976, 975, 1999, 1999, 2000, 4, 3024, 2000, 2001, 5000, 3977, 3976]
-    fresh = [0, 1, 5, 3, 4, 2000, 977, 1999, 3024, 2001, 5000, 3977]
+    order = [0, 1, 0, 1, 5, 3, 3, 5, 4, 2000, 1937, 1936, 1935, 1999, 1999, 2000, 4, 2064, 2000, 2001, 5000, 4937, 4936]
+    fresh = [0, 1, 5, 3, 4, 2000, 1937, 1999, 2064, 2001, 5000, 4937]
     results = run(direct(), hears(), attach("in"), frames("in", *(ben.seal(0, c, SOUND[0]) for c in order)),
                   tell("alive"))
     played = [c for c, item in zip(order, out(results[3]), strict=True) if item is not None]
@@ -553,24 +571,43 @@ def test_a_repeat_is_played_once_and_a_frame_too_old_never():
     assert sum(dropped.values()) == len(order) - len(fresh) and set(dropped) == {"repeat", "old"}
 
 
-def test_each_counter_of_a_long_shuffled_run_opens_once():
-    """Against a plain set of what was seen, across many turns of the memory of 1,024."""
+def test_the_memory_is_short_for_sound_and_longer_for_pictures():
+    """A media server cannot read a frame, but it can hold it back and play somebody's words in another order. This is
+    how far apart it can do that: 64 frames of 20 ms. Pictures that were asked for again come later than sound."""
+    ben = from_ben()
+    sound = [ben.seal(0, c, SOUND[0]) for c in (1000, 937, 936)]
+    results = run(direct(), hears(), attach("in"), frames("in", *sound),
+                  hears("see", "video"), attach("see"),
+                  frames("see", *[ben.seal(source, c, WHOLE) for source in (ref.CAMERA, ref.SCREEN)
+                                  for c in (1000, 873, 872)]), tell("alive"))
+    assert [item is None for item in results[3]] == [False, False, True]
+    assert [item is None for item in results[6]] == [False, False, True] * 2
+    counts = results[7]["streams"]
+    assert counts["in"]["dropped"] == {"old": 1} and counts["see"]["dropped"] == {"old": 2}
+
+
+@pytest.mark.parametrize("source, window", [(ref.MICROPHONE, 64), (ref.CAMERA, 128)])
+def test_each_counter_of_a_long_shuffled_run_opens_once(source, window):
+    """Against a plain set of what was seen, across many turns of the memory."""
     import random
     draw = random.Random(20261222)
     order, base = [], 0
     for _ in range(700):
-        base += draw.choice([0, 1, 1, 2, 60, 900])
-        order.append(max(0, base - draw.choice([0, 0, 1, 5, 300, 1022, 1023, 1024, 1025, 1500])))
+        base += draw.choice([0, 1, 1, 2, 9, window - 8])
+        order.append(max(0, base - draw.choice([0, 0, 1, 5, window // 3, window - 2, window - 1, window, window + 1,
+                                                window * 2])))
     seen, highest, expected = set(), -1, []
     for c in order:
-        fresh = c not in seen and highest - c < 1024
+        fresh = c not in seen and highest - c < window
         expected.append(fresh)
         if fresh:
             seen.add(c)
             highest = max(highest, c)
     assert 100 < sum(expected) < 650
     ben = from_ben()
-    results = run(direct(), hears(), attach("in"), frames("in", *(ben.seal(0, c, b"s") for c in order)))
+    sound = source == ref.MICROPHONE
+    results = run(direct(), hears(media="audio" if sound else "video"), attach("in"),
+                  frames("in", *(ben.seal(source, c, b"s" if sound else WHOLE) for c in order)))
     assert [item is not None for item in results[3]] == expected
 
 
@@ -621,6 +658,31 @@ def test_one_secret_for_a_number_and_numbers_only_go_up():
     assert results[6:] == [SET, refused("number")], "a new connection is a new line"
 
 
+def test_messages_about_keys_run_one_after_another():
+    """Making keys takes a moment. A second secret, or the end of the line, must not overtake the first."""
+    def together(*steps):
+        return {"do": "together", "messages": [step["message"] for step in steps]}
+    held = {"do": "held", "line": "room"}
+    assert run(together(server(5, SECRET), server(5, SECOND)), held) == [[SET, refused("number")], [5]]
+    assert run(together(server(5, SECRET), tell("forget", line="room")), held) == [[SET, OK], None]
+    paused = [{"op": "paused", "line": "room"}]
+    assert run(together(tell("left", line="room", number=6), server(5, SECRET)), held, {"do": "said"}) == [
+        [OK, SET], [5], paused]
+    # Told right behind the first secret: this tab is talking then, so it has its ten seconds, and they end.
+    results = run(together(server(5, SECRET), tell("left", line="room", number=6)), wait(9999), {"do": "said"},
+                  wait(2), {"do": "said"})
+    assert (results[0], results[2], results[4]) == ([SET, OK], [], paused)
+
+
+def test_a_key_whose_counter_is_used_up_seals_nothing_more():
+    results = run(direct(), sends("mic"), attach("mic"), {"do": "count-on", "line": "ben", "to": 2 ** 40},
+                  frames("mic", *SOUND[:2]), tell("alive"))
+    speaker = ref.Sender(ref.direct_base(SECRET, ADA, BEN))
+    last, none = out(results[4])
+    assert speaker.open(False, last) == (0, 2 ** 40, SOUND[0]) and none is None
+    assert results[5]["streams"]["mic"]["dropped"] == {"no key": 1}
+
+
 def test_a_line_belongs_to_the_people_it_began_with():
     results = run(direct(), direct(SECOND, peer=CAM), direct(SECOND, me=CAM), server(1, SECOND, line="ben"),
                   direct(SECOND, "x", peer=ADA))
@@ -658,21 +720,43 @@ def test_a_counter_whose_frame_failed_to_seal_is_not_given_again():
 
 # ---- A call through a media server: changing secrets ----------------------------------------------------------------
 
-def test_a_sender_moves_to_a_new_secret_after_a_moment():
+def numbers(result) -> list:
+    """The number of the secret each frame that came out was sealed under, None for each that did not."""
+    return [item and ref.read_header(item)[0] // 4 for item in out(result)]
+
+
+@pytest.mark.parametrize("names, moment", [((ADA, BEN), 300), ((ADA, BEN, CAM, DAN), 1000), ((ADA, BEN, DAN), 300)],
+                         ids=["a leave", "a join", "both"])
+def test_a_sender_moves_to_a_new_secret_after_a_moment(names, moment):
+    """Sooner when somebody left. When somebody came nothing is urgent, and whoever has no new secret yet still hears
+    the others."""
     results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), frames("mic", SOUND[0]),
-                  server(2, SECOND), frames("mic", SOUND[0]), wait(299), frames("mic", SOUND[0]),
-                  wait(1), frames("mic", SOUND[0]))
-    numbers = [ref.read_header(out(results[at])[0])[0] // 4 for at in (3, 5, 7, 9)]
-    assert numbers == [1, 1, 1, 2]
+                  server(2, SECOND, names=names), frames("mic", SOUND[0]), wait(moment - 1),
+                  frames("mic", SOUND[0]), wait(1), frames("mic", SOUND[0]))
+    assert [numbers(results[at]) for at in (3, 5, 7, 9)] == [[1], [1], [1], [2]]
+
+
+def test_a_leave_soon_after_a_join_does_not_wait_for_it():
+    results = run(server(1, SECRET, names=(ADA, BEN)), sends("mic", line="room"), attach("mic"),
+                  server(2, SECOND), wait(100), server(3, THIRD, names=(ADA, BEN)), wait(299),
+                  frames("mic", SOUND[0]), wait(1), frames("mic", SOUND[0]))
+    assert numbers(results[7]) == [1] and numbers(results[9]) == [3]
+
+
+def test_a_join_soon_after_a_leave_does_not_hold_the_leave_back():
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), server(2, SECOND, names=(ADA, BEN)),
+                  wait(100), server(3, THIRD, names=(ADA, BEN, DAN)), wait(200), frames("mic", SOUND[0]),
+                  wait(799), frames("mic", SOUND[0]), wait(1), frames("mic", SOUND[0]))
+    assert [numbers(results[at]) for at in (7, 9, 11)] == [[2], [2], [3]]
 
 
 def test_people_joining_all_the_time_do_not_hold_a_sender_back():
-    for every, behind in ((200, 2), (100, 3), (20, 3)):
+    for every, behind in ((1000, 1), (500, 2), (200, 3), (20, 3)):
         steps = [server(1, SECRET), sends("mic", line="room"), attach("mic")]
         for number in range(2, 42):
             steps += [wait(every), server(number, hashlib.sha256(b"n%d" % number).digest()), frames("mic", SOUND[0])]
         at = [ref.read_header(out(r)[0])[0] // 4 for r in run(*steps)[5::3]]
-        # The newest secret that is 300 ms old, or the oldest of the four still held.
+        # The newest secret that is a second old, or the oldest of the four still held.
         assert at[5:] == [number - behind for number in range(7, 42)], every
 
 
@@ -725,8 +809,8 @@ def test_old_secrets_go_on_time_when_nobody_speaks():
 
 
 def test_without_a_new_secret_after_a_leave_sending_stops_after_ten_seconds():
-    left = tell("left", line="room", number=2)
-    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), left, wait(6000), left,
+    gone = tell("left", line="room", number=2)
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), gone, wait(6000), gone,
                   wait(3999), frames("mic", SOUND[0]), wait(1), frames("mic", SOUND[1]), {"do": "said"},
                   server(2, SECOND, names=(ADA, BEN)), {"do": "said"}, frames("mic", SOUND[2]))
     assert results[3] == OK
@@ -737,9 +821,139 @@ def test_without_a_new_secret_after_a_leave_sending_stops_after_ten_seconds():
     assert None not in out(results[13])
 
 
+def left(number, line="room"):
+    return tell("left", line=line, number=number)
+
+
+PAUSED, RESUMED = {"op": "paused", "line": "room"}, {"op": "resumed", "line": "room"}
+
+
+def test_a_newcomer_who_knows_of_a_leave_does_not_send_under_the_older_secret():
+    """Whoever left holds it. The leave can be told before the first secret is here, since the two come by different
+    ways. This tab has said nothing yet, so it loses nothing by waiting for the next secret."""
+    ben = in_room(BEN, 5, SECRET)
+    results = run(left(6), sends("mic", line="room"), attach("mic"), hears(line="room"), attach("in"),
+                  server(5, SECRET), {"do": "said"}, frames("mic", SOUND[0]), frames("in", ben.seal(0, 0, SOUND[1])),
+                  wait(600000), frames("mic", SOUND[0]), server(6, SECOND, names=(ADA, BEN)), {"do": "said"},
+                  frames("mic", SOUND[2]))
+    assert results[0] == OK and results[5] == SET
+    assert results[6] == [PAUSED]
+    assert out(results[7]) == [None], "it does not even start"
+    assert out(results[8]) == [SOUND[1]], "but it hears those who still talk"
+    assert out(results[10]) == [None]
+    assert results[12][-1] == RESUMED and numbers(results[13]) == [6]
+
+
+def test_a_leave_told_before_the_first_secret_counts_from_when_it_was_told():
+    ben = in_room(BEN, 5, SECRET)
+    results = run(left(6), wait(4000), server(5, SECRET), hears(line="room"), attach("in"), wait(5999),
+                  frames("in", ben.seal(0, 0, SOUND[0])), wait(1), frames("in", ben.seal(0, 1, SOUND[1])))
+    assert out(results[6]) == [SOUND[0]] and out(results[8]) == [None]
+    late = run(left(6), wait(10000), server(5, SECRET), {"do": "held", "line": "room"}, server(6, SECRET))
+    assert late[2:] == [refused("left"), None, SET], "a secret that comes when its time is over is not taken at all"
+
+
+def test_each_of_two_leaves_told_before_the_first_secret_counts():
+    """The later word does not wipe out the earlier one, with its deadline, whichever has the higher number."""
+    results = run(left(6), wait(9000), left(7), wait(1000), server(5, SECRET), server(6, SECRET))
+    assert results[4:] == [refused("left"), SET]
+    results = run(left(7), left(6), server(6, SECRET), sends("mic", line="room"), attach("mic"), {"do": "said"},
+                  frames("mic", SOUND[0]))
+    assert results[5] == [PAUSED] and out(results[6]) == [None]
+
+
+def test_a_leave_told_before_the_first_secret_says_nothing_about_the_same_or_a_later_one():
+    for number in (6, 7):
+        results = run(left(6), server(number, SECRET), sends("mic", line="room"), attach("mic"), wait(20000),
+                      frames("mic", SOUND[0]), {"do": "said"})
+        assert numbers(results[5]) == [number] and results[6] == []
+
+
+def test_a_leave_on_a_line_to_one_person_is_not_kept():
+    """There it means nothing: nobody but the two ever held that secret."""
+    results = run(left(2, "ben"), direct(), sends("mic"), attach("mic"), wait(20000), frames("mic", SOUND[0]),
+                  left(2, "ben"))
+    assert None not in out(results[5]) and results[6] == refused("malformed")
+
+
+def test_a_forgotten_line_forgets_who_left():
+    results = run(left(6), tell("forget", line="room"), server(5, SECRET), {"do": "said"})
+    assert results[2] == SET and results[3] == []
+
+
+@pytest.mark.parametrize("wrong", [{"number": 0}, {"number": "6"}, {"line": ""}, {"line": None}])
+def test_a_malformed_leave_is_refused(wrong):
+    assert run({"do": "tell", "message": {**left(6)["message"], **wrong}}) == [refused("malformed")]
+
+
+def test_after_a_stop_nothing_is_ever_sealed_under_the_older_secret():
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), frames("mic", SOUND[0]), left(2),
+                  wait(60000), frames("mic", SOUND[0]), server(2, SECOND, names=(ADA, BEN)), {"do": "said"},
+                  frames("mic", SOUND[1], SOUND[2]), wait(1000), frames("mic", SOUND[3]))
+    assert numbers(results[3]) == [1] and out(results[6]) == [None]
+    assert results[8] == [PAUSED, RESUMED]
+    assert numbers(results[9]) == [2, 2] and numbers(results[11]) == [2], "from the first frame on"
+
+
+def test_who_is_silent_waits_for_the_newest_leave_told():
+    """Stopped at 2; then somebody leaves with 3. The secret for 2 is held by that person."""
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), left(2), wait(10000), left(3),
+                  server(2, SECOND, names=(ADA, BEN, CAM)), frames("mic", SOUND[0]), {"do": "said"},
+                  server(3, THIRD, names=(ADA, BEN)), frames("mic", SOUND[0]), {"do": "said"})
+    assert results[6] == SET and out(results[7]) == [None] and results[8] == [PAUSED]
+    assert numbers(results[10]) == [3] and results[11] == [RESUMED]
+
+
+def test_after_a_stop_what_the_one_who_left_seals_is_not_played():
+    """Whoever left still holds the secret, and could speak as anybody of the call with a media server's help. The
+    people of the call have stopped by then, so nothing honest is lost."""
+    cam_as_ben = in_room(BEN, 1, SECRET)
+    results = run(server(1, SECRET), hears(line="room"), attach("in"), frames("in", cam_as_ben.seal(0, 0, SOUND[0])),
+                  left(2), wait(9999), frames("in", cam_as_ben.seal(0, 1, SOUND[1])),
+                  {"do": "wait", "ms": 1, "timers": False}, frames("in", cam_as_ben.seal(0, 2, SOUND[2])),
+                  wait(3600000), frames("in", cam_as_ben.seal(0, 3, SOUND[3])),
+                  server(2, SECOND, names=(ADA, BEN)), frames("in", in_room(BEN, 2, SECOND).seal(0, 0, SOUND[4])))
+    assert out(results[3]) == [SOUND[0]] and out(results[6]) == [SOUND[1]]
+    assert out(results[8]) == [None] and out(results[10]) == [None]
+    assert out(results[12]) == [SOUND[4]]
+
+
+def test_the_stop_comes_on_time_also_when_nobody_speaks():
+    results = run(server(1, SECRET), left(2), wait(9999), {"do": "said"}, {"do": "held", "line": "room"},
+                  wait(2), {"do": "said"}, {"do": "held", "line": "room"})
+    assert results[3:5] == [[], [1]]
+    assert results[6:] == [[PAUSED], []]
+
+
+def test_after_a_stop_a_lower_number_is_still_refused():
+    results = run(server(5, SECRET), left(6), wait(60000), server(5, SECOND), server(4, THIRD), server(5, SECRET))
+    assert results[3:] == [refused("number"), refused("number"), refused("used")]
+
+
+def test_a_frame_with_a_number_this_tab_does_not_know_is_told_once_a_second():
+    """The others have a secret this tab knows nothing of: it missed a change. Nobody has vouched for the number, for
+    the frame cannot be opened, so it is only a reason to read the list."""
+    ben = [in_room(BEN, n, SECOND) for n in range(5, 9)]
+    newer = [{"op": "newer", "line": "room", "number": 7}]
+    results = run(server(6, SECRET), hears(line="room"), attach("in"),
+                  frames("in", ben[0].seal(0, 0, SOUND[0]), ben[1].seal(0, 0, SOUND[0])), {"do": "said"},
+                  frames("in", ben[2].seal(0, 0, SOUND[0]), ben[2].seal(0, 1, SOUND[0])), {"do": "said"},
+                  wait(999), frames("in", ben[2].seal(0, 2, SOUND[0])), {"do": "said"}, wait(1),
+                  frames("in", ben[2].seal(0, 3, SOUND[0])), {"do": "said"}, server(7, SECOND), wait(5000),
+                  frames("in", ben[2].seal(0, 4, SOUND[0])), {"do": "said"})
+    assert results[4] == []
+    assert out(results[5]) == [None, None] and results[6] == newer
+    assert results[9] == [] and results[12] == newer
+    assert out(results[15]) == [SOUND[0]] and [m["op"] for m in results[16]] == ["opened"]
+
+
+def test_a_line_to_one_person_knows_no_newer_number():
+    results = run(direct(), hears(), attach("in"),
+                  frames("in", ref.Sender(ref.direct_base(SECRET, BEN, ADA), 9).seal(0, 0, SOUND[0])), {"do": "said"})
+    assert out(results[3]) == [None] and results[4] == []
+
+
 def test_a_secret_for_an_earlier_change_does_not_end_the_wait_for_a_later_one():
-    def left(number):
-        return tell("left", line="room", number=number)
     results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), left(2), wait(5000), left(3),
                   server(2, SECOND, names=(ADA, BEN)), wait(9999), frames("mic", SOUND[0]), wait(1),
                   frames("mic", SOUND[1]), server(3, THIRD, names=(ADA, BEN)), left(3), wait(20000),
@@ -821,8 +1035,15 @@ def test_a_picture_lost_here_is_asked_for_and_the_others_go_on():
     ("nothing else covered", False),
 ])
 def test_the_worker_tries_itself_on_the_rfcs_frame(broken, works):
-    [answer] = run(tell("try"), broken=broken)
-    assert answer["ok"] is works
+    [answer] = run(tell("try", format=1, messages=1), broken=broken)
+    assert answer == {"ok": works, "format": 1, "messages": 1}
+
+
+@pytest.mark.parametrize("versions", [{}, {"format": 2, "messages": 1}, {"format": 1, "messages": 2},
+                                  {"format": "1", "messages": 1}])
+def test_a_page_of_another_version_is_told_so(versions):
+    """A page from before an update gets the new worker at its next call."""
+    assert run(tell("try", **versions)) == [{**refused("version"), "format": 1, "messages": 1}]
 
 
 def test_an_unknown_message_is_refused():
