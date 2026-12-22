@@ -141,6 +141,8 @@ def test_both_text_decisions_of_the_preview_call_the_rule():
     assert window == ["!_previewNeverText(_mt0) && (_mt0.startsWith('text/') || WINDOWABLE_TEXT_EXTS.has(_ext0))"]
     # The whole-file text branch decides by _previewKinds over the stored type first, and nothing else draws text.
     assert "const type = (mime || blob.type || '').toLowerCase();" in preview
-    assert "const { isImg, isPdf, isVideo, isAudio, isText } = _previewKinds(type, ext);" in preview
-    assert re.findall(r"if \((isText[^)]*)\) \{\n\s*const pre = ", preview) == ["isText && blob.size < 2 * 1024 * 1024"]
+    assert "const kinds = _previewKinds(type, ext);\n        const { isImg, isPdf, isVideo, isAudio, isText } = kinds;" \
+        in preview
+    assert re.findall(r"if \((isText[^)]*)\) \{\n\s*const pre = ", preview) \
+        == ["isText && blob.size <= TEXT_PREVIEW_WINDOW_BYTES"]
     assert APP.count("_previewNeverText(") == 3

@@ -21161,6 +21161,11 @@ function _previewKinds(type, ext) {
     };
 }
 
+// A file the preview can show as text and in no other way: above the text cap, nothing of it is shown.
+function _previewTextAlone(k) {
+    return k.isText && !(k.isImg || k.isPdf || k.isVideo || k.isAudio);
+}
+
 // A file of a type the preview shows nothing of.
 function _renderNoInlinePreview(bodyEl) {
     const wrap = document.createElement('div');
@@ -21182,7 +21187,7 @@ function _renderPreviewTooLarge(bodyEl, fsize) {
     const wrap = document.createElement('div');
     wrap.className = 'preview-none text-center text-secondary p-xl';
     const p1 = document.createElement('p');
-    p1.textContent = `This file is ${formatBytes ? formatBytes(fsize) : fsize + ' bytes'} — too large to preview inline.`;
+    p1.textContent = `This file is ${formatBytes ? formatBytes(fsize) : fsize + ' bytes'}, too large to preview inline.`;
     const p2 = document.createElement('p');
     p2.className = 'text-sm';
     p2.textContent = _previewSaveHint('Use Download to save it, then open it locally.');
@@ -21372,8 +21377,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // so we can decide without loading anything: a large media/image/PDF is refused for inline
         // preview (download it, where there is a Download button), and a big text file on a Standard
         // vault is previewed from just its first window via a Range request. ZK content is decrypted
-        // end-to-end in the browser, so a windowed range can't apply there -- ZK keeps the whole-blob
-        // path (its own size guard is the <2MB text check below).
+        // end-to-end in the browser, so a windowed range can't apply there: a big text file of a ZK
+        // vault is refused as big media is, before anything is fetched.
         const _meta = src ? { size: src.size } : (state.currentFiles || []).find(i => i.id === fileId);
         const _fsize = _meta ? (_meta.size || 0) : 0;
         const _ext0 = (fileName.split('.').pop() || '').toLowerCase();
@@ -21392,6 +21397,10 @@ async function openFilePreview(fileId, fileName, mime, src) {
         const _isTextish = !_previewNeverText(_mt0) && (_mt0.startsWith('text/') || WINDOWABLE_TEXT_EXTS.has(_ext0));
         if (_isTextish && _fsize > TEXT_PREVIEW_WINDOW_BYTES && !isZkVault(pv)) {
             await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headers, pv.id, shown);
+            return;
+        }
+        if (_fsize > TEXT_PREVIEW_WINDOW_BYTES && _previewTextAlone(_previewKinds(_mt0, _ext0))) {
+            _renderPreviewTooLarge(bodyEl, _fsize);
             return;
         }
         // A file the text window above did not take, of a type nothing would be shown of: say so without fetching
@@ -21426,7 +21435,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
         if (_previewUrl) { URL.revokeObjectURL(_previewUrl); _previewUrl = null; }
         const type = (mime || blob.type || '').toLowerCase();
         const ext = (fileName.split('.').pop() || '').toLowerCase();
-        const { isImg, isPdf, isVideo, isAudio, isText } = _previewKinds(type, ext);
+        const kinds = _previewKinds(type, ext);
+        const { isImg, isPdf, isVideo, isAudio, isText } = kinds;
         // The stored MIME is whatever the uploader's browser sent, and a blob: address opened as a
         // page of its own runs with this origin and none of the page's CSP. So no branch below
         // ever mints an object URL under the stored type: each re-mints under a type that cannot
@@ -21434,7 +21444,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // which can carry script under its own type, is shown from a data: address instead, which
         // has no origin to run in. Text never becomes a URL at all.
 
-        if (isText && blob.size < 2 * 1024 * 1024) {
+        if (isText && blob.size <= TEXT_PREVIEW_WINDOW_BYTES) {
             const pre = document.createElement('pre');
             pre.className = 'preview-text';
             pre.textContent = await blob.text();
@@ -21497,6 +21507,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
             else if (isVideo) { el.className = 'preview-media'; el.controls = true; }
             else { el.controls = true; el.style.width = '100%'; }
             bodyEl.replaceChildren(el);
+        } else if (_previewTextAlone(kinds)) {
+            _renderPreviewTooLarge(bodyEl, blob.size);      // its size was not known before the fetch
         } else {
             _renderNoInlinePreview(bodyEl);
         }

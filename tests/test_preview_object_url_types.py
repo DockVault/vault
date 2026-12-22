@@ -130,6 +130,7 @@ LIFTED = "\n".join([
     _block("function _previewSaveHint(withDownload) {", "\n}\n"),
     _block("function _previewNeverText(type) {", "\n}\n"),
     _block("function _previewKinds(type, ext) {", "\n}\n"),
+    _block("function _previewTextAlone(k) {", "\n}\n"),
     _block("function _renderNoInlinePreview(bodyEl) {", "\n}\n"),
     # The headers the preview sends its request with.
     _block("function authHeaders(token) {", "\n}\n"),
@@ -273,13 +274,30 @@ def test_deciding_before_the_fetch_takes_nothing_away_and_fetches_nothing_shown_
     fetched = [(a["name"], a["mime"], a["size"], a["zk"], a["download"]) for a, b in owed
                if a["fetched"] != 0 or b["fetched"] != 1]
     assert not fetched, fetched[:20]
-    # The rest shown nothing of are decided by the size of what came back (text over 2 MiB in a zero-knowledge
-    # vault, which the text window does not read), so they are fetched.
-    by_size = [a for a, b in zip(shipped, late) if b["none"] and a["mime"] and a["kind"]]
-    assert by_size and all(a["zk"] and a["kind"] == ["isText"] and a["size"] > 2 * 1024 * 1024 and a["fetched"] == 1
-                           for a in by_size), [(a["name"], a["mime"], a["kind"]) for a in by_size][:10]
+    assert not [a["name"] for a, b in zip(shipped, late) if b["none"] and a["mime"] and a["kind"]]
     # With no stored type the server's answer decides, after the fetch.
     assert any(a["none"] and a["fetched"] == 1 for a in shipped if not a["mime"])
+
+
+def test_text_over_the_cap_in_a_zero_knowledge_vault_is_called_too_large_before_anything_is_fetched():
+    """The text window cannot read there, so a file that is text and nothing else is refused by its size, as a large
+    film is; it used to be fetched and unlocked whole, and then the dialog said there is no preview for its type."""
+    rows = [r for r in _walk(WALK) if r["zk"] and r["kind"] == ["isText"]]
+    big = [r for r in rows if r["size"] > 2 * 1024 * 1024]
+    assert len(big) > 50 and {r["download"] for r in big} == {True, False}
+    assert {(r["branch"], r["fetched"], r["none"]) for r in big} == {("too-large", 0, False)}
+    small = [r for r in rows if r["size"] <= 2 * 1024 * 1024]
+    assert small and {(r["branch"], r["fetched"]) for r in small} == {(None, 1)}
+    out = _walk(
+        "const at = 2 * 1024 * 1024, text = (n) => Buffer.alloc(n, 'a'), o = {};\n"
+        "const pre = () => bodyEl.children.map((c) => c.textContent.length);\n"
+        "o.at = [(await run('a.txt', 'text/plain', at, true, text(at))).branch, fetched.length, pre()];\n"
+        "o.unknown = [(await run('a.txt', 'text/plain', 0, true, text(at + 1))).branch, fetched.length];\n"
+        "o.standard = [(await run('a.txt', 'text/plain', at + 1, false, text(9))).branch, fetched.length];\n"
+        "o.page = [(await run('a.html', 'image/png', at + 1, true, text(9))).branch, fetched.length];\n"
+        "process.stdout.write(JSON.stringify(o));")
+    assert out == {"at": [None, 1, [2 * 1024 * 1024]], "unknown": ["too-large", 1], "standard": ["text-window", 0],
+                   "page": [None, 1]}
 
 
 def test_each_kind_still_shows_and_is_minted_under_its_own_type():

@@ -74,6 +74,32 @@ def test_huge_media_is_refused_without_fetching(page: Page, admin, admin_creds):
 
 
 @pytest.mark.ui
+def test_big_text_in_a_zero_knowledge_vault_is_refused_without_fetching(page: Page, admin, admin_creds):
+    """There the browser would have to fetch and unlock all of it, only to show nothing: its size is told at once,
+    with the Download button. Driven with a listing entry of its own, as the film above."""
+    v = admin.create_vault(name=unique("pzk"))
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if "/preview" in r.url or "/download" in r.url else None)
+    try:
+        _login(page, admin_creds["username"], admin_creds["password"])
+        _open_vault(page, v["id"])
+        page.evaluate(
+            """() => {
+                state.currentVault = Object.assign({}, state.currentVault, { type: 'zero_knowledge' });
+                state.currentFiles = [{ id: 'long-log', name: 'long.log', type: 'file', size: 3 * 1024 * 1024 }];
+                openFilePreview('long-log', 'long.log', 'text/plain');
+            }"""
+        )
+        expect(page.locator("#file-preview-body")).to_contain_text("3 MB, too large to preview inline")
+        expect(page.locator("#file-preview-body")).to_contain_text("Use Download to save it")
+        expect(page.locator("#file-preview-download")).to_be_visible()
+        page.wait_for_timeout(400)
+        assert not asked, asked
+    finally:
+        admin.delete_vault(v["id"])
+
+
+@pytest.mark.ui
 def test_big_text_is_previewed_from_its_first_window(page: Page, admin, admin_creds):
     """A >2 MB Standard-vault text file is previewed from just its first ~512 KB via a Range request,
     with a truncation note -- not loaded whole."""
