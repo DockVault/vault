@@ -38,8 +38,6 @@
         call: null,            // the call this tab is in (or placing)
         incoming: new Map(),   // call id -> {info, node}
         early: [],             // call frames that came before this tab learnt its new call's id
-        audio: null,           // the AudioContext, made on a first gesture
-        tone: null,            // the tone playing (ring or ringback)
         root: null,
         gen: 0,                // counts sign-outs: work begun for one person is dropped for the next
         focusBefore: null,     // where the focus was before the call filled the window
@@ -176,52 +174,6 @@
         if (!conv) return { id: null, username: 'Someone' };
         const other = (conv.members || []).find((m) => String(m.id) !== me());
         return other || { id: null, username: conv.title || 'Someone' };
-    }
-
-    // ------------------------------------------------------------------ tones (made here, no sound files)
-
-    function audioContext() {
-        if (!C.audio) {
-            const AC = window.AudioContext || window.webkitAudioContext;
-            if (!AC) return null;
-            try { C.audio = new AC(); } catch (_) { return null; }
-        }
-        if (C.audio.state === 'suspended') C.audio.resume().catch(() => {});
-        return C.audio;
-    }
-
-    // A page may only start sound after a gesture: the context is made (or woken) on the first one.
-    ['pointerdown', 'keydown'].forEach((t) => window.addEventListener(t, () => { audioContext(); }, { capture: true, passive: true }));
-
-    function note(ctx, at, freq, length, gain) {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = freq;
-        g.gain.setValueAtTime(0.0001, at);
-        g.gain.exponentialRampToValueAtTime(gain, at + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.0001, at + length);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(at);
-        osc.stop(at + length + 0.05);
-    }
-
-    function playTone(kind) {
-        stopTone();
-        const ctx = audioContext();
-        if (!ctx) return;
-        const pattern = kind === 'ring'
-            // Incoming: three rising notes, twice, every 2.6 s.
-            ? { every: 2600, play: (t) => { [659.3, 830.6, 987.8, 659.3, 830.6, 987.8].forEach((f, i) => note(ctx, t + i * 0.16 + (i > 2 ? 0.18 : 0), f, 0.22, 0.07)); } }
-            // Outgoing: a soft double tone every 4 s.
-            : { every: 4000, play: (t) => { note(ctx, t, 440, 1.0, 0.035); note(ctx, t, 480, 1.0, 0.03); } };
-        const run = () => pattern.play(ctx.currentTime + 0.02);
-        run();
-        C.tone = setInterval(run, pattern.every);
-    }
-
-    function stopTone() {
-        if (C.tone) { clearInterval(C.tone); C.tone = null; }
     }
 
     // ------------------------------------------------------------------ media
@@ -398,7 +350,7 @@
         if (C.call !== call) return;
         const s = call.pc.connectionState;
         if (s === 'connected') {
-            stopTone();
+            window.Sounds.quiet();
             if (!call.startedAt) call.startedAt = Date.now();
             call.state = 'connected';
             call.reconnecting = false;
@@ -502,7 +454,7 @@
             await pc.setLocalDescription(offer);
         })();
         call.ready.catch(() => { if (C.call === call) hangUp('failed'); });
-        playTone('ringback');
+        window.Sounds.cue('outgoing');
         // Just past the server's ring time, so the server records it as missed (not cancelled).
         later(call, () => { if (C.call === call && call.state === 'ringing') hangUp('no-answer'); },
             ((cfg.ring_seconds || 45) + 1) * 1000);
@@ -519,7 +471,7 @@
             if (ev.device !== DEVICE) finish('elsewhere');
             return;
         }
-        stopTone();
+        window.Sounds.quiet();
         call.state = 'connecting';
         call.remoteDevice = ev.device;
         connectWithin(call);
@@ -574,7 +526,7 @@
         stack().appendChild(card);
         requestAnimationFrame(() => card.classList.add('is-in'));
         C.incoming.set(info.id, { info: Object.assign({}, info, { peer }), node: card });
-        if (!C.call) playTone('ring');
+        if (!C.call) window.Sounds.cue('ring');
         flashTitle(`Call from ${peer.username}`);
         // It rings no longer than the server lets it.
         setTimeout(() => dropIncoming(info.id), ((C.config && C.config.ring_seconds) || 45) * 1000 + 2000);
@@ -606,7 +558,7 @@
         C.incoming.delete(id);
         r.node.classList.remove('is-in');
         setTimeout(() => r.node.remove(), 200);
-        if (!C.incoming.size && !(C.call && (C.call.state === 'ringing'))) stopTone();
+        if (!C.incoming.size && !(C.call && (C.call.state === 'ringing'))) window.Sounds.quiet();
         if (!C.incoming.size) flashTitle(null);
     }
 
@@ -627,7 +579,7 @@
             // Answering a second call hangs up the first, as a phone does.
             await hangUp('ended');
         }
-        stopTone();
+        window.Sounds.quiet();
         let cfg;
         try { cfg = await loadConfig(true); } catch (e) { toast((e && e.message) || 'Calls are not available.', 'error'); return; }
         // A call placed meanwhile, while the settings were read: that one goes on, and this one is declined rather
@@ -790,7 +742,7 @@
         if (!call) return;
         C.call = null;
         C.early = [];
-        stopTone();
+        window.Sounds.quiet();
         call.timers.forEach((t) => { clearTimeout(t); clearInterval(t); });
         if (call.speech) call.speech.stop();
         try { if (call.dc) call.dc.close(); } catch (_) { /* closed */ }
@@ -801,7 +753,7 @@
         if (C.hint) C.hint.textContent = '';
         if (why === 'elsewhere') toast('The call was answered in another window.', 'info');
         renderEnded(call, why);
-        if (C.incoming.size) playTone('ring');
+        if (C.incoming.size) window.Sounds.cue('ring');
     }
 
     function onEnded(ev) {
@@ -1278,7 +1230,7 @@
     // The other person's voice moves the ring around their initials (no picture shown).
     function watchSpeech(call) {
         if (call.speech) return;
-        const ctx = audioContext();
+        const ctx = window.Sounds.context();
         const track = call.remote.getAudioTracks()[0];
         if (!ctx || !track) return;
         let source;
