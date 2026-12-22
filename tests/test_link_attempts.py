@@ -1,0 +1,218 @@
+"""Wrong PINs and passwords on file, note and upload links (app/core/link_attempts.py), through each link's own route
+on a real database, with a stand-in for Redis.
+
+  * a right answer takes back only the wrong ones of its own address: guesses from elsewhere stay counted, however often
+    the link is opened in between;
+  * guesses sent at the same moment are all counted, and a right one among them is refused once the link has had its five;
+  * the count expires as a whole, 15 minutes after the first wrong answer, and a later one does not extend it;
+  * while Redis cannot be reached a guess is refused, also when it is lost while a right answer is checked.
+"""
+import asyncio
+
+import pytest
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_account_entitlements import KINDS, _make, links  # noqa: E402,F401
+from test_host_accounts import world  # noqa: E402,F401
+from test_account_limits_enforcement import people  # noqa: E402,F401
+
+from app.api import api_server as api  # noqa: E402
+from app.core import rate_limiter as R  # noqa: E402
+
+pytestmark = pytest.mark.unit
+
+RIGHT = "the-right-1"
+HOME, ELSEWHERE = "192.0.2.10", "198.51.100.7"
+WRONG, LOCKED, DOWN = 401, 429, 503
+
+
+class _Redis:
+    """The commands a link's count uses, on dicts: a hash per key, and an expiry that NX sets once."""
+
+    def __init__(self):
+        self.hashes, self.expiry, self.down_after = {}, {}, None
+
+    def _reach(self):
+        if self.down_after is not None:
+            if self.down_after == 0:
+                raise ConnectionError("no Redis")
+            self.down_after -= 1
+
+    def hvals(self, key):
+        self._reach()
+        return [str(n).encode() for n in self.hashes.get(key, {}).values()]
+
+    def hdel(self, key, field):
+        self._reach()
+        fields = self.hashes.get(key, {})
+        fields.pop(field, None)
+        if not fields:
+            self.hashes.pop(key, None)
+            self.expiry.pop(key, None)
+
+    def pipeline(self):
+        return _Pipeline(self)
+
+
+class _Pipeline:
+    def __init__(self, redis):
+        self.redis, self.steps = redis, []
+
+    def hincrby(self, key, field, by):
+        def step():
+            fields = self.redis.hashes.setdefault(key, {})
+            fields[field] = fields.get(field, 0) + by
+            return fields[field]
+        self.steps.append(step)
+
+    def expire(self, key, seconds, nx=False):
+        def step():
+            if nx and key in self.redis.expiry:
+                return False
+            self.redis.expiry[key] = seconds
+            return True
+        self.steps.append(step)
+
+    def hvals(self, key):
+        self.steps.append(lambda: self.redis.hvals(key))
+
+    def execute(self):
+        self.redis._reach()
+        return [step() for step in self.steps]
+
+
+@pytest.fixture
+def redis(monkeypatch):
+    R._cb_record_success()                    # the breaker closed: the store is used
+    fake = _Redis()
+    monkeypatch.setattr(R.rate_limiter, "redis", fake, raising=False)
+    return fake
+
+
+@pytest.fixture
+def guess(links, redis, monkeypatch):  # noqa: F811
+    """``guess(kind, token, secret, address)``: what the link's own route answers, 200 or the status of its refusal."""
+    async def answer(kind, token, secret, address=HOME):
+        # The address the request came from: its own object, so that requests answered together keep theirs apart.
+        request = type("Request", (), {"address": address})()
+        with links.w.factory() as db:
+            try:
+                if kind == "note":
+                    await api.redeem_note_link(token, api.NoteLinkRedeem(secret=secret), request, db)
+                elif kind == "file":
+                    await api.redeem_public_link(token, api.PublicLinkRedeem(secret=secret, peek=True), request, db)
+                else:
+                    await api.open_receiver_upload_session(token, api.ReceiverUploadOpen(
+                        filename="a.txt", total_size=10, total_chunks=1, secret=secret), request, db)
+            except api.HTTPException as exc:
+                return exc.status_code
+        return 200
+    monkeypatch.setattr(api, "get_client_ip", lambda request: getattr(request, "address", HOME))
+
+    def one(*args):
+        return run_coroutine(answer(*args))
+    one.together = lambda calls: run_coroutine(_all(answer, calls))
+    return one
+
+
+async def _all(answer, calls):
+    return await asyncio.gather(*(answer(*c) for c in calls))
+
+
+@pytest.fixture
+def token_of(links, monkeypatch):  # noqa: F811
+    """A link of a kind with the password RIGHT, checked at once and not by Argon2."""
+    async def checked(fn, secret, hashed):
+        return secret == RIGHT
+    monkeypatch.setattr(api, "_hash_off_the_loop", checked)
+    monkeypatch.setattr(api, "hash_password", lambda secret: "a-hash", raising=False)
+
+    async def hashed(*a, **k):
+        return "a-hash"
+
+    def make(kind):
+        with monkeypatch.context() as m:
+            m.setattr(api, "_hash_off_the_loop", hashed)
+            return _make(links, kind, secret_kind="password", password=RIGHT)["token"]
+    return make
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_right_answer_takes_back_only_its_own_wrong_ones(kind, guess, token_of, redis):
+    token = token_of(kind)
+    assert [guess(kind, token, "a-wrong-one", ELSEWHERE) for _ in range(3)] == [WRONG] * 3
+    assert guess(kind, token, "a-slip", HOME) == WRONG
+    assert guess(kind, token, RIGHT, HOME) == 200
+    (counts,) = redis.hashes.values()
+    assert counts == {ELSEWHERE: 3}, "the guesses from elsewhere stay, the slip of the one who knew it does not"
+    # Two more from elsewhere are the fourth and the fifth, whoever opened the link in between.
+    assert guess(kind, token, "a-wrong-one", ELSEWHERE) == WRONG
+    assert guess(kind, token, RIGHT, HOME) == 200
+    assert guess(kind, token, "a-wrong-one", ELSEWHERE) == LOCKED
+    assert guess(kind, token, RIGHT, HOME) == LOCKED, "a locked link refuses the right one too"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_guesses_sent_together_get_no_more_than_five(kind, guess, token_of, redis, monkeypatch):
+    """Twelve wrong ones and the right one (as many as the database's pool takes), each past the first look before any
+    was counted, the right one checked last."""
+    token = token_of(kind)
+    calls = [(kind, token, f"a-wrong-{n}", ELSEWHERE) for n in range(12)] + [(kind, token, RIGHT, HOME)]
+    arrived, wrong_done = [], []
+
+    async def checked(fn, secret, hashed):
+        arrived.append(secret)
+        while len(arrived) < len(calls):
+            await asyncio.sleep(0)
+        if secret == RIGHT:
+            while len(wrong_done) < 12:
+                await asyncio.sleep(0)
+            return True
+        wrong_done.append(secret)
+        return False
+    monkeypatch.setattr(api, "_hash_off_the_loop", checked)
+    answers = guess.together(calls)
+    assert len(arrived) == 13, "every one of them passed the first look"
+    assert answers[-1] == LOCKED, "the right one was accepted after twelve wrong ones"
+    assert sorted(answers[:-1]) == [WRONG] * 4 + [LOCKED] * 8
+    (counts,) = redis.hashes.values()
+    assert counts == {ELSEWHERE: 12}, "each was counted, and the refused right one took back none"
+
+
+def test_an_address_is_counted_by_its_throttle_subject(guess, token_of, redis):
+    """One IPv6 network is one address, as in every other count: a right answer from it takes back all of its own."""
+    token = token_of("file")
+    assert guess("file", token, "a-wrong-one", "2001:db8:1:2::a") == WRONG
+    assert guess("file", token, "a-wrong-one", "2001:db8:1:2::b") == WRONG
+    (counts,) = redis.hashes.values()
+    assert list(counts.values()) == [2]
+    assert guess("file", token, RIGHT, "2001:db8:1:2::c") == 200 and redis.hashes == {}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_count_expires_as_a_whole_from_the_first_wrong_answer(kind, guess, token_of, redis):
+    token = token_of(kind)
+    guess(kind, token, "a-wrong-one", HOME)
+    (key,) = redis.expiry
+    assert redis.expiry == {key: 900} and token not in key
+    redis.expiry[key] = 60                    # 14 minutes later
+    guess(kind, token, "a-wrong-one", ELSEWHERE)
+    assert redis.expiry == {key: 60}, "a later wrong answer does not hold the link longer"
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_no_answer_is_accepted_while_redis_cannot_be_reached(kind, guess, token_of, redis):
+    token = token_of(kind)
+    redis.down_after = 0
+    assert guess(kind, token, RIGHT) == DOWN and guess(kind, token, "a-wrong-one") == DOWN
+    # Lost while the answer was checked: a right one is not accepted, a wrong one is answered as locked.
+    redis.down_after = 1
+    assert guess(kind, token, RIGHT) == DOWN
+    redis.down_after = 1
+    assert guess(kind, token, "a-wrong-one") == LOCKED
+    redis.down_after = None
+    assert guess(kind, token, RIGHT) == 200

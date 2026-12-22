@@ -50,17 +50,17 @@ def _open_breaker_with_a_tripwire_redis(monkeypatch):
 
 def test_notelink_lockout_stays_locked_and_off_the_socket_while_open(_open_breaker_with_a_tripwire_redis):
     with pytest.raises(RuntimeError):
-        S._notelink_locked("tok")                       # 503, never "not locked"
-    assert S._notelink_record_fail("tok") == S._NOTELINK_FAIL_MAX   # counts as locked
-    S._notelink_clear_fails("tok")                      # skip (no raise, no socket)
+        S._notelink_attempts.locked("h")                # 503, never "not locked"
+    assert S._notelink_attempts.record_wrong("h", "192.0.2.10") == S._NOTELINK_FAIL_MAX   # counts as locked
+    S._notelink_attempts.forget_own("h", "192.0.2.10")  # skip (no raise, no socket)
     assert _open_breaker_with_a_tripwire_redis.calls == []
 
 
 def test_publiclink_lockout_and_grant_fail_closed_off_the_socket_while_open(_open_breaker_with_a_tripwire_redis):
     with pytest.raises(RuntimeError):
-        S._publiclink_locked("h")
-    assert S._publiclink_record_fail("h") == S._PUBLINK_FAIL_MAX
-    S._publiclink_clear_fails("h")
+        S._publiclink_attempts.locked("h")
+    assert S._publiclink_attempts.record_wrong("h", "192.0.2.10") == S._PUBLINK_FAIL_MAX
+    S._publiclink_attempts.forget_own("h", "192.0.2.10")
     with pytest.raises(RuntimeError):
         S._publiclink_issue_grant("lid", "192.0.2.10")     # a grant that can't be stored is never issued
     assert S._publiclink_consume_grant("g", "lid", "192.0.2.10") is False   # uniform 404
@@ -70,7 +70,7 @@ def test_publiclink_lockout_and_grant_fail_closed_off_the_socket_while_open(_ope
 
 def test_receiver_lockout_fails_closed_off_the_socket_while_open(_open_breaker_with_a_tripwire_redis):
     with pytest.raises(RuntimeError):
-        S._receiver_locked("h")
-    assert S._receiver_record_fail("h") == S._RECV_FAIL_MAX
-    S._receiver_clear_fails("h")
+        S._receiver_attempts.locked("h")
+    assert S._receiver_attempts.record_wrong("h", "192.0.2.10") == S._RECV_FAIL_MAX
+    S._receiver_attempts.forget_own("h", "192.0.2.10")
     assert _open_breaker_with_a_tripwire_redis.calls == []

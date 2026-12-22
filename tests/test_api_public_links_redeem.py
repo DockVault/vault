@@ -6,6 +6,7 @@ Redemption mirrors the note-link contract (rate limits, secret prompt/lockout, k
 HEADER, confines file_id to the link's target subtree (id_scope), re-validates every gate, and streams
 the bytes. No login is involved on the read path.
 """
+import hashlib
 import os
 import subprocess
 
@@ -175,6 +176,39 @@ def test_secret_lockout(admin, files_enabled):
 
 
 # --- kill switch / revoke / exhaustion --------------------------------------------------------------
+def _redis(*command):
+    done = subprocess.run(["docker", "exec", os.environ.get("VAULT_REDIS_CONTAINER", "vault-redis"), "redis-cli",
+                           *command], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout.split()
+
+
+def test_a_right_password_leaves_the_wrong_ones_of_other_addresses_counted(admin, files_enabled):
+    v = admin.create_vault()
+    try:
+        _upload(admin, v["id"], "a.txt")
+        tag = _mk_tag(admin, require_secret="password")
+        link = _mk_file_link(admin, v["id"], _file_id(admin, v["id"], "a.txt"), tag=tag, password="the-right-one")
+        anon = admin.clone_anonymous()
+
+        def peek(secret):
+            return anon.post(f"/public-links/{link['token']}/redeem", json={"secret": secret, "peek": True}).status_code
+
+        key = "publiclink:wrong:" + hashlib.sha256(link["token"].encode()).hexdigest()
+        assert peek("a-wrong-one") == 401
+        first = _redis("HGETALL", key)
+        assert len(first) == 2 and first[1] == "1" and 0 < int(_redis("TTL", key)[0]) <= 900
+        # Three more, as if from another address: the right one takes back this address's and no other's.
+        _redis("HSET", key, "198.51.100.7", "3")
+        assert peek("the-right-one") == 200
+        assert _redis("HGETALL", key) == ["198.51.100.7", "3"]
+        assert 0 < int(_redis("TTL", key)[0]) <= 900
+        assert peek("a-wrong-one") == 401
+        assert peek("a-wrong-one") == 429 and peek("the-right-one") == 429
+    finally:
+        admin.delete_vault(v["id"])
+
+
 def test_kill_switch_stops_redeem_and_download(admin, files_enabled):
     v = admin.create_vault()
     try:

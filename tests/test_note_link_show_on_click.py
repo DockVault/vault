@@ -70,7 +70,7 @@ def redeem(monkeypatch):
     monkeypatch.setattr(R.rate_limiter, "check_rate_limit", lambda *a, **k: (True, 0, 0))
     monkeypatch.setattr(S, "get_client_ip", lambda request: "192.0.2.10")
     monkeypatch.setattr(S.note_link_policy, "public_note_links_enabled", lambda blob: True)
-    monkeypatch.setattr(S, "_notelink_locked", lambda token: False)
+    monkeypatch.setattr(S._notelink_attempts, "locked", lambda token_hash: False)
     checked = []
     import app.core.security as security
     monkeypatch.setattr(security, "verify_password", lambda secret, hashed: checked.append(secret) or True)

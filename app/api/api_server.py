@@ -42,6 +42,7 @@ bootstrap_entrypoint("API")
 
 from app.core.database import get_db, init_db, check_db_connection, redis_probe_ping
 from app.core import vault_attempt_throttle
+from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
 from app.core import zero_knowledge_rules as zk_rules
 from app.core import redis_guard
@@ -17962,55 +17963,29 @@ def _notelink_token_hash(token: str) -> str:
     return _hashlib.sha256(token.encode()).hexdigest()
 
 
-def _notelink_fail_key(token: str) -> str:
-    # Key the lockout counter on the token HASH, never the plaintext token, so no cleartext token
-    # sits in Redis either.
-    return f"notelink:fail:{_notelink_token_hash(token)}"
+def _notelink_wrong_key(token_hash: str) -> str:
+    # Keyed on the token HASH, never the plaintext token, so no cleartext token sits in Redis either.
+    return f"notelink:wrong:{token_hash}"
 
 
-def _notelink_locked(token: str) -> bool:
-    """True if this link is in failed-secret lockout. Raises on a Redis outage so the caller fails
-    CLOSED (503) — a link's lockout must never silently lift because the store is unreachable, and on
-    an anonymous read path the lockout is the only throttle a secret-guesser meets. While the breaker
-    is open we raise BEFORE the socket, so the outage costs no on-loop stall here."""
-    if redis_circuit_open():
-        raise RuntimeError("rate-limit store unavailable")
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is None:
-        raise RuntimeError("rate-limit store unavailable")
-    n = redis_guard.timed_redis("_notelink_locked", lambda: r.get(_notelink_fail_key(token)))
-    return n is not None and int(n) >= _NOTELINK_FAIL_MAX
+_notelink_attempts = LinkAttempts(_notelink_wrong_key, _NOTELINK_FAIL_MAX, _NOTELINK_FAIL_WINDOW)
 
 
-def _notelink_record_fail(token: str) -> int:
-    """Count one wrong-secret attempt; returns the running count. While the breaker is open, return
-    the lockout MAX before the socket — a wrong guess during an outage counts as locked, never lifts."""
-    if redis_circuit_open():
-        return _NOTELINK_FAIL_MAX
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is None:
-        return _NOTELINK_FAIL_MAX
+def _link_locked_refusal(attempts: LinkAttempts) -> HTTPException:
+    return HTTPException(status_code=429, detail=LOCKED_DETAIL, headers={"Retry-After": str(attempts.window)})
+
+
+def _refuse_a_locked_link(attempts: LinkAttempts, token_hash: str, audit, link_id) -> None:
+    """Refuse a request on a link that has had its limit of wrong PINs or passwords: 429, whether or not the one given
+    now is right, and 503 when Redis cannot say (a lockout never lifts because the store is unreachable). Asked before
+    the given one is checked and again before a right one is accepted (app/core/link_attempts.py)."""
     try:
-        n = int(redis_guard.timed_redis("_notelink_record_fail", lambda: r.incr(_notelink_fail_key(token))))
-        if n == 1:
-            redis_guard.timed_redis("_notelink_record_fail", lambda: r.expire(_notelink_fail_key(token), _NOTELINK_FAIL_WINDOW))
-        return n
+        locked = attempts.locked(token_hash)
     except Exception:
-        return _NOTELINK_FAIL_MAX
-
-
-def _notelink_clear_fails(token: str) -> None:
-    if redis_circuit_open():
-        return  # skip the socket while open; clearing a lockout is best-effort on success only
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is not None:
-        try:
-            redis_guard.timed_redis("_notelink_clear_fails", lambda: r.delete(_notelink_fail_key(token)))
-        except Exception:
-            pass
+        raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
+    if locked:
+        audit("failure", reason="locked_out", link_id=link_id)
+        raise _link_locked_refusal(attempts)
 
 
 _LINK_MESSAGE_MAX = 500
@@ -18885,15 +18860,8 @@ async def redeem_note_link(
         raise HTTPException(status_code=404, detail="This link is not available.")
 
     if link.secret_kind != "none":
-        # Lockout peek first — a locked link refuses everything, including the correct secret.
-        try:
-            locked = _notelink_locked(token)
-        except Exception:
-            raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
-        if locked:
-            _audit("failure", reason="locked_out", link_id=link.id)
-            raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
-                                headers={"Retry-After": str(_NOTELINK_FAIL_WINDOW)})
+        # A locked link refuses everything, including the correct secret.
+        _refuse_a_locked_link(_notelink_attempts, _presented_hash, _audit, link.id)
         # A peek never checks a secret (so it can neither spend a view nor count a wrong guess): it is
         # answered as a first request without one is, with the prompt.
         raw = "" if peek else ((payload.secret if payload else None) or "")
@@ -18907,14 +18875,15 @@ async def redeem_note_link(
         secret = raw.strip() if link.secret_kind == "pin" else raw
         if len(secret) > _NOTELINK_SECRET_MAX or not link.password_hash \
                 or not await _hash_off_the_loop(verify_password, secret, link.password_hash):
-            n = _notelink_record_fail(token)
+            n = _notelink_attempts.record_wrong(_presented_hash, source_of(client_ip))
             _audit("failure", reason="wrong_secret", link_id=link.id)
-            if n >= _NOTELINK_FAIL_MAX:
-                raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
-                                    headers={"Retry-After": str(_NOTELINK_FAIL_WINDOW)})
+            if n >= _notelink_attempts.limit:
+                raise _link_locked_refusal(_notelink_attempts)
             raise HTTPException(status_code=401,
                                 detail={"error": "wrong_secret", "secret_kind": link.secret_kind})
-        _notelink_clear_fails(token)
+        # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
+        _refuse_a_locked_link(_notelink_attempts, _presented_hash, _audit, link.id)
+        _notelink_attempts.forget_own(_presented_hash, source_of(client_ip))
 
     if peek:
         # A link with no secret, peeked at: the page shows its "Show note" button, nothing is spent.
@@ -18966,57 +18935,17 @@ _PUBLINK_SECRET_MAX = note_link_policy.PASSWORD_MAX_LEN
 _PUBLINK_GRANT_TTL = 60             # download grant lifetime, seconds
 
 
-def _publiclink_fail_key(token_hash: str) -> str:
-    return f"publiclink:fail:{token_hash}"
+def _publiclink_wrong_key(token_hash: str) -> str:
+    return f"publiclink:wrong:{token_hash}"
+
+
+_publiclink_attempts = LinkAttempts(_publiclink_wrong_key, _PUBLINK_FAIL_MAX, _PUBLINK_FAIL_WINDOW)
 
 
 def _publiclink_grant_key(grant: str) -> str:
     # The grant is stored HASHED (its plaintext is a bearer secret held only by the redeeming client).
     import hashlib as _hashlib
     return f"publiclink:grant:{_hashlib.sha256(grant.encode()).hexdigest()}"
-
-
-def _publiclink_locked(token_hash: str) -> bool:
-    """True if this link is in failed-secret lockout. Raises on a Redis outage so the caller fails
-    CLOSED — a lockout must never silently lift because the store is unreachable (an anonymous read
-    path, where the lockout is the only throttle). While the breaker is open we raise before the
-    socket, so the outage costs no on-loop stall here."""
-    if redis_circuit_open():
-        raise RuntimeError("rate-limit store unavailable")
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is None:
-        raise RuntimeError("rate-limit store unavailable")
-    n = redis_guard.timed_redis("_publiclink_locked", lambda: r.get(_publiclink_fail_key(token_hash)))
-    return n is not None and int(n) >= _PUBLINK_FAIL_MAX
-
-
-def _publiclink_record_fail(token_hash: str) -> int:
-    if redis_circuit_open():
-        return _PUBLINK_FAIL_MAX  # a wrong guess during an outage counts as locked, never lifts
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is None:
-        return _PUBLINK_FAIL_MAX
-    try:
-        n = int(redis_guard.timed_redis("_publiclink_record_fail", lambda: r.incr(_publiclink_fail_key(token_hash))))
-        if n == 1:
-            redis_guard.timed_redis("_publiclink_record_fail", lambda: r.expire(_publiclink_fail_key(token_hash), _PUBLINK_FAIL_WINDOW))
-        return n
-    except Exception:
-        return _PUBLINK_FAIL_MAX
-
-
-def _publiclink_clear_fails(token_hash: str) -> None:
-    if redis_circuit_open():
-        return  # skip the socket while open; clearing a lockout is best-effort on success only
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is not None:
-        try:
-            redis_guard.timed_redis("_publiclink_clear_fails", lambda: r.delete(_publiclink_fail_key(token_hash)))
-        except Exception:
-            pass
 
 
 def _publiclink_issue_grant(link_id, client_ip: str, minted_at=None) -> str:
@@ -19958,14 +19887,7 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db) -> _O
     vault, _owner = live
 
     if link.secret_kind != "none":
-        try:
-            locked = _publiclink_locked(token_hash)
-        except Exception:
-            raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
-        if locked:
-            _audit("failure", reason="locked_out", link_id=link.id)
-            raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
-                                headers={"Retry-After": str(_PUBLINK_FAIL_WINDOW)})
+        _refuse_a_locked_link(_publiclink_attempts, token_hash, _audit, link.id)
         raw = secret or ""
         if not raw.strip():
             raise HTTPException(status_code=401,
@@ -19973,14 +19895,15 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db) -> _O
         secret = raw.strip() if link.secret_kind == "pin" else raw
         if len(secret) > _PUBLINK_SECRET_MAX or not link.password_hash \
                 or not await _hash_off_the_loop(verify_password, secret, link.password_hash):
-            n = _publiclink_record_fail(token_hash)
+            n = _publiclink_attempts.record_wrong(token_hash, source_of(client_ip))
             _audit("failure", reason="wrong_secret", link_id=link.id)
-            if n >= _PUBLINK_FAIL_MAX:
-                raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
-                                    headers={"Retry-After": str(_PUBLINK_FAIL_WINDOW)})
+            if n >= _publiclink_attempts.limit:
+                raise _link_locked_refusal(_publiclink_attempts)
             raise HTTPException(status_code=401,
                                 detail={"error": "wrong_secret", "secret_kind": link.secret_kind})
-        _publiclink_clear_fails(token_hash)
+        # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
+        _refuse_a_locked_link(_publiclink_attempts, token_hash, _audit, link.id)
+        _publiclink_attempts.forget_own(token_hash, source_of(client_ip))
 
     # The target must still exist (and, for a folder, resolve its children). A missing target → 404.
     if link.target_type == "file":
@@ -21407,50 +21330,11 @@ _RECV_FAIL_WINDOW = _PUBLINK_FAIL_WINDOW
 _RECV_MAX_OPEN_SESSIONS = 25          # concurrent open anon sessions per receiver (transient-buffer bound)
 
 
-def _receiver_fail_key(token_hash: str) -> str:
-    return f"receiver:fail:{token_hash}"
+def _receiver_wrong_key(token_hash: str) -> str:
+    return f"receiver:wrong:{token_hash}"
 
 
-def _receiver_locked(token_hash: str) -> bool:
-    """True if this receiver is in failed-secret lockout. Raises on a Redis outage so the caller fails
-    CLOSED — an anonymous read path, where the lockout is the only throttle; while the breaker is open
-    we raise before the socket, so the outage costs no on-loop stall here."""
-    if redis_circuit_open():
-        raise RuntimeError("rate-limit store unavailable")
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is None:
-        raise RuntimeError("rate-limit store unavailable")
-    n = redis_guard.timed_redis("_receiver_locked", lambda: r.get(_receiver_fail_key(token_hash)))
-    return n is not None and int(n) >= _RECV_FAIL_MAX
-
-
-def _receiver_record_fail(token_hash: str) -> int:
-    if redis_circuit_open():
-        return _RECV_FAIL_MAX  # a wrong guess during an outage counts as locked, never lifts
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is None:
-        return _RECV_FAIL_MAX
-    try:
-        n = int(redis_guard.timed_redis("_receiver_record_fail", lambda: r.incr(_receiver_fail_key(token_hash))))
-        if n == 1:
-            redis_guard.timed_redis("_receiver_record_fail", lambda: r.expire(_receiver_fail_key(token_hash), _RECV_FAIL_WINDOW))
-        return n
-    except Exception:
-        return _RECV_FAIL_MAX
-
-
-def _receiver_clear_fails(token_hash: str) -> None:
-    if redis_circuit_open():
-        return  # skip the socket while open; clearing a lockout is best-effort on success only
-    from app.core.rate_limiter import rate_limiter as _rl
-    r = getattr(_rl, "redis", None)
-    if r is not None:
-        try:
-            redis_guard.timed_redis("_receiver_clear_fails", lambda: r.delete(_receiver_fail_key(token_hash)))
-        except Exception:
-            pass
+_receiver_attempts = LinkAttempts(_receiver_wrong_key, _RECV_FAIL_MAX, _RECV_FAIL_WINDOW)
 
 
 def _receiver_resolve_live(db, receiver):
@@ -21659,14 +21543,7 @@ async def _receiver_admit(token: str, secret: Optional[str], request, db) -> _Ad
 
     # Secret gate (a receiver's optional LINK secret — distinct from the file envelope).
     if receiver.secret_kind != "none":
-        try:
-            locked = _receiver_locked(token_hash)
-        except Exception:
-            raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
-        if locked:
-            _audit("failure", reason="locked_out", link_id=receiver.id)
-            raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
-                                headers={"Retry-After": str(_RECV_FAIL_WINDOW)})
+        _refuse_a_locked_link(_receiver_attempts, token_hash, _audit, receiver.id)
         raw = secret or ""
         if not raw.strip():
             raise HTTPException(status_code=401,
@@ -21674,14 +21551,15 @@ async def _receiver_admit(token: str, secret: Optional[str], request, db) -> _Ad
         secret = raw.strip() if receiver.secret_kind == "pin" else raw
         if len(secret) > _PUBLINK_SECRET_MAX or not receiver.password_hash \
                 or not await _hash_off_the_loop(verify_password, secret, receiver.password_hash):
-            n = _receiver_record_fail(token_hash)
+            n = _receiver_attempts.record_wrong(token_hash, source_of(client_ip))
             _audit("failure", reason="wrong_secret", link_id=receiver.id)
-            if n >= _RECV_FAIL_MAX:
-                raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
-                                    headers={"Retry-After": str(_RECV_FAIL_WINDOW)})
+            if n >= _receiver_attempts.limit:
+                raise _link_locked_refusal(_receiver_attempts)
             raise HTTPException(status_code=401,
                                 detail={"error": "wrong_secret", "secret_kind": receiver.secret_kind})
-        _receiver_clear_fails(token_hash)
+        # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
+        _refuse_a_locked_link(_receiver_attempts, token_hash, _audit, receiver.id)
+        _receiver_attempts.forget_own(token_hash, source_of(client_ip))
         secret_proof = _receiver_token_hash(secret)   # a stored proof the link secret was satisfied
     else:
         secret_proof = None

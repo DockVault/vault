@@ -117,7 +117,7 @@ def test_the_token_is_stored_hashed_never_in_cleartext():
 def test_the_plaintext_token_is_shown_once_at_creation_and_never_relisted():
     src = API.read_text(encoding="utf-8")
     # The owner list dict carries neither the token nor a url_path embedding it...
-    dict_fn = src[src.index("def _notelink_public_dict("):src.index("def _notelink_fail_key(")]
+    dict_fn = src[src.index("def _notelink_public_dict("):src.index("def _notelink_wrong_key(")]
     assert '"token": link.token' not in dict_fn and 'f"/l/{link.token}"' not in dict_fn
     # ...but creation returns the plaintext token ONCE.
     create = _create_src()
@@ -135,7 +135,15 @@ def test_redeem_looks_up_by_hash_with_a_constant_time_confirm():
 
 def test_the_lockout_key_hashes_the_token_and_paths_are_log_redacted():
     src = API.read_text(encoding="utf-8")
-    assert 'f"notelink:fail:{_notelink_token_hash(token)}"' in src   # no cleartext token in the Redis key
+    # No cleartext token in the Redis key: the key is built from a hash, and the redeem gives it the hash alone.
+    assert 'def _notelink_wrong_key(token_hash: str) -> str:' in src
+    assert 'return f"notelink:wrong:{token_hash}"' in src
+    redeem = src[src.index("async def redeem_note_link("):]
+    redeem = redeem[:redeem.index("\n@app.")]
+    assert redeem.count("_notelink_attempts") == 4 and "_presented_hash = _notelink_token_hash(token)" in redeem
+    for call in ("_refuse_a_locked_link(_notelink_attempts, ", "_notelink_attempts.record_wrong(",
+                 "_notelink_attempts.forget_own("):
+        assert redeem.count(call) == redeem.count(call + "_presented_hash, ") > 0, call
     red = (ROOT / "app" / "core" / "log_redaction.py").read_text(encoding="utf-8")
     assert "/l/" in red and "/note-links/" in red and "/redeem" in red
 

@@ -416,7 +416,7 @@ def test_a_peek_at_a_protected_link_prompts_and_neither_checks_nor_spends(admin,
     found = {l["id"]: l for l in admin.get("/note-links").json()["links"]}[link["id"]]
     assert (found["view_count"], found["use_count"]) == (0, 0)
     # No wrong guess was counted: the link has no failure counter at all.
-    fail_key = "notelink:fail:" + hashlib.sha256(link["token"].encode()).hexdigest()
+    fail_key = "notelink:wrong:" + hashlib.sha256(link["token"].encode()).hexdigest()
     held = subprocess.run(["docker", "exec", os.environ.get("VAULT_REDIS_CONTAINER", "vault-redis"),
                            "redis-cli", "EXISTS", fail_key], capture_output=True, text=True, timeout=30)
     assert held.returncode == 0 and held.stdout.strip() == "0", held.stdout + held.stderr

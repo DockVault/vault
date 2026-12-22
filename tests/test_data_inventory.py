@@ -98,7 +98,7 @@ def test_the_cache_table_names_every_key_an_anonymous_link_keeps():
     keys = _cache_keys()
     built = re.findall(r'return f"([a-z_]+:[a-z_]+:)\{', source)
     throttles = re.findall(r'prefix="((?:publiclink|notelink|receiver)_[a-z_]+)"', source)
-    assert "publiclink:grant:" in built and "notelink:fail:" in built and len(built) >= 4, built
+    assert "publiclink:grant:" in built and "notelink:wrong:" in built and len(built) >= 4, built
     assert "publiclink_download_ip" in throttles and len(throttles) >= 7, throttles
     missing = [k for k in built if f"`{k}<" not in keys] + [t for t in throttles if f"`{t}:<" not in keys]
     assert not missing, f"keys the links keep in Redis that the Cache table does not name: {missing}"
