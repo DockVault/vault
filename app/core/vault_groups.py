@@ -145,19 +145,21 @@ def put(db, user, vault_id, name) -> Optional[str]:
     from app.core.authorization import PermissionService
     _refuse_temporary(user)
     word = None if name is None else clean(name)
-    # The same answer for a vault that is not there and one the person may not open.
-    if (db.query(Vault.id).filter(Vault.id == vault_id).first() is None
-            or not PermissionService(db).can_access_vault(user, vault_id, VaultPermissionEnum.READ)):
-        raise Refused(404, NO_SUCH_VAULT)
-    if word is not None:
-        main = default_vault.find(db, user.id)
-        if main is not None and main.vault_id == vault_id:
-            raise Refused(409, "Your main vault stays first, above the groups.")
     _take_turn(db, user.id)
     words, gone = _words(db, user)
+    # Asked in the turn: the vault may have closed to the person, or become their main vault, while this waited for it.
+    # The same answer for a vault that is not there or not in use and one the person may not open.
+    if (db.query(Vault.id).filter(Vault.id == vault_id, Vault.is_active.is_(True)).first() is None
+            or not PermissionService(db).can_access_vault(user, vault_id, VaultPermissionEnum.READ)):
+        db.rollback()
+        raise Refused(404, NO_SUCH_VAULT)
     if word is None:
         gone.append(vault_id)
     else:
+        main = default_vault.find(db, user.id)
+        if main is not None and main.vault_id == vault_id:
+            db.rollback()
+            raise Refused(409, "Your main vault stays first, above the groups.")
         names = {n for i, n in words.items() if i != vault_id}
         there = next((n for n in names if _same(n, word)), None)
         if there is None and len({n.casefold() for n in names}) >= MAX_GROUPS:

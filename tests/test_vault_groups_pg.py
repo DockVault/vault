@@ -11,7 +11,11 @@ moment, each side in a thread and a connection of its own:
   * a first word for one's own vault, as the server's operator deletes the vault and then the account in one
     transaction: the change waits for the vault holding nothing, and is answered that there is no such vault;
   * a group of two vaults renamed, or deleted, while both vaults are deleted in one transaction: the change waits for
-    neither word.
+    neither word;
+  * a first word for a vault, by somebody with a word left on one they can no longer open, while both vaults are
+    deleted in one transaction: the change waits for the first with the other's word not in hand.
+
+And what the person's turn is for: two new groups at once never make 51, and the settings are read again after it.
 
 tests/test_vault_groups.py covers the rest offline.
 """
@@ -186,3 +190,71 @@ def test_a_group_changed_as_two_of_its_vaults_are_deleted_together(two, change):
     assert (away.ended(), group.ended()) == (("ok", None), ("ok", "Travel" if change == "renamed" else 2))
     assert not waited, "the change waited for a word that was going"
     assert _words(two) == ({two.bobs: "Travel"} if change == "renamed" else {})
+
+
+def _another_vault(two, **given):
+    with two.engine.begin() as c:
+        vault = uuid.uuid4()
+        c.execute(m.Vault.__table__.insert().values(id=vault, name=str(vault), **{"owner_id": two.ann, **given}))
+        return vault
+
+
+def test_a_first_word_as_its_vault_and_one_with_a_word_left_over_are_deleted_together(two):
+    """Ann may no longer open Bob's vault, so her word for it goes with her next change. Mutation: that word deleted
+    before the new one is written: the change waits for its vault with the leftover word in hand, which the deletion
+    asks for next, and the database ends one side."""
+    fresh = _another_vault(two)
+    with two.engine.begin() as c:
+        c.execute(m.vault_members.delete().where(m.vault_members.c.user_id == two.ann))
+    first = re.compile("DELETE FROM vaults")
+    away = _Side(two.url, _in_turn(("vaults", fresh), ("vaults", two.bobs)), hold=first)
+    away.start()
+    assert away.held.wait(30), away.outcome
+    change = _Side(two.url, _put(two, fresh, "Travel"))
+    change.start()
+    try:
+        assert _waits(two, change), ("the change did not wait for its vault", change.outcome)
+    finally:
+        deleted = away.ended()
+    assert (deleted, change.ended()) == (("ok", None), ("refused", 404, "Vault not found"))
+    assert _words(two) == {two.one: "Finance", two.two: "Finance"}
+
+
+def test_two_new_groups_at_once_never_make_one_more_than_there_can_be(two):
+    """49 groups, and two more asked for at the same moment. Mutation: no turn: each counts 49 and both are made."""
+    with two.engine.begin() as c:
+        c.execute(m.personal_vault_groups.delete())
+    kept = [_another_vault(two) for _ in range(vault_groups.MAX_GROUPS - 1)]
+    with two.engine.begin() as c:
+        for i, vault in enumerate(kept):
+            c.execute(m.personal_vault_groups.insert().values(user_id=two.ann, vault_id=vault, name=f"Group {i}"))
+    one = _Side(two.url, _put(two, two.one, "The last"), hold=A_WORD_CHANGED)
+    one.start()
+    assert one.held.wait(30), one.outcome
+    other = _Side(two.url, _put(two, two.two, "One too many"))
+    other.start()
+    other.join(2)
+    said = one.ended(), other.ended()
+    assert said[0] == ("ok", "The last") and said[1][:2] == ("refused", 409), said
+    assert len(set(_words(two).values())) == vault_groups.MAX_GROUPS
+
+
+def test_the_settings_are_read_again_once_the_turn_has_come(two):
+    """Somebody saves the settings while a change waits for the person's turn: what the change reads of them afterwards
+    is what was saved. Mutation: what the transaction read before its wait is kept."""
+    from app.core import settings_store
+
+    def save(value):
+        with sessionmaker(bind=two.engine)() as db:
+            settings_store.write(db, settings_store.GLOBAL, {"a_test": value})
+            db.commit()
+
+    def step(db):
+        read = [settings_store.global_settings(db).get("a_test")]
+        save("after")
+        vault_groups._take_turn(db, two.ann)
+        return [*read, settings_store.global_settings(db).get("a_test")]
+    save("before")
+    side = _Side(two.url, step)
+    side.start()
+    assert side.ended() == ("ok", ["before", "after"])

@@ -230,6 +230,32 @@ def test_a_vault_deleted_as_it_is_put_into_a_group_is_answered_as_gone(two, monk
     assert _refused(404, _put, two, two.ann, two.two, "Finance") == "Vault not found"
 
 
+@pytest.mark.parametrize("had_a_word", [True, False])
+@pytest.mark.parametrize("meanwhile", ["its main vault", "closed to it", "not in use"])
+def test_a_vault_that_changed_while_its_change_waited_is_refused_and_keeps_no_new_word(two, monkeypatch, meanwhile,
+                                                                                       had_a_word):
+    """What is asked before the turn is old by the time it comes: the change was answered as done, and the word was
+    gone, or left where no page shows it. Mutation: the vault and the main vault looked up before the turn."""
+    if had_a_word:
+        _put(two, two.ann, two.shared, "Finance")
+    before = _groups(two, two.ann)
+    real, tables = vault_groups._take_turn, two.w.md.tables
+
+    def changed_meanwhile(db, user_id):
+        real(db, user_id)
+        if meanwhile == "its main vault":
+            db.execute(tables["default_vaults"].insert().values(user_id=two.ann, vault_id=two.shared))
+        elif meanwhile == "closed to it":
+            db.execute(tables["vault_members"].delete())
+        else:
+            db.execute(tables["vaults"].update().where(tables["vaults"].c.id == two.shared).values(is_active=False))
+        db.commit()
+    monkeypatch.setattr(vault_groups, "_take_turn", changed_meanwhile)
+    status, words = (409, "first, above the groups") if meanwhile == "its main vault" else (404, "Vault not found")
+    assert words in _refused(status, _put, two, two.ann, two.shared, "Travel")
+    assert _groups(two, two.ann) == before
+
+
 def test_deleting_a_group_never_touches_a_vault(two):
     for who, vault, word in ((two.ann, two.one, "Finance"), (two.ann, two.shared, "Finance"),
                              (two.ann, two.two, "Travel"), (two.bob, two.shared, "Finance")):
