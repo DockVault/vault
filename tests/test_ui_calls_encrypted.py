@@ -465,6 +465,32 @@ def _begins_anew_before_the_answer(a, before):
         a.wait_for_function("() => (window.__held || []).length > 0", timeout=15000)
 
 
+# "They answered" comes a second time at once; or not at all, until the page has asked the vault and learned it so.
+ANSWERED_TWICE = """(e) => {
+    if (e.call_event !== 'answered' || window.__answered) return true;
+    window.__answered = structuredClone(e);
+    if (arg === 'fetched') return false;
+    setTimeout(() => window.dispatchEvent(new CustomEvent('dockvault:call', { detail: window.__answered })), 0);
+    return true;
+}"""
+
+
+@pytest.mark.parametrize("first", ["the event", "fetched"])
+def test_an_answer_said_twice_begins_one_connection(two, first):  # noqa: F811
+    a, b, cid = two()
+    cp.meddle(a, ANSWERED_TWICE, first)
+    cp.ring(a, cid)
+    cp.accept(b)
+    a.wait_for_function("() => window.__answered", timeout=15000)
+    if first == "fetched":
+        a.wait_for_function("() => window.Calls._state.call.state !== 'ringing'", timeout=30000)
+        a.evaluate("""() => window.dispatchEvent(new CustomEvent('dockvault:call', { detail: window.__answered }))""")
+    for page in (a, b):
+        cp.encrypted(page, timeout=30000)
+    _sound_is_back(a, b)
+    assert len([s for s in cp.posts(a, "signal") if s["data"]["type"] == "offer"]) == 1
+
+
 @pytest.mark.parametrize("before", ["connection", "network"])
 def test_a_late_answer_to_an_offer_of_before_is_nobodys_doing(two, before):  # noqa: F811
     a, b, cid = two()
