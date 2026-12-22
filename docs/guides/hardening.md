@@ -286,9 +286,10 @@ the app signs in with a recovery code and changes the app with another. Someone 
 another administrator reset the second factor, or resets it on the server (`python dockvault.py accounts`; not under
 the personal profile, where the host resets no administrator's: keep two administrators there, or the recovery
 codes); nobody resets their own on the page. A passkey is not taken there, so an account whose only second factor is
-a passkey adds an authenticator app at the web address first. An account with no password of its own, or whose role must hold a
-passkey and whose time to make it is over, is refused there too, until that is put right at the web address. When
-passkeys are turned off, an account that held only passkeys is left with no second factor until it sets one up.
+a passkey adds an authenticator app at the web address first. An account with no password of its own, or whose role
+must hold a passkey and whose time to make it is over, is refused there too, until that is put right at the web
+address. When passkeys are turned off, an account that held only passkeys is left with no second factor until it
+sets one up.
 
 **A temporary administrator** is for a run when nobody who can sign in there is at hand. `python dockvault.py admin
 account` makes one, named `run-admin-` and 20 random hex characters; its one-time link goes to the terminal only,

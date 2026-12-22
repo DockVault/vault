@@ -124,8 +124,8 @@ def test_a_limit_an_earlier_release_saved_that_shuts_everybody_out_is_not_used(c
     monkeypatch.setattr(rls.settings, window, 86400, raising=False)
     for blob in (old, {}):
         rows = {r["key"]: r for r in rls.describe_all(blob)}
-        assert [tuple(rows[name][word] for word in ("custom", "effective", "deployment")) for name in (key, window)] == [
-            (None, 1, 1), (None, 86400, 86400)]
+        said = [tuple(rows[name][word] for word in ("custom", "effective", "deployment")) for name in (key, window)]
+        assert said == [(None, 1, 1), (None, 86400, 86400)]
     own = {**defaults, category: RateLimitRule(1, 86400)}
     assert resolve_api_rate_limit_policy(own, old)[category] == RateLimitRule(1, 86400)
 
