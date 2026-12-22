@@ -615,6 +615,12 @@
         return Promise.all([request('/contacts'), request('/contacts/requests')]);
     }
 
+    // Who is a contact may have changed: the pickers read them again, and so does a card, which shows a contact more.
+    function contactsChanged() {
+        contactsRead = null;
+        if (window.PersonCard) window.PersonCard.forget();
+    }
+
     async function drawContactLists(page) {
         page.drawing += 1;
         const drawing = page.drawing;
@@ -628,7 +634,7 @@
     // A notice about this person's contacts came (static/js/follow.js): the pickers read them again, and so does the
     // page when it is open. It is drawn again only when something changed, and says nothing of a read that failed.
     async function followContacts() {
-        contactsRead = null;
+        contactsChanged();
         const page = contactsPage;
         const box = document.getElementById('contacts-modal');
         if (!page || page.asked !== turn || !box || !box.classList.contains('active')) return undefined;
@@ -666,7 +672,7 @@
                     if (page.asked !== turn) return;
                     page.say((e && e.message) || 'That did not work. Try again in a moment.', true);
                 }
-                contactsRead = null;      // the pickers read the contacts again
+                contactsChanged();
                 await drawContactLists(page);
             } finally {
                 page.busy = false;
@@ -764,7 +770,7 @@
                 page.busy = false;
                 send.removeAttribute('aria-disabled');
             }
-            contactsRead = null;
+            contactsChanged();
             await drawContactLists(page);
         };
         send.addEventListener('click', () => { ask().catch(() => {}); });

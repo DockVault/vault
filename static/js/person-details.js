@@ -90,6 +90,7 @@
         able(false);
         try {
             const me = await apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) });
+            if (window.PersonCard) PersonCard.forget(me.id);
             if (mine !== asked) return;
             fill('us-', me, true);
             untouched();

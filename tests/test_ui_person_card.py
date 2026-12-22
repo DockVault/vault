@@ -11,7 +11,7 @@ made up and every question to it is counted.
     list, or only the keyboard opens it;
   * a press on a name closes an open menu, as any other press does;
   * the server is asked once per person, when a card opens, and never for a list of names; after it said that too much
-    was asked, nothing is asked for some seconds;
+    was asked, nothing is asked for some seconds, and after a change of the person it is asked again;
   * a field the server left out is not mentioned, a refusal says one thing whatever its reason, and what the server
     said is shown as text;
   * nobody's card opens in a temporary credential's session, and a sign-out forgets every answer.
@@ -657,6 +657,56 @@ def test_an_answer_is_kept_for_a_minute_and_no_longer(people):
     page.click(NAME)
     expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada King")
     assert len(_asked(page)) == 2
+
+
+@pytest.mark.parametrize("whose,again", [("a1", ["a1"]), (None, ["a1", "b2"])], ids=["one person's", "everybody's"])
+def test_after_a_change_the_card_is_asked_for_again(people, whose, again):
+    page = people
+    name = page.locator(f"{CARD} .person-card-name")
+    page.click(NAME)
+    page.click("#bob")
+    expect(name).to_have_text("bob")
+    page.evaluate("""(id) => { answers.a1 = { id: 'a1', username: 'ada.l', full_name: 'Ada King' }; asked.length = 0;
+        if (id) PersonCard.forget(id); else PersonCard.forget(); }""", whose)
+    page.click(NAME)
+    expect(name).to_have_text("Ada King")
+    page.click("#bob")
+    expect(name).to_have_text("bob")
+    assert _asked(page) == [f"/people/{i}/card" for i in again]
+
+
+@pytest.mark.parametrize("asked_by", ["the same card", "one opened after the change"])
+def test_an_answer_from_before_a_change_is_neither_shown_nor_kept(people, asked_by):
+    """The server had read the person before the change was saved, and its answer comes after it."""
+    page = people
+    page.evaluate("""() => { const now = apiRequest; let first = true;
+        window.apiRequest = async (path) => {
+            if (!first) return now(path);
+            first = false;
+            asked.push(path);
+            const before = answers.a1;
+            await new Promise((done) => { window.come = done; });
+            return before;
+        }; }""")
+    name = page.locator(f"{CARD} .person-card-name")
+    page.click(NAME)
+    expect(name).to_have_text("ada.l")                                   # "Loading"
+    page.evaluate("""() => { answers.a1 = { id: 'a1', username: 'ada.l', full_name: 'Ada King' };
+        PersonCard.forget('a1'); }""")
+    if asked_by == "one opened after the change":
+        page.click("#bob")
+        page.click(NAME)
+        expect(name).to_have_text("Ada King")
+    page.evaluate("""() => { window.said = []; new MutationObserver(() => {
+        const n = document.querySelector('.person-card-name'); if (n) said.push(n.textContent); })
+        .observe(document.body, { childList: true, subtree: true }); window.come(); }""")
+    expect(name).to_have_text("Ada King")
+    page.wait_for_timeout(200)
+    page.keyboard.press("Escape")
+    page.click(NAME)
+    expect(name).to_have_text("Ada King")
+    assert "Ada Lovelace" not in page.evaluate("() => window.said")
+    assert _asked(page).count("/people/a1/card") == 2
 
 
 def test_a_slow_answer_opens_with_the_name_and_fills_in_without_moving_the_focus(people):

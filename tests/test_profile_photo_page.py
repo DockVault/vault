@@ -277,13 +277,17 @@ P.openMine();
 mine = { enabled: false, photo: null };
 let focused = null;
 document.querySelector('.my-photo-modal .modal-close').focus = () => { focused = 'Close'; };
+const forgot = [];
+window.PersonCard = { forget: (id) => forgot.push([id, calls.length]) };
+const before = calls.length;
 document.querySelector('.my-photo-remove').click();
 await settle();
-out([document.querySelector('.my-photo-now').getAttribute('aria-label'),
+out([forgot.map(([id, n]) => [id, n - before]), document.querySelector('.my-photo-now').getAttribute('aria-label'),
      document.querySelector('#my-photo-modal-body p').textContent,
      document.querySelectorAll('.my-photo-actions button').length, focused,
      document.getElementById('my-photo-said').textContent, document.getElementById('my-photo-btn').hidden]);
 """)
+    assert got.pop(0) == [["me", 1]], "one's own card is asked for again, once the server has answered"
     assert got == ["Your initials: you have no photo", "Your administrator has turned profile photos off.", 0, "Close",
                    "Your photo is removed.", True]
 

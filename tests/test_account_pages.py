@@ -717,6 +717,38 @@ out({ said, failed: lists().failed,
     assert got["reads"] == 6, "drawn again after each answer"
 
 
+def test_every_change_of_ones_contacts_has_the_cards_asked_for_again():
+    """A contact is shown more on their card than anybody else, and a card's answer is kept for a minute. The notice
+    that a request was accepted, or a contact removed, on the other side does not say whose it was."""
+    got = _contacts("""
+P.sessionKnown({ is_temp_session: false });
+const forgot = [];
+window.PersonCard = { forget: (...whom) => forgot.push(whom) };
+answers = Object.assign({ 'GET /discovery-policy': {}, 'POST /contacts/requests': { status: 'sent' },
+    'POST /contacts/requests/r1/accept': { status: 'accepted' },
+    'DELETE /contacts/c1': { status: 'removed' } }, filled);
+global.showConfirm = async () => true;
+await P.openContacts();
+await settle();
+const counts = [forgot.length];
+for (const label of ['Accept bo as a contact', 'Remove cy from your contacts']) {
+    Array.from(document.querySelectorAll('#contacts-modal button')).find((b) => b.getAttribute('aria-label') === label)
+        .click();
+    await settle();
+    counts.push(forgot.length);
+}
+lists().input.value = 'bo';                      // who had asked this person first is a contact at once
+document.querySelector('.contact-ask .btn-primary').click();
+await settle();
+counts.push(forgot.length);
+P.sessionKnown({ is_temp_session: false });      // the page is closed again, and a notice comes
+await P.followContacts();
+counts.push(forgot.length);
+out([counts, forgot.every((whom) => whom.length === 0)]);
+""")
+    assert got == [[0, 1, 2, 3, 4], True]
+
+
 def test_a_notice_about_a_request_opens_contacts_and_a_temporary_credential_gets_none():
     got = _contacts("""
 global._NOTIF_TARGET_OPEN = {};

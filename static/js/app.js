@@ -9038,6 +9038,7 @@ async function removeUserPhoto(userId, btn) {
     if (btn) btn.disabled = true;
     try {
         await apiRequest('/users/' + encodeURIComponent(userId) + '/photo', { method: 'DELETE' });
+        if (window.PersonCard) PersonCard.forget(userId);
         showSuccess('Photo removed.');
         // One's own is in the account menu too, which asks again.
         if (window.ProfilePhoto && String(userId) === String(currentUser.id)) ProfilePhoto.sessionKnown(sessionAccess);
@@ -10311,6 +10312,7 @@ function wireUserSettingsModal() {
             // CLEAR left the old address on screen, looking as though nothing had happened.
             if (updated) {
                 currentUser.email = updated.email || null;
+                if (window.PersonCard) PersonCard.forget(currentUser.id);
                 document.getElementById('us-email-display').textContent = updated.email || 'Not set';
                 document.getElementById('us-new-email').value = '';
             }
@@ -10342,6 +10344,7 @@ function wireUserSettingsModal() {
                 method: 'POST', body: JSON.stringify({ code }) });
             if (updated) {
                 currentUser.email = updated.email || null;
+                if (window.PersonCard) PersonCard.forget(currentUser.id);
                 document.getElementById('us-email-display').textContent = updated.email || 'Not set';
                 document.getElementById('us-new-email').value = '';
             }
@@ -29749,6 +29752,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     body: JSON.stringify(changes)
                 });
 
+                if (window.PersonCard) PersonCard.forget(userId);
                 // An address change can be held for a second administrator; the rest was saved.
                 if (r && r.held_changes) showHeldChange(r);
                 else showSuccess('User updated successfully');

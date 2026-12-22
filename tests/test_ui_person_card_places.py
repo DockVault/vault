@@ -21,6 +21,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_change_helpers import make_independent
+from _sf_helpers import confirm_with_the_password
 from _users_ui import search_users
 from conftest import ApiClient, BASE_URL, personal, unique
 from test_ui_people_chips import _login, _skin_and_theme, world  # noqa: F401 -- a fixture
@@ -398,6 +399,72 @@ def test_contacts_and_a_request_still_waiting(page: Page, admin, details):
         expect(box).to_be_visible()
     finally:
         admin.delete_user(waiting["id"])
+
+
+def test_what_an_administrator_changes_is_on_the_next_card(page: Page, admin, details):
+    b = details["b"]
+    account = admin.create_user(role="admin")                  # its own confirmations: one account may ask for ten
+    try:
+        _login(page, account["_username"], account["_password"])
+        page.click('.sidebar-item[data-section="users"]')
+        search_users(page, details["token"], 2)
+        row = page.locator(f'#users-list .exp-row[data-id="{b["id"]}"]')
+        _rests(page, row.locator(".cell-user-name"), "Bob Noyce")
+        row.locator(".exp-toggle").click()
+        page.locator(f'.edit-user-btn[data-user-id="{b["id"]}"]').click()
+        page.fill("#edit-user-full-name", "Robert Noyce")
+        page.locator("#edit-user-form button[type=submit]").click()
+        page.wait_for_timeout(800)
+        if page.locator("#stepup-modal.active").count():
+            confirm_with_the_password(page, account["_username"], account["_password"])
+        expect(page.locator("#edit-user-modal")).to_be_hidden(timeout=10000)
+        expect(row.locator(".cell-user-name")).to_have_count(1, timeout=10000)
+        _rests(page, row.locator(".cell-user-name"), "Robert Noyce")
+    finally:
+        admin.delete_user(account["id"])
+
+
+def test_ones_own_change_is_on_the_next_card(page: Page, details):
+    a, vault = details["a"], details["vault"]
+    _login(page, a["_username"], a["_password"])
+    page.evaluate("(id) => openVault(id)", vault["id"])
+    page.click('[data-vault-tab="info"]')
+    owner = page.locator("#info-vault-owner [data-card-name]")
+    _presses(page, owner, "Ada Lovelace")
+    page.evaluate("() => openUserSettingsModal()")
+    expect(page.locator("#us-details-save")).to_be_enabled(timeout=10000)
+    page.fill("#us-full-name", "Ada King")
+    page.click("#us-details-save")
+    expect(page.locator(".toast", has_text="Details saved").first).to_be_visible(timeout=10000)
+    page.keyboard.press("Escape")
+    expect(page.locator("#user-settings-modal")).to_be_hidden()
+    _presses(page, owner, "Ada King")
+
+
+def test_who_becomes_a_contact_shows_more_at_once(page: Page, admin, details):
+    b = details["b"]
+    asker = admin.create_user(username=unique("cleo"), role="user")
+    client = ApiClient(BASE_URL)
+    client.login(asker["_username"], asker["_password"])
+    try:
+        _strangers(details["cb"], asker)
+        _ok(client.patch("/users/me", json={"full_name": "Cleo Asker"}))
+        _ok(client.put("/account/privacy", json={"findable_by": "contacts"}))
+        _ok(details["cb"].put("/account/privacy", json={"findable_by": "anyone"}))
+        assert client.post("/contacts/requests", json={"username": b["_username"]}).status_code in (200, 201, 202)
+        _login(page, b["_username"], b["_password"])
+        page.evaluate("() => AccountPages.openContacts()")
+        box = page.locator("#contacts-modal")
+
+        def named(which):
+            return box.locator(f'[data-list="{which}"] .contact-name', has_text=asker["_username"])
+
+        _presses(page, named("incoming"), asker["_username"])
+        box.get_by_role("button", name=re.compile("^Accept " + re.escape(asker["_username"]))).click()
+        expect(named("contacts")).to_be_visible(timeout=10000)
+        _presses(page, named("contacts"), "Cleo Asker")
+    finally:
+        admin.delete_user(asker["id"])
 
 
 def test_a_changed_setting_and_a_persons_own_choice_reach_the_next_card(page: Page, admin, details):

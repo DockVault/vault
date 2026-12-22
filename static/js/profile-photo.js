@@ -454,6 +454,7 @@
         try {
             const state = await work();
             if (asked !== turn) return;
+            if (window.PersonCard && me()) window.PersonCard.forget(me().id);
             letGo();
             showMine(state);
             render();

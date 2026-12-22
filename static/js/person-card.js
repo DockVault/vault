@@ -11,6 +11,8 @@
  *   PersonCard.close(refocus)        -> closes it; with ``refocus`` the focus goes back.
  *   PersonCard.ready(node)           -> makes the names under ``node`` open it (static/js/people.js calls it for every
  *                                       element the page adds).
+ *   PersonCard.forget(id)            -> the person was changed (their details, address or photo): their next card asks
+ *                                       the server again. Without an id, everybody's: one's contacts changed.
  *   PersonCard.reset()               -> at a sign-out: the card and every answer kept here go.
  *
  * A name is an element People.chip or People.card marked (data-card-name, with data-card-id for an account). It opens
@@ -131,6 +133,7 @@
         const mine = turn;
         const keep = (answer) => {
             if (mine !== turn) return null;
+            if (asking.get(id) !== asked) return ask(id);       // from before a change (forget): the card asks again
             answers.delete(id);
             answers.set(id, { at: Date.now(), answer });
             while (answers.size > KEPT) answers.delete(answers.keys().next().value);
@@ -148,6 +151,10 @@
             .finally(() => { if (asking.get(id) === asked) asking.delete(id); });
         asking.set(id, asked);
         return asked;
+    }
+
+    function forget(id) {
+        [answers, asking].forEach((all) => { if (id) all.delete(String(id)); else all.clear(); });
     }
 
     // ------------------------------------------------------------------ the card
@@ -633,7 +640,7 @@
     }
     window.addEventListener('dockvault:signed-in', reset);
 
-    window.PersonCard = { open, close, ready, reset, isOpen: () => !!shown };
+    window.PersonCard = { open, close, ready, forget, reset, isOpen: () => !!shown };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => ready(document));
     else ready(document);
 })();

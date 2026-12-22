@@ -138,6 +138,23 @@ def test_the_card_parses_no_markup_and_asks_only_its_own_route():
     assert "localStorage" not in CARD and "sessionStorage" not in CARD, "an answer is kept in the page's memory alone"
 
 
+# An answer is kept for a minute: after each of these the person's next card is asked for again. The others are tried
+# where they stand: one's own details, photo and contacts (test_person_details_page.py, test_profile_photo_page.py,
+# test_account_pages.py).
+@pytest.mark.parametrize("request_made,whose", [
+    ("apiRequest('/users/' + encodeURIComponent(userId) + '/photo', { method: 'DELETE' });", "userId"),
+    ("JSON.stringify({ current_password: cur, email: email || null }) });", "currentUser.id"),
+    ("apiRequest('/users/me/confirm-email-change', {", "currentUser.id"),
+    ("body: JSON.stringify(changes)\n                });", "userId"),
+], ids=["a photo removed", "one's own address", "one's own address confirmed", "Edit user"])
+def test_a_person_changed_here_has_their_card_asked_for_again(request_made, whose):
+    code = _code("app.js")
+    assert code.count(request_made) == 1, request_made
+    after = code.split(request_made)[1]
+    said = re.search(r"\bshow(Success|HeldChange)\(|\bcatch\b", after).start()
+    assert f"if (window.PersonCard) PersonCard.forget({whose});" in after[:said]
+
+
 def test_a_sign_out_forgets_the_cards_before_the_next_person():
     code = _code("app.js")
     assert code.count("PersonCard.reset()") == 1

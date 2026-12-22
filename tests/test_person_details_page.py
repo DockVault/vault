@@ -91,6 +91,17 @@ out([sent, said, values('us-'), locked()]);
     assert got[2:] == [["Ada Lovelace", ""], [False] * 3]
 
 
+def test_ones_own_card_is_asked_for_again_once_they_are_saved():
+    got = _node("""
+me.id = 'me'; const forgot = []; window.PersonCard = { forget: (id) => forgot.push([id, sent.length]) };
+await D.open(); sent.length = 0;
+fail = 'down'; el('us-phone').value = '143'; await submit(); const refused = forgot.length;
+fail = null; await submit();
+out([refused, forgot]);
+""")
+    assert got == [0, [["me", 2]]]
+
+
 def test_an_administrator_they_are_kept_from_gets_empty_fields_that_are_off_with_why():
     """The Edit user dialog where the vault keeps them back (details_kept, GET /users/{id}): nothing to change, so
     nothing of them is sent; and the next account's, or this dialog after a sign-out, is as ever."""
