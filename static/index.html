@@ -4075,6 +4075,11 @@
                                 <input type="hidden" id="change-password-user-id">
                                 <!-- What a password means for an account made at a provider's sign-in that never had one (GET /users password_set_note); filled when the dialog opens, and emptied for any other account. It describes New Password, where the dialog puts the keyboard, so a screen reader says it with that field. -->
                                 <p id="change-password-note" class="form-help text-warning" style="display: none;" hidden></p>
+                                <!-- A new password ends the account's sessions and leaves its SSH keys. -->
+                                <p id="change-password-keys-note" class="form-help">A new password signs this
+                                    person out everywhere. Their SSH keys stay valid and still sign in to SFTP:
+                                    remove any that should not, in their row under Users, SSH keys. They are told of
+                                    the keys they keep.</p>
                                 <div class="form-group">
                                     <label for="change-password-new">New Password</label>
                                     <input type="password" id="change-password-new" class="form-control" required minlength="8" autocomplete="new-password" aria-describedby="change-password-note change-password-hint">

@@ -7635,6 +7635,9 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         # A stolen session must not outlive the response to a suspected compromise.
         _revoke_sessions(db, user_id=target.id, actor_username=actor_name)
         sign_in.spend_sign_ins_under_way(db, target.id)
+        if for_someone_else:
+            # The sessions end; the account's SSH keys do not, and sign in to SFTP as before. The person is told.
+            _remind_of_ssh_keys_once_committed(db, target)
         return {}
     if kind == cc.RESET_LINK:
         # Asked while the account could hold a password and approved after its provider stopped that (a request
@@ -9075,6 +9078,34 @@ async def get_reset(token: str, request: Request, db: Session = Depends(get_db))
     return {"username": (user.username if user else None)}
 
 
+# How the reminder below opens when somebody else set the password: an administrator, a user who manages users,
+# an approved request, or the server's operator on the host.
+PASSWORD_SET_FOR_YOU = "A new password was set for your account."
+# The reminders of a password somebody else set, waiting for the commit of the change (app/core/after_commit.py).
+_SSH_KEY_REMINDERS = "ssh_key_reminders"
+
+
+def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str] = None) -> Optional[dict]:
+    """The notice that tells ``user`` of the SSH keys the account keeps, for _send_ssh_key_reminder, or None for
+    an account with no key. It opens with how the password came to be new: reset by a link, changed by
+    the person (``changed``), or ``opening`` in the caller's own words."""
+    from app.core.models import UserSSHKey
+    kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
+    if not kept:
+        return None
+    keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
+    opening = opening or f"Your password was {'changed' if changed else 'reset'}."
+    return {"user_id": str(user.id),
+            "body": (f"{opening} Your account has {keys}. {still} in to SFTP as you: a "
+                     "new password does not remove an SSH key. Look at them under Your account, and "
+                     "remove any you do not recognise.")}
+
+
+def _send_ssh_key_reminder(notice: dict) -> None:
+    _notify_users([notice["user_id"]], "account_changed", title="Your account keeps its SSH keys",
+                  body=notice["body"], target="#profile")
+
+
 def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
     """After a password reset by link, or the person's own change of their password (``changed``): tell the
     account, in the app, of the SSH keys it keeps. A new password ends the account's sessions and leaves its keys,
@@ -9082,19 +9113,35 @@ def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
     the account should look at them. Nothing is said to an account with no key. Best-effort, after the commit: it
     never undoes the reset or the change."""
     try:
-        from app.core.models import UserSSHKey
-        kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
-        if not kept:
-            return
-        keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
-        _notify_users([str(user.id)], "account_changed", title="Your account keeps its SSH keys",
-                      body=(f"Your password was {'changed' if changed else 'reset'}. Your account has {keys}. "
-                            f"{still} in to SFTP as you: a "
-                            "new password does not remove an SSH key. Look at them under Your account, and "
-                            "remove any you do not recognise."),
-                      target="#profile")
+        notice = _ssh_key_reminder(db, user, changed=changed)
+        if notice:
+            _send_ssh_key_reminder(notice)
     except Exception as e:  # noqa: BLE001
         print(f"⚠ SSH key reminder skipped: {type(e).__name__}")
+
+
+def _remind_of_ssh_keys_once_committed(db, user) -> None:
+    """After a password somebody else set for ``user``: the same reminder, sent once the change is committed (the
+    caller's transaction is still open, and a change that is rolled back tells nobody). The person did not choose
+    this password and may not know yet that it changed; their keys sign in to SFTP as before. Best-effort: a
+    reminder that cannot be made never refuses the change."""
+    try:
+        notice = _ssh_key_reminder(db, user, opening=PASSWORD_SET_FOR_YOU)
+        if notice:
+            _after_commit_work.later(db, _SSH_KEY_REMINDERS, notice)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ SSH key reminder skipped: {type(e).__name__}")
+
+
+def _send_ssh_key_reminders(notices) -> None:
+    for notice in notices:
+        try:
+            _send_ssh_key_reminder(notice)
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠ SSH key reminder skipped: {type(e).__name__}")
+
+
+_after_commit_work.handler(_SSH_KEY_REMINDERS, _send_ssh_key_reminders)
 
 
 @app.post("/reset/{token}")

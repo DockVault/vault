@@ -1,13 +1,19 @@
-"""After a password reset by link, and after a change of one's own password, the account is told of the SSH keys
-it keeps.
+"""After a password reset by link, after a change of one's own password, and after a password somebody else set,
+the account is told of the SSH keys it keeps.
 
 A new password ends the account's sessions and leaves its SSH keys, and a key signs in to SFTP without the
 password. Someone who set a new one because another person may have had the account is told the keys are
 there and where to look at them; an account with no key is told nothing. Offline, on the SQLite copy of
 the model.
+
+A password an administrator set (or a user who manages users, an approved request, the server's operator) is one
+the person did not choose: they are told once the change is committed, and the administrator's dialog says that
+the keys stay valid and where to remove them.
 """
 import inspect
+import re
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +25,7 @@ set_bare_api_env()
 from test_password_origin import OLD, _request, world  # noqa: E402,F401  (world is a fixture, used by name)
 
 from app.api import api_server as api  # noqa: E402
+from app.core import credential_changes as cc  # noqa: E402
 from app.core.models import RoleEnum, User, UserSSHKey  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -88,7 +95,8 @@ def test_a_reminder_that_fails_does_not_fail_the_reset(db, monkeypatch):
 
 def test_the_reset_reminds_after_the_password_is_set():
     reset = inspect.getsource(api.do_reset)
-    assert reset.index("db.commit()") < reset.index("_remind_of_ssh_keys(db, user)") < reset.rindex('return {"ok": True}')
+    committed, reminded = reset.index("db.commit()"), reset.index("_remind_of_ssh_keys(db, user)")
+    assert committed < reminded < reset.rindex('return {"ok": True}')
 
 
 # --------------------------------------------------------------------------- a change of one's own password
@@ -164,3 +172,114 @@ def test_a_reminder_that_fails_does_not_fail_the_change(db, world, monkeypatch):
     from app.core.security import verify_password
     db.expire_all()
     assert verify_password("Mine-Now-8x!", db.get(User, alice.id).password_hash)
+
+
+# --------------------------------------------------------------------------- a password somebody else set
+
+SET_FOR_YOU = "A new password was set for your account. "
+
+
+def _set_by(db, actor, target, **more):
+    return api._apply_credential_change(db, cc.PASSWORD, target, {"password_hash": "h"},
+                                        actor_id=actor.id if actor is not None else None,
+                                        actor_name=actor.username if actor is not None else cc.HOST_OPERATOR, **more)
+
+
+def test_a_password_an_administrator_sets_through_the_edit_route_is_followed_by_the_reminder(db, world, told):
+    ada, bob = _user(db, "ada"), _with_the_old_password(db, "bob")
+    ada.role = RoleEnum.ADMIN
+    db.commit()
+    _key(db, bob, "laptop")
+    _key(db, ada, "adas")                      # the administrator's own key is not counted, and ada is told nothing
+    run_coroutine(api.update_user(user_id=bob.id, user_update=api.UserUpdate(password="Admin-Chosen-8x!"),
+                                  current_user=ada, db=db, request=_request()))
+    reminders = [n for n in told if n[2] == "Your account keeps its SSH keys"]
+    ((ids, ntype, _title, body, target),) = reminders
+    assert ids == [str(bob.id)] and ntype == "account_changed" and target == "#profile"
+    assert body.startswith(SET_FOR_YOU + "Your account has 1 SSH key. It still signs in to SFTP as you")
+    assert "remove any you do not recognise" in body and "reset" not in body and "changed" not in body
+
+
+def test_the_reminder_waits_for_the_commit_and_a_change_rolled_back_tells_nobody(db, world, told):
+    ada, bob = _user(db, "ada"), _user(db, "bob")
+    _key(db, bob, "laptop")
+    _key(db, bob, "server")
+    _set_by(db, ada, bob)
+    assert told == []                          # the change is not committed yet
+    db.rollback()
+    db.commit()
+    assert told == []                          # and never was
+    _set_by(db, ada, bob)
+    db.commit()
+    ((ids, _ntype, _title, body, _target),) = told
+    assert ids == [str(bob.id)] and body.startswith(SET_FOR_YOU + "Your account has 2 SSH keys. They still sign")
+    db.commit()
+    assert len(told) == 1                      # once
+
+
+def test_a_password_the_servers_operator_sets_is_followed_by_the_reminder(db, world, told):
+    bob = _user(db, "bob")
+    _key(db, bob, "laptop")
+    _set_by(db, None, bob)
+    db.commit()
+    assert [(n[0], n[3].startswith(SET_FOR_YOU)) for n in told] == [([str(bob.id)], True)]
+
+
+def test_a_password_set_for_an_account_with_no_key_reminds_of_nothing(db, world, told):
+    ada, carol = _user(db, "ada"), _user(db, "carol")
+    _key(db, ada, "adas")
+    _set_by(db, ada, carol)
+    db.commit()
+    assert told == []
+
+
+def test_an_administrators_own_password_through_their_route_is_not_one_somebody_else_set(db, world, told):
+    """Their own change is theirs: the reminder for a password somebody else set is not sent for it."""
+    ada = _user(db, "ada")
+    _key(db, ada, "adas")
+    _set_by(db, ada, ada, for_someone_else=False)
+    db.commit()
+    assert told == []
+
+
+def test_a_reminder_that_cannot_be_made_does_not_refuse_the_change(db, world, told, monkeypatch):
+    ada, bob = _user(db, "ada"), _user(db, "bob")
+    _key(db, bob, "laptop")
+
+    def broken(*_a, **_k):
+        raise RuntimeError("the keys cannot be counted")
+
+    monkeypatch.setattr(api, "_ssh_key_reminder", broken)
+    _set_by(db, ada, bob)
+    db.commit()
+    db.expire_all()
+    assert db.get(User, bob.id).password_hash == "h" and told == []
+
+
+def test_a_reminder_that_cannot_be_delivered_does_not_undo_the_change(db, world, monkeypatch):
+    ada, bob = _user(db, "ada"), _user(db, "bob")
+    _key(db, bob, "laptop")
+
+    def broken(*_a, **_k):
+        raise RuntimeError("the notices are away")
+
+    monkeypatch.setattr(api, "_notify_users", broken)
+    _set_by(db, ada, bob)
+    db.commit()
+    db.expire_all()
+    assert db.get(User, bob.id).password_hash == "h"
+
+
+def test_the_administrators_dialog_says_the_keys_stay_and_where_to_remove_them():
+    page = (Path(__file__).resolve().parents[1] / "static" / "index.html").read_text(encoding="utf-8")
+    dialog = page[page.index('<div id="change-password-modal"'):page.index('<!-- Step-up confirmation')]
+    note = re.search(r'<p id="change-password-keys-note" class="form-help">(.*?)</p>', dialog, re.S)
+    assert note, "the dialog has no note about SSH keys"
+    said = " ".join(note.group(1).split())
+    assert "signs this person out everywhere" in said
+    assert "Their SSH keys stay valid and still sign in to SFTP" in said
+    assert "in their row under Users, SSH keys" in said
+    # Inside the form, above the fields, and shown: not the hidden note the dialog fills for some accounts.
+    assert dialog.index('id="change-password-keys-note"') < dialog.index('id="change-password-new"')
+    assert "hidden" not in note.group(0) and "display" not in note.group(0)
+
