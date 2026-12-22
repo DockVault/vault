@@ -321,11 +321,11 @@ def _wr():
     return working_records
 
 
-def _invitation(db, *, expires_at, accepted_at=None, revoked_at=None, created_at=OLD):
+def _invitation(db, *, expires_at, accepted_at=None, revoked_at=None, created_at=OLD, **values):
     inv = AccountInvitation(id=uuid.uuid4(), username=f"inv-{uuid.uuid4().hex[:8]}", role="user",
                             token_prefix=uuid.uuid4().hex[:12], token_hash=uuid.uuid4().hex * 2,
                             expires_at=expires_at, accepted_at=accepted_at, revoked_at=revoked_at,
-                            created_at=created_at)
+                            created_at=created_at, **values)
     db.add(inv)
     db.commit()
     return inv.id
@@ -405,6 +405,21 @@ def test_invitations_go_thirty_days_after_they_end(env, factory):
     assert _ids(factory, AccountInvitation) == kept and not gone & _ids(factory, AccountInvitation)
     (row,) = _pruned(factory, "invitations")
     assert (row["table"], row["deleted"]) == (AccountInvitation.__tablename__, 3)
+
+
+def test_an_accepted_invitation_made_from_the_host_stays_as_long_as_its_account(env, factory):
+    """The host is asked, by an invitation's id, what became of it. An administrator's accepted one goes as before, and
+    so does one made from the host whose account is gone, or that was never accepted."""
+    db = factory()
+    user = _user(db)
+    long_ago = dict(expires_at=NOW - 900 * DAY, made_by_host=True)
+    kept = {_invitation(db, **long_ago, accepted_at=NOW - 901 * DAY, accepted_user_id=user.id)}
+    for values in (dict(long_ago, accepted_at=NOW - 901 * DAY),                      # its account was deleted
+                   dict(long_ago), dict(long_ago, revoked_at=NOW - 901 * DAY),       # never accepted
+                   dict(expires_at=NOW - 900 * DAY, accepted_at=NOW - 901 * DAY, accepted_user_id=user.id)):
+        _invitation(db, **values)
+    assert _pass(factory)["invitations"].deleted == 4
+    assert _ids(factory, AccountInvitation) == kept
 
 
 @pytest.mark.parametrize("model", [PasswordResetToken, OtpCode, EmailChangeCode])

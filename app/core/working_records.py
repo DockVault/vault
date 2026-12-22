@@ -3,7 +3,9 @@
 - Invitations (``account_invitations``) go 30 days after they end: after they are accepted, revoked or expire,
   whichever comes first. A pending invitation is never deleted. Once one has ended, only the administrators' list
   of invitations reads it: an administrator's invitation hands the lineage it kept to ``admin_grants`` when it is
-  accepted (app/core/admin_grants.py), so deleting the row later shortens nobody's lineage.
+  accepted (app/core/admin_grants.py), so deleting the row later shortens nobody's lineage. One the server's operator
+  made from the host is kept once accepted, as long as the account it made: the host is asked by its id what became of
+  it (app/core/host_accounts.py invitation_state). When that account is deleted it goes as the others do.
 - One-time proofs go 30 days after they end, when they are used or expire: password reset links
   (``password_reset_tokens``), one-time codes (``otp_codes``) and email-change codes (``email_change_codes``, no
   longer written). Nothing reads one once it has ended. An unused one is still replaced when a new one is issued.
@@ -34,7 +36,8 @@ registry.register(registry.SettingSpec(
     level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
     key=INVITATION_DAYS_KEY, kind="int", default=30, editable=registry.FIXED, group="working_records",
     unit="days", label="Invitations that were accepted, revoked or expired",
-    help="Kept 30 days after they end, then deleted. A pending invitation is kept."))
+    help="Kept 30 days after they end, then deleted. A pending invitation is kept, and so is an accepted one that was "
+         "made from the host, as long as the account it made."))
 registry.register(registry.SettingSpec(
     level=registry.ADVANCED, since="0.34.0", step_up=registry.MANAGED_STEP_UP,
     key=ONE_TIME_DAYS_KEY, kind="int", default=30, editable=registry.FIXED, group="working_records",
@@ -57,9 +60,11 @@ registry.register(registry.SettingSpec(
 
 
 def ended_invitation_conditions(model, now: datetime) -> list:
-    """The invitations that ended (accepted, revoked or expired) more than 30 days before ``now``."""
+    """The invitations that ended (accepted, revoked or expired) more than 30 days before ``now``, but those made from
+    the host whose account still exists (``accepted_user_id``, which the account's deletion clears)."""
     cut = now - timedelta(days=registry.resolve(INVITATION_DAYS_KEY))
-    return [or_(model.accepted_at < cut, model.revoked_at < cut, model.expires_at < cut)]
+    return [or_(model.accepted_at < cut, model.revoked_at < cut, model.expires_at < cut),
+            or_(model.made_by_host.isnot(True), model.accepted_at.is_(None), model.accepted_user_id.is_(None))]
 
 
 def ended_one_time_conditions(model, now: datetime) -> list:

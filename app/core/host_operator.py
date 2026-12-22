@@ -4,6 +4,7 @@ Run inside the web container by ``dockvault.py accounts`` (docker compose exec),
 network::
 
     python -m app.core.host_operator lookup --username alice
+    python -m app.core.host_operator lookup --invitation <the id invite answered>
     python -m app.core.host_operator reset-password --username alice --confirm-username alice
     python -m app.core.host_operator reset-second-factor --username alice --confirm-username alice
     python -m app.core.host_operator unlock --username alice --confirm-username alice
@@ -29,7 +30,10 @@ network::
     python -m app.core.host_operator invite --email ada@example.com --ttl-hours 72 [--username ada]
                                             [--entitlements storage-gb=25,vaults=10,file-size-mb=500,
                                                             zero-knowledge=on,public-links=on]
+    python -m app.core.host_operator revoke-invite --token-stdin      (the token invite answered, on standard input)
     python -m app.core.host_operator revoke-invite --token <the token invite answered>
+    python -m app.core.host_operator revoke-invite --invitation <the id invite answered>
+    python -m app.core.host_operator revoke-invite --email ada@example.com
     python -m app.core.host_operator suspend --username alice --confirm-username alice
     python -m app.core.host_operator reactivate --username alice --confirm-username alice
     python -m app.core.host_operator delete-person --with-data --username alice --confirm-username alice
@@ -96,25 +100,33 @@ storage and vaults are null, ``counts_unavailable`` says so, and the rest stands
 
 ``invite``, ``revoke-invite``, ``suspend``, ``reactivate`` and ``delete-person --with-data`` let a managing operator
 run a deployment that has no administrator (app/core/host_accounts.py). ``invite`` makes a single-use invitation for
-one address (the account takes that address and no other), standing for ``--ttl-hours`` (1 to 720) whether or not
-the administrators' invitation switch is on, and refused when the deployment is full (PLAN_MAX_USERS counts the
-active accounts and the invitations not yet used); it answers ``token`` (the secret), ``path`` (where the person
-opens it, ``/?invite=<token>``), ``expires_at``, ``username`` (the one ``--username`` names, else one drawn at
-random) and ``email``. ``--entitlements`` grants the account limits and extras of its own in place of the
-deployment's defaults, ``storage-gb=N`` (GB), ``vaults=N`` and ``file-size-mb=N`` (MB), read as ``set-limits`` reads
-them, and ``zero-knowledge=on|off`` and ``public-links=on|off``, read as ``set-entitlements`` reads them, comma- or
-space-separated; they are kept with the invitation, written onto the account when it is accepted, and answered as
-``limits`` and ``entitlements``; a name this release does not grant is refused. ``revoke-invite`` revokes an
-invitation not used yet (``revoked``); an unknown, used or expired one is refused without saying which.
-``suspend`` and ``reactivate`` turn an account off and on exactly as an administrator does (off: every session ends
-at once, and nothing signs in as it), and answer the account as ``lookup`` does, with ``changed``; ``reactivate`` takes
-a place as ``invite`` does, and is refused (``full``) when there is none. ``delete-person --with-data`` deletes the
-account and everything it alone owns, its vaults and their files among them, and answers the counts of what went
-(``vaults``, ``files``, ``bytes``) and ``dirs_left``, the vaults' directories it could not remove (the pruner removes
-them later, an hour after the deletion, unless a legal hold keeps them); it is refused while a legal hold or an open
-compliance case covers the person or a vault of theirs. Such a refusal says ``instead``: ``suspend`` when ``suspend``
-would turn the account off (it is active, and not the last administrator who can act), as the web app offers to
-disable the account instead; the account then signs in no more and stays for the case.
+one address (the account takes that address and no other), standing for ``--ttl-hours`` (1 to 720) whether or not the
+administrators' invitation switch is on, and refused when the deployment is full (PLAN_MAX_USERS counts the active
+accounts and the invitations not yet used); it answers ``invitation`` (its id, which opens nothing), ``token`` (the
+secret), ``path`` (where the person opens it, ``/?invite=<token>``), ``expires_at``, ``username`` (the one
+``--username`` names, else one drawn at random) and ``email``. ``--entitlements`` grants the account limits and extras
+of its own in place of the deployment's defaults, ``storage-gb=N`` (GB), ``vaults=N`` and ``file-size-mb=N`` (MB),
+read as ``set-limits`` reads them, and ``zero-knowledge=on|off`` and ``public-links=on|off``, read as
+``set-entitlements`` reads them, comma- or space-separated; they are kept with the invitation, written onto the
+account when it is accepted, and answered as ``limits`` and ``entitlements``; a name this release does not grant is
+refused. ``revoke-invite`` revokes an invitation not used yet (``revoked``); an unknown, used or expired one is
+refused without saying which. It is named by its token on standard input (``--token-stdin``; ``--token`` puts the
+secret where others on the host can read it, in the command's arguments), by its id (``--invitation``), or by its
+address (``--email``): every invitation to that address still waiting is revoked then, and ``invitations`` says how
+many. ``lookup --invitation`` says what became of one, and changes nothing: ``invitation`` with its ``state``,
+``waiting`` (not used, and it still can be), ``accepted`` or ``ended`` (it expired, was revoked, or there is none with
+that id), and ``account``, for an accepted one whose account still exists the ``email`` the account holds today and
+``email_confirmed`` (whether the vault has it confirmed: app/core/email_confirmation.py), else null. An accepted
+invitation made here is kept as long as its account. ``suspend`` and ``reactivate`` turn an account off and on exactly
+as an administrator does (off: every session ends at once, and nothing signs in as it), and answer the account as
+``lookup`` does, with ``changed``; ``reactivate`` takes a place as ``invite`` does, and is refused (``full``) when
+there is none. ``delete-person --with-data`` deletes the account and everything it alone owns, its vaults and their
+files among them, and answers the counts of what went (``vaults``, ``files``, ``bytes``) and ``dirs_left``, the
+vaults' directories it could not remove (the pruner removes them later, an hour after the deletion, unless a legal
+hold keeps them); it is refused while a legal hold or an open compliance case covers the person or a vault of theirs.
+Such a refusal says ``instead``: ``suspend`` when ``suspend`` would turn the account off (it is active, and not the
+last administrator who can act), as the web app offers to disable the account instead; the account then signs in no
+more and stays for the case.
 
 ``set-limits`` sets a person's own limits (app/core/account_limits.py): ``--storage-gb`` (what they may allocate to
 vaults, and, with the setting storage_counts_stored_bytes on, what the vaults they own may store), ``--vaults`` (how
@@ -158,7 +170,7 @@ Safety:
   * every change names the account twice (``--username`` or the request's account, and
     ``--confirm-username``), and nothing happens unless the two match; ``clear-admin-access``, which names no
     account, asks for ``--confirm clear-admin-access`` instead; ``invite`` and ``revoke-invite`` change no
-    account (an invitation is made, or revoked by its token);
+    account (an invitation is made, or revoked by its token, its id or its address);
   * the secrets it can produce (a password reset link, or a temporary password when reset links are
     not configured, and an invitation's token) are written only into the JSON answer on this process's
     standard output, which dockvault.py reads through the exec pipe and shows on the operator's terminal
@@ -189,14 +201,18 @@ ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve",
            "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits",
            "set-entitlements", "crypto-inventory")
 
-# The options that go with one action only: (the option, its argparse name, the action).
-ONE_ACTIONS_OPTIONS = (("--email", "email", "invite"), ("--ttl-hours", "ttl_hours", "invite"),
-                       ("--entitlements", "entitlements", "invite"), ("--token", "token", "revoke-invite"),
-                       ("--with-data", "with_data", "delete-person"), ("--storage-gb", "storage_gb", "set-limits"),
-                       ("--vaults", "vaults", "set-limits"), ("--file-size-mb", "file_size_mb", "set-limits"),
-                       ("--zero-knowledge", "zero_knowledge", "set-entitlements"),
-                       ("--public-links", "public_links", "set-entitlements"),
-                       ("--operator", "operator", "admin-account"), ("--link-taken", "link_taken", "admin-account"))
+# The options that go with some actions only: (the option, its argparse name, the actions).
+SOME_ACTIONS_OPTIONS = (("--email", "email", ("invite", "revoke-invite")), ("--ttl-hours", "ttl_hours", ("invite",)),
+                        ("--entitlements", "entitlements", ("invite",)), ("--token", "token", ("revoke-invite",)),
+                        ("--token-stdin", "token_stdin", ("revoke-invite",)),
+                        ("--invitation", "invitation", ("lookup", "revoke-invite")),
+                        ("--with-data", "with_data", ("delete-person",)),
+                        ("--storage-gb", "storage_gb", ("set-limits",)), ("--vaults", "vaults", ("set-limits",)),
+                        ("--file-size-mb", "file_size_mb", ("set-limits",)),
+                        ("--zero-knowledge", "zero_knowledge", ("set-entitlements",)),
+                        ("--public-links", "public_links", ("set-entitlements",)),
+                        ("--operator", "operator", ("admin-account",)),
+                        ("--link-taken", "link_taken", ("admin-account",)))
 
 # What admin-surface does: run the administration on demand, stop it, or say whether it runs.
 ADMIN_SURFACE_ACTIONS = ("start", "stop", "status")
@@ -290,13 +306,19 @@ def build_parser():
     p.add_argument("--target", help="downgrade-blockers: the version to go back to (X.Y.Z)")
     p.add_argument("--confirm", help="clear-admin-access: the action's name again (clear-admin-access); nothing "
                                      "changes unless it matches")
-    p.add_argument("--email", help="invite: the address of the person invited (the account takes it and no other)")
+    p.add_argument("--email", help="invite: the address of the person invited (the account takes it and no other); "
+                                   "revoke-invite: revoke every invitation to this address still waiting")
+    p.add_argument("--invitation", help="lookup: what became of the invitation with this id (the one its invite "
+                                        "answered); revoke-invite: revoke it")
     p.add_argument("--ttl-hours", dest="ttl_hours", type=int, help="invite: how long the invitation stands, in hours")
     p.add_argument("--entitlements", nargs="*",
                    help="invite: the limits and extras the account gets instead of the deployment's defaults: "
                         "storage-gb=N,vaults=N,file-size-mb=N,zero-knowledge=on|off,public-links=on|off "
                         "(any of them)")
-    p.add_argument("--token", help="revoke-invite: the token the invitation's invite answered")
+    p.add_argument("--token-stdin", dest="token_stdin", action="store_true",
+                   help="revoke-invite: read the token the invitation's invite answered from standard input")
+    p.add_argument("--token", help="revoke-invite: the token itself. Others on this host can read a command's "
+                                   "arguments while it runs: --token-stdin keeps the token out of them")
     p.add_argument("--with-data", dest="with_data", action="store_true",
                    help="delete-person: delete the account with everything it alone owns")
     p.add_argument("--storage-gb", dest="storage_gb",
@@ -602,6 +624,23 @@ def _find(db, username):
     return db.query(User).filter(User.username == username).first()
 
 
+# The most of standard input read for an invitation's token, which is far shorter.
+TOKEN_LINE = 4096
+
+
+def _token_asked(args):
+    """The invitation's token: --token's, or with --token-stdin the first line of standard input. None when neither
+    was given."""
+    if not args.token_stdin:
+        return args.token
+    if args.token is not None:
+        return _refuse("Give the token once: --token-stdin or --token. Nothing was changed.")
+    line = sys.stdin.readline(TOKEN_LINE) if sys.stdin is not None else ""
+    if not line.strip():
+        return _refuse("--token-stdin reads the token from standard input, and there was none. Nothing was changed.")
+    return line
+
+
 # How long the tool waits at most for the emails a run started, and how long before the caller's alarm it stops
 # waiting, so that it exits with its own status rather than the alarm's.
 WAIT_SECONDS = 30.0
@@ -720,10 +759,11 @@ def _parse(argv):
         return None, ({"ok": False, "error": ADMIN_ACCOUNT_WHAT}, 2)
     if args.minutes is not None and (args.action, args.what) != ("admin-surface", "start"):
         return None, ({"ok": False, "error": "--minutes goes with admin-surface start only. Nothing was done."}, 2)
-    for option, name, action in ONE_ACTIONS_OPTIONS:
+    for option, name, actions in SOME_ACTIONS_OPTIONS:
         given = getattr(args, name)
-        if given is not None and given is not False and args.action != action:
-            return None, ({"ok": False, "error": f"{option} goes with {action} only. Nothing was done."}, 2)
+        if given is not None and given is not False and args.action not in actions:
+            takes = " or ".join(filter(None, (", ".join(actions[:-1]), actions[-1])))
+            return None, ({"ok": False, "error": f"{option} goes with {takes} only. Nothing was done."}, 2)
     if args.action == "admin-account":
         for option, name, what in ADMIN_ACCOUNT_OPTIONS:
             given = getattr(args, name)
@@ -1039,8 +1079,10 @@ def _run(args, api) -> int:
                     return _answer({"ok": True, **host_accounts.invite(
                         db, api, email=args.email, ttl_hours=args.ttl_hours, username=args.username,
                         entitlements=args.entitlements)})
-                host_accounts.revoke_invitation(db, api, args.token)
-                return _answer({"ok": True, "revoked": True})
+                revoked = host_accounts.revoke_invitation(db, api, _token_asked(args), invitation=args.invitation,
+                                                          email=args.email)
+                return _answer({"ok": True, "revoked": True,
+                                **({"invitations": revoked} if args.email is not None else {})})
             except host_accounts.Refused as refused:
                 return _answer(refused.answer, 2)
 
@@ -1069,6 +1111,12 @@ def _run(args, api) -> int:
                             "secret": result.get("reset_link"),
                             "secret_kind": "reset_link" if result.get("reset_link") else None,
                             "email_sent": result.get("email_sent")})
+
+        if args.action == "lookup" and args.invitation is not None:
+            from app.core import host_accounts
+            if args.username:
+                return _refuse("Look up an account or an invitation, one at a time.")
+            return _answer({"ok": True, **host_accounts.invitation_state(db, args.invitation)})
 
         user = _find(db, args.username) if args.username else None
         if user is None:

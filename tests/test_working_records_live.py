@@ -1,13 +1,13 @@
 """Working records on a running stack (app/core/working_records.py, app/core/retention.py).
 
-A pass deletes invitations that ended 30 days ago and keeps a pending one; it deletes password reset links,
-one-time codes and email-change codes used or expired 30 days ago and keeps a live one; each job records what it
-deleted. Notifications run on a throwaway database of their own: with NOTIFICATION_RETENTION_DAYS in .env the
-chain starts with that window, older notifications go, read or not, and a shorter window written into the
-database behind the panel's back deletes none sooner (it is reported, and not acted on). The panel lists the
-new settings, and giving notifications a window is a change that deletes sooner, so it waits (and is cancelled
-here, so the stack's chain and database still agree). The web app's own log-access writer is sized by the cap.
-test_retention.py and test_log_sink_cap.py cover the rules offline.
+A pass deletes invitations that ended 30 days ago and keeps a pending one, and an accepted one made from the host; it
+deletes password reset links, one-time codes and email-change codes used or expired 30 days ago and keeps a live one;
+each job records what it deleted. Notifications run on a throwaway database of their own: with
+NOTIFICATION_RETENTION_DAYS in .env the chain starts with that window, older notifications go, read or not, and a
+shorter window written into the database behind the panel's back deletes none sooner (it is reported, and not acted
+on). The panel lists the new settings, and giving notifications a window is a change that deletes sooner, so it waits
+(and is cancelled here, so the stack's chain and database still agree). The web app's own log-access writer is sized
+by the cap. test_retention.py and test_log_sink_cap.py cover the rules offline.
 """
 import json
 import uuid
@@ -38,12 +38,14 @@ def test_a_pass_deletes_ended_invitations_and_used_or_expired_links_and_codes_an
     ended = {"account_invitations": [], "password_reset_tokens": [], "otp_codes": [], "email_change_codes": []}
     live = {k: [] for k in ended}
 
-    def invitation(expires, accepted=None):
+    def invitation(expires, accepted=None, by_host=False):
+        """``by_host``: made from the host, and accepted by an account that still exists."""
         i = str(uuid.uuid4())
         psql("INSERT INTO account_invitations (id, username, role, token_prefix, token_hash, expires_at, accepted_at, "
-             f"created_at) VALUES ('{i}', 'wr-{tag}-{len(ended['account_invitations']) + len(live['account_invitations'])}'"
-             f", 'user', '{uuid.uuid4().hex[:12]}', '{uuid.uuid4().hex * 2}', {expires}, {accepted or 'NULL'}, "
-             "now() - interval '400 days')")
+             f"made_by_host, accepted_user_id, created_at) VALUES ('{i}', "
+             f"'wr-{tag}-{len(ended['account_invitations']) + len(live['account_invitations'])}', 'user', "
+             f"'{uuid.uuid4().hex[:12]}', '{uuid.uuid4().hex * 2}', {expires}, {accepted or 'NULL'}, "
+             + (f"true, '{admin_id}', " if by_host else "NULL, NULL, ") + "now() - interval '400 days')")
         return i
 
     def link(expires, consumed=None):
@@ -70,7 +72,8 @@ def test_a_pass_deletes_ended_invitations_and_used_or_expired_links_and_codes_an
     long_ago, recent = "now() - interval '31 days'", "now() - interval '29 days'"
     soon = "now() + interval '1 day'"
     ended["account_invitations"] += [invitation(long_ago), invitation(soon, accepted=long_ago)]
-    live["account_invitations"] += [invitation(soon), invitation(recent)]
+    live["account_invitations"] += [invitation(soon), invitation(recent),
+                                    invitation(long_ago, accepted=long_ago, by_host=True)]
     ended["password_reset_tokens"] += [link(long_ago), link(soon, consumed=long_ago)]
     live["password_reset_tokens"] += [link(soon), link(soon, consumed=recent)]
     ended["otp_codes"] += [code(long_ago)]

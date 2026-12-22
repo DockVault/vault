@@ -628,7 +628,8 @@ changes nothing, so run it again once the vault answers:
 ```bash
 docker exec vault python -m app.core.host_operator status
 docker exec vault python -m app.core.host_operator invite --email ada@example.com --ttl-hours 72
-docker exec vault python -m app.core.host_operator revoke-invite --token <the token invite printed>
+docker exec vault python -m app.core.host_operator lookup --invitation <the id invite printed>
+docker exec vault python -m app.core.host_operator revoke-invite --invitation <the id invite printed>
 docker exec vault python -m app.core.host_operator suspend --username ada --confirm-username ada
 docker exec vault python -m app.core.host_operator reactivate --username ada --confirm-username ada
 docker exec vault python -m app.core.host_operator delete-person --with-data --username ada --confirm-username ada
@@ -643,15 +644,25 @@ docker exec vault python -m app.core.host_operator limits --username ada
 - `invite` makes a link for one email address, which works once, for the hours you give (1 to 720), whether
   or not administrators may send invitations. The account it makes takes that address and no other. It
   prints the link's secret part and the path to open (`/?invite=...`) once, and nowhere else; give it to
-  the person yourself, as no email is sent. The account's username is the one `--username` names, or one
-  drawn at random (`user-` and eight hexadecimal digits), printed with it. With a drawn one, the person
-  may choose their own when they accept: each name refused as taken counts, and at the start of a sign-on
-  through a provider each name tried counts, free or taken; after five, the drawn one stays. It is refused
-  when the deployment is full: `PLAN_MAX_USERS` counts the active accounts and the invitations not yet used. With
+  the person yourself, as no email is sent. It also prints the invitation's id (`invitation`), which opens
+  nothing: keep it to ask what became of the invitation, or to cancel it. The account's username is the one
+  `--username` names, or one drawn at random (`user-` and eight hexadecimal digits), printed with it. With a
+  drawn one, the person may choose their own when they accept: each name refused as taken counts, and at the
+  start of a sign-on through a provider each name tried counts, free or taken; after five, the drawn one
+  stays. It is refused when the deployment is full: `PLAN_MAX_USERS` counts the active accounts and the
+  invitations not yet used. With
   `--entitlements storage-gb=N,vaults=N,file-size-mb=N,zero-knowledge=on|off,public-links=on|off` (any of
   them) the account gets those limits and extras of its own instead of the deployment's defaults, as
   `set-limits` and `set-entitlements` set them, from the moment it is made.
-- `revoke-invite` cancels an invitation that was not used yet.
+- `lookup --invitation ID` says what became of an invitation and changes nothing: `waiting`, `accepted`, or
+  `ended` (it ran out, was cancelled, or there is none with that id). For an accepted one it gives the address
+  the account holds today and whether the vault has that address confirmed (`email_confirmed`), or no account
+  when it was deleted since. An accepted invitation made here is kept as long as the account it made.
+- `revoke-invite` cancels an invitation that was not used yet: by its id (`--invitation`), by its address
+  (`--email`: every one to that address still waiting, and it prints how many), or by its secret. Give the
+  secret on standard input (`printf %s "$TOKEN" | docker exec -i vault python -m app.core.host_operator
+  revoke-invite --token-stdin`): given with `--token` it can be read by others on the host while the command
+  runs.
 - `suspend` turns an account off exactly as an administrator does: every session ends at once, nothing signs
   in as it, its links stop working, and the person is told. `reactivate` turns it back on, when there is a
   place for it: it is refused, as `invite` is, when the active accounts and the invitations not yet used

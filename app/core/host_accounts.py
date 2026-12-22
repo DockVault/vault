@@ -13,7 +13,10 @@ counts of status). app/core/host_operator.py parses the command and answers; the
   ``--username`` the username is drawn (``user-`` and eight hex digits) and the invitation says so
   (``username_drawn``): the person may then choose their own when they accept, by the rules of sign-up, and keeps
   the drawn one if they choose none.
-* ``revoke-invite`` revokes an invitation that has not been used yet, by its token.
+* ``revoke-invite`` revokes an invitation that has not been used yet, by its token, by the id ``invite`` answered, or
+  by its address (every invitation to it still waiting), for one whose link was lost.
+* ``lookup --invitation`` says what became of an invitation, by its id: waiting, accepted (and by which address) or
+  ended. An accepted one made here is kept as long as the account it made (app/core/working_records.py).
 * ``suspend`` and ``reactivate`` turn an account off and on exactly as an administrator's toggle does: the same
   code (app/api/user_management_api.py set_account_active).
 * ``delete-person --with-data`` deletes the account with everything it alone owns, in one transaction: its vaults
@@ -35,6 +38,7 @@ from __future__ import annotations
 
 import secrets
 import types
+import uuid
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -72,6 +76,10 @@ NO_PEPPER = ("Invitations are unavailable: the invite-token secret is not config
              + NOTHING_MADE)
 NO_SUCH_INVITATION = ("No invitation waiting to be used has that token: it may be unknown, used, expired or revoked "
                       "already." + NOTHING_CHANGED)
+NO_SUCH_INVITATION_ID = NO_SUCH_INVITATION.replace("has that token", "has that id")
+NO_INVITATION_TO = "No invitation waiting to be used goes to that address." + NOTHING_CHANGED
+WHICH_INVITATION = ("Name the invitation with --token-stdin (its token, on standard input), --token, --invitation (the "
+                    "id its invite answered) or --email (every invitation to that address still waiting)")
 FULL_PLACES = ("This deployment is full: PLAN_MAX_USERS allows {cap} account(s), and {accounts} active account(s) "
                "and {pending} invitation(s) not yet used take them.")
 FULL = FULL_PLACES + NOTHING_MADE
@@ -117,6 +125,14 @@ def _on_postgres(db) -> bool:
         return db.get_bind().dialect.name == "postgresql"
     except Exception:  # noqa: BLE001 -- a stand-in session
         return False
+
+
+def as_id(text) -> Optional[uuid.UUID]:
+    """The id written in ``text``, or None when it is none."""
+    try:
+        return uuid.UUID(str(text or "").strip())
+    except ValueError:
+        return None
 
 
 # --------------------------------------------------------------------------- the places
@@ -271,8 +287,8 @@ def take_the_places_turn(db) -> None:
 
 # The indexes of the places' counts (places_taken) and of the lookups of an address an invitation waiting holds,
 # made at the start when missing (app/api/api_server.py _run_lightweight_migrations); each reads the same on SQLite
-# and PostgreSQL. The invitations are never pruned while they are kept, so without the first the count of those not
-# yet used read every invitation ever made.
+# and PostgreSQL. An invitation made here stays once it is accepted (app/core/working_records.py), so without the
+# first the count of those not yet used would read one row for every person who ever came by one.
 PLACES_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_account_invitation_unused ON account_invitations (expires_at) "
     "WHERE accepted_at IS NULL AND revoked_at IS NULL",
@@ -313,7 +329,8 @@ def make_invitation(db, *, email: str, username: str, drawn: bool, ttl_hours: in
     when the deployment is full (``cap``: PLAN_MAX_USERS, -1 or None for no limit), when the address is taken, or
     when the username is (one ``drawn`` here is drawn again instead). ``limits``: what the invitation grants its
     account ({column: value}, app/core/account_limits.py), kept on it and written onto the account at its acceptance.
-    Returns the answer's fields; the token in them is the only copy there is."""
+    Returns the answer's fields; the token in them is the only copy there is, and ``invitation`` is the invitation's
+    id, which opens nothing: what became of it is asked by it later (invitation_state), and it is revoked by it."""
     from app.core import invitations
     from app.core.models import AccountInvitation
     from app.services.audit_logger import AuditLogger
@@ -347,9 +364,10 @@ def make_invitation(db, *, email: str, username: str, drawn: bool, ttl_hours: in
     db.add(AuditLogger(db).build_row(
         action="account_invitation_created", status="success", user=HOST,
         resource_type="account_invitation", resource_id=str(inv.id), details=details))
+    inv_id = inv.id
     db.commit()
-    answer = {"token": plaintext, "path": f"/?invite={plaintext}", "expires_at": _iso(expires_at),
-              "username": username, "email": email}
+    answer = {"invitation": str(inv_id), "token": plaintext, "path": f"/?invite={plaintext}",
+              "expires_at": _iso(expires_at), "username": username, "email": email}
     if limits:
         # Under the names limits, set-limits and set-entitlements answer them (the row and its record keep the
         # columns' names): the limits as limits, the extras as entitlements.
@@ -410,42 +428,97 @@ def invite(db, api, *, email, ttl_hours, username=None, entitlements=None) -> di
                            pepper=pepper, cap=settings.plan_max_users, limits=limits)
 
 
-def revoke_invitation(db, api, token, now: Optional[datetime] = None) -> None:
-    """``revoke-invite``: the invitation with this token, while it can still be used, is revoked and recorded. An
-    unknown, used, expired or revoked one is refused in one sentence, which says none of these: a token is a
-    secret, and the refusal tells nothing of one. Revoked by one conditional statement, so an acceptance that
-    claims it at the same moment either comes first (and this is refused) or finds it revoked."""
+# What became of an invitation, as ``lookup --invitation`` says it.
+WAITING, ACCEPTED, ENDED = "waiting", "accepted", "ended"
+
+
+def invitation_state(db, invitation, now: Optional[datetime] = None) -> dict:
+    """``lookup --invitation``: what became of the invitation with this id (the one ``invite`` answered, or the row's
+    for one made before it did). ``state`` is WAITING while it can still be used; ACCEPTED once an account was made by
+    it, with the address the account holds today and whether the vault has it confirmed
+    (app/core/email_confirmation.py), or ``account`` None when that account is gone; ENDED when it expired, was
+    revoked, or there is none with that id. Nothing else of the account, and nothing is changed."""
+    from app.core import email_confirmation
+    from app.core.models import AccountInvitation, User
+    now = now or datetime.utcnow()
+    invitation_id = as_id(invitation)
+    row = (db.query(AccountInvitation).filter(AccountInvitation.id == invitation_id).first()
+           if invitation_id is not None else None)
+    if row is not None and row.accepted_at is not None:
+        # Accepted before anything else: an administrator can still mark such a row revoked, which undoes nothing.
+        user = db.query(User).filter(User.id == row.accepted_user_id).first() if row.accepted_user_id else None
+        account = None if user is None else {"email": user.email or None,
+                                             "email_confirmed": email_confirmation.confirmed(user)}
+        return {"invitation": {"state": ACCEPTED}, "account": account}
+    waiting = row is not None and row.revoked_at is None and row.expires_at > now
+    return {"invitation": {"state": WAITING if waiting else ENDED}, "account": None}
+
+
+def revoke_invitation(db, api, token=None, *, invitation=None, email=None, now: Optional[datetime] = None) -> int:
+    """``revoke-invite``: the invitation with this ``token``, or with this id (``invitation``), or every one to this
+    address (``email``), while it can still be used, is revoked and recorded. Returns how many were. An unknown, used,
+    expired or revoked one is refused in one sentence, which says none of these: a token is a secret, and the refusal
+    tells nothing of one. Each is revoked by one conditional statement, so an acceptance that claims it at the same
+    moment either comes first (and it is left alone) or finds it revoked."""
+    from sqlalchemy import func
+    from app.core.email_identity import normalize_email
+    from app.core.models import AccountInvitation
+    now = now or datetime.utcnow()
+    if sum(given is not None for given in (token, invitation, email)) != 1:
+        raise Refused(WHICH_INVITATION + ": one of them." + NOTHING_CHANGED)
+    if token is not None:
+        found, missing = _by_its_token(db, api, token), NO_SUCH_INVITATION
+    elif invitation is not None:
+        rows, missing = db.query(AccountInvitation).filter(AccountInvitation.id == as_id(invitation)), \
+            NO_SUCH_INVITATION_ID
+        found = rows.all() if as_id(invitation) is not None else []
+    else:
+        address, missing = normalize_email(email), NO_INVITATION_TO
+        found = _pending(db.query(AccountInvitation).filter(
+            func.lower(AccountInvitation.email) == address.lower()), now).order_by(
+                AccountInvitation.id).all() if address else []
+    revoked = sum(_revoke_one(db, row, now) for row in found)
+    if not revoked:
+        db.rollback()
+        raise Refused(missing)
+    db.commit()
+    return revoked
+
+
+def _by_its_token(db, api, token) -> list:
+    """The invitation with this token, whatever became of it: a list of one, or empty."""
     from app.core import invitations
     from app.core.models import AccountInvitation
-    from app.services.audit_logger import AuditLogger
     pepper = api._invite_pepper()
     if not invitations.pepper_ok(pepper):
         raise Refused(NO_PEPPER.replace(NOTHING_MADE, NOTHING_CHANGED))
-    token = (token or "").strip()
+    token = token.strip()
     if not token:
-        raise Refused("Name the invitation with --token, the token its invite answered." + NOTHING_CHANGED)
-    now = now or datetime.utcnow()
-    found = None
+        raise Refused("The token is empty. " + WHICH_INVITATION + "." + NOTHING_CHANGED)
     for row in db.query(AccountInvitation).filter(
             AccountInvitation.token_prefix == invitations.token_prefix(token)).all():
         if invitations.invite_tokens_match(token, pepper, row.token_hash):
-            found = row
-            break
-    if found is None:
-        raise Refused(NO_SUCH_INVITATION)
+            return [row]
+    return []
+
+
+def _revoke_one(db, found, now: datetime) -> int:
+    """Revoke ``found`` while it can still be used, with its record, in ``db``'s transaction: 1, or 0 when an
+    acceptance or another revocation came first."""
+    from app.core.models import AccountInvitation
+    from app.services.audit_logger import AuditLogger
     claimed = _pending(db.query(AccountInvitation).filter(AccountInvitation.id == found.id), now).update(
         {AccountInvitation.revoked_at: now, AccountInvitation.full_name: None, AccountInvitation.phone: None},
         synchronize_session=False)
     from app.core import rollback_markers
     rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if claimed != 1:
-        db.rollback()
-        raise Refused(NO_SUCH_INVITATION)
+        return 0
     db.add(AuditLogger(db).build_row(
         action="account_invitation_revoked", status="success", user=HOST,
         resource_type="account_invitation", resource_id=str(found.id),
         details={"username": found.username, "email": found.email, "token_prefix": found.token_prefix, "by": BY}))
-    db.commit()
+    return 1
 
 
 # --------------------------------------------------------------------------- suspend and reactivate

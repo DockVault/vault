@@ -241,7 +241,8 @@ PAIRS = [
     (["admin-account", "make", "--link-taken"], "--link-taken goes with admin-account remove only. Nothing was done."),
     (["admin-account", "remove", "--link-taken"], "--link-taken goes with --username only. Nothing was done."),
     (["admin-account", "make", "--minutes", "5"], "--minutes goes with admin-surface start only. Nothing was done."),
-    (["admin-account", "make", "--email", "ann@example.com"], "--email goes with invite only. Nothing was done."),
+    (["admin-account", "make", "--email", "ann@example.com"],
+     "--email goes with invite or revoke-invite only. Nothing was done."),
 ]
 
 

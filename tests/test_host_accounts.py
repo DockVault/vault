@@ -240,7 +240,7 @@ def test_an_invitation_answers_its_token_path_and_expiry_and_keeps_only_its_hash
     after = datetime.utcnow()
     assert code == 0, answer
     token = answer["token"]
-    assert set(answer) == {"ok", "token", "path", "expires_at", "username", "email"}
+    assert set(answer) == {"ok", "invitation", "token", "path", "expires_at", "username", "email"}
     assert answer["path"] == f"/?invite={token}" and answer["email"] == "ada@example.com"
     assert answer["username"].startswith("user-") and len(answer["username"]) == 13
     expires = datetime.fromisoformat(answer["expires_at"].rstrip("Z"))
@@ -287,7 +287,7 @@ def test_an_invitation_takes_the_username_named(world, capsys):
      "--entitlements does not grant 'sftp'"),
     (["invite", "--email", "ada@example.com", "--ttl-hours", "1", "--entitlements"],
      "Name what the invitation grants: --entitlements storage-gb=N"),
-    (["suspend", "--email", "ada@example.com", *_named("ada")], "--email goes with invite only"),
+    (["suspend", "--email", "ada@example.com", *_named("ada")], "--email goes with invite or revoke-invite only"),
     (["invite", "--email", "a@example.com", "--ttl-hours", "1", "--with-data"], "--with-data goes with delete-person"),
     (["status", "--token", "abc"], "--token goes with revoke-invite only"),
 ])
