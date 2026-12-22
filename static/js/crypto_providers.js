@@ -118,6 +118,8 @@ const CryptoProviders = (() => {
         'proof.registration': { suite: 'dv-proof-registration-v1' },
         'proof.key-update': { suite: 'dv-proof-key-update-v1' },
         'proof.key-change': { suite: 'dv-proof-key-change-v1' },
+        // A challenge sealed to a hybrid key, and the MAC that answers it. HPKE's own HMACs are the same algorithm.
+        'proof.possession': { suite: 'dv-proof-registration-hybrid-v1', unlisted: { hash: 'SHA-384' } },
         'check.dek': { suite: 'dv-keycheck-dek-v1' },
         // The tag is a MAC over a digest of what the rotation installs.
         'check.lineage': { suite: 'dv-keycheck-lineage-v1', unlisted: { hash: 'SHA-256' } },

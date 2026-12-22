@@ -1,10 +1,11 @@
 # Hybrid key wraps for zero-knowledge vaults, version 3
 
-Status: **the web app's crypto module reads and writes it; no vault stores one yet.** The browser's reader
-and writer (`openWrapV3`, `sealWrapV3`, `sealAndOpenWrapV3` and `shareTeamKeysV3` of `static/js/ecc_crypto.js`)
-ship in 0.41.0, and with them the key type, the five wraps and the fingerprint are `allowed` in
-`docs/crypto-suites.json`, with the fields section 12 gives. The proof of
-possession (5.4) is still `reserved`. Section 15 says what had to be settled first, and how it was.
+Status: **the web app's crypto module reads and writes it; no vault stores one yet.** The browser's reader and
+writer (`openWrapV3`, `sealWrapV3`, `sealAndOpenWrapV3` and `shareTeamKeysV3` of `static/js/ecc_crypto.js`) ship
+in 0.41.0, and with them the key type, the five wraps and the fingerprint are `allowed` in
+`docs/crypto-suites.json`, with the fields section 12 gives. The proof of possession (5.4) is still `reserved`:
+the page's half of it (`answerPossession`) is written and tested, and nothing reaches it until the registry says
+that it is in use. Section 15 says what had to be settled first, and how it was.
 
 **Amended on 2026-12-22** for the release that ships the reader and the writer together: the seed
 expansion (section 2.1), the fingerprint (3.4), the proof of possession (5.4), wraps of earlier epochs

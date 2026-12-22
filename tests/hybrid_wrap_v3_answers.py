@@ -13,6 +13,8 @@ from pathlib import Path
 CRYPTO = Path(__file__).resolve().parent / "fixtures" / "crypto"
 WRAPS, REFUSALS = "hybrid-wrap-v3/hybrid-wrap-v3.json", "hybrid-wrap-v3/hybrid-wrap-v3-refusals.json"
 FINGERPRINTS = "fingerprint-sha384-v1/fingerprint-sha384-v1.json"
+REGISTRATION = "pq-registration-v1/pq-registration-v1.json"
+REGISTRATION_REFUSALS = "pq-registration-v1/pq-registration-v1-refusals.json"
 
 
 def read(name: str) -> dict:
@@ -198,3 +200,25 @@ def answers() -> dict:
         "written": _written(vectors),
         "no_library": NO_LIBRARY,
     }
+
+
+def possession() -> dict:
+    """The page's answer to a challenge sealed to a key just registered, and what it says to one that is not for it.
+    Another person, key, number, challenge or expiry is another info, so the seal does not open."""
+    at = "answerPossession"
+    pop = next(c for c in read(REGISTRATION)["cases"] if c["kind"] == "pop")
+    closed = [r["name"] for r in read(REGISTRATION_REFUSALS)["cases"] if r["kind"] == "pop-open"]
+    said = {
+        f"WRAP_FAILED @ {at}.open": ["another person", "another component", "another challenge", "another generation",
+                                     "another expiry"],
+        f"INVALID_INPUT @ {at}.context": ["an expiry as text", "an expiry below zero",
+                                          "an expiry that is no whole number", "a generation of zero",
+                                          "a generation as text", "no person", "an id that is none"],
+        f"KEY_UNUSABLE @ {at}.own-key": ["no key"],
+        f"WRAP_INVALID @ {at}.length": ["no challenge", "a challenge a byte short", "a challenge two bytes short",
+                                        "a challenge with three bytes behind it"],
+        f"WRAP_INVALID @ {at}.kem-output": ["a one-time point off the curve"],
+    }
+    return {"answer": _joined(pop["answer"]), "refused": {name: f"WRAP_FAILED @ {at}.open" for name in closed},
+            "changed": {name: answer for answer, names in said.items() for name in names},
+            "secrets_seen": True, "secrets_left": 0}

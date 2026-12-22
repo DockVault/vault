@@ -272,26 +272,26 @@ and why; a suite on the list that lacks nothing fails until it is taken off.
 `static/js/crypto_providers.js` is the browser's counterpart of `app/core/crypto_providers/`. The page
 loads the registry (`static/js/crypto_suites.js`), then the providers, then `static/js/ecc_crypto.js`.
 
-**Uses.** `USES` names, once, the suite of each place the browser uses cryptography: `wrap.direct`,
-`content`, `check.lineage` and so on. A use is resolved through the registry: `kem(use)` takes the
-use's suite if it is a `key` suite and its `key_suite` otherwise; `kdf`, `mac`, `aead`, `keyWrap` and
-`hash` take the algorithm of the suite's one component of that role. A reserved suite, a missing or
-doubled component, an unknown use and a page without the registry all fail closed with
-`CRYPTO_UNAVAILABLE`. Some uses run an algorithm their suite's entry does not list: a SHA-256 in two (the
-sealed proof key's point digest and the lineage digest), and in each version-3 wrap the HMAC-SHA384 of HPKE's key
-schedule and the SHA-384 of the wrap's context. Each says so in `USES` with its reason, a test holds the list,
-and an unlisted algorithm is only ever for a role its suite has no component of. Those entries are not
-changed for it: a suite in use never changes meaning. One component names no algorithm: the `kdf` of the
-version-2 private-key envelope (`dv-envelope-v2`), which each envelope names in its passphrase slot by an
-`envelope-kdf` suite. No provider claims it, so `kdf('envelope.v2')` fails closed with
-`CRYPTO_UNAVAILABLE @ provider.kdf`; the slot key is derived under `envelope.kdf`, the use of the one
-envelope-kdf suite the browser implements, and `envelope.v2` binds only the AES-256-GCM of the slot and
-the body. A test holds that this is the only such component, and that the suite it names has a vector for
-each of its own. The key-update transcript's SHA-256 is a component of its suite, as the key-change
-transcript's is: that entry was completed before the
-registry first shipped. Every suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no
-other suite does. The module exports `USES`, so the table, each entry and each list of unlisted
-algorithms is frozen: nothing on the page can send a use to another suite.
+**Uses.** `USES` names, once, the suite of each place the browser uses cryptography: `wrap.direct`, `content`,
+`check.lineage` and so on. A use is resolved through the registry: `kem(use)` takes the use's suite if it is a
+`key` suite and its `key_suite` otherwise; `kdf`, `mac`, `aead`, `keyWrap` and `hash` take the algorithm of the
+suite's one component of that role. A reserved suite, a missing or doubled component, an unknown use and a page
+without the registry all fail closed with `CRYPTO_UNAVAILABLE`. Some uses run an algorithm their suite's entry
+does not list: a SHA-256 in two (the sealed proof key's point digest and the lineage digest), and in each
+version-3 wrap the HMAC-SHA384 of HPKE's key schedule and the SHA-384 of the wrap's context, and that SHA-384
+again in the proof of possession. Each says so in `USES` with its reason, a test holds the list, and an unlisted
+algorithm is only ever for a role its suite has no component of. Those entries are not changed for it: a suite
+in use never changes meaning. One component names no algorithm: the `kdf` of the version-2 private-key envelope
+(`dv-envelope-v2`), which each envelope names in its passphrase slot by an `envelope-kdf` suite. No provider
+claims it, so `kdf('envelope.v2')` fails closed with `CRYPTO_UNAVAILABLE @ provider.kdf`; the slot key is
+derived under `envelope.kdf`, the use of the one envelope-kdf suite the browser implements, and `envelope.v2`
+binds only the AES-256-GCM of the slot and the body. A test holds that this is the only such component, and that
+the suite it names has a vector for each of its own. The key-update transcript's SHA-256 is a component of its
+suite, as the key-change transcript's is: that entry was completed before the registry first shipped. Every
+suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no other suite does, but for
+one: the use `proof.possession` names a suite that is still reserved, so it answers `CRYPTO_UNAVAILABLE @
+provider.reserved`. The module exports `USES`, so the table, each entry and each list of unlisted algorithms is
+frozen: nothing on the page can send a use to another suite.
 
 **Families.** WebCrypto providers, each with `name`, `library()` and `selfTest()`, and one provider that is not
 WebCrypto's alone:

@@ -58,7 +58,17 @@ UNLISTED = {
     "wrap.proofkey": {"hash": "SHA-256"},
     "check.lineage": {"hash": "SHA-256"},
     **{use: {"mac": "HMAC-SHA384", "hash": "SHA-384"} for use in HYBRID_WRAPS},
+    "proof.possession": {"hash": "SHA-384"},
 }
+
+# A use whose suite the registry still reserves: the code is here, and nothing reaches it until the registry says so.
+# The page's own code runs with such a suite in use in tests/js/hybrid_wrap_v3.js.
+MAY_BE_RESERVED = {"proof.possession"}
+
+
+def _reserved(table: dict) -> set:
+    return {use for use, entry in table.items()
+            if crypto_suites.REGISTRY.by_name(entry["suite"]).status == "reserved"}
 
 # A component that names no algorithm: the one each version-2 private-key envelope names in its passphrase slot.
 # No provider claims it, so the use resolves to nothing for that role; the suite named in the envelope is used
@@ -274,6 +284,9 @@ def test_each_use_resolves_to_its_suites_components(seen):
     assert unlisted == UNLISTED
     for use, entry in table.items():
         suite = crypto_suites.REGISTRY.by_name(entry["suite"])
+        if use in _reserved(table):
+            assert uses[use] == {family: "CRYPTO_UNAVAILABLE @ provider.reserved" for family in FAMILIES}, use
+            continue
         expected = {}
         for family in FAMILIES:
             if family in ("kem", "kem-hybrid"):
@@ -331,9 +344,10 @@ def test_the_table_of_uses_cannot_be_changed_by_the_page(seen):
 
 def test_every_suite_the_browser_module_implements_has_a_use_and_no_other_suite_does(seen):
     browser = {s.name for s in crypto_suites.REGISTRY.suites if "static/js/ecc_crypto.js" in s.source}
-    used = {entry["suite"] for entry in seen["selection"]["table"].values()}
-    assert used == browser
-    assert all(crypto_suites.REGISTRY.by_name(name).status != "reserved" for name in used)
+    table = seen["selection"]["table"]
+    reserved = _reserved(table)
+    assert reserved <= MAY_BE_RESERVED
+    assert {entry["suite"] for use, entry in table.items() if use not in reserved} == browser
 
 
 def test_the_registry_decides_and_a_reserved_suite_resolves_to_nothing(seen):

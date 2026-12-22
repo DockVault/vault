@@ -18,8 +18,10 @@ Each of these turns a test here red (mutations of static/js/ecc_crypto.js):
   * seal without the recipient's form checks, or send one's own wrap without reading it back;
   * seal a team's keys that are not the pairs of the public keys listed, or the classical key as the platform wrote it;
   * leave a secret of the way (the shared secret, a drawn number, a seed, a private key written out) as it was;
-  * pass on a record of a key type this build does not know.
+  * pass on a record of a key type this build does not know;
+  * answer a challenge under a context that leaves out the person, the key, its number, the challenge or its expiry.
 """
+import base64
 import json
 import shutil
 import subprocess
@@ -27,18 +29,36 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_wrap_v3_answers import answers, not_opened_by_the_reference
+import hybrid_wrap_v3_reference as ref
+import pq_registration_reference as registration
+from hybrid_wrap_v3_answers import answers, not_opened_by_the_reference, possession
 
 pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
 
 HARNESS = Path(__file__).parent / "js" / "hybrid_wrap_v3.js"
 
 
+# A challenge the server's own library seals with fresh randomness, to a key made from a seed.
+SEED, CHALLENGE = ref.named_hybrid_seed("a key just registered"), bytes(range(32))
+WAITING = registration.PopContext(
+    person_id="0d9c8b7a-1111-4222-8333-444455556666", component_id="1d9c8b7a-1111-4222-8333-444455556666",
+    generation=3, public_key=ref.HybridKey.from_seed(SEED).public_key,
+    challenge_id="2d9c8b7a-1111-4222-8333-444455556666", expiry=1_798_761_900)
+
+
+def _fresh() -> str:
+    sealed = registration.seal_challenge(WAITING, CHALLENGE)
+    return json.dumps({"seed": SEED.hex(), "sealedChallenge": base64.b64encode(sealed).decode(),
+                       "personId": WAITING.person_id, "componentId": WAITING.component_id,
+                       "generation": WAITING.generation, "challengeId": WAITING.challenge_id,
+                       "expiry": WAITING.expiry})
+
+
 @pytest.fixture(scope="module")
 def seen() -> dict:
     node = shutil.which("node")
     assert node, "Node is required: the browser module cannot be skipped into passing"
-    done = subprocess.run([node, str(HARNESS)], capture_output=True, text=True, timeout=300, encoding="utf-8")
+    done = subprocess.run([node, str(HARNESS), _fresh()], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert done.returncode == 0, done.stderr[-2000:]
     return json.loads(done.stdout)
 
@@ -85,7 +105,15 @@ def test_every_wrap_the_page_writes_is_opened_by_another_implementation(seen):
                                                         for second in (False, True)}
 
 
+def test_the_page_proves_that_it_holds_a_hybrid_key_and_only_for_its_own_challenge(seen):
+    """Section 5.4: the answer to a challenge the server sealed, for the vector and for a new one, and a refusal for
+    a challenge that is for another person, key, number or time. No shared secret of it is left."""
+    got = dict(seen["possession"])
+    assert got.pop("fresh") == registration.pop_answer(CHALLENGE, WAITING).hex()
+    assert got == possession()
+
+
 def test_without_the_library_the_page_says_it_cannot_read_and_not_that_the_wrap_is_damaged(seen, wanted):
     """The package @dockvault/crypto holds the library, so this is a case of the page alone."""
     assert seen["no_library"] == wanted["no_library"]
-    assert set(seen) == {*wanted, "sealed"}
+    assert set(seen) == {*wanted, "sealed", "possession"}

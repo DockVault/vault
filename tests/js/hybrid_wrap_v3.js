@@ -11,6 +11,8 @@
 //   fingerprints  a key's fingerprint and a person's (tests/fixtures/crypto/fingerprint-sha384-v1), and what has none
 //   no_library    the reader where the library is not there and cannot be asked for
 //   written   a wrap of every kind written and read again, what the writer refuses, and what it leaves in memory
+//   possession  the answer to a challenge sealed to a new key, from the vectors and from another implementation, and
+//             what is no challenge for it (tests/fixtures/crypto/pq-registration-v1)
 //   sealed    the wraps it wrote, for another implementation to open: new ones each time
 //   without   the reader in a page without the platform's crypto, or whose library does not arrive or answers wrongly
 //
@@ -18,7 +20,8 @@
 // is wrapped here: a marked seed expands to the halves of one of those keys. The page's code is never changed.
 // The same code runs in Node, as this file's own command, and in a page (tests/js/crypto_engines.js).
 
-const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSALS, fingerprints: PRINTS, subtle }) => {
+const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSALS, fingerprints: PRINTS,
+    registration: REGISTRATION, subtle }) => {
     const hex = value => Uint8Array.from((Array.isArray(value) ? value.join('') : value).match(/../g) || [],
         pair => parseInt(pair, 16));
     const toHex = value => Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -449,6 +452,61 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         return out;
     }
 
+    // The suite of this proof may still be reserved in the registry; the caller gives a page whose registry has it.
+    async function possession() {
+        const pop = REGISTRATION.accepted.cases.find(c => c.kind === 'pop');
+        const holders = {};
+        for (const k of REGISTRATION.accepted.keys) {
+            const seed = marked(HALVES.push(concat(hex(k.mlkem1024_seed), hex(k.p384_scalar))) - 1);
+            holders[k.name] = await lib.hybridKeyFromSeed(seed, hex(k.public_key));
+        }
+        const good = { sealedChallenge: b64(hex(pop.sealed_challenge)), challengeId: pop.challenge_id,
+            expiry: pop.expiry, personId: pop.person_id, componentId: pop.component_id, generation: pop.generation,
+            privateKey: holders[pop.recipient_key] };
+        const answer = change => settle(() => lib.answerPossession({ ...good, ...change }));
+        const flipped = (at) => {
+            const bytes = hex(pop.sealed_challenge);
+            bytes[at] ^= 0x01;
+            return b64(bytes);
+        };
+        const out = { answer: null, refused: {}, changed: {} };
+        secrets = [];
+        const text = await lib.answerPossession(good);
+        out.answer = toHex(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
+        out.secrets_seen = secrets.length > 0;
+        out.secrets_left = secrets.filter(bytes => bytes.some(byte => byte !== 0)).length;
+        secrets = null;
+        for (const r of REGISTRATION.refusals.cases.filter(c => c.kind === 'pop-open')) {
+            const c = r.context;
+            out.refused[r.name] = await answer({ privateKey: holders[r.opened_with], personId: c.person_id,
+                componentId: c.component_id, generation: c.generation, challengeId: c.challenge_id, expiry: c.expiry,
+                sealedChallenge: r.flip_byte_at === undefined ? good.sealedChallenge : flipped(r.flip_byte_at) });
+        }
+        const other = '00000000-0000-4000-8000-000000000001';
+        const changes = {
+            'another person': { personId: other }, 'another component': { componentId: other },
+            'another challenge': { challengeId: other }, 'another generation': { generation: pop.generation + 1 },
+            'another expiry': { expiry: pop.expiry + 1 }, 'an expiry as text': { expiry: String(pop.expiry) },
+            'an expiry below zero': { expiry: -1 }, 'an expiry that is no whole number': { expiry: 1.5 },
+            'a generation of zero': { generation: 0 }, 'a generation as text': { generation: '1' },
+            'no person': { personId: undefined }, 'an id that is none': { componentId: 'component' },
+            'no key': { privateKey: undefined }, 'no challenge': { sealedChallenge: undefined },
+            'a challenge a byte short': { sealedChallenge: b64(hex(pop.sealed_challenge).subarray(1)) },
+            // As long as the right one in base64, and shorter once it is decoded.
+            'a challenge two bytes short': { sealedChallenge: b64(hex(pop.sealed_challenge).subarray(2)) },
+            'a challenge with three bytes behind it': {
+                sealedChallenge: b64(concat(hex(pop.sealed_challenge), [0, 0, 0])) },
+            'a one-time point off the curve': { sealedChallenge: flipped(1664) },
+        };
+        for (const [name, change] of Object.entries(changes)) out.changed[name] = await answer(change);
+        if (REGISTRATION.fresh) {
+            const f = REGISTRATION.fresh;
+            out.fresh = toHex(Uint8Array.from(atob(await lib.answerPossession({ ...f,
+                privateKey: await lib.hybridKeyFromSeed(hex(f.seed), null) })), c => c.charCodeAt(0)));
+        }
+        return out;
+    }
+
     // The same reader where a part it needs is missing or wrong. Nothing here may be called a damaged wrap.
     async function without(alone) {
         const direct = VECTORS.cases.find(c => c.kind === 'direct');
@@ -480,7 +538,8 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
     }
 
     return { opened: await opened(), refused: await refused(), forms: await forms(), keys: await keys(),
-        fingerprints: await fingerprints(), written: await written(), sealed, without: await without(),
+        fingerprints: await fingerprints(), written: await written(), sealed,
+        ...(REGISTRATION ? { possession: await possession() } : {}), without: await without(),
         no_library: await without(true) };
 };
 
@@ -496,11 +555,21 @@ if (typeof require === 'function') {
     const page = { TextEncoder, crypto: { getRandomValues() { throw new Error('the library drew randomness'); } } };
     vm.runInNewContext(text('static/js/vendor/noble/noble-pq.js') + '\nthis.loaded = DockVaultNoble;\n', page,
         { filename: 'noble-pq.js' });
+    // The suite of the proof of possession is reserved until the server has its route. Here the page's registry says
+    // that it is in use, and nothing else of it is changed.
+    const suites = require('../../static/js/crypto_suites.js');
+    const inUse = s => (s && s.id === '0x0705' && s.status === 'reserved'
+        ? Object.freeze({ ...s, status: 'allowed', usable: true }) : s);
+    require.cache[require.resolve('../../static/js/crypto_suites.js')].exports = { ...suites,
+        registry: { ...suites.registry, byName: name => inUse(suites.registry.byName(name)) } };
     hybridWrapV3({
         Library: require('../../static/js/ecc_crypto.js'), noble: page.loaded, subtle: webcrypto.subtle,
         vectors: read('hybrid-wrap-v3/hybrid-wrap-v3.json'),
         refusals: read('hybrid-wrap-v3/hybrid-wrap-v3-refusals.json'),
         fingerprints: read('fingerprint-sha384-v1/fingerprint-sha384-v1.json'),
+        registration: { accepted: read('pq-registration-v1/pq-registration-v1.json'),
+            refusals: read('pq-registration-v1/pq-registration-v1-refusals.json'),
+            fresh: process.argv[2] ? JSON.parse(process.argv[2]) : null },
     }).then(out => process.stdout.write(JSON.stringify(out)), (error) => {
         process.stderr.write(String(error && error.stack));
         process.exit(1);

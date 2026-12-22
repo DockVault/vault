@@ -210,6 +210,9 @@ class ECCCryptoLibrary {
         });
         this.V3_SUBJECT_TYPES = Object.freeze({ vault: 1, 'note-link': 2, 'file-link': 3, 'upload-link': 4 });
         this.V3_RECIPIENT_TYPES = Object.freeze({ user: 1, team: 2 });
+        // The proof that a person holds a hybrid key they registered: its own label, and a subject no wrap has.
+        this.V3_POSSESSION_LABEL = 'dv-w3-pop';
+        this.V3_SUBJECT_ACCOUNT = 5;
         this.V3_KEY_SUITE_ID = '0x0102';
         this.V3_CLASSICAL_KEY = 0x0101;
         this.V3_HYBRID_KEY = 0x0102;
@@ -1465,10 +1468,16 @@ class ECCCryptoLibrary {
         const team = wrap.kind === 'team';
         if ((c.subjectType === 'vault') === link || c.recipientType !== (team ? 'team' : 'user')
             || (team && !this._sameBytes(fields[3], fields[5]))) bad();
-        const bytes = this._concatBytes([].concat(
+        return (await this._v3Binding(use, fields)).info;
+    }
+
+    /** A context from its fields, the label first, each after its length; and the info HPKE is given. @private */
+    async _v3Binding(use, fields) {
+        const context = this._concatBytes([].concat(
             ...fields.map(field => [new Uint8Array([field.length >> 8, field.length & 0xff]), field])));
-        return this._concatBytes([new Uint8Array([fields[0].length]), fields[0],
-            new Uint8Array(await this._crypto().hash(use).digest(bytes))]);
+        const info = this._concatBytes([new Uint8Array([fields[0].length]), fields[0],
+            new Uint8Array(await this._crypto().hash(use).digest(context))]);
+        return { context, info };
     }
 
     /**
@@ -1639,19 +1648,81 @@ class ECCCryptoLibrary {
         const info = await this._v3Info(wrap, context, own, W);
         if (kind === 'teampriv' && !(teamKeys && teamKeys.classical instanceof Uint8Array
             && teamKeys.hybrid instanceof Uint8Array)) this._fail(E.WRAP_INVALID, W + '.context');
-        // 7. Opening. Which half or which byte is at fault does not show, and is not said.
+        // 7. Opening.
+        return { plain: await this._v3Open(use, privateKey, kemOutput, bytes.subarray(sealedFrom), info, W), use };
+    }
+
+    /** One HPKE opening. Which half or which byte is at fault does not show, and is not said. @private */
+    async _v3Open(use, privateKey, kemOutput, sealed, info, where) {
         let shared = null;
         try {
-            shared = await kem.decapsulate(privateKey, kemOutput);
+            shared = await this._crypto().hybridKem(use).decapsulate(privateKey, kemOutput);
             const { key, nonce } = await this._hpkeSchedule(use, shared, info);
-            const plain = new Uint8Array(await this._crypto().aead(use).open(
-                key, nonce, bytes.subarray(sealedFrom), new Uint8Array(0)));
-            return { plain, use };
+            return new Uint8Array(await this._crypto().aead(use).open(key, nonce, sealed, new Uint8Array(0)));
         } catch (error) {
             if (_isUnavailable(error)) throw error;
-            return this._fail(E.WRAP_FAILED, W + '.open', error);
+            return this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, where + '.open', error);
         } finally {
             if (shared) shared.fill(0);
+        }
+    }
+
+    /**
+     * Proves that this browser holds a hybrid key that was just registered: opens the challenge the server sealed to
+     * it and answers with a MAC over the person, the key and the challenge (section 5.4 of the version-3 design).
+     * The context is made from what the caller registered and from the challenge's id and expiry, never from bytes
+     * the server gives as a context.
+     *
+     * @param {{sealedChallenge: string, challengeId: string, expiry: number, personId: string,
+     *          componentId: string, generation: number, privateKey: object}} proof
+     * @returns {Promise<string>} the answer, 48 bytes in base64
+     */
+    async answerPossession(proof) {
+        const W = 'answerPossession';
+        const E = CRYPTO_ERROR_CODES;
+        const { sealedChallenge, challengeId, expiry, personId, componentId, generation, privateKey } = proof || {};
+        const use = 'proof.possession';
+        const kem = await this._crypto().hybridKem(use).ready();
+        const own = await this._v3OwnKey(kem, privateKey, null, W);
+        const uuid = (value) => {
+            if (typeof value !== 'string') this._fail(E.INVALID_INPUT, W + '.context');
+            return this._v2Uuid(value, W + '.context', E.INVALID_INPUT);
+        };
+        if (!Number.isInteger(generation) || generation < 1 || generation > this.V3_MAX_GENERATION
+            || typeof expiry !== 'number') this._fail(E.INVALID_INPUT, W + '.context');
+        const { context, info } = await this._v3Binding(use, [
+            new TextEncoder().encode(this.V3_POSSESSION_LABEL),
+            new Uint8Array([0x07, 0x05]),
+            new Uint8Array([this.V3_SUBJECT_ACCOUNT]),
+            uuid(personId),
+            uuid(componentId),
+            new Uint8Array([0x01, 0x02]),
+            this._u32(generation),
+            new Uint8Array(await this._crypto().hash(use).digest(own)),
+            uuid(challengeId),
+            this._v2U64(expiry, W + '.context', E.INVALID_INPUT),
+        ]);
+        // The KEM output, then the 32-byte challenge and its tag. There is no header: nothing stores this.
+        const length = kem.kemOutputLength() + 32 + 16;
+        const encoded = typeof sealedChallenge === 'string' ? sealedChallenge : '';
+        if (encoded.length !== 4 * Math.ceil(length / 3) || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) {
+            this._fail(E.WRAP_INVALID, W + '.length');
+        }
+        const bytes = new Uint8Array(this._base64ToArrayBuffer(encoded));
+        if (bytes.length !== length) this._fail(E.WRAP_INVALID, W + '.length');
+        const kemOutput = bytes.subarray(0, kem.kemOutputLength());
+        try {
+            await kem.checkKemOutput(kemOutput);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(E.WRAP_INVALID, W + '.kem-output', error);
+        }
+        const challenge = await this._v3Open(use, privateKey, kemOutput, bytes.subarray(kemOutput.length), info, W);
+        try {
+            const mac = this._crypto().mac(use);
+            return this._arrayBufferToBase64(await mac.compute(await mac.importRaw(challenge), context));
+        } finally {
+            challenge.fill(0);
         }
     }
 
@@ -4706,6 +4777,7 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     hybridPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     forgetHybridKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     openWrapV3: CRYPTO_ERROR_CODES.WRAP_FAILED,
+    answerPossession: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     sameVaultKey: CRYPTO_ERROR_CODES.WRAP_FAILED,
     componentFingerprint: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     personFingerprint: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
