@@ -357,9 +357,9 @@
 
         of(peer) { return Array.from(this.ones.values()).find((one) => one.peer === peer) || null; }
 
-        /** The browser said how a connection is (group_calls.js tells it each time). True when a new one takes its
-         *  place: the connection's own encryption has ended, not only the way to the other side, and no new address
-         *  brings that back (Firefox called by Chromium, after another network). The other side may not know. */
+        /** The browser said how a connection is (group_calls.js tells it each time). A new one takes its place when
+         *  the connection's own encryption has ended, not only the way to the other side: no new address brings that
+         *  back (Firefox called by Chromium, after another network). The other side may not know. */
         moved(peer) {
             const { pc } = peer;
             const one = this.of(peer);
@@ -369,7 +369,6 @@
             const over = !!one && !!peer.met && ['disconnected', 'failed'].includes(pc.connectionState)
                 && pc.getSenders().some(({ transport }) => !!transport && transport.state === 'failed');
             if (over) this.inTurn(one, () => (one.peer === peer ? this.beginAnew(one) : null));
-            return over;
         }
 
         /** Again from the start, by this side: nothing they send opens, or their answer was for another connection. */

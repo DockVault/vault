@@ -1189,7 +1189,7 @@
                 clearTimeout(peer.giveUpTimer);
                 peer.giveUpTimer = null;
             }
-            const replaced = !!call.mesh && call.mesh.moved(peer);
+            if (call.mesh) call.mesh.moved(peer);
             if (s !== 'disconnected' && peer.dropTimer) { clearTimeout(peer.dropTimer); peer.dropTimer = null; }
             if (s === 'disconnected' && peer.offerer && !peer.dropTimer) {
                 peer.dropTimer = setTimeout(() => {
@@ -1198,7 +1198,7 @@
                     if (pc.connectionState === 'disconnected') retry(call, peer);
                 }, DISCONNECTED_MS);
             }
-            if (s === 'failed' && !replaced) retry(call, peer);
+            if (s === 'failed') retry(call, peer);
             if (s === 'connected') watchLink(call);
             if (call.mesh && G.call === call) call.sign.stands(call.mesh.each);
             render(call);

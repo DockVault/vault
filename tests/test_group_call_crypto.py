@@ -663,6 +663,7 @@ out([first, over, again, stands(ada)]);""")
 def test_a_connection_whose_own_encryption_ended_is_made_anew(who, state):
     """Firefox does that after another network when Chromium called it. Ben offered it; Ada answered."""
     got = run(f"""
+fast(10);
 const [ada, ben, tom] = await join('ada', 'ben', 'tom');
 const [here, there] = {'[ada, ben]' if who == "ada" else '[ben, ada]'};
 const before = [here.to(there.who).link.secret, here.to('tom').link.secret, here.made, there.made];
@@ -671,9 +672,9 @@ pc.goes('disconnected');                    // only the way to the other side is
 await vault.quiet();
 const waits = here.made - before[2];
 pc.goes('{state}', 'failed');
-pc.goes('failed', 'failed');                // said twice
+pc.goes('{state}', 'failed');               // said twice
 const done = await until(() => vault.complete && here.made > before[2]);
-await vault.quiet();
+await rest(600);                            // longer than until another one could be made
 const after = [here.to(there.who).link.secret, here.to('tom').link.secret];
 out([waits, done, after[0] !== before[0], after[1] === before[1], here.made - before[2], there.made - before[3],
      pc.signalingState, stands(here), ada.stopped]);""")
@@ -695,11 +696,17 @@ const real = pc.constructor.prototype.meets;
 pc.constructor.prototype.meets = () => {};
 mesh.tryAgain(ben.id);
 await vault.quiet();
-const held = [mesh.ones.values().next().value.peer.link.flows, ...said()];
+const { link, pc: next } = ada.to('ben');
+next.goes('connecting');
+const held = [link.flows, ...said()];
+// Nor is it given up for a new one that would fare no better: the page tries other addresses first.
+next.goes('failed', 'failed');
+await vault.quiet();
+held.push(ada.to('ben').pc === next);
 pc.constructor.prototype.meets = real;
 ada.to('ben').pc.meets();
 out([up, gap, held, said()]);""")
-    assert got == [[True, True, "encrypted"], [True, False, "encrypted"], [True, False, False, "making"],
+    assert got == [[True, True, "encrypted"], [True, False, "encrypted"], [True, False, False, "making", True],
                    [True, True, "encrypted"]]
 
 
