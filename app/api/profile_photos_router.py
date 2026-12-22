@@ -96,7 +96,8 @@ def my_photo(current_user: User = Depends(get_current_user), db: Session = Depen
     return JSONResponse(_state(db, current_user), headers={"Cache-Control": "no-store"})
 
 
-@router.put("/account/photo")
+@router.put("/account/photo", openapi_extra={"requestBody": {"required": True, "content": {
+    "image/png": {"schema": {"type": "string", "format": "binary"}}}}})
 def set_my_photo(request: Request, raw: bytes = Depends(_body), current_user: User = Depends(get_current_user),
                  db: Session = Depends(get_db)):
     _own_session(current_user)

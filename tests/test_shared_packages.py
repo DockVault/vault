@@ -306,6 +306,7 @@ READS_ITS_BODY = {
     ("api_server.py", "create_vault"): ["POST /vaults"],
     ("api_server.py", "_sign_out_keeps_notices"): ["POST /auth/sign-out"],
     ("sso_router.py", "backchannel_logout"): ["POST /auth/sso/{provider_id}/backchannel-logout"],
+    ("profile_photos_router.py", "_body"): ["PUT /account/photo"],
     # The bytes of a body the route also declares, for the proof over them.
     ("ecc_router.py", "_raw_body"): [
         "PUT /ecc/vaults/{vault_id}/index-key", "PUT /ecc/vaults/{vault_id}/key-proof",

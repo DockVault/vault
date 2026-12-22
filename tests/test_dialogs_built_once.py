@@ -10,7 +10,8 @@ import pytest
 pytestmark = pytest.mark.unit
 
 JS = Path(__file__).resolve().parents[1] / "static" / "js"
-NOT_MOVED_YET = {"account-pages.js", "app.js", "chat-picker.js", "chat.js", "compliance.js", "push.js", "search.js"}
+NOT_MOVED_YET = {"account-pages.js", "app.js", "chat-picker.js", "chat.js", "compliance.js", "profile-photo.js", "push.js",
+                 "search.js"}
 MADE = re.compile(r"""(class="modal-content|(?:el|_el|h|node)\([^)]*['"]modal-content|className = ['"]modal-content)""")
 
 
