@@ -11,7 +11,10 @@
     const R = {
         config: null,
         loading: null,
-        room: null,          // the room open, as GET /rooms/{id} answers it
+        // The room whose page is drawn, as GET /rooms/{id} answered it: set with the page, never before it. A control
+        // acts on the room of the page it stands on (it is given it when it is drawn), never on this one.
+        room: null,
+        wanted: null,        // the room asked for from outside the page (want): {id, to}, until the page is opened
         generation: 0,       // a new one at each sign-out: an answer asked for before it is dropped
         tab: 'channels',
         channels: [],
@@ -198,8 +201,11 @@
         try { sessionStorage.removeItem(KEPT); } catch (_) { /* nothing kept */ }
     }
 
-    function manages() { return !!(R.room && (R.room.role === 'admin' || R.room.role === 'manager')); }
-    function adminHere() { return !!(R.room && R.room.role === 'admin' && R.config && !R.config.external); }
+    function manages(room) { return room.role === 'admin' || room.role === 'manager'; }
+    function adminHere(room) { return room.role === 'admin' && !!R.config && !R.config.external; }
+
+    // The same room as it was last read: a page that stayed as it was drawn holds an earlier answer about it.
+    function latest(room) { return R.room && R.room.id === room.id ? R.room : room; }
 
     // ------------------------------------------------------------------ starting, and the guest's app
 
@@ -239,6 +245,7 @@
         R.loading = null;
         R.config = null;
         R.room = null;
+        R.wanted = null;
         R.channels = [];
         R.channelId = null;
         R.picked = false;
@@ -397,7 +404,7 @@
         const root = page();
         if (!root || (!missed && !changed.size)) return;
         if (R.room) {
-            if (R.room.name !== undefined && (missed || changed.has(String(R.room.id)))) followRoom();
+            if (missed || changed.has(String(R.room.id))) followRoom();
         } else if (root.querySelector('.rooms-list')) followList();
     }
 
@@ -434,7 +441,7 @@
         R.room = room;
         const rules = (r) => JSON.stringify([r.role, !!r.overseer, !!r.require_second_factor]);
         const ruled = R.ruled || rules(room) !== rules(was);
-        if (room.state !== was.state || !tabNames().some(([key]) => key === R.tab)) {
+        if (room.state !== was.state || !tabNames(room).some(([key]) => key === R.tab)) {
             R.room = was;                                    // what the page shows, until it is drawn again
             if (!(await openRoom(id, { quiet: true }))) followLater(id);
             return;
@@ -444,7 +451,7 @@
         if (name.textContent !== room.name) name.textContent = room.name;
         if (ruled) {
             swap(page().querySelector('.rooms-room-head'), roomHead(room));
-            swap(page().querySelector('.rooms-tabs'), roomTabs());
+            swap(page().querySelector('.rooms-tabs'), roomTabs(room));
         }
         R.ruled = ruled;
         const followed = R.tab === 'channels' ? await followChannels(id, here, ruled)
@@ -489,16 +496,16 @@
             return true;
         }
         const focus = old.contains(document.activeElement) ? document.activeElement.dataset.channel : null;
-        const list = channelList(shown);
+        const list = channelList(R.room, shown);
         old.replaceWith(list);
         const same = focus && list.querySelector(`[data-channel="${focus}"]`);
         if (same) same.focus();
         const make = page().querySelector('.rooms-rail > .rooms-new-channel');
-        const may = manages() && R.room.state !== 'closed';
+        const may = manages(R.room) && R.room.state !== 'closed';
         if (make && !may) make.remove();
-        if (!make && may) list.before(newChannelButton());
+        if (!make && may) list.before(newChannelButton(R.room));
         if (shown && (ruled || were.get(shown.id) !== !!shown.internal_only)) {
-            swap(page().querySelector('.rooms-channel-bar'), channelBar(shown));
+            swap(page().querySelector('.rooms-channel-bar'), channelBar(R.room, shown));
         } else if (shown) {
             page().querySelector('.rooms-channel-title').textContent = shown.title || 'Channel';
             page().querySelector('.rooms-channel-count').textContent = `${(shown.members || []).length} people`;
@@ -512,9 +519,10 @@
     // Returns false when it could not be read.
     async function followTab(here, differs) {
         const tab = R.tab;
+        const room = R.room;
         const body = page().querySelector('.rooms-body');
         const fresh = roomBody();
-        await SHOW[tab](fresh);
+        await SHOW[tab](fresh, room);
         if (!here() || R.tab !== tab || !body.isConnected) return true;
         if (!fresh.childNodes.length) return false;
         if (!filling(body)) {
@@ -523,7 +531,7 @@
             drawn.set(fresh, fresh.textContent);
         } else if (differs || (drawn.has(body) && drawn.get(body) !== fresh.textContent)) {
             say(body, 'This room changed while you were filling this in.',
-                btn('btn btn-ghost btn-sm', 'Show the changes', () => openRoom(R.room.id)));
+                btn('btn btn-ghost btn-sm', 'Show the changes', () => openRoom(room.id)));
         }
         return true;
     }
@@ -660,7 +668,16 @@
             root.replaceChildren(el('p', 'text-secondary', (R.config && R.config.reason) || 'Secure rooms are not available.'));
             return;
         }
-        if (R.room) { await openRoom(R.room.id); return; }
+        // Asked for from elsewhere (want): the page drawn now stays, and acts on its own room, until the answer about
+        // the one asked for is there.
+        const wanted = R.wanted;
+        R.wanted = null;
+        if (wanted) {
+            if (!(await openRoom(wanted.id, { to: wanted.to })) && !R.room) await showList();
+            return;
+        }
+        // One asked for already and still on its way: that one, where it was asked for.
+        if (R.asked || R.room) { await openRoom(R.asked ? R.asked.id : R.room.id); return; }
         // After a refresh: the room and channel this tab had open, if they are still this account's.
         const kept = remembered();
         if (kept && await openRoom(kept.room, { kept })) return;
@@ -761,8 +778,7 @@
             const gone = !!e && (e.status === 403 || e.status === 404);
             if (kept) { if (gone) forget(); return false; }
             if (gone || !(opts && opts.quiet)) fail(e, 'The room could not be opened');
-            // A room asked for from elsewhere (want) has only its id yet: there is no page of it to stay on.
-            if (R.room && (gone || R.room.name === undefined)) { R.room = null; await showList(); }
+            if (gone && R.room && R.room.id === id) await showList();
             return false;
         }
         if (turn !== R.turn) return true;
@@ -774,16 +790,17 @@
         R.asked = null;
         R.ruled = false;
         R.room = room;
-        if (!tabNames().some(([key]) => key === R.tab)) R.tab = 'channels';
+        if (!tabNames(room).some(([key]) => key === R.tab)) R.tab = 'channels';
         const body = roomBody();
-        root.replaceChildren(roomHead(room), roomTabs(), body);
+        root.replaceChildren(roomHead(room), roomTabs(room), body);
         if (R.tab !== 'channels' && window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
         remember();
-        await SHOW[R.tab](body);
+        await SHOW[R.tab](body, room);
         drawn.set(body, body.textContent);
         return true;
     }
 
+    // Each draws one page of the room it is given, and gives that room to every control it draws.
     const SHOW = { channels: showChannels, people: showPeople, files: showFiles, invitations: showInvitations,
                    settings: showSettings };
 
@@ -797,20 +814,21 @@
         return head;
     }
 
-    // The pages of the open room this person has.
-    function tabNames() {
+    // The pages of the room this person has.
+    function tabNames(room) {
         const names = [['channels', 'Channels'], ['people', 'People'], ['files', 'Files']];
-        if (manages()) names.push(['invitations', 'Invitations']);
-        if (adminHere()) names.push(['settings', 'Settings']);
+        if (manages(room)) names.push(['invitations', 'Invitations']);
+        if (adminHere(room)) names.push(['settings', 'Settings']);
         return names;
     }
 
-    function roomTabs() {
+    function roomTabs(room) {
         const tabs = el('div', 'tabs rooms-tabs');
         tabs.setAttribute('role', 'group');
         tabs.setAttribute('aria-label', 'Room pages');
-        tabNames().forEach(([key, label]) => {
-            const b = btn('tab-btn' + (R.tab === key ? ' active' : ''), label, () => openRoom(R.room.id, { to: { tab: key } }));
+        tabNames(room).forEach(([key, label]) => {
+            const b = btn('tab-btn' + (R.tab === key ? ' active' : ''), label,
+                () => openRoom(room.id, { to: { tab: key } }));
             if (R.tab === key) b.setAttribute('aria-current', 'page');
             tabs.appendChild(b);
         });
@@ -826,7 +844,7 @@
 
     // ------------------------------------------------------------------ channels
 
-    async function showChannels(body) {
+    async function showChannels(body, room) {
         const rail = el('aside', 'rooms-rail');
         rail.setAttribute('aria-label', 'Channels');
         const main = el('section', 'rooms-channel');
@@ -837,38 +855,44 @@
         body.classList.toggle('is-picked', !turns);
         body.replaceChildren(rail, main);
         fitFrame();
-        try { R.channels = (await api(`/rooms/${enc(R.room.id)}/channels`)).channels || []; } catch (e) {
+        let channels;
+        try { channels = (await api(`/rooms/${enc(room.id)}/channels`)).channels || []; } catch (e) {
             if (body.isConnected) fail(e, 'The channels could not be read');
             return;
         }
         if (!body.isConnected) return;            // something else was opened meanwhile
-        if (manages() && R.room.state !== 'closed') rail.appendChild(newChannelButton());
+        R.channels = channels;
+        const open = room.state !== 'closed';
+        if (manages(room) && open) rail.appendChild(newChannelButton(room));
         // The channel shown, chosen before the list is drawn so the list marks it: the one asked for, else General.
         const wanted = R.channels.find((c) => c.id === R.channelId) || R.channels.find((c) => c.channel === 'general')
             || R.channels[0];
         const shown = turns ? null : wanted;      // on a phone's list, no channel is open yet
-        rail.appendChild(channelList(shown));
+        rail.appendChild(channelList(room, shown));
         const none = () => emptyState('hash', 'No channel yet',
-            manages() ? 'Make one for a part of the work, with the people it needs.' : 'A manager of the room makes them.',
-            manages() && R.room.state !== 'closed' ? [btn('btn btn-primary btn-sm', 'New channel', newChannel)] : []);
+            manages(room) ? 'Make one for a part of the work, with the people it needs.'
+                : 'A manager of the room makes them.',
+            manages(room) && open ? [btn('btn btn-primary btn-sm', 'New channel', () => newChannel(room))] : []);
         if (turns) {
             if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
             if (!wanted) rail.appendChild(none());
             return;
         }
-        if (wanted) await showChannel(main, wanted);
+        if (wanted) await showChannel(main, room, wanted);
         else main.appendChild(none());
     }
 
-    function newChannelButton() { return btn('btn btn-secondary btn-sm rooms-new-channel', 'New channel', newChannel); }
+    function newChannelButton(room) {
+        return btn('btn btn-secondary btn-sm rooms-new-channel', 'New channel', () => newChannel(room));
+    }
 
     // The room's channels, ``shown`` marked as the one open.
-    function channelList(shown) {
+    function channelList(room, shown) {
         const list = el('ul', 'rooms-channels');
         R.channels.forEach((c) => {
             const li = el('li');
             const b = btn('rooms-channel-item' + (shown && c.id === shown.id ? ' active' : ''), null,
-                () => openChannel(c.id));
+                () => openChannel(room, c.id));
             b.dataset.channel = String(c.id);
             if (shown && c.id === shown.id) b.setAttribute('aria-current', 'true');
             b.appendChild(el('span', 'rooms-channel-name', (c.channel === 'general' ? '# ' : '') + (c.title || 'Channel')));
@@ -881,19 +905,19 @@
         return list;
     }
 
-    async function openChannel(id) {
-        await openRoom(R.room.id, { to: { channel: id, picked: true } });
+    async function openChannel(room, id) {
+        await openRoom(room.id, { to: { channel: id, picked: true } });
     }
 
     // Back from a channel to the list of channels, on a phone.
-    async function backToChannels() {
-        await openRoom(R.room.id, { to: { picked: false } });
+    async function backToChannels(room) {
+        await openRoom(room.id, { to: { picked: false } });
     }
 
-    async function showChannel(main, channel) {
+    async function showChannel(main, room, channel) {
         R.channelId = channel.id;
         remember();
-        const bar = channelBar(channel);
+        const bar = channelBar(room, channel);
         const frame = el('div', 'rooms-channel-view');
         main.replaceChildren(bar, frame);
         const search = (on) => {
@@ -905,7 +929,7 @@
             frame.appendChild(el('p', 'text-secondary', 'Messages cannot be shown here.'));
             return;
         }
-        channel.closed = R.room.state === 'closed';
+        channel.closed = room.state === 'closed';
         const view = await window.Chat.mountChannel(frame, channel);
         if (frame.isConnected) R.view = view;
         search(!!view);
@@ -913,9 +937,9 @@
     }
 
     // Over the conversation: the channel's name, how many people are in it, and what this person may do there.
-    function channelBar(channel) {
+    function channelBar(room, channel) {
         const bar = el('div', 'rooms-channel-bar');
-        const back = btn('btn btn-ghost btn-sm rooms-back', null, backToChannels, 'Back to the channels');
+        const back = btn('btn btn-ghost btn-sm rooms-back', null, () => backToChannels(room), 'Back to the channels');
         back.appendChild(icon('chevron-left'));
         bar.appendChild(back);
         bar.appendChild(el('strong', 'rooms-channel-title', channel.title || 'Channel'));
@@ -927,28 +951,32 @@
             () => { if (R.view && R.view.openFind) R.view.openFind(); }, 'Search in this channel');
         search.append(icon('search'), el('span', null, 'Search'));
         acts.appendChild(search);
-        acts.appendChild(btn('btn btn-ghost btn-sm', 'Files', () => channelFiles(channel)));
+        acts.appendChild(btn('btn btn-ghost btn-sm', 'Files', () => channelFiles(room, channel)));
         const mute = btn('btn btn-ghost btn-sm rooms-mute', null, () => toggleMute(channel));
         mute.dataset.channel = String(channel.id);
         acts.appendChild(mute);
         drawMute(mute, muted(channel));
         // Add files: the channel's vault, its upload picker open. Only for someone who may add files there (not
         // someone from outside in a vault marked read-only, nor anyone in a closed room): shown once that is known.
-        const add = btn('btn btn-ghost btn-sm rooms-add-files', 'Add files', () => channelFiles(channel, true));
+        const add = btn('btn btn-ghost btn-sm rooms-add-files', 'Add files', () => channelFiles(room, channel, true));
         add.hidden = true;
         acts.appendChild(add);
         // data-decided: the answer came (shown or not), so a check of it is not made before it.
-        mayAddFiles(channel).then((may) => { add.hidden = !may; add.dataset.decided = may ? 'shown' : 'hidden'; });
+        mayAddFiles(room, channel).then((may) => {
+            add.hidden = !may;
+            add.dataset.decided = may ? 'shown' : 'hidden';
+        });
         if (channel.channel !== 'general') {
-            if (manages() && R.room.state !== 'closed') {
-                acts.appendChild(btn('btn btn-ghost btn-sm', 'Add people', () => addToChannel(channel)));
-                acts.appendChild(btn('btn btn-ghost btn-sm', 'Rename', () => renameChannel(channel)));
+            if (manages(room) && room.state !== 'closed') {
+                acts.appendChild(btn('btn btn-ghost btn-sm', 'Add people', () => addToChannel(room, channel)));
+                acts.appendChild(btn('btn btn-ghost btn-sm', 'Rename', () => renameChannel(room, channel)));
                 if (!R.config.external && !channel.internal_only) {      // internal-only is never lifted
-                    acts.appendChild(btn('btn btn-ghost btn-sm', 'Make internal', () => makeInternal(channel)));
+                    acts.appendChild(btn('btn btn-ghost btn-sm', 'Make internal', () => makeInternal(room, channel)));
                 }
-                acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Delete', () => deleteChannel(channel)));
+                acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Delete',
+                    () => deleteChannel(room, channel)));
             }
-            acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Leave', () => leaveChannel(channel)));
+            acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Leave', () => leaveChannel(room, channel)));
         }
         bar.appendChild(acts);
         return bar;
@@ -983,16 +1011,15 @@
         showToast(channel.muted ? 'Muted: no number and no notice for this channel.' : 'Unmuted', 'info');
     }
 
-    async function newChannel() {
-        const roomId = R.room.id;
+    async function newChannel(room) {
         const asked = await channelDialog();
         if (!asked) return;
         try {
-            const out = await post(`/rooms/${enc(roomId)}/channels`,
+            const out = await post(`/rooms/${enc(room.id)}/channels`,
                 { name: asked.name, people: [], internal_only: asked.internalOnly });
             // The server names the channel it made: the list this page drew may be out of date (another manager's
             // channel made since), and the name typed is kept as the server cleans it (spaces run together).
-            await again(roomId, out.made ? { channel: out.made, picked: true } : undefined);
+            await again(room.id, out.made ? { channel: out.made, picked: true } : undefined);
         } catch (e) { fail(e, 'The channel could not be made'); }
     }
 
@@ -1025,56 +1052,51 @@
     }
 
     // Internal-only is never lifted (the server refuses), so it is asked first, with why.
-    async function makeInternal(channel) {
-        const roomId = R.room.id;
+    async function makeInternal(room, channel) {
         const ok = await showConfirm(`Make "${channel.title || 'this channel'}" internal-only? This cannot be undone: `
             + 'people from outside this vault will never be in this channel or see its files, because what is said and '
             + 'kept in it is then for this vault\'s people only. For people from outside, make a new channel. The '
             + 'room\'s overseers are then in it only if someone adds them; its admins stay.',
         'Make the channel internal-only', null, 'Make internal-only');
         if (!ok) return;
-        await changeChannel(roomId, channel, { internal_only: true });
+        await changeChannel(room, channel, { internal_only: true });
     }
 
-    async function renameChannel(channel) {
-        const roomId = R.room.id;
+    async function renameChannel(room, channel) {
         const name = await showPrompt('A new name for the channel', 'Rename channel', { defaultValue: channel.title || '' });
         if (!name || !name.trim()) return;
-        await changeChannel(roomId, channel, { name: name.trim() });
+        await changeChannel(room, channel, { name: name.trim() });
     }
 
-    async function changeChannel(roomId, channel, change) {
+    async function changeChannel(room, channel, change) {
         try {
-            await post(`/rooms/${enc(roomId)}/channels/${enc(channel.id)}`, change, 'PATCH');
-            await again(roomId);
+            await post(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}`, change, 'PATCH');
+            await again(room.id);
         } catch (e) { fail(e, 'The channel could not be changed'); }
     }
 
-    async function deleteChannel(channel) {
-        const roomId = R.room.id;
+    async function deleteChannel(room, channel) {
         const ok = await showConfirm(`Delete "${channel.title}"? Its messages and its files go with it.`, 'Delete channel',
             null, 'Delete');
         if (!ok) return;
         try {
-            await api(`/rooms/${enc(roomId)}/channels/${enc(channel.id)}`, { method: 'DELETE' });
-            await again(roomId, { channel: null, picked: false });
+            await api(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}`, { method: 'DELETE' });
+            await again(room.id, { channel: null, picked: false });
         } catch (e) { fail(e, 'The channel could not be deleted'); }
     }
 
-    async function leaveChannel(channel) {
-        const roomId = R.room.id;
+    async function leaveChannel(room, channel) {
         const me = myId();
         if (!me) return;
         try {
-            await api(`/rooms/${enc(roomId)}/channels/${enc(channel.id)}/members/${enc(me)}`, { method: 'DELETE' });
-            await again(roomId, { channel: null, picked: false });
+            await api(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}/members/${enc(me)}`, { method: 'DELETE' });
+            await again(room.id, { channel: null, picked: false });
         } catch (e) { fail(e, 'You could not leave the channel'); }
     }
 
-    async function addToChannel(channel) {
-        const roomId = R.room.id;
+    async function addToChannel(room, channel) {
         let people;
-        try { people = (await api(`/rooms/${enc(roomId)}/members`)).members || []; } catch (e) {
+        try { people = (await api(`/rooms/${enc(room.id)}/members`)).members || []; } catch (e) {
             fail(e, 'The people could not be read');
             return;
         }
@@ -1083,18 +1105,17 @@
         const picked = await pickPeople('Add people to the channel', choices);
         if (!picked || !picked.length) return;
         try {
-            await post(`/rooms/${enc(roomId)}/channels/${enc(channel.id)}/members`, { people: picked });
-            await again(roomId);
+            await post(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}/members`, { people: picked });
+            await again(room.id);
         } catch (e) { fail(e, 'The people could not be added'); }
     }
 
     // Whether this account may add files to the channel's vault: as the room says for the vault (can_add), or, before
     // the vault is made (at the first ask), while the room is open.
-    async function mayAddFiles(channel) {
-        if (!R.room || R.room.state !== 'active') return false;
-        const roomId = R.room.id;
+    async function mayAddFiles(room, channel) {
+        if (room.state !== 'active') return false;
         let answer;
-        try { answer = await api(`/rooms/${enc(roomId)}/vaults`); } catch (_) { return false; }
+        try { answer = await api(`/rooms/${enc(room.id)}/vaults`); } catch (_) { return false; }
         const vault = (answer.vaults || []).find((v) => v.channel_id === channel.id);
         // No vault yet: Add files makes it, which someone required to make zero-knowledge vaults may not do.
         return vault ? !!vault.can_add : answer.may_make_channel_vault === true;
@@ -1102,11 +1123,10 @@
 
     // The channel's vault in the Files view (made the first time it is asked for). With ``upload``, its upload picker
     // opens as the vault's own Upload button opens it: only where that button is offered to this account.
-    async function channelFiles(channel, upload) {
-        const roomId = R.room.id;
+    async function channelFiles(room, channel, upload) {
         let vault;
         try {
-            vault = await post(`/rooms/${enc(roomId)}/channels/${enc(channel.id)}/vault`, {});
+            vault = await post(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}/vault`, {});
         } catch (e) { fail(e, 'The channel\'s files could not be opened'); return; }
         await openFiles(vault.id, channelVaultTitle(channelName(channel)));
         if (!upload || !isOpen(vault.id)) return;
@@ -1149,28 +1169,29 @@
 
     // ------------------------------------------------------------------ people
 
-    async function showPeople(body) {
+    async function showPeople(body, room) {
         let people;
-        try { people = (await api(`/rooms/${enc(R.room.id)}/members`)).members || []; } catch (e) {
+        try { people = (await api(`/rooms/${enc(room.id)}/members`)).members || []; } catch (e) {
             if (body.isConnected) fail(e, 'The people could not be read');
             return;
         }
         R.members = people;
         const acts = el('div', 'rooms-actions');
-        if (manages() && R.room.state !== 'closed' && !R.config.external) {
-            acts.appendChild(btn('btn btn-secondary btn-sm', 'Add someone from this vault', addInternal));
+        if (manages(room) && room.state !== 'closed' && !R.config.external) {
+            acts.appendChild(btn('btn btn-secondary btn-sm', 'Add someone from this vault', () => addInternal(room)));
         }
-        if (manages() && R.room.state !== 'closed') {
-            acts.appendChild(btn('btn btn-secondary btn-sm', 'Invite by email', () => openRoom(R.room.id, { to: { tab: 'invitations' } })));
+        if (manages(room) && room.state !== 'closed') {
+            acts.appendChild(btn('btn btn-secondary btn-sm', 'Invite by email',
+                () => openRoom(room.id, { to: { tab: 'invitations' } })));
         }
-        acts.appendChild(btn('btn btn-ghost btn-sm', 'Leave the room', leaveRoom));
+        acts.appendChild(btn('btn btn-ghost btn-sm', 'Leave the room', () => leaveRoom(room)));
         const table = el('table', 'table rooms-people');
         const head = el('tr');
         ['Name', 'Role', 'From', 'Email', ''].forEach((h) => head.appendChild(el('th', null, h)));
         const thead = el('thead');
         thead.appendChild(head);
         const tbody = el('tbody');
-        people.forEach((p) => tbody.appendChild(personRow(p)));
+        people.forEach((p) => tbody.appendChild(personRow(room, p)));
         table.append(thead, tbody);
         body.replaceChildren(acts, table);
     }
@@ -1186,7 +1207,7 @@
         return chip;
     }
 
-    function personRow(p) {
+    function personRow(room, p) {
         const tr = el('tr');
         const name = el('td');
         name.append(face(p), People.card(el('span', null, p.name || p.username), p));
@@ -1194,7 +1215,7 @@
         tr.appendChild(name);
         const role = el('td');
         const me = myId();
-        if (adminHere() && R.room.state !== 'closed' && String(p.id) !== me) {
+        if (adminHere(room) && room.state !== 'closed' && String(p.id) !== me) {
             const sel = el('select', 'form-control form-control-sm');
             sel.setAttribute('aria-label', `Role of ${p.username}`);
             (p.external ? ['member', 'manager'] : ['member', 'manager', 'admin']).forEach((r) => {
@@ -1203,7 +1224,7 @@
                 if (r === p.role) o.selected = true;
                 sel.appendChild(o);
             });
-            sel.addEventListener('change', () => changeMember(p, { role: sel.value }));
+            sel.addEventListener('change', () => changeMember(room, p, { role: sel.value }));
             role.appendChild(sel);
             if (p.role === 'manager') {
                 const label = el('label', 'rooms-inline');
@@ -1213,11 +1234,11 @@
                 cb.addEventListener('change', async () => {
                     // Someone from outside, where the room lets in more than one company: what they will read and
                     // what they will not is said first. Cancel changes nothing.
-                    if (cb.checked && p.external && listDomains().size > 1) {
+                    if (cb.checked && p.external && listDomains(room).size > 1) {
                         const ok = await showConfirm(overseerFromOutside(p), 'Make an overseer', null, 'Make overseer');
                         if (!ok) { cb.checked = false; return; }
                     }
-                    await changeMember(p, { overseer: cb.checked });
+                    await changeMember(room, p, { overseer: cb.checked });
                 });
                 label.append(cb, el('span', 'text-sm', 'Overseer'));
                 role.appendChild(label);
@@ -1229,17 +1250,17 @@
         tr.appendChild(el('td', 'text-secondary', p.external ? (p.side || 'Outside') : 'This vault'));
         tr.appendChild(el('td', 'text-secondary', p.email || ''));
         const act = el('td');
-        if (manages() && R.room.state !== 'closed' && String(p.id) !== me) {
-            act.appendChild(btn('btn btn-ghost btn-sm', 'Remove', () => removeMember(p), `Remove ${p.username}`));
+        if (manages(room) && room.state !== 'closed' && String(p.id) !== me) {
+            act.appendChild(btn('btn btn-ghost btn-sm', 'Remove', () => removeMember(room, p), `Remove ${p.username}`));
         }
         tr.appendChild(act);
         return tr;
     }
 
     // The domains the room's list lets in (an address by its domain): the list is shown to the room's own admins.
-    function listDomains() {
+    function listDomains(room) {
         const out = new Set();
-        (R.room.allow || []).forEach((entry) => {
+        (latest(room).allow || []).forEach((entry) => {
             const value = String(entry.value || '').toLowerCase();
             out.add(entry.kind === 'domain' ? value : value.slice(value.lastIndexOf('@') + 1));
         });
@@ -1257,34 +1278,31 @@
             + 'is in.';
     }
 
-    async function changeMember(p, change) {
-        const roomId = R.room.id;
+    async function changeMember(room, p, change) {
         try {
-            await post(`/rooms/${enc(roomId)}/members/${enc(p.id)}`, change, 'PATCH');
+            await post(`/rooms/${enc(room.id)}/members/${enc(p.id)}`, change, 'PATCH');
             done('Changed.');
         } catch (e) { fail(e, 'The change could not be made'); }
-        await again(roomId);
+        await again(room.id);
     }
 
-    async function removeMember(p) {
-        const roomId = R.room.id;
+    async function removeMember(room, p) {
         const ok = await showConfirm(`Take ${p.name || p.username} out of the room?`, 'Remove from the room', null, 'Remove');
         if (!ok) return;
         try {
-            await api(`/rooms/${enc(roomId)}/members/${enc(p.id)}`, { method: 'DELETE' });
-            await again(roomId);
+            await api(`/rooms/${enc(room.id)}/members/${enc(p.id)}`, { method: 'DELETE' });
+            await again(room.id);
         } catch (e) { fail(e, 'They could not be removed'); }
     }
 
-    async function leaveRoom() {
-        const roomId = R.room.id;
+    async function leaveRoom(room) {
         const me = myId();
         if (!me) return;
         const ok = await showConfirm('Leave this room? Someone has to add you again to come back.', 'Leave the room', null, 'Leave');
         if (!ok) return;
         try {
-            await api(`/rooms/${enc(roomId)}/members/${enc(me)}`, { method: 'DELETE' });
-            if (R.room && R.room.id === roomId) await showList();
+            await api(`/rooms/${enc(room.id)}/members/${enc(me)}`, { method: 'DELETE' });
+            if (R.room && R.room.id === room.id) await showList();
         } catch (e) { fail(e, 'You could not leave the room'); }
     }
 
@@ -1301,10 +1319,9 @@
         return api(`/rooms/${enc(roomId)}/people${query}`);
     }
 
-    async function addInternal() {
-        const roomId = R.room.id;
+    async function addInternal(room) {
         let first;
-        try { first = await lookUpPeople(roomId, ''); } catch (e) {
+        try { first = await lookUpPeople(room.id, ''); } catch (e) {
             fail(e, 'Nobody could be looked up');
             return;
         }
@@ -1313,7 +1330,7 @@
         if (q === null || q === undefined) return;
         let found = first.people || [];
         if (q.trim()) {
-            try { found = (await lookUpPeople(roomId, q.trim())).people || []; } catch (e) {
+            try { found = (await lookUpPeople(room.id, q.trim())).people || []; } catch (e) {
                 fail(e, 'Nobody could be looked up');
                 return;
             }
@@ -1326,11 +1343,12 @@
         const picked = await pickPeople('Add to the room', found.map((p) => ({ id: p.id, username: p.username, photo: p.photo })));
         if (!picked || !picked.length) return;
         for (const id of picked) {
-            try { await post(`/rooms/${enc(roomId)}/members`, { username: names.get(String(id)), role: 'member' }); } catch (e) {
+            const who = { username: names.get(String(id)), role: 'member' };
+            try { await post(`/rooms/${enc(room.id)}/members`, who); } catch (e) {
                 fail(e, 'Someone could not be added');
             }
         }
-        await again(roomId);
+        await again(room.id);
     }
 
     // ------------------------------------------------------------------ files
@@ -1377,49 +1395,51 @@
         } catch (_) { /* the stored name stays */ }
     }
 
-    async function showFiles(body) {
+    async function showFiles(body, room) {
         let vaults;
-        try { vaults = (await api(`/rooms/${enc(R.room.id)}/vaults`)).vaults || []; } catch (e) {
+        try { vaults = (await api(`/rooms/${enc(room.id)}/vaults`)).vaults || []; } catch (e) {
             if (body.isConnected) fail(e, 'The files could not be read');
             return;
         }
         const acts = el('div', 'rooms-actions');
-        if (adminHere() && R.room.state !== 'closed') acts.appendChild(btn('btn btn-secondary btn-sm', 'New room vault', newVault));
-        const room = R.room;
+        if (adminHere(room) && room.state !== 'closed') {
+            acts.appendChild(btn('btn btn-secondary btn-sm', 'New room vault', () => newVault(room)));
+        }
         // The room's admins are told how much its files take (GET /rooms/{id}); nobody else is sent it.
         const held = el('p', 'text-secondary text-sm', room.storage_used === undefined ? ''
             : `The room's files take ${size(room.storage_used)}${room.storage_limit ? ` of ${size(room.storage_limit)}` : ''}.`);
         // Each channel's vault is named for its channel; the room's own vaults come first, then the channels'.
         let titles = {};
         try {
-            ((await api(`/rooms/${enc(R.room.id)}/channels`)).channels || []).forEach((c) => {
+            ((await api(`/rooms/${enc(room.id)}/channels`)).channels || []).forEach((c) => {
                 titles[c.id] = c.title || (c.channel === 'general' ? 'General' : 'Channel');
             });
         } catch (_) { titles = {}; }
         const groups = [];
         const roomWide = vaults.filter((v) => !v.channel_id);
         const channels = vaults.filter((v) => v.channel_id);
-        if (roomWide.length) groups.push(filesGroup('Room', roomWide, titles));
-        if (channels.length) groups.push(filesGroup('Channels', channels, titles));
+        if (roomWide.length) groups.push(filesGroup(room, 'Room', roomWide, titles));
+        if (channels.length) groups.push(filesGroup(room, 'Channels', channels, titles));
         if (!vaults.length) {
             groups.push(emptyState('folder', 'No files yet',
                 'Each channel keeps its own files: open them, or add some, from the channel.',
-                [btn('btn btn-secondary btn-sm', 'Go to the channels', () => openRoom(R.room.id, { to: { tab: 'channels' } }))]));
+                [btn('btn btn-secondary btn-sm', 'Go to the channels',
+                    () => openRoom(room.id, { to: { tab: 'channels' } }))]));
         }
         body.replaceChildren(acts, held, ...groups);
     }
 
-    function filesGroup(title, vaults, titles) {
+    function filesGroup(room, title, vaults, titles) {
         const group = el('section', 'rooms-files-group');
         group.setAttribute('aria-label', title);
         group.appendChild(el('h3', 'rooms-files-title', title));
         const list = el('div', 'rooms-list');
-        vaults.forEach((v) => list.appendChild(vaultCard(v, titles)));
+        vaults.forEach((v) => list.appendChild(vaultCard(room, v, titles)));
         group.appendChild(list);
         return group;
     }
 
-    function vaultCard(v, titles) {
+    function vaultCard(room, v, titles) {
         const card = el('div', 'card rooms-card');
         const top = el('div', 'rooms-card-top');
         top.appendChild(el('span', 'rooms-card-name',
@@ -1435,48 +1455,47 @@
         const row = el('div', 'rooms-actions');
         row.appendChild(btn('btn btn-primary btn-sm', 'Open',
             () => openFiles(v.id, v.channel_id ? channelVaultTitle(titles[v.channel_id]) : null)));
-        if (adminHere() && R.room.state !== 'closed') {
+        if (adminHere(room) && room.state !== 'closed') {
             row.appendChild(btn('btn btn-ghost btn-sm', v.read_only ? 'Let guests download' : 'Read-only for guests',
-                () => changeVault(v, { read_only: !v.read_only })));
-            if (!v.channel_id) row.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Delete', () => deleteVault(v)));
+                () => changeVault(room, v, { read_only: !v.read_only })));
+            if (!v.channel_id) {
+                row.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Delete', () => deleteVault(room, v)));
+            }
         }
         card.appendChild(row);
         return card;
     }
 
-    async function newVault() {
-        const roomId = R.room.id;
+    async function newVault(room) {
         const name = await showPrompt('A name for the vault', 'New room vault', { placeholder: 'Name' });
         if (name === null) return;
         try {
-            await post(`/rooms/${enc(roomId)}/vaults`, { name: name.trim() || null });
-            await again(roomId);
+            await post(`/rooms/${enc(room.id)}/vaults`, { name: name.trim() || null });
+            await again(room.id);
         } catch (e) { fail(e, 'The vault could not be made'); }
     }
 
-    async function changeVault(v, change) {
-        const roomId = R.room.id;
+    async function changeVault(room, v, change) {
         try {
-            await post(`/rooms/${enc(roomId)}/vaults/${enc(v.id)}`, change, 'PATCH');
-            await again(roomId);
+            await post(`/rooms/${enc(room.id)}/vaults/${enc(v.id)}`, change, 'PATCH');
+            await again(room.id);
         } catch (e) { fail(e, 'The vault could not be changed'); }
     }
 
-    async function deleteVault(v) {
-        const roomId = R.room.id;
+    async function deleteVault(room, v) {
         const ok = await showConfirm(`Delete "${v.name}" and every file in it?`, 'Delete room vault', null, 'Delete');
         if (!ok) return;
         try {
-            await api(`/rooms/${enc(roomId)}/vaults/${enc(v.id)}`, { method: 'DELETE' });
-            await again(roomId);
+            await api(`/rooms/${enc(room.id)}/vaults/${enc(v.id)}`, { method: 'DELETE' });
+            await again(room.id);
         } catch (e) { fail(e, 'The vault could not be deleted'); }
     }
 
     // ------------------------------------------------------------------ invitations
 
-    async function showInvitations(body) {
+    async function showInvitations(body, room) {
         let invitations;
-        try { invitations = (await api(`/rooms/${enc(R.room.id)}/invitations`)).invitations || []; } catch (e) {
+        try { invitations = (await api(`/rooms/${enc(room.id)}/invitations`)).invitations || []; } catch (e) {
             if (body.isConnected) fail(e, 'The invitations could not be read');
             return;
         }
@@ -1488,7 +1507,7 @@
         email.setAttribute('aria-label', 'Email address to invite');
         const role = el('select', 'form-control');
         role.setAttribute('aria-label', 'Role');
-        (adminHere() ? ['member', 'manager'] : ['member']).forEach((r) => {
+        (adminHere(room) ? ['member', 'manager'] : ['member']).forEach((r) => {
             const o = el('option', null, roleName(r));
             o.value = r;
             role.appendChild(o);
@@ -1507,12 +1526,12 @@
             e.preventDefault();
             go.disabled = true;
             try {
-                const out = await post(`/rooms/${enc(R.room.id)}/invitations`,
+                const out = await post(`/rooms/${enc(room.id)}/invitations`,
                     { email: email.value.trim(), role: role.value, send: send.checked });
                 if (out.sent) done('The invitation is on its way.');
                 else showLink(shown, out.link);
                 email.value = '';
-                renderInvitations(list, (await api(`/rooms/${enc(R.room.id)}/invitations`)).invitations || []);
+                renderInvitations(room, list, (await api(`/rooms/${enc(room.id)}/invitations`)).invitations || []);
             } catch (err) { fail(err, 'The invitation could not be made'); }
             go.disabled = false;
         });
@@ -1531,9 +1550,9 @@
             + 'They then open the invitation link while signed in to it. Set up email to invite anyone else.');
         noMail.hidden = !!R.config.mail;
         const list = el('div', 'rooms-invitations');
-        renderInvitations(list, invitations);
+        renderInvitations(room, list, invitations);
         body.replaceChildren(noMail, form, hint, shown, list);
-        if (R.room.state === 'closed') form.hidden = true;
+        if (room.state === 'closed') form.hidden = true;
     }
 
     function showLink(box, link) {
@@ -1552,7 +1571,7 @@
         }));
     }
 
-    function renderInvitations(box, invitations) {
+    function renderInvitations(room, box, invitations) {
         box.replaceChildren();
         if (!invitations.length) {
             box.appendChild(emptyState('send', 'No invitations yet',
@@ -1576,8 +1595,8 @@
             if (inv.state === 'open') {
                 act.appendChild(btn('btn btn-ghost btn-sm', 'Withdraw', async () => {
                     try {
-                        await api(`/rooms/${enc(R.room.id)}/invitations/${enc(inv.id)}`, { method: 'DELETE' });
-                        renderInvitations(box, (await api(`/rooms/${enc(R.room.id)}/invitations`)).invitations || []);
+                        await api(`/rooms/${enc(room.id)}/invitations/${enc(inv.id)}`, { method: 'DELETE' });
+                        renderInvitations(room, box, (await api(`/rooms/${enc(room.id)}/invitations`)).invitations || []);
                     } catch (e) { fail(e, 'The invitation could not be withdrawn'); }
                 }, `Withdraw the invitation to ${inv.email}`));
             }
@@ -1590,9 +1609,9 @@
 
     // ------------------------------------------------------------------ settings (the room's admins)
 
-    async function showSettings(body) {
+    async function showSettings(body, asked) {
         let room;
-        try { room = await api(`/rooms/${enc(R.room.id)}`); } catch (e) {
+        try { room = await api(`/rooms/${enc(asked.id)}`); } catch (e) {
             if (body.isConnected) fail(e, 'The room could not be read');
             return;
         }
@@ -1603,7 +1622,7 @@
         nameInput.value = room.name;
         nameInput.setAttribute('aria-label', 'Name of the room');
         name.append(fieldRow(nameInput, btn('btn btn-secondary btn-sm', 'Rename',
-            () => patchRoom({ name: nameInput.value.trim() }))));
+            () => patchRoom(room, { name: nameInput.value.trim() }))));
 
         const guests = section('Guests');
         guests.appendChild(el('p', 'text-secondary text-sm',
@@ -1615,7 +1634,7 @@
         max.placeholder = 'The plan\'s';
         max.setAttribute('aria-label', 'Most guests in this room');
         guests.append(fieldRow(max, btn('btn btn-secondary btn-sm', 'Save', () =>
-            patchRoom({ guest_maximum: max.value === '' ? 'plan' : parseInt(max.value, 10) }))));
+            patchRoom(room, { guest_maximum: max.value === '' ? 'plan' : parseInt(max.value, 10) }))));
 
         const allow = section('Who from outside may come in');
         allow.appendChild(el('p', 'text-secondary text-sm',
@@ -1623,14 +1642,18 @@
         const list = el('ul', 'rooms-allow');
         (room.allow || []).forEach((entry) => {
             const li = el('li', null, `${entry.kind === 'domain' ? 'Domain' : 'Address'}: ${entry.value}`);
-            if (!closed) li.appendChild(btn('btn btn-ghost btn-sm', 'Remove', () => removeAllow(entry), `Remove ${entry.value}`));
+            if (!closed) {
+                li.appendChild(btn('btn btn-ghost btn-sm', 'Remove', () => removeAllow(room, entry),
+                    `Remove ${entry.value}`));
+            }
             list.appendChild(li);
         });
         if (!(room.allow || []).length) list.appendChild(el('li', 'text-secondary', 'Nobody from outside yet.'));
         const value = el('input', 'form-control');
         value.placeholder = 'company.example or name@company.example';
         value.setAttribute('aria-label', 'Domain or address to let in');
-        allow.append(list, fieldRow(value, btn('btn btn-secondary btn-sm', 'Let in', () => addAllow(value.value.trim()))));
+        allow.append(list, fieldRow(value,
+            btn('btn btn-secondary btn-sm', 'Let in', () => addAllow(room, value.value.trim()))));
 
         const factor = section('Second factor');
         factor.appendChild(el('p', 'text-secondary text-sm',
@@ -1685,7 +1708,7 @@
             when.value = localInput(room.closes_at);
             when.setAttribute('aria-label', 'Close the room by itself at');
             box.append(el('label', 'text-sm', 'Close by itself at (empty: only when an admin closes it)'),
-                fieldRow(when, btn('btn btn-secondary btn-sm', 'Save the date', () => putLife({
+                fieldRow(when, btn('btn btn-secondary btn-sm', 'Save the date', () => putLife(room, {
                     closes_at: when.value ? new Date(when.value).toISOString() : null }))));
         }
         const keep = el('input', 'form-control rooms-number');
@@ -1696,50 +1719,49 @@
         keep.placeholder = ceiling ? `${ceiling} (this vault's longest)` : 'Until an admin deletes it';
         keep.setAttribute('aria-label', 'Days to keep the room after closing');
         box.append(el('label', 'text-sm', 'Days to keep it after closing, then erase it'),
-            fieldRow(keep, btn('btn btn-secondary btn-sm', 'Save the days', () => putLife({
+            fieldRow(keep, btn('btn btn-secondary btn-sm', 'Save the days', () => putLife(room, {
                 retention_days: keep.value === '' ? null : parseInt(keep.value, 10) }))));
         if (room.erasure_due_at) {
             box.appendChild(el('p', 'text-secondary text-sm', `To be erased after ${shownTime(room.erasure_due_at)}, unless a legal hold keeps it.`));
         }
         const actions = el('div', 'rooms-actions');
-        if (!closed) actions.appendChild(btn('btn btn-danger btn-sm', 'Close the room', closeRoom));
-        else actions.appendChild(btn('btn btn-danger btn-sm', 'Delete the room now', deleteRoom));
+        if (!closed) actions.appendChild(btn('btn btn-danger btn-sm', 'Close the room', () => closeRoom(room)));
+        else actions.appendChild(btn('btn btn-danger btn-sm', 'Delete the room now', () => deleteRoom(room)));
         box.appendChild(actions);
         return box;
     }
 
-    async function putLife(change) {
-        const roomId = R.room.id;
+    async function putLife(room, change) {
         try {
-            await post(`/rooms/${enc(roomId)}/life`, change, 'PUT');
+            await post(`/rooms/${enc(room.id)}/life`, change, 'PUT');
             done('Saved.');
-            await again(roomId);
+            await again(room.id);
         } catch (e) { fail(e, 'The room could not be changed'); }
     }
 
-    async function closeRoom() {
-        const roomId = R.room.id;
-        const ok = await showConfirm('Close this room? It becomes read only, everyone from outside loses it at once, '
-            + 'its open invitations are withdrawn, and it cannot be opened again.', 'Close the room', false, 'Close it');
+    // Closing and erasing cannot be taken back: each names the room it is about.
+    async function closeRoom(room) {
+        const ok = await showConfirm(`Close "${latest(room).name}"? It becomes read only, everyone from outside loses it `
+            + 'at once, its open invitations are withdrawn, and it cannot be opened again.', 'Close the room', false,
+        'Close it');
         if (!ok) return;
         try {
-            await post(`/rooms/${enc(roomId)}/close`, {});
+            await post(`/rooms/${enc(room.id)}/close`, {});
             done('The room is closed.');
-            await again(roomId);
+            await again(room.id);
         } catch (e) { fail(e, 'The room could not be closed'); }
     }
 
-    async function deleteRoom() {
-        const roomId = R.room.id;
-        const typed = await showConfirm('Erase this room now: its channels and what was written in them, its files, '
+    async function deleteRoom(room) {
+        const { name } = latest(room);
+        const typed = await showConfirm(`Erase "${name}" now: its channels and what was written in them, its files, `
             + 'its invitations and who was in it. Its name, dates and admins stay for the record. The guests\' '
-            + 'accounts stay until an administrator removes them.', 'Delete the room',
-            R.room.name, 'Erase it');
+            + 'accounts stay until an administrator removes them.', 'Delete the room', name, 'Erase it');
         if (!typed) return;
         try {
-            await api(`/rooms/${enc(roomId)}`, { method: 'DELETE' });
+            await api(`/rooms/${enc(room.id)}`, { method: 'DELETE' });
             done('The room is erased.');
-            if (R.room && R.room.id === roomId) await showList();
+            if (R.room && R.room.id === room.id) await showList();
         } catch (e) { fail(e, 'The room could not be erased'); }
     }
 
@@ -1899,20 +1921,18 @@
         return box;
     }
 
-    async function patchRoom(change) {
-        const roomId = R.room.id;
+    async function patchRoom(room, change) {
         try {
-            await post(`/rooms/${enc(roomId)}`, change, 'PATCH');
+            await post(`/rooms/${enc(room.id)}`, change, 'PATCH');
             done('Saved.');
-            await again(roomId);
+            await again(room.id);
         } catch (e) { fail(e, 'The room could not be changed'); }
     }
 
-    async function addAllow(text) {
-        const roomId = R.room.id;
+    async function addAllow(room, text) {
         if (!text) return;
         const kind = text.includes('@') ? 'address' : 'domain';
-        const send = async (confirmPublic) => post(`/rooms/${enc(roomId)}/allow`,
+        const send = async (confirmPublic) => post(`/rooms/${enc(room.id)}/allow`,
             { kind, value: text, confirm_public: confirmPublic });
         try {
             await send(false);
@@ -1923,18 +1943,17 @@
                 try { await send(true); } catch (e2) { fail(e2, 'It could not be let in'); return; }
             } else { fail(e, 'It could not be let in'); return; }
         }
-        await again(roomId);
+        await again(room.id);
     }
 
-    async function removeAllow(entry) {
-        const roomId = R.room.id;
+    async function removeAllow(room, entry) {
         try {
-            const out = await api(`/rooms/${enc(roomId)}/allow/${enc(entry.id)}`, { method: 'DELETE' });
+            const out = await api(`/rooms/${enc(room.id)}/allow/${enc(entry.id)}`, { method: 'DELETE' });
             const stranded = (out && out.no_longer_allowed) || [];
             if (stranded.length) {
                 showToast(`${stranded.length} of the room's guests no longer qualify. They stay until you remove them.`, 'info');
             }
-            await again(roomId);
+            await again(room.id);
         } catch (e) { fail(e, 'The entry could not be removed'); }
     }
 
@@ -2055,19 +2074,16 @@
     window.addEventListener('dockvault:signed-in', () => { start(); });
     window.Rooms = { start, openPage, reset, initInviteFlow, titleRestored, channelRead };
 
-    // A room asked for from outside its page (the search box, static/js/search.js): the Rooms page, opened next, opens
-    // it on that channel. Whether the room is one of the person's is the server's to say, as for any room opened: one
-    // it does not find shows the list, and a channel the room does not list shows General. On a phone the channel
-    // asked for shows as one picked from the room's list does; a room asked for without one shows its list.
+    // A room asked for from outside its page (the search box, static/js/search.js; a line about something new): the
+    // Rooms page, opened next, opens it on that channel. Whether the room is one of the person's is the server's to
+    // say, as for any room opened: one it does not find leaves the room that is on the page, or shows the list, and a
+    // channel the room does not list shows General. On a phone the channel asked for shows as one picked from the
+    // room's list does; a room asked for without one shows its list.
     function want(roomId, channelId) {
         const id = /^[0-9a-f-]{36}$/i;
         if (!id.test(String(roomId || ''))) return;
-        R.turn += 1;
-        R.asked = null;
-        R.room = { id: String(roomId).toLowerCase() };
-        R.tab = 'channels';
-        R.channelId = id.test(String(channelId || '')) ? String(channelId).toLowerCase() : null;
-        R.picked = !!R.channelId;
+        const channel = id.test(String(channelId || '')) ? String(channelId).toLowerCase() : null;
+        R.wanted = { id: String(roomId).toLowerCase(), to: { tab: 'channels', channel, picked: !!channel } };
     }
     window.Rooms.want = want;
 })();

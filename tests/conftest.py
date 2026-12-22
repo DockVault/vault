@@ -1442,6 +1442,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_push.py::test_a_ring_the_page_declines_or_learns_has_ended_leaves_no_ringing_notice":
         CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_room_channel_files.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_own_page.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_rooms.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_a_channel_found_opens_its_room_on_it": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_chat_files.py::test_signing_out_drops_what_the_panel_held": CALLS_AND_ROOMS_PINNED,

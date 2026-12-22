@@ -241,7 +241,15 @@ def test_the_inviters_hint_says_an_invitation_is_for_someone_from_outside():
             in hint)
     assert "'It works once, for the address it names, for seven days. The address must be on the room's list.'" in hint
     rooms = _read("static", "js", "rooms.js")
-    assert "'Add someone from this vault', addInternal" in rooms and "['people', 'People']" in rooms
+    assert "'Add someone from this vault', () => addInternal(room)" in rooms and "['people', 'People']" in rooms
+
+
+def test_no_request_takes_its_room_from_what_the_page_holds_at_that_moment():
+    """The room a page is about to become is not the one it shows: a control's request names the room the control was
+    drawn for, which it is given. Only the reading that follows the open room asks for that one."""
+    rooms = _read("static", "js", "rooms.js")
+    assert "enc(R.room" not in rooms and "enc(R.channelId" not in rooms
+    assert not re.search(r"(?:api|post|patch|put|del|fetch)\([^;\n]*\bR\.(?:room|asked|wanted)\b", rooms)
 
 
 def test_the_room_cards_meta_line_and_the_invitations_list_are_styled():
