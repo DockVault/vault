@@ -125,6 +125,8 @@ NOT_WRITTEN = {
     "shared: another team": "WRAP_FAILED @ shareTeamKeysV3.plaintext",
     "a library that seals rightly": "accepted",
     "a library that seals wrongly": "CRYPTO_OPERATION_FAILED @ sealAndOpenWrapV3.read-back",
+    "a wrap that holds another key": "CRYPTO_OPERATION_FAILED @ sealAndOpenWrapV3.read-back",
+    "a platform gone before the key is used": "CRYPTO_UNAVAILABLE @ platform",
 }
 
 
@@ -138,7 +140,8 @@ def _written(vectors: dict) -> dict:
         "refused": NOT_WRITTEN,
         # A list of the two known keys, whatever else the wrap it came from held.
         "shared": {name: {"length": 1926, "extractable": False, "hybrid": True, "agrees": True} for name in teams},
-        "erased": {**{f"{how}: {name}": nothing_left for how in ("sealed", "sealed and opened") for name in names},
+        "erased": {"the list that was shared": nothing_left,
+                   **{f"{how}: {name}": nothing_left for how in ("sealed", "sealed and opened") for name in names},
                    **{f"shared: {name}": nothing_left for name in teams}},
         "seed": [32, True, "accepted", 1665, "KEY_UNUSABLE @ checkHybridPublicKey.recipient-key"],
     }

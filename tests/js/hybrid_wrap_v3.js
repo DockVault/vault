@@ -425,6 +425,29 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         wrong = true;
         out.refused['a library that seals wrongly'] = await attempt();
 
+        // One step of the way changed, on a library of its own: what its result must not become.
+        const altered = async (step, instead, run) => {
+            const one = new Library();
+            one.pqLoader = lib.pqLoader;
+            const mine = await one.hybridKeyFromSeed(marked(indexOf('member')), recipientPublicKey);
+            const real = one[step];
+            one[step] = (...args) => instead(one, (...now) => real.apply(one, now), ...args);
+            return settle(() => run(one, mine));
+        };
+        out.refused['a wrap that holds another key'] = await altered('_sealV3',
+            (one, real, wrap, plain, ...rest) => real(wrap, plain.map(byte => byte ^ 1), ...rest),
+            (one, mine) => one.sealAndOpenWrapV3('direct', key, { ...right, privateKey: mine }));
+        out.refused['a platform gone before the key is used'] = await altered('_hpkeSchedule',
+            one => one._fail('CRYPTO_UNAVAILABLE', 'platform'),
+            (one, mine) => one.openWrapV3('direct', b64(hex(named('direct').wrap)),
+                { ...right, suiteId: named('direct').suite, privateKey: mine }));
+        let shared = null;
+        await altered('_teamKeyList', (one, real, ...args) => {
+            shared = real(...args);
+            return shared;
+        }, (one, mine) => one.shareTeamKeysV3(good, { ...teams, privateKey: mine }, to));
+        out.erased['the list that was shared'] = [shared !== null, shared.filter(byte => byte !== 0).length];
+
         const seed = await lib._newHybridSeed();
         const again = await lib._newHybridSeed();
         out.seed = [seed.length, toHex(seed) !== toHex(again), await settle(() => lib.hybridKeyFromSeed(seed, null)),
