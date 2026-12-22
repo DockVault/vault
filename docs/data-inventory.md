@@ -1328,7 +1328,8 @@ Who may add a person to a group chat:
   (`self_account_update`, failed, with the reason `email_not_available`), and **new in 0.41.0**, once while it lasts,
   that they tried too many (`too_many_addresses`): never the address. **New in 0.41.0:** it records in the same way a
   save that would turn on what an administrator turned off of the person's SFTP access
-  (`turned_off_by_an_administrator`, with the name of the switch).
+  (`turned_off_by_an_administrator`, with the name of the switch), once an hour for each account and switch. The cache
+  notes for that hour that it was recorded (`sftp_held_off:<account's id>:<switch>:recorded`).
 - The cache counts, for an hour, how many addresses an account, or an invitation that carries none, has tried
   (`address_try:`, by the account's or the invitation's id): never which. **New in 0.41.0:** when an invitation has
   tried too many, the audit log says so once while the refusal lasts (`account_invitation_accept_failed`, with the

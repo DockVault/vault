@@ -53,12 +53,17 @@ def held_among(user, wanted: dict) -> list:
     return [switch for switch, on in wanted.items() if on and is_held(user, switch)]
 
 
-def refusal(switches: list) -> Optional[str]:
-    """What the person reads when they would turn on ``switches``, which somebody else turned off."""
+def refusal(switches: list, *, administrator: bool = False) -> Optional[str]:
+    """What the person reads when they would turn on ``switches``, which somebody else turned off. An ``administrator``
+    may be the only one by now, with nobody left to ask, and is told how to turn them on then. The page says the same
+    (static/js/account-window.js, drawSwitches)."""
     if not switches:
         return None
-    return (f"An administrator turned off {' and '.join(_CALLED[s] for s in switches)} for your account. "
-            f"Ask them to turn {'it' if len(switches) == 1 else 'them'} on.")
+    them = "it" if len(switches) == 1 else "them"
+    said = (f"An administrator turned off {' and '.join(_CALLED[s] for s in switches)} for your account. "
+            f"Ask them to turn {them} on.")
+    return said + (f" If you are the only administrator, make another account an administrator, sign in with it and "
+                   f"turn {them} on there." if administrator else "")
 
 
 def read_again(db, user) -> None:

@@ -9500,6 +9500,7 @@ function renderUserDetail(u) {
                         <input type="checkbox" class="sftp-access-toggle" data-user-id="${u.id}" data-field="sftp_password_auth" ${u.sftp_password_auth !== false ? 'checked' : ''}>
                         <span>Allow password authentication <span class="text-tertiary text-xs">(off = SSH-key only)</span></span>
                     </label>
+                    <span class="text-tertiary text-xs">A temporary credential has a password of its own, which this box does not turn off.</span>
                 </div>
             </div>
             <div class="detail-block">

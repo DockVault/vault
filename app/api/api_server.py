@@ -7016,16 +7016,20 @@ def _count_address_try(who: str) -> None:
                             headers={"Retry-After": str(retry_after_seconds(reset, window))})
 
 
-def _first_address_refusal(who: str, seconds: int) -> bool:
-    """Whether this is the first refusal by _count_address_try in the ``seconds`` it lasts for ``who``: the one that is
-    recorded. True as well when the cache cannot say."""
+def _first_refusal(note: str, seconds: int) -> bool:
+    """Whether ``note`` names a refusal for the first time in ``seconds``: the one that is recorded, so that a client
+    that goes on trying writes one row. True as well when the cache cannot say."""
     from app.core import redis_guard
     from app.core.database import redis_client
     unknown = object()
-    first = redis_guard.best_effort(
-        "api_server._first_address_refusal",
-        lambda: redis_client.set(f"address_try:{who}:recorded", "1", nx=True, ex=seconds), default=unknown)
+    first = redis_guard.best_effort("api_server._first_refusal",
+                                    lambda: redis_client.set(note, "1", nx=True, ex=seconds), default=unknown)
     return first is unknown or bool(first)
+
+
+def _first_address_refusal(who: str, seconds: int) -> bool:
+    """_first_refusal, of a refusal by _count_address_try for ``who`` in the ``seconds`` it lasts."""
+    return _first_refusal(f"address_try:{who}:recorded", seconds)
 
 
 async def _accept_invite(token: str, payload, request: Request, db: Session):
@@ -11637,22 +11641,25 @@ def _refuse_sftp_password_for_sso_only(db, user, wanted, *, for_owner: bool = Fa
 
 def _refuse_sftp_held_off(db, user, request, wanted) -> None:
     """Refuse (403) a person's save of their own account that would turn on an SFTP switch an administrator turned off
-    (app/core/sftp_switches.py): the save is rolled back, and the refusal recorded with the switches' names. An account
-    without a password of its own is told that first. ``wanted``: the switches the save names."""
+    (app/core/sftp_switches.py): the save is rolled back, and the refusal recorded with the switches' names, once an
+    hour. An account without a password of its own is told that first. ``wanted``: the switches the save names."""
     if wanted.get(sftp_switches.PASSWORD) and not user.sftp_password_auth:
         _refuse_sftp_password_for_sso_only(db, user, True, for_owner=True)
     held = sftp_switches.held_among(user, wanted)
     if not held:
         return
     user_id = user.id
+    refused = HTTPException(status_code=403, detail=sftp_switches.refusal(
+        held, administrator=holds_admin_role(user) and user.admin_run_id is None))
     db.rollback()
-    try:
-        AuditLogger(db).log_action(action="self_account_update", status="failure", user=db.get(User, user_id),
-                                   ip_address=get_client_ip(request),
-                                   details={"fields": held, "reason": "turned_off_by_an_administrator"})
-    except Exception:  # noqa: BLE001
-        pass
-    raise HTTPException(status_code=403, detail=sftp_switches.refusal(held))
+    if _first_refusal(f"sftp_held_off:{user_id}:{'+'.join(sorted(held))}:recorded", 3600):
+        try:
+            AuditLogger(db).log_action(action="self_account_update", status="failure", user=db.get(User, user_id),
+                                       ip_address=get_client_ip(request),
+                                       details={"fields": held, "reason": "turned_off_by_an_administrator"})
+        except Exception:  # noqa: BLE001
+            pass
+    raise refused
 
 
 def _cancel_the_credentials_uploads(db, temp_credential_id) -> None:

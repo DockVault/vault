@@ -374,7 +374,8 @@
 
     // ---- SFTP -------------------------------------------------------------------------------------------------------
 
-    // What an administrator turned off, the person cannot turn on: the box says so and takes no click.
+    // What an administrator turned off, the person cannot turn on: the box says so and takes no click. An administrator
+    // may be the only one by now, with nobody left to ask (app/core/sftp_switches.py says the same).
     function drawSwitches() {
         const off = SWITCHES.filter(([id, field, held]) => {
             el(id).checked = currentUser[field] !== false;
@@ -383,8 +384,11 @@
         }).map((row) => row[3]);
         const note = el('us-sftp-held');
         note.style.display = off.length ? '' : 'none';
+        const them = off.length > 1 ? 'them' : 'it';
         note.textContent = off.length ? `An administrator turned off ${off.join(' and ')} for your account. `
-            + `Ask them to turn ${off.length > 1 ? 'them' : 'it'} on.` : '';
+            + `Ask them to turn ${them} on.` + ((currentUser.held_role || currentUser.role) === 'admin'
+            ? ' If you are the only administrator, make another account an administrator, sign in with it and turn '
+            + `${them} on there.` : '') : '';
         sftpSays('');
     }
 

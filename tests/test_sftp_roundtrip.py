@@ -550,6 +550,30 @@ def test_sftp_temp_cred_past_validity_window_denied_mid_session(admin):
         admin.delete_vault(va["id"])
 
 
+def test_a_temporary_credential_signs_in_with_password_sign_in_turned_off(admin, temp_user, temp_user_client):
+    """An administrator turns off sign-in with the password: it is the account's password that no longer signs in over
+    SFTP. A temporary credential has one of its own, as the Users page says, also one made afterwards; turning SFTP
+    access off stops both."""
+    vault = temp_user_client.create_vault(name=unique("own-password"))
+    path, caps = f"/users/{temp_user['id']}", ["vault.see_info", "vault.see_files"]
+    try:
+        with sftp_session(temp_user["_username"], temp_user["_password"]) as sftp:
+            assert vault["name"] in sftp.listdir("/")
+        assert admin.patch(path, json={"sftp_password_auth": False}).status_code == 200
+        with pytest.raises(paramiko.AuthenticationException):
+            with sftp_session(temp_user["_username"], temp_user["_password"]):
+                pass
+        name, credential = _make_scoped_cred(temp_user_client, vault["id"], caps)
+        with sftp_session(name, credential) as sftp:
+            assert vault["name"] in sftp.listdir("/")
+        assert admin.patch(path, json={"sftp_enabled": False}).status_code == 200
+        with pytest.raises(_REVOKED_EXC):
+            with sftp_session(name, credential) as sftp:
+                sftp.listdir("/")
+    finally:
+        temp_user_client.delete_vault(vault["id"])
+
+
 def test_sftp_locked_account_denied_mid_session(admin, temp_user):
     """Locking a user account revokes their already-open SFTP connection at the
     next operation (parity with the web get_current_user is_locked re-check)."""

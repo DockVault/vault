@@ -6,6 +6,7 @@ turned it on again under "Your account".
 
 - The person's own save that would is refused (403) with a sentence, by PATCH /users/me and by PATCH /users/{their own
   id}; nothing of that save is stored, and the refusal is recorded. GET /users/me says which switch is held.
+- An administrator held off may be the only one by now: the sentence says how to turn it on then.
 - What a person turned off themselves is theirs to turn on, an administrator's own account included; so is a switch
   that was off before the vault kept who turned it off.
 - Of two saves at once, the later goes by what the earlier one wrote (the docker test: PostgreSQL, two requests).
@@ -37,7 +38,7 @@ from test_run_admin_refusals import team  # noqa: E402,F401
 from test_run_admins import running  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
-from app.core import models as m, run_admins, sftp_switches, sso_only  # noqa: E402
+from app.core import database, models as m, redis_guard, run_admins, sftp_switches, sso_only  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -94,6 +95,81 @@ def test_what_an_administrator_turned_off_the_person_cannot_turn_on(team, switch
     assert (status, answer[switch], answer[held]) == (200, True, False), answer
     for on in (False, True):
         assert _own(w, ann, **{switch: on})[0] == 200 and _stands(w, ann, switch) == (on, False)
+
+
+@pytest.mark.parametrize("own_id", [False, True], ids=["me", "own id"])
+@pytest.mark.parametrize("both", [False, True], ids=["one switch", "both"])
+def test_an_administrator_with_nobody_left_to_ask_is_told_the_way_out(team, own_id, both):
+    """One administrator turned it off for another and went. A temporary administrator, whom the host makes, can make
+    nobody an administrator and is told whom to ask alone. Mutations: the way out left out, or said to everybody or to
+    a temporary administrator; "it" said of two: caught."""
+    w, boss = team.w, team.managers["administrator"]
+    asked = dict.fromkeys(list(SWITCHES)[:1 + both], True)
+    them = "them" if both else "it"
+    way_out = (f" If you are the only administrator, make another account an administrator, sign in with it and turn "
+               f"{them} on there.")
+    for uid, told in ((boss, True), (team.temporary, False), (_person(w, "ann"), False)):
+        for switch in asked:
+            _set(w, uid, **{switch: False, SWITCHES[switch][0]: True})
+        status, answer = _call(w, uid, "PATCH", f"/users/{uid}" if own_id else "/users/me", asked)
+        assert status == 403 and answer["detail"].endswith(way_out if told else f"Ask them to turn {them} on."), answer
+
+
+def test_a_refusal_repeated_within_the_hour_is_recorded_once(team, monkeypatch):
+    """A client that goes on trying wrote a row at every try, by either route. Mutations: no window; one window for all
+    accounts, or for all switches; nothing recorded when the cache cannot say: caught."""
+    w, noted, asked = team.w, {}, []
+
+    class _Cache:
+        def set(self, key, value, nx=False, ex=None):
+            asked.append((key, ex))
+            assert nx
+            return None if key in noted else not noted.update({key: ex})
+    monkeypatch.setattr(database, "redis_client", _Cache())
+    monkeypatch.setattr(redis_guard, "guard_is_open", lambda now: False)
+
+    def refused(uid):
+        return [r["details"]["fields"] for r in _rows(w, "audit_logs", action="self_account_update", user_id=uid)]
+    ann, bob = _person(w, "ann"), _person(w, "bob")
+    for uid in (ann, bob):
+        _set(w, uid, **{k: v for switch, (held, _) in SWITCHES.items() for k, v in ((switch, False), (held, True))})
+        for _ in range(3):
+            assert _own(w, uid, sftp_enabled=True)[0] == 403
+            assert _call(w, uid, "PATCH", f"/users/{uid}", {"sftp_enabled": True})[0] == 403
+        assert refused(uid) == [["sftp_enabled"]]
+    assert _own(w, ann, sftp_password_auth=True)[0] == 403 and _own(w, ann, sftp_password_auth=True)[0] == 403
+    assert refused(ann) == [["sftp_enabled"], ["sftp_password_auth"]]
+    assert set(noted.values()) == {3600} and all(str(ann) in key or str(bob) in key for key in noted)
+    noted.clear()                                              # the hour is over
+    assert _own(w, ann, sftp_enabled=True)[0] == 403 and len(refused(ann)) == 3
+
+    def down(*a, **k):
+        raise ConnectionError("down")
+    monkeypatch.setattr(database, "redis_client", SimpleNamespace(set=down))
+    for _ in range(2):
+        assert _own(w, bob, sftp_enabled=True)[0] == 403
+    assert len(refused(bob)) == 3, "with no answer from the cache each is recorded"
+
+
+@pytest.mark.parametrize("switch", SWITCHES)
+@pytest.mark.parametrize("who", ["person", "administrator"])
+@pytest.mark.parametrize("own_id", [False, True], ids=["me", "own id"])
+def test_a_save_that_leaves_it_as_it_is_keeps_who_turned_it_off(team, switch, who, own_id):
+    """The page sends every box with a save, by either route. Saved "off" again it was still somebody else's: were it
+    taken for the person's own from then on, a second save turned it on. One that is on, and marked by a vault that
+    went back a release and came again, is saved as it stands. Mutations: ``turn`` without its first question, with
+    the route's own left out: caught."""
+    w = team.w
+    uid = _person(w, "ann") if who == "person" else team.managers["administrator"]
+    path = f"/users/{uid}" if own_id else "/users/me"
+    held = SWITCHES[switch][0]
+    assert _call(w, team.root, "PATCH", f"/users/{uid}", {switch: False})[0] == 200
+    assert _call(w, uid, "PATCH", path, {switch: False, "full_name": "Ann A."})[0] == 200
+    assert _stands(w, uid, switch) == (False, True)
+    assert _call(w, uid, "PATCH", path, {switch: True})[0] == 403
+    _set(w, uid, **{switch: True, held: True})
+    assert _call(w, uid, "PATCH", path, {switch: True, "full_name": "Ann B."})[0] == 200
+    assert _stands(w, uid, switch) == (True, True)
 
 
 @pytest.mark.parametrize("switch", SWITCHES)
