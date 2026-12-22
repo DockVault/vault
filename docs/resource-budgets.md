@@ -614,12 +614,12 @@ six times in a minute, and none was stored. Now each takes a place before its bo
 - What a request takes beside its body is counted as it was measured, by its size and kind: for a file 2 MiB and two
   and a half times its body, at most 16 MiB; for an email image, which goes into the database in one piece, 2 MiB and
   ten times its body; for a long text, which is parsed whole, 4 MiB and five times.
-- **Small ones do not wait for large ones.** A body of up to 8 MiB stands in a line of its own, and one that takes at
+- **Small ones go in beside large ones.** A body of up to 8 MiB stands in a line of its own, and one that takes at
   most 8 MiB in all (a logo) needs no more than its own room. In 384 MiB with the SFTP server a logo of 100 KB was
   stored in 0.1 seconds, and beside a file on its way in at most 0.7. In a vault that small a larger one, up to 8 MiB,
   goes in after a second in which nobody signs in, since a password check and such a file do not both fit there. Once
   a larger one has waited five seconds, an account whose last turn was after that of the one that waits holds its next
-  smaller ones back, until the end of their own wait, so that a stream of them does not keep it out.
+  smaller ones back, until that one is in or their own wait ends, so that a stream of them does not keep it out.
 - One that does not fit yet waits, its body unread, at most 20 seconds. The next is the one whose account holds no
   place, or held one the longest ago, so nobody keeps the others out by sending file after file. After the wait it is
   answered `503` with `Retry-After: 5`: "The server has no room for another file sent this way right now. Nothing was
@@ -647,8 +647,9 @@ six times in a minute, and none was stored. Now each takes a place before its bo
   of 7.4 MB at once restarted a vault of 512 MiB with the SFTP server before; now they wait their turn, 16 of one
   account at most.
 - A file that declares no length counts as the largest it may be. Where that does not fit it gets the room there is at
-  the end of its wait, unless a file over 8 MiB is on its way then, and is cut there. A text without a length takes
-  its place once more than 1 MiB of it came.
+  the end of its wait, unless a file over 8 MiB is on its way then, and is cut there: with `413`, or with `503` if
+  others were there, since it may get more another time. A text without a length takes its place once more than 1 MiB
+  of it came.
 - **A body of which nothing came for 60 seconds is answered `408` and makes room, whoever waits, also nobody.** Its
   sender may be gone without a word (a laptop put to sleep, a line cut), and would keep its own account out.
 - While somebody else waits, a body that comes slower than 64 KiB a second over its last ten seconds, once it has had
@@ -664,8 +665,8 @@ six times in a minute, and none was stored. Now each takes a place before its bo
 - Files that come over SFTP with streaming turned off (`SFTP_STREAMING_UPLOAD=false`, not the default) are not counted
   here: they take up to `SFTP_STAGING_TMPFS_MB` of the same memory.
 
-Where the memory cannot be read nothing is held back, and where `/tmp` is not in memory no file is; long texts are.
-The files are never written to the server's disk to save memory: they come unencrypted.
+Where the memory cannot be read nothing is held back, and where `/tmp` is not in memory no file is; email images and
+long texts are. The files are never written to the server's disk to save memory: they come unencrypted.
 
 Measured in 512 MiB with the SFTP server on two cores, on a computer that was busy with other work too: four files of 60
 MB at once were all stored within 4 to 11 seconds, twelve within 11 to 30 seconds, and four with 25 people signing in

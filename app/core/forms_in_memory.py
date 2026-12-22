@@ -12,15 +12,16 @@ So each of them takes a place here before its body is read. It counts as its bod
 
   * a **large** one (a body over SMALLEST_CAP): together they take at most what the vault has beyond itself at rest and
     its password hashes (``budget_for``), and a place is given only while that much is free now
-    (app/core/memory_limit.py, free_now) with one hash's worth to spare, so files that arrive do not cost somebody
-    their sign-in. One that would be alone is let in at the end of its wait without a hash's worth, where SPARE_ALONE
-    is left: a vault that has grown for good would refuse everybody for ever;
+    (app/core/memory_limit.py, free_now) with one hash's worth to spare (BESIDE_ONE), so files that arrive do not cost
+    somebody their sign-in. One that would be alone is let in at the end of its wait without a hash's worth, where
+    SPARE_ALONE is left and no password is being checked: a vault that has grown for good would refuse everybody for
+    ever;
   * a **small** one (an email image, a note) stands in a line of its own and is let in beside the large ones, since it
     is through in a moment. One that is the only small one needs no hash's worth once it saw for QUIET_SECONDS that no
     password is being checked: a vault at its least memory never has one to spare, and it would wait for nothing. It
     looks that long since a file and a sign-in often come at the same moment, and both together do not fit there;
   * a **tiny** one (a logo up to 1.7 MiB: TINY with what it takes beside its body) needs no more than its own room, and
-    stands behind nobody but others like it;
+    waits for nobody but others like it, and for a larger one as said below;
   * what does not fit yet waits, its body unread, at most WAIT_SECONDS. Then it is answered 503 with Retry-After:
     nothing was stored. One that would not fit with everything here given back is told what would (``TooMuch``, 413),
     unless a password is being checked just then or it would have fitted a moment before: waiting again would not
@@ -31,7 +32,8 @@ So each of them takes a place here before its body is read. It counts as its bod
     never served, so it would stand first for good;
   * smaller ones go in beside larger ones, but not for ever before them: once a larger one has waited
     LARGER_FIRST_SECONDS, an account whose last turn was after that one's holds its next smaller ones back, until the
-    end of their own wait. Not for one whose own account has something here: it waits for itself;
+    end of their own wait, which is 503 then. Not for one that waits for others of its own line, or for its own
+    account's;
   * a body of which nothing comes for STILL_SECONDS gives its place up (408), whoever waits, also nobody: its sender may
     be gone without a word (a laptop put to sleep, a line cut), and its own account could send nothing any more;
   * a body that comes slower than SLOW_BYTES_A_SECOND over the last SLOW_WINDOW_SECONDS, after SLOW_AFTER_SECONDS,
@@ -42,9 +44,10 @@ So each of them takes a place here before its body is read. It counts as its bod
   * a file that is larger than the budget lets any be is told so at once: ``largest`` is the limit its body is held to,
     never less than SMALLEST_CAP;
   * a file that declares no length counts as the largest it may be, and at the end of its wait gets the room there is,
-    its body held to that.
+    its body held to that. One that is longer is answered 413, or 503 if others were here then (Place.for_now).
 
-Where the memory cannot be read nothing is held back, and where the temporary directory is not in memory no file is.
+Where the memory cannot be read nothing is held back, and where the temporary directory is not in memory no file is;
+email images and texts are.
 What the vault may use is read once, as it starts: one that starts on a host short of memory at that moment keeps the
 small budget until it starts again. And each server process counts its own (also the passwords it is asked to check):
 the administration on demand (app/api/admin_server.py) has a budget beside the web server's, and only what is free now
@@ -88,6 +91,9 @@ TEXT = Kind(4 * MiB, 5)
 BESIDE_THE_BODY = FILE.most
 # A text up to this is not counted: every route takes that much.
 UNCOUNTED_TEXT = 1 * MiB
+# What stays free beside any other body: one hash, and 16 MiB for what asks nobody. With the hash alone, 4 files of
+# 20 MB and 25 people who signed in at once restarted a vault of 448 MiB that had grown to 344.
+BESIDE_ONE = hash_slots.PER_HASH_BYTES + 16 * MiB
 # What stays free beside a large body that is let in without a hash's worth: measured with the administration open,
 # one of 52 MiB ended the web server where 84 were free.
 SPARE_ALONE = 32 * MiB
@@ -159,16 +165,17 @@ class _Waiting:
 class Place:
     """The memory one request of ``account`` may take, until it is let go. ``before``: the count of its account's last
     turn before this one (0: none remembered). ``limit``: what its body is held to, where it got less room than it asked
-    for."""
+    for; ``for_now``: others were here then, and it might get more another time."""
 
     def __init__(self, owner: "FormsInMemory", size: int, account: str = "", body: int = 0, line: str = LARGE_ONES,
-                 before: int = 0, limit: Optional[int] = None):
+                 before: int = 0, limit: Optional[int] = None, for_now: bool = False):
         self._owner = owner
         self.size = size
         self.account = account
         self.line = line
         self.before = before
         self.limit = limit
+        self.for_now = for_now
         self.arrived = 0
         self._whole = False
         self._longest = SLOW_AFTER_SECONDS + body / SLOW_BYTES_A_SECOND
@@ -276,12 +283,13 @@ class FormsInMemory:
         return [p for p in self._held if p.line == LARGE_ONES]
 
     def _lets_a_larger_one_go_first(self, me: _Waiting) -> bool:
-        """Smaller ones, one after the other, would keep it out for ever."""
+        """Smaller ones, one after the other, would keep it out for ever. Not where it waits for others of its own
+        line: those keep it out."""
         for line in LARGER_THAN[me.line]:
             other = self._next(line)
             if (other is not None and other.could_once and _clock() - other.since >= LARGER_FIRST_SECONDS
                     and self._served.get(me.account, 0) > self._served.get(other.account, 0)
-                    and not (line == LARGE_ONES and self._large())
+                    and not any(p.line == line for p in self._held)
                     and not any(p.account == other.account for p in self._held)):
                 return True
         return False
@@ -292,17 +300,15 @@ class FormsInMemory:
 
     def _fits(self, me: _Waiting, at_the_end: bool = False) -> bool:
         size, line = me.size, me.line
-        if not at_the_end and self._lets_a_larger_one_go_first(me):
-            return False
         if line == LARGE_ONES:
             large = self._large()
             if large and self.budget is not None and sum(p.size for p in large) + size > self.budget:
                 return False
         left = self._left()
-        if left is None or size + hash_slots.PER_HASH_BYTES <= left:
+        if left is None or size + BESIDE_ONE <= left:
             return True
         if line == LARGE_ONES:
-            return at_the_end and not self._large() and size + SPARE_ALONE <= left
+            return at_the_end and not self._large() and size + SPARE_ALONE <= left and not self._hashing()
         if size > left:
             return False
         alike = sum(p.size for p in self._held if p.line == line)
@@ -334,6 +340,7 @@ class FormsInMemory:
             while True:
                 me.woken.clear()
                 mine = self._next(line) is me
+                mine = mine and not self._lets_a_larger_one_go_first(me)
                 if mine and self._fits(me):
                     return self._give(size, account, body, line)
                 self._look(me)
@@ -371,7 +378,8 @@ class FormsInMemory:
 
     def _give(self, size: int, account: str, body: int = 0, line: str = LARGE_ONES,
               limit: Optional[int] = None) -> Place:
-        place = Place(self, size, account, body, line, self._served.get(account, 0), limit)
+        place = Place(self, size, account, body, line, self._served.get(account, 0), limit,
+                      for_now=limit is not None and bool(self._held))
         self._held.add(place)
         self._given += 1
         self._served[account] = self._given

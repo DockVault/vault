@@ -268,6 +268,12 @@ def _too_slow_body(rule: BodyRule) -> bytes:
     return json.dumps({"detail": f"{forms_in_memory.TOO_SLOW} {rule.slow_hint}"}).encode()
 
 
+async def _refuse_for_now(send, rule: BodyRule):
+    """The server has no memory for it now, and may have in a moment."""
+    await _answer(send, 503, forms_in_memory.BUSY_BODY if rule.largest_file else forms_in_memory.BUSY_WORDS,
+                  forms_in_memory.BUSY_HEADERS)
+
+
 async def _refuse_too_large(send, limit: int, rule: BodyRule) -> None:
     if rule.line is None:
         await _answer(send, 413, too_large_body(limit, rule.hint))
@@ -510,8 +516,7 @@ class BodyLimitMiddleware:
             except forms_in_memory.TooMuch as much:
                 await _refuse_too_large(send, much.limit, _for_want_of_memory(asked))
             except forms_in_memory.NoRoom:
-                await _answer(send, 503, forms_in_memory.BUSY_BODY if rule.largest_file else forms_in_memory.BUSY_WORDS,
-                              forms_in_memory.BUSY_HEADERS)
+                await _refuse_for_now(send, rule)
             return None
 
         try:
@@ -558,7 +563,10 @@ class BodyLimitMiddleware:
                     await _answer(send, 408, _too_slow_body(rule))
                     return
             if received > limit:
-                await _answer(send, 413, too_large_body(limit, rule.hint))
+                if place is not None and place.for_now:
+                    await _refuse_for_now(send, rule)
+                else:
+                    await _answer(send, 413, too_large_body(limit, rule.hint))
                 return
             if chunk:
                 parts.append(chunk)
@@ -633,5 +641,7 @@ class BodyLimitMiddleware:
         if state["tripped"] and not state["started_at_trip"]:
             if state["tripped"].func is BodyTooSlow:
                 await _answer(send, 408, _too_slow_body(rule))
+            elif place is not None and place.for_now:
+                await _refuse_for_now(send, rule)
             else:
                 await _refuse_too_large(send, limit, rule)
