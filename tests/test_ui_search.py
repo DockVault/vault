@@ -126,7 +126,7 @@ def _word():
 
 BOX = "#topsearch-input"
 RESULTS = "#topsearch-results"
-CARD = ".topsearch-card-modal"
+CARD = ".person-card"
 
 
 def _focused_is_box(page: Page) -> bool:
@@ -224,9 +224,9 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     page.keyboard.press("Enter")
     card = page.locator(CARD)
     expect(card).to_be_visible()
-    expect(card.locator(".topsearch-card-name")).to_have_text(two["_username"])
+    expect(card.locator(".person-card-name")).to_have_text(two["_username"])
     expect(card.locator('[data-action="message"]')).to_be_focused()
-    # The card is a dialog: Ctrl+K leaves the cursor in it.
+    # The card's keys are its own: Ctrl+K leaves the cursor in it.
     page.keyboard.press("Control+k")
     expect(card.locator('[data-action="message"]')).to_be_focused()
     calls = page.evaluate("() => !!(window.Chat.config().settings || {}).calls")      # off unless turned on
@@ -247,17 +247,17 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     expect(people_found).to_have_count(2)                              # the list again, with the text kept
     assert one["_username"] in _active_text(page)
     page.keyboard.press("Enter")
-    expect(card.locator(".topsearch-card-name")).to_have_text(one["_username"])
-    # A press on the card's text leaves the cursor on the page: Escape there is the page's own dialog handling,
-    # which closes the card all the same, and the cursor is back in the box with its list.
-    card.locator(".topsearch-card-name").click()
+    expect(card.locator(".person-card-name")).to_have_text(one["_username"])
+    # A press on the card's text keeps the card open: Escape there closes it all the same, and the cursor is back in the
+    # box with its list.
+    card.locator(".person-card-name").click()
     assert not _focused_is_box(page)
     page.keyboard.press("Escape")
     expect(card).to_have_count(0)
     assert _focused_is_box(page)
     expect(people_found).to_have_count(2)
     page.keyboard.press("Enter")
-    expect(card.locator(".topsearch-card-name")).to_have_text(one["_username"])
+    expect(card.locator(".person-card-name")).to_have_text(one["_username"])
     card.locator('[data-action="message"]').click()
     expect(card).to_have_count(0)
     expect(page.locator("#chats-section")).to_be_visible(timeout=10000)
@@ -322,7 +322,7 @@ def test_call_opens_the_conversation_and_rings(media_page: Page, people, calls_t
     expect(page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]')).to_have_count(1, timeout=10000)
     box.press("Enter")
     card = page.locator(CARD)
-    expect(card.locator(".topsearch-card-name")).to_have_text(bob_u["_username"])
+    expect(card.locator(".person-card-name")).to_have_text(bob_u["_username"])
     call = card.locator('[data-action="call"]')
     expect(call).to_be_visible()
     _shot(page, "desktop-card-calls-on.png")
@@ -410,7 +410,7 @@ def test_a_partner_not_known_to_be_online_is_shown_nothing_not_offline(page: Pag
     assert "Offline" not in row.inner_text()
     row.click()
     card = page.locator(CARD)
-    expect(card.locator(".topsearch-card-name")).to_have_text(bob_u["_username"])
+    expect(card.locator(".person-card-name")).to_have_text(bob_u["_username"])
     assert "Offline" not in card.inner_text()
     assert errors == []
 
@@ -446,9 +446,9 @@ def test_on_a_phone_the_box_opens_across_the_top_bar(page: Page, people, errors)
     assert under["list"] >= under["field"] - 1, under                  # the results under the field
     _shot(page, "phone-results.png")
     page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]', has_text=bob_u["_username"]).click()
-    expect(page.locator(f"{CARD} .topsearch-card-name")).to_have_text(bob_u["_username"])
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text(bob_u["_username"])
     _shot(page, "phone-card.png")
-    page.locator(f"{CARD} .topsearch-card-close").click()
+    page.locator(f"{CARD} .person-card-close").click()
     expect(page.locator(CARD)).to_have_count(0)
     page.locator("#topsearch-close").click()
     expect(box).to_be_hidden()

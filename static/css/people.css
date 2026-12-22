@@ -89,6 +89,68 @@ html[data-ui="v2"] .act-who .person-avatar { border-radius: 5px; }
 }
 .rooms-face { margin-right: .45rem; }
 
+/* A person's card (static/js/person-card.js): the names that open it, and the card beside the name. */
+[data-card-name][tabindex] { cursor: pointer; border-radius: var(--radius-sm); }
+[data-card-name][tabindex]:hover .person-name, [data-card-name][tabindex]:not(.person-chip):hover {
+    text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
+}
+[data-card-name][tabindex]:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 2px; }
+
+.person-card {
+    position: fixed; z-index: 1290; box-sizing: border-box; width: min(320px, calc(100vw - 16px));
+    max-height: calc(100dvh - 16px); overflow-y: auto; padding: var(--space-md);
+    background: var(--surface-0); color: var(--text-primary); text-align: left; font-size: var(--text-sm);
+    border: 1px solid var(--line, var(--surface-3)); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+    animation: person-card-in .12s ease-out;
+}
+.person-card:focus { outline: none; }
+.person-card:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 2px; }
+@keyframes person-card-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .person-card { animation: none; } }
+
+.person-card-head { display: flex; align-items: flex-start; gap: .75rem; padding-right: 2rem; }
+.person-card-head .person-avatar, html[data-ui="v2"] .person-card-head .person-avatar {
+    width: 52px; height: 52px; font-size: 1.15rem;
+}
+html[data-ui="v2"] .person-card-head .person-avatar { border-radius: 14px; }
+.person-card-who {
+    min-width: 0; flex: 1 1 auto; min-height: 52px;
+    display: flex; flex-direction: column; justify-content: center;
+}
+.person-card-name { font-size: var(--text-base); font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.person-card-username { color: var(--text-secondary); overflow-wrap: anywhere; }
+.person-card-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.person-card-tag {
+    padding: 1px 8px; border-radius: 999px; font-size: var(--text-xs); line-height: 1.5;
+    background: var(--surface-2); color: var(--text-secondary);
+}
+.person-card-close, .person-card-copy {
+    flex: none; display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; padding: 0;
+    background: none; border: none; border-radius: var(--radius-md); color: var(--text-secondary); cursor: pointer;
+}
+.person-card-close { position: absolute; top: 8px; right: 8px; }
+.person-card-close:hover, .person-card-copy:hover {
+    background: var(--hover-overlay, var(--surface-2)); color: var(--text-primary);
+}
+.person-card-close:focus-visible, .person-card-copy:focus-visible {
+    outline: 2px solid var(--brand-secondary); outline-offset: 0;
+}
+.person-card-lines { margin-top: .75rem; padding-top: .5rem; border-top: 1px solid var(--line, var(--surface-3)); }
+.person-card-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 2px 0; }
+.person-card-label { grid-column: 1; font-size: var(--text-xs); color: var(--text-secondary); }
+.person-card-value { grid-column: 1; overflow-wrap: anywhere; user-select: all; }
+.person-card-copy { grid-column: 2; grid-row: 1 / span 2; }
+.person-card-note { margin: .75rem 0 0; color: var(--text-secondary); }
+.person-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: .85rem; }
+.person-card-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.person-card-copying { position: absolute; left: -9999px; top: 0; }
+@media (pointer: coarse) {
+    .person-card-close, .person-card-copy { width: 44px; height: 44px; }
+    .person-card-close { top: 2px; right: 2px; }
+    .person-card-actions .btn { flex: 1 1 auto; justify-content: center; min-height: 44px; }
+}
+
 /* My photo, from the account menu: the square to place the picture in, shown in its round shape. */
 .my-photo-modal .modal-content { max-width: 420px; }
 .my-photo-modal .modal-body { display: flex; flex-direction: column; align-items: center; gap: var(--space-md); text-align: center; }

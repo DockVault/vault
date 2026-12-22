@@ -5,6 +5,13 @@
 //                                     person: {id, username, display_name?, deleted?, photo?}. options:
 //                                     {nameless, small}. photo: the version the server gave beside the name, drawn
 //                                     over the initials (static/js/profile-photo.js); without it, the initials.
+//   People.card(node, person, options) -> marks ``node``, which shows a person's name, as one that opens their card
+//                                     (static/js/person-card.js). chip marks itself, unless it is nameless or given
+//                                     options {card: false}. options {plain: true}: the card shows what the row
+//                                     shows, and the server is not asked. {row: true}: a press stays the row's, and
+//                                     the card opens on a rest of the pointer, or with Alt+Enter from the row's own
+//                                     control.
+//   People.cardMarks(person, options) -> the same marks as attributes, for a list drawn from a template string.
 //   People.time(iso, options)      -> a <time class="when" datetime="..."> whose text is relative within a
 //                                     week either way ("3 h ago", "in 2 days") and a date beyond; the exact
 //                                     local time and the UTC time are its tooltip. options: {fallback}.
@@ -84,7 +91,27 @@
         else if (!p.id) parts.push('no account');
         wrap.title = parts.join(' · ');
         if (o.nameless) { wrap.setAttribute('role', 'img'); wrap.setAttribute('aria-label', wrap.title); }
+        else if (o.card !== false) card(wrap, p, o);
         return wrap;
+    }
+
+    // A name that opens the person's card. One without a username (the server withheld it) opens nothing.
+    function marks(person, options) {
+        const p = person || {};
+        const o = options || {};
+        if (!p.username) return [];
+        return [['data-card-name', p.username], ['data-card-id', p.id], ['data-card-photo', p.photo],
+                ['data-card-gone', p.deleted ? '1' : ''], ['data-card-plain', o.plain ? '1' : ''],
+                ['data-card-row', o.row ? '1' : '']].filter((mark) => mark[1]);
+    }
+
+    function card(node, person, options) {
+        marks(person, options).forEach(([name, value]) => node.setAttribute(name, value));
+        return node;
+    }
+
+    function cardMarks(person, options) {
+        return marks(person, options).map(([name, value]) => ` ${name}="${attr(value)}"`).join('');
     }
 
     function parse(value) {
@@ -135,6 +162,7 @@
             + (p.photo ? ' data-person-photo="' + attr(p.photo) + '"' : '')
             + (o.nameless ? ' data-person-nameless="1"' : '')
             + (o.small ? ' data-person-small="1"' : '')
+            + (o.card === false ? ' data-person-no-card="1"' : '')
             + (o.className ? ' class="' + attr(o.className) + '"' : '')
             + '></span>';
     }
@@ -156,7 +184,8 @@
                 display_name: ph.getAttribute('data-person-display') || '',
                 deleted: ph.hasAttribute('data-person-deleted'),
                 photo: ph.getAttribute('data-person-photo') || null,
-            }, { nameless: ph.hasAttribute('data-person-nameless'), small: ph.hasAttribute('data-person-small') });
+            }, { nameless: ph.hasAttribute('data-person-nameless'), small: ph.hasAttribute('data-person-small'),
+                 card: !ph.hasAttribute('data-person-no-card') });
             if (ph.className) ph.classList.forEach((c) => node.classList.add(c));
             ph.replaceWith(node);
         });
@@ -177,11 +206,12 @@
                 if (n.nodeType !== 1) return;
                 if (n.matches && (n.matches('span[data-person]') || n.matches('span[data-when]'))) hydrate(n.parentNode || document);
                 else hydrate(n);
+                if (window.PersonCard) window.PersonCard.ready(n);
             }));
         }).observe(document.body, { childList: true, subtree: true });
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();
 
-    window.People = { chip, time, placeholder, whenPlaceholder, hydrate, initials, colourIndex };
+    window.People = { chip, card, cardMarks, time, placeholder, whenPlaceholder, hydrate, initials, colourIndex };
 })();

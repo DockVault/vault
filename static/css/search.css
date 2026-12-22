@@ -33,15 +33,15 @@
 
 .topsearch-close { display: none; }
 
-.topsearch-open, .topsearch-close, .topsearch-card-close {
+.topsearch-open, .topsearch-close {
     flex: none; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0;
     background: none; border: none; border-radius: var(--radius-full, 999px); color: var(--text-secondary);
     cursor: pointer;
 }
-.topsearch-open:hover, .topsearch-close:hover, .topsearch-card-close:hover {
+.topsearch-open:hover, .topsearch-close:hover {
     background: var(--hover-overlay, var(--surface-2)); color: var(--text-primary);
 }
-.topsearch-open:focus-visible, .topsearch-close:focus-visible, .topsearch-card-close:focus-visible {
+.topsearch-open:focus-visible, .topsearch-close:focus-visible {
     outline: none; box-shadow: var(--focus-ring);
 }
 
@@ -78,19 +78,6 @@
 .topsearch-item-sub { font-size: var(--text-xs); color: var(--text-secondary); }
 .topsearch-empty { padding: var(--space-sm) var(--space-md); color: var(--text-secondary); font-size: var(--text-sm); }
 
-/* A person's card. */
-.topsearch-card-modal .topsearch-card { position: relative; max-width: 340px; padding: var(--space-lg); }
-.topsearch-card-close { position: absolute; top: var(--space-sm); right: var(--space-sm); display: inline-flex; }
-.topsearch-card-head { display: flex; align-items: center; gap: var(--space-md); padding-right: var(--space-lg); }
-.topsearch-card-head .person-avatar { width: 52px; height: 52px; font-size: 1.15rem; }
-.topsearch-card-who { min-width: 0; }
-.topsearch-card-name {
-    margin: 0; font-size: var(--text-lg); font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere;
-}
-.topsearch-card-sub { margin-top: 2px; font-size: var(--text-sm); color: var(--text-secondary); }
-.topsearch-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-lg); }
-.topsearch-card-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
-
 @media (max-width: 860px) {
     .topsearch { margin: 0 var(--space-sm); }
     .topsearch-key { display: none; }
@@ -115,5 +102,4 @@
         max-height: calc(100dvh - var(--navbar-height)); border-radius: 0; border-left: none; border-right: none;
     }
     .topsearch-item { min-height: 48px; }
-    .topsearch-card-actions .btn { flex: 1 1 auto; justify-content: center; min-height: 40px; }
 }

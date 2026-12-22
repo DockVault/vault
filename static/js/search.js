@@ -6,10 +6,9 @@
  * Keyboard: Ctrl+K (Cmd+K on a Mac) puts the cursor in the box, from a text field too, unless a dialog or a
  * full-screen call is showing. No single key does: a page's own keys, and words spoken to the computer as typed
  * keys, would set it off (WCAG 2.1.4). The arrows move through the results, Enter opens one, Escape closes them and
- * then leaves the box. Closing the list drops a search still waiting. A person opens a small card (their name, whether the
- * chat shows them online, Message, and Call where calls are on); a channel opens its room on it. When the lookup's
- * limits leave people out of an answer, the list says so. On a phone the box is a button that opens a field across
- * the top bar.
+ * then leaves the box. Closing the list drops a search still waiting. A person opens their card, the one every name in
+ * the app opens (static/js/person-card.js), and a channel opens its room on it. When the lookup's limits leave people
+ * out of an answer, the list says so. On a phone the box is a button that opens a field across the top bar.
  *
  * Built with createElement and textContent only: nothing the server sends is parsed as markup.
  */
@@ -30,7 +29,7 @@
         timer: null,
         items: [],           // the results shown, in order: {kind: 'person' | 'channel', data, node}
         active: -1,
-        card: null,          // the person's card open, {modal, back, watch}
+        card: false,         // a person's card opened from the list is open
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -83,10 +82,11 @@
         return false;
     }
 
-    // A dialog is open (one of the app's, or a person's card), or a call fills the window (a group call's stage is
+    // A dialog is open, or a person's card that holds the focus, or a call fills the window (a group call's stage is
     // not marked modal): their keys are their own.
     function dialogOpen() {
-        return Array.from(document.querySelectorAll('.modal.active, [aria-modal="true"], .call-stage:not(.is-mini)'))
+        return Array.from(document.querySelectorAll('.modal.active, [aria-modal="true"], .person-card.is-pinned, '
+            + '.call-stage:not(.is-mini)'))
             .some((d) => !d.hidden && d.getClientRects().length > 0);
     }
 
@@ -112,7 +112,7 @@
         const box = root();
         if (!box) return;
         box.hidden = !on;
-        if (!on) { closeResults(); closeCard(false); openPhone(false); return; }
+        if (!on) { closeResults(); if (T.card) window.PersonCard.close(false); openPhone(false); return; }
         const words = T.people && T.channels ? 'Search people and channels'
             : (T.people ? 'Search people' : 'Search channels');
         input().placeholder = words;
@@ -316,7 +316,7 @@
     function choose(index) {
         const entry = T.items[index];
         if (!entry) return;
-        if (entry.kind === 'person') { openCard(entry.data); return; }
+        if (entry.kind === 'person') { openCard(entry); return; }
         openChannel(entry.data);
     }
 
@@ -350,94 +350,26 @@
 
     // ------------------------------------------------------------------ a person's card
 
-    // Only what the search answered, and whether the chat shows them online: nothing more is asked for.
-    function openCard(p) {
-        closeCard(false);
-        const modal = el('div', 'modal topsearch-card-modal');
-        modal.setAttribute('role', 'dialog');
-        modal.setAttribute('aria-modal', 'true');
-        const box = el('div', 'modal-content topsearch-card');
-        const close = button('topsearch-card-close', null, 'x');
-        close.setAttribute('aria-label', 'Close');
-        close.title = 'Close';
-        const head = el('div', 'topsearch-card-head');
-        if (window.People) head.appendChild(People.chip({ id: p.id, username: p.username, photo: p.photo }, { nameless: true }));
-        const who = el('div', 'topsearch-card-who');
-        const name = el('h3', 'topsearch-card-name', p.username);
-        name.id = 'topsearch-card-name';
-        modal.setAttribute('aria-labelledby', name.id);
-        who.appendChild(name);
-        const facts = [];
-        const presence = presenceWords(p);
-        if (presence) facts.push(presence);
-        if (p.contact) facts.push('Contact');
-        if (facts.length) who.appendChild(el('div', 'topsearch-card-sub', facts.join(' · ')));
-        head.appendChild(who);
-        const acts = el('div', 'topsearch-card-actions');
-        const message = button('btn btn-primary btn-sm', 'Message', 'message');
-        message.dataset.action = 'message';
-        message.addEventListener('click', () => act(p, 'message'));
-        acts.appendChild(message);
-        const calls = window.Chat && typeof window.Chat.callsOffered === 'function' && window.Chat.callsOffered();
-        if (calls) {
-            const call = button('btn btn-secondary btn-sm', 'Call', 'phone');
-            call.dataset.action = 'call';
-            call.addEventListener('click', () => act(p, 'call'));
-            acts.appendChild(call);
-        }
-        box.append(close, head, acts);
-        modal.appendChild(box);
-        document.body.appendChild(modal);
-        const back = document.activeElement;
-        // The page's own dialog handling may close it too (Escape pressed outside its buttons, or another dialog
-        // opening): it is closed then as by its own Close.
-        const watch = new MutationObserver(() => {
-            if (T.card && T.card.modal === modal && !modal.classList.contains('active')) closeCard(true);
-        });
-        T.card = { modal, back, watch };
-        close.addEventListener('click', () => closeCard(true));
-        modal.addEventListener('click', (e) => { if (e.target === modal) closeCard(true); });
-        modal.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCard(true); return; }
-            if (e.key !== 'Tab') return;
-            const parts = Array.from(box.querySelectorAll('button:not([disabled])'));
-            if (!parts.length) return;
-            const first = parts[0];
-            const last = parts[parts.length - 1];
-            if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-            else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-        });
-        modal.classList.add('active');
-        watch.observe(modal, { attributes: true, attributeFilter: ['class'] });
-        message.focus();
-    }
-
-    // The card closes; with ``refocus`` the cursor goes back to where it was (the box, with its list), and the list
-    // closes when it cannot.
-    function closeCard(refocus) {
-        const card = T.card;
-        if (!card) return;
-        T.card = null;
-        card.watch.disconnect();
-        card.modal.classList.remove('active');
-        card.modal.remove();
-        if (!refocus) return;
-        if (card.back && document.contains(card.back)) card.back.focus();
-        if (document.activeElement !== input()) closeResults();
-    }
-
-    async function act(p, what) {
-        const generation = T.generation;
-        closeCard(false);
-        closeResults();
-        input().value = '';
-        leaveBox();
-        try {
-            if (what === 'call') await window.Chat.callPerson(p.id, p.username);
-            else await window.Chat.messagePerson(p.id, p.username);
-        } catch (e) {
-            if (generation === T.generation) toast((e && e.message) || 'The conversation could not be opened.');
-        }
+    // The card every name opens (static/js/person-card.js), beside the result. The search found them, so a message, and
+    // a call where calls are on, are offered. Closed, it gives the focus back to the box and its list; the list closes
+    // when it cannot.
+    function openCard(entry) {
+        if (!window.PersonCard) return;
+        const p = entry.data;
+        T.card = window.PersonCard.open(
+            { id: p.id, username: p.username, photo: p.photo, contact: !!p.contact },
+            {
+                anchor: entry.node, back: input(), keyboard: true, can: ['message', 'call'],
+                onClose: () => {
+                    T.card = false;
+                    if (document.activeElement !== input()) closeResults();
+                },
+                onStart: () => {
+                    closeResults();
+                    input().value = '';
+                    leaveBox();
+                },
+            });
     }
 
     // ------------------------------------------------------------------ wiring
