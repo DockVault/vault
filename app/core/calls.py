@@ -123,6 +123,17 @@ class Ring(NamedTuple):
     ended: tuple = ()          # calls of that conversation found over, ended here (told and audited by the caller)
 
 
+class OtherPage(chat.ChatError):
+    """The person rung answered, and one of the two pages is from before calls were encrypted (``old``: "caller" or
+    "callee"). There can be no call between them, so ``call`` ended with that press: the request is refused, and what
+    it did is kept."""
+
+    def __init__(self, call, old: str):
+        super().__init__(409, call_keys.OLD_CALLER if old == "caller" else call_keys.OLD_PAGE)
+        self.call = call
+        self.old = old
+
+
 class Change(NamedTuple):
     """A call as it stands after a request, and whether it ended in that request (so its end is told and audited
     once)."""
@@ -381,11 +392,16 @@ def answer(db, me, call_id, device: str, media=None, key=None):
     answering is ringing someone else (their page hangs that up first), and while the caller is in another call that
     goes on: nobody is ever in two answered calls. Both people's turns are taken, so an answer to a call of each of
     them at the same moment waits for the other. In an encrypted call (``media``: as for ``start``) the tab answers
-    with its public ``key``, kept for the caller's page while the call goes on."""
+    with its public ``key``, kept for the caller's page while the call goes on. With one page of the two from before
+    the update the call ends (OtherPage)."""
     from app.core.models import ChatCall
     require(me)
     device = _device(device)
-    version = call_keys.page_version(media)
+    old = None
+    try:
+        version = call_keys.page_version(media)
+    except chat.ChatError:
+        version, old = None, "callee"
     key = call_keys.clean_key(key) if version is not None else None
     peek = db.get(ChatCall, _uuid(call_id))
     _my_turn(db, me.id, *([peek.caller_id] if peek is not None else []))
@@ -396,7 +412,12 @@ def answer(db, me, call_id, device: str, media=None, key=None):
     if call.state != RINGING:
         raise chat.ChatError(409, "This call was answered elsewhere or has ended." if call.state == ACTIVE
                              else "This call has ended.")
-    call_keys.same_kind(call.media, version)
+    if old is None and call.media != version:
+        old = "caller" if call.media is None else "callee"
+    if old is not None:
+        # Left ringing, the caller would wait for somebody who has already pressed Accept.
+        _finish(db, call, FAILED)
+        raise OtherPage(call, old)
     now = datetime.utcnow()
     for other in _live(db, user_ids=[me.id, call.caller_id]):
         if other.id == call.id or _over(other, now):
@@ -771,8 +792,9 @@ def relay_for(db, me, call_id) -> list:
 def nudge(user_id, call, event: str, *, actor=None, device=None, to_device=None, data=None, about_keys=None) -> None:
     """A call frame to ``user_id``'s own sessions: the call, what happened (``ring``, ``answered``, ``ended``,
     ``signal``), who did it, the tab it came from or is for, and for ``signal`` the cleaned setup message; in an
-    encrypted call also ``can_take`` and ``check`` (``about_keys``: what they say, and with ``answered``, to the
-    caller, the key of the tab that answered). Best-effort: never raises."""
+    encrypted call also ``can_take`` and ``check`` (``about_keys``: what they say, and to the caller, with
+    ``answered`` the key of the tab that answered and with ``ended`` whose page is too old). Best-effort: never
+    raises."""
     from app.core import socket_frames
     try:
         from app.api.api_server import _guarded_publish_many

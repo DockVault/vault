@@ -737,6 +737,19 @@ def test_a_page_from_before_the_update_is_told_to_reload_when_it_answers(two):  
     cp.ring(a, cid)
     cp.accept(b)
     expect(b.locator(".toast", has_text=OLD)).to_be_visible(timeout=10000)
+    _ended(a, "old-callee", f"{two.bob}'s page is from before the update. Ask them to reload it, then call again.")
+    assert not b.evaluate("() => window.Calls.inCall()")
+    _nothing_was_sent(a, b)
+
+
+def test_a_caller_whose_page_is_from_before_the_update_is_told_so_once_they_answer(two):  # noqa: F811
+    a, b, cid = two({"primitives": False}, None)
+    cp.ring(a, cid)
+    cp.accept(b)
+    expect(b.locator(".toast", has_text="The caller's page is from before the update. Ask them to reload it, "
+                                        "then to call again.")).to_be_visible(timeout=10000)
+    _ended(a, "old-caller", "This page is from before the update. Reload it, then call again.")
+    expect(a.locator("#call-ended-again")).to_have_count(0)              # it would only be refused again
     assert not b.evaluate("() => window.Calls.inCall()")
     _nothing_was_sent(a, b)
 

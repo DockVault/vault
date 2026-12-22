@@ -18,9 +18,10 @@ The socket carries these frames, and nothing else:
   happened (started, joined, left, ended, or a setup message), the acting account, the browser tabs, how many are
   in the call, and for a setup message that message as the server rebuilt it;
 - in an encrypted call, to the people in it only: the other side's public key with its answer, whether a browser rung
-  can take such a call, and for a group call each change to its numbered list, the sealed messages about its keys and
-  the steps of the check that nobody is in the middle (``about_keys``: app/core/call_keys.py, app/core/call_list.py),
-  each rebuilt by the server; never a secret, which only the browsers can open.
+  can take such a call, whose page is too old for one, and for a group call each change to its numbered list, the
+  sealed messages about its keys and the steps of the check that nobody is in the middle (``about_keys``:
+  app/core/call_keys.py, app/core/call_list.py), each rebuilt by the server; never a secret, which only the browsers
+  can open.
 
 Besides these, a socket that stayed open while its process's subscription was down is sent one CATCH_UP frame
 when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again

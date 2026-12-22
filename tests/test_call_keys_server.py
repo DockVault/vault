@@ -218,7 +218,7 @@ class Net:
         for channel, raw in self.got:
             for n, uid in self.ids.items():
                 frame = socket_frames.frame_for(socket_frames.Viewer(str(uid), False, False), channel, raw)
-                if frame and frame["event"]["call_event"] == event and who in (None, n):
+                if frame and frame["event"].get("call_event") == event and who in (None, n):
                     out.append((n, frame["event"].get("about_keys"), frame["event"].get("to_device")))
         return out
 
@@ -982,7 +982,6 @@ def two(net, monkeypatch):
 
 def test_the_answer_brings_the_callers_page_the_key_and_a_lost_one_is_read_again(two):
     assert two.start()["media"] == V1
-    assert refused(two.answer, media=None, k=None) == (409, ck.OLD_PAGE)
     assert refused(two.answer, k=None)[0] == 400
     two.answer()
     assert {f[0]: f[1] for f in two.net.frames("answered")} == {"ada": {"key": key("bob")}, "bob": None}
@@ -991,9 +990,19 @@ def test_the_answer_brings_the_callers_page_the_key_and_a_lost_one_is_read_again
     assert two.row().state == "ended" and two.row().callee_key is None
 
 
-def test_a_call_begun_by_an_old_page_is_answered_by_old_pages_only(two):
+@pytest.mark.parametrize("old, words", [("caller", ck.OLD_CALLER), ("callee", ck.OLD_PAGE)])
+def test_an_answer_between_an_old_page_and_a_new_one_ends_the_call_and_both_are_told(two, old, words):
+    two.start(**({"media": None} if old == "caller" else {}))
+    assert refused(two.answer, **({"media": None, "k": None} if old == "callee" else {})) == (409, words)
+    row = two.row()
+    assert (row.state, row.outcome, row.callee_device, row.callee_key) == ("ended", "failed", None, None)
+    assert {f[0]: f[1] for f in two.net.frames("ended")} == {"ada": {"old": old}, "bob": None}
+    assert not two.net.frames("answered")
+    assert two.start()["media"] == V1                                    # reloaded, and called again at once
+
+
+def test_old_pages_call_each_other_as_before(two):
     assert "media" not in two.start(media=None)
-    assert refused(two.answer) == (409, ck.OLD_CALL)
     two.answer(media=None, k=None)
     two.signal("ada", type="offer", sdp=SDP)                             # as before: no keys asked for
     assert refused(two.say, "ada", type="check", kind="begin")[0] == 409
@@ -1003,6 +1012,7 @@ def test_once_required_an_old_page_neither_starts_nor_answers(two, monkeypatch):
     two.start(media=None)
     monkeypatch.setattr(ck, "REQUIRED", True)
     assert refused(two.answer, media=None, k=None) == (409, ck.OLD_PAGE)
+    assert two.row().state == "ended"
     assert refused(two.start, media=None) == (409, ck.OLD_PAGE)
 
 

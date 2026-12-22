@@ -27,6 +27,7 @@ VERSION = 1
 REQUIRED = False
 
 OLD_PAGE = "This page is from before the update. Reload it, then call."
+OLD_CALLER = "The caller's page is from before the update. Ask them to reload it, then to call again."
 OLD_CALL = ("This call began before the vault was updated. Everyone in it needs to leave first. "
             "Then start a new one.")
 

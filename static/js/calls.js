@@ -1604,6 +1604,8 @@
         changed: (name) => `The connection to ${name} was changed on the way. Call again.`,
         worker: () => 'The call stopped on this device. Join again.',
         alarm: () => 'The call ended: something could have left this device without encryption. Call again.',
+        'old-callee': (name) => `${name}'s page is from before the update. Ask them to reload it, then call again.`,
+        'old-caller': () => 'This page is from before the update. Reload it, then call again.',
     };
 
     // A page that could take an encrypted call says at once whether this browser and its files can: the caller is told
@@ -1765,6 +1767,9 @@
         const call = C.call;
         if (!call || call.id !== ev.call_id) return;
         const by = String(ev.actor_id || '') !== me();
+        // They answered, and one of the two pages is from before the update.
+        const old = `old-${(ev.about_keys || {}).old}`;
+        if (call.role === 'caller' && WHY_ENDED[old]) { finish(old); return; }
         finish('ended');
         if (by && call.role === 'caller' && call.state !== 'connected') {
             const words = { declined: `${call.peer.username} declined the call.`, busy: `${call.peer.username} is in another call.`, missed: `${call.peer.username} did not answer.` };
@@ -2329,7 +2334,9 @@
                 b.addEventListener('click', () => { away(); if (fn) fn(); });
                 acts.appendChild(b);
             };
-            press('call-ended-again', 'Call again', () => start(call.conversationId, call.kind));
+            if (why !== 'old-caller') {
+                press('call-ended-again', 'Call again', () => start(call.conversationId, call.kind));
+            }
             press('call-ended-close', 'Close');
             t.appendChild(acts);
         }

@@ -854,11 +854,12 @@ CALL_ENDED_ACTION = "chat_call"
 CALL_CLOSED_ACTION = "chat_call_closed"     # ended by the server: its ring's time ran out, or its tabs went silent
 
 
-def _told_of_end(db, request, user, call, *, by_server: bool = False) -> None:
+def _told_of_end(db, request, user, call, *, by_server: bool = False, old=None) -> None:
     """After a call ended (and the transaction committed): the audit row, the line in the conversation for both
     people's pages, and the call's end to both people's tabs. ``by_server``: the call ended because its time ran out
     (its ring unanswered, its tabs silent), found by the server's own look or by a request that happened to look at
-    it; its row is the server's (no person, no address), as a group call's, never that of whoever looked."""
+    it; its row is the server's (no person, no address), as a group call's, never that of whoever looked. ``old``:
+    whose page is from before the update, where the call ended for that (calls.OtherPage); the caller's page says it."""
     summary = calls.summary(call)
     details = {"call_id": summary["id"], "kind": summary["kind"], "outcome": summary["outcome"],
                "seconds": summary["seconds"]}
@@ -869,7 +870,8 @@ def _told_of_end(db, request, user, call, *, by_server: bool = False) -> None:
     people = [call.caller_id, call.callee_id]
     chat.nudge(people, call.conversation_id, "message", actor=user.id, db=db)
     for uid in people:
-        calls.nudge(uid, call, "ended", actor=user.id)
+        calls.nudge(uid, call, "ended", actor=user.id,
+                    about_keys={"old": old} if old and uid == call.caller_id else None)
     declined = call.outcome == calls.DECLINED
     push_notices.after_call_end(call, push_notices.session_of(db, user) if declined else None)
 
@@ -1024,13 +1026,17 @@ def call_can_take(call_id: uuid.UUID, body: CallCanTake, current_user: User = De
 
 @router.post("/chat/calls/{call_id}/answer")
 def answer_call(call_id: uuid.UUID, body: CallDevice, current_user: User = Depends(get_current_user),
-                db: Session = Depends(get_db)):
+                db: Session = Depends(get_db), request: Request = None):
     """Answer in this tab. The caller's tab is told (with this tab's name, for the setup messages); the caller's
     other tabs and this person's other tabs stop ringing."""
     _call_ready(current_user)
     _charge(current_user, calls.CALL_LIMIT)
     try:
         call = calls.answer(db, current_user, call_id, body.device, body.media, body.key)
+    except calls.OtherPage as exc:
+        db.commit()
+        _told_of_end(db, request, current_user, exc.call, old=exc.old)
+        _raise(exc)
     except chat.ChatError as exc:
         db.rollback()
         _raise(exc)

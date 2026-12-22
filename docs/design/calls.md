@@ -688,7 +688,8 @@ with whatever is wanted and does not stand yet.
 
 **Which browsers.** Chrome and Edge from 141, Firefox from 142, Safari from 15.4; the page asks the browser itself for
 what it needs, not for its name (but for Firefox before 142, which could freeze a call). One without it places no call
-and offers no Accept, and says so on both sides. A page from before the update is told to reload.
+and offers no Accept, and says so on both sides. Between a page from before the update and a newer one there is no
+call: the press on Accept ends it on both sides, and each is told which of the two pages has to be reloaded.
 
 **What it says about itself** (`static/js/call_sign.js`). "Encrypted between the people in this call" only while the
 tracks go through the worker with a secret, and once this connection has been up: the other side has then taken this

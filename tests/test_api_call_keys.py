@@ -146,7 +146,6 @@ def test_the_keys_of_a_call_between_two(tabs):
     _ok(bob.c.post(f"{call}/can-take", json={"device": bob.device, "can": False}))
     [cannot] = ada.heard("call", "can_take", until=lambda f: True)
     assert cannot["about_keys"] == {"can": False}
-    assert bob.c.post(f"{call}/answer", json={"device": bob.device}).status_code == 409
     _ok(bob.c.post(f"{call}/answer", json={"device": bob.device, "media": V1, "key": bob.key}))
     [answered] = ada.heard("call", "answered", until=lambda f: True)
     assert answered["about_keys"] == {"key": bob.key}
