@@ -28,22 +28,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 STATIC = ROOT / "static"
 
 
-def _csp_for_html(scheme="http", headers=(), peer="198.51.100.20"):
+def _csp_for_html(scheme="http", headers=(), peer="198.51.100.20", path="/", kind="text/html"):
     from starlette.requests import Request
-    from starlette.responses import HTMLResponse
+    from starlette.responses import Response
     from app.api import api_server as A
 
     mw = A.SecurityHeadersMiddleware(app=None)
-    request = Request({"type": "http", "method": "GET", "path": "/", "raw_path": b"/", "query_string": b"",
+    request = Request({"type": "http", "method": "GET", "path": path, "raw_path": path.encode(), "query_string": b"",
                        "headers": [(b"host", b"vault.example"), *headers], "client": (peer, 5000),
                        "server": ("vault.example", 443 if scheme == "https" else 80), "scheme": scheme,
                        "root_path": ""})
 
     async def call_next(_request):
-        return HTMLResponse("<!doctype html><title>x</title>")
+        return Response("<!doctype html><title>x</title>", media_type=kind)
 
     response = run_coroutine(mw.dispatch(request, call_next))
-    return response.headers["Content-Security-Policy"]
+    return response.headers.get("Content-Security-Policy")
 
 
 @pytest.fixture

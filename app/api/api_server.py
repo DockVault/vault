@@ -1052,8 +1052,9 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
             csp_directives = [
                 "default-src 'self'",  # Only load resources from same origin
                 "script-src 'self'",  # Self-hosted scripts only (vendored under /static/js); NO inline scripts, no external CDN
-                # Workers only from the vault's own files: the one it starts is the download sink's service worker
-                # (/download-sw.js); none from a blob, a data address or another site (tests/test_csp_workers.py).
+                # Workers only from the vault's own files: the download sink's service worker (/download-sw.js) and the
+                # frame worker of a call; none from a blob, a data address or another site
+                # (tests/test_csp_workers.py).
                 "worker-src 'self'",
                 "style-src 'self' 'unsafe-inline'",  # Allow inline styles
                 "img-src 'self' data: blob:",  # Allow images from same origin, data URIs, blob
@@ -1078,6 +1079,11 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
         
         # Cache control for sensitive responses
         path = request.url.path
+
+        # The frame worker of a call holds the keys its sound and pictures are sealed with. A worker has a policy of
+        # its own: this one may load nothing and reach nobody, so nothing in it could send a key anywhere.
+        if path == '/static/js/call_frames.worker.js':
+            response.headers['Content-Security-Policy'] = "default-src 'none'"
         
         # The web app's scripts and styles: the browser keeps them and asks at every load whether they are still the
         # same, which their hash answers (app/core/page_files.py). Nothing between the browser and the vault keeps any.

@@ -1,0 +1,600 @@
+/**
+ * Encrypted calls: what a page needs around its connections, for calls between two (static/js/calls.js) and made so
+ * that group calls can use it too.
+ *
+ * The keys come from static/js/call_keys.js, the frames are sealed and opened by static/js/call_frames.worker.js. This
+ * file joins the two to the browser's connections, and holds the rules that must never bend in one place:
+ *
+ * - Nothing is sent before the worker is in the way. A connection is made with senders that carry nothing. Each sender
+ *   and receiver gets its transform at once, and Link.put, the one function that gives a sender a track, does so only
+ *   on a sender with that transform, and only once the worker has the connection's secret.
+ * - A connection has one line of sound, one of pictures and one of data, in this order. A session text with anything
+ *   else, another codec than Opus and VP8 included, is refused before the browser sees it (fits).
+ * - What arrives is played only once a frame of it opened, and is a camera or a screen by what its seal says.
+ * - Every two seconds the browser's count of what it sent is held against the worker's count of what it sealed, and the
+ *   worker is asked for a sign of life. If the browser sent more, or the worker is silent twice, every track comes off
+ *   and the call ends.
+ *
+ * mode() says which kind of call this page makes:
+ *   'sealed'  with keys of its own, and only so: such a page never makes or takes another kind
+ *   'cannot'  this browser has no way to put a worker in front of what it sends: no call, and the page says why
+ *   'plain'   the page was given no primitives (see primitives()): calls go on as before, and are not called encrypted
+ *             between the people. This goes away in the change that loads them, together with call_keys.REQUIRED.
+ */
+(function () {
+    'use strict';
+
+    const VERSION = 1;                                              // of the calls' encryption, said to the vault
+    const WORKER = '/static/js/call_frames.worker.js';
+    const WRITTEN_FOR = Object.freeze({ format: 1, messages: 1 });  // of the worker's file
+
+    // How often the counts are compared and the worker is asked for a sign of life, and how long its answer may take.
+    // Two answers missed end the call: the tracks are off within six seconds of the worker's last sign.
+    const BEAT_MS = 2000;
+    const ANSWER_MS = 1500;
+    const MISSED_AT_MOST = 2;
+    // Firefox counts a picture as sent when it was made, a moment before the worker has it. So numbers that do not fit
+    // are looked at again this many times: a picture on its way fits soon, one that went past the worker never does.
+    const LOOKS = 8;
+    const LOOK_MS = 150;
+    // A timer this late was held up by a page that slept, and says nothing about the worker.
+    const LATE_MS = 1000;
+    // The first answer waits for the file, over whatever network there is.
+    const TRY_MS = 8000;
+
+    // A check whose other pages do not answer in this time is over, without a number.
+    const CHECK_MS = 10000;
+    // Steps kept of a round that this page has not heard of yet.
+    const EARLY_AT_MOST = 100;
+
+    const UNSUPPORTED = "This browser can't make encrypted calls. Use Chrome or Edge 141, Firefox 142 or Safari 15.4, "
+        + 'or newer. You can still chat here.';
+    const OLD_PAGE = 'This page is from before the update. Reload it, then call.';
+    const NO_FILE = 'Calls cannot start: a file is missing. Tell your administrator.';
+
+    /** The one place where the page asks for the cryptography its keys need: the object that static/js/call_keys.js
+     *  describes at its top, or nothing. Whoever brings it sets window.CallPrimitives; its functions may load what they
+     *  need when they are first called. */
+    function primitives() {
+        return window.CallPrimitives || null;
+    }
+
+    /** Asked of the browser's own types: where a transform is not supported, setting one is taken without a word. */
+    function browserCan() {
+        const has = (type, name) => typeof type === 'function' && name in type.prototype;
+        // Firefox has it since 117, and could freeze a call before 142.
+        const firefox = (navigator.userAgent || '').match(/\bFirefox\/(\d+)/);
+        return typeof window.RTCRtpScriptTransform === 'function' && typeof window.Worker === 'function'
+            && has(window.RTCRtpSender, 'transform') && has(window.RTCRtpReceiver, 'transform')
+            && has(window.RTCRtpTransceiver, 'setCodecPreferences') && has(window.RTCCertificate, 'getFingerprints')
+            && typeof window.RTCPeerConnection.generateCertificate === 'function'
+            && !(firefox && Number(firefox[1]) < 142);
+    }
+
+    function mode() {
+        if (!primitives()) return 'plain';
+        return browserCan() ? 'sealed' : 'cannot';
+    }
+
+    /** Why no encrypted call can be made here, in words for the person. */
+    class CannotCall extends Error {}
+
+    // ---------------------------------------------------------------- session texts
+
+    const CODECS = Object.freeze({ audio: ['opus'], video: ['vp8', 'rtx'] });
+
+    /** The parts of a session text, one for each of its m lines: [{ kind, media, lines }]. Null for a text that a
+     *  browser might cut into lines in another way. */
+    function partsOf(sdp) {
+        if (typeof sdp !== 'string' || /\r(?!\n)|[\0\u2028\u2029]/.test(sdp)) return null;
+        const parts = [];
+        for (const line of sdp.split(/\r?\n/)) {
+            if (/^\s*m\s*=/i.test(line)) parts.push({ kind: line.slice(2).split(' ')[0], media: line, lines: [] });
+            else if (parts.length) parts[parts.length - 1].lines.push(line);
+        }
+        return parts;
+    }
+
+    /** Whether a part lists only codecs a call uses, each by its name: a number without one has a meaning of its
+     *  own. */
+    function codecsFit({ kind, media, lines }) {
+        const listed = media.split(' ').slice(3);
+        const named = lines.map((line) => line.match(/^a=rtpmap:(\d+) ([^/\s]+)\//)).filter(Boolean);
+        return listed.length > 0 && listed.every((number) => named.some((one) => one[1] === number))
+            && named.every((one) => CODECS[kind].includes(one[2].toLowerCase()));
+    }
+
+    /** Whether a session text says what a call has and no more: one line of sound, one of pictures, one of data, in
+     *  this order, and each picture sent once. */
+    function fits(sdp) {
+        const parts = partsOf(sdp);
+        return !!parts && parts.map((p) => p.kind).join() === 'audio,video,application'
+            && parts.every((p) => p.kind === 'application' || codecsFit(p))
+            && !parts.some((p) => p.lines.some((line) => /^a=(simulcast|rid):/i.test(line)));
+    }
+
+    /** The other side's text, asking for sound in frames of one size: the parameters of a text say what its writer
+     *  likes to receive. Some browsers make them so; for the others the worker fills the frames up. */
+    function evenSound(sdp) {
+        const sound = (partsOf(sdp) || []).find((p) => p.kind === 'audio');
+        const map = sound && sound.lines.map((l) => l.match(/^a=rtpmap:(\d+) opus\//i)).find(Boolean);
+        if (!map) return sdp;
+        const own = `a=fmtp:${map[1]} `;
+        const kept = (sound.lines.find((l) => l.startsWith(own)) || own).slice(own.length).split(';')
+            .map((one) => one.trim())
+            .filter((one) => one && !/^(cbr|maxaveragebitrate|usedtx)=/i.test(one));
+        const said = own + kept.concat('cbr=1', 'maxaveragebitrate=32000').join(';');
+        return sdp.split('\n').filter((l) => !l.startsWith(own))
+            .flatMap((l) => (l.trimEnd() === map.input ? [l, said + (l.endsWith('\r') ? '\r' : '')] : [l]))
+            .join('\n');
+    }
+
+    /** Whether the browser's own description of the connection still says frames of one size. */
+    function saysEven(pc) {
+        const said = pc.currentRemoteDescription || pc.remoteDescription;
+        const sound = ((said && partsOf(said.sdp)) || []).find((p) => p.kind === 'audio');
+        return !!sound && sound.lines.some((l) => /^a=fmtp:\d+ (.*;)?\s*cbr=1\s*(;|$)/i.test(l));
+    }
+
+    /** Only the codecs of a call are offered and agreed to. */
+    function preferCodecs(transceiver, kind) {
+        const can = RTCRtpReceiver.getCapabilities(kind);
+        transceiver.setCodecPreferences(((can && can.codecs) || [])
+            .filter((c) => CODECS[kind].includes(c.mimeType.split('/')[1].toLowerCase())));
+    }
+
+    // ---------------------------------------------------------------- the worker
+
+    /** The worker of one call, and the answers it owes. */
+    class Frames {
+        constructor(on) {
+            this.on = on;
+            this.open = new Map();      // id of a message without an answer yet -> what takes the answer
+            this.count = 0;
+            this.stopped = false;
+            this.worker = new Worker(WORKER);
+            this.worker.onmessage = ({ data }) => {
+                if (!data || this.stopped) return;
+                if (data.op !== 'answer') { this.on.said(data); return; }
+                const take = this.open.get(data.id);
+                this.open.delete(data.id);
+                if (take) take(data);
+            };
+            // It did not load, or something in it broke: nothing it says counts any more.
+            this.worker.onerror = (e) => {
+                if (e && e.preventDefault) e.preventDefault();
+                if (!this.stopped) this.on.broke();
+            };
+        }
+
+        /** The worker's answer; null when none came in this time or the worker is gone. */
+        tell(message, ms = ANSWER_MS, move = []) {
+            if (this.stopped) return Promise.resolve(null);
+            return new Promise((done) => {
+                const id = ++this.count;
+                let timer = null;
+                const wait = (again) => {
+                    const from = performance.now();
+                    timer = setTimeout(() => {
+                        // The page slept: the answer may be waiting behind this timer.
+                        if (!again && performance.now() - from > ms + LATE_MS) { wait(true); return; }
+                        this.open.delete(id);
+                        done(null);
+                    }, ms);
+                };
+                this.open.set(id, (answer) => { clearTimeout(timer); done(answer); });
+                wait(false);
+                this.worker.postMessage({ ...message, id }, move);
+            });
+        }
+
+        stop() {
+            if (this.stopped) return;
+            this.stopped = true;
+            this.worker.terminate();
+            const open = Array.from(this.open.values());
+            this.open.clear();
+            open.forEach((take) => take(null));
+        }
+    }
+
+    // ---------------------------------------------------------------- one connection
+
+    let links = 0;
+
+    /** One direct connection to one other tab, whose sound and pictures go through the call's worker. */
+    class Link {
+        constructor(seal, pc) {
+            this.seal = seal;
+            this.pc = pc;
+            links += 1;
+            this.line = `line ${links}`;
+            this.carried = new Map();       // 'audio' and 'video' -> what carries it
+            this.wants = {};                // the same -> { track, source } as the page wants it sent
+            this.peer = null;               // the other tab's key name
+            this.has = false;               // whether the worker has this connection's secret
+            this.flows = false;             // whether tracks may go on
+            this.over = false;
+            this.turns = Promise.resolve();
+            this.heard = { opened: 0, dropped: 0, bad: 0 };
+        }
+
+        stream(kind, side) { return `${this.line} ${side} ${kind}`; }
+
+        /** Puts the worker on both directions of every line the connection has. False when these are not one of sound
+         *  and one of pictures, or not the ones from before: then nothing may go over this connection. */
+        async carry() {
+            const all = this.pc.getTransceivers();
+            const kinds = all.map((t) => t.receiver.track.kind);
+            if (this.over || all.length !== 2 || kinds.join() !== 'audio,video') return false;
+            const waits = [];
+            for (const [i, kind] of kinds.entries()) {
+                const transceiver = all[i];
+                const { sender, receiver } = transceiver;
+                const had = this.carried.get(kind);
+                if (had) {
+                    if (had.transceiver !== transceiver || !this.through(had)) return false;
+                    continue;
+                }
+                if (sender.track) return false;
+                const { worker } = this.seal.frames;
+                const out = new RTCRtpScriptTransform(worker, { stream: this.stream(kind, 'send') });
+                const into = new RTCRtpScriptTransform(worker, { stream: this.stream(kind, 'receive') });
+                sender.transform = out;
+                receiver.transform = into;
+                preferCodecs(transceiver, kind);
+                this.carried.set(kind, { transceiver, out, into, now: null, source: null });
+                waits.push(this.sends(kind, null), this.receives(kind));
+            }
+            return (await Promise.all(waits)).every(Boolean) && !this.over;
+        }
+
+        through({ transceiver, out, into }) {
+            return transceiver.sender.transform === out && transceiver.receiver.transform === into;
+        }
+
+        async told(message, move) {
+            const answer = await this.seal.frames.tell(message, ANSWER_MS, move);
+            return !!answer && answer.ok;
+        }
+
+        sends(kind, source) {
+            return this.told({
+                op: 'stream', stream: this.stream(kind, 'send'), side: 'send', media: kind, line: this.line, source,
+                even: kind === 'audio' && saysEven(this.pc),
+            });
+        }
+
+        receives(kind) {
+            return this.told({
+                op: 'stream', stream: this.stream(kind, 'receive'), side: 'receive', media: kind,
+                line: this.peer ? this.line : null, from: this.peer,
+            });
+        }
+
+        /** The secret of this connection, and the name of the tab it is shared with. False when the worker did not
+         *  take it. */
+        async unlock(secret, peer) {
+            this.peer = peer;
+            const told = await Promise.all(Array.from(this.carried.keys(), (kind) => this.receives(kind)));
+            this.has = await this.told({
+                op: 'secret', kind: 'direct', line: this.line, secret, me: this.seal.tab.name, peer,
+            }, [secret.buffer]) && told.every(Boolean) && !this.over;
+            return this.has;
+        }
+
+        /** Both texts stand and the worker has the secret: what the page wants sent is sent from here on. */
+        async flow() {
+            if (!this.has || this.over) return;
+            this.flows = true;
+            await Promise.all(Object.keys(this.wants).map((kind) => this.settle(kind)));
+        }
+
+        /** What is sent on this line from now on: a track and what it shows ('microphone', 'camera', 'screen'), or
+         *  null. The only way a track gets on a sender of an encrypted call. */
+        put(kind, track, source) {
+            this.wants[kind] = { track: track || null, source: track ? source : null };
+            return this.settle(kind);
+        }
+
+        settle(kind) {
+            const done = this.turns.then(async () => {
+                const want = this.wants[kind];
+                const it = this.carried.get(kind);
+                if (!this.flows || this.over || !it || !want || it.now === want) return;
+                const { sender } = it.transceiver;
+                if (!this.through(it)) { this.seal.trouble('alarm'); return; }
+                // Another source has another key: until the worker knows of it, nothing leaves.
+                if (it.source !== want.source) {
+                    if (!await this.sends(kind, null)) return;
+                    it.source = null;
+                }
+                if (this.over) return;
+                await sender.replaceTrack(want.track);
+                if (this.over) { sender.replaceTrack(null).catch(() => {}); return; }
+                it.now = want;
+                if (want.source && await this.sends(kind, want.source)) it.source = want.source;
+            });
+            this.turns = done.catch(() => {});
+            return done;
+        }
+
+        /** The connection's texts changed: the sound may be told to be of another evenness. */
+        renewed() {
+            const it = this.carried.get('audio');
+            return it && it.source ? this.sends('audio', it.source) : Promise.resolve(true);
+        }
+
+        /** Whether what the browser agreed to is what a call uses. A browser that does not say is not judged. */
+        agreed() {
+            const codecsOf = (end) => {
+                try { return end.getParameters().codecs || []; } catch (_) { return []; }
+            };
+            return Array.from(this.carried).every(([kind, { transceiver }]) => (
+                [transceiver.sender, transceiver.receiver].flatMap(codecsOf)
+                    .every((c) => CODECS[kind].includes(String(c.mimeType).split('/').pop().toLowerCase()))));
+        }
+
+        /** What the browser says it sent: the bytes of the sound without what was sent again, and the pictures. */
+        async sent() {
+            const out = { bytes: 0, pictures: 0 };
+            let report = null;
+            try { report = await this.pc.getStats(); } catch (_) { return out; }
+            report.forEach((s) => {
+                if (s.type !== 'outbound-rtp') return;
+                if (s.kind === 'audio') out.bytes += (s.bytesSent || 0) - (s.retransmittedBytesSent || 0);
+                else if (s.kind === 'video') out.pictures += s.framesSent || 0;
+            });
+            return out;
+        }
+
+        /** Whether the browser sent more than the worker let out. ``sent`` was read before ``streams``. */
+        leaks(sent, streams) {
+            const sound = streams[this.stream('audio', 'send')];
+            const picture = streams[this.stream('video', 'send')];
+            // A browser counts a picture as sent before the worker drops it.
+            const seen = picture ? Object.values(picture.dropped).reduce((sum, n) => sum + n, picture.sealed) : 0;
+            return sent.bytes > (sound ? sound.bytes : 0) || sent.pictures > seen;
+        }
+
+        /** How many readings in a row sound came of which nothing opened. */
+        deaf(streams) {
+            const sound = streams[this.stream('audio', 'receive')];
+            if (!sound || !this.has) return 0;
+            const dropped = Object.entries(sound.dropped)
+                .reduce((sum, [why, n]) => (['empty', 'repeat', 'old'].includes(why) ? sum : sum + n), 0);
+            const was = this.heard;
+            const bad = sound.opened === was.opened && dropped > was.dropped;
+            this.heard = { opened: sound.opened, dropped, bad: bad ? was.bad + 1 : 0 };
+            return this.heard.bad;
+        }
+
+        /** Nothing more goes out on this connection, whether or not the worker still answers. */
+        quiet() {
+            this.over = true;
+            for (const { transceiver } of this.carried.values()) {
+                try { transceiver.sender.replaceTrack(null).catch(() => {}); } catch (_) { /* closed */ }
+            }
+        }
+
+        /** This connection is replaced by another one, in the same call. */
+        close() {
+            this.quiet();
+            this.seal.links.delete(this);
+            const { frames } = this.seal;
+            frames.tell({ op: 'forget', line: this.line });
+            for (const kind of this.carried.keys()) {
+                for (const side of ['send', 'receive']) frames.tell({ op: 'forget', stream: this.stream(kind, side) });
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- one call
+
+    /** What this tab has for one encrypted call: its worker, its key pair, its connections. ``on`` is the call's:
+     *  opened(link, kind, source) as a stream opens or changes what it shows, deaf(link, times) with each reading, and
+     *  trouble(why) with 'worker' or 'alarm': the tracks are off already, the call must end. */
+    class Seal {
+        /** With the worker loaded and tried. Throws CannotCall, with the words for the person, when it is no use. */
+        static async make(on) {
+            if (typeof CallKeys !== 'object') throw new CannotCall(NO_FILE);
+            const seal = new Seal();
+            Object.assign(seal, { on: on || {}, links: new Set(), tab: null, over: false, missed: 0, timer: null });
+            let broke = null;
+            const broken = new Promise((done) => { broke = () => done(null); });
+            seal.frames = new Frames({
+                said: (message) => seal.said(message),
+                broke: () => { broke(); if (seal.timer) seal.trouble('worker'); },
+            });
+            const answer = await Promise.race([seal.frames.tell({ op: 'try', ...WRITTEN_FOR }, TRY_MS), broken]);
+            const ours = answer && Object.keys(WRITTEN_FOR).every((what) => answer[what] === WRITTEN_FOR[what]);
+            if (!answer || !answer.ok || !ours) {
+                seal.frames.stop();
+                throw new CannotCall(answer && !ours ? OLD_PAGE : NO_FILE);
+            }
+            seal.timer = setInterval(() => { seal.beat(); }, BEAT_MS);
+            return seal;
+        }
+
+        /** This tab's key pair for this call; null when the call was over meanwhile. */
+        async join(call) {
+            const tab = await CallKeys.join(primitives(), call);
+            if (this.over) { tab.leave(); return null; }
+            this.tab = tab;
+            return tab;
+        }
+
+        /** A certificate for one connection, and its fingerprint as the keys take it. */
+        async certificate() {
+            const certificate = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
+            const fingerprint = certificate.getFingerprints()
+                .map((f) => CallKeys.fingerprintOf(`${f.algorithm} ${f.value}`)).find(Boolean);
+            if (!fingerprint) throw new Error('a certificate without a fingerprint');
+            return { certificate, fingerprint };
+        }
+
+        link(pc) {
+            const link = new Link(this, pc);
+            this.links.add(link);
+            return link;
+        }
+
+        said(message) {
+            if (message.op !== 'opened' || !this.on.opened) return;
+            for (const link of this.links) {
+                for (const kind of link.carried.keys()) {
+                    if (message.stream === link.stream(kind, 'receive')) this.on.opened(link, kind, message.source);
+                }
+            }
+        }
+
+        async beat() {
+            if (this.over || this.beating) return;
+            this.beating = true;
+            try {
+                // The browser's numbers first: what goes out in between is then on the worker's side.
+                const all = await Promise.all(Array.from(this.links, async (link) => [link, await link.sent()]));
+                const answer = await this.frames.tell({ op: 'alive' });
+                if (this.over) return;
+                const alive = !!answer && answer.ok;
+                this.missed = alive ? 0 : this.missed + 1;
+                if (this.missed >= MISSED_AT_MOST) { this.trouble('worker'); return; }
+                if (!alive) return;
+                for (const [link, sent] of all) {
+                    if (link.over) continue;
+                    if (link.leaks(sent, answer.streams) && await this.leaking(link)) { this.trouble('alarm'); return; }
+                    const times = link.deaf(answer.streams);
+                    if (this.on.deaf) this.on.deaf(link, times);
+                }
+            } finally {
+                this.beating = false;
+            }
+        }
+
+        /** Whether the numbers still do not fit at every one of these looks. */
+        async leaking(link) {
+            for (let n = 0; n < LOOKS; n += 1) {
+                await new Promise((go) => { setTimeout(go, LOOK_MS); });
+                const sent = await link.sent();
+                const answer = await this.frames.tell({ op: 'alive' });
+                // A worker that says nothing is the next beat's matter.
+                if (this.over || link.over || !answer || !answer.ok || !link.leaks(sent, answer.streams)) return false;
+            }
+            return true;
+        }
+
+        trouble(why) {
+            if (this.over) return;
+            this.links.forEach((link) => link.quiet());
+            if (this.on.trouble) this.on.trouble(why);
+        }
+
+        /** The call is over for this tab: nothing goes out, and the keys are dropped. */
+        end() {
+            if (this.over) return;
+            this.over = true;
+            clearInterval(this.timer);
+            this.links.forEach((link) => link.quiet());
+            this.frames.stop();
+            if (this.tab) this.tab.leave().catch(() => {});
+        }
+    }
+
+    /** Whether an encrypted call can be taken in this window now: null, or why not. A worker is tried and let go. */
+    async function whyNot() {
+        if (mode() === 'cannot') return UNSUPPORTED;
+        try {
+            (await Seal.make()).end();
+            return null;
+        } catch (e) {
+            return e instanceof CannotCall ? e.message : NO_FILE;
+        }
+    }
+
+    // ---------------------------------------------------------------- the check
+
+    /** The rounds of the check in one call, over whatever carries its messages. ``send`` takes the fields of a step,
+     *  ``changed`` is called when there is something new to show and reads ``view``:
+     *  { round, is: 'waiting' | 'numbers' | 'failed', codes, at (when the numbers came), people, why }, null before
+     *  the first round. why: 'no-answer', 'did-not-fit' or 'over'. */
+    class Rounds {
+        constructor(tab, send, changed) {
+            Object.assign(this, { tab, send, changed, view: null, check: null, newest: 0, early: [], over: false });
+            this.turns = Promise.resolve();
+        }
+
+        /** The number of the last round that is over for this page, 0 when there is none: a press that begins a new one
+         *  says so, for the vault joins a press to a round that still runs. */
+        get past() { return this.view && this.view.is !== 'waiting' ? this.view.round : 0; }
+
+        turn(step) {
+            this.turns = this.turns.then(() => (this.over ? null : step())).catch(() => this.fail('did-not-fit'));
+            return this.turns;
+        }
+
+        /** The vault began a round with these people, [{ person, shown, name }], as this page shows them. */
+        begin(round, people) {
+            return this.turn(async () => {
+                if (!Number.isSafeInteger(round) || round <= this.newest) return;
+                this.newest = round;
+                clearTimeout(this.timer);
+                this.check = null;
+                this.view = { round, is: 'waiting', codes: null, at: 0, people, why: null };
+                this.changed();
+                const listed = await this.tab.checks.listed(people);
+                const check = listed.result === 'refused' ? null : await this.tab.checks.begin(round);
+                if (!check) { this.fail(listed.result === 'refused' ? 'did-not-fit' : 'over'); return; }
+                this.check = check;
+                this.timer = setTimeout(() => this.turn(() => {
+                    if (this.check !== check || this.view.is !== 'waiting') return;
+                    check.stop();
+                    this.fail('no-answer');
+                }), CHECK_MS);
+                this.send({ kind: 'promise', round, promise: check.promise });
+                for (const { from, data } of this.early.splice(0)) await this.take(from, data);
+            });
+        }
+
+        /** Somebody's promise or value, by the name of their tab. */
+        heard(from, data) {
+            return this.turn(async () => {
+                if (data.round <= this.newest) await this.take(from, data);
+                else if (this.early.length < EARLY_AT_MOST) this.early.push({ from, data });
+            });
+        }
+
+        async take(from, data) {
+            if (!this.check || data.round !== this.newest || this.view.is !== 'waiting') return;
+            const end = data.kind === 'promise' ? await this.check.promised(from, data.promise)
+                : await this.check.showed(from, data.value);
+            if (end.result === 'refused') {
+                // Something malformed is as if it had never come; anything else ended the round.
+                if (end.why !== 'malformed') this.fail('did-not-fit');
+                return;
+            }
+            if (end.value) this.send({ kind: 'value', round: this.newest, value: end.value });
+            if (!end.codes) return;
+            clearTimeout(this.timer);
+            Object.assign(this.view, { is: 'numbers', codes: end.codes, at: performance.now() });
+            this.changed();
+        }
+
+        fail(why) {
+            clearTimeout(this.timer);
+            this.check = null;
+            if (this.over || !this.view) return;
+            Object.assign(this.view, { is: 'failed', codes: null, why });
+            this.changed();
+        }
+
+        close() {
+            this.over = true;
+            clearTimeout(this.timer);
+        }
+    }
+
+    window.CallCrypto = Object.freeze({
+        VERSION, UNSUPPORTED, OLD_PAGE, NO_FILE, CannotCall, mode, primitives, whyNot, fits, evenSound, saysEven,
+        Seal, Rounds,
+    });
+})();
