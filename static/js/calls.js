@@ -319,7 +319,7 @@
             quality: null, offerSent: false,
             // The connection lost and made again (watchLink): whether it is lost now and since when, the number of
             // the last offer to connect anew, when one last went or came (or was asked for: ``asked``).
-            reconnecting: false, lostAt: 0, link: null, tries: 0, offeredAt: 0, asked: false,
+            reconnecting: false, lostAt: 0, link: null, tries: 0, replaced: 0, offeredAt: 0, asked: false,
             // The connection made anew (renew): the number of the first offer of the one in use, and of the other
             // side's last offer with its certificate, by which a new connection of theirs is known.
             madeWith: 0, heard: 0, theirs: '', renewNext: false, toldEnded: null, toldAt: -Infinity,
@@ -1282,8 +1282,9 @@
         const { certificate, fingerprint } = await call.seal.certificate();
         const { pc, dc } = makePeer(call, certificate);
         // ``mine`` and ``theirs``: the number each side gave this connection. ``held``: candidates that wait.
+        // ``asks``: this side's offers whose answer has not come yet.
         return Object.assign(call.seal.link(pc),
-            { dc, fingerprint, mine: 0, theirs: 0, tried: 0, said: false, held: [] });
+            { dc, fingerprint, mine: 0, theirs: 0, tried: 0, asks: 0, said: false, held: [] });
     }
 
     // The caller's side of a new connection: one line of sound and one of pictures, both empty, with the worker on.
@@ -1310,6 +1311,7 @@
         const old = call.wire;
         Object.assign(call, { wire, pc: wire.pc, dc: wire.dc, shows: {} });
         if (old) {
+            call.replaced += old.asks;
             dropWire(old);
             call.remote.getTracks().forEach((t) => call.remote.removeTrack(t));
             if (call.speech) { call.speech.stop(); call.speech = null; }
@@ -1402,6 +1404,7 @@
         const half = call.pair.again();
         if (!half || half.number !== wire.mine) return;
         call.offeredAt = performance.now();
+        wire.asks += 1;
         sendSignal(call, {
             type: 'offer', sdp: ownText(wire), gen: half.number, key: call.seal.tab.publicKey, half: half.half, ...said,
         });
@@ -1438,6 +1441,7 @@
             return;
         }
         useWire(call, wire);
+        accepted(call);             // a new offer has its own time for something right to come
         await firstLines(call, wire);
         await offerHalf(call);
         await offerSealed(call, false);
@@ -1521,6 +1525,9 @@
         const heard = await call.pair.answered({ number: data.gen, half: data.half, sdp: data.sdp });
         if (C.call !== call || heard.result === 'old') return;
         if (heard.result === 'refused') {
+            // On a slow network the answer to an offer comes after this side began anew, and fits no more: nobody
+            // changed anything. One is left alone for each offer replaced before its answer came.
+            if (['not opened', 'number'].includes(heard.why) && call.replaced > 0) { call.replaced -= 1; return; }
             // Another answer to what was offered once: the other side has begun anew, and this secret is not theirs.
             // The keys module says whether it is time for a new connection.
             if (heard.why !== 'answered') refused(call, wire);
@@ -1528,6 +1535,8 @@
             return;
         }
         accepted(call);
+        wire.asks = Math.max(0, wire.asks - 1);
+        if (heard.result === 'new') call.replaced = 0;
         wire.theirs = data.gen;
         if (heard.secret && !await wire.unlock(heard.secret, call.pair.name)) { stopFor(call, 'worker'); return; }
         // An answer to an offer replaced since is left: its addresses do not fit the one that stands.

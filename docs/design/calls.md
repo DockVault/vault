@@ -665,7 +665,8 @@ so one put in on the way opens nothing. A connection has a certificate and a num
 same connection goes on with the same keys, the same half is sent again, and the counters go on. When what arrives does
 not open for four seconds, or the browser says that the connection's own encryption has ended (Firefox does so after
 another network when Chromium called it), or the other side answers one offer twice, the caller begins a new connection
-with new keys, at most five times in a row.
+with new keys, at most five times in a row. An answer to an offer that was replaced meanwhile may still come on a slow
+network and fits no more: one for each such offer is left alone, and is not said to be a change on the way.
 
 **When something is wrong**, the tracks come off first, then the call ends, and the page says why until it is closed:
 

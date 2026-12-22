@@ -421,6 +421,73 @@ def test_the_sound_comes_back_on_another_network(two):  # noqa: F811
     assert _of_the_page(two.errors) == [], two.errors
 
 
+# The browser says that the connection's own encryption has ended.
+CONNECTION_ENDS = """() => {
+    const { pc } = window.Calls._state.call;
+    Object.defineProperty(pc, 'connectionState', { configurable: true, get: () => 'failed' });
+    pc.getSenders = () => [{ transport: { state: 'failed' }, track: null }];
+    pc.onconnectionstatechange();
+}"""
+
+# The vault keeps each answer back until the test lets it go.
+ANSWERS_HELD = """(e) => {
+    if (!e.signal || e.signal.type !== 'answer') return true;
+    (window.__held = window.__held || []).push(e);
+    return false;
+}"""
+
+
+def _late(page, times=1):
+    """The first answer held back comes now."""
+    page.evaluate("""(times) => {
+        const kept = window.__meddle;
+        window.__meddle = null;
+        for (let n = 0; n < times; n += 1) {
+            window.dispatchEvent(new CustomEvent('dockvault:call', { detail: structuredClone(window.__held[0]) }));
+        }
+        window.__meddle = kept;
+    }""", times)
+
+
+def _begins_anew_before_the_answer(a, before):
+    """ada's page has made an offer whose answer is held back, and then a new connection. ``before`` is that offer: for
+    another connection, or for new addresses of the one there was."""
+    cp.meddle(a, ANSWERS_HELD)
+    line = a.evaluate(WIRE)["line"]
+    ends = [CONNECTION_ENDS] if before == "network" else [CONNECTION_ENDS] * 2
+    if before == "network":
+        a.evaluate("() => window.dispatchEvent(new Event('online'))")
+        a.wait_for_function("() => (window.__held || []).length > 0", timeout=15000)
+    for end in ends:
+        a.evaluate(end)
+        a.wait_for_function("(was) => window.Calls._state.call.wire.line !== was", arg=line, timeout=15000)
+        line = a.evaluate("() => window.Calls._state.call.wire.line")
+        a.wait_for_function("() => (window.__held || []).length > 0", timeout=15000)
+
+
+@pytest.mark.parametrize("before", ["connection", "network"])
+def test_a_late_answer_to_an_offer_of_before_is_nobodys_doing(two, before):  # noqa: F811
+    a, b, cid = two()
+    _call(a, b, cid)
+    _begins_anew_before_the_answer(a, before)
+    _late(a)
+    # Longer than something right may take to come after a change on the way.
+    a.wait_for_timeout(6500)
+    expect(a.locator(STAGE)).to_be_visible()
+    cp.meddle(a, "() => true")
+    _sound_is_back(a, b, within=30)
+    for page in (a, b):
+        cp.encrypted(page)
+
+
+def test_more_answers_that_do_not_fit_than_offers_were_replaced_end_the_call(two):  # noqa: F811
+    a, b, cid = two()
+    _call(a, b, cid)
+    _begins_anew_before_the_answer(a, "connection")
+    _late(a, 20)
+    _ended(a, "changed", CHANGED.format(two.bob), timeout=20000)
+
+
 @pytest.mark.parametrize("who", ["caller", "callee"])
 def test_a_connection_that_ends_while_it_is_read_is_replaced(two, who):  # noqa: F811
     """The browser says that the connection's own encryption has ended, and never answers what was asked of that
@@ -431,12 +498,7 @@ def test_a_connection_that_ends_while_it_is_read_is_replaced(two, who):  # noqa:
     before = page.evaluate(WIRE)
     page.evaluate("() => { window.Calls._state.call.pc.getStats = () => new Promise(() => {}); }")
     page.wait_for_timeout(1000)
-    page.evaluate("""() => {
-        const { pc } = window.Calls._state.call;
-        Object.defineProperty(pc, 'connectionState', { configurable: true, get: () => 'failed' });
-        pc.getSenders = () => [{ transport: { state: 'failed' }, track: null }];
-        pc.onconnectionstatechange();
-    }""")
+    page.evaluate(CONNECTION_ENDS)
     _sound_is_back(a, b)
     now = page.evaluate(WIRE)
     assert all(now[k] != before[k] for k in ("line", "mine", "theirs", "fingerprint")), (before, now)
