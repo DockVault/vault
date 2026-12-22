@@ -253,6 +253,7 @@ def test_a_line_that_answers_once_the_new_one_has_told_the_server_gives_way_to_i
 next.readyState = FakeSocket.OPEN;
 next.onopen();
 say_(old, 'before');
+say_(next, 'too soon');                  // not taken yet: whatever it says is not for this page
 const both = [old.readyState, next.readyState];
 next.onmessage({ data: JSON.stringify({ type: 'connected' }) });
 say_(old, 'twice');
@@ -291,7 +292,7 @@ def test_there_are_never_more_than_two_and_each_names_the_ones_the_server_may_st
     out = _node(LATE + """
 const named = (ws) => ws.sent.find((f) => f.type === 'auth');
 const names = [named(old)];
-const open_ = () => sockets.filter((ws) => ws.readyState < 2).length;
+const open_ = () => sockets.map((ws, i) => i).filter((i) => sockets[i].readyState < 2);
 const most = [open_()];
 let last = next;
 for (let i = 0; i < 4; i++) {            // each is taken by the browser, and the server never says a word
@@ -305,6 +306,16 @@ for (let i = 0; i < 4; i++) {            // each is taken by the browser, and th
 }
 open(last);
 names.push(named(last));
+const again = () => fire(Math.max(...waits()));          // the next try; what was missed is fetched sooner
+closed(last, 1006);                      // taken, so the server let the others go; and cut off without a word
+again();
+open(current());
+names.push(named(current()));
+current().readyState = FakeSocket.CLOSED;
+current().onclose({ code: 1012, wasClean: true });       // closed by the server, which holds it no more
+again();
+open(current());
+names.push(named(current()));
 closeAppSocket();
 connectAppSocket();
 open(current());
@@ -312,9 +323,9 @@ out({ most, replaces: names.map((n) => (n.replaces || []).map((id) => names.find
       lines: new Set(names.map((n) => n.line)).size, shape: names.every((n) => /^[0-9a-f]{32}$/.test(n.line)),
       afresh: named(current()).replaces });
 """)
-    assert out["most"] == [2] * 5
-    assert out["replaces"] == [[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 3, 4]]
-    assert out["lines"] == 6 and out["shape"] is True, "each socket has a name of its own"
+    assert out["most"] == [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5]], "the older one goes when another is needed"
+    assert out["replaces"] == [[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 3, 4], [5], []]
+    assert out["lines"] == 8 and out["shape"] is True, "each socket has a name of its own"
     assert out["afresh"] == [], "whoever signs in next names nothing of the last person's"
 
 

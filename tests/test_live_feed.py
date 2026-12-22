@@ -293,6 +293,7 @@ def test_a_page_names_every_line_the_server_may_still_hold_and_one_place_is_enou
 @pytest.mark.parametrize("replaces", [
     None, "0" * 32, 7, {"a": 1}, [_line(5)],
     [None, 3, ["x"], {}, "", "0" * 31, "G" * 32, "0" * 31 + "1\n"],
+    [_line(n) for n in range(20, 28)] + [_line(1)],            # no page names more than eight
 ])
 def test_names_that_name_nothing_end_nothing(world, slots, replaces):
     ana = world.sessions.person()
