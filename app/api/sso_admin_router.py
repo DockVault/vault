@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import require_interactive_admin
-from app.core import fixed_step_up, run_admins
+from app.core import account_targets, fixed_step_up, run_admins
 from app.core.database import get_db
 from app.core.models import SsoAdminRequest, SsoProvider, User
 from app.services import sso_groups
@@ -412,7 +412,7 @@ def clear_identity_refusal(identity_id: str, request: Request, current_user: Use
                 db, [user.id], title="An administrator lifted a sign-in refusal or hold",
                 body=(f"{current_user.username} lifted the refusal or hold {person_label} had on your account: "
                       + to_the_person),
-                ntype="sso_refusal_cleared", target="#profile")
+                ntype="sso_refusal_cleared", target=account_targets.SIGN_IN)
     except Exception as exc:  # noqa: BLE001 -- the clearing stands without its notice
         log.info("sso refusal-cleared notice skipped: %s", type(exc).__name__)
     db.commit()

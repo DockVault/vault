@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.api.managed_settings_router import limit_statements, refusal
 from app.api.user_management_api import require_interactive_admin
-from app.core import fixed_step_up
+from app.core import account_targets, fixed_step_up
 from app.core import run_admins
 from app.core import setting_changes
 from app.core import settings_registry as registry
@@ -164,8 +164,8 @@ def _tell_the_owners_of_keys_of_a_removed_algorithm(db, removed_algs) -> None:
                 title = f"{len(labels)} of your passkeys need replacing"
                 body = (f"The signature algorithm of your passkeys {named} is no longer accepted by this vault. They "
                         f"work until {day}; register a new passkey before then, then remove them.")
-            api._notify_users([str(owner)], "security", title=title, body=body, target="#profile",
-                              dedup_prefix=dedup)
+            api._notify_users([str(owner)], "security", title=title, body=body,
+                              target=account_targets.SIGN_IN, dedup_prefix=dedup)
     except Exception as exc:  # noqa: BLE001 -- the change is saved; nothing here may undo it
         log_failure("owners of passkeys of a removed algorithm were not told", exc)
 
@@ -191,7 +191,7 @@ def _tell_the_accounts_with_only_a_passkey(db) -> None:
                               body=("Your passkey was your only second factor here, and passkeys are no longer "
                                     f"accepted. At your next sign-in you set an authenticator app up{after}. Your "
                                     "passkeys are kept, and count again if passkeys are turned back on."),
-                              target="#profile",
+                              target=account_targets.SIGN_IN,
                               dedup_prefix=f"passkeys_turned_off:{datetime.utcnow().date().isoformat()}")
     except Exception as exc:  # noqa: BLE001 -- the change is saved; nothing here may undo it
         log_failure("accounts with only a passkey were not told that passkeys were turned off", exc)
@@ -212,7 +212,7 @@ def _tell_the_owners_of_keys_that_never_verified(db) -> None:
                                     "on it and sign in with it, or add another passkey or an authenticator app. "
                                     "If it was your only second factor, you set one up again at your next "
                                     "sign-in."),
-                              target="#profile",
+                              target=account_targets.SIGN_IN,
                               dedup_prefix=f"passkey_never_verified:{datetime.utcnow().date().isoformat()}")
     except Exception as exc:  # noqa: BLE001 -- the change is saved; nothing here may undo it
         log_failure("owners of passkeys that never verified the person were not told", exc)

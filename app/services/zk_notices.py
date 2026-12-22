@@ -25,6 +25,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
+from app.core import account_targets
+
 # The in-app notice type these share, and the automated email that carries them.
 NOTICE_TYPE = "encryption_key"
 EMAIL_ACTION = "encryption_key_notice"
@@ -140,7 +142,7 @@ def failed_identity_proof(db, user) -> None:
         now = _now()
         if _told_recently(user.id, FAILED_PROOF_TITLE, now - FAILED_PROOF_EVERY):
             return
-        _tell(db, [user], title=FAILED_PROOF_TITLE, text=FAILED_PROOF_TEXT, target="#profile",
+        _tell(db, [user], title=FAILED_PROOF_TITLE, text=FAILED_PROOF_TEXT, target=account_targets.PROFILE,
               dedup="zk-proof-failed:" + now.strftime("%Y-%m-%dT%H"))
     except Exception as exc:  # noqa: BLE001 -- a notice must never surface anywhere
         print(f"⚠ key-proof notice skipped: {type(exc).__name__}")
@@ -169,7 +171,7 @@ def owner_reset(db, owner, vault) -> None:
 def key_registered(db, user) -> None:
     """Tell an account's user that an encryption key was set up for it. Never raises."""
     try:
-        _tell(db, [user], title=KEY_REGISTERED_TITLE, text=KEY_REGISTERED_TEXT, target="#profile")
+        _tell(db, [user], title=KEY_REGISTERED_TITLE, text=KEY_REGISTERED_TEXT, target=account_targets.PROFILE)
     except Exception as exc:  # noqa: BLE001
         print(f"⚠ key-registration notice skipped: {type(exc).__name__}")
 
@@ -186,7 +188,7 @@ def envelope_released_by_host(db, user) -> None:
     """Tell an account's user that the host operator released the hold on their encryption key. Never
     raises."""
     try:
-        _tell(db, [user], title=ENVELOPE_RELEASED_TITLE, text=ENVELOPE_RELEASED_TEXT, target="#profile")
+        _tell(db, [user], title=ENVELOPE_RELEASED_TITLE, text=ENVELOPE_RELEASED_TEXT, target=account_targets.PROFILE)
     except Exception as exc:  # noqa: BLE001
         print(f"⚠ key-release notice skipped: {type(exc).__name__}")
 

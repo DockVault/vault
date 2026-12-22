@@ -70,7 +70,7 @@ function navigateToSection(section) {
     if (DECIDING) { setTimeout(() => openSection(section), 250); return; }
     openSection(section);
 }
-function openUserSettingsModal() { went.push('your account'); }
+function openUserSettingsModal(tab) { went.push('your account: ' + tab); }
 function loadLogSettings() {} function setupShareTagsUI() {} function loadShareTags() {}
 function setupAccountsPolicyUI() {} function refreshAccountsPolicyUI() {}
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -84,7 +84,7 @@ const out = (value) => print(JSON.stringify(value));
 """
 
 CONSTS = ("_NOTIF_TARGET_SECTION", "_NOTIF_TARGET_OPEN", "_NOTIF_VAULT_TARGET", "_UUID_PATTERN", "_TAB_TARGET",
-          "_VAULT_LINKS_TARGET")
+          "_VAULT_LINKS_TARGET", "_ACCOUNT_TARGET")
 
 
 def _node(scenario):
@@ -158,9 +158,12 @@ out({ understood, went, now: tabs(), looked, more: looks - looked });
 
 def test_other_targets_still_lead_where_they_did():
     got = _node(r"""
-const profile = await openAppTarget('#profile');
+const profile = [];
+const asked = ['#profile', '#profile/sign-in', '#profile/sftp', '#profile2', '#profile/'];
+for (const t of asked) profile.push(await openAppTarget(t));
 const unknown = await openAppTarget('#settings/nowhere');
 const odd = await openAppTarget('#settings-signin');
 out({ profile, unknown, odd, went });
 """)
-    assert got == {"profile": True, "unknown": False, "odd": False, "went": ["your account"]}
+    assert got == {"profile": [True, True, True, False, False], "unknown": False, "odd": False,
+                   "went": ["your account: profile", "your account: sign-in", "your account: sftp"]}

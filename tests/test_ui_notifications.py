@@ -80,7 +80,7 @@ def test_bell_badge_thresholds_and_empty_state(page: Page, admin_creds):
 
 def test_a_notice_about_your_own_account_opens_your_account(page: Page, admin):
     """A notice that an administrator changed your sign-in details points at your own account
-    (#profile): clicking it opens "Your account", where it can be seen and acted on, rather than only
+    (#profile/sign-in): clicking it opens "Your account" there, where it can be seen and acted on, rather than only
     marking the notice read. A real notice: an administrator creates a reset link for the account."""
     user = admin.create_user()
     try:
@@ -92,6 +92,7 @@ def test_a_notice_about_your_own_account_opens_your_account(page: Page, admin):
         expect(page.locator("#user-settings-modal")).to_be_hidden()
         notice.click()
         expect(page.locator("#user-settings-modal")).to_be_visible(timeout=5000)
-        expect(page.locator("#us-username")).to_have_text(user["_username"])
+        expect(page.locator("#us-tab-sign-in")).to_have_attribute("aria-selected", "true")
+        expect(page.locator("#us-password-change")).to_be_visible()
     finally:
         admin.delete_user(user["id"])

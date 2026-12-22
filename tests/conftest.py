@@ -2199,6 +2199,8 @@ PERSONAL_SKIPS = {
     "loaded_again_without_its_form[chromium-invitation]": INVITATIONS_FROM_HOST,
     "tests/test_ui_signup.py": ACCOUNT_SWITCHES_PINNED,
     "tests/test_ui_ssh_key_provenance.py": NO_SSH_KEYS,
+    "tests/test_ui_whats_new.py::test_your_account_opens_on_the_tab_a_highlight_is_about"
+    "[chromium-your-ssh-keys-SFTP]": NO_SSH_KEYS,
     "tests/test_ui_skin_switch.py::test_console_nav_sections_still_work": SECTIONS_AT_TWO_ADDRESSES,
     "tests/test_ui_temp_cred_modal.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_temp_creds_sections.py": NO_TEMPORARY_CREDENTIALS,

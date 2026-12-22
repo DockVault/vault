@@ -77,11 +77,11 @@ def test_a_key_used_in_its_last_days_is_named_with_its_algorithm_and_the_day_it_
     assert day == f"{until.day} {S._MONTHS[until.month - 1]} {until.year}"
     assert written == {
         f"passkey_alg_grace:{laptop.id}:{until.date().isoformat()}:{alice.id}": {
-            "type": "security", "title": 'Your passkey "laptop" needs replacing', "target": "#profile",
+            "type": "security", "title": 'Your passkey "laptop" needs replacing', "target": "#profile/sign-in",
             "body": (f'Your passkey "laptop" uses RS256, a signature algorithm this vault no longer accepts. It still '
                      f"signs you in until {day}; add a new passkey before then, then remove this one.")},
         f"passkey_alg_grace:{unnamed.id}:{until.date().isoformat()}:{alice.id}": {
-            "type": "security", "title": 'Your passkey "Passkey" needs replacing', "target": "#profile",
+            "type": "security", "title": 'Your passkey "Passkey" needs replacing', "target": "#profile/sign-in",
             "body": (f'Your passkey "Passkey" uses RS256, a signature algorithm this vault no longer accepts. It still '
                      f"signs you in until {day}; add a new passkey before then, then remove this one.")},
     }
@@ -146,9 +146,9 @@ def test_the_owners_are_told_at_the_removal_which_of_their_keys_stop_and_on_what
     assert sent == [
         ([str(ann.id)], "security", "2 of your passkeys need replacing",
          f'The signature algorithm of your passkeys "A", "B" is no longer accepted by this vault. They work until '
-         f"{day}; register a new passkey before then, then remove them.", "#profile", dedup),
+         f"{day}; register a new passkey before then, then remove them.", "#profile/sign-in", dedup),
         ([str(ben.id)], "security", 'Your passkey "Passkey" needs replacing',
          f'The signature algorithm of your passkey "Passkey" is no longer accepted by this vault. It works until '
-         f"{day}; register a new passkey before then, then remove it.", "#profile", dedup),
+         f"{day}; register a new passkey before then, then remove it.", "#profile/sign-in", dedup),
     ]
     assert until.date().isoformat() not in sent[0][3] + sent[1][3]                        # the day in words only

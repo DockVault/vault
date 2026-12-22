@@ -475,7 +475,7 @@ def test_ones_own_change_is_on_the_next_card(page: Page, details):
     owner = page.locator("#info-vault-owner [data-card-name]")
     _presses(page, owner, "Ada Lovelace")
     page.evaluate("() => openUserSettingsModal()")
-    expect(page.locator("#us-details-save")).to_be_enabled(timeout=10000)
+    expect(page.locator("#us-full-name")).to_be_enabled(timeout=10000)
     page.fill("#us-full-name", "Ada King")
     page.click("#us-details-save")
     expect(page.locator(".toast", has_text="Details saved").first).to_be_visible(timeout=10000)

@@ -143,16 +143,26 @@ def test_the_card_parses_no_markup_and_asks_only_its_own_route():
 # test_account_pages.py).
 @pytest.mark.parametrize("request_made,whose", [
     ("apiRequest('/users/' + encodeURIComponent(userId) + '/photo', { method: 'DELETE' });", "userId"),
-    ("JSON.stringify({ current_password: cur, email: email || null }) });", "currentUser.id"),
-    ("apiRequest('/users/me/confirm-email-change', {", "currentUser.id"),
     ("body: JSON.stringify(changes)\n                });", "userId"),
-], ids=["a photo removed", "one's own address", "one's own address confirmed", "Edit user"])
+], ids=["a photo removed", "Edit user"])
 def test_a_person_changed_here_has_their_card_asked_for_again(request_made, whose):
     code = _code("app.js")
     assert code.count(request_made) == 1, request_made
     after = code.split(request_made)[1]
     said = re.search(r"\bshow(Success|HeldChange)\(|\bcatch\b", after).start()
     assert f"if (window.PersonCard) PersonCard.forget({whose});" in after[:said]
+
+
+def test_a_new_address_of_ones_own_has_the_card_asked_for_again():
+    """Changed at once, and confirmed with the code sent to it (static/js/account-window.js)."""
+    code = _code("account-window.js")
+    taken = code[code.index("function addressIs(user) {"):]
+    assert "if (window.PersonCard) PersonCard.forget(currentUser.id);" in taken[:taken.index("\n    }\n")]
+    for request_made in ("JSON.stringify({ current_password: current, email: email || null }) });",
+                         "apiRequest('/users/me/confirm-email-change', {"):
+        assert code.count(request_made) == 1, request_made
+        after = code.split(request_made)[1]
+        assert "addressIs(user);" in after[:after.index("showSuccess(")]
 
 
 def test_a_sign_out_forgets_the_cards_before_the_next_person():

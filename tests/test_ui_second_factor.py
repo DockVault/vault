@@ -167,7 +167,7 @@ def test_account_settings_enable_2fa_end_to_end(page: Page, admin):
         page.click("#login-form button[type=submit]")
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
 
-        page.evaluate("openUserSettingsModal()")
+        page.evaluate("openUserSettingsModal('sign-in')")
         expect(page.locator("#us-2fa-section")).to_be_visible()
         page.get_by_role("button", name="Set up two-factor").click()
         page.fill("#us-2fa-cur-pw", u["_password"])
@@ -205,7 +205,7 @@ def test_account_settings_disable_2fa_requires_step_up(page: Page, admin):
         page.click("#login-second-factor button")
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
 
-        page.evaluate("openUserSettingsModal()")
+        page.evaluate("openUserSettingsModal('sign-in')")
         expect(page.get_by_role("button", name="Turn off")).to_be_visible(timeout=10000)
         page.get_by_role("button", name="Turn off").click()
         # The gated DELETE surfaces the step-up modal (on top of the account modal); confirm with a

@@ -9,6 +9,7 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
+from _account_window import open_account
 from _sf_helpers import confirm_with_the_password
 from _users_ui import search_users
 from conftest import ADMIN_SURFACE_URL, as_one_that_never_set_one_up, personal
@@ -83,9 +84,7 @@ def _users_page_at() -> str:
 
 
 def _open_account(page: Page):
-    page.click("#profile-btn")
-    page.click("#settings-btn")
-    expect(page.locator("#user-settings-modal")).to_be_visible(timeout=8000)
+    open_account(page, "sign-in")
     expect(page.locator("#us-passkeys-section")).to_be_visible(timeout=8000)
 
 

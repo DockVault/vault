@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_change_helpers import mail_sink
+from _account_window import change_email_form
 from conftest import personal
 
 pytestmark = pytest.mark.ui
@@ -37,6 +38,7 @@ def _login(page: Page, username: str, password: str):
 def _open_account(page: Page):
     page.evaluate("() => openUserSettingsModal()")
     expect(page.locator("#user-settings-modal")).to_be_visible(timeout=10000)
+    change_email_form(page)
 
 
 def test_direct_email_change_when_unrestricted(page: Page, admin, restore_settings):

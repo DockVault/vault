@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
+from _account_window import open_account
 from _users_ui import search_users
 from conftest import ApiClient, personal, unique
 
@@ -36,9 +37,7 @@ def _login(page: Page, username, password):
 
 
 def _open_account(page: Page):
-    page.click("#profile-btn")
-    page.click("#settings-btn")
-    expect(page.locator("#user-settings-modal")).to_be_visible(timeout=10000)
+    open_account(page, "sign-in")
 
 
 def test_your_account_offers_a_code_for_an_address_the_vault_has_not_confirmed(page: Page, temp_user):

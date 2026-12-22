@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 from app.core.admin_power import holds_admin_role, is_admin_role
-from app.core import sso_policy
+from app.core import account_targets, sso_policy
 
 log = logging.getLogger("dockvault.sso")
 
@@ -505,7 +505,8 @@ def tell(db, row, user, applied: Applied, *, client_ip) -> None:
                               body=(f"Your organisation's sign-in through {_spoken(row) or label} puts you in a group "
                                     "mapped to the administrator role. An administrator must approve before the role "
                                     "is granted."),
-                              target="#profile", dedup_prefix=f"sso_admin_request_own:{applied.request.id}")
+                              target=account_targets.PROFILE,
+                              dedup_prefix=f"sso_admin_request_own:{applied.request.id}")
         except Exception as exc:  # noqa: BLE001
             log.info("sso admin-request notice skipped: %s", type(exc).__name__)
 
@@ -675,6 +676,6 @@ def deny(db, request, approver) -> None:
             api._notify_users([str(user.id)], "sso_admin_request", title="Your administrator role was not granted",
                               body=("An administrator decided not to grant the administrator role your organisation's "
                                     "sign-in asked for. Your account is unchanged."),
-                              target="#profile", dedup_prefix=f"sso_admin_denied:{request.id}")
+                              target=account_targets.PROFILE, dedup_prefix=f"sso_admin_denied:{request.id}")
         except Exception as exc:  # noqa: BLE001
             log.info("sso denial notice skipped: %s", type(exc).__name__)

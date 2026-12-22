@@ -33,6 +33,7 @@
     const openers = new WeakMap();    // dialog -> the element that had focus when it opened
     const lifted = new WeakMap();     // dialog -> its own inline z-index, while it is lifted over others
     const built = new WeakMap();      // dialog -> what build() answered for it, or {close} (see own)
+    const guards = new WeakMap();     // dialog -> what says whether it stays (see guard)
     const LIFT_CEILING = 10000;       // a lift stays under this, so the session warning (10500) stays on top
     let labelCounter = 0;
 
@@ -139,6 +140,10 @@
     // For a dialog a script made itself and waits on: ``close`` runs however the dialog is closed, also by an Escape
     // that never reaches it because the focus is on the page behind.
     function own(dialog, close) { built.set(dialog, { close }); }
+
+    // For a dialog that asks before something typed in it is lost: ``stays`` runs when Escape would close it, and
+    // answers true when it is to stay (its question closes it afterwards). Its own buttons are its script's to ask at.
+    function guard(dialog, stays) { guards.set(dialog, stays); }
 
     // Whether anything was typed or chosen in the dialog since it opened.
     function hasEdits(dialog) {
@@ -329,6 +334,7 @@
             if (!made.once || made.kept) made.close(null);
             return true;
         }
+        if (guards.has(dialog) && guards.get(dialog)()) return true;
         const others = open().filter((d) => d !== dialog);
         if (dialog.id === 'confirm-modal' && typeof settleConfirmModal === 'function') {
             // The confirm or prompt is answered as cancelled; its own cleanup closes it.
@@ -410,5 +416,5 @@
     // `retake`: a dialog that builds its fields again while it is open (a page of several, a form drawn again after a
     // save) calls it once they are built, so that what is typed in the new fields counts as typed.
     window.Dialogs = { build, top, closeTop, closeLifted, backdropClick, backdropRelease, hasEdits, unsaved,
-                       own, focusables, label, retake };
+                       own, guard, focusables, label, retake };
 })();

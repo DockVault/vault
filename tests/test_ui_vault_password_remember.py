@@ -8,6 +8,8 @@ import time
 
 import pytest
 from playwright.sync_api import Page, expect
+
+from _account_window import open_account
 from _settings_ui import leave_settings, show_advanced
 
 pytestmark = pytest.mark.ui
@@ -48,9 +50,7 @@ def _open_sftp_settings(page: Page):
 
 
 def _open_account_modal(page: Page):
-    page.click("#profile-btn")
-    page.click("#settings-btn")
-    expect(page.locator("#user-settings-modal")).to_be_visible()
+    open_account(page, "preferences")
 
 
 @pytest.fixture

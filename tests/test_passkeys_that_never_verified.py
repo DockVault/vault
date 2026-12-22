@@ -227,7 +227,7 @@ def test_the_sign_in_page_is_told_how_many_keys_never_verified_and_their_owners_
     status, body = _call(S, "PUT", "/settings/sign-in/webauthn_require_uv", {"value": True})
     assert status == 200 and body["status"] == "applied", body
     ((ids, ntype, title, text, target, dedup),) = told
-    assert ids == sorted([str(alice.id), str(bob.id)]) and ntype == "security" and target == "#profile"
+    assert ids == sorted([str(alice.id), str(bob.id)]) and ntype == "security" and target == "#profile/sign-in"
     assert title == "One of your passkeys no longer counts here"
     assert text == ("This vault now asks every passkey to check a PIN, a fingerprint or a face. A passkey of yours "
                     "has never done so, and is refused until it does: set a PIN on it and sign in with it, or add "

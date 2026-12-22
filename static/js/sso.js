@@ -24,7 +24,7 @@
 
     const FLOW_KEY = 'dv_sso_flow';
     const FLOW_MAX_AGE_MS = 15 * 60 * 1000;      // a state lives ten minutes at the server; a flow older is not this one
-    const FRAGMENT = /^#(sso|sso-error|sso-linked|sso-test|sso-stepup)=([A-Za-z0-9._~-]{1,200})(?:&return_to=([A-Za-z0-9_-]{1,40}))?$/;
+    const FRAGMENT = /^#(sso|sso-error|sso-linked|sso-test|sso-stepup)=([A-Za-z0-9._~-]{1,200})(?:&return_to=([A-Za-z0-9_/-]{1,40}))?$/;
     const GENERIC = 'Single sign-on did not finish. Try again.';
     let reasonTexts = null;
 

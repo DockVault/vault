@@ -19,6 +19,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import List, Optional
 
+from app.core import account_targets
+
 STATE_TTL_SECONDS = 600
 ABANDONED_WINDOW_SECONDS = 3600
 ABANDONED_LIMIT = 200
@@ -41,7 +43,7 @@ APP = "app"
 PURPOSES = (SIGN_IN, LINK, TEST, STEP_UP, APP)
 
 # Where the web app may be sent back to after a sign-in: its own views, never an address.
-RETURN_TO = ("#vaults", "#shared", "#notes", "#profile", "#activity", "#temp-creds", "#users")
+RETURN_TO = ("#vaults", "#shared", "#notes", *account_targets.ALL, "#activity", "#temp-creds", "#users")
 DEFAULT_RETURN_TO = "#vaults"
 _MAX_STATE_LENGTH = 64
 

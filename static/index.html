@@ -12,7 +12,7 @@
     <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-JU/N24TlXQK0Ae1h+AtB+bA5pnTxSLNupvmfxHg7fBMesY0p38Ak2GoYdrXBEskl">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-HAEQRDSlAtRODyImDber/Pe/fn1dVlEKuwXSm4QPeIeXj/R34ca5xybkCySm1KdS">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261222a" integrity="sha384-x9sqsjBCn1zItyzyC3pro46Ut8Kmrspi3PeJ2PhhzcHcRigs0pxw7u16CwPJLIUv">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -35,6 +35,8 @@
     <link rel="stylesheet" href="/static/css/welcome-tour.css?v=20261207a" integrity="sha384-snASRuCyUkOl7tceziZTlVAmY8ROBfOHVY0q7UFmZlWL8076Uo7RGcR0zdacBsmY">
     <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
     <link rel="stylesheet" href="/static/css/account-pages.css?v=20261222a" integrity="sha384-3cRjEPCuCiQ2IAsH1x716KmjBBCRMOCOZ1Y9JGnlp0ZMAU2RxR8xwUFv7H+bKHUI">
+    <!-- "Your account" (static/js/account-window.js). -->
+    <link rel="stylesheet" href="/static/css/account-window.css?v=20261222a" integrity="sha384-mgBRlZZNmyweVa6SH7yWcIjyMSpube5WYMHxF/bbNutTkouLT3W4WRrl4CualaZr">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
     <link rel="stylesheet" href="/static/css/chat.css?v=20261222a" integrity="sha384-ZmuMlS/he0bQujHX9ExLiJsTMBd2FBB+syeiem8mO28FUMYinRg444BsBgWuKPJg">
@@ -57,7 +59,7 @@
          cached, so an expired/logged-out load never flashes the app shell, and stops
          the browser sending any form itself before app.js has bound the handlers. It
          must stay in <head>, before the first form. See static/js/auth-boot.js. -->
-    <script src="/static/js/auth-boot.js?v=20261222a" integrity="sha384-okDC1t3T09s60+mlbUNutugWeyhZ1LQLkJsV+jR0bkteHBXRl9LFg3KHHksOTAkG"></script>
+    <script src="/static/js/auth-boot.js?v=20261222a" integrity="sha384-6yLgrrL15C9q4g+O2HzWb4yIqs6rymEh6kVg2hWQiyjIa1vAf97ipfRO/Rs+bVfX"></script>
     <!-- Branding boot: applies effective /branding (name, logo, favicon, theme colours)
          to the shell, pre-paint after the skin boot. See static/js/brand.js. -->
     <script src="/static/js/brand.js?v=20261126a" integrity="sha384-4TYtY2lZ2IV/HNw4Bnr1qn9Oxzgeu2BXhYVcGYE00RsKD9JZp5FQkd++bur6zWow"></script>
@@ -4257,146 +4259,217 @@
                     </div>
                 </div>
 
-                <!-- Your Account (self-service) Modal -->
+                <!-- Your Account (self-service) Modal: four tabs, whose behaviour is in static/js/account-window.js. All of
+                     them stay in the page; the footer's Save is the shown tab's own. -->
                 <div id="user-settings-modal" class="modal">
-                    <div class="modal-content modal-lg">
+                    <div class="modal-content us-window">
                         <div class="modal-header">
                             <h3><svg class="icon"><use href="#i-settings"/></svg> Your account</h3>
                             <button class="close-modal-btn modal-close" aria-label="Close">×</button>
                         </div>
+                        <div class="tabs us-tabs" id="us-tabs" role="tablist" aria-label="Your account">
+                            <button type="button" class="us-tab" id="us-tab-profile" role="tab" aria-controls="us-page-profile" aria-selected="true">Profile<span class="us-tab-dot" hidden><span class="sr-only">, not saved</span></span></button>
+                            <button type="button" class="us-tab" id="us-tab-sign-in" role="tab" aria-controls="us-page-sign-in" aria-selected="false" tabindex="-1">Sign-in<span class="us-tab-dot" hidden><span class="sr-only">, not saved</span></span></button>
+                            <button type="button" class="us-tab" id="us-tab-sftp" role="tab" aria-controls="us-page-sftp" aria-selected="false" tabindex="-1">SFTP<span class="us-tab-dot" hidden><span class="sr-only">, not saved</span></span></button>
+                            <button type="button" class="us-tab" id="us-tab-preferences" role="tab" aria-controls="us-page-preferences" aria-selected="false" tabindex="-1">Preferences</button>
+                        </div>
                         <div class="modal-body">
                             <div id="us-error" class="alert alert-error mb-md" role="alert" style="display:none;"></div>
-                            <div id="us-temp-note" class="alert alert-info mb-md" style="display:none;">You are signed in with a temporary credential — account settings can't be changed here.</div>
+                            <div id="us-temp-note" class="alert alert-info mb-md" style="display:none;">You are signed in with a temporary credential. Account settings cannot be changed here.</div>
 
-                            <div class="us-section">
-                                <h4 class="us-section-title">Profile</h4>
-                                <div class="us-profile-grid">
-                                    <div><span class="text-tertiary text-sm">Username</span><div id="us-username" class="mono"></div></div>
-                                    <div><span class="text-tertiary text-sm">Email</span><div id="us-email-display" class="mono"></div></div>
-                                    <div><span class="text-tertiary text-sm">Role</span><div id="us-role"></div></div>
-                                    <div><span class="text-tertiary text-sm">Last login</span><div id="us-last-login"></div></div>
+                            <div class="us-page" id="us-page-profile" role="tabpanel" aria-labelledby="us-tab-profile">
+                                <!-- The person's photo (static/js/profile-photo.js), while they have one or may have one. -->
+                                <div class="us-row us-photo-row us-credential" id="us-photo-row" hidden>
+                                    <span class="person-avatar us-photo" id="us-photo" role="img"></span>
+                                    <span class="us-row-value" id="us-photo-says"></span>
+                                    <span class="us-row-actions">
+                                        <button type="button" class="btn btn-secondary btn-sm" id="us-photo-remove" aria-label="Remove your photo">Remove</button>
+                                        <button type="button" class="btn btn-secondary btn-sm" id="us-photo-change">Change</button>
+                                    </span>
+                                </div>
+
+                                <!-- The person's own full name and phone number (static/js/person-details.js). -->
+                                <form id="us-details-form" method="post" class="us-credential us-details" novalidate>
+                                    <div class="form-group">
+                                        <label for="us-full-name">Full name</label>
+                                        <input type="text" id="us-full-name" class="form-control" maxlength="100" autocomplete="name" aria-describedby="us-full-name-error us-full-name-from" disabled>
+                                        <small class="us-field-error" id="us-full-name-error" role="alert" hidden></small>
+                                        <small class="form-help" id="us-full-name-from" hidden></small>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="us-phone">Phone</label>
+                                        <input type="tel" id="us-phone" class="form-control" maxlength="32" autocomplete="tel" aria-describedby="us-phone-error us-phone-help us-phone-from" disabled>
+                                        <small class="us-field-error" id="us-phone-error" role="alert" hidden></small>
+                                        <small class="form-help" id="us-phone-help">Digits, spaces and a + in front. The vault never calls or writes to it.</small>
+                                        <small class="form-help" id="us-phone-from" hidden></small>
+                                    </div>
+                                    <p class="form-help" id="us-details-note">Both are optional. Administrators can see and
+                                        change them. Other people see them only where your administrator allows it, and
+                                        you can hide them from other people under Who can find me.</p>
+                                </form>
+
+                                <div class="us-row">
+                                    <span class="us-row-label">Username</span>
+                                    <span class="us-row-value mono" id="us-username"></span>
+                                </div>
+                                <div class="us-row">
+                                    <span class="us-row-label">Email</span>
+                                    <span class="us-row-value mono" id="us-email-display"></span>
+                                    <span class="us-row-actions us-credential">
+                                        <button type="button" class="btn btn-secondary btn-sm" id="us-email-change" aria-label="Change your email address" aria-expanded="false" aria-controls="us-email-form">Change</button>
+                                    </span>
+                                    <p class="form-help us-row-note" id="us-email-kept" hidden>You sign in through your organisation, so only an administrator can change this address.</p>
+                                </div>
+                                <form id="us-email-form" method="post" class="us-form us-credential" novalidate hidden>
+                                    <div id="us-email-step">
+                                        <div class="form-group">
+                                            <label for="us-new-email">New email address</label>
+                                            <input type="email" id="us-new-email" class="form-control" autocomplete="email" aria-describedby="us-new-email-error us-new-email-help">
+                                            <small class="us-field-error" id="us-new-email-error" role="alert" hidden></small>
+                                            <small class="form-help" id="us-new-email-help">Leave it empty to remove your address.</small>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="us-email-cur-pw">Current password</label>
+                                            <input type="password" id="us-email-cur-pw" class="form-control" autocomplete="current-password" aria-describedby="us-email-cur-pw-error">
+                                            <small class="us-field-error" id="us-email-cur-pw-error" role="alert" hidden></small>
+                                        </div>
+                                    </div>
+                                    <!-- In its place while a code is awaited: where the organization requires one for a new
+                                         address, it is sent there, and entering it confirms the change. -->
+                                    <div class="form-group" id="us-email-code-row" hidden>
+                                        <label for="us-email-code">Verification code</label>
+                                        <p class="form-help" id="us-email-code-hint"></p>
+                                        <input type="text" id="us-email-code" class="form-control" autocomplete="one-time-code" inputmode="text" aria-describedby="us-email-code-error us-email-code-hint">
+                                        <small class="us-field-error" id="us-email-code-error" role="alert" hidden></small>
+                                    </div>
+                                    <div class="us-form-error" id="us-email-error" role="alert" hidden></div>
+                                    <div class="us-form-actions">
+                                        <button type="submit" class="btn btn-primary btn-sm" id="us-email-save">Save address</button>
+                                        <button type="submit" class="btn btn-primary btn-sm" id="us-email-confirm-btn" hidden>Confirm</button>
+                                        <button type="button" class="btn btn-secondary btn-sm" id="us-email-cancel">Cancel</button>
+                                    </div>
+                                </form>
+                                <div class="us-row">
+                                    <span class="us-row-label">Role</span>
+                                    <span class="us-row-value" id="us-role"></span>
+                                </div>
+                                <div class="us-row">
+                                    <span class="us-row-label">Last sign-in</span>
+                                    <span class="us-row-value" id="us-last-login"></span>
                                 </div>
                             </div>
 
-                            <!-- The person's own full name and phone number (static/js/person-details.js). -->
-                            <form id="us-details-form" method="post" class="us-section us-credential">
-                                <h4 class="us-section-title">Your details</h4>
-                                <p class="text-secondary text-sm mb-sm" id="us-details-note">Both are optional.
-                                    Administrators can see and change them. Other people see them only where your
-                                    administrator allows it, and you can hide them from other people under Who can
-                                    find me.</p>
-                                <div class="form-group">
-                                    <label for="us-full-name">Full name</label>
-                                    <input type="text" id="us-full-name" class="form-control" maxlength="100" autocomplete="name" disabled>
-                                    <small class="form-help" id="us-full-name-from" hidden></small>
+                            <div class="us-page" id="us-page-sign-in" role="tabpanel" aria-labelledby="us-tab-sign-in" hidden>
+                                <div class="us-section us-credential">
+                                    <h4 class="us-section-title">Password</h4>
+                                    <div class="us-row">
+                                        <span class="us-row-value text-secondary text-sm" id="us-password-says"></span>
+                                        <span class="us-row-actions">
+                                            <button type="button" class="btn btn-secondary btn-sm" id="us-password-change" aria-label="Change your password" aria-expanded="false" aria-controls="us-password-form">Change</button>
+                                        </span>
+                                    </div>
+                                    <form id="us-password-form" method="post" class="us-form" novalidate hidden>
+                                        <div class="form-group">
+                                            <label for="us-cur-pw">Current password</label>
+                                            <input type="password" id="us-cur-pw" class="form-control" autocomplete="current-password" aria-describedby="us-cur-pw-error">
+                                            <small class="us-field-error" id="us-cur-pw-error" role="alert" hidden></small>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="us-new-pw">New password</label>
+                                            <input type="password" id="us-new-pw" class="form-control" autocomplete="new-password" aria-describedby="us-new-pw-error">
+                                            <small class="us-field-error" id="us-new-pw-error" role="alert" hidden></small>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="us-new-pw2">New password again</label>
+                                            <input type="password" id="us-new-pw2" class="form-control" autocomplete="new-password" aria-describedby="us-new-pw2-error">
+                                            <small class="us-field-error" id="us-new-pw2-error" role="alert" hidden></small>
+                                        </div>
+                                        <div class="us-form-error" id="us-password-error" role="alert" hidden></div>
+                                        <div class="us-form-actions">
+                                            <button type="submit" class="btn btn-primary btn-sm" id="us-password-save">Save password</button>
+                                            <button type="button" class="btn btn-secondary btn-sm" id="us-password-cancel">Cancel</button>
+                                        </div>
+                                    </form>
                                 </div>
-                                <div class="form-group">
-                                    <label for="us-phone">Phone</label>
-                                    <input type="tel" id="us-phone" class="form-control" maxlength="32" autocomplete="tel" aria-describedby="us-phone-help" disabled>
-                                    <small class="form-help" id="us-phone-help">Digits, spaces and a + in front. The vault never calls or writes to it.</small>
-                                    <small class="form-help" id="us-phone-from" hidden></small>
-                                </div>
-                                <button type="submit" class="btn btn-primary" id="us-details-save" disabled>Save details</button>
-                            </form>
 
-                            <form id="us-password-form" method="post" class="us-section us-credential">
-                                <h4 class="us-section-title">Change password</h4>
-                                <div class="form-group">
-                                    <label for="us-cur-pw">Current password</label>
-                                    <input type="password" id="us-cur-pw" class="form-control" autocomplete="current-password">
+                                <div class="us-section us-credential" id="us-2fa-section">
+                                    <h4 class="us-section-title">Two-factor authentication</h4>
+                                    <div id="us-2fa-body"></div>
                                 </div>
-                                <div class="form-group">
-                                    <label for="us-new-pw">New password</label>
-                                    <input type="password" id="us-new-pw" class="form-control" minlength="8" autocomplete="new-password">
-                                </div>
-                                <div class="form-group">
-                                    <label for="us-new-pw2">Confirm new password</label>
-                                    <input type="password" id="us-new-pw2" class="form-control" minlength="8" autocomplete="new-password">
-                                </div>
-                                <button type="submit" class="btn btn-primary">Update password</button>
-                            </form>
 
-                            <form id="us-email-form" method="post" class="us-section us-credential">
-                                <h4 class="us-section-title">Change email</h4>
-                                <div class="form-group">
-                                    <label for="us-new-email">New email</label>
-                                    <input type="email" id="us-new-email" class="form-control">
+                                <!-- Filled by app.js (renderAccountPasskeys) when the vault offers passkeys. -->
+                                <div class="us-section us-credential" id="us-passkeys-section" style="display: none;">
+                                    <h4 class="us-section-title">Passkeys</h4>
+                                    <div id="us-passkeys-body"></div>
                                 </div>
-                                <div class="form-group">
-                                    <label for="us-email-cur-pw">Current password</label>
-                                    <input type="password" id="us-email-cur-pw" class="form-control" autocomplete="current-password">
+
+                                <!-- Filled by sso.js (Sso.renderAccount) when the vault has a provider for this account. -->
+                                <div class="us-section us-credential" id="us-identities-section" style="display: none;">
+                                    <h4 class="us-section-title">Single sign-on</h4>
+                                    <div id="us-identities-body"></div>
                                 </div>
-                                <button type="submit" class="btn btn-primary">Update email</button>
-                                <!-- Shown only when the organization requires a verification code for an
-                                     email change: the code is sent to the new address; entering it confirms. -->
-                                <div class="form-group mt-md" id="us-email-code-row" style="display:none;">
-                                    <label for="us-email-code">Verification code</label>
-                                    <p class="text-secondary text-sm mb-sm" id="us-email-code-hint">Enter the code sent to your new address to confirm the change.</p>
-                                    <div class="flex gap-sm">
-                                        <input type="text" id="us-email-code" class="form-control" autocomplete="one-time-code" inputmode="text">
-                                        <button type="button" id="us-email-confirm-btn" class="btn btn-primary">Confirm</button>
+                            </div>
+
+                            <div class="us-page" id="us-page-sftp" role="tabpanel" aria-labelledby="us-tab-sftp" hidden>
+                                <div class="us-section us-credential">
+                                    <h4 class="us-section-title">Access</h4>
+                                    <label class="checkbox-row"><input type="checkbox" id="us-sftp-enabled" aria-describedby="us-sftp-error us-sftp-held"><span>SFTP access</span></label>
+                                    <label class="checkbox-row"><input type="checkbox" id="us-sftp-pw-auth" aria-describedby="us-sftp-error us-sftp-held"><span>Sign in to SFTP with your password</span></label>
+                                    <small class="us-field-error" id="us-sftp-error" role="alert" hidden></small>
+                                    <small class="form-help" id="us-sftp-held" style="display:none;"></small>
+                                </div>
+                                <div class="us-section us-credential">
+                                    <h4 class="us-section-title">SSH keys</h4>
+                                    <div class="ssh-keys-list" data-user-id=""></div>
+                                    <form id="us-ssh-form" method="post" class="us-form" novalidate>
+                                        <div class="form-group">
+                                            <label for="us-ssh-name">Name of the key</label>
+                                            <input type="text" id="us-ssh-name" class="ssh-key-name form-control" data-user-id="" placeholder="laptop" maxlength="100" autocomplete="off" aria-describedby="us-ssh-name-error">
+                                            <small class="us-field-error" id="us-ssh-name-error" role="alert" hidden></small>
+                                        </div>
+                                        <div class="form-group">
+                                            <label for="us-ssh-public">Public key</label>
+                                            <textarea id="us-ssh-public" class="ssh-key-public form-control" data-user-id="" rows="2" placeholder="ssh-ed25519 AAAA… or ssh-rsa AAAA…" spellcheck="false" aria-describedby="us-ssh-public-error"></textarea>
+                                            <small class="us-field-error" id="us-ssh-public-error" role="alert" hidden></small>
+                                        </div>
+                                        <div class="us-form-error" id="us-ssh-error" role="alert" hidden></div>
+                                        <div class="us-form-actions">
+                                            <button type="submit" id="us-ssh-add" class="btn btn-secondary btn-sm">Add SSH key</button>
+                                        </div>
+                                    </form>
+                                </div>
+                            </div>
+
+                            <div class="us-page" id="us-page-preferences" role="tabpanel" aria-labelledby="us-tab-preferences" hidden>
+                                <div class="us-section">
+                                    <h4 class="us-section-title">Appearance</h4>
+                                    <div class="form-group">
+                                        <label for="us-theme">Theme</label>
+                                        <select id="us-theme" class="form-control"><option value="light">Light</option><option value="dark">Dark</option></select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="us-skin">Interface</label>
+                                        <select id="us-skin" class="form-control" aria-describedby="us-skin-help"><option value="v2">Console</option><option value="v1">Classic</option></select>
+                                        <small class="form-help" id="us-skin-help">The colours are in the menu under your name.</small>
                                     </div>
                                 </div>
-                            </form>
 
-                            <div class="us-section us-credential" id="us-2fa-section">
-                                <h4 class="us-section-title">Two-factor authentication</h4>
-                                <div id="us-2fa-body"></div>
-                            </div>
-
-                            <!-- Filled by app.js (renderAccountPasskeys) when the vault offers passkeys. -->
-                            <div class="us-section us-credential" id="us-passkeys-section" style="display: none;">
-                                <h4 class="us-section-title">Passkeys</h4>
-                                <div id="us-passkeys-body"></div>
-                            </div>
-
-                            <!-- Filled by sso.js (Sso.renderAccount) when the vault has a provider for this account. -->
-                            <div class="us-section us-credential" id="us-identities-section" style="display: none;">
-                                <h4 class="us-section-title">Single sign-on</h4>
-                                <div id="us-identities-body"></div>
-                            </div>
-
-                            <div class="us-section us-credential">
-                                <h4 class="us-section-title">SFTP</h4>
-                                <label class="checkbox-row"><input type="checkbox" id="us-sftp-enabled"><span>SFTP access enabled</span></label>
-                                <label class="checkbox-row"><input type="checkbox" id="us-sftp-pw-auth"><span>Allow SFTP password authentication</span></label>
-                                <small class="form-help" id="us-sftp-held" style="display:none;"></small>
-                                <button type="button" id="us-sftp-save" class="btn btn-secondary btn-sm mt-sm">Save SFTP options</button>
-                                <div class="mt-md">
-                                    <label>SSH keys</label>
-                                    <div class="ssh-keys-list" data-user-id=""></div>
-                                    <input type="text" class="ssh-key-name form-control mt-sm" data-user-id="" placeholder="Key label (e.g. laptop)" maxlength="100">
-                                    <textarea class="ssh-key-public form-control mt-sm" data-user-id="" rows="2" placeholder="ssh-ed25519 AAAA… or ssh-rsa AAAA…"></textarea>
-                                    <button type="button" id="us-ssh-add" class="btn btn-secondary btn-sm mt-sm">Add SSH key</button>
+                                <div class="us-section" id="us-call-sounds" hidden>
+                                    <h4 class="us-section-title">Call sounds</h4>
+                                    <div class="form-group" id="us-call-sounds-body"></div>
                                 </div>
-                            </div>
 
-                            <div class="us-section">
-                                <h4 class="us-section-title">Appearance</h4>
-                                <div class="form-group">
-                                    <label for="us-theme">Theme</label>
-                                    <select id="us-theme" class="form-control"><option value="light">Light</option><option value="dark">Dark</option></select>
+                                <div class="us-section">
+                                    <h4 class="us-section-title">Privacy</h4>
+                                    <label class="checkbox-row"><input type="checkbox" id="us-never-remember-pw" aria-describedby="us-never-remember-forced"><span>Never remember vault passwords in this browser</span></label>
+                                    <small class="form-help" id="us-never-remember-forced" style="display:none;">Your administrator requires this: vault passwords are never remembered on this vault.</small>
                                 </div>
-                                <div class="form-group">
-                                    <label for="us-skin">Interface</label>
-                                    <select id="us-skin" class="form-control"><option value="v2">Console</option><option value="v1">Classic</option></select>
-                                    <small class="form-help">Accent &amp; background colours are in the profile menu.</small>
-                                </div>
-                            </div>
-
-                            <div class="us-section" id="us-call-sounds" hidden>
-                                <h4 class="us-section-title">Call sounds</h4>
-                                <div class="form-group" id="us-call-sounds-body"></div>
-                            </div>
-
-                            <div class="us-section">
-                                <h4 class="us-section-title">Privacy</h4>
-                                <label class="checkbox-row"><input type="checkbox" id="us-never-remember-pw"><span>Never remember vault passwords in this browser</span></label>
-                                <small class="form-help" id="us-never-remember-forced" style="display:none;">Required by your administrator — vault passwords are never remembered on this deployment.</small>
                             </div>
                         </div>
                         <div class="modal-footer">
-                            <button type="button" class="close-modal-btn btn btn-secondary">Close</button>
+                            <button type="button" class="close-modal-btn btn btn-secondary" id="us-close">Close</button>
+                            <button type="submit" form="us-details-form" class="btn btn-primary" id="us-details-save" disabled>Save</button>
+                            <button type="button" class="btn btn-primary" id="us-sftp-save" disabled hidden>Save</button>
                         </div>
                     </div>
                 </div>
@@ -4842,19 +4915,19 @@
     <script src="/static/js/zk_key_checks.js?v=20261108a" integrity="sha384-7unShueE7/kI+70uCNjJQu9b2TJ3MsI69w3gFVDzvnV7CHqKihptI0F9n9umDdTG"></script>
     <script src="/static/js/zk_passphrase.js?v=20261108a" integrity="sha384-KLJMS/DE24aA2kuCMVrH0586PIc5BQEQPU/xIw6dY7+ApXPod7erb355JlyhejUx"></script>
     <script src="/static/js/password-policy.js?v=20261113a" integrity="sha384-2NdcmK0movt1+cW7Ka0FcxAUQHv1fuU2e7w6ZtjXIOvLEvO2PaSm/OXHBKSHlvma"></script>
-    <script src="/static/js/dialogs.js?v=20261222a" integrity="sha384-RNbbXvZJSii+GZGQLAengBRk+b9jxAU41Jnk5wsMKMNTnvbIe4m8ir0x2gGAfBaN"></script>
+    <script src="/static/js/dialogs.js?v=20261222a" integrity="sha384-D7uKBJ5XBKHbrs64B6LynmJ2QcmbNc4/C+nSPILdfHn0ShNn/p5Badl+5VixVwAH"></script>
     <script src="/static/js/people.js?v=20261222a" integrity="sha384-XB9/BBTd4JRTaOe10QfwoZ6/KUgsQ4LDVm/EILbsueCGX3TrmKKbuwOdP8qnZhqf"></script>
-    <script src="/static/js/person-details.js?v=20261222a" integrity="sha384-YmIMaZuXeqLQ630uWJPkETAQb80uhs6V6nqLAZRLFkMnGOAbE3Q7riFI2C+T/KRr"></script>
-    <script src="/static/js/profile-photo.js?v=20261222a" integrity="sha384-sYwaF0OrY5p3Ud6w+2nhMI8AHU8IUdSE3qDlrr1h58+laSs5r+eseb455A2M4xVu"></script>
+    <script src="/static/js/person-details.js?v=20261222a" integrity="sha384-I36j1VWf7jMsbXbnlFshGnjLtMUuzDRgq7hmDNpQlbizsgsV8IXtjsNKYS4yJiNs"></script>
+    <script src="/static/js/profile-photo.js?v=20261222a" integrity="sha384-Ar5ZgBE5dktAPMrqgayZSKoUC1vs2+YGkIwccsK6UxysWZyHrXCwR6YKAlJqIJ2u"></script>
     <script src="/static/js/person-card.js?v=20261222a" integrity="sha384-ObKturq8KWnAtNBskkUYrDwz8asmvnn6WXlPu5HBMKqVr8Cvcs2/J0/EdIAzOudj"></script>
     <script src="/static/js/tables.js?v=20261207a" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
     <script src="/static/js/passkeys.js?v=20261126c" integrity="sha384-4N+07iKVNBYDvR/efz2aGpDN6tBMsbkudwXPx/iuKN3LKqT+v44m0TdQud12/rGt"></script>
-    <script src="/static/js/sso.js?v=20261213a" integrity="sha384-KXQq/efUOmXJlsbpMIqUXTVIra8BiK42tGBYqzWpMTW8u8uD4pIDJjoLe4AkHttl"></script>
+    <script src="/static/js/sso.js?v=20261213a" integrity="sha384-p+PZzbN+ziqp9VViA+d3dgPQ1GDvbfmw3dyKxvXNHU88VZq4IJeWZC5eVqwN1LCj"></script>
     <script src="/static/js/client_tasks.js?v=20261222a" integrity="sha384-Y0umSD6OIGBMish9mTEg9IrfPW7R4bfkgaxpTPjf+3ATdmymob9C2VdFG3FaO+xa"></script>
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-u7oJOgtgofcncn7w9B1Vehyqi5tHHTdWiLthlyVf+sMHxiT+6k8rT6PtmT6M+ErQ"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-e9iMNdpt/X6OLb1ePrVVcYHdljGr8tdzHFfHRjeamYu+79l2ZWMnRXtBc6a6hqgn"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-6f8L5+SuI9FhbF4vLKvh69ZQz56qAK3xE73QSPSnF99izQa6mMNS9vrBBlc3CrJ/"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-Hq0r1nL6t1lJNMO5A0Rf8XS9/a36/NtAEysENjRc2IMPT5V3TtYRDnOGMfmhoRjo"></script>
@@ -4875,6 +4948,8 @@
     <script src="/static/js/welcome-tour.js?v=20261213a" integrity="sha384-djqLbgo/XHmr/21MakkbS5AvJT71UdEnXoLttgsk85tJyh2oF70PSmEgHKCTiGnW"></script>
     <script src="/static/js/account-menu.js?v=20261222a" integrity="sha384-fiKb04iSs40JFjZpMfvxAgJ6o2ZF+ccQpnhZwMqA5kg4j8acocirX4a6jTNyW0ci"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-wJNSdTuX9lEF9luwIHYUtti/khjwRlVNeQDgkPUmoYB0LG8p+Cx4u+NQiND4ArEU"></script>
+    <!-- "Your account", its tabs and forms. -->
+    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-EhteJ22va6FDl2fNJJqA/G0n13RAgYV15e7who/S+wWgzzhAeyYvuEizggEyW1TX"></script>
     <script src="/static/js/compliance.js?v=20261222a" integrity="sha384-wT6XD+g66ssDj28y5BdW1A+/tKKpNW5d+IIA38VkfmGIBLLxDBoWuwcL0yzamj1D"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-6OYdpzuGM8W3rexsBBLX22gnT/GG+MQSoIfo7MfXCeSo/KR6eauvL0ab2Ih7KAbW"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-Jy9PABdX7E4nGiRw6tk7BfQqnsxIdQCxEIRBGwpOLBbW3eAdD26mWQnA6WNKIqWd"></script>
@@ -4898,7 +4973,7 @@
     <script src="/static/js/group_calls.js?v=20261222a" integrity="sha384-iiiv5vMj4p+K/Y3fTUdstarFVDJqlZJ97BRq8I2ioBPK/8nHyfamG4wtujBfMo09"></script>
     <script src="/static/js/search.js?v=20261222a" integrity="sha384-xTCFsO5XcRj/gahGz1OZNi5ad8mCYPrsFh5N4OBTyoZqCE6Os13lqmCQs54GJAAm"></script>
     <script src="/static/js/push.js?v=20261222a" integrity="sha384-PFAjHRoGWAhRZLPlSS2YReBBzP6b0cKO6pCKlcf/ToTHE+6nS+3I9FELBKVAVmVf"></script>
-    <script src="/static/js/whats-new.js?v=20261222a" integrity="sha384-KfooHY53Pe0MedyhLm3NfGAMWuLEvtwiM655DHhs4grku/B3qwbm9DNMCnma+5CP"></script>
+    <script src="/static/js/whats-new.js?v=20261222a" integrity="sha384-wpaR6rjcdf5MUIjSpEUAcWaXLfHf3bQyzZHxO7hTM3Ue4W5Yl/bzmeOX5944rJzS"></script>
 </body>
 </html>
 

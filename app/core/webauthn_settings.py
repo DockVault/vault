@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional, Tuple
 
+from app.core import account_targets
 from app.core import settings_registry as registry
 from app.core.admin_power import is_admin_role
 
@@ -644,7 +645,7 @@ def tell_of_a_lifting(db, user, what: str, *, by: str) -> None:
             theirs = (f"The passkey requirement applies to {user.username} again",
                       f"{by} put back the requirement that the role {role_name(user)} hold a passkey, for "
                       f"{user.username}.")
-        api._notify_users([str(user.id)], "security", title=mine[0], body=mine[1], target="#profile",
+        api._notify_users([str(user.id)], "security", title=mine[0], body=mine[1], target=account_targets.SIGN_IN,
                           dedup_prefix=f"passkey_requirement_{what}:{day}")
         admins = [str(a.id) for a in db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
                   if a.id != user.id]

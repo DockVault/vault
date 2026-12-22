@@ -11,6 +11,7 @@
  *                                       session only (the server refuses a temporary credential all of it).
  *   ProfilePhoto.reset()             -> at a sign-out: every photo held here goes.
  *   ProfilePhoto.redraw()            -> the account menu's avatars were written anew.
+ *   ProfilePhoto.mine(), takeAway()  -> for Your account: whether there is a photo and may be one, and its removal.
  *
  * The picture is asked for with the session the page is in named (static/js/app.js: authHeaders), which an <img> cannot
  * do: it is fetched here and drawn from memory (a blob: address, which the page's own policy allows). ``picture`` is
@@ -163,6 +164,7 @@
         });
         const item = document.getElementById('my-photo-btn');
         if (item) item.hidden = !(own && mine && (mine.enabled || mine.photo));
+        if (window.AccountWindow) window.AccountWindow.photo();
     }
 
     function reset() {
@@ -309,9 +311,10 @@
         if (opener && typeof opener.focus === 'function') opener.focus();
     }
 
-    // Opened again while a change is on its way, the dialog is as it was left: the change goes on.
-    function openMine() {
-        closeMenu();
+    // Opened again while a change is on its way, the dialog is as it was left: the change goes on. ``fromWindow``: over
+    // Your account, whose button has the focus back afterwards.
+    function openMine({ fromWindow = false } = {}) {
+        if (!fromWindow) closeMenu();
         const modal = dialog();
         if (!working) { letGo(); render(); }
         modal.classList.add('active');
@@ -482,15 +485,25 @@
         change(() => request('/account/photo', { method: 'DELETE' }), 'Your photo is removed.');
     }
 
+    // The same from Your account, which says itself what came of it.
+    async function takeAway() {
+        const asked = turn;
+        const state = await request('/account/photo', { method: 'DELETE' });
+        if (asked !== turn) return;
+        if (window.PersonCard && me()) window.PersonCard.forget(me().id);
+        showMine(state);
+    }
+
     function start() {
         const item = document.getElementById('my-photo-btn');
-        if (item) item.addEventListener('click', openMine);
+        if (item) item.addEventListener('click', () => openMine());
     }
 
     // The account menu's avatars were written anew (app.js updateProfileUI).
     function redraw() { showMine(mine); }
 
-    window.ProfilePhoto = { onto, sessionKnown, redraw, reset, openMine, square, photoOf };
+    window.ProfilePhoto = { onto, sessionKnown, redraw, reset, openMine, takeAway, square, photoOf,
+                            mine: () => (own ? mine : null) };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();

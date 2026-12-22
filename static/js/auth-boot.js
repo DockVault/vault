@@ -90,7 +90,7 @@
             if (nav && nav.type === 'back_forward') return;
         } catch (e) { /* no timing to read: a load as any other */ }
         var hold = '';
-        if (/^#sso=[A-Za-z0-9._~-]{1,200}(?:&return_to=[A-Za-z0-9_-]{1,40})?$/.test(String(location.hash || ''))) {
+        if (/^#sso=[A-Za-z0-9._~-]{1,200}(?:&return_to=[A-Za-z0-9_/-]{1,40})?$/.test(String(location.hash || ''))) {
             // Only a sign-in this tab began (sso.js's flow, as recall() takes it) is finished here.
             var flow = JSON.parse(sessionStorage.getItem('dv_sso_flow') || 'null');
             if (flow && flow.purpose === 'sign_in' && typeof flow.verifier === 'string' && typeof flow.at === 'number'

@@ -52,7 +52,7 @@
           "tag": "Experimental",
           "for": "everyone",
           "needs": ["calls"],
-          "target": "your-account"
+          "target": "your-sounds"
         },
         {
           "id": "links-terminal",
@@ -72,7 +72,7 @@
           "picture": "key",
           "for": "everyone",
           "needs": ["sftp"],
-          "target": "your-account"
+          "target": "your-ssh-keys"
         },
         {
           "id": "session-cookie",

@@ -484,6 +484,8 @@ out(shown().eyebrow);
 
 # A page to go to, the account's menu, and a pointer that can be placed.
 PLACES = r"""
+let sftp = true;
+global._tcSftpRuns = async () => sftp;
 global.navItemHidden = (n) => !n || n.style.display === 'none';
 global.scrollTo = () => {};
 global.scrollY = 0;
@@ -545,6 +547,24 @@ out({ here, copies, less, none, asked: asked.filter((a) => a[0] === 'GET').map((
     assert got["less"] == [0, 0, 0, 0, 0, 0], "off on this vault, or only the main vault"
     assert got["none"] == [0, 0, 0, 0, 0, 0]
     assert got["asked"] == ["/vaults"], "asked only where the page does not know the vaults yet"
+
+
+def test_ssh_keys_have_no_place_where_the_vault_runs_no_sftp():
+    """Their tab in Your account is not there then (static/js/account-window.js)."""
+    got = _node(PLACES + """
+FILE.versions[0].highlights = [h('a', { target: 'your-ssh-keys' }), h('b', { target: 'your-account' })];
+const settings = document.getElementById('settings-btn');
+const block2 = () => block({ items: { '2.0.0': ['a', 'b'] }, new: ['2.0.0'] });
+W.take(block2());
+const runs = await offered();
+W.reset(); sftp = false;
+W.take(block2());
+const none = await offered();
+W.reset(); sftp = true; settings.hidden = true;
+W.take(block2());
+out([runs, none, await offered()].map((shows) => shows.slice(0, 2)));
+""")
+    assert got == [[1, 1], [0, 1], [0, 0]]
 
 
 def test_show_me_opens_the_menu_points_at_the_item_and_goes_back():
@@ -739,7 +759,7 @@ def test_every_place_the_file_names_is_known_and_still_in_the_app():
     app = INDEX + "".join(p.read_text(encoding="utf-8") for p in sorted((ROOT / "static" / "js").glob("*.js"))
                           if p.name != "whats-new.js")
     selectors = re.findall(r"['\"](#[^'\"]+)['\"]", places) + [
-        f"#{name}" for name in re.findall(r"inAccountMenu\('([a-z-]+)'\)", places)]
+        f"#{name}" for name in re.findall(r"inAccountMenu\('([a-z-]+)'[,)]", places)]
     assert len(selectors) >= 9, selectors
     for name in re.findall(r"#([a-z-]+)", " ".join(selectors)):
         assert f'id="{name}"' in INDEX or f"id = '{name}'" in app, name

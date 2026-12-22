@@ -15,7 +15,7 @@ def test_the_box_of_a_switch_an_administrator_turned_off_says_so(page: Page, adm
     try:
         assert admin.patch(f"/users/{user['id']}", json={"sftp_password_auth": False}).status_code == 200
         _login(page, user["_username"], user["_password"])
-        page.evaluate("() => openUserSettingsModal()")
+        page.evaluate("() => openUserSettingsModal('sftp')")
         expect(page.locator(PASSWORD)).to_be_disabled(timeout=10000)
         expect(page.locator(PASSWORD)).not_to_be_checked()
         expect(page.locator(SAID)).to_have_text(
@@ -32,7 +32,7 @@ def test_the_box_of_a_switch_an_administrator_turned_off_says_so(page: Page, adm
         assert admin.patch(f"/users/{user['id']}", json={"sftp_password_auth": True}).status_code == 200
         page.reload()
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-        page.evaluate("() => openUserSettingsModal()")
+        page.evaluate("() => openUserSettingsModal('sftp')")
         expect(page.locator(PASSWORD)).to_be_checked(timeout=10000)
         expect(page.locator(PASSWORD)).to_be_enabled()
         expect(page.locator(SAID)).to_be_hidden()

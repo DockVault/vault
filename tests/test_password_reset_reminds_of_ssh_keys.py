@@ -68,7 +68,7 @@ def test_an_account_with_keys_is_told_they_are_kept(db, told):
     _key(db, bob, "bobs")                      # another account's key is not counted
     api._remind_of_ssh_keys(db, alice)
     ((ids, ntype, title, body, target),) = told
-    assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile"
+    assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile/sftp"
     assert title == "Your account keeps its SSH keys"
     assert "Your account has 1 SSH key. It still signs in to SFTP as you" in body
     assert "a new password does not remove an SSH key" in body and "remove any you do not recognise" in body
@@ -147,7 +147,7 @@ def test_a_change_of_ones_own_password_is_followed_by_the_reminder(db, world, to
     answer = _change(db, alice, new_password="Mine-Now-8x!")
     assert answer.username == "alice"
     ((ids, ntype, title, body, target),) = told
-    assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile"
+    assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile/sftp"
     assert title == "Your account keeps its SSH keys"
     assert body.startswith("Your password was changed. Your account has 2 SSH keys. They still sign in to SFTP as you")
     assert "a new password does not remove an SSH key" in body and "remove any you do not recognise" in body
@@ -219,7 +219,7 @@ def test_a_password_an_administrator_sets_through_the_edit_route_is_followed_by_
                                   current_user=ada, db=db, request=_request()))
     reminders = [n for n in told if n[2] == "Your account keeps its SSH keys"]
     ((ids, ntype, _title, body, target),) = reminders
-    assert ids == [str(bob.id)] and ntype == "account_changed" and target == "#profile"
+    assert ids == [str(bob.id)] and ntype == "account_changed" and target == "#profile/sftp"
     assert body.startswith(SET_FOR_YOU + "Your account has 1 SSH key. It still signs in to SFTP as you")
     assert "remove any you do not recognise" in body and "reset" not in body and "changed" not in body
 

@@ -68,6 +68,7 @@ change (and the approval that applies a held one) live in app/api/api_server.py 
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Set
 
+from app.core import account_targets
 from app.core.admin_power import holds_admin_role
 from app.core.models import CredentialChange, RoleEnum, User
 from app.core.password_origin import is_set_by_other
@@ -107,6 +108,11 @@ KIND_PHRASES = {
     SSH_KEY: "add an SSH key",
     PASSKEY: "remove a passkey",
 }
+
+
+def account_target(kind: str) -> str:
+    """The tab of Your account on which its owner sees what a change of this kind changed: what its notice opens."""
+    return {EMAIL: account_targets.PROFILE, SSH_KEY: account_targets.SFTP}.get(kind, account_targets.SIGN_IN)
 
 MADE = "made"            # applied at once: the first change in the window
 HELD = "held"            # waiting for another administrator

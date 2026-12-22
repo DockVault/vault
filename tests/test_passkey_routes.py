@@ -778,7 +778,7 @@ def test_a_copied_passkey_is_told_once_a_day_by_its_name_with_advice_that_fits(m
     assert all(a["details"] == {"reason": "sign_count_regressed", "passkey_id": str(key.id)} for a in audits)
     ((dedup, (kind, title, body, target)),) = written.items()                            # and told once
     assert dedup in {f"passkey_cloned:{key.id}:{day}:{alice.id}" for day in days}
-    assert (kind, title, target) == ("security", "A passkey may have been copied", "#profile")
+    assert (kind, title, target) == ("security", "A passkey may have been copied", "#profile/sign-in")
     assert body == ('A sign-in with your passkey "yubikey" was refused because its counter went backwards: someone '
                     'may hold a copy of it. Remove "yubikey" under Your account and add a new one, and change your '
                     'password. If you did not just try this, tell an administrator.')

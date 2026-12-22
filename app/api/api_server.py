@@ -42,6 +42,7 @@ from app.core.config import bootstrap_entrypoint
 bootstrap_entrypoint("API")
 
 from app.core.database import get_db, init_db, check_db_connection, redis_probe_ping
+from app.core import account_targets
 from app.core import vault_attempt_throttle
 from app.core import link_terminal
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
@@ -8387,7 +8388,8 @@ def _actor_text(name) -> str:
     return "the server's operator, on the host" if name == cc.HOST_OPERATOR else (name or "an administrator")
 
 
-def _notify_account_change(db, user, *, ntype, title, change, by, email=None, email_change=None) -> None:
+def _notify_account_change(db, user, *, ntype, title, change, by, email=None, email_change=None,
+                           target=account_targets.PROFILE) -> None:
     """Tell a user that an administrator changed their account: in the app, and by email when email is
     configured and there is an address (``email``, else the account's own; an email change passes the
     OLD address). Says what changed, when, by whom, and what to do if it was not expected. After the
@@ -8395,7 +8397,7 @@ def _notify_account_change(db, user, *, ntype, title, change, by, email=None, em
 
     ``email_change`` is the sentence the email carries when it must say less than the in-app notice:
     an email change is told to the old address, whose mailbox may now be someone else's, so the new
-    address is masked there."""
+    address is masked there. ``target``: the tab of Your account the notice opens."""
     when = _change_time_text()
     try:
         # No time in the text: the notice's own time is shown beside it, in the reader's zone. A second,
@@ -8403,7 +8405,7 @@ def _notify_account_change(db, user, *, ntype, title, change, by, email=None, em
         _notify_users([str(user.id)], ntype, title=title,
                       body=(f"{change} By: {by}. If you did not expect this, contact your administrators "
                             "at once."),
-                      target="#profile")
+                      target=target)
     except Exception as e:  # noqa: BLE001
         print(f"⚠ account-change notice skipped: {type(e).__name__}")
     try:
@@ -8536,7 +8538,8 @@ def _notify_credential_change(db, kind, target, result, *, by_name, approved_by=
         email_change = _credential_change_notice(kind, result, by_host=(by_name == cc.HOST_OPERATOR),
                                                  mask_new_email=True, **hold)[1]
     _notify_account_change(db, target, ntype=ntype, title=title, change=change, by=by,
-                           email=(old_email or "") if kind == cc.EMAIL else None, email_change=email_change)
+                           email=(old_email or "") if kind == cc.EMAIL else None, email_change=email_change,
+                           target=cc.account_target(kind))
 
 
 def _notify_account_status_changes(db, user, *, by_name, locked=None, active=None, role=None,
@@ -8785,7 +8788,7 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
                 db, user, ntype="account_changed", title="Your password was reset",
                 change=("You were made an administrator. Your password had been set by someone else, so it was "
                         "reset and you were signed out everywhere. A link to choose a new one was sent to your "
-                        "email address."), by=_actor_text(by_name))
+                        "email address."), by=_actor_text(by_name), target=account_targets.SIGN_IN)
             return {"emailed": True, "reset_link": None, "expires_in_minutes": None}
     link = _mint_reset_link(db, user, base_url, created_by_id=by.id if by is not None else None,
                             made_by_other=by is not None)
@@ -8802,7 +8805,8 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
         change=("You were made an administrator. Your password had been set by someone else, so it was reset "
                 "and you were signed out everywhere. " + (
                     "The administrator who made you one has a link for you to choose a new one."
-                    if link else "Ask an administrator to set a new one.")), by=_actor_text(by_name))
+                    if link else "Ask an administrator to set a new one.")), by=_actor_text(by_name),
+        target=account_targets.SIGN_IN)
     return {"emailed": False, "reset_link": link, "expires_in_minutes": ttl if link else None}
 
 
@@ -8867,7 +8871,7 @@ def _announce_held_change(db, change, target) -> None:
             title="A change to your account is waiting for approval",
             change=(f"An administrator asked to {what} for your account. It takes effect only if another "
                     f"administrator approves it by {until}."),
-            by=_actor_text(who))
+            by=_actor_text(who), target=cc.account_target(change.kind))
     except Exception as e:  # noqa: BLE001 - a notice never undoes the request
         print(f"⚠ held-change notice skipped: {type(e).__name__}")
 
@@ -8902,7 +8906,7 @@ def _announce_decided_change(db, change, target, outcome: str, result=None, appr
                 db, target, ntype="credential_change_denied",
                 title="A requested change to your account was turned down",
                 change=f"An administrator's request to {what} for your account was denied. Nothing was changed.",
-                by=f"{_actor_text(who)} asked; {_actor_text(by)} denied it")
+                by=f"{_actor_text(who)} asked; {_actor_text(by)} denied it", target=cc.account_target(change.kind))
         elif outcome == cc.WITHDRAWN:
             _notify_users(list(approver_ids), "credential_change_withdrawn", title="A request was withdrawn",
                           body=(f"{who} withdrew their request to {what} for {target.username}. Nothing was "
@@ -8912,7 +8916,7 @@ def _announce_decided_change(db, change, target, outcome: str, result=None, appr
                 db, target, ntype="credential_change_withdrawn",
                 title="A requested change to your account was withdrawn",
                 change=f"An administrator withdrew the request to {what} for your account. Nothing was changed.",
-                by=_actor_text(who))
+                by=_actor_text(who), target=cc.account_target(change.kind))
         elif outcome == cc.EXPIRED:
             _notify_users(requester, "credential_change_expired", title="Your change request expired",
                           body=(f"Nobody approved your request to {what} for {target.username} within 7 "
@@ -8923,7 +8927,7 @@ def _announce_decided_change(db, change, target, outcome: str, result=None, appr
                 title="A requested change to your account expired",
                 change=(f"Nobody approved an administrator's request to {what} for your account within 7 "
                         "days, so nothing was changed."),
-                by=_actor_text(who))
+                by=_actor_text(who), target=cc.account_target(change.kind))
     except Exception as e:  # noqa: BLE001
         print(f"⚠ decided-change notice skipped: {type(e).__name__}")
 
@@ -9120,10 +9124,10 @@ def _announce_keys_reported(db, report, request=None) -> None:
     other active administrator in the app which accounts hold such keys. After the commit; best-effort."""
     maker = report["maker"]
     why = _WITHDRAWN_BECAUSE.get(report["because"], "can no longer act as an administrator")
-    # "Your account", where the owner removes a key; the page opens it after signing in (#profile).
+    # "Your account", where the owner removes a key; the page opens it there after signing in.
     # With no public address configured, the email goes without the link.
     base = _public_base_url()
-    link = f"{base}/#profile" if base else ""
+    link = f"{base}/{account_targets.SFTP}" if base else ""
     for owner in report["owners"]:
         keys = owner["keys"]
         many = len(keys) > 1
@@ -9134,7 +9138,7 @@ def _announce_keys_reported(db, report, request=None) -> None:
             _notify_users([str(owner["id"])], "ssh_keys_adder_left", title="Check the SSH keys on your account",
                           body=(f"{what} If you do not use {'them' if many else 'it'}, remove "
                                 f"{'them' if many else 'it'} in Your account, under SSH keys."),
-                          target="#profile")
+                          target=account_targets.SFTP)
         except Exception as e:  # noqa: BLE001 - a notice never undoes the change
             print(f"⚠ SSH key notice skipped: {type(e).__name__}")
         try:
@@ -9176,7 +9180,7 @@ def _announce_withdrawn_requests(db, withdrawn) -> None:
                 title="A requested change to your account was withdrawn",
                 change=(f"An administrator's request to {what} for your account was withdrawn, because the "
                         f"administrator who asked {why}. Nothing was changed."),
-                by=_actor_text(change.decided_by_name))
+                by=_actor_text(change.decided_by_name), target=cc.account_target(change.kind))
         except Exception as e:  # noqa: BLE001 - a notice never undoes the withdrawal
             print(f"⚠ withdrawn-request notice skipped: {type(e).__name__}")
 
@@ -9409,7 +9413,7 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
 
 def _send_ssh_key_reminder(notice: dict) -> None:
     _notify_users([notice["user_id"]], "account_changed", title="Your account keeps its SSH keys",
-                  body=notice["body"], target="#profile")
+                  body=notice["body"], target=account_targets.SFTP)
 
 
 def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
@@ -10561,7 +10565,7 @@ async def second_factor_login_verify(
                 _notify_users([str(user.id)], "second_factor_recovery_used",
                               title="A recovery code was used to sign in",
                               body="A recovery code was used to sign in" + (f" from {client_ip}" if client_ip else ""),
-                              target="#profile")
+                              target=account_targets.SIGN_IN)
         except Exception:  # noqa: BLE001
             pass
         return session_answer(request, {"recovery_code_used": recovery_used,
@@ -14489,7 +14493,7 @@ def _passkey_algorithm_check(db, user, row) -> None:
             _notify_users([str(user.id)], "security", title=f"Your passkey \"{label}\" needs replacing",
                           body=(f"Your passkey \"{label}\" {uses} this vault no longer accepts. {ends}; add a new "
                                 "passkey before then, then remove this one."),
-                          target="#profile",
+                          target=account_targets.SIGN_IN,
                           dedup_prefix=f"passkey_alg_grace:{row.id}" + (f":{until.date().isoformat()}" if until else ""))
         except Exception as e:      # noqa: BLE001
             print(f"⚠ passkey notice skipped: {type(e).__name__}")
@@ -14737,7 +14741,8 @@ def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
         print(f"⚠ passkey notice advice skipped: {type(e).__name__}")
         said = change
     try:
-        _notify_users([str(user.id)], "account_changed", title=title, body=said, target="#profile")
+        _notify_users([str(user.id)], "account_changed", title=title, body=said,
+                      target=account_targets.SIGN_IN)
     except Exception as e:      # noqa: BLE001
         print(f"⚠ passkey notice skipped: {type(e).__name__}")
     try:
@@ -15361,7 +15366,8 @@ def _passkey_may_have_been_copied(db, user, request, what: str, row=None) -> Non
     day = datetime.utcnow().date().isoformat()
     try:
         _notify_users([str(user.id)], "security", title="A passkey may have been copied",
-                      body=f"{said} If you did not just try this, tell an administrator.", target="#profile",
+                      body=f"{said} If you did not just try this, tell an administrator.",
+                      target=account_targets.SIGN_IN,
                       dedup_prefix=f"passkey_cloned:{row.id if row is not None else user.id}:{day}")
     except Exception as e:      # noqa: BLE001
         print(f"⚠ passkey notice skipped: {type(e).__name__}")

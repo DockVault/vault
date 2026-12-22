@@ -86,8 +86,10 @@ def test_a_start_is_recorded_once_and_spent_once():
 
 def test_the_return_address_is_one_of_the_apps_views():
     st = _mod()
-    assert st.return_to_or_default("#profile") == "#profile"
-    for bad in (None, "", "https://evil.example/", "#evil", "javascript:alert(1)", "#profile/../x", 5):
+    for kept in ("#profile", "#profile/sign-in", "#profile/sftp"):
+        assert st.return_to_or_default(kept) == kept
+    for bad in (None, "", "https://evil.example/", "#evil", "javascript:alert(1)", "#profile/../x",
+                "#profile/other", 5):
         assert st.return_to_or_default(bad) == "#vaults"
 
 

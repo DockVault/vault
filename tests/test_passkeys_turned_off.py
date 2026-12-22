@@ -107,7 +107,7 @@ def test_the_sign_in_page_is_told_who_holds_only_a_passkey_and_they_are_told_whe
     status, body = _call(S, "PUT", "/settings/sign-in/webauthn_mode", {"value": "off"})
     assert status == 200 and body["status"] == "applied", body
     ((ids, ntype, title, text, target, dedup),) = told
-    assert ids == sorted([str(root.id), str(alice.id)]) and ntype == "security" and target == "#profile"
+    assert ids == sorted([str(root.id), str(alice.id)]) and ntype == "security" and target == "#profile/sign-in"
     assert title == "Passkeys were turned off on this vault"
     assert text == ("Your passkey was your only second factor here, and passkeys are no longer accepted. At your "
                     "next sign-in you set an authenticator app up, after your password. Your passkeys are kept, "

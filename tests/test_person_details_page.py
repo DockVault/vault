@@ -1,6 +1,7 @@
 """The forms of a person's full name and phone number (static/js/person-details.js), in Node on tests/js/mini_dom.js.
 
   * "Your account" asks the server for them each time it opens, and is not editable before the answer;
+  * Save rests until something is changed;
   * only what was changed is sent, an emptied field as null, so a form left open puts nothing old back;
   * a value a sign-in provider gave says so;
   * the values the server gave are not something typed, so the dialog still closes with a press beside it;
@@ -47,10 +48,15 @@ vm.runInThisContext(fs.readFileSync('static/js/person-details.js', 'utf8'));
 const D = window.PersonDetails;
 const el = (id) => document.getElementById(id);
 const values = (p) => [el(p + 'full-name').value, el(p + 'phone').value];
+const type = (id, value) => { el(id).value = value; for (const fn of form.listeners.input) fn({ target: el(id) }); };
 const locked = () => [el('us-full-name').disabled, el('us-phone').disabled, el('us-details-save').disabled];
 const submit = async () => { for (const fn of form.listeners.submit) await fn({ preventDefault() {} }); };
 const out = (v) => console.log(JSON.stringify(v));
 """
+
+
+# The two fields are open and Save rests, as nothing is changed.
+RESTING = [False, False, True]
 
 
 def _node(body):
@@ -74,7 +80,7 @@ out([before, sent, values('us-'), locked(), el('us-full-name-from').hidden, el('
 """)
     assert got[0] == [["", ""], [True] * 3]
     assert got[1] == [["/users/me", "GET", None]]
-    assert got[2:4] == [["Ada", "142"], [False] * 3]
+    assert got[2:4] == [["Ada", "142"], RESTING]
     assert got[4] is False and "sign-in provider" in got[5] and got[6] is True
 
 
@@ -88,7 +94,21 @@ out([sent, said, values('us-'), locked()]);
 """)
     assert got[0] == [["/users/me", "PATCH", {"phone": None}], ["/users/me", "PATCH", {"full_name": "Ada Lovelace"}]]
     assert got[1] == ["No changes", "Details saved", "Details saved"]
-    assert got[2:] == [["Ada Lovelace", ""], [False] * 3]
+    assert got[2:] == [["Ada Lovelace", ""], RESTING]
+
+
+def test_save_rests_until_something_is_changed_and_again_when_it_is_put_back():
+    got = _node("""
+const seen = [], note = () => seen.push([locked()[2], D.unsaved()]);
+await D.open(); note();
+type('us-phone', '143'); note();
+type('us-phone', ' 142 '); note();
+type('us-phone', '143'); D.forget(); note();
+out([seen, values('us-')]);
+""")
+    assert got == [[[True, False], [False, True], [True, False], [True, False]], ["", ""]]
+    page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    assert " disabled" in re.search(r'<button[^>]*id="us-details-save"[^>]*>', page).group(0)
 
 
 def test_ones_own_card_is_asked_for_again_once_they_are_saved():
@@ -118,7 +138,7 @@ out([kept, shown, out_, own]);
     assert got[0] == [["", ""], True, True, False, "Kept back.", "Kept back.", {}]
     assert got[1][:4] == [["Ada", "142"], False, False, False] and "sign-in provider" in got[1][4]
     assert got[2][:4] == [["", ""], False, False, True]
-    assert got[3] == [["Ada", "142"], [False] * 3]
+    assert got[3] == [["Ada", "142"], RESTING]
 
 
 def test_a_refusal_keeps_what_was_typed_and_a_failed_opening_locks_the_form():
@@ -181,7 +201,7 @@ me = { full_name: 'Ada', full_name_from: 'provider', phone: '143', phone_from: '
 go(); await saving;
 out([values('us-'), locked(), said]);
 """)
-    assert got == [["Bob", "200"], [False] * 3, []]
+    assert got == [["Bob", "200"], RESTING, []]
 
 
 def test_the_edit_dialog_sends_only_what_was_changed():
@@ -214,7 +234,7 @@ def test_the_forms_that_set_them_are_these():
         assert 'maxlength="100"' in name and 'maxlength="32"' in phone
         assert f'autocomplete="{fill}"' in name and f'autocomplete="{"tel" if fill == "name" else "off"}"' in phone
         # What a number may be stands at each of them, before one is refused.
-        assert f'aria-describedby="{prefix}-phone-help"' in phone
+        assert f"{prefix}-phone-help" in re.search(r'aria-describedby="([^"]+)"', phone).group(1).split()
         assert re.search(rf'<small class="form-help" id="{prefix}-phone-help">Digits, spaces and a \+ in front\. ',
                          page), prefix
 

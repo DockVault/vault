@@ -182,7 +182,7 @@ def test_the_owners_and_the_other_administrators_are_told(db, told):
     api._announce_lost_standing(db, lost, SimpleNamespace(base_url="https://vault.example.com/"))
     to_bob, to_carol, to_admins = told.notices
     assert to_bob[:3] == ([str(bob.id)], "ssh_keys_adder_left", "Check the SSH keys on your account")
-    assert to_bob[4] == "#profile"
+    assert to_bob[4] == "#profile/sftp"
     assert ('The administrator ada added the SSH keys "desk" (SHA256:desk) and "build" (SHA256:build) to your '
             "account, and ada was locked by an administrator. They still sign in to SFTP as you.") in to_bob[3]
     assert "remove them in Your account, under SSH keys" in to_bob[3]
@@ -194,7 +194,7 @@ def test_the_owners_and_the_other_administrators_are_told(db, told):
     assert "ada was locked by an administrator. ada had added SSH keys to the accounts of bob and carol." in to_admins[3]
     (mail_bob, mail_carol) = told.emails
     assert mail_bob[:3] == ("ssh_keys_adder_left", "bob@example.com", "bob")
-    assert mail_bob[3]["link"] == "https://vault.example.com/#profile"
+    assert mail_bob[3]["link"] == "https://vault.example.com/#profile/sftp"
     assert mail_bob[3]["change"] in to_bob[3]
     assert mail_carol[:3] == ("ssh_keys_adder_left", "carol@example.com", "carol")
 

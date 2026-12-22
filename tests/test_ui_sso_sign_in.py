@@ -14,6 +14,7 @@ import pytest
 import requests
 from playwright.sync_api import Page, expect
 
+from _account_window import open_account
 from conftest import page_sign_in
 
 pytestmark = pytest.mark.ui
@@ -212,8 +213,7 @@ def test_your_account_lists_the_linked_providers_and_links_and_unlinks(page: Pag
     page.route("**/users/me/identities", identities)
     page.route("**/users/me/identities/identity-1", identities)
     _login(page, fresh_user["_username"], fresh_user["_password"])
-    page.click("#profile-btn")
-    page.click("#settings-btn")
+    open_account(page, "sign-in")
     section = page.locator("#us-identities-section")
     expect(section).to_be_visible(timeout=10000)
     row = section.locator(".identity-row")
@@ -238,6 +238,7 @@ def test_your_account_lists_the_linked_providers_and_links_and_unlinks(page: Pag
             break
         page.wait_for_timeout(200)
     expect(page.locator("#user-settings-modal")).to_be_visible(timeout=20000)
+    expect(page.locator("#us-page-sign-in")).to_be_visible()           # where the link is
     assert stand.starts[-1][0].endswith(f"/users/me/identities/{PROVIDER}/start")
     assert stand.finishes[-1][0].endswith("/users/me/identities/finish")
     assert stand.finishes[-1][1]["code"] == "link-code" and stand.proof_matches()
@@ -255,8 +256,7 @@ def test_linking_a_provider_whose_people_hold_no_password_asks_first_and_says_wh
                             "ends_password": True, "reauth": False}]}
     page.route("**/users/me/identities", lambda route: route.fulfill(status=200, json=state))
     _login(page, fresh_user["_username"], fresh_user["_password"])
-    page.click("#profile-btn")
-    page.click("#settings-btn")
+    open_account(page, "sign-in")
     section = page.locator("#us-identities-section")
     expect(section.locator(".identity-link")).to_have_text(["Link Company sign-in"], timeout=10000)
     section.locator(".identity-link").click()
@@ -300,8 +300,7 @@ def test_a_provider_only_account_is_told_what_a_passkey_is_for_and_confirms_at_i
         route.fulfill(status=409, json={"detail": "Stopped here by the test."})
     page.route("**/users/me/passkeys/register/options", options)
     _login(page, fresh_user["_username"], fresh_user["_password"])
-    page.click("#profile-btn")
-    page.click("#settings-btn")
+    open_account(page, "sign-in")
     expect(page.locator("#us-passkeys-section .passkey-provider-only")).to_have_text(sentence, timeout=10000)
     stand.returns = "sso-stepup=confirm-code"
     page.click("#us-passkey-add")
@@ -667,8 +666,7 @@ def test_your_account_asks_an_account_without_a_password_for_none(page: Page, ba
     page.route("**/users/me/second-factor", lambda route: route.fulfill(status=200, json=state)
                if route.request.method == "GET" else route.continue_())
     _login(page, fresh_user["_username"], fresh_user["_password"])
-    page.click("#profile-btn")
-    page.click("#settings-btn")
+    open_account(page, "sign-in")
     expect(page.locator("#user-settings-modal")).to_be_visible(timeout=10000)
     told = page.locator("#us-2fa-no-password")
     expect(told).to_contain_text("Your account has no password of its own", timeout=10000)

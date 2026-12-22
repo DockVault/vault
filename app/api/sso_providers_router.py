@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.api.user_management_api import require_interactive_admin
 from app.core.admin_power import is_admin_role
-from app.core import fixed_step_up, run_admins, sso_presets, sso_settings
+from app.core import account_targets, fixed_step_up, run_admins, sso_presets, sso_settings
 from app.core.database import get_db
 from app.core.models import SsoProvider, User
 from app.services import sso_group_mappings as mappings
@@ -145,11 +145,11 @@ def _tell_accounts(users, title: str, change: str, *, once_for: Optional[str] = 
                 try:
                     if once_for:
                         if not api._notify_users([str(user_id)], "account_changed", title=title, body=said,
-                                                 target="#profile", dedup_prefix=once_for, once=True):
+                                                 target=account_targets.SIGN_IN, dedup_prefix=once_for, once=True):
                             continue
                     else:
                         api._notify_users([str(user_id)], "account_changed", title=title, body=said,
-                                          target="#profile")
+                                          target=account_targets.SIGN_IN)
                     if (email or "").strip():
                         api._fire_action_email(db, "sign_in_method_changed", email=email, username=username,
                                                action_context={"change": said, "when": api._change_time_text()})
@@ -875,7 +875,7 @@ def _tell_of_requests_ended(ended: list, row) -> str:
                                     "administrator role, so the request was ended with nothing decided. Your "
                                     "account is unchanged. If another group of yours is mapped to the role, your "
                                     "next sign-in through it asks again."),
-                              target="#profile", dedup_prefix=f"sso_admin_ended:{request_id}")
+                              target=account_targets.PROFILE, dedup_prefix=f"sso_admin_ended:{request_id}")
     except Exception as exc:  # noqa: BLE001
         log.info("sso request-ended notice skipped: %s", type(exc).__name__)
     return (f" {len(ended)} request(s) for the administrator role that the group had opened were ended with nothing "

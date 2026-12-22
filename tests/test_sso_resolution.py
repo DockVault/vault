@@ -1201,7 +1201,7 @@ def test_the_owner_is_told_when_a_sign_in_with_their_address_was_kept_out(monkey
     location, _ = _sign_in(h, p, sub="s-1", email="bob@example.test")
     assert location == "/#sso-error=link_from_profile"
     (ids, ntype, title, body, target, dedup, once), = told
-    assert (ids, ntype, target, dedup, once) == ([str(bob.id)], "account_changed", "#profile", key, True)
+    assert (ids, ntype, target, dedup, once) == ([str(bob.id)], "account_changed", "#profile/sign-in", key, True)
     assert title == "A sign-in through Contoso with your address was kept out"
     assert "Nobody was signed in" in body and "under Your account" in body and "tell an administrator" in body
     # A privileged account: its owner, and the other administrators who are active.

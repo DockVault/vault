@@ -1334,10 +1334,10 @@ all live at the root.
 ## Passkeys and single sign-on
 
 From 0.36.0 people can add passkeys: a phone, computer, security key or password manager keeps the key and unlocks
-it with a fingerprint, a face or a PIN. Each person adds their own under **Your account**. Administrators can
-connect identity providers that speak OpenID Connect. Both are set under **Settings → Sign-in methods**. Each
-change there is saved on its own and asks for the administrator's password, and the second factor when they have
-one.
+it with a fingerprint, a face or a PIN. Each person adds their own in **Your account**, under **Sign-in**.
+Administrators can connect identity providers that speak OpenID Connect. Both are set under **Settings → Sign-in
+methods**. Each change there is saved on its own and asks for the administrator's password, and the second factor
+when they have one.
 
 - **The address.** Both are built on the first `ALLOWED_HOSTS` entry, never on the address a request came to.
   Passkeys need an `https` host name, not an address reached by IP (plain `http` only on localhost), and a

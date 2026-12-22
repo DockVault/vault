@@ -304,7 +304,8 @@ def test_the_app_acts_with_the_account_as_the_page_offers_it_everywhere_it_takes
     assert APP.count("if (asked === _sessionsEnded) {\n        showAdministrationElsewhere(sessionAccess);") == 1
     signed_out = APP.index("showAdministrationElsewhere(null);")
     assert APP.rindex("currentUser = null;", 0, signed_out) > signed_out - 600
-    assert APP.count("user.held_role || user.role") >= 2 and "currentUser.held_role || currentUser.role" in APP
+    account = (ROOT / "static" / "js" / "account-window.js").read_text(encoding="utf-8")
+    assert APP.count("user.held_role || user.role") >= 2 and "currentUser.held_role || currentUser.role" in account
     compliance = (ROOT / "static" / "js" / "compliance.js").read_text(encoding="utf-8")
     asks = compliance.index("me = await cmp('/compliance/me')")
     assert "if (user && here)" in compliance[asks - 200:asks]

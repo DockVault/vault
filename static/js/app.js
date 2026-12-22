@@ -769,6 +769,11 @@ function iconSvg(name, extraClass = '') {
 // TOAST NOTIFICATIONS
 // ============================================================================
 
+// What an action answers that asks for a second factor the account does not have, where the person can set one up: the
+// message then has a button that opens Your account there.
+const SET_UP_TWO_FACTOR = 'This asks for two-factor authentication. Set it up in Your account, under Sign-in, and try '
+    + 'again.';
+
 function showToast(message, type = 'info', duration = 5000) {
     const container = document.getElementById('toast-container');
     if (!container) return;
@@ -806,6 +811,14 @@ function showToast(message, type = 'info', duration = 5000) {
     // × dead. Remove the whole toast, matching the old this.parentElement.remove().
     const closeBtn = toast.querySelector('.toast-close');
     if (closeBtn) closeBtn.addEventListener('click', () => toast.remove());
+    if (String(message).includes(SET_UP_TWO_FACTOR)) {
+        const go = document.createElement('button');
+        go.type = 'button';
+        go.className = 'btn btn-secondary btn-sm toast-action';
+        go.textContent = 'Set it up';
+        go.addEventListener('click', () => { toast.remove(); openUserSettingsModal('sign-in'); });
+        toast.querySelector('.toast-content').appendChild(go);
+    }
 
     container.appendChild(toast);
     
@@ -1325,7 +1338,7 @@ async function _apiRequestNow(endpoint, options = {}) {
                 if (sfDetail.reason === 'enroll_required') {
                     // The server's own sentence, where it has one: some accounts cannot set one up from here.
                     if (typeof sfDetail.message === 'string' && sfDetail.message) throw new Error(sfDetail.message);
-                    throw new Error('You must set up two-factor authentication for this action. Enable it in your account settings.');
+                    throw new Error(SET_UP_TWO_FACTOR);
                 }
                 if (!options._sfRetried) {
                     const receipt = await requestStepUpReceipt(sfDetail.action, sfDetail.methods || []);
@@ -2592,7 +2605,8 @@ function _noteSignInOrigin(policy, kinds) {
 // compared as it is, with its '#'); '' otherwise, and the server's default applies. Read when the sign-in starts:
 // the page may keep its hash for the sign-in after the buttons were drawn.
 function _ssoReturnTo() {
-    const allowed = ['#vaults', '#shared', '#notes', '#profile', '#activity', '#temp-creds', '#users'];
+    const allowed = ['#vaults', '#shared', '#notes', '#profile', '#profile/sign-in', '#profile/sftp', '#activity',
+        '#temp-creds', '#users'];
     return allowed.includes(_hashForSignIn) ? _hashForSignIn : '';
 }
 
@@ -2838,7 +2852,7 @@ async function _ssoResume(back, fell) {
         showSuccess(out.passwordStopped
             ? 'Your account is linked. Your password no longer works here: you sign in through your organisation from now on.'
             : 'Your account is linked: you can now sign in through it.');
-        openUserSettingsModal();
+        openUserSettingsModal('sign-in');
         return;
     }
     if (out.kind === 'tested') {
@@ -2854,12 +2868,12 @@ async function _ssoResume(back, fell) {
         // asks on its own (Safari, and every browser on an iPhone, without a word), and the confirmation would be
         // spent for nothing. Your account opens with the button that goes on.
         _passkeyAddConfirmed = true;
-        openUserSettingsModal();
+        openUserSettingsModal('sign-in');
         return;
     }
     if (out.kind === 'confirmed' && typeof out.then === 'string' && out.then.indexOf('unlink:') === 0) {
         // The provider confirmed the person for the unlink they asked for: it is done now, in Your account.
-        openUserSettingsModal();
+        openUserSettingsModal('sign-in');
         await Sso.unlinkConfirmed(out.then.slice('unlink:'.length), out.label);
         return;
     }
@@ -4773,6 +4787,7 @@ function logout(how, reason) {
     if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
     if (window.ProfilePhoto) { try { ProfilePhoto.reset(); } catch (_) {} }   // and every photo the page held
     if (window.PersonDetails) { try { PersonDetails.reset(); } catch (_) {} }   // and their own details in the form
+    if (window.AccountWindow) { try { AccountWindow.reset(); } catch (_) {} }   // and the rest of Your account
     // What this page knew of the changes this person's browser makes to their stored data, and what shows them.
     if (typeof ClientTasks !== 'undefined') { try { ClientTasks.clear(); } catch (_) {} }
     clientTasksSession += 1;
@@ -7717,7 +7732,7 @@ async function generateTempCreds(options = {}) {
 }
 
 // Whether this deployment runs SFTP, from GET /health (asked without a sign-in): false only when it says 'disabled'
-// (RUN_SFTP unset); true when SFTP runs here or in a container of its own, and while it cannot be asked (the dialog
+// (no SFTP server); true when SFTP runs here or in a container of its own, and while it cannot be asked (the dialog
 // then shows its SFTP lines, as it always did). Asked afresh (``fresh``) each time the Generate dialog opens, so the
 // answer is in by the time the credential is shown and is never older than that dialog.
 let _tcSftpAsk = null;
@@ -9751,30 +9766,6 @@ async function removeUserPasskey(userId, key, btn) {
     await loadUsers();
 }
 
-// ---- Self-service "Your account" modal --------------------------------------------------------
-function _usShowError(msg) {
-    const box = document.getElementById('us-error');
-    if (box) { box.textContent = msg; box.style.display = ''; box.scrollIntoView({ block: 'nearest' }); }
-}
-function _usHideError() {
-    const box = document.getElementById('us-error');
-    if (box) { box.style.display = 'none'; box.textContent = ''; }
-}
-function _usShowEmailCodeRow(email) {
-    const row = document.getElementById('us-email-code-row');
-    if (row) row.style.display = '';
-    const hint = document.getElementById('us-email-code-hint');
-    if (hint) hint.textContent = 'Enter the code sent to ' + email + ' to confirm the change.';
-    const inp = document.getElementById('us-email-code');
-    if (inp) { inp.value = ''; inp.focus(); }
-}
-function _usHideEmailCodeRow() {
-    const row = document.getElementById('us-email-code-row');
-    if (row) row.style.display = 'none';
-    const inp = document.getElementById('us-email-code');
-    if (inp) inp.value = '';
-}
-
 // ============================================================================
 // ACCOUNT SETTINGS: two-factor (TOTP) enroll / disable / regenerate
 // ============================================================================
@@ -10216,189 +10207,6 @@ async function account2FARegenerate(msg) {
     } catch (e) {
         msg.replaceChildren(_el('div', 'alert alert-error', (e && e.message) || 'Could not regenerate recovery codes.'));
     }
-}
-
-// Open the account modal for the CURRENT user. Credential-write sections are hidden for a temporary
-// credential (the server rejects those writes too — this is UX, not the security boundary).
-function openUserSettingsModal() {
-    const modal = document.getElementById('user-settings-modal');
-    if (!modal || !currentUser) return;
-    _usHideError();
-    const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-    set('us-username', currentUser.username || '');
-    set('us-email-display', currentUser.email || '');
-    const heldRole = currentUser.held_role || currentUser.role;
-    set('us-role', heldRole === 'admin' ? 'Administrator' : (heldRole || 'User'));
-    set('us-last-login', formatServerTime(currentUser.last_login));
-
-    const isTemp = isScopedTemp || !!(sessionAccess && sessionAccess.is_scoped_temp);
-    document.querySelectorAll('#user-settings-modal .us-credential').forEach(s => { s.style.display = isTemp ? 'none' : ''; });
-    const note = document.getElementById('us-temp-note'); if (note) note.style.display = isTemp ? '' : 'none';
-
-    if (!isTemp) {
-        ['us-cur-pw', 'us-new-pw', 'us-new-pw2', 'us-new-email', 'us-email-cur-pw'].forEach(id => {
-            const e = document.getElementById(id); if (e) e.value = '';
-        });
-        if (window.Sounds && window.Calls) {
-            window.Sounds.settings(false);
-            window.Calls.loadConfig().then((cfg) => window.Sounds.settings(!!cfg.available), () => {});
-        }
-        // What an administrator turned off, the person cannot turn on: the box says so and takes no click.
-        const off = [['us-sftp-enabled', 'sftp_enabled', 'sftp_off_by_admin', 'SFTP access'],
-            ['us-sftp-pw-auth', 'sftp_password_auth', 'sftp_password_off_by_admin', 'SFTP password sign-in']
-        ].filter(([id, field, held]) => {
-            const box = document.getElementById(id);
-            if (box) { box.checked = currentUser[field] !== false; box.disabled = !!currentUser[held]; }
-            return currentUser[held];
-        }).map((row) => row[3]);
-        const sn = document.getElementById('us-sftp-held');
-        if (sn) {
-            sn.style.display = off.length ? '' : 'none';
-            sn.textContent = off.length ? `An administrator turned off ${off.join(' and ')} for your account. `
-                + `Ask them to turn ${off.length > 1 ? 'them' : 'it'} on.` : '';
-        }
-        // Point the reusable SSH-key list/inputs at the current user, then load their keys —
-        // scoped to the modal so they never collide with the admin Users panel's rows.
-        modal.querySelectorAll('.ssh-keys-list, .ssh-key-name, .ssh-key-public')
-            .forEach(el => el.setAttribute('data-user-id', String(currentUser.id)));
-        loadUserSshKeys(currentUser.id, modal);
-        if (window.PersonDetails) PersonDetails.open();   // their full name and phone number, asked for now
-        renderAccount2FA();   // populate the Two-factor section from GET /users/me/second-factor
-        renderAccountPasskeys();
-        if (window.Sso) Sso.renderAccount();      // the providers the account is linked to, or could be
-    }
-    const tm = window.themeManager;
-    const themeSel = document.getElementById('us-theme'); if (themeSel && tm) themeSel.value = (tm.currentTheme === 'dark') ? 'dark' : 'light';
-    const skinSel = document.getElementById('us-skin'); if (skinSel && tm) skinSel.value = (tm.currentUi === 'v1') ? 'v1' : 'v2';
-
-    // Privacy: "never remember vault password". Reflect the user's own preference immediately,
-    // then fetch the deployment-wide org floor and, if set, force the toggle on + disabled.
-    const nrEl = document.getElementById('us-never-remember-pw');
-    const nrForced = document.getElementById('us-never-remember-forced');
-    if (nrEl) {
-        nrEl.checked = !!state.neverRememberVaultPassword;
-        nrEl.disabled = false;
-        if (nrForced) nrForced.style.display = 'none';
-        apiRequest('/temp-passcode-policy', { silent: true }).then(p => {
-            const forced = !!(p && p.force_no_remember_vault_password === true);
-            state.forceNoRememberVaultPassword = forced;
-            if (forced) { nrEl.checked = true; nrEl.disabled = true; if (nrForced) nrForced.style.display = ''; }
-        }).catch(() => {});
-    }
-
-    document.querySelector('.profile-menu')?.classList.remove('active');  // close the dropdown
-    openModal('user-settings-modal');
-}
-
-// Wire the account-modal form handlers once (idempotent via a flag).
-let _usWired = false;
-function wireUserSettingsModal() {
-    if (_usWired) return;
-    _usWired = true;
-    document.getElementById('us-password-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault(); _usHideError();
-        const cur = document.getElementById('us-cur-pw').value;
-        const np = document.getElementById('us-new-pw').value;
-        const np2 = document.getElementById('us-new-pw2').value;
-        if (!cur) { _usShowError('Enter your current password.'); return; }
-        if (!np) { _usShowError('Enter a new password.'); return; }
-        if (np !== np2) { _usShowError('The new passwords do not match.'); return; }
-        try {
-            await apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify({ current_password: cur, new_password: np }) });
-            showSuccess('Password updated');
-            ['us-cur-pw', 'us-new-pw', 'us-new-pw2'].forEach(id => { document.getElementById(id).value = ''; });
-        } catch (err) { _usShowError(err.message || 'Could not update password.'); }
-    });
-    document.getElementById('us-email-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault(); _usHideError();
-        const email = document.getElementById('us-new-email').value.trim();
-        const cur = document.getElementById('us-email-cur-pw').value;
-        if (!cur) { _usShowError('Enter your current password.'); return; }
-        // An empty box CLEARS the address rather than being rejected: an account may have no
-        // email. Sent as an explicit null, because the backend reads an omitted field as "leave
-        // it alone" and "" is not a valid address. Requiring the current password above is what
-        // keeps this deliberate, so it needs no second confirmation.
-        try {
-            const updated = await apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify({ current_password: cur, email: email || null }) });
-            // Note the missing `&& updated.email`: guarding on the new value meant a successful
-            // CLEAR left the old address on screen, looking as though nothing had happened.
-            if (updated) {
-                currentUser.email = updated.email || null;
-                if (window.PersonCard) PersonCard.forget(currentUser.id);
-                document.getElementById('us-email-display').textContent = updated.email || 'Not set';
-                document.getElementById('us-new-email').value = '';
-            }
-            showSuccess('Email updated');
-            document.getElementById('us-email-cur-pw').value = '';
-            _usHideEmailCodeRow();
-        } catch (err) {
-            // When the organization requires it, CHANGING (not clearing) the address must be proved
-            // with a code sent to the new address. A regular user can't read that org policy, so the
-            // server refuses the direct change and says so — switch to the code flow here.
-            if (email && /verification/i.test(err.message || '')) {
-                try {
-                    const asked = await apiRequest('/users/me/request-email-change', {
-                        method: 'POST', body: JSON.stringify({ new_email: email, current_password: cur }) });
-                    _usShowEmailCodeRow(email);
-                    showSuccess((asked && asked.message) || 'Check the new address for a verification code.');
-                } catch (e2) { _usShowError(e2.message || 'Could not send a verification code.'); }
-                return;
-            }
-            _usShowError(err.message || 'Could not update email.');
-        }
-    });
-    document.getElementById('us-email-confirm-btn')?.addEventListener('click', async () => {
-        _usHideError();
-        const code = document.getElementById('us-email-code').value.trim();
-        if (!code) { _usShowError('Enter the verification code.'); return; }
-        try {
-            const updated = await apiRequest('/users/me/confirm-email-change', {
-                method: 'POST', body: JSON.stringify({ code }) });
-            if (updated) {
-                currentUser.email = updated.email || null;
-                if (window.PersonCard) PersonCard.forget(currentUser.id);
-                document.getElementById('us-email-display').textContent = updated.email || 'Not set';
-                document.getElementById('us-new-email').value = '';
-            }
-            document.getElementById('us-email-cur-pw').value = '';
-            _usHideEmailCodeRow();
-            showSuccess('Email updated');
-        } catch (err) { _usShowError(err.message || 'That code was not accepted.'); }
-    });
-    document.getElementById('us-sftp-save')?.addEventListener('click', async () => {
-        _usHideError();
-        const en = document.getElementById('us-sftp-enabled').checked;
-        const pa = document.getElementById('us-sftp-pw-auth').checked;
-        if (en === (currentUser.sftp_enabled !== false) && pa === (currentUser.sftp_password_auth !== false)) {
-            showSuccess('No changes'); return;  // the endpoint 400s on a no-op change
-        }
-        try {
-            const updated = await apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify({ sftp_enabled: en, sftp_password_auth: pa }) });
-            if (updated) { currentUser.sftp_enabled = updated.sftp_enabled; currentUser.sftp_password_auth = updated.sftp_password_auth; }
-            showSuccess('SFTP options saved');
-        } catch (err) { _usShowError(err.message || 'Could not save SFTP options.'); }
-    });
-    document.getElementById('us-ssh-add')?.addEventListener('click', () => {
-        const modal = document.getElementById('user-settings-modal');
-        if (currentUser && modal) addSshKey(currentUser.id, modal);
-    });
-    document.getElementById('us-theme')?.addEventListener('change', (e) => {
-        if (window.themeManager) window.themeManager.applyTheme(e.target.value);
-        if (window.saveUserPreference) window.saveUserPreference({ theme: e.target.value });
-    });
-    document.getElementById('us-skin')?.addEventListener('change', (e) => {
-        // Delegate to themeManager.setUi — it persists to the server, then reloads (ui-boot.js
-        // re-applies the skin pre-paint), handling the save/reload race for us.
-        const v = e.target.value === 'v1' ? 'v1' : 'v2';
-        if (window.themeManager && typeof window.themeManager.setUi === 'function') window.themeManager.setUi(v);
-    });
-    document.getElementById('us-never-remember-pw')?.addEventListener('change', (e) => {
-        if (state.forceNoRememberVaultPassword) { e.target.checked = true; return; }  // org floor: not user-changeable
-        const on = !!e.target.checked;
-        state.neverRememberVaultPassword = on;
-        if (on) { state.rememberedVaults = {}; state._persistRemembered(); }  // drop anything already held
-        if (window.saveUserPreference) window.saveUserPreference({ never_remember_vault_password: on ? 'on' : 'off' });
-    });
 }
 
 // Attach event listeners for user actions
@@ -11970,14 +11778,14 @@ const _NOTIF_TARGET_SECTION = {
 };
 // (the expiry reminders use these targets too: #shared, #vaults, #notes, #uploadlinks; the administrators'
 // notices about settings and single sign-on providers use #settings)
-// Targets that open a dialog rather than a page: a notice about the reader's own account (a password,
-// an email address or a second factor an administrator changed) opens "Your account". A notice about
-// sign-in opens the Settings page on its Sign-in methods tab.
+// Targets that open a tab of the Settings page: a notice about sign-in opens it on Sign-in methods.
 const _NOTIF_TARGET_OPEN = {
-    '#profile': () => openUserSettingsModal(),
     '#settings/signin': () => _openSettingsTab('signin'),
     '#settings/security': () => _openSettingsTab('security'),
 };
+// A notice about the reader's own account opens "Your account", on the tab it names (app/core/account_targets.py):
+// "#profile", "#profile/sign-in", "#profile/sftp". A tab it does not have opens its first one.
+const _ACCOUNT_TARGET = /^#profile(?:\/([a-z-]{1,20}))?$/;
 // A notice about one vault opens it: "#vault/" and its id, nothing else (a zero-knowledge vault's name is
 // sealed, so a notice can only name it by id). The id is matched in full before it is used.
 const _NOTIF_VAULT_TARGET = /^#vault\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -12031,6 +11839,8 @@ async function openAppTarget(target) {
     const t = String(target || '');
     if (_NOTIF_TARGET_SECTION[t]) { navigateToSection(_NOTIF_TARGET_SECTION[t]); return true; }
     if (_NOTIF_TARGET_OPEN[t]) { _NOTIF_TARGET_OPEN[t](); return true; }
+    const account = t.match(_ACCOUNT_TARGET);
+    if (account) { openUserSettingsModal(account[1] || 'profile'); return true; }
     const tab = t.match(_TAB_TARGET);
     if (tab) {
         const id = tab[2];
@@ -21993,15 +21803,17 @@ function openRoomsFromHash() {
     return true;
 }
 
-// A link to "Your account" (#profile, sent by email about the account's SSH keys) opens that dialog once
+// A link to "Your account" (#profile, or one of its tabs: an email about the account's SSH keys names #profile/sftp)
+// opens that window once
 // the person is signed in with their own account. The hash never reaches the server, and it is dropped
 // either way so the dialog does not open again on the next load.
 function openAccountFromHash() {
-    if (location.hash !== '#profile') return false;
+    const account = location.hash.match(_ACCOUNT_TARGET);
+    if (!account) return false;
     try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
     const temporary = isScopedTemp || !!(sessionAccess && sessionAccess.is_temp_session);
     if (!currentUser || temporary) return false;
-    openUserSettingsModal();
+    openUserSettingsModal(account[1] || 'profile');
     return true;
 }
 
@@ -29327,11 +29139,10 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Settings button — open the self-service "Your account" modal.
+    // Settings button: the self-service "Your account" window (static/js/account-window.js).
     const settingsBtn = document.getElementById('settings-btn');
     if (settingsBtn) {
-        wireUserSettingsModal();
-        settingsBtn.addEventListener('click', openUserSettingsModal);
+        settingsBtn.addEventListener('click', () => openUserSettingsModal());
     }
     
     // Sidebar navigation. One menu button in the top bar, at every width: on a wide screen it collapses the

@@ -446,3 +446,33 @@ def test_what_is_pointed_at_can_be_used_and_a_dialog_comes_first(page: Page, per
     expect(page.locator(".wn-show")).to_have_count(0)
     expect(page.locator(".modal.active")).to_contain_text("My photo")
     expect(page.locator(WINDOW)).to_have_count(0)
+
+
+@pytest.mark.parametrize("target, tab", [("your-account", "Profile"), ("your-sounds", "Preferences"),
+                                         ("your-ssh-keys", "SFTP")])
+def test_your_account_opens_on_the_tab_a_highlight_is_about(page: Page, person, target, tab):
+    """The pointer is on the menu's item; pressed, it opens the window on that tab. Gone back without pressing it, the
+    next opening is an ordinary one."""
+    version, h = next((v["version"], h) for v in VERSIONS for h in v["highlights"] if h.get("target") == target)
+    _told_all(page, False)
+    _sign_in(page, person)
+    page.wait_for_load_state("networkidle")
+    chosen = page.locator('#us-tabs [aria-selected="true"]')
+
+    def show():
+        page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [version, h["id"]])
+        page.click(SHOW_ME)
+        _pointed(page, target)
+    show()
+    page.keyboard.press("Escape")
+    expect(page.locator(TITLE)).to_be_visible()
+    page.keyboard.press("Escape")
+    page.click("#profile-btn")
+    page.click("#settings-btn")
+    expect(chosen).to_have_accessible_name("Profile")
+    page.click("#us-close")
+    show()
+    page.click("#settings-btn")
+    expect(page.locator("#user-settings-modal")).to_be_visible()
+    expect(chosen).to_have_accessible_name(tab)
+    expect(page.locator(".wn-show")).to_have_count(0)

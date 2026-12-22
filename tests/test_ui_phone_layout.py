@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 
+from _account_window import open_account
 from conftest import unique
 from test_account_passkeys_page import account_node
 from test_sso_identities_page_ui import _node as sso_dialog_node
@@ -417,8 +418,7 @@ def test_a_passkey_rows_buttons_go_under_its_text_on_the_phone(page: Page, phone
     """Squeezed beside three buttons, the passkey's name and details broke after nearly every word."""
     page.route("**/users/me/passkeys", lambda route: route.fulfill(status=200, json=PASSKEYS))
     _login(page, phone_admin, skin)
-    page.click("#profile-btn")
-    page.click("#settings-btn")
+    open_account(page, "sign-in")
     expect(page.locator("#user-settings-modal")).to_be_visible(timeout=8000)
     row = page.locator("#us-passkeys-body .passkey-row")
     expect(row).to_have_count(1, timeout=8000)

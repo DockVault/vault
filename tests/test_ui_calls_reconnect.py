@@ -351,7 +351,7 @@ def test_the_set_of_sounds_is_picked_heard_and_kept_with_the_account(media_brows
     errors = []
     ada = pair[0]
     page = _page(media_browser, ada, errors, LAPTOP, (WATCHED,))
-    page.evaluate("() => openUserSettingsModal()")
+    page.evaluate("() => openUserSettingsModal('preferences')")
     pick = page.get_by_label("Sounds of a call")
     expect(pick).to_be_visible(timeout=10000)
     expect(pick.locator("option")).to_have_text(["The vault's default (Motif)", "Motif", "Chime", "Bells", "Piano"])

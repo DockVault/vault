@@ -32,6 +32,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user, require_interactive_admin
+from app.core import account_targets
 from app.core import sso_state
 from app.core.database import get_db
 from app.core.models import ExternalIdentity, SsoProvider, User
@@ -1418,7 +1419,7 @@ def _tell_of_a_held_account_kept_out(db, row, user, label: str, key: str) -> Non
                       body=(f"Someone signed in through {spoken} with your email address. Nobody was signed in to your "
                             f"account and nothing was linked. {first}{can_link} If it was not you, your address at "
                             f"{spoken} may be in someone else's hands: tell an administrator."),
-                      target="#profile", dedup_prefix=key, once=True)
+                      target=account_targets.SIGN_IN, dedup_prefix=key, once=True)
     # (The held account is never one of them: an administrator is not held.)
     admins = [str(a.id) for a in db.query(User).filter(User.role == RoleEnum.ADMIN).all() if a.is_active]
     if admins:
@@ -1491,7 +1492,7 @@ def _tell_of_a_sign_in_kept_out(db, row, refusal) -> None:
                     f"account. If that was you, link it there. If it was not, your address at {spoken} may be in "
                     "someone else's hands: tell an administrator.")
         api._notify_users([str(user.id)], "account_changed", title=f"A sign-in through {spoken} with your address was kept out",
-                          body=body, target="#profile", dedup_prefix=key, once=True)
+                          body=body, target=account_targets.SIGN_IN, dedup_prefix=key, once=True)
         if detail == sso.ADDRESS_ON_AN_UNCONFIRMED_ACCOUNT:
             # A first sign-in that made no account: its verified address is written on an account that never
             # confirmed it. Either that account is this person's, and they link the provider there; or the
@@ -1698,7 +1699,7 @@ def _tell_owner(db, user, row, title: str, change: str, *, advice: Optional[str]
     # The email says what the notice says: the change, and what to do about it.
     said = f"{change} {advice}".strip()
     try:
-        api._notify_users([str(user.id)], "account_changed", title=title, body=said, target="#profile")
+        api._notify_users([str(user.id)], "account_changed", title=title, body=said, target=account_targets.SIGN_IN)
     except Exception as exc:  # noqa: BLE001
         log.info("sso owner notice skipped: %s", type(exc).__name__)
     try:

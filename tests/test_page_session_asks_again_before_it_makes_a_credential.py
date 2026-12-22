@@ -589,7 +589,7 @@ def test_the_page_shows_the_refusals_own_sentence():
     page = (Path(__file__).resolve().parents[1] / "static" / "js" / "app.js").read_text(encoding="utf-8")
     refused = page[page.index("if (sfDetail.reason === 'enroll_required') {"):]
     own = refused.index("throw new Error(sfDetail.message)")
-    assert own < refused.index("You must set up two-factor authentication") < refused.index("requestStepUpReceipt(")
+    assert own < refused.index("throw new Error(SET_UP_TWO_FACTOR)") < refused.index("requestStepUpReceipt(")
 
 
 def test_the_other_policies_refusal_is_unchanged():

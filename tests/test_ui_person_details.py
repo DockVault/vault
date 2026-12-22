@@ -14,6 +14,8 @@ import os
 import pytest
 from playwright.sync_api import Page, expect
 
+from _account_window import change_password_form, show_tab
+
 from _sf_helpers import confirm_with_the_password
 from _users_ui import search_users
 from conftest import ApiClient, BASE_URL, personal, unique
@@ -81,21 +83,25 @@ def test_a_person_writes_and_removes_their_own(page: Page, person, errors):
     _login(page, user["_username"], user["_password"])
     page.evaluate("() => openUserSettingsModal()")
     name, number, save = page.locator("#us-full-name"), page.locator("#us-phone"), page.locator("#us-details-save")
-    expect(save).to_be_enabled(timeout=10000)
+    expect(name).to_be_enabled(timeout=10000)
+    expect(save).to_be_disabled()                                        # nothing is changed yet
     expect(name).to_have_value("")
     name.fill(NAME)
     number.fill("call me")
     save.click()
-    # One plain sentence, once, without the name the field has in the request.
-    said = page.locator("#user-settings-modal .alert-error, #us-error").first
+    # One plain sentence, once, under the field it is about, without the name the field has in the request.
+    said = page.locator("#us-phone-error")
     expect(said).to_be_visible(timeout=10000)
+    expect(number).to_have_attribute("aria-invalid", "true")
+    expect(number).to_be_focused()
+    expect(page.locator("#us-error")).to_be_hidden()
     expect(said).to_have_text(PHONE_REFUSED)
     expect(name).to_have_value(NAME)                                     # what was typed stays
     assert _mine(client) == (None, None)
     number.fill(NUMBER)
     save.click()
-    expect(save).to_be_enabled(timeout=10000)
     expect(page.locator(".toast", has_text="Details saved").first).to_be_visible(timeout=10000)
+    expect(save).to_be_disabled()
     assert _mine(client) == (NAME, NUMBER)
     kept = page.evaluate("() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)])")
     assert NAME not in kept and NUMBER not in kept
@@ -113,11 +119,13 @@ def test_a_person_writes_and_removes_their_own(page: Page, person, errors):
     expect(dialog).to_be_hidden(timeout=5000)
     page.evaluate("() => openUserSettingsModal()")
     expect(number).to_have_value(NUMBER, timeout=10000)
+    change_password_form(page)
     page.fill("#us-new-pw", "half a password")
     page.mouse.click(5, 5)
     page.wait_for_timeout(500)
     expect(dialog).to_be_visible()
     page.fill("#us-new-pw", "")
+    show_tab(page, "profile")
     number.fill("")
     save.click()
     expect(page.locator(".toast", has_text="Details saved").first).to_be_visible(timeout=10000)

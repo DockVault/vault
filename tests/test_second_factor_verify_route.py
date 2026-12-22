@@ -298,7 +298,8 @@ def test_an_authenticator_set_up_at_a_held_sign_in_is_recorded_whatever_the_sign
     # The owner is told once, in the app and by email, after the factor stood: whoever set it up after the
     # password alone is not the only one who knows.
     (notice,), (email,) = notices, emails
-    assert notice["ids"] == [str(user.id)] and notice["type"] == "account_changed" and notice["target"] == "#profile"
+    assert notice["ids"] == [str(user.id)] and notice["type"] == "account_changed"
+    assert notice["target"] == "#profile/sign-in"
     assert notice["title"] == "An authenticator app was set up for your account"
     assert notice["body"] == ("An authenticator app was set up for your account while signing in. If you did not do "
                               "this, turn it off under Your account and change your password.")

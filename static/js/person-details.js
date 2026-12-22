@@ -53,17 +53,43 @@
 
     let asked = 0;           // an answer to an earlier opening, or for whoever was signed in before, is left alone
 
-    function able(on) {
-        FIELDS.forEach((field) => { const input = inputOf('us-', field); if (input) input.disabled = !on; });
+    let ready = false;       // the form is the person's to write in: opened, and no save on its way
+
+    const unsaved = () => ready && Object.keys(changed('us-')).length > 0;
+
+    // Save rests until something is changed.
+    function saves() {
         const save = el('us-details-save');
-        if (save) save.disabled = !on;
+        if (save) save.disabled = !unsaved();
+        if (window.AccountWindow) AccountWindow.mark();
+    }
+
+    function able(on) {
+        ready = on;
+        FIELDS.forEach((field) => { const input = inputOf('us-', field); if (input) input.disabled = !on; });
+        saves();
+    }
+
+    // The window closed: what was typed and not saved goes with it.
+    function forget() {
+        asked += 1;
+        fill('us-', null, true);
+        able(false);
     }
 
     function reset() {
-        asked += 1;
-        able(false);
-        fill('us-', null, true);
+        forget();
         fill('edit-user-', null, false);
+    }
+
+    // Each value the server refused ("body.phone: Value error, ..."), said under its own field: true when it named one.
+    function refusedAt(err) {
+        const message = String(err.message || '');
+        const list = FIELDS.map((field) => {
+            const said = message.match(new RegExp(`body\\.${field}: (?:Value error, )?([^]*?)(?=, body\\.|$)`));
+            return ['us-' + field.replace('_', '-'), said && said[1]];
+        });
+        return !!(window.AccountWindow && AccountWindow.allWrong(list));
     }
 
     async function open() {
@@ -76,6 +102,7 @@
             fill('us-', me, true);
             untouched();
             able(true);
+            return me;
         } catch (_) {
             if (mine === asked) _usShowError('Your details could not be loaded. Close this window and open it again.');
         }
@@ -87,7 +114,10 @@
         const changes = changed('us-');
         if (!Object.keys(changes).length) { showSuccess('No changes'); return; }
         const mine = asked;
+        if (window.AccountWindow) FIELDS.forEach((field) => AccountWindow.wrong('us-' + field.replace('_', '-'), ''));
+        const held = document.activeElement === el('us-details-save');
         able(false);
+        let refusal = null;
         try {
             const me = await apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) });
             if (window.PersonCard) PersonCard.forget(me.id);
@@ -95,17 +125,27 @@
             fill('us-', me, true);
             untouched();
             showSuccess('Details saved');
-        } catch (err) {
-            if (mine === asked) _usShowError((err && (err.sentence || err.message)) || 'Could not save your details.');
+        } catch (err) { refusal = err || {}; }
+        if (mine !== asked) return;
+        able(true);
+        // After the fields are on again: one that is off cannot take the focus, nor can Save with nothing left to save.
+        if (!refusal) {
+            const tab = el('us-tab-profile');
+            if (held && tab) tab.focus();
+        } else if (!refusedAt(refusal)) {
+            _usShowError(refusal.sentence || refusal.message || 'Could not save your details.');
+            if (held) el('us-details-save').focus();
         }
-        if (mine === asked) able(true);
     }
 
     const form = document.getElementById('us-details-form');
-    if (form) form.addEventListener('submit', save);
+    if (form) {
+        form.addEventListener('submit', save);
+        form.addEventListener('input', saves);
+    }
 
     window.PersonDetails = {
-        open, reset,
+        open, reset, forget, unsaved,
         fillEdit: (user) => fill('edit-user-', user, false),
         editChanges: () => changed('edit-user-'),
     };

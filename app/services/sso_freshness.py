@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import List, Optional
 
-from app.core import sso_policy
+from app.core import account_targets, sso_policy
 
 WARNING_DAYS = 5
 LAPSE_MESSAGE = ("Sign in through {provider} again: your SSH keys, temporary credentials and devices are paused until "
@@ -594,7 +594,7 @@ def standing_of(db, now: Optional[datetime] = None) -> dict:
 
 WARNED = "sso_freshness_warned"
 EXPIRED = "sso_freshness_expired"
-NOTICE_TARGET = "#profile"
+NOTICE_TARGET = account_targets.SIGN_IN
 
 
 def _audit(db, action: str, *, user, details: dict) -> None:

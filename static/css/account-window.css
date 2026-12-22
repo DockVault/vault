@@ -1,0 +1,113 @@
+/* "Your account" (static/js/account-window.js): four tabs in a window of one height, for both skins and both themes. The
+ * header, the tabs and the footer stay in sight; the page between them scrolls. */
+#user-settings-modal .us-window {
+    display: flex;
+    flex-direction: column;
+    width: 92%;
+    max-width: 640px;
+    height: 680px;
+    max-height: 90vh;
+    max-height: 90dvh;
+}
+#user-settings-modal .modal-header,
+#user-settings-modal .modal-footer { flex: 0 0 auto; }
+#user-settings-modal .modal-footer { flex-wrap: wrap; }
+/* The page takes what is left, and never less than a few lines: in a very low window the whole box scrolls instead. */
+#user-settings-modal .modal-body { flex: 1 1 auto; min-height: 9rem; overflow-y: auto; }
+
+.us-tabs { flex: 0 0 auto; gap: 0; margin: 0; padding: 0 var(--space-sm); }
+.us-tab {
+    position: relative;
+    flex: 0 0 auto;
+    min-height: 44px;
+    padding: .5rem .9rem;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.us-tab:hover { color: var(--text-primary); }
+.us-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--brand-secondary); }
+.us-tab:focus-visible {
+    outline: 2px solid var(--brand-secondary);
+    outline-offset: -4px;
+    border-radius: var(--radius-sm);
+}
+.us-tab-dot {
+    position: absolute;
+    top: .55rem;
+    right: .3rem;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warning);
+}
+
+.us-section {
+    padding: var(--space-md) 0;
+    border-top: 1px solid color-mix(in srgb, var(--text-tertiary) 28%, transparent);
+}
+.us-section:first-child { border-top: 0; padding-top: 0; }
+.us-section-title { margin: 0 0 var(--space-sm); font-size: var(--text-base); font-weight: 600; }
+.us-page .form-group:last-child { margin-bottom: 0; }
+
+/* A line: what it is, its value, and what can be done with it. */
+.us-row {
+    display: grid;
+    grid-template-columns: 7rem minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px var(--space-md);
+    min-height: 44px;
+    padding: 6px 0;
+}
+#us-page-profile .us-row, #us-email-form {
+    border-top: 1px solid color-mix(in srgb, var(--text-tertiary) 28%, transparent);
+}
+#us-page-profile .us-photo-row { border-top: 0; padding: 0 0 var(--space-md); }
+.us-row-label { color: var(--text-secondary); font-size: var(--text-sm); }
+.us-row-value { min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); }
+.us-row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-sm); }
+.us-row-note { grid-column: 2 / -1; margin: 0; }
+.us-section .us-row { grid-template-columns: minmax(0, 1fr) auto; padding: 0; }
+.us-photo-row { grid-template-columns: auto minmax(0, 1fr) auto; }
+html .person-avatar.us-photo { width: 56px; height: 56px; border-radius: 50%; font-size: 1.1rem; }
+.us-details { padding-bottom: var(--space-md); }
+.us-details .form-help:last-child { margin-bottom: 0; }
+
+/* A form under its line. */
+.us-form { padding: var(--space-md) 0 var(--space-sm); }
+.us-form-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-md); }
+.us-field-error, .us-form-error {
+    display: block;
+    margin-top: var(--space-xs);
+    color: var(--error-strong, var(--error));
+    font-size: var(--text-sm);
+}
+.us-page [aria-invalid="true"] { border-color: var(--error); }
+
+.toast-action { margin-top: var(--space-sm); }
+
+/* A phone: the whole screen. */
+@media (max-width: 640px) {
+    #user-settings-modal .us-window {
+        width: 100%;
+        max-width: none;
+        height: 100vh;
+        height: 100dvh;
+        max-height: none;
+        border: 0;
+        border-radius: 0;
+    }
+    .us-tabs { padding: 0; }
+    .us-tab { flex: 1 0 auto; padding: .5rem .6rem; }
+    .us-tab-dot { right: .1rem; }
+    #us-page-profile .us-row:not(.us-photo-row) { grid-template-columns: minmax(0, 1fr) auto; }
+    #us-page-profile .us-row:not(.us-photo-row) .us-row-label { grid-column: 1 / -1; }
+    .us-row-note { grid-column: 1 / -1; }
+    #user-settings-modal .btn { min-height: 44px; }
+}

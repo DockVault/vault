@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user
-from app.core import fixed_step_up
+from app.core import account_targets, fixed_step_up
 from app.core import room_settings as rs
 from app.core import rooms
 from app.core.database import get_db
@@ -986,7 +986,7 @@ def _tell_the_sign_up(db, user_id) -> None:
         _notify_users([str(user_id)], "account_changed", title="Your account's email address was removed",
                       body="Someone confirmed that the address is theirs, with a code sent to it, and your account had "
                            "never confirmed it. Everything else stays as it is. Set another address in your profile.",
-                      target="#profile")
+                      target=account_targets.PROFILE)
     except Exception:  # noqa: BLE001
         pass
 

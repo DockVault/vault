@@ -493,7 +493,11 @@
     // or what is ``around`` it; ``after``: what has to be put back.
     const TARGETS = {
         'my-photo': inAccountMenu('my-photo-btn'),
-        'your-account': inAccountMenu('settings-btn'),
+        // Your account opens on the tab the highlight is about, when the menu's item is pressed.
+        'your-account': inAccountMenu('settings-btn', 'profile'),
+        'your-sounds': inAccountMenu('settings-btn', 'preferences'),
+        // Where the vault runs no SFTP, that tab is not there (static/js/account-window.js).
+        'your-ssh-keys': inAccountMenu('settings-btn', 'sftp', () => _tcSftpRuns()),
         notices: inAccountMenu('push-notices-btn'),
         'vault-groups': { there: hasVaultToGroup, go: listOfVaults, find: ['#vaults-list .vault-more'] },
         'upload-links': onPage('uploadlinks', '#receiver-new-btn:not([disabled])'),
@@ -516,11 +520,15 @@
         },
     };
 
-    // An item of the menu under the person's name; the menu is opened for it, and closed with the pointing.
-    function inAccountMenu(id) {
-        const opened = (on) => document.querySelector('.profile-menu').classList.toggle('active', on);
+    // An item of the menu under the person's name; the menu is opened for it, and closed with the pointing. ``tab``:
+    // the tab of Your account it then opens. ``has``: whether this vault has it, or a promise of that.
+    function inAccountMenu(id, tab, has = () => true) {
+        const opened = (on) => {
+            document.querySelector('.profile-menu').classList.toggle('active', on);
+            if (tab) window.AccountWindow.next(on ? tab : null);
+        };
         return {
-            there: () => !!at(id) && !at(id).hidden, find: [`#${id}`],
+            there: () => !!at(id) && !at(id).hidden && has(), find: [`#${id}`],
             go: () => opened(true), after: () => opened(false),
         };
     }

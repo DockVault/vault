@@ -168,7 +168,7 @@ def test_the_person_and_the_other_administrators_are_told(monkeypatch, what):
     wss.tell_of_a_lifting(db, alice, what, by="The server's operator")
     day = datetime.utcnow().date().isoformat()
     (mine, theirs) = told
-    assert mine[0] == [str(alice.id)] and mine[1] == "security" and mine[4] == "#profile"
+    assert mine[0] == [str(alice.id)] and mine[1] == "security" and mine[4] == "#profile/sign-in"
     assert theirs[0] == sorted([str(root.id), str(ada.id)]) and theirs[4] == "#settings"      # not the person, not the inactive
     assert mine[5] == f"passkey_requirement_{what}:{day}"
     assert theirs[5] == f"passkey_requirement_{what}:{alice.id}:{day}"

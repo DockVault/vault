@@ -176,7 +176,7 @@ def test_the_ssh_key_notice_links_only_to_the_public_address(db, monkeypatch, ad
               "owners": [{"user_id": uuid.uuid4(), "username": "carol", "email": "carol@example.com",
                           "keys": [("laptop", "SHA256:abc")]}]}
     api._announce_keys_reported(db, report, request=_forged_request())
-    assert [c["link"] for c in fired] == ([f"{CONFIGURED}/#profile"] if address else [""]), fired
+    assert [c["link"] for c in fired] == ([f"{CONFIGURED}/#profile/sftp"] if address else [""]), fired
 
 
 def test_an_administrators_emailed_reset_link_is_refused_before_anything_is_made_or_held(db, monkeypatch, sent):

@@ -134,7 +134,7 @@ def test_the_owner_is_told_when_the_administrator_who_added_a_key_leaves(admin, 
 
         bob_client = signed_in(bob)
         (to_bob,) = _notices(bob_client)
-        assert to_bob["title"] == "Check the SSH keys on your account" and to_bob["target"] == "#profile"
+        assert to_bob["title"] == "Check the SSH keys on your account" and to_bob["target"] == "#profile/sftp"
         assert f"The administrator {_ada['_username']} added the SSH keys \"desk\"" in to_bob["body"], to_bob["body"]
         assert keys["build"][2] in to_bob["body"] and f"{_ada['_username']} {why}" in to_bob["body"]
         assert "They still sign in to SFTP as you." in to_bob["body"]
@@ -197,7 +197,7 @@ def test_the_owner_is_emailed_with_the_way_to_remove_it(admin, ada):
                                  timeout=10).json()["messages"]
             (message,) = [m for m in found if (m.get("Subject") or "").startswith("Check the SSH keys")]
             html = requests.get(f"{MAILPIT_URL}/api/v1/message/{message['ID']}", timeout=10).json()["HTML"]
-            assert f'href="{BASE_URL}/#profile"' in html, html
+            assert f'href="{BASE_URL}/#profile/sftp"' in html, html
     finally:
         admin.delete_user(bob["id"])
 

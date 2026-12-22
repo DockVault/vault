@@ -399,14 +399,11 @@
 .modal-built > .modal-header .modal-close { position: static; flex: none; }
 .modal-built > .modal-footer { flex-wrap: wrap; }
 
-/* Large modal for multi-section surfaces (e.g. the self-service account modal). Higher
+/* Large modal for multi-section surfaces. Higher
    specificity than either skin's .modal-content so the 500px cap is overridden in both. */
 .modal-content.modal-lg { max-width: min(1000px, 95vw); width: 95%; }
-.us-section { padding: var(--space-md) 0; border-top: 1px solid color-mix(in srgb, var(--text-tertiary) 28%, transparent); }
-.us-section:first-of-type { border-top: none; padding-top: 0; }
-.us-section-title { margin: 0 0 var(--space-sm) 0; font-size: var(--text-base); font-weight: 600; }
 .us-profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm); }
-.us-profile-grid .mono { overflow-wrap: anywhere; }   /* a long username or address stays in the window on a phone */
+.us-profile-grid .mono { overflow-wrap: anywhere; }   /* a long name or address stays in the window on a phone */
 
 /* Email Studio — sending-profile / template card grid (shared base, both skins). */
 .email-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--space-md); }
