@@ -58,7 +58,8 @@ Microsoft's for Edge on Windows).
   or "no longer", never why, and the online status does not hang on it. A conversation counts as read only on a page
   that is in front in this sense. A two-person call that rang on the page and that nobody answered says that nobody is
   there: the page counts as unused at once, until the next key or pointer, so the line "Missed call" does not become
-  read on an empty desk. A missed call is pushed whatever the pages, as the person did not answer.
+  read on an empty desk, and a message that follows it is pushed. A missed call is pushed whatever the pages, as the
+  person did not answer.
 - **Read on one device, gone from the others** (from 0.41.0). A page of the vault that is open in a browser closes the
   notice of a message once that message was read there or elsewhere; a newer message's notice stays. A missed call's
   notice stays until the person opens the conversation on that device. Where no page is open, a push has to say what was

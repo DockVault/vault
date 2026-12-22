@@ -5,7 +5,7 @@
     puts the call back in front of the person;
   * a page left open on an empty desk says after three minutes that it is in front of nobody, so the phone gets its
     notice, and says otherwise again at the first key; what came to an open conversation meanwhile is unread until
-    then, and so is a call that nobody answered, however short the time;
+    then; a call that nobody answered says the same at once;
   * a conversation read on one device takes its notice from the other, where the vault is open there or the push that
     closes it arrives; the notice of a newer message, of a missed call and of another conversation stays;
   * a password changed on one device ends the page open on the other within seconds, with the reason on its sign-in
@@ -222,6 +222,11 @@ def _unread(laptop, cid):
     return next(c["unread"] for c in laptop.get("/chat/conversations").json()["conversations"] if c["id"] == cid)
 
 
+def _read_to_the_end(laptop, cid):
+    c = next(c for c in laptop.get("/chat/conversations").json()["conversations"] if c["id"] == cid)
+    return c["last_read_seq"] == c["last_seq"]
+
+
 def _another_device(person):  # noqa: F811
     client = ApiClient(BASE_URL)
     client.login(person["_username"], person["_password"])
@@ -258,14 +263,15 @@ def test_what_comes_to_a_conversation_left_open_is_unread_until_somebody_moves_t
 
 
 def test_a_call_nobody_answered_is_not_read_by_the_conversation_left_open(devices, person, ada, calls_on):  # noqa: F811
-    """Used a moment before: the three minutes are not over, and nobody was there to answer."""
+    """Used a moment before: the three minutes are not over, and nobody was there to answer. What is written next is
+    unread too, so the phone gets it."""
     page = devices().new_page()
     _sign_in(page, person)
     server, cid = _another_device(person), _conversation(ada, person)
     ada.post(f"/chat/conversations/{cid}/messages", json={"text": "hello"})
     page.wait_for_timeout(1000)
     _open_conversation(page, cid)
-    _until(lambda: _unread(server, cid) == 0, "the message in front of the person is not read", page=page)
+    _until(lambda: _read_to_the_end(server, cid), "the message in front of the person is not read", page=page)
     call = _call(ada, cid)
     expect(page.locator(".call-incoming")).to_have_count(1, timeout=10000)
     page.wait_for_timeout(1000)
@@ -273,9 +279,13 @@ def test_a_call_nobody_answered_is_not_read_by_the_conversation_left_open(device
     expect(page.locator(".call-incoming")).to_have_count(0, timeout=10000)
     expect(page.locator(".chat-main")).to_contain_text("Missed", timeout=10000)
     page.wait_for_timeout(2500)
-    assert _unread(server, cid) == 1, "the page read the missed call by itself"
+    assert not _read_to_the_end(server, cid), "the page read the missed call by itself"
+    ada.post(f"/chat/conversations/{cid}/messages", json={"text": "call me back"})
+    expect(page.locator(".chat-main")).to_contain_text("call me back", timeout=10000)
+    page.wait_for_timeout(1500)
+    assert _unread(server, cid) == 1, "the page read the message after the missed call by itself"
     page.keyboard.press("Shift")
-    _until(lambda: _unread(server, cid) == 0, "somebody is back, and the missed call stays unread", page=page)
+    _until(lambda: _read_to_the_end(server, cid), "somebody is back, and what came stays unread", page=page)
 
 
 def test_a_page_nobody_uses_for_three_minutes_says_so_and_a_key_brings_it_back(devices, person):  # noqa: F811
