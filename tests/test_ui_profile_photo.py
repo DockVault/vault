@@ -295,7 +295,7 @@ def test_the_browser_keeps_a_photo_without_asking_and_when_it_asks_is_told_304_o
            and wire.append(e["statusCode"]))
     ask = """async ([path, signedIn, cache]) => {
         const r = await fetch(`${API_BASE}${path}`,
-            Object.assign({ cache }, signedIn ? { headers: { 'Authorization': `Bearer ${authToken}` } } : {}));
+            Object.assign({ cache }, signedIn ? { headers: authHeaders(authToken) } : {}));
         return [r.status, (await r.blob()).type];
     }"""
     _login(page, bob["_username"], bob["_password"])
