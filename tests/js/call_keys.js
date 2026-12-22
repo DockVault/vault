@@ -155,20 +155,36 @@ class Truth {
     }
 
     press(one, fits, round) {
-        this.pressed.push({ one, fits, round, at: this.lists.length - 1 });
+        const at = this.lists.length - 1, now = { one, fits, round, at, red: this.isRed(one) };
+        now.wrong = !fits && this.pressed.some((before, i) => !before.fits && (
+            (before.round === round && before.one.name === one.name) || this.isOpen(before, i, one)));
+        this.pressed.push(now);
     }
 
-    /** The presses that say a number was another one, for the second time in one round. */
+    /** The presses that say a number was another one, when one before had said so and was not taken back since, or was
+     *  for the same round. */
     wrong() {
-        return this.pressed.filter(({ one, fits, round }, i) => !fits && this.pressed.slice(0, i).some(
-            before => !before.fits && before.round === round && before.one.name === one.name));
+        return this.pressed.filter(({ wrong }) => wrong);
+    }
+
+    isRed(one) {
+        return this.wrong().some(({ one: was, at }) => (was.person === one.person || was.name === one.name)
+            && this.stays(was, this.lists.slice(at)));
+    }
+
+    /** Whether that a number was another one, in the press at `i`, still counts for this person or key: nobody who was
+     *  not red at the time read the right number since, with both the same, or as this person with another key. */
+    isOpen({ one: was }, i, one) {
+        const taken = this.pressed.slice(i + 1).filter(({ one: then, fits, red }) => (
+            fits && !red && then.person === was.person));
+        if (taken.some(({ one: then }) => then.name === was.name)) return false;
+        return one.name === was.name || (one.person === was.person && !taken.length);
     }
 
     /** `round` is the one whose numbers are shown now, or null. */
     stands(one, round) {
         const since = at => this.lists.slice(at);
-        if (this.wrong().some(({ one: was, at }) => (was.person === one.person || was.name === one.name)
-            && this.stays(was, since(at)))) return 'wrong';
+        if (this.isRed(one)) return 'wrong';
         const same = other => ['person', 'shown', 'name'].every(what => other[what] === one[what]);
         const last = this.pressed.filter(({ one: was, at }) => (
             same(was) && since(at).every(list => list && list.some(same)))).pop();

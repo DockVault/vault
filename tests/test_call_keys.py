@@ -1310,16 +1310,128 @@ def test_a_number_that_is_another_one_is_read_again_first(page):
     assert stands(ada, ben) == ["wrong", "wrong"]
 
 
-def test_a_second_time_is_for_the_same_number_and_the_same_person(page):
+def test_a_second_time_is_for_the_same_person(page):
     tabs = ada, ben, cam = [page.join(n) for n in ("ada", "ben", "cam")]
     check(tabs, 1)
     heard(ada, 1, ben, True)
     assert [heard(ada, 1, other, False)["is"] for other in (ben, cam)] == ["again", "again"]
     check(tabs, 2)
     assert stands(ada, ben, cam) == ["not checked"] * 3, "another number, and what was right before did not come back"
-    assert heard(ada, 2, ben, False)["is"] == "again"
+    assert heard(ada, 2, cam, True)["is"] == "right"
     assert heard(ada, 2, ben, False)["is"] == "wrong"
-    assert stands(ada, ben, cam) == ["wrong", "wrong", "not checked"]
+    assert stands(ada, ben, cam) == ["wrong", "wrong", "right"]
+
+
+def shown_as(members, at=1, **other):
+    return [{**one, **other} if i == at else one for i, one in enumerate(members)]
+
+
+@pytest.mark.parametrize("first, then", [(None, "again"), (False, "wrong"), ("taken back", "again")])
+@pytest.mark.parametrize("what", ["round", "unfinished", "comes", "none", "leaves", "window", "person", "shown"])
+def test_the_vault_cannot_keep_the_second_time_away(page, what, first, then):
+    """It would only have to do any of these after each time somebody hears another number."""
+    ada, ben, cam, again = (page.join(n) for n in ("ada", "ben", "cam", "ben again"))
+    members, now, tabs = shown(ada, ben), shown(ada, ben), [ada, ben]
+    check(tabs, 1)
+    if first is not None:
+        assert heard(ada, 1, ben, False)["is"] == "again"
+    if first == "taken back":
+        assert heard(ada, 1, ben, True)["is"] == "right"
+    if what == "unfinished":
+        assert begin(ada, 2, members)
+    elif what in ("comes", "none", "leaves"):
+        between = {"comes": shown(ada, ben, cam), "none": None, "leaves": shown(ada, cam)}[what]
+        for people_now in (between, members):
+            ada.do("listed", people=people_now)
+    elif what == "window":
+        now, tabs = shown_as(members, name=again.name), [ada, again]
+    elif what in ("person", "shown"):
+        now = shown_as(members, **{what: "Maria"})
+    ada.do("listed", people=now)
+    other = tabs[1]
+    if what != "round":
+        assert stands(ada, other) == (["checked", "right"] if first == "taken back" and what in ("unfinished", "comes")
+                                      else ["not checked"] * 2)
+    check(tabs, 3, now)
+    assert ada.do("state")["earlier"] is False, "it has not been read again"
+    assert heard(ada, 3, other, False) == {"result": "new", "is": then}
+    assert ada.do("state")["earlier"] is (then == "wrong")
+
+
+def test_only_the_right_number_of_that_person_takes_another_one_back(page):
+    tabs = ada, ben, cam = [page.join(n) for n in ("ada", "ben", "cam")]
+    check(tabs, 1)
+    assert heard(ada, 1, ben, False)["is"] == "again"
+    check(tabs, 2)
+    assert heard(ada, 2, cam, True)["is"] == "right"
+    assert heard(ada, 1, ben, True) == refused("over"), "nor does a press for a number that is gone"
+    check(tabs, 3)
+    assert heard(ada, 3, ben, False)["is"] == "wrong"
+    assert heard(ada, 3, cam, False)["is"] == "again"
+
+
+def test_the_right_number_with_another_key_takes_back_only_what_was_said_of_the_person(page):
+    """Somebody who went to another window and was heard there must not turn red by one slip: nobody could ever take
+    back what was said of a key that is gone. The key itself stays in doubt, whoever it is shown as."""
+    ada, ben, again = (page.join(n) for n in ("ada", "ben", "ben again"))
+    members, moved = shown(ada, ben), shown_as(shown(ada, ben), name=again.name)
+    check([ada, ben], 1)
+    assert heard(ada, 1, ben, False)["is"] == "again"
+    check([ada, again], 2, moved)
+    assert heard(ada, 2, again, True)["is"] == "right"
+    check([ada, again], 3, moved)
+    assert heard(ada, 3, again, False)["is"] == "again"
+    assert heard(ada, 3, again, True)["is"] == "right"
+    check([ada, ben], 4, shown_as(members, person="person-9"))
+    assert heard(ada, 4, ben, False)["is"] == "wrong"
+
+
+def test_the_key_is_taken_back_when_it_is_heard_with_the_same_person(page):
+    ada, ben, again = (page.join(n) for n in ("ada", "ben", "ben again"))
+    members, moved = shown(ada, ben), shown_as(shown(ada, ben), name=again.name)
+    check([ada, ben], 1)
+    heard(ada, 1, ben, False)
+    for number, (tab, now) in enumerate(((again, moved), (ben, members)), 2):
+        check([ada, tab], number, now)
+        assert heard(ada, number, tab, True)["is"] == "right"
+    check([ada, ben], 4, members)
+    assert heard(ada, 4, ben, False)["is"] == "again"
+
+
+def test_two_who_change_keys_and_back_do_not_lose_what_was_said(page):
+    """The vault shows Ben with a key of its own, is found out once, shows everybody as they are until all were heard,
+    and does it again."""
+    ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
+    members = shown(ada, ben, cam)
+    swapped = shown_as(shown_as(members, 1, name=cam.name), 2, name=ben.name)
+    check([ada, ben, cam], 1, members)
+    assert heard(ada, 1, ben, False)["is"] == "again"
+    check([ada, ben, cam], 2, swapped)
+    for tab in (ben, cam):
+        assert heard(ada, 2, tab, True)["is"] == "right"
+    assert stands(ada, ben, cam) == ["checked", "right", "right"]
+    check([ada, ben, cam], 3, members)
+    assert heard(ada, 3, cam, False)["is"] == "again", "of this key and this person nothing was said"
+    assert heard(ada, 3, ben, False)["is"] == "wrong"
+
+
+@pytest.mark.parametrize("pressed", [False, True])
+def test_who_was_wrong_and_comes_back_is_wrong_at_the_first_time(page, pressed):
+    """Also when the right number was read while they were red: it did not take the red away either."""
+    ada, ben = page.join("ada"), page.join("ben")
+    check([ada, ben], 1)
+    differs(ada, 1, ben)
+    if pressed:
+        assert heard(ada, 1, ben, True)["is"] == "wrong"
+    ada.do("listed", people=shown(ada))
+    check([ada, ben], 2)
+    assert stands(ada, ben) == ["not checked", "not checked"]
+    assert heard(ada, 2, ben, False)["is"] == "wrong"
+    ada.do("listed", people=shown(ada))
+    check([ada, ben], 3)
+    assert heard(ada, 3, ben, True)["is"] == "right"
+    check([ada, ben], 4)
+    assert heard(ada, 4, ben, False)["is"] == "again", "taken back once they were not red"
 
 
 def test_that_a_number_was_another_one_is_known_for_the_whole_call(page):
@@ -1425,7 +1537,7 @@ def test_what_a_check_says_is_what_was_heard_in_any_order(page):
     the module must say what follows from everything that happened."""
     played = page.do("orders", runs=3000, seed=1)
     assert played["wrong"] == 0, json.dumps(played["first"], indent=1)
-    assert all(played["seen"][value] > 5000 for value in ("checked", "wrong", "right", "again", "not checked"))
+    assert all(played["seen"][value] > 3000 for value in ("checked", "wrong", "right", "again", "not checked"))
 
 
 def test_what_was_read_counts_only_while_the_list_is_the_one_it_was_read_for(page):

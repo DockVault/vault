@@ -603,6 +603,10 @@ const CallKeys = (() => {
     /** Whether this is who read a wrong number: the person or the key is the same. */
     const isThem = (one, was) => one.person === was.person || one.name === was.name;
 
+    /** Whether another number was heard from this person or key before, and not taken back. `moved` is for a person who
+     *  has read the right number with another key since: then only the old key is in doubt. */
+    const isInDoubt = (one, was) => one.name === was.name || (!was.moved && one.person === was.person);
+
     /** The rounds of the check in one call, and what this person said they heard. */
     class Checks {
         constructor(tab) {
@@ -619,7 +623,11 @@ const CallKeys = (() => {
             // them then, { person, shown, name }. The key alone would not do: the vault may show it as somebody else.
             this.right = new Map();
             this.wrong = [];
-            // Whether a number was another one at any time in this call. Nothing takes that back.
+            // Who read a number that was another one, even once, for as long as nobody took it back: { person, name,
+            // moved }. No list, no round and nobody's leaving ends it, for all of those are the vault's word.
+            this.doubts = [];
+            // Whether a number was another one, and still when it was read again, at any time in this call. Nothing
+            // takes that back.
             this.earlier = false;
             this.turns = new Turns();
         }
@@ -659,9 +667,11 @@ const CallKeys = (() => {
          *  nothing about the next.
          *
          *  The first "different" does not count yet: an ear slips, and the number is the same when it is read again. It
-         *  answers with 'again', and that person is not checked. A second one for the same number is 'wrong'. The
-         *  page asks for the number once more in between, and takes no press for those seconds, so that two quick
-         *  presses are not two answers. */
+         *  answers with 'again', and that person is not checked. The page asks for the number once more, and takes no
+         *  press for those seconds, so that two quick presses are not two answers. A second "different" is 'wrong',
+         *  for the same number whatever was said in between, and for any later one unless a "same" took the first
+         *  back: else the vault would only have to change the list or begin another round between the two, every time.
+         */
         heard(round, name, fits) {
             return this.turns.take(() => {
                 if (!this.done || this.done.round !== round) return refused('over');
@@ -669,16 +679,28 @@ const CallKeys = (() => {
                 if (!one || name === this.tab.name || typeof fits !== 'boolean') return refused('malformed');
                 if (fits) {
                     this.right.set(name, one);
+                    this.takeBack(one);
                 } else {
                     this.right.delete(name);
-                    if (this.done.different.has(name)) {
+                    if (this.done.different.has(name) || this.doubts.some(was => isInDoubt(one, was))) {
                         this.wrong.push(one);
                         this.earlier = true;
                     }
                     this.done.different.add(name);
+                    this.doubts.push({ person: one.person, name, moved: false });
                 }
                 return { result: 'new', is: this.stands(one) };
             });
+        }
+
+        /** The number of this person was the right one: that it was another one before was a slip of the ear. But only
+         *  with the same key. Heard with another key it says nothing about the one before, which stays in doubt
+         *  whoever it is shown as; the person does not, for in an honest call they only went to another window. And
+         *  nothing is taken back while they are 'wrong'. */
+        takeBack(one) {
+            if (this.stands(one) === 'wrong') return;
+            this.doubts = this.doubts.filter(was => was.person !== one.person || was.name !== one.name)
+                .map(was => (was.person === one.person ? { ...was, moved: true } : was));
         }
 
         /** One of the others: 'right', 'wrong', 'again' (their number is to be read once more) or 'not checked'. */
