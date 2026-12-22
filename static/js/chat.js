@@ -208,6 +208,8 @@
         S.conversations = list || [];
         S.conversations.forEach((c) => {
             const was = before && before.get(c.id);
+            // Up to which message it is read: to its end when nothing in it is new.
+            c.read_to = Math.max((c.unread ? c.last_read_seq : c.last_seq) || 0, (was && was.last_read_seq) || 0);
             // The conversation in view shows nothing new, nor one read here since this answer was asked for.
             if (visibleIn(c.id)) c.unread = 0;
             else if (was && (was.last_read_seq || 0) > (c.last_read_seq || 0)) {
@@ -231,7 +233,8 @@
         let grown = 0;
         const which = [];
         S.conversations.forEach((c) => {
-            if (!c.unread || c.muted) { window.Live.seen(`chat:${c.id}`); return; }      // here or elsewhere
+            if (c.muted) { window.Live.seen(`chat:${c.id}`); return; }
+            if (!c.unread) { window.Live.seen(`chat:${c.id}`, c.read_to); return; }      // here or elsewhere
             const more = c.unread - ((before.get(c.id) || {}).unread || 0);
             if (more > 0) { grown += more; which.push(c); }
         });
@@ -391,12 +394,13 @@
         emit('gone', key);
     }
 
+    // Read, as it is in front of the person (visibleIn).
     async function markRead(id) {
         const c = conv(id);
         if (!c) return;
-        if (window.Live) window.Live.seen(`chat:${id}`);
-        if (S.channels.has(String(id)) && window.Rooms && window.Rooms.channelRead) window.Rooms.channelRead(id);
         const seq = lastSeq(id);
+        if (window.Live) window.Live.seen(`chat:${id}`, seq, true);
+        if (S.channels.has(String(id)) && window.Rooms && window.Rooms.channelRead) window.Rooms.channelRead(id);
         if (!seq || seq <= (c.last_read_seq || 0)) {
             if (c.unread) { c.unread = 0; updateBadge(); renderList(); }
             return;

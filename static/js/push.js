@@ -21,9 +21,10 @@
  * stopped.
  *
  * What the person has read goes from the screen: this device's notices when they read here or this page learns that
- * they read elsewhere (seen, listed, counted), and the other devices' through the server, where their browsers allow
- * it (app/core/push_notices.py after_read). An iPhone or iPad, Safari and Firefox do not: there it goes when the vault
- * is opened on that device.
+ * they read elsewhere (seen, listed, counted), and the other devices' through the server, once a day and where their
+ * browsers allow it (app/core/push_notices.py after_read). An iPhone or iPad, Safari and Firefox do not: there it goes
+ * when the vault is opened on that device. A notice of a message newer than what was read stays, and so does a missed
+ * call, until the person looks at that conversation on this device.
  *
  * Built with createElement and textContent only. Uses app.js's apiRequest, showToast and currentUser.
  */
@@ -48,7 +49,7 @@
         hereTimer: null,
         sayTimer: null,
         lastSaid: 0,
-        closing: null,       // what has been read and is closed in a moment: {tags, urls}
+        closing: null,       // what has been read and is closed in a moment: {tags, urls} (closeSoon)
         counts: {},          // the numbers in the side menu, as last answered
     };
 
@@ -196,12 +197,13 @@
 
     // ------------------------------------------------------------------ read: its notice goes
 
-    // Notices with one of ``tags`` or, but for a call that rings, one of the addresses ``urls`` they open.
+    // ``tags``: [tag, the number of the last message read there (Infinity: whatever it tells of)]. ``urls``: [address,
+    // whether the person looked at it here]: a call's notices are known by the address they open.
     function closeSoon(tags, urls) {
         if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !me()) return;
         if (!P.closing) {
             const turn = P.turn;
-            P.closing = { tags: new Set(), urls: new Set() };
+            P.closing = { tags: new Map(), urls: new Map() };
             setTimeout(() => {
                 const read = P.closing;
                 P.closing = null;
@@ -209,8 +211,15 @@
                 if (turn === P.turn) closeRead(read);
             }, CLOSE_READ_MS);
         }
-        tags.forEach((tag) => P.closing.tags.add(tag));
-        urls.forEach((url) => P.closing.urls.add(url));
+        const now = Date.now();
+        tags.forEach(([tag, upTo]) => {
+            const was = P.closing.tags.get(tag);
+            P.closing.tags.set(tag, { upTo: Math.max(upTo, was ? was.upTo : 0), at: now });
+        });
+        urls.forEach(([url, looked]) => {
+            const was = P.closing.urls.get(url);
+            P.closing.urls.set(url, { looked: looked || !!(was && was.looked), at: now });
+        });
     }
 
     async function closeRead(read) {
@@ -218,27 +227,38 @@
             const reg = await navigator.serviceWorker.getRegistration('/');
             const shown = reg && typeof reg.getNotifications === 'function' ? await reg.getNotifications() : [];
             (shown || []).forEach((n) => {
-                const about = n.data || {};
-                if (read.tags.has(n.tag) || (read.urls.has(about.url) && !about.ring)) {
-                    try { n.close(); } catch (_) { /* gone already */ }
-                }
+                if (!isRead(n, read)) return;
+                try { n.close(); } catch (_) { /* gone already */ }
             });
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
     }
 
-    // A conversation read or muted, as the page shows it (static/js/live.js seen): "chat:" and its id.
-    function seen(key) {
-        const m = /^chat:([0-9a-f-]{36})$/i.exec(String(key));
-        if (m) closeSoon(['chat-' + m[1]], []);
+    // Not a message newer than what was read: known by the number the notice carries, else (a room's, one to a device
+    // whose sign-in had ended) by when it was shown here. Of a call never the ring, and a missed one only once the
+    // person looked at its conversation here: the call's line there is read by any page left open on it.
+    function isRead(n, read) {
+        const about = n.data || {};
+        const message = read.tags.get(n.tag);
+        if (message) return Number.isFinite(about.seq) ? about.seq <= message.upTo : !(n.timestamp > message.at);
+        const call = read.urls.get(about.url);
+        return !!call && !about.ring && (call.looked || about.missed === false) && !(n.timestamp > call.at);
     }
 
-    // The Chats list as the server answered it (static/js/chat.js): each conversation with no new message, and where
-    // the person has read to the end, its missed calls too, which the number of new messages leaves out.
+    // A conversation read up to the message ``upTo``, or muted or left (static/js/live.js seen): "chat:" and its id.
+    // ``looked``: the person has it in front of them on this page.
+    function seen(key, upTo = Infinity, looked = false) {
+        const m = /^chat:([0-9a-f-]{36})$/i.exec(String(key));
+        if (m) closeSoon([['chat-' + m[1], upTo]], looked ? [['/#chat=' + m[1], true]] : []);
+    }
+
+    // The Chats list as the server answered it (static/js/chat.js): each conversation with no new message, up to where
+    // it was read (read_to); read to its end, also that a call there was taken or declined elsewhere.
     function listed(conversations) {
         const tags = [], urls = [];
         (conversations || []).forEach((c) => {
-            if (!c.unread) tags.push('chat-' + c.id);
-            if (!c.unread && (c.last_read_seq || 0) >= (c.last_seq || 0)) urls.push('/#chat=' + c.id);
+            if (c.unread) return;
+            tags.push(['chat-' + c.id, c.read_to || 0]);
+            if ((c.last_read_seq || 0) >= (c.last_seq || 0)) urls.push(['/#chat=' + c.id, false]);
         });
         if (tags.length) closeSoon(tags, urls);
     }
@@ -251,7 +271,7 @@
         if (n || (section !== 'rooms' && section !== 'chats')) return;
         const tags = section === 'rooms' ? ['room-message'] : [];
         if (P.counts.chats === 0 && !P.counts.rooms) tags.push('ended-chat');
-        if (tags.length) closeSoon(tags, []);
+        if (tags.length) closeSoon(tags.map((tag) => [tag, Infinity]), []);
     }
 
     // Whether the worker in charge closes notices when the vault tells it to: one of an earlier release says nothing,

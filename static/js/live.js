@@ -236,10 +236,11 @@
     }
 
     // Read, here or on another of the person's devices: the line about it goes, and so do this device's notices of it
-    // (static/js/push.js).
-    function seen(key) {
+    // (static/js/push.js). ``upTo`` is the number of the last message read, where one is known: a notice of a newer one
+    // stays. ``looked``: the person has it before them, which takes the notice of a call nobody answered away too.
+    function seen(key, upTo, looked) {
         drop(key);
-        if (window.Push && typeof window.Push.seen === 'function') window.Push.seen(key);
+        if (window.Push && typeof window.Push.seen === 'function') window.Push.seen(key, upTo, looked);
     }
 
     // The line goes: read, opened, closed, or there long enough.
