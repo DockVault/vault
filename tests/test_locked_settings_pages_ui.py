@@ -81,7 +81,7 @@ out(document.querySelectorAll('.signin-setting').map((item) => ({
 
 # The small document knows no [id^="..."] selector and no Element.after: every page here is a settings-tab-* page,
 # so the prefix test is left out, and after() is placed by the small document's own insertBefore.
-_LEVELS_SETUP = r"""
+LEVELS_DOM = r"""
 const PREFIX = '[id^="settings-tab-"]';
 const plain = (sel) => sel.split(PREFIX).join('');
 for (const proto of [dom.Element.prototype, dom.Document.prototype]) {
@@ -95,6 +95,8 @@ dom.Element.prototype.after = function (node) { this.parentNode.insertBefore(nod
 global.requestAnimationFrame = (fn) => setTimeout(fn, 0);
 // The page listens for the Advanced switch turned in another tab; no other tab here.
 if (typeof window.addEventListener !== 'function') window.addEventListener = () => {};
+"""
+_LEVELS_SETUP = LEVELS_DOM + r"""
 const section = document.createElement('div');
 section.id = 'settings-section'; section.className = 'active';
 document.body.appendChild(section);

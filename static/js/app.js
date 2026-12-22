@@ -9370,6 +9370,7 @@ function renderUserDetail(u) {
             <div class="detail-meta">
                 ${u.full_name ? `<span class="meta-item user-full-name">${iconSvg('user', 'icon-sm')}<span class="meta-label">Full name</span><span class="meta-value">${escapeHtml(u.full_name)}</span></span>` : ''}
                 ${u.phone ? `<span class="meta-item user-phone">${iconSvg('phone', 'icon-sm')}<span class="meta-label">Phone</span><span class="meta-value">${escapeHtml(u.phone)}</span></span>` : ''}
+                ${u.details_kept ? `<span class="meta-item user-details-kept">${iconSvg('user', 'icon-sm')}<span class="meta-label">Full name and phone</span><span class="meta-value">Not shown</span></span>` : ''}
                 <span class="meta-item">${iconSvg('calendar', 'icon-sm')}<span class="meta-label">Created</span><span class="meta-value">${created}</span></span>
                 <span class="meta-item">${iconSvg('clock', 'icon-sm')}<span class="meta-label">Last Login</span><span class="meta-value">${lastLogin}</span></span>
             </div>

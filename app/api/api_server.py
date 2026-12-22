@@ -1458,6 +1458,9 @@ class UserResponse(BaseModel):
     full_name_from: Optional[str] = None
     phone: Optional[str] = None
     phone_from: Optional[str] = None
+    # Why both are left out for whoever asks, where they are kept back from them (app/core/run_admins.py, details_kept):
+    # what the page says in their place.
+    details_kept: Optional[str] = None
     role: RoleEnum
     is_active: bool
     is_locked: bool
@@ -6587,7 +6590,10 @@ async def list_invites(
     """List invitations with server-derived status, newest first. Never returns the token hash or plaintext.
     With ``limit`` a page of them (app/core/paging.py): ``{"invites": [...], "total", "skip", "limit"}``."""
     page = paging.asked(page)
+    from app.core import run_admins
     from app.core.models import AccountInvitation
+    # What an administrator wrote into an invitation about the person is kept back from whom the account's would be.
+    kept = run_admins.kept_from_people(current_user)
     now = datetime.utcnow()
     query = db.query(AccountInvitation).order_by(AccountInvitation.created_at.desc(), AccountInvitation.id)
     rows, total = paging.take(query, page) if page is not None else (query.all(), None)
@@ -6596,7 +6602,7 @@ async def list_invites(
     inviters = dict(db.query(User.id, User.username).filter(User.id.in_(inviter_ids)).all()) if inviter_ids else {}
     out = [{
         "id": str(i.id), "username": i.username, "email": i.email, "role": i.role,
-        "full_name": i.full_name, "phone": i.phone,
+        "full_name": None if kept else i.full_name, "phone": None if kept else i.phone,
         "token_prefix": i.token_prefix, "status": _invite_status(i, now),
         "expires_at": i.expires_at.isoformat(),
         "accepted_at": i.accepted_at.isoformat() if i.accepted_at else None,
@@ -12964,20 +12970,32 @@ def _load_groups_of(db: Session, users) -> None:
 USERS_STATUSES = ("active", "inactive", "locked")
 
 
-def _users_narrowed(db, query, *, search=None, role=None, status=None, group_id=None):
+def _with_details(db, viewer, answer, user_id):
+    """``answer`` (an account as an administrator or its owner reads it) with the person's full name and phone number,
+    or, where they are kept back from ``viewer`` (app/core/run_admins.py, details_kept), with why instead."""
+    from app.core import run_admins
+    if run_admins.details_kept(viewer, user_id):
+        answer.details_kept = run_admins.DETAILS_KEPT
+        return answer
+    return person_details.onto(db, answer, user_id)
+
+
+def _users_narrowed(db, query, *, search=None, role=None, status=None, group_id=None, by_full_name=True):
     """GET /users' rows narrowed by the Users page's filters, each in the query, so a page and its total are of the
-    accounts that match: ``search`` (the username, the address or the full name contains it, never the phone number;
-    case-insensitive, its wildcards taken literally; SQLite folds the case of ASCII letters only, PostgreSQL of every
-    letter), ``role``, ``status``
+    accounts that match: ``search`` (the username, the address or, with ``by_full_name``, the full name contains it,
+    never the phone number; case-insensitive, its wildcards taken literally; SQLite folds the case of ASCII letters
+    only, PostgreSQL of every letter), ``role``, ``status``
     (``active``: active and not locked; ``inactive``: suspended; ``locked``: locked by an administrator, or held by
     an automatic sign-in lock in force) and ``group_id`` (members of that department). A value a route called
     directly leaves as its marker narrows nothing."""
     from sqlalchemy import exists, func, or_
     if isinstance(search, str) and search.strip():
         pattern = f"%{_like_escape(search.strip().lower())}%"
-        query = query.filter(or_(func.lower(User.username).like(pattern, escape="\\"),
-                                 func.lower(func.coalesce(User.email, "")).like(pattern, escape="\\"),
-                                 person_details.name_contains(db, User.id, search.strip())))
+        ways = [func.lower(User.username).like(pattern, escape="\\"),
+                func.lower(func.coalesce(User.email, "")).like(pattern, escape="\\")]
+        if by_full_name:
+            ways.append(person_details.name_contains(db, User.id, search.strip()))
+        query = query.filter(or_(*ways))
     if isinstance(role, RoleEnum):
         query = query.filter(User.role == role)
     if status == "active":
@@ -13045,9 +13063,13 @@ async def list_users(
     ``dir`` order the list, a page or the whole of it, by that column (_users_order); ``dir`` alone changes
     nothing.
     """
+    from app.core import run_admins
     page = paging.asked(page)
+    # Full names kept back from whoever asks are not searched for them either: a search that finds the account by its
+    # name tells it, a letter at a time.
     query = _users_narrowed(db, db.query(User), search=search, role=role,
-                            status=status_ if status_ in USERS_STATUSES else None, group_id=group_id)
+                            status=status_ if status_ in USERS_STATUSES else None, group_id=group_id,
+                            by_full_name=not run_admins.kept_from_people(current_user))
     order = _users_order(sort, dir_)
     if order is not None:
         query = query.order_by(*order)
@@ -13089,14 +13111,16 @@ async def list_users(
     held = sso_freshness.held_among(db, [u for u in users if (freshness.get(str(u.id)) or {}).get("lapsed")])
     from app.services import sso_sign_in
     confirm_wanted = sso_sign_in.confirmed_address_wanted_among(db, users)
-    from app.core import run_admins, sso_only
+    from app.core import sso_only
     password_notes = sso_only.password_set_notes(db, users)
     photos = profile_photos.versions_for(db, user_ids)
     have_photos = profile_photos.holders(db, user_ids)
-    details = person_details.of(db, user_ids)
+    details = person_details.of(db, [uid for uid in user_ids if not run_admins.details_kept(current_user, uid)])
     result = []
     for user in users:
         item = UserResponse.model_validate(user)
+        if run_admins.details_kept(current_user, user.id):
+            item.details_kept = run_admins.DETAILS_KEPT
         for name, value in details.get(str(user.id), person_details.NONE)._asdict().items():
             setattr(item, name, value)
         item.password_set_note = password_notes.get(user.id)
@@ -16093,7 +16117,7 @@ async def get_user(
         return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_DETAILS)))
     from app.core import run_admins
     answer.sign_in_details_refused = run_admins.no_sign_in_details_here(current_user, user)
-    return person_details.onto(db, answer, user.id)
+    return _with_details(db, current_user, answer, user.id)
 
 
 @app.get("/users/{user_id}/storage")
@@ -16204,6 +16228,8 @@ async def update_user(
     sftp_change = False
     if not is_self:
         _refuse_change_above_caller(db, current_user, user, what="update")
+        if set(person_details.FIELDS) & user_update.model_fields_set:
+            run_admins.refuse_details(db, current_user, user)
         # Someone else's SFTP access turned on or off (off ends their SFTP sessions too, even when it was off), or
         # its password sign-in changed: refused to a temporary administrator for an account the administration
         # admits, before anything below locks or writes (app/core/run_admins.py). Plain reads; asked again in the
@@ -16564,13 +16590,13 @@ async def update_user(
         # account as it now stands, plus what is waiting and why.
         for outcome in held:
             _announce_held_change(db, outcome.change, user)
-        answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
+        answer = _with_details(db, current_user, UserResponse.model_validate(user), user.id)
         answer.promotion_password_reset = handed_over
         body = answer.model_dump(mode="json")
         body["held_changes"] = [_held_body(o, user, current_user.id) for o in held]
         body["message"] = " ".join(h["message"] for h in body["held_changes"])
         return JSONResponse(status_code=202, content=body)
-    answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
+    answer = _with_details(db, current_user, UserResponse.model_validate(user), user.id)
     answer.promotion_password_reset = handed_over
     return answer
 

@@ -11,8 +11,9 @@ None: nobody by that id, a deleted, suspended or temporary administrator's accou
 - A temporary credential sees no card.
 - Someone from outside sees one only while ``people_outside_see_details`` is on, and then only of the people of an open
   secure room or a live share with them.
-- An administrator acting with administrator power sees everybody's, with every field, as on the Users page. A person
-  sees all of their own.
+- An administrator acting with administrator power sees everybody's, with every field, as on the Users page: a
+  temporary one on a personal deployment without the full name and the phone number (app/core/run_admins.py,
+  details_kept). A person sees all of their own.
 
 **What is on it.** The username, the photo, and "from outside" where it is so, then only what is allowed. A field that
 is not allowed is absent, never empty, and nothing says that something was left out.
@@ -61,6 +62,7 @@ def _terms(db, viewer) -> _Terms:
 
 def card(db, viewer, person_id) -> Optional[dict]:
     """The card of the account ``person_id`` as ``viewer`` may see it, or None: one answer, whatever the reason."""
+    from app.core import run_admins
     from app.core.admin_power import acts_as_interactive_admin
     from app.core.models import User
     if profile_photos.temporary(viewer):
@@ -72,7 +74,8 @@ def card(db, viewer, person_id) -> Optional[dict]:
         person = db.get(User, person_id)
         if person is None:
             return None
-        return _answer(db, viewer, person, person_details.one(db, person.id)._asdict() | {"email": person.email},
+        details = {} if run_admins.details_kept(viewer, person.id) else person_details.one(db, person.id)._asdict()
+        return _answer(db, viewer, person, details | {"email": person.email},
                        role=getattr(person.role, "value", person.role))
     terms = _terms(db, viewer)
     if terms.outside and not terms.switches.outside:

@@ -9,7 +9,8 @@
     const el = (id) => document.getElementById(id);
     const inputOf = (prefix, field) => el(prefix + field.replace('_', '-'));
 
-    // Put an account's two values in a form, with a line where a sign-in provider gave one.
+    // Put an account's two values in a form, with a line where a sign-in provider gave one. An administrator the vault
+    // keeps them back from (details_kept: why) gets both fields empty and off, with why under each.
     function fill(prefix, account, own) {
         FIELDS.forEach((field) => {
             const input = inputOf(prefix, field);
@@ -18,9 +19,11 @@
             input.dataset.was = input.value;
             const line = el(prefix + field.replace('_', '-') + '-from');
             if (!line) return;
+            const kept = (!own && account && account.details_kept) || '';
+            if (!own) input.disabled = !!kept;
             const given = !!(account && account[field] && account[field + '_from'] === 'provider');
-            line.hidden = !given;
-            line.textContent = !given ? '' : own
+            line.hidden = !given && !kept;
+            line.textContent = kept ? kept : !given ? '' : own
                 ? 'From your sign-in provider, renewed when you sign in. What you write here replaces it and stays.'
                 : 'From the sign-in provider, renewed at each sign-in. What you write here replaces it and stays.';
         });

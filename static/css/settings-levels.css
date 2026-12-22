@@ -22,7 +22,7 @@
     background: color-mix(in srgb, var(--success) 12%, transparent);
     border-color: color-mix(in srgb, var(--success) 35%, transparent);
 }
-.setting-chip-advanced {
+.setting-chip-advanced, .setting-chip-kept {
     color: var(--text-secondary); background: color-mix(in srgb, var(--text-tertiary) 12%, transparent);
     border-color: color-mix(in srgb, var(--text-tertiary) 30%, transparent);
 }
@@ -40,6 +40,8 @@
     margin-bottom: var(--space-md);
 }
 .settings-level-bar[hidden] { display: none; }
+.settings-kept-line { margin: 0 0 var(--space-md); max-width: none; }
+.settings-kept-line[hidden] { display: none; }
 .settings-level-note { margin: 0; flex: 1 1 14rem; max-width: none; text-align: left; }
 
 /* "Set by your provider (N)" at the foot of a page. */

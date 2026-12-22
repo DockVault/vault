@@ -106,8 +106,15 @@ NO_SIGN_IN_DETAILS_HERE = ("A temporary administrator cannot change an administr
 # Under the personal profile it changes nobody's but its own (kept_from_people): whoever sets a person's password, holds
 # a reset link to it or chooses where one is sent signs in as that person and opens their files.
 NO_PERSONS_SIGN_IN = ("On this deployment a temporary administrator cannot change anyone's sign-in details. The person "
-                      "can, under Your account. When they cannot sign in, the server's operator can help on the host "
-                      "(reset-password, reset-second-factor).")
+                      "can, under Your account. When they cannot sign in, whoever runs the server can help them from "
+                      "there.")
+# A person's full name and phone number are kept back from it there too: it needs neither to help, and the address the
+# person was invited at is shown. The short sentence stands on the page in their place.
+NO_DETAILS = ("On this deployment a temporary administrator does not see people's full names and phone numbers, and "
+              "cannot change them. The person can, under Your account.")
+DETAILS_KEPT = "Not shown to a temporary administrator on this deployment. The person can change it."
+NO_VAULT_LIST = ("On this deployment a temporary administrator is not shown whose vaults there are. An auditor, or an "
+                 "administrator with an account of its own, can look them up.")
 NO_WAY_INTO_VAULTS = ("On this deployment a temporary administrator cannot add anyone to this department: it reaches "
                       "vaults or shared items they could then open. The owner of those can share them with the person, "
                       "or an administrator with an account of its own can add them.")
@@ -118,8 +125,9 @@ NO_WAY_INTO_VAULTS = ("On this deployment a temporary administrator cannot add a
 NO_SETTINGS = ("On this deployment a temporary administrator cannot change how people sign in, or where messages and "
                "links lead. An administrator with an account of its own can. The server's operator sets the mail "
                "server and password reset on the host.")
-# What the Settings pages say beside such a setting (app/core/settings_catalogue.py ``kept``).
-SETTING_KEPT = "A temporary administrator can read this here, but not change it."
+# What a Settings page says above such settings, each marked "Read only" (app/core/settings_catalogue.py ``kept``).
+SETTING_KEPT = ("On this deployment a temporary administrator can read the settings marked Read only here, but not "
+                "change them.")
 NO_MAIL_TO_OTHERS = "On this deployment a temporary administrator can send a test message only to its own address."
 # After "<who> already changed <name>'s sign-in details on <date>. " (api_server._credential_change): refused at once,
 # never held, since nobody could approve it before its run ends.
@@ -185,8 +193,8 @@ def kept_from_people(actor) -> bool:
     nothing about a vault that is somebody else's (rules_others_vaults), adds nobody to a department that opens one
     (refuse_opening), changes no setting that decides who can sign in or where the vault's mail goes (refuse_settings),
     and is not shown the words people wrote themselves (their vaults' names, their notes' titles, what they wrote on
-    their links). Ending sessions, and switching off, locking, unlocking or deleting an account, stay open to it: none
-    of them opens anything."""
+    their links), nor their full names and phone numbers (details_kept). Ending sessions, and switching off, locking,
+    unlocking or deleting an account, stay open to it: none of them opens anything."""
     from app.core import deployment_profile
     return is_one(actor) and deployment_profile.is_personal()
 
@@ -297,6 +305,29 @@ def no_sign_in_details_here(actor, target):
     return NO_SIGN_IN_DETAILS_HERE if holds_admin_role(target) else NO_PERSONS_SIGN_IN
 
 
+def details_kept(viewer, person_id) -> bool:
+    """Whether the full name and the phone number of the account ``person_id`` are kept back from ``viewer``: a
+    temporary administrator on a personal deployment, of any account but its own. Asked wherever an administrator reads
+    or changes them: the Users list and its search, one account, the invitations and the card."""
+    return kept_from_people(viewer) and str(person_id) != str(viewer.id)
+
+
+def refuse_details(db, actor, target) -> None:
+    """Refuse ``actor`` a change of the full name or the phone number of ``target`` that are kept back from it
+    (details_kept; 403, NO_DETAILS), whether or not the value sent is the one kept: another answer would tell."""
+    if details_kept(actor, target.id):
+        record_refusal(db, actor, "details", target=target)
+        raise _refused(NO_DETAILS)
+
+
+def refuse_vault_list(db, actor) -> None:
+    """Refuse a temporary administrator on a personal deployment the list of a person's vaults that a compliance case or
+    a legal hold is made from (403, NO_VAULT_LIST), before the person is looked up. It places neither (NO_HOLD)."""
+    if kept_from_people(actor):
+        record_refusal(db, actor, "vaults")
+        raise _refused(NO_VAULT_LIST)
+
+
 # The settings a temporary administrator may change on a personal deployment (kept_from_people), by why each is open.
 # Every other one is refused to it there (refuse_settings), so a setting added later is refused until somebody has asked
 # of it whether it decides who can sign in, or as whom, or where a message goes, and has put it here. Each under the
@@ -395,7 +426,8 @@ def refuse_mail_to_others(db, actor, addresses) -> None:
 
 
 # The audit row of a try refused on a personal deployment. Its ``kind``: which of somebody's sign-in details (the kinds
-# of app/core/credential_changes.py), "settings", or "mail" (a message sent by hand).
+# of app/core/credential_changes.py), "details" (their full name or phone number), "vaults" (the list of theirs),
+# "settings", or "mail" (a message sent by hand).
 REFUSED_ACTION = "run_administrator_refused"
 # A setting's name as a row may keep it. A request names whatever it likes, so any other name is only counted.
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")

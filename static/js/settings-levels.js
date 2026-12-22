@@ -18,7 +18,10 @@
  *   - the settings the provider has locked leave their place for one collapsed list at the foot of the page,
  *     "Set by your provider (N)", read-only, each with its value and the reason. A container marked
  *     data-setting-shows-lock (the single sign-on card) shows its own read-only state, so it stays where it is,
- *     listed there all the same and counted neither as essential nor as advanced.
+ *     listed there all the same and counted neither as essential nor as advanced;
+ *   - a setting this administrator reads but does not change (the catalogue's "kept": a temporary administrator on a
+ *     personal deployment) is marked Read only and its fields are off, and the page's first line says why. The server
+ *     refuses a change all the same.
  * A search box above the pages finds a setting by its label and help text on every page, and goes to it (its
  * page, the Advanced switch turned on for an advanced one, or its line in the provider's list).
  *
@@ -80,6 +83,8 @@
 
     function isFolded(entry) { return !!(entry && entry.locked); }
 
+    function isKept(entry) { return !!(entry && entry.kept && !entry.locked); }
+
     // ------------------------------------------------------------------ marks
 
     function titleOf(node) {
@@ -114,6 +119,7 @@
         const want = [];
         if (entry && entry.new) want.push('new');
         if (isAdvanced(entry)) want.push('advanced');
+        if (isKept(entry)) want.push('kept');
         let chips = title.querySelector(':scope > .setting-chips');
         const state = want.join(' ');
         if (!chips) {
@@ -125,8 +131,10 @@
         if (chips.dataset.state === state) return;
         chips.dataset.state = state;
         chips.replaceChildren(...want.map((kind) => {
-            const chip = el('span', `setting-chip setting-chip-${kind}`, kind === 'new' ? 'New' : 'Advanced');
-            chip.title = kind === 'new' ? `New in ${entry.since}` : 'An advanced setting';
+            const [text, title] = { new: ['New', `New in ${entry.since}`],
+                advanced: ['Advanced', 'An advanced setting'], kept: ['Read only', entry.kept] }[kind];
+            const chip = el('span', `setting-chip setting-chip-${kind}`, text);
+            chip.title = title;
             return chip;
         }));
     }
@@ -139,6 +147,7 @@
         const parts = [];
         if (entry && entry.new) parts.push(`New in ${entry.since}.`);
         if (isAdvanced(entry)) parts.push('An advanced setting.');
+        if (isKept(entry)) parts.push('Read only.');
         return parts.join(' ');
     }
 
@@ -177,6 +186,18 @@
         ownFields(node).forEach((field) => describedBy(field, note.id, true));
     }
 
+    // The fields of a setting this administrator only reads are off, and on again for one who may change it. Buttons
+    // stay on, and so do a dialog's fields: some open what there is to read (an email template's wording), and what one
+    // of them would save the server refuses.
+    function setKept(node, entry) {
+        const kept = isKept(entry);
+        ownFields(node).forEach((field) => {
+            if (field.closest('.modal')) return;
+            if (kept && !field.disabled) { field.disabled = true; field.dataset.kept = 'true'; }
+            else if (!kept && field.dataset.kept) { field.disabled = false; delete field.dataset.kept; }
+        });
+    }
+
     function toggleClass(node, cls, on) {
         if (node.classList.contains(cls) !== on) node.classList.toggle(cls, on);
     }
@@ -194,6 +215,18 @@
             pageEl.insertBefore(box, pageEl.firstChild);
         }
         return box;
+    }
+
+    // Why some of a page's settings are read only, once, above them ('' while none is).
+    function keptLine(pageEl, why) {
+        let line = pageEl.querySelector(':scope > .settings-kept-line');
+        if (!line) {
+            if (!why) return;
+            line = el('p', 'text-secondary text-sm settings-kept-line');
+            pageEl.insertBefore(line, pageEl.firstChild);
+        }
+        setText(line, why);
+        setHidden(line, !why);
     }
 
     // ------------------------------------------------------------------ the Advanced switch
@@ -301,6 +334,7 @@
         const show = S.advanced;
         const advanced = new Set();
         const essential = new Set();
+        let kept = '';
         pageEl.querySelectorAll('[data-setting]').forEach((node) => {
             const key = node.dataset.setting;
             const entry = entryOf(key);
@@ -311,7 +345,9 @@
             toggleClass(node, 'setting-level-hidden', !locked && isAdvanced(entry) && !show);
             setChips(node, entry);
             setNote(node, entry);
+            setKept(node, entry);
             if (locked || !present(node)) return;
+            if (isKept(entry) && (show || !isAdvanced(entry))) kept = entry.kept;
             (isAdvanced(entry) ? advanced : essential).add(key);
         });
         pageEl.querySelectorAll('[data-setting-group]').forEach((group) => {
@@ -320,6 +356,7 @@
                 node.classList.contains('setting-folded') || node.classList.contains('setting-level-hidden'));
             toggleClass(group, 'setting-group-hidden', empty);
         });
+        keptLine(pageEl, kept);
         setHidden(bar(pageEl), show || essential.size > 0 || advanced.size === 0);
         renderFold(pageEl.id.slice('settings-tab-'.length), pageEl);
     }

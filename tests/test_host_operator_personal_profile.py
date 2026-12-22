@@ -53,11 +53,12 @@ def test_the_host_and_a_temporary_administrator_never_send_each_other_the_work(m
 
     temporary = SimpleNamespace(id=1, admin_run_id="a" * 32)
     monkeypatch.setattr(run_admins, "reaches_a_manager", lambda db, target: True)
+    monkeypatch.setattr(run_admins, "record_refusal", lambda *_args, **_kw: None)    # no database here
     boss, viewer = SimpleNamespace(id=2, role=m.RoleEnum.ADMIN), SimpleNamespace(id=3, role=m.RoleEnum.USER)
 
     def refused(target):
         with pytest.raises(HTTPException) as said:
-            run_admins.refuse_sign_in_details(None, temporary, target)
+            run_admins.refuse_sign_in_details(None, temporary, target, "password")
         assert said.value.status_code == 403
         return said.value.detail
 
@@ -70,7 +71,9 @@ def test_the_host_and_a_temporary_administrator_never_send_each_other_the_work(m
     for said in (here, host):
         assert "The person can (a recovery code" in said and "another administrator with an account of its own" in said
     assert refused(viewer) == run_admins.NO_PERSONS_SIGN_IN
-    assert "on the host (reset-password, reset-second-factor)" in run_admins.NO_PERSONS_SIGN_IN
+    # The sentence is read on the Users page: it names who can, and no command.
+    assert "whoever runs the server can help them" in run_admins.NO_PERSONS_SIGN_IN
+    assert not [command for command in RESETS if command in run_admins.NO_PERSONS_SIGN_IN]
     _profile(monkeypatch, "standard")
     assert refused(boss) == refused(viewer) == run_admins.NO_SIGN_IN_DETAILS
     for command in RESETS:

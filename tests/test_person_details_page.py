@@ -91,6 +91,25 @@ out([sent, said, values('us-'), locked()]);
     assert got[2:] == [["Ada Lovelace", ""], [False] * 3]
 
 
+def test_an_administrator_they_are_kept_from_gets_empty_fields_that_are_off_with_why():
+    """The Edit user dialog where the vault keeps them back (details_kept, GET /users/{id}): nothing to change, so
+    nothing of them is sent; and the next account's, or this dialog after a sign-out, is as ever."""
+    got = _node("""
+const edit = () => [values('edit-user-'), el('edit-user-full-name').disabled, el('edit-user-phone').disabled,
+    el('edit-user-full-name-from').hidden, el('edit-user-full-name-from').textContent,
+    el('edit-user-phone-from').textContent, D.editChanges()];
+D.fillEdit({ full_name: null, phone: null, details_kept: 'Kept back.' }); const kept = edit();
+D.fillEdit(me); const shown = edit();
+D.fillEdit({ details_kept: 'Kept back.' }); D.reset(); const out_ = edit();
+await D.open(); const own = [values('us-'), locked()];
+out([kept, shown, out_, own]);
+""")
+    assert got[0] == [["", ""], True, True, False, "Kept back.", "Kept back.", {}]
+    assert got[1][:4] == [["Ada", "142"], False, False, False] and "sign-in provider" in got[1][4]
+    assert got[2][:4] == [["", ""], False, False, True]
+    assert got[3] == [["Ada", "142"], [False] * 3]
+
+
 def test_a_refusal_keeps_what_was_typed_and_a_failed_opening_locks_the_form():
     got = _node("""
 await D.open(); el('us-phone').value = 'x'; fail = 'A phone number is wrong.'; await submit();

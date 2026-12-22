@@ -84,11 +84,12 @@ def _held_off_groups(settings) -> set:
     return held
 
 
-def entries(*, current: str, seen: Optional[str] = None, settings=None) -> list[dict]:
+def entries(*, current: str, seen: Optional[str] = None, settings=None, viewer=None) -> list[dict]:
     """One row per entry of the registry, in the order the pages list them: key, kind (setting, listed, group
     or field), page, level, since, new, label and help (empty for a field: its page holds them), locked, and
     for a locked one its value in words and the reason. ``held_off``, only where it is true: a setting of a group
-    whose switch the deployment's profile holds off (GROUP_SWITCHES)."""
+    whose switch the deployment's profile holds off (GROUP_SWITCHES). ``kept``, only where it is so: why ``viewer``,
+    a temporary administrator, reads this one and does not change it (app/core/run_admins.py, may_set)."""
     settings = settings if settings is not None else registry._deployment_settings()
     stored = registry._cache.rows
     from app.core import deployment_profile
@@ -123,4 +124,8 @@ def entries(*, current: str, seen: Optional[str] = None, settings=None) -> list[
         if deployment_profile.pins(field.key, settings):
             _lock(row, deployment_profile.shown(field.key), deployment_profile.REASON)
         rows.append(row)
+    from app.core import run_admins
+    for row in rows:
+        if viewer is not None and not run_admins.may_set(viewer, row["key"]):
+            row["kept"] = run_admins.SETTING_KEPT
     return rows

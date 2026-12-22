@@ -47,7 +47,7 @@ def get_settings_catalogue(current_user: User = Depends(require_interactive_admi
     current = running_version()
     seen = last_seen(db, current_user)
     return {"version": current, "seen": seen, "levels": list(registry.LEVELS), "pages": list(registry.PAGES),
-            "entries": catalogue.entries(current=current, seen=seen)}
+            "entries": catalogue.entries(current=current, seen=seen, viewer=current_user)}
 
 
 def _store_seen(db: Session, user: User, version: str) -> None:

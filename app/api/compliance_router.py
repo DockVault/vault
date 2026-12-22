@@ -1127,12 +1127,14 @@ def vault_picker(owner: str = Query(..., min_length=1, max_length=255),
     """One owner's vaults for a case or a legal hold (by account id or username): type, size, file count, creation
     date and id; a name only where the caller can already read the vault. A live auditor, or an administrator (who
     places holds). Each query is recorded, one that finds no account too (as a failure, with whether it named an id
-    or a username, never what it named): looking names up leaves a record whether or not they exist."""
-    from app.core import cases
+    or a username, never what it named): looking names up leaves a record whether or not they exist. Refused to a
+    temporary administrator on a personal deployment (run_admins.refuse_vault_list)."""
+    from app.core import cases, run_admins
     from app.core.authorization import PermissionService
     from app.core.models import Vault
     from app.services.audit_logger import AuditLogger
     limit_statements(db)
+    run_admins.refuse_vault_list(db, current_user)
     person_id = cases.rules.as_id(owner)
     person = db.get(User, person_id) if person_id is not None else (
         db.query(User).filter(User.username == owner.strip()).first())
