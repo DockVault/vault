@@ -562,9 +562,9 @@ What is in use: the relay's log records no allocation at the level it runs at (i
 
 ## 5b. Encrypted calls: what the vault does
 
-The pages do not use this yet: the vault carries the keys of calls that are sealed in the browsers themselves
-(`static/js/call_keys.js`, `static/js/call_frames.worker.js`), and calls go on as described above until the pages say
-a version. What the vault does for them is here; it never needs to understand what it carries, and holds no secret.
+The vault carries the keys of calls that are sealed in the browsers themselves (`static/js/call_keys.js`,
+`static/js/call_frames.worker.js`). What it does for them is here; it never needs to understand what it carries, and
+holds no secret. What the page of a call between two does is section 5c. The pages of a group call do not use this yet.
 
 **One version for a call.** A page that speaks the encryption says so when it starts, answers or joins (`media` `{"v":
 1}`), and the call keeps it. Pages of two kinds never meet in one call: each is told in words what to do (reload, or
@@ -641,6 +641,49 @@ the secret) and whether they are out of step; until the call ends, how many chec
 the answering tab's public key while the call goes on. All of it is cleared with the place or the call, so an ended
 call's row says no more than before; the pruner clears what a call left by both its browsers, or one ended under an
 older release, still holds. No secret, no sealed message and no result of a check is ever stored or logged.
+
+## 5c. Encrypted calls between two: what the page does
+
+`static/js/calls.js` makes such a call when the page has the cryptography its keys need: `window.CallPrimitives`, asked
+for in one place (`primitives()` in `static/js/call_crypto.js`). **No page is given it yet**, so calls go on as in
+section 2, and say no more about themselves than they did. A page that has it makes and takes encrypted calls only.
+
+**Nothing leaves before it is sealed.** The connection is made with one line of sound, one of pictures and one of data,
+in this order, all empty. Each sender and receiver gets the frame worker at once. A track goes on a sender through one
+function (`Link.put`), and only when the worker is on it, both browsers' texts stand, and the worker has the secret. A
+text with anything else in it (another line, another codec, a picture sent several times over) is refused before the
+browser sees it, the first one and every later one. The worker is a file of its own whose policy lets it load nothing
+and reach nobody (`default-src 'none'`).
+
+**The keys.** The caller's page waits for the answer, which brings the other page's public key, and sends its offer with
+its own key and its half of the secret; the answer brings the other half. Each half is bound to both certificates, so
+one put in on the way opens nothing. A connection has a certificate and a number of its own. On another network the same
+connection goes on with the same keys, the same half is sent again, and the counters go on. When what arrives does not
+open for four seconds, or the other side answers one offer twice, the caller begins a new connection with new keys, at
+most five times in a row.
+
+**When something is wrong**, the tracks come off first, then the call ends, and the page says why until it is closed:
+
+| What | Said |
+|---|---|
+| A key or a half is missing | "Ben's page sent no keys. Ask them to reload it, then call again." |
+| A text was changed; or another key or certificate was put in before anything flowed, and nothing right came within 5 s | "The connection to Ben was changed on the way. Call again." |
+| The worker did not load, broke, or gave no sign of life twice (asked every 2 s) | "The call stopped on this device. Join again." |
+| The browser counts more sent than the worker sealed | "The call ended: something could have left this device without encryption. Call again." |
+
+**Which browsers.** Chrome and Edge from 141, Firefox from 142, Safari from 15.4; the page asks the browser itself for
+what it needs, not for its name (but for Firefox before 142, which could freeze a call). One without it places no call
+and offers no Accept, and says so on both sides. A page from before the update is told to reload.
+
+**What it says about itself** (`static/js/call_sign.js`). "Encrypted between the people in this call" only while the
+tracks go through the worker with a secret, and beside it "Not checked" until this person checked. What arrives is shown
+as a camera or a screen by what its seal says, not by a message beside it. Nothing says that a call is secure.
+
+**Check this call.** Each page shows two numbers of eight digits, one for each person. Each reads their own aloud and
+presses Same or Different for what they hear. Only one's own ears count: what the other pressed is shown as what they
+say. The buttons wait three seconds after a number changed; the first "Different" asks to have it read again; the second
+says that somebody may be listening, and that a number was different stays on the screen for as long as this tab is in
+the call. A round whose people are not exactly these two, under the names this page shows, gives no number.
 
 ## 6. Not built, and why
 

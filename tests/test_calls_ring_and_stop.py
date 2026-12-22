@@ -127,6 +127,9 @@ function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
         Live: { inCall: (kind, on, has) => { t.calls.push([on, has]); }, ring: (on) => { t.rings.push(on); },
             nobody: () => { t.nobody.push(t.cards().length); }, flash() {} },
         Push: { closeCall: (id) => { t.closed.push(id); } },
+        // A page without what the keys of a call need: its calls are as they were (tests/test_ui_calls_encrypted.py has
+        // the encrypted ones).
+        CallCrypto: { mode: () => 'plain' },
         // A call is taken as far as the vault's answer: a microphone, and a connection that goes nowhere.
         RTCPeerConnection: class {
             constructor() { this.localDescription = null; }

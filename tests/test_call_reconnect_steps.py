@@ -142,7 +142,7 @@ const pair = (role) => {
     const names = Object.assign({ C, DEVICE: 'd', window: win, api, renewAppSocket, render() {}, tick() {},
         quality() {}, noteVault() {}, answeredMeanwhile() {}, flushRemote() {}, addLines() {},
         pictureAllowed: () => true, shownTrack: () => null,
-        makePeer(c) { c.pc = makePc(); c.dc = { close() {} }; },
+        makePeer() { return { pc: makePc(), dc: { close() {} } }; },
         finish: over('finish'), hangUp: over('hangUp') }, clock);
     const code = part(src, '    function sendSignal(call, data) {', '    // Whether the microphone gives')
         + part(src, '    function pcEnded(pc) {', '    function onConnection(call) {')
@@ -1777,7 +1777,8 @@ def test_a_call_is_placed_once_the_vault_has_heard_that_the_one_before_ended(ans
 let heard = null;
 const C = {{ endings: new Map([['before', {{ answered: new Promise((go) => {{ heard = go; }}) }}]]) }};
 const went = [];
-const place = run({{ C, setTimeout: clock.setTimeout, conversationId: 'c', kind: 'audio', DEVICE: 'd',
+const place = run({{ C, setTimeout: clock.setTimeout, conversationId: 'c', kind: 'audio', DEVICE: 'd', call: {{}},
+    speaks: () => null,
     post: async (path) => went.push(now - T0) }},
     part(text('calls.js'), '    function ended(ms) {{', '\\n    }}\\n') + '\\n    }}\\nreturn async () => {{ let out;'
     + part(text('calls.js'), '        // The call before, whose end the vault', '        }} catch (e) {{')
@@ -1843,7 +1844,7 @@ class RTCPeerConnection {
     createDataChannel() { return {}; }
 }
 const makePeer = run({ C, RTCPeerConnection, window: win },
-    part(text('calls.js'), '    function makePeer(call) {', "\\n        // Both sides make the same channel")
+    part(text('calls.js'), '    function makePeer(call, certificate) {', "\\n        // Both sides make the same channel")
     + '\\n    }\\nreturn makePeer;');
 const call = {};
 makePeer(call);

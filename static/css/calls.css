@@ -334,6 +334,77 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 .call-hint:empty { padding: 0; border: 0; background: none; }
 .call-mini .call-hint, .group-call-stage.is-mini .call-hint { font-size: .75rem; padding: .3rem .55rem; }
 
+/* ---- an encrypted call: its sign, what is said about it, and the check (static/js/call_sign.js) ---- */
+/* Over the picture, at the top: it has the call's own dark ground, so it is read on any picture, on a phone too. */
+.call-seal {
+    position: absolute; top: .6rem; left: 50%; transform: translateX(-50%); z-index: 1;
+    display: flex; flex-direction: column; align-items: center; gap: .5rem;
+    width: max-content; max-width: calc(100% - 1rem); max-height: calc(100% - 1.2rem);
+}
+.call-strip {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .3rem .75rem;
+    padding: .3rem .75rem; border-radius: 14px; font-size: var(--text-xs, .75rem); line-height: 1.4;
+    background: rgba(11, 17, 24, .85); border: 1px solid var(--call-line);
+}
+.call-strip[hidden], .call-strip [hidden], .call-check-panel[hidden], .call-check-panel [hidden] { display: none; }
+.call-strip .call-top-secure { display: inline-flex; padding: 0; border: 0; color: var(--call-text); }
+.call-checked { color: var(--call-dim); }
+.call-checked[data-state="checked"] { color: #86efac; }
+.call-checked[data-state="wrong"], .call-checked[data-state="unfinished"] {
+    order: -1; flex-basis: 100%; text-align: center; font-size: var(--text-sm, .875rem); font-weight: 600;
+    padding: .4rem .7rem; border-radius: 8px; background: #7f1d1d; color: #fff;
+}
+.call-mini > .call-checked { margin: .5rem .6rem 0; font-size: var(--text-xs, .75rem); }
+.call-strip-btn, .call-check-btn {
+    font: inherit; font-size: var(--text-xs, .75rem); font-weight: 600; cursor: pointer;
+    padding: .3rem .7rem; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .25);
+    background: var(--call-panel-2, #1d2733); color: var(--call-text, #eef2f6);
+}
+.call-check-btn { font-size: var(--text-sm, .875rem); min-height: 36px; padding: .4rem .9rem; }
+.call-strip-btn:hover, .call-check-btn:hover:not(:disabled) { background: #2b3a4a; }
+.call-check-btn:disabled { opacity: .45; cursor: default; }
+.call-strip-btn:focus-visible, .call-check-btn:focus-visible {
+    outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--call-brand, #0f766e) 55%, transparent);
+}
+.call-notes { display: flex; flex-direction: column; align-items: center; gap: .35rem; }
+.call-notes:empty { display: none; }
+.call-note {
+    padding: .35rem .8rem; border-radius: 8px; font-size: var(--text-sm, .875rem); line-height: 1.35;
+    text-align: center; color: var(--call-text);
+    background: rgba(41, 33, 12, .95); border: 1px solid rgba(251, 191, 36, .45);
+}
+.call-note.is-bad { background: rgba(69, 16, 20, .95); border-color: rgba(248, 113, 113, .55); }
+.call-check-panel {
+    width: min(30rem, 100%); box-sizing: border-box; min-height: 0; overflow: auto; padding: .8rem 1rem 1rem;
+    display: flex; flex-direction: column; gap: .7rem; color: var(--call-text);
+    background: var(--call-panel); border: 1px solid var(--call-line); border-radius: 14px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .5);
+}
+.call-check-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.call-check-title { font-weight: 600; }
+.call-check-wait { margin: 0; color: var(--call-dim); font-size: var(--text-sm, .875rem); }
+.call-check-numbers { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
+.call-check-one {
+    display: flex; flex-direction: column; align-items: center; gap: .35rem; text-align: center;
+    padding: .7rem .5rem; border-radius: 10px; background: var(--call-panel-2);
+}
+.call-check-whose, .call-check-hint { color: var(--call-dim); font-size: var(--text-xs, .75rem); }
+.call-check-number { font-size: 1.6rem; font-weight: 600; letter-spacing: .04em; font-variant-numeric: tabular-nums; }
+.call-check-pair { display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem; }
+.call-check-note { font-size: var(--text-sm, .875rem); line-height: 1.4; }
+.call-check-note:empty, .call-check-hint:empty { display: none; }
+.call-check-note[data-say="different"], .call-check-note[data-say="they-say"] { color: #fca5a5; font-weight: 600; }
+#call-check-again { align-self: flex-start; }
+.call-incoming-cannot { margin-top: .8rem; font-size: var(--text-sm, .875rem); line-height: 1.4; color: #fcd34d; }
+/* A call that ended for a reason stays until it is read and closed. */
+.call-ended[data-why] { align-items: flex-start; width: min(26rem, calc(100% - 1rem)); box-sizing: border-box; }
+.call-ended-why { margin-top: .35rem; font-size: var(--text-sm, .875rem); line-height: 1.4; }
+.call-ended-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+@media (max-width: 640px) {
+    .call-seal { width: calc(100% - 1rem); }
+    .call-check-numbers { grid-template-columns: 1fr; }
+}
+
 /* ---- the connection lost (static/js/call_connection.js) ---------------------------------- */
 /* Over the whole call, its buttons above it: nobody misses that the other side no longer hears them. */
 .call-lost {

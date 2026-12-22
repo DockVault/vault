@@ -17,6 +17,18 @@
  * and showing a screen only swap what is sent (replaceTrack), with no renegotiation. Mute, camera and screen states
  * travel on a data channel between the two browsers.
  *
+ * An encrypted call (static/js/call_crypto.js; made when this page has what its keys need) seals every frame in a
+ * worker before the browser sends it, under a secret the two pages make through the vault without the vault learning
+ * it. Such a call has a Seal (call.seal: the worker and this tab's keys) and a wire (call.wire: the one connection with
+ * the worker on it), and its sign and check (call.sign, static/js/call_sign.js). Its rules:
+ *
+ * - The microphone and the pictures go on the connection through put() only, and only once the worker has the secret.
+ * - The other side's texts are taken only after the keys module accepted what came with them, and only when they say
+ *   what a call has. Else the call ends and says so.
+ * - Each connection has its own certificate, its own numbers and its own halves of the secret. The caller begins it;
+ *   the same connection on another network keeps all of them. When what arrives does not open, or an answer does not
+ *   belong to what was offered, the caller begins a new one.
+ *
  * How the connection is doing (static/js/call_quality.js) is read every few seconds, in this browser only (nothing is
  * sent to the server or logged): the call shows good, fair or poor, this person is told in plain words when their own
  * side struggles, and while their upload or processor cannot keep up the camera's picture is sent smaller and slower
@@ -324,6 +336,9 @@
             // picture of one stream in step: on a slow upload the picture waits to be sent, and the voice waited with
             // it, late by as long. In a call the voice comes first; the picture may show a moment after it.
             voice: new MediaStream(),
+            // An encrypted call: its worker and keys, the connection the worker is on, what this tab has with the
+            // other one, the other tab's public key, what each line shows by its seal, and what is told about it.
+            seal: null, wire: null, pair: null, peerKey: null, shows: {}, sign: null,
         }, o);
     }
 
@@ -340,6 +355,13 @@
         // A connection just made anew has agreed to nothing yet: as it will be.
         const way = t && (t.currentDirection || t.direction);
         return way === 'sendrecv' || way === 'sendonly';
+    }
+
+    // What goes out on the line of sound or of pictures from now on: a track and what it shows, or null. Every track of
+    // a call goes on through here; in an encrypted one it waits until the worker has the secret (Link.put).
+    function put(call, kind, track, source) {
+        if (call.seal) return call.wire ? call.wire.put(kind, track, source) : Promise.resolve();
+        return putOn(call, kind === 'audio' ? audioSender : videoSender, track);
     }
 
     function audioSender(call) {
@@ -385,22 +407,22 @@
         return cfg.video !== false || cfg.screen_share !== false;
     }
 
-    function makePeer(call) {
+    function makePeer(call, certificate) {
         const cfg = C.config || {};
         call.relayOnly = call.relayOnly || !!cfg.relay_only;
         const pc = new RTCPeerConnection({
+            ...(certificate ? { certificates: [certificate] } : null),
             // The relay's credential comes with the call (the start's answer, or asked for on answering).
             iceServers: call.ice || cfg.ice_servers || [],
             iceTransportPolicy: call.relayOnly ? 'relay' : 'all',
             bundlePolicy: 'max-bundle',
             rtcpMuxPolicy: 'require',
         });
-        call.pc = pc;
         // Both sides make the same channel (negotiated), so neither waits for the other to open one.
-        call.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
-        call.dc.onopen = () => { if (call.pc === pc) sendState(call); };
-        call.dc.onmessage = (e) => {
-            if (call.pc !== pc) return;
+        const dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
+        dc.onopen = () => { if (call.dc === dc) sendState(call); };
+        dc.onmessage = (e) => {
+            if (call.dc !== dc) return;
             const msg = window.CallConnection.word(e.target, e.data);
             // Any word is a sign of life, the answer to this page's own question before all.
             if (msg && call.link) call.link.flow.came(performance.now());
@@ -413,18 +435,20 @@
             if (!e.candidate || call.pc !== pc) return;
             const c = e.candidate.toJSON();
             const data = { type: 'candidate', candidate: { candidate: c.candidate || '', sdpMid: c.sdpMid == null ? null : c.sdpMid, sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex } };
-            if (call.role === 'caller' && !call.offerSent) call.pendingLocal.push(data);
+            if (call.seal) sendCandidate(call, data);
+            else if (call.role === 'caller' && !call.offerSent) call.pendingLocal.push(data);
             else sendSignal(call, data);
         };
         pc.ontrack = (e) => {
-            if (call.pc !== pc) return;
+            // In an encrypted call a track is played once a frame of it opened (playOpened).
+            if (call.pc !== pc || call.seal) return;
             if (!call.remote.getTracks().includes(e.track)) call.remote.addTrack(e.track);
             e.track.onunmute = () => render();
             e.track.onmute = () => render();
             attachRemote(call);
         };
         pc.onconnectionstatechange = () => { if (call.pc === pc) onConnection(call); };
-        return pc;
+        return { pc, dc };
     }
 
     // The caller's two lines: the microphone, and what is shown (the screen, the camera, or nothing yet).
@@ -451,7 +475,7 @@
     // on as they are, and nothing is asked again.
     function renew(call) {
         const { pc, dc } = call;
-        makePeer(call);
+        Object.assign(call, makePeer(call));
         try { dc.close(); } catch (_) { /* closed */ }
         window.CallConnection.shut(pc);
         call.renewals.made(performance.now());
@@ -463,6 +487,7 @@
     function onConnection(call) {
         if (C.call !== call) return;
         const s = call.pc.connectionState;
+        showSign(call);
         if (s === 'connected') {
             window.Sounds.quiet();
             if (!call.startedAt) call.startedAt = Date.now();
@@ -624,12 +649,13 @@
         call.offeredAt = now;
         await freshRelay(call);
         if (C.call !== call) return;
-        const ended = pcEnded(call.pc);
+        const ended = !call.seal && pcEnded(call.pc);
         if (call.role !== 'caller') {
             call.asked = true;
             sendSignal(call, ended ? { type: 'restart', ended: call.heard } : { type: 'restart' });
             return;
         }
+        if (call.seal) { inTurn(call, () => offerSealed(call, true)); return; }
         try {
             call.tries += 1;
             const n = call.tries;
@@ -732,6 +758,8 @@
             return;
         }
         if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
+        const mode = window.CallCrypto.mode();
+        if (mode === 'cannot') { toast(window.CallCrypto.UNSUPPORTED, 'error'); return; }
         if (kind === 'video' && !cfg.video) kind = 'audio';
         const conv = await conversation(conversationId);
         // Called again (or a call taken) while the settings were read: the call begun first goes on, and this one
@@ -740,6 +768,7 @@
         const call = newCall({ role: 'caller', conversationId: String(conversationId), kind, peer: otherOf(conv) });
         C.call = call;
         render();
+        if (mode === 'sealed' && !await openSeal(call)) return;
         try {
             call.local = await getMedia(kind === 'video');
         } catch (e) {
@@ -755,7 +784,8 @@
         // The call before, whose end the vault has not heard yet, stands in the way of this one.
         await ended(3000);
         try {
-            out = await post(`/chat/conversations/${encodeURIComponent(conversationId)}/calls`, { kind, device: DEVICE });
+            out = await post(`/chat/conversations/${encodeURIComponent(conversationId)}/calls`,
+                { kind, device: DEVICE, ...speaks(call) });
         } catch (e) {
             dropFailed(call);
             toast((e && e.message) || 'The call could not be started.', 'error');
@@ -770,6 +800,7 @@
         }
         call.id = out.call.id;
         noteVault(call, out.call);
+        if (!sameKind(call, out.call)) return;
         relayGiven(call, out);
         // A frame the other side's answer raised can come before this answer did.
         const early = C.early.splice(0).filter((ev) => ev.call_id === call.id);
@@ -780,8 +811,8 @@
         }
         call.state = 'ringing';
         // The connection is prepared while it rings, so it is made at once on an answer.
-        call.ready = (async () => {
-            const pc = makePeer(call);
+        call.ready = call.seal ? prepareSealed(call) : (async () => {
+            const { pc } = Object.assign(call, makePeer(call));
             addLines(call);
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
@@ -814,6 +845,7 @@
         render();
         try { await call.ready; } catch (_) { return; }
         if (C.call !== call) return;
+        if (call.seal) { inTurn(call, () => meetThem(call, (ev.about_keys || {}).key)); return; }
         // ICE gathering kept the description current: send what it holds now, then the candidates held back.
         call.offerSent = true;
         // Numbered as every later one is: an answer to it that comes after another offer went is not taken for that
@@ -829,7 +861,7 @@
     function answeredMeanwhile(call, info) {
         if (C.call === call && call.role === 'caller' && call.state === 'ringing' && info.state === 'active'
             && info.id === call.id && info.peer_device) {
-            onAnswered({ call_id: call.id, device: info.peer_device });
+            onAnswered({ call_id: call.id, device: info.peer_device, about_keys: { key: info.peer_key } });
         }
     }
 
@@ -909,12 +941,15 @@
         top.appendChild(words);
         card.appendChild(top);
         const acts = el('div', 'call-incoming-actions');
-        acts.appendChild(roundButton('is-danger', 'phone-off', 'Decline', () => decline(info.id)));
+        acts.appendChild(keyed(roundButton('is-danger', 'phone-off', 'Decline', () => decline(info.id)), 'decline'));
         if (info.kind === 'video' && C.config && C.config.video !== false) {
-            acts.appendChild(roundButton('is-accept', 'video', 'Accept with video', () => accept(info.id, true)));
+            acts.appendChild(keyed(roundButton('is-accept', 'video', 'Accept with video', () => accept(info.id, true)),
+                'accept-video'));
         }
-        acts.appendChild(roundButton('is-accept', 'phone', info.kind === 'video' ? 'Accept with audio only' : 'Accept', () => accept(info.id, false)));
+        acts.appendChild(keyed(roundButton('is-accept', 'phone', info.kind === 'video' ? 'Accept with audio only'
+            : 'Accept', () => accept(info.id, false)), 'accept'));
         card.appendChild(acts);
+        sayWhetherItCan(info.id, card, peer);
         stack().appendChild(card);
         requestAnimationFrame(() => card.classList.add('is-in'));
         C.incoming.set(info.id, { info: Object.assign({}, info, { peer }), node: card });
@@ -1022,6 +1057,9 @@
         const call = newCall({ role: 'callee', id, conversationId: String(info.conversation_id), kind: info.kind, peer: info.peer, state: 'connecting' });
         C.call = call;
         render();
+        const mode = window.CallCrypto.mode();
+        if (mode === 'cannot') { finish('quiet'); toast(window.CallCrypto.UNSUPPORTED, 'error'); return; }
+        if (mode === 'sealed' && !await openSeal(call)) return;
         try {
             call.local = await getMedia(!!withVideo && cfg.video !== false);
         } catch (e) {
@@ -1040,7 +1078,8 @@
             if (C.call !== call) { stopStream(call.local); return; }
         }
         try {
-            makePeer(call);
+            if (call.seal) await prepareSealed(call);
+            else Object.assign(call, makePeer(call));
         } catch (e) {
             // The connection could not even be set up (a relay address the browser refuses): the call is declined,
             // not left "connecting" with the microphone open.
@@ -1055,15 +1094,19 @@
             await C.entering;
             if (C.call !== call) { stopStream(call.local); return; }
         }
+        if (C.call !== call) { stopStream(call.local); return; }
+        let taken;
         try {
-            const out = await press(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE });
-            noteVault(call, (out || {}).call);
+            taken = (await press(`/chat/calls/${encodeURIComponent(id)}/answer`,
+                { device: DEVICE, ...speaks(call), ...(call.seal ? { key: call.seal.tab.publicKey } : null) })) || {};
+            noteVault(call, taken.call);
         } catch (e) {
             dropFailed(call);
             toast(whyNotTaken(e, 'The call has ended.'), 'info');
             ringAgain(id);
             return;
         }
+        if (C.call !== call || !sameKind(call, taken.call)) return;
         keepAlive(call);
         connectWithin(call);
         render();
@@ -1084,6 +1127,7 @@
     function onSignal(ev) {
         const call = C.call;
         if (!call || call.id !== ev.call_id || ev.to_device !== DEVICE || !call.pc) return Promise.resolve();
+        if (call.seal) return inTurn(call, () => hearSealed(call, ev.signal || {}));
         call.turns = call.turns.then(() => (C.call === call ? hear(call, ev.signal || {}) : null));
         return call.turns;
     }
@@ -1173,6 +1217,407 @@
         held.forEach((c) => call.pc.addIceCandidate(c).catch(() => {}));
     }
 
+    // ---- an encrypted call
+
+    // The worker, loaded and tried, before the microphone is asked for. False when there is no use going on.
+    async function openSeal(call) {
+        try {
+            call.seal = await window.CallCrypto.Seal.make({
+                opened: (wire, kind, source) => playOpened(call, wire, kind, source),
+                deaf: (wire, times) => hearsNothing(call, wire, times),
+                trouble: (why) => stopFor(call, why),
+            });
+        } catch (e) {
+            dropFailed(call);
+            toast(e instanceof window.CallCrypto.CannotCall ? e.message : window.CallCrypto.NO_FILE, 'error');
+            return false;
+        }
+        call.sign = new window.CallSign.TwoPeople(call.peer.username);
+        if (C.call === call) return true;
+        call.seal.end();
+        return false;
+    }
+
+    // What this page tells the vault it speaks.
+    function speaks(call) { return call.seal ? { media: { v: window.CallCrypto.VERSION } } : null; }
+
+    // Whether the vault made the kind of call this page asked for. A vault that does not know the kind leaves it out;
+    // then there is no call, for it would be one without keys.
+    function sameKind(call, info) {
+        const v = info && info.media ? info.media.v : null;
+        if (v === (call.seal ? window.CallCrypto.VERSION : null)) return true;
+        toast(window.CallCrypto.OLD_PAGE, 'error');
+        hangUp('quiet');
+        return false;
+    }
+
+    // One step after another: a message about the keys is dealt with whole before the next one is looked at.
+    function inTurn(call, step) {
+        call.turns = call.turns.then(() => (C.call === call ? step() : null)).catch(() => {
+            // A call being connected again tries again (checkLink); one that never connected is over.
+            if (C.call === call && call.state !== 'connected') hangUp('failed');
+        });
+        return call.turns;
+    }
+
+    async function prepareSealed(call) {
+        const tab = await call.seal.join(call.id);
+        if (!tab) return;
+        useWire(call, await newWire(call));
+        if (call.role === 'caller') await firstLines(call, call.wire);
+    }
+
+    // A connection with a certificate of its own, not in use yet.
+    async function newWire(call) {
+        const { certificate, fingerprint } = await call.seal.certificate();
+        const { pc, dc } = makePeer(call, certificate);
+        // ``mine`` and ``theirs``: the number each side gave this connection. ``held``: candidates that wait.
+        return Object.assign(call.seal.link(pc),
+            { dc, fingerprint, mine: 0, theirs: 0, tried: 0, said: false, held: [] });
+    }
+
+    // The caller's side of a new connection: one line of sound and one of pictures, both empty, with the worker on.
+    async function firstLines(call, wire) {
+        wire.pc.addTransceiver('audio', { direction: 'sendrecv', streams: [call.voice] });
+        if (pictureAllowed()) {
+            wire.pc.addTransceiver('video',
+                { direction: 'sendrecv', streams: [call.local], sendEncodings: [cameraLimits(call.cam)] });
+        } else wire.pc.addTransceiver('video', { direction: 'recvonly' });
+        if (!await wire.carry()) throw new Error('the lines of the call');
+        await wire.pc.setLocalDescription(await wire.pc.createOffer());
+        ownText(wire);
+    }
+
+    // What this browser says of itself has the certificate the keys are bound to; anything else is no use.
+    function ownText(wire) {
+        const { sdp } = wire.pc.localDescription;
+        if (CallKeys.fingerprintIn(sdp) !== wire.fingerprint) throw new Error('another certificate');
+        return sdp;
+    }
+
+    // The call goes over this connection from now on; the one before is closed.
+    function useWire(call, wire) {
+        const old = call.wire;
+        Object.assign(call, { wire, pc: wire.pc, dc: wire.dc, shows: {} });
+        if (old) {
+            dropWire(old);
+            call.remote.getTracks().forEach((t) => call.remote.removeTrack(t));
+            if (call.speech) { call.speech.stop(); call.speech = null; }
+            call.quality = null;
+            if (call.state === 'connected' && !call.reconnecting) {
+                call.reconnecting = true;
+                call.lostAt = performance.now();
+            }
+            call.offeredAt = performance.now();
+        }
+        const mic = call.local && call.local.getAudioTracks()[0];
+        put(call, 'audio', mic, 'microphone');
+        putPicture(call);
+        showSign(call);
+    }
+
+    function dropWire(wire) {
+        wire.close();
+        try { wire.dc.close(); } catch (_) { /* closed */ }
+        try { wire.pc.close(); } catch (_) { /* closed */ }
+    }
+
+    // Candidates carry the number of their connection, so one of a connection replaced since is not taken for another.
+    // They wait until the offer or the answer that says the number has gone.
+    function sendCandidate(call, data) {
+        const { wire } = call;
+        if (wire.said) sendSignal(call, { ...data, gen: wire.mine });
+        else wire.held.push(data);
+    }
+
+    function saidNumber(call, wire) {
+        wire.said = true;
+        wire.held.splice(0).forEach((data) => sendSignal(call, { ...data, gen: wire.mine }));
+    }
+
+    // The answer came, with the other tab's public key: with it the caller seals its half and offers the connection.
+    async function meetThem(call, key) {
+        let theirs = key;
+        if (!theirs) {
+            const out = await call.line.ask(`/chat/calls/${encodeURIComponent(call.id)}/alive`,
+                { method: 'POST', body: JSON.stringify({ device: DEVICE }) }).catch(() => null);
+            theirs = out && out.call && out.call.peer_key;
+            if (C.call !== call) return;
+        }
+        if (!theirs) { stopFor(call, 'no-keys'); return; }
+        if (!await knows(call, theirs)) return;
+        await offerHalf(call);
+        await offerSealed(call, false);
+        call.offerSent = true;
+    }
+
+    // The other tab's public key. It is the same one for the whole call.
+    async function knows(call, key) {
+        if (!call.pair) {
+            const pair = await call.seal.tab.meet('direct', key);
+            if (C.call !== call) return false;
+            if (!pair) { stopFor(call, 'changed'); return false; }
+            Object.assign(call, { pair, peerKey: key });
+            const mine = typeof currentUser !== 'undefined' && currentUser ? currentUser.username : '';
+            call.sign.ready({
+                tab: call.seal.tab, me: { person: me(), shown: mine, name: call.seal.tab.name },
+                peer: { person: String(call.peer.id), shown: call.peer.username, name: pair.name },
+                post: (data) => post(`/chat/calls/${encodeURIComponent(call.id)}/keys`, { device: DEVICE, data }),
+            });
+        }
+        if (key === call.peerKey) return true;
+        stopFor(call, 'changed');
+        return false;
+    }
+
+    // The caller's half of the secret of this connection, under a new number.
+    async function offerHalf(call) {
+        const { wire } = call;
+        const half = await call.pair.offer(wire.fingerprint);
+        if (!half) { stopFor(call, 'changed'); throw new Error('no key'); }
+        wire.mine = half.number;
+    }
+
+    // The caller's text with its half: the same half for as long as the connection is the same, also ``anew``, with
+    // new addresses for another network.
+    async function offerSealed(call, anew) {
+        const { wire } = call;
+        if (!call.pair || !wire.mine || C.call !== call) return;
+        const said = {};
+        if (anew) {
+            call.tries += 1;
+            wire.tried = said.try = call.tries;
+            await wire.pc.setLocalDescription(await wire.pc.createOffer({ iceRestart: true }));
+        }
+        const half = call.pair.again();
+        if (!half || half.number !== wire.mine) return;
+        call.offeredAt = performance.now();
+        sendSignal(call, {
+            type: 'offer', sdp: ownText(wire), gen: half.number, key: call.seal.tab.publicKey, half: half.half, ...said,
+        });
+        saidNumber(call, wire);
+    }
+
+    // A new connection with a new certificate, number and half. Only the caller makes one; the person called asks for
+    // it. No more often than once in STEP_MS and MOST_ANEW times in a row without one that worked: a vault that spoils
+    // every answer would else keep both browsers busy for nothing.
+    const STEP_MS = 4000;
+    const MOST_ANEW = 5;
+
+    async function beginAnew(call) {
+        const now = performance.now();
+        if (call.begunAt && now - call.begunAt < STEP_MS) {
+            if (!call.waitsAnew) {
+                call.waitsAnew = later(call, () => {
+                    call.waitsAnew = null;
+                    inTurn(call, () => beginAnew(call));
+                }, STEP_MS - (now - call.begunAt));
+            }
+            return;
+        }
+        call.begunAt = now;
+        call.anew = (call.anew || 0) + 1;
+        if (call.anew > MOST_ANEW) { stopFor(call, 'changed'); return; }
+        const wire = await newWire(call);
+        if (C.call !== call) return;
+        if (call.role === 'callee') {
+            await call.pair.close();
+            useWire(call, wire);
+            call.asked = true;
+            sendSignal(call, { type: 'restart' });
+            return;
+        }
+        useWire(call, wire);
+        await firstLines(call, wire);
+        await offerHalf(call);
+        await offerSealed(call, false);
+    }
+
+    // The other side's setup messages.
+    async function hearSealed(call, data) {
+        if (data.type === 'restart') {
+            // Asked for by a side that did not get the last offer, or that opens nothing of what comes.
+            if (call.role === 'caller' && call.offerSent && performance.now() - call.offeredAt >= 250) offerAnew(call);
+            return;
+        }
+        if (data.type === 'candidate' && data.candidate) {
+            const { wire } = call;
+            if (data.gen === wire.theirs && wire.pc.remoteDescription) {
+                await wire.pc.addIceCandidate(data.candidate).catch(() => {});
+            } else if (data.gen >= wire.theirs && call.pendingRemote.length < 200) call.pendingRemote.push(data);
+            return;
+        }
+        if (data.type !== (call.role === 'caller' ? 'answer' : 'offer')) return;
+        if (!data.half || !data.gen || (data.type === 'offer' && !data.key)) { stopFor(call, 'no-keys'); return; }
+        // Before the browser sees it, and before anything is made of the keys that came with it.
+        if (!window.CallCrypto.fits(data.sdp)) { stopFor(call, 'changed'); return; }
+        await (data.type === 'offer' ? takeOffer(call, data) : takeAnswer(call, data));
+    }
+
+    // Refused by the keys module: as if it had never come, so that nobody takes a running connection down with a half
+    // they made up. But when nothing goes yet and nothing right comes either, the call does not wait in silence.
+    const REFUSED_MS = 5000;
+
+    function refused(call, wire) {
+        if (call.refusedTimer || wire.flows) return;
+        call.refusedTimer = later(call, () => stopFor(call, 'changed'), REFUSED_MS);
+    }
+
+    function accepted(call) {
+        clearTimeout(call.refusedTimer);
+        call.refusedTimer = null;
+    }
+
+    async function takeOffer(call, data) {
+        if (!await knows(call, data.key)) return;
+        call.offeredAt = performance.now();
+        // A connection of another number is another connection, with a certificate of its own.
+        const other = call.wire.theirs && data.gen !== call.wire.theirs;
+        const wire = other ? await newWire(call) : call.wire;
+        const heard = C.call === call && await call.pair.offered(
+            { number: data.gen, half: data.half, sdp: data.sdp }, wire.fingerprint);
+        if (!heard || C.call !== call || heard.result === 'old' || heard.result === 'refused') {
+            if (other) dropWire(wire);
+            if (heard && heard.result === 'refused') refused(call, call.wire);
+            return;
+        }
+        accepted(call);
+        call.asked = false;
+        if (other) useWire(call, wire);
+        const { pc } = wire;
+        await pc.setRemoteDescription({ type: 'offer', sdp: window.CallCrypto.evenSound(data.sdp) });
+        if (!await wire.carry()) { stopFor(call, 'changed'); return; }
+        for (const t of pc.getTransceivers()) {
+            const picture = t.receiver.track.kind === 'video';
+            if (t.sender.setStreams) t.sender.setStreams(picture ? call.local : call.voice);
+            t.direction = picture && !pictureAllowed() ? 'recvonly' : 'sendrecv';
+        }
+        await pc.setLocalDescription(await pc.createAnswer());
+        const sdp = ownText(wire);
+        wire.theirs = data.gen;
+        wire.mine = heard.answer.number;
+        if (heard.secret && !await wire.unlock(heard.secret, call.pair.name)) { stopFor(call, 'worker'); return; }
+        sendSignal(call, {
+            type: 'answer', sdp, gen: heard.answer.number, half: heard.answer.half,
+            ...(data.try ? { try: data.try } : null),
+        });
+        saidNumber(call, wire);
+        await flows(call, wire);
+    }
+
+    async function takeAnswer(call, data) {
+        const { wire } = call;
+        if (!call.pair || !wire.mine) return;
+        const heard = await call.pair.answered({ number: data.gen, half: data.half, sdp: data.sdp });
+        if (C.call !== call || heard.result === 'old') return;
+        if (heard.result === 'refused') {
+            // Another answer to what was offered once: the other side has begun anew, and this secret is not theirs.
+            // The keys module says whether it is time for a new connection.
+            if (heard.why !== 'answered') refused(call, wire);
+            else if (heard.startOver) await beginAnew(call);
+            return;
+        }
+        accepted(call);
+        wire.theirs = data.gen;
+        if (heard.secret && !await wire.unlock(heard.secret, call.pair.name)) { stopFor(call, 'worker'); return; }
+        // An answer to an offer replaced since is left: its addresses do not fit the one that stands.
+        if (wire.pc.signalingState !== 'have-local-offer' || (data.try || 0) !== wire.tried) return;
+        await wire.pc.setRemoteDescription({ type: 'answer', sdp: window.CallCrypto.evenSound(data.sdp) });
+        await flows(call, wire);
+    }
+
+    // Both texts stand: the browsers agreed to what a call has, and the tracks go on.
+    async function flows(call, wire) {
+        if (!await wire.carry() || !wire.agreed()) { stopFor(call, 'changed'); return; }
+        const held = call.pendingRemote.splice(0);
+        for (const one of held) {
+            if (one.gen === wire.theirs) wire.pc.addIceCandidate(one.candidate).catch(() => {});
+            else if (one.gen > wire.theirs) call.pendingRemote.push(one);
+        }
+        await wire.flow();
+        await wire.renewed();
+        showSign(call);
+    }
+
+    // A line's first frame opened, or it shows something else now (a screen after a camera): by its seal, never by
+    // what a message says. Only now does its track go to the player.
+    function playOpened(call, wire, kind, source) {
+        if (C.call !== call || call.wire !== wire) return;
+        const { track } = wire.carried.get(kind).transceiver.receiver;
+        call.shows[kind] = source;
+        call.anew = 0;
+        call.sign.has(null);
+        if (!call.remote.getTracks().includes(track)) {
+            call.remote.addTrack(track);
+            track.onunmute = () => render();
+            track.onmute = () => render();
+        }
+        if (call.state === 'connected') watchSpeech(call);
+        render();
+    }
+
+    // Sound comes, and none of it opens: said after two seconds, and after four a new connection is made.
+    function hearsNothing(call, wire, times) {
+        if (C.call !== call || call.wire !== wire) return;
+        call.sign.has(times ? 'cannot-hear' : null);
+        if (times === 2) inTurn(call, () => beginAnew(call));
+    }
+
+    function showSign(call) {
+        if (!call.sign) return;
+        const { wire } = call;
+        const on = !!wire && wire.flows && !wire.over;
+        call.sign.stands(on ? 'encrypted' : ['connecting', 'connected'].includes(call.state) ? 'making' : 'none',
+            call.state === 'connected' && !call.reconnecting);
+    }
+
+    // The call ends here and says why, until the person has read it.
+    function stopFor(call, why) {
+        if (C.call !== call) return;
+        if (call.seal) call.seal.links.forEach((wire) => wire.quiet());
+        hangUp(why);
+    }
+
+    const WHY_ENDED = {
+        'no-keys': (name) => `${name}'s page sent no keys. Ask them to reload it, then call again.`,
+        changed: (name) => `The connection to ${name} was changed on the way. Call again.`,
+        worker: () => 'The call stopped on this device. Join again.',
+        alarm: () => 'The call ended: something could have left this device without encryption. Call again.',
+    };
+
+    // A page that could take an encrypted call says at once whether this browser and its files can: the caller is told
+    // when nobody who rings can. A browser that cannot offers no Accept.
+    async function sayWhetherItCan(id, card, peer) {
+        const { CallCrypto } = window;
+        const mode = CallCrypto.mode();
+        if (mode === 'plain') return;
+        const why = mode === 'cannot' ? CallCrypto.UNSUPPORTED : await CallCrypto.whyNot();
+        if (why) {
+            card.querySelectorAll('.is-accept').forEach((b) => b.remove());
+            card.appendChild(el('div', 'call-incoming-cannot', why !== CallCrypto.UNSUPPORTED ? why
+                : `${peer.username} is calling. This browser can't take encrypted calls. Open DockVault in Chrome or `
+                + 'Edge 141, Firefox 142 or Safari 15.4, or newer.'));
+        }
+        post(`/chat/calls/${encodeURIComponent(id)}/can-take`, { device: DEVICE, can: !why }).catch(() => {});
+    }
+
+    // While it rings: a window of the other person that can take the call counts more than any that cannot. A moment is
+    // left for one that can to speak up.
+    const CANNOT_MS = 2000;
+
+    function onCanTake(ev) {
+        const call = C.call;
+        if (!call || call.id !== ev.call_id || !call.sign || call.state !== 'ringing') return;
+        if ((ev.about_keys || {}).can) {
+            call.someoneCan = true;
+            call.sign.theyCannot(false);
+        } else {
+            later(call, () => {
+                if (C.call === call && call.state === 'ringing' && !call.someoneCan) call.sign.theyCannot(true);
+            }, CANNOT_MS);
+        }
+    }
+
     // ---- staying in and leaving
 
     // This side's word to the vault that it is still in the call: every alive_seconds, and at once when a lost
@@ -1230,7 +1675,7 @@
         if (!call) return;
         const id = call.id;
         if (why === 'failed') toast(call.state === 'connected' ? LOST_FOR_GOOD : NOT_CONNECTED, 'error');
-        finish(why === 'no-answer' ? 'no-answer' : 'hung-up');
+        finish(why === 'no-answer' || why === 'quiet' || WHY_ENDED[why] ? why : 'hung-up');
         if (id) {
             sayEnd(id, why === 'failed');
             await ended(4000);
@@ -1276,6 +1721,8 @@
         if (call.lostPanel) call.lostPanel.remove();
         dock(null);
         if (call.speech) call.speech.stop();
+        if (call.sign) call.sign.close();
+        if (call.seal) call.seal.end();
         try { if (call.dc) call.dc.close(); } catch (_) { /* closed */ }
         if (call.pc) window.CallConnection.shut(call.pc);
         stopStream(call.local);
@@ -1331,7 +1778,8 @@
 
     // The picture this side shows, on its line: the screen, else the camera, or nothing.
     async function putPicture(call) {
-        try { await putOn(call, videoSender, shownTrack(call)); } catch (_) { return; }
+        const source = call.sharing && call.screen ? 'screen' : 'camera';
+        try { await put(call, 'video', shownTrack(call), source); } catch (_) { return; }
         adaptPicture(call);
     }
 
@@ -1496,7 +1944,7 @@
             if (old) call.local.removeTrack(old);
             call.local.addTrack(track);
             try {
-                await putOn(call, audioSender, track);
+                await put(call, 'audio', track, 'microphone');
             } catch (e) {
                 call.local.removeTrack(track);
                 if (old) call.local.addTrack(old);
@@ -1559,6 +2007,11 @@
         return !!(t && !t.muted && t.readyState === 'live' && (call.peerState.cam || call.peerState.screen));
     }
 
+    // Whether the picture is a screen: in an encrypted call by what its seal says, else by the other side's word.
+    function theirScreen(call) {
+        return call.peerState.screen && (!call.seal || call.shows.video === 'screen');
+    }
+
     function statusText(call) {
         if (call.state === 'preparing') return 'Starting…';
         if (call.state === 'ringing') return 'Calling…';
@@ -1618,7 +2071,7 @@
         video.playsInline = true;
         video.muted = true;
         video.hidden = !remoteHasVideo(call);
-        if (call.peerState.screen) video.classList.add('is-screen'); else video.classList.remove('is-screen');
+        if (theirScreen(call)) video.classList.add('is-screen'); else video.classList.remove('is-screen');
         main.appendChild(video);
         if (video.hidden) {
             const who = el('div', 'call-who');
@@ -1635,7 +2088,7 @@
             b.appendChild(document.createTextNode(' Muted'));
             badges.appendChild(b);
         }
-        if (call.peerState.screen) {
+        if (theirScreen(call)) {
             const b = el('span', 'call-badge');
             b.appendChild(icon('monitor', 'icon-xs'));
             b.appendChild(document.createTextNode(` ${call.peer.username} is showing their screen`));
@@ -1657,6 +2110,8 @@
         selfWrap.hidden = !showSelf;
         selfWrap.appendChild(self);
         if (call.view === 'full') main.appendChild(selfWrap);
+        showSign(call);
+        if (call.sign && call.view === 'full') main.appendChild(call.sign.full());
         frame.appendChild(main);
 
         // How the connection is doing, once connected and while it is not lost: bars and a word.
@@ -1675,11 +2130,16 @@
             who.appendChild(st);
             if (signal) who.appendChild(signal);
             bar.appendChild(who);
-            const lock = el('span', 'call-top-secure');
-            lock.appendChild(icon('lock', 'icon-xs'));
-            lock.appendChild(document.createTextNode(' Encrypted between your browsers'));
-            lock.title = 'Sound, picture and screen go between the two browsers, encrypted, and never through the vault.';
-            bar.appendChild(lock);
+            if (!call.sign) {
+                const lock = el('span', 'call-top-secure');
+                lock.id = 'call-sign';
+                lock.dataset.state = 'plain';
+                lock.appendChild(icon('lock', 'icon-xs'));
+                lock.appendChild(document.createTextNode(' Encrypted between your browsers'));
+                lock.title = 'Sound, picture and screen go between the two browsers, encrypted, and never through '
+                    + 'the vault.';
+                bar.appendChild(lock);
+            }
             bar.appendChild(keyed(roundButton('is-ghost', 'minimize', 'Shrink the call', shrink), 'shrink'));
             frame.appendChild(bar);
         } else {
@@ -1690,6 +2150,8 @@
             cap.appendChild(st);
             if (signal) cap.appendChild(signal);
             frame.appendChild(cap);
+            const warning = call.sign && call.sign.small();
+            if (warning) frame.appendChild(warning);
         }
 
         // The controls, and above them what this person is told about their own side.
@@ -1766,13 +2228,20 @@
         if (!e.target.closest('button')) expand();
     }
 
+    function closeCheck() { return !!(C.call && C.call.sign && C.call.sign.shut()); }
+
     function keyed(button, key) {
         button.dataset.key = key;
         return button;
     }
 
     function stageKeys(e) {
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!closeDevices()) shrink(); return; }
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!closeDevices() && !closeCheck()) shrink();
+            return;
+        }
         if (e.key !== 'Tab') return;
         const items = Array.from(e.currentTarget.querySelectorAll('button:not([disabled]), select, [tabindex="0"]'))
             .filter((b) => b.offsetParent !== null);
@@ -1823,11 +2292,32 @@
         if (call.startedAt) t.appendChild(el('div', 'call-ended-sub', `${call.peer.username} · ${clock((Date.now() - startOf(call)) / 1000)}`));
         else t.appendChild(el('div', 'call-ended-sub', call.peer.username));
         card.appendChild(t);
+        const words = WHY_ENDED[why];
+        if (words) {
+            card.dataset.why = why;
+            card.setAttribute('role', 'alert');
+            const told = el('div', 'call-ended-why', words(call.peer.username));
+            told.id = 'call-ended-why';
+            t.appendChild(told);
+            const acts = el('div', 'call-ended-actions');
+            const away = () => { if (!C.call) { r.replaceChildren(); r.className = 'call-root'; } };
+            const press = (id, label, fn) => {
+                const b = el('button', 'call-check-btn', label);
+                b.type = 'button';
+                b.id = id;
+                b.addEventListener('click', () => { away(); if (fn) fn(); });
+                acts.appendChild(b);
+            };
+            press('call-ended-again', 'Call again', () => start(call.conversationId, call.kind));
+            press('call-ended-close', 'Close');
+            t.appendChild(acts);
+        }
         r.className = 'call-root is-ended';
         const hadFocus = r.contains(document.activeElement);
         r.dataset.view = '';
         r.replaceChildren(card);
         if (hadFocus || C.focusBefore) returnFocus();
+        if (words) return;          // read first, then closed by the person
         setTimeout(() => { if (!C.call && r.firstChild === card) { card.classList.add('is-out'); setTimeout(() => { if (!C.call) r.replaceChildren(); }, 250); } }, 1800);
     }
 
@@ -1944,6 +2434,11 @@
             onEnded(ev);
         } else if (ev.call_event === 'signal') {
             onSignal(ev);
+        } else if (ev.call_event === 'can_take') {
+            onCanTake(ev);
+        } else if (ev.call_event === 'check') {
+            const call = C.call;
+            if (call && call.id === ev.call_id && ev.to_device === DEVICE && call.sign) call.sign.hear(ev.about_keys);
         }
     }
 

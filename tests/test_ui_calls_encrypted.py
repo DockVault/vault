@@ -1,0 +1,412 @@
+"""UI: encrypted calls between two real browsers (static/js/calls.js, static/js/call_crypto.js), in Chromium and in
+Firefox where the machine has it. The pages are given the cryptography their keys need by the test (_call_page.py).
+
+  * whoever keeps every frame on the way finds none that can be read: from the first one on, with a camera and a screen
+    too, and when the keys come late;
+  * a vault that takes away a key or a half, adds a line of sound (to the first offer or to a later one) or puts in
+    another certificate gets no sound, and nothing is sent to it; both people are told;
+  * the word "answered" lost: the call connects all the same;
+  * another network: the same keys, the counters go on; a new connection: new keys on both sides;
+  * the worker stopped, or something sent past it: the tracks are off within six seconds, and it is said;
+  * the page says "Encrypted between the people in this call" only once that is so;
+  * a browser that cannot do it places no such call and offers no Accept, and the caller is told; a page from before
+    the update is told to reload; without the cryptography a call goes on as before and says nothing more than before.
+"""
+import re
+import time
+
+import pytest
+import requests
+from playwright.sync_api import expect
+
+import _call_page as cp
+from _call_page import browser_of, call as _call, engine, two  # noqa: F401
+from conftest import BASE_URL
+from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
+from test_ui_calls import _of_the_page, pair  # noqa: F401
+
+pytestmark = pytest.mark.ui
+
+STAGE = ".call-stage"
+
+
+def _nothing_readable(sender, receiver, media: str, least: int):
+    """Of what left one page and came to the other, nothing holds a frame the microphone or camera gave: not the frame,
+    nor any piece of 12 bytes of it (a picture's first 10 may be read, by the browsers and a relay)."""
+    plain = cp.frames(sender, "send", media, "in")
+    left = cp.frames(sender, "send", media, "out")
+    came = [f for f in cp.frames(receiver, "receive", media, "in") if f]
+    opened = cp.frames(receiver, "receive", media, "out")
+    assert min(len(plain), len(left), len(came), len(opened)) >= least, [len(x) for x in (plain, left, came, opened)]
+    clear = 10 if media == "video" else 0
+    pieces = {f[i:i + 12] for f in plain for i in range(clear, len(f) - 11, 12) if len(set(f[i:i + 12])) > 3}
+    assert pieces, "the source gave nothing to look for"
+    for one in left + came:
+        found = [i for i in range(clear, len(one) - 11) if one[i:i + 12] in pieces]
+        assert not found, f"{media}: readable at {found[:3]}"
+    # The first frame that came is the first that left: none slipped by before the worker was in the way.
+    assert came[0] in left
+    # The control of this look itself: in what was opened again the pieces are found.
+    assert any(one[i:i + 12] in pieces for one in opened for i in range(clear, max(clear, len(one) - 11)))
+
+
+def test_whoever_keeps_every_frame_reads_none(two):  # noqa: F811
+    a, b, cid = two()
+    _call(a, b, cid, "video", "accept-video")
+    for page in (a, b):
+        page.wait_for_function("() => window.Calls._state.call.shows.video === 'camera'", timeout=20000)
+        expect(page.locator("#call-sign")).to_have_text("Encrypted between the people in this call")
+        expect(page.locator("#call-checked")).to_have_text("Not checked")
+        expect(page.locator("#call-remote-video")).to_be_visible(timeout=10000)
+    a.wait_for_timeout(4000)
+    for sender, receiver in ((a, b), (b, a)):
+        _nothing_readable(sender, receiver, "audio", 100)
+        _nothing_readable(sender, receiver, "video", 20)
+        # Every track went on a sender with the worker on it, none before.
+        assert set(sender.evaluate("() => window.__puts")) == {"sealed"}
+    # The words of the page about the other kind of call are not here, and nothing says secure.
+    assert "between your browsers" not in a.locator(STAGE).inner_text()
+    assert "secure" not in a.locator(STAGE).inner_text().lower()
+    a.get_by_role("button", name="Leave").click()
+    expect(b.locator(STAGE)).to_have_count(0, timeout=10000)
+    for page in (a, b):
+        page.wait_for_function("() => window.__pcs.every((pc) => pc.signalingState === 'closed')", timeout=5000)
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+# The worker has the secret more than a second after it was handed over.
+LATE = """
+;(() => {
+    const hear = self.onmessage;
+    self.onmessage = (e) => (e.data.op === 'secret' ? setTimeout(() => hear(e), 1200) : hear(e));
+})();
+"""
+
+
+def test_keys_that_come_late_let_nothing_out_before_them(two):  # noqa: F811
+    worker = cp.WORKER.read_text(encoding="utf-8") + cp.TAPPED + LATE
+    a, b, cid = two({"worker": worker}, {"worker": worker})
+    _call(a, b, cid)
+    a.wait_for_timeout(2500)
+    _nothing_readable(a, b, "audio", 60)
+    _nothing_readable(b, a, "audio", 60)
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+# Each state the sign had, with whether a track was on its way by then.
+SIGN = """(() => {
+    if (window.top !== window) return;
+    window.__sign = [];
+    new MutationObserver(() => {
+        const sign = document.getElementById('call-sign');
+        if (!sign || sign.dataset.state === 'plain' || sign.closest('[hidden]')) return;
+        const now = [sign.dataset.state, sign.textContent, document.getElementById('call-checked').textContent,
+            window.Calls._state.call ? window.Calls._state.call.wire.flows : null];
+        const last = window.__sign[window.__sign.length - 1];
+        if (!last || last[0] !== now[0]) window.__sign.push(now);
+    }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+})();"""
+
+
+def test_encrypted_is_never_said_early(two):  # noqa: F811
+    worker = cp.WORKER.read_text(encoding="utf-8") + cp.TAPPED + LATE
+    a, b, cid = two({"worker": worker, "init": [SIGN]}, {"worker": worker, "init": [SIGN]})
+    _call(a, b, cid)
+    for page in (a, b):
+        assert page.evaluate("() => window.__sign") == [
+            ["making", "Setting up encryption", "Not checked", False],
+            ["encrypted", "Encrypted between the people in this call", "Not checked", True]]
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+def test_the_vault_serves_the_worker_with_a_policy_that_reaches_nobody():
+    """The pages here get the worker from the test; this is the vault's own answer."""
+    answer = requests.get(f"{BASE_URL}/static/js/call_frames.worker.js", timeout=10)
+    assert answer.status_code == 200 and answer.headers["Content-Security-Policy"] == "default-src 'none'"
+    assert answer.text.replace("\r\n", "\n") == cp.WORKER.read_text(encoding="utf-8")
+
+
+def _ended(page, why: str, words: str, timeout=15000):
+    card = page.locator(f".call-ended[data-why={why}]")
+    expect(card).to_be_visible(timeout=timeout)
+    expect(card.locator("#call-ended-why")).to_have_text(words)
+    expect(page.locator(STAGE)).to_have_count(0)
+
+
+def _ended_by_the_other(page):
+    expect(page.locator(STAGE)).to_have_count(0, timeout=10000)
+    page.wait_for_function("() => !window.Calls.inCall()", timeout=10000)
+
+
+def _nothing_was_sent(*pages):
+    """No connection sent sound or a picture, and none had more lines than a call has."""
+    for page in pages:
+        assert cp.sent(page) == 0
+        assert page.evaluate("() => window.__lines") <= 2
+
+
+NO_KEYS = "{}'s page sent no keys. Ask them to reload it, then call again."
+CHANGED = "The connection to {} was changed on the way. Call again."
+
+
+# What the vault passes on, without the part named: the answer's key (in the word of the answer, and in the call as the
+# vault tells it later), or a part of a setup message.
+@pytest.mark.parametrize("part", ["answer-key", "offer-key", "offer-half", "answer-half"])
+def test_a_vault_that_takes_a_key_or_a_half_away_gets_no_sound(two, part):  # noqa: F811
+    a, b, cid = two()
+    kind, what = part.split("-")
+    if part == "answer-key":
+        cp.meddle(a, "(e) => { if (e.about_keys) delete e.about_keys.key; }")
+
+        def without(route):
+            answer = route.fetch()
+            told = answer.json()
+            (told.get("call") or {}).pop("peer_key", None)
+            route.fulfill(response=answer, json=told)
+        a.route("**/alive", without)
+    else:
+        cp.meddle(a if kind == "answer" else b,
+                  "(e) => { if (e.signal && e.signal.type === arg.kind) delete e.signal[arg.what]; }",
+                  {"kind": kind, "what": what})
+    cp.ring(a, cid)
+    cp.accept(b)
+    told, other, name = (b, a, two.ada) if kind == "offer" else (a, b, two.bob)
+    _ended(told, "no-keys", NO_KEYS.format(name))
+    _ended_by_the_other(other)
+    _nothing_was_sent(a, b)
+
+
+# A second line of sound, a copy of the first under a name of its own, as a browser would write it.
+SECOND_SOUND = r"""(e) => {
+    const s = e.signal;
+    if (!s || s.type !== arg || !s.sdp) return;
+    const [top, ...parts] = s.sdp.split(/^(?=m=)/m);
+    const more = parts[0].replace(/^a=mid:.*$/m, 'a=mid:more\r').replace(/^a=ssrc.*\r?\n/gm, '');
+    s.sdp = top.replace(/^(a=group:BUNDLE .*?)(\r?)$/m, '$1 more$2') + parts.join('') + more;
+}"""
+
+
+@pytest.mark.parametrize("kind", ["offer", "answer"])
+def test_a_line_of_sound_the_vault_adds_ends_the_call(two, kind):  # noqa: F811
+    a, b, cid = two()
+    told, other, name = (b, a, two.ada) if kind == "offer" else (a, b, two.bob)
+    cp.meddle(told, SECOND_SOUND, kind)
+    cp.ring(a, cid)
+    cp.accept(b)
+    _ended(told, "changed", CHANGED.format(name))
+    _ended_by_the_other(other)
+    _nothing_was_sent(a, b)
+
+
+def test_a_line_of_sound_added_to_a_later_offer_ends_the_call(two):  # noqa: F811
+    a, b, cid = two()
+    _call(a, b, cid)
+    cp.meddle(b, SECOND_SOUND, "offer")
+    a.evaluate("() => window.dispatchEvent(new Event('online'))")
+    _ended(b, "changed", CHANGED.format(two.ada))
+    _ended_by_the_other(a)
+    for page in (a, b):
+        assert page.evaluate("() => window.__lines") == 2
+
+
+ANOTHER_CERTIFICATE = r"""(e) => {
+    const s = e.signal;
+    if (!s || s.type !== arg || !s.sdp) return;
+    const other = Array.from(crypto.getRandomValues(new Uint8Array(32)), (x) => x.toString(16).padStart(2, '0'))
+        .join(':').toUpperCase();
+    s.sdp = s.sdp.replace(/^a=fingerprint:sha-256 \S+/gm, `a=fingerprint:sha-256 ${other}`);
+}"""
+
+
+@pytest.mark.parametrize("kind", ["offer", "answer"])
+def test_another_certificate_put_in_ends_the_call(two, kind):  # noqa: F811
+    a, b, cid = two()
+    told, other, name = (b, a, two.ada) if kind == "offer" else (a, b, two.bob)
+    cp.meddle(told, ANOTHER_CERTIFICATE, kind)
+    cp.ring(a, cid)
+    cp.accept(b)
+    _ended(told, "changed", CHANGED.format(name), timeout=20000)
+    _ended_by_the_other(other)
+    _nothing_was_sent(a, b)
+
+
+def test_another_key_put_in_ends_the_call(two):  # noqa: F811
+    """The caller is handed a key that is not the other one's: what it seals for it opens nowhere."""
+    a, b, cid = two()
+    other = a.evaluate("""async () => {
+        const tab = await CallKeys.join(window.CallPrimitives, crypto.randomUUID());
+        return tab.publicKey;
+    }""")
+    cp.meddle(a, "(e) => { if (e.about_keys && e.about_keys.key) e.about_keys.key = arg; }", other)
+    cp.ring(a, cid)
+    cp.accept(b)
+    _ended(b, "changed", CHANGED.format(two.ada), timeout=20000)
+    _ended_by_the_other(a)
+    _nothing_was_sent(a, b)
+
+
+def test_the_word_answered_lost_the_call_connects_all_the_same(two):  # noqa: F811
+    a, b, cid = two()
+    cp.meddle(a, "(e) => e.call_event !== 'answered' && e.kind !== 'answered'")
+    cp.ring(a, cid)
+    cp.accept(b)
+    for page in (a, b):
+        cp.encrypted(page, timeout=40000)
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+# The connection now: the number of each side, the certificate, and what the worker counted on the line of sound.
+WIRE = """async () => {
+    const { wire, seal } = window.Calls._state.call;
+    const { streams } = await seal.frames.tell({ op: 'alive' });
+    return { line: wire.line, mine: wire.mine, theirs: wire.theirs, fingerprint: wire.fingerprint,
+        sealed: streams[wire.stream('audio', 'send')].sealed, opened: streams[wire.stream('audio', 'receive')].opened };
+}"""
+
+
+def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F811
+    a, b, cid = two()
+    _call(a, b, cid)
+    a.wait_for_timeout(1500)
+    before = [page.evaluate(WIRE) for page in (a, b)]
+    first = [m["data"] for m in cp.posts(a, "signal") if m["data"]["type"] == "offer"]
+    a.evaluate("() => window.dispatchEvent(new Event('online'))")
+    a.wait_for_function("() => window.Calls._state.call.wire.tried > 0 && "
+                        "window.Calls._state.call.pc.signalingState === 'stable'", timeout=15000)
+    a.wait_for_timeout(3000)
+    for page, was in zip((a, b), before):
+        now = page.evaluate(WIRE)
+        assert {k: now[k] for k in ("line", "mine", "theirs", "fingerprint")} == \
+            {k: was[k] for k in ("line", "mine", "theirs", "fingerprint")}
+        assert now["sealed"] > was["sealed"] + 50 and now["opened"] > was["opened"] + 50
+        expect(page.locator("#call-problem")).to_have_count(0)
+    offers = [m["data"] for m in cp.posts(a, "signal") if m["data"]["type"] == "offer"]
+    assert len(offers) > len(first) == 1
+    assert {(o["gen"], o["half"], o["key"]) for o in offers} == {(o["gen"], o["half"], o["key"]) for o in first}
+    # No frame left twice under one counter: each sealed frame begins with its own header.
+    left = cp.frames(a, "send", "audio", "out")
+    assert len(set(left)) == len(left) > 100
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+@pytest.mark.parametrize("who", ["caller", "callee"])
+def test_a_side_that_opens_nothing_gets_a_new_connection_with_new_keys(two, who):  # noqa: F811
+    a, b, cid = two()
+    _call(a, b, cid)
+    page, name = (a, two.bob) if who == "caller" else (b, two.ada)
+    before = [p.evaluate(WIRE) for p in (a, b)]
+    page.evaluate("""() => {
+        const { seal, wire } = window.Calls._state.call;
+        return seal.frames.tell({ op: 'forget', line: wire.line });
+    }""")
+    expect(page.locator("#call-problem")).to_have_text(f"Can't hear {name} yet", timeout=10000)
+    for p, was in zip((a, b), before):
+        p.wait_for_function("(was) => window.Calls._state.call.wire.line !== was", arg=was["line"], timeout=20000)
+        cp.encrypted(p)
+        now = p.evaluate(WIRE)
+        assert all(now[k] != was[k] for k in ("line", "mine", "theirs", "fingerprint")), (was, now)
+    expect(page.locator("#call-problem")).to_have_count(0, timeout=5000)
+    for p in (a, b):
+        assert p.evaluate("() => window.__pcs.filter((pc) => pc.signalingState !== 'closed').length") == 1
+        assert set(p.evaluate("() => window.__puts")) == {"sealed"}
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+BARE = """() => window.__pcs.some((pc) => pc.signalingState !== 'closed'
+    && pc.getSenders().some((s) => s.track))"""
+
+
+def _tracks_off(page, since) -> float:
+    page.wait_for_function(f"() => !({BARE})()", timeout=15000, polling=50)
+    return time.monotonic() - since
+
+
+def test_a_worker_that_stops_takes_the_tracks_off_within_six_seconds(two):  # noqa: F811
+    a, b, cid = two()
+    _call(a, b, cid)
+    assert a.evaluate(BARE)
+    since = time.monotonic()
+    a.evaluate("() => window.Calls._state.call.seal.frames.worker.terminate()")
+    assert _tracks_off(a, since) < 6.0
+    _ended(a, "worker", "The call stopped on this device. Join again.")
+    _ended_by_the_other(b)
+
+
+def test_something_sent_past_the_worker_ends_the_call(two):  # noqa: F811
+    """The transform taken off a sender that carries the microphone: what the browser then sends is more than the
+    worker let out."""
+    a, b, cid = two()
+    _call(a, b, cid)
+    a.wait_for_timeout(500)
+    since = time.monotonic()
+    a.evaluate("""() => {
+        const s = window.Calls._state.call.pc.getSenders().find((x) => x.track && x.track.kind === 'audio');
+        s.transform = null;
+    }""")
+    assert _tracks_off(a, since) < 6.0
+    _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.")
+
+
+NO_TRANSFORM = "delete window.RTCRtpScriptTransform;"
+UNSUPPORTED = ("This browser can't make encrypted calls. Use Chrome or Edge 141, Firefox 142 or Safari 15.4, or newer. "
+               "You can still chat here.")
+
+
+def test_a_browser_without_the_transform_offers_no_call_and_the_caller_is_told(two):  # noqa: F811
+    a, b, cid = two(None, {"init": [NO_TRANSFORM]})
+    cp.ring(b, cid)
+    expect(b.locator(".toast", has_text=UNSUPPORTED)).to_be_visible(timeout=10000)
+    assert cp.posts(b, "start") == [] and not b.evaluate("() => window.Calls.inCall()")
+    assert b.evaluate("() => window.__pcs.length") == 0
+
+    cp.ring(a, cid)
+    card = b.locator(".call-incoming")
+    expect(card.locator(".call-incoming-cannot")).to_have_text(
+        f"{two.ada} is calling. This browser can't take encrypted calls. Open DockVault in Chrome or Edge 141, "
+        "Firefox 142 or Safari 15.4, or newer.", timeout=15000)
+    expect(card.locator("[data-key=accept], [data-key=accept-video]")).to_have_count(0)
+    expect(card.locator("[data-key=decline]")).to_be_visible()
+    expect(a.locator("#call-cannot")).to_have_text(
+        f"{two.bob}'s browser can't take encrypted calls. Send a message instead.", timeout=10000)
+    assert [p["can"] for p in cp.posts(b, "can-take")] == [False]
+
+
+OLD = "This page is from before the update. Reload it, then call."
+
+
+def test_a_page_from_before_the_update_is_told_to_reload_when_it_answers(two):  # noqa: F811
+    a, b, cid = two(None, {"primitives": False})
+    cp.ring(a, cid)
+    cp.accept(b)
+    expect(b.locator(".toast", has_text=OLD)).to_be_visible(timeout=10000)
+    assert not b.evaluate("() => window.Calls.inCall()")
+    _nothing_was_sent(a, b)
+
+
+def test_a_vault_that_leaves_the_kind_of_call_out_gets_no_call(two):  # noqa: F811
+    """A vault from before, or one that hides what was asked for: the page makes no call without keys of it."""
+    a, b, cid = two()
+
+    def without(route):
+        answer = route.fetch()
+        told = answer.json()
+        (told.get("call") or {}).pop("media", None)
+        route.fulfill(response=answer, json=told)
+    a.route(re.compile(r"/conversations/[^/]+/calls$"), without)
+    cp.ring(a, cid)
+    expect(a.locator(".toast", has_text=OLD)).to_be_visible(timeout=10000)
+    _ended_by_the_other(a)
+    _nothing_was_sent(a, b)
+
+
+def test_without_the_cryptography_a_call_goes_on_as_before_and_claims_no_more(two):  # noqa: F811
+    a, b, cid = two({"primitives": False}, {"primitives": False})
+    cp.ring(a, cid)
+    cp.accept(b)
+    a.wait_for_function("() => window.Calls._state.call && window.Calls._state.call.state === 'connected'",
+                        timeout=25000)
+    expect(a.locator("#call-sign")).to_have_attribute("data-state", "plain")
+    expect(a.locator("#call-checked, #call-check")).to_have_count(0)
+    assert "between the people" not in a.locator(STAGE).inner_text()
+    assert "media" not in cp.posts(a, "start")[0] and "key" not in cp.posts(b, "answer")[0]
+    assert a.evaluate("() => window.__workers.length") == 0

@@ -1,0 +1,227 @@
+"""An encrypted call between two real browsers, for the tests of static/js/calls.js: the pages with the cryptography
+their keys need, what went over the connection as it was sent and as it arrived, and a vault that changes what it
+passes on.
+
+- ``primitives_script()`` gives the page window.CallPrimitives (tests/js/call_primitives.js).
+- ``TAPS`` keeps, on each page, a copy of every frame before the frame worker had it and after: what the microphone and
+  the camera gave, what left the page, what came off the network. The copies are taken inside the browser's own stream
+  of frames, by code put around the worker's; the worker itself is the app's file, unchanged.
+- ``MEDDLE`` lets a test change what the vault tells the page: ``window.__meddle(event)`` gets each call event before
+  the page does, and may change it or, by answering false, keep it.
+- ``two`` is the fixture: two people in a conversation, each with a page, in Chromium and in Firefox.
+"""
+import base64
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from conftest import BASE_URL
+from test_ui_calls import _conversation
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKER = ROOT / "static" / "js" / "call_frames.worker.js"
+
+FIREFOX = {"media.navigator.streams.fake": True, "media.navigator.permission.disabled": True,
+           "media.autoplay.default": 0, "media.autoplay.blocking_policy": 0,
+           "media.peerconnection.ice.loopback": True, "media.peerconnection.ice.obfuscate_host_addresses": False}
+CHROMIUM = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
+            "--autoplay-policy=no-user-gesture-required"]
+
+
+def launch(playwright, engine: str, launch_args=None):
+    if engine == "firefox":
+        return playwright.firefox.launch(firefox_user_prefs=FIREFOX)
+    args = dict(launch_args or {})
+    args["args"] = list(args.get("args") or []) + CHROMIUM
+    return playwright.chromium.launch(**args)
+
+
+def primitives_script() -> str:
+    """One script: two would run in no promised order."""
+    return "\n".join((ROOT / "tests" / "js" / name).read_text(encoding="utf-8")
+                     for name in ("vendor/noble-hybrid-test.js", "call_primitives.js"))
+
+
+# Around the app's worker: each stream's frames are copied on their way in and out.
+TAPPED = """
+;(() => {
+    const real = self.onrtctransform;
+    self.onrtctransform = (event) => {
+        const t = event.transformer;
+        const copy = (at) => new TransformStream({ transform(frame, controller) {
+            self.postMessage({ op: 'tap', at, stream: t.options.stream, data: frame.data.slice(0) });
+            controller.enqueue(frame);
+        } });
+        const out = copy('out');
+        out.readable.pipeTo(t.writable).catch(() => {});
+        real({ transformer: {
+            options: t.options, readable: t.readable.pipeThrough(copy('in')), writable: out.writable,
+            generateKeyFrame: (...a) => t.generateKeyFrame(...a),
+            sendKeyFrameRequest: (...a) => t.sendKeyFrameRequest(...a),
+        } });
+    };
+})();
+"""
+
+# What the worker says it copied, kept by stream; every connection, every worker, every track put on a sender.
+TAPS = """(() => {
+    window.__taps = {}; window.__workers = []; window.__pcs = []; window.__puts = []; window.__posts = [];
+    window.__sent = 0; window.__lines = 0;
+    window.Worker = class extends Worker {
+        constructor(...args) {
+            super(...args);
+            window.__workers.push(this);
+            this.addEventListener('message', ({ data }) => {
+                if (!data || data.op !== 'tap') return;
+                const kept = window.__taps[data.stream] = window.__taps[data.stream] || { in: [], out: [] };
+                if (kept[data.at].length < 4000) kept[data.at].push(new Uint8Array(data.data));
+            });
+        }
+    };
+    const RealPc = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends RealPc {
+        constructor(...args) {
+            super(...args);
+            window.__pcs.push(this);
+            // Read all the time: a connection that is closed no longer says what it sent.
+            const read = setInterval(async () => {
+                if (this.signalingState === 'closed') { clearInterval(read); return; }
+                window.__lines = Math.max(window.__lines, this.getTransceivers().length);
+                let sent = 0;
+                (await this.getStats()).forEach((s) => { if (s.type === 'outbound-rtp') sent += s.bytesSent || 0; });
+                window.__sent = Math.max(window.__sent, sent);
+            }, 100);
+        }
+        addTransceiver(what, ...more) {
+            if (typeof what !== 'string') window.__puts.push('addTransceiver');
+            return super.addTransceiver(what, ...more);
+        }
+    };
+    const put = RTCRtpSender.prototype.replaceTrack;
+    RTCRtpSender.prototype.replaceTrack = function (track) {
+        if (track) window.__puts.push(this.transform ? 'sealed' : 'bare');
+        return put.call(this, track);
+    };
+    const real = window.fetch;
+    window.fetch = (url, options) => {
+        try {
+            const at = String(url).match(/\\/calls\\/[^/]+\\/(signal|keys|can-take|answer)$|(\\/calls)$/);
+            if (at && options && options.body) window.__posts.push([at[1] || 'start', JSON.parse(options.body)]);
+        } catch (_) { /* not one of these */ }
+        return real(url, options);
+    };
+})();"""
+
+MEDDLE = """(() => {
+    window.addEventListener('dockvault:call', (e) => {
+        if (window.__meddle && window.__meddle(e.detail) === false) e.stopImmediatePropagation();
+    });
+})();"""
+
+PHONE = {"viewport": {"width": 390, "height": 844}}
+
+
+def open_page(browser, user, errors, *, primitives=True, init=(), engine="chromium", worker=None, **context) -> Page:
+    """A page signed in as ``user``. ``worker`` is the text of the frame worker it gets (the app's, tapped)."""
+    options = {"base_url": BASE_URL, **context}
+    if engine == "chromium":
+        options["permissions"] = ["microphone", "camera"]
+    ctx = browser.new_context(**options)
+    if primitives:
+        ctx.add_init_script(primitives_script())
+    for script in (TAPS, MEDDLE, *init):
+        ctx.add_init_script(script)
+    text = worker if worker is not None else WORKER.read_text(encoding="utf-8") + TAPPED
+    ctx.route("**/call_frames.worker.js", lambda route: route.fulfill(
+        body=text, content_type="text/javascript", headers={"Content-Security-Policy": "default-src 'none'"}))
+    page = ctx.new_page()
+    who = user["_username"]
+    page.on("console", lambda m: errors.append(f"{who}: {m.text}") if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append(f"{who}: {e}"))
+    page.goto("/")
+    page.fill("#username", user["_username"])
+    page.fill("#password", user["_password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=30000)
+    page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
+    page.wait_for_timeout(1000)
+    return page
+
+
+def ring(page: Page, conversation: str, kind="audio"):
+    page.evaluate("([id, kind]) => { window.Calls.start(id, kind); }", [conversation, kind])
+
+
+def accept(page: Page, key="accept"):
+    page.locator(f".call-incoming [data-key={key}]").click(timeout=20000)
+
+
+STATE = "() => (document.getElementById('call-sign') || { dataset: {} }).dataset.state || null"
+
+
+def encrypted(page: Page, timeout=25000):
+    """The sign says so, and sound of the other side has opened."""
+    page.wait_for_function(
+        f"() => ({STATE})() === 'encrypted' && window.Calls._state.call.shows.audio === 'microphone'", timeout=timeout)
+
+
+def frames(page: Page, side: str, media: str, at: str) -> list:
+    """Every frame of this page's lines, as bytes: side 'send' or 'receive', at 'in' or 'out' of the worker."""
+    got = page.evaluate("""([end, at]) => Object.entries(window.__taps).filter(([id]) => id.endsWith(end))
+        .flatMap(([, t]) => t[at]).map((b) => btoa(Array.from(b, (x) => String.fromCharCode(x)).join('')))
+    """, [f" {side} {media}", at])
+    return [base64.b64decode(one) for one in got]
+
+
+def sent(page: Page) -> int:
+    """The most bytes of sound and pictures that any connection of this page said it sent."""
+    return page.evaluate("() => window.__sent")
+
+
+@pytest.fixture(params=["chromium", "firefox"])
+def engine(request):
+    return request.param
+
+
+@pytest.fixture
+def browser_of(playwright, engine, browser_type_launch_args):
+    try:
+        browser = launch(playwright, engine, browser_type_launch_args)
+    except Exception as e:  # noqa: BLE001
+        if engine == "firefox" and "Executable doesn't exist" in str(e):
+            pytest.skip("Firefox is not installed for Playwright on this machine")
+        raise
+    yield browser
+    browser.close()
+
+
+@pytest.fixture
+def two(browser_of, engine, pair):
+    """Opens the two pages: ``two()`` or ``two(ada={...}, bob={...})`` with what open_page takes."""
+    ada, bob = pair
+    cid = _conversation(bob, ada)
+    errors = []
+
+    def pages(ada_has=None, bob_has=None):
+        a = open_page(browser_of, ada, errors, engine=engine, **(ada_has or {}))
+        b = open_page(browser_of, bob, errors, engine=engine, **(bob_has or {}))
+        return a, b, cid
+    pages.errors, pages.ada, pages.bob = errors, ada["_username"], bob["_username"]
+    yield pages
+
+
+def call(a, b, cid, kind="audio", key="accept"):
+    ring(a, cid, kind)
+    accept(b, key)
+    for page in (a, b):
+        encrypted(page)
+
+
+def posts(page: Page, what: str) -> list:
+    return [body for kind, body in page.evaluate("() => window.__posts") if kind == what]
+
+
+def meddle(page: Page, body: str, arg=None):
+    """``body`` is a function of the event; it may change it, and answers false to keep it from the page."""
+    page.evaluate(f"(arg) => {{ window.__meddle = {body}; }}", arg)
