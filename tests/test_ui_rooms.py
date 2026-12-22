@@ -732,7 +732,8 @@ def test_add_files_is_not_offered_in_a_closed_room(page: Page, people, errors):
     # No vault was made, or listed: the closed room's state alone hid it.
     assert asked and all(vaults == [] for vaults in asked)
     assert _ok(ada.get(f"/rooms/{rid}/vaults"))["vaults"] == []
-    page.unroute_all(behavior="ignoreErrors")           # the list may be asked for once more as the page closes
+    # The list may be asked for once more: that answer is waited for, or it fails in the middle of the next test.
+    page.unroute_all(behavior="wait")
     assert errors == []
 
 

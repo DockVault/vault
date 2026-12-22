@@ -4,6 +4,7 @@ rooms and the bell.
   * a line names the conversation, opens it on a click, and goes when it is read, here or in another tab;
   * a slow answer still tells, and a change that is no message (a new name for a group) tells nothing;
   * a muted channel is in no number and tells nothing, in the person's other tabs too;
+  * an invitation to a group chat is in the number until it is answered;
   * a conversation on the screen counts as read only in front of the person: behind another window it is counted and
     told, and the line waits until they are back;
   * three lines at most;
@@ -133,6 +134,28 @@ def test_muting_in_one_tab_takes_the_number_away_in_the_other(page: Page, people
     _ok(bob.patch(f"/chat/conversations/{cid}", json={"muted": True}))
     expect(page.locator(CHATS)).to_be_hidden(timeout=5000)
     expect(page.locator(LINE)).to_have_count(0, timeout=1000)
+    assert errors == []
+
+
+def test_an_invitation_to_a_group_chat_is_in_the_number_until_it_is_answered(page: Page, people, errors):  # noqa: F811
+    """Someone who lets nobody put them into a group is asked, and Chats says so in the menu. Mutation: the
+    invitations left out of the number (updateBadge): caught."""
+    ada, _ada_u = people("ada")
+    bob, bob_u = people("bob")
+    _cy, cy_u = people("cy")
+    _ok(bob.put("/account/privacy", json={"group_addable_by": "nobody"}))
+    _signed_in_and_listening(page, bob_u)
+    expect(page.locator(CHATS)).to_be_hidden()
+    made = _ok(ada.post("/chat/conversations", json={"title": "Reed bed", "people": [bob_u["id"], cy_u["id"]]}))
+    assert len(made["invited"]) == 1
+    expect(page.locator(CHATS)).to_have_text("1", timeout=5000)
+    page.click("#nav-chats")
+    asked = page.get_by_role("group", name="Invitation to Reed bed")
+    expect(asked).to_be_visible()
+    expect(page.locator(CHATS)).to_have_text("1")               # looked at, and not answered
+    asked.get_by_role("button", name="Decline").click()
+    expect(asked).to_have_count(0)
+    expect(page.locator(CHATS)).to_be_hidden()
     assert errors == []
 
 
