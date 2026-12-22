@@ -1,7 +1,7 @@
 """Password hashes take turns, as many at once as the container's memory leaves room for (app/core/hash_slots.py).
 
-  * the count follows the memory limit: one on a 336 MiB container (where two sign-ins at once reached 331-335 MiB
-    and four got the web server ended), four on 512 MiB, eight from 768 MiB, eight when nothing can be read;
+  * the count follows the memory limit and what runs in the container: beside the SFTP server one in 512 MiB (where
+    four sign-ins at once got the web server ended) and eight from 958 MiB; eight when nothing can be read;
   * the limit is the container's cgroup (v2 or v1); where it has none, or one above the host's memory, it is what
     the host had free as the vault started plus what the vault used then (read once, and said with the count), and
     the start says when it is less than a vault needs to sign anyone in;
@@ -52,11 +52,41 @@ def one_turn(monkeypatch):
 
 # ---- how many ----------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("limit_mib,turns", [
-    (200, 1), (300, 1), (336, 1), (383, 1), (384, 2), (512, 4), (640, 6), (767, 7), (768, 8), (4096, 8),
+WEB, WITH_SFTP, ON_DEMAND = {}, {"VAULT_COMBINED_SFTP": "on"}, {"ADMIN_SURFACE": "on_demand"}
+
+
+@pytest.mark.parametrize("limit_mib,runs,turns", [
+    (200, WEB, 1), (336, WEB, 1), (459, WEB, 1), (460, WEB, 2), (512, WEB, 2), (843, WEB, 7), (844, WEB, 8),
+    (384, WITH_SFTP, 1), (512, WITH_SFTP, 1), (573, WITH_SFTP, 1), (574, WITH_SFTP, 2), (957, WITH_SFTP, 7),
+    (958, WITH_SFTP, 8), (4096, WITH_SFTP, 8),
+    (1024, {**WITH_SFTP, **ON_DEMAND}, 6), (512, {**WITH_SFTP, **ON_DEMAND}, 1),
 ])
-def test_the_turns_follow_the_memory_limit(limit_mib, turns):
-    assert H.turns_for(limit_mib * MiB) == turns
+def test_the_turns_follow_the_memory_limit_and_what_runs_in_the_container(limit_mib, runs, turns):
+    """Mutations: the SFTP server's memory left out, the administration's, the room for other work: caught."""
+    assert H.turns_for(limit_mib * MiB, H.at_rest(runs)) == turns
+
+
+def test_what_the_vault_uses_at_rest_is_what_the_launcher_started():
+    """The web server alone, the SFTP server beside it only where the launcher started one in this container, the
+    administration's own process where one may run. The split layout's servers have a container each."""
+    assert H.at_rest({}) == H.at_rest({"VAULT_COMBINED_SFTP": "off", "RUN_SFTP": "1"}) == H.WEB_AT_REST_BYTES
+    assert H.at_rest(WITH_SFTP) == H.WEB_AT_REST_BYTES + H.SFTP_AT_REST_BYTES == 318 * MiB
+    both = {**WITH_SFTP, **ON_DEMAND}
+    assert H.at_rest(both) - H.at_rest(WITH_SFTP) == H.ADMIN_AT_REST_BYTES
+    assert H.at_rest(both, administration=False) == H.at_rest(WITH_SFTP)
+
+
+def test_the_launcher_says_so_before_it_starts_a_server(monkeypatch):
+    import run_combined
+    monkeypatch.setenv("RUN_SFTP", "1")
+    monkeypatch.setenv("VAULT_COMBINED_SFTP", "")
+    monkeypatch.setenv("ADMIN_SURFACE", "combined")
+    run_combined.mark_combined_sftp()
+    assert H.at_rest() == H.WEB_AT_REST_BYTES + H.SFTP_AT_REST_BYTES
+
+
+def test_one_sign_in_is_let_in_however_little_there_is():
+    assert H.turns_for(1, H.at_rest({**WITH_SFTP, **ON_DEMAND})) == H.LEAST == 1
 
 
 def test_with_no_limit_read_the_most():
@@ -105,7 +135,7 @@ def test_with_no_cgroup_limit_it_is_what_the_host_had_free_and_what_the_vault_us
     assert reading.how == ("what the host had free as the vault started, 250 MiB, and what the vault used then, "
                            "150 MiB")
     assert M.container_limit(root) is None
-    assert H.turns_for(reading.limit) == 2
+    assert H.turns_for(reading.limit, H.at_rest({})) == 1
 
 
 def test_a_limit_above_the_hosts_memory_counts_what_is_free(tmp_path):
@@ -174,15 +204,17 @@ def test_the_count_is_read_once_and_said_with_the_memory(tmp_path, monkeypatch, 
                                        "its container's limit\n")
 
 
-def test_below_what_a_sign_in_needs_the_start_says_so(tmp_path, monkeypatch, capsys):
-    root = _system(tmp_path, max=f"{240 * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
+@pytest.mark.parametrize("sftp,mib,least", [("off", 240, 268), ("on", 336, 382)])
+def test_below_what_a_sign_in_needs_the_start_says_so(tmp_path, monkeypatch, capsys, sftp, mib, least):
+    monkeypatch.setenv("VAULT_COMBINED_SFTP", sftp)
+    root = _system(tmp_path, max=f"{mib * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
     real = M.for_the_vault
     monkeypatch.setattr(M, "for_the_vault", lambda: real(root))
     monkeypatch.setattr(H, "_turns", None)
     H.say_the_count()
     assert capsys.readouterr().out == (
-        "Password hashes: 1 at once for the 240 MiB this vault may use, less than the about 270 MiB a vault needs to "
-        "sign anyone in, counted from its container's limit. A sign-in may get the web server ended by the system\n")
+        f"Password hashes: 1 at once for the {mib} MiB this vault may use, less than the about {least} MiB a vault "
+        "needs to sign anyone in, counted from its container's limit. A sign-in may get the web server ended by the system\n")
 
 
 def test_a_server_says_the_count_as_it_starts(monkeypatch, capsys):
@@ -1249,7 +1281,7 @@ def test_a_512_mib_server_with_the_shipped_setup_counts_what_was_free_not_its_51
     """The shipped setup gives the web server's container a 4 GiB limit, above a 512 MiB server's memory, where the
     database, the cache and the system run too: it counts what was free as it started and what it used then. Laid
     out as such a server could be at the vault's start (230 MiB free, the vault using 110 MiB), one hash at once,
-    not the four that 512 MiB would give. The line of a server the system ended says both figures."""
+    not the two that 512 MiB would give. The line of a server the system ended says both figures."""
     import yaml
     limit = _bytes(yaml.safe_load((ROOT / "deploy" / compose).read_text(encoding="utf-8"))["services"][service]
                    ["mem_limit"])
@@ -1257,7 +1289,7 @@ def test_a_512_mib_server_with_the_shipped_setup_counts_what_was_free_not_its_51
     root = _system(tmp_path, max=f"{limit}\n", meminfo=_meminfo(512, 230), current=f"{110 * MiB}\n", stat="file 0\n")
     reading = M.for_the_vault(root)
     assert (reading.limit, reading.own) == (340 * MiB, False)
-    assert H.turns_for(reading.limit) == 1 and H.turns_for(512 * MiB) == 4
+    assert H.turns_for(reading.limit, H.at_rest({})) == 1 and H.turns_for(512 * MiB, H.at_rest({})) == 2
     assert M.as_said(root) == "this container may use 4096 MiB; the host has 512 MiB"
 
 
@@ -1269,9 +1301,9 @@ def test_a_limit_within_the_hosts_memory_is_said_alone(tmp_path):
 def test_beside_the_web_server_sftp_takes_one_turn_unless_its_own_limit_counts_more(monkeypatch, capsys):
     """In the split layout the web and SFTP containers each count what the host had free: their turns would add up
     on one host. The SFTP server takes one, unless its container's own limit counted them."""
-    monkeypatch.setattr(M, "for_the_vault", lambda: M.Reading(512 * MiB, "what the host had free", False))
+    monkeypatch.setattr(M, "for_the_vault", lambda: M.Reading(1024 * MiB, "what the host had free", False))
     monkeypatch.setattr(H, "_turns", None)
-    assert H.turns().count == 4 and not H.turns().own
+    assert H.turns().count == 8 and not H.turns().own
     H.at_most_one_unless_its_own_limit()
     assert H.turns().count == 1
     assert "Password hashes of this server: 1 at once" in capsys.readouterr().out

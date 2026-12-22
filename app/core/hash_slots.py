@@ -5,17 +5,22 @@ changed, a vault's password or passcode checked, an SFTP sign-in, a temporary cr
 recovery code. Every one of them takes a turn here first, and the container runs as many at once as the memory it
 may use leaves room for:
 
-    turns = (memory limit - RESTING_BYTES) // PER_HASH_BYTES, at least LEAST and at most MOST
+    turns = (memory limit - at_rest() - ROOM_BYTES) // PER_HASH_BYTES, at least LEAST and at most MOST
 
 The memory limit is the container's (cgroup v2 ``memory.max``, cgroup v1 ``memory.limit_in_bytes``) or, where it has
 none or one above the host's memory, what the host had free as the vault started plus what the vault used then
 (app/core/memory_limit.py). It is read once, at the first hash of the process (the start: the sign-in stand-ins are
 made then; the web server, the SFTP server and the administration each read their own), and the log says it with the
-count. Measured on a vault limited to 336 MiB: two sign-ins at once took it to 331-335 MiB, and four got the web
-server ended by the system three times in three minutes; it rests at 198-202 MiB with the SFTP server beside it. So
-a container that may use 336 MiB hashes one at a time, 512 MiB four at once, 768 MiB and more eight. Below about
-LEAST_TO_SIGN_IN_BYTES (the vault at rest and one hash) even one hash may get the web server ended; the start's line
-and the busy line say so.
+count.
+
+What the vault uses at rest depends on what runs in its container: the web server alone, or the SFTP server and the
+administration's own process beside it (at_rest). ROOM_BYTES more is left to everything that is not a hash. Measured
+on a vault limited to 512 MiB, its SFTP server beside it, at rest at 318 MiB: with four hashes at once, four people
+signing in at the same moment got the web server ended by the system; with two, 25 people were all in, but files
+sent and previewed at the same time got it ended; with one, four transfers and eight previews beside them peaked at
+469 MiB, and 25 people alone were in within 2.5 to 3.7 seconds, about as fast as with two. So such a vault hashes one
+at a time in 512 MiB, and eight from 958 MiB. A container with less than the vault at rest and one hash (least_to_sign_in) may lose its web server at a single
+sign-in: one is let in all the same, as nobody could sign in otherwise, and the start's line and the busy line say so.
 
 The web server, the SFTP server and the administration's own process run in one container and share its memory, so
 they share the turns: each turn is an exclusive lock (flock) on a file of its own in a directory in the temporary
@@ -59,15 +64,20 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from app.core import memory_limit
+from app.core import admin_on_demand, memory_limit
+from app.core.sftp_versions import COMBINED_SFTP_ENV
 
 PER_HASH_BYTES = 64 * 1024 * 1024       # the hasher's memory_cost (65536 KiB); pinned against it by the tests
-RESTING_BYTES = 256 * 1024 * 1024       # the vault at rest, the SFTP server beside it, with room to spare
+# What the vault's processes use at rest, each of them measured in its container without the file cache, after it had
+# served for some minutes: the launcher and the web server 203 MiB, the SFTP server 107 to 114 MiB more, the
+# administration's own process 140 MiB more. Measure them again when much is added to what they import.
+WEB_AT_REST_BYTES = 204 * 1024 * 1024
+SFTP_AT_REST_BYTES = 114 * 1024 * 1024
+ADMIN_AT_REST_BYTES = 144 * 1024 * 1024
+# And what is left to the rest of its work: files on their way, previews, the pages people load.
+ROOM_BYTES = 128 * 1024 * 1024
 LEAST = 1
 MOST = 8
-# The least a vault needs to sign anyone in: about 200 MiB at rest (measured: 198-202 MiB, the web and SFTP servers)
-# and one hash. At 240 MiB every sign-in got the web server ended.
-LEAST_TO_SIGN_IN_BYTES = 270 * 1024 * 1024
 
 REQUEST_WAIT_SECONDS = 10.0
 THREAD_WAIT_SECONDS = 10.0
@@ -94,11 +104,30 @@ class Busy(HTTPException):
 
 # ---- how many ----------------------------------------------------------------------------------------------------
 
-def turns_for(limit: Optional[int]) -> int:
+def at_rest(environ=None, *, administration: bool = True) -> int:
+    """What the processes of this container use at rest. Whether the SFTP server is one of them the launcher says
+    (run_combined.py); a server that runs alone in its container is counted as the web server, the larger of the two.
+    ``administration``: with the administration's own process, where the deployment runs one on demand."""
+    env = os.environ if environ is None else environ
+    used = WEB_AT_REST_BYTES
+    if str(env.get(COMBINED_SFTP_ENV) or "").strip().lower() == "on":
+        used += SFTP_AT_REST_BYTES
+    if administration and admin_on_demand.on_demand(env):
+        used += ADMIN_AT_REST_BYTES
+    return used
+
+
+def least_to_sign_in() -> int:
+    """The least this vault needs to sign anyone in: itself at rest, and one hash."""
+    return at_rest(administration=False) + PER_HASH_BYTES
+
+
+def turns_for(limit: Optional[int], used_at_rest: Optional[int] = None) -> int:
     """How many hashes run at once with ``limit`` bytes (None: unknown, the most)."""
     if limit is None:
         return MOST
-    return max(LEAST, min(MOST, (limit - RESTING_BYTES) // PER_HASH_BYTES))
+    used = at_rest() if used_at_rest is None else used_at_rest
+    return max(LEAST, min(MOST, (limit - used - ROOM_BYTES) // PER_HASH_BYTES))
 
 
 # ---- the turns ---------------------------------------------------------------------------------------------------
@@ -314,7 +343,7 @@ def say_the_count() -> None:
     was counted from. Said by the servers and not as the turns are counted, which importing the application does (its
     stand-in hash is made then): a command that only imports it prints nothing of its own."""
     counted = turns()
-    too_little = counted.limit is not None and counted.limit < LEAST_TO_SIGN_IN_BYTES
+    too_little = counted.limit is not None and counted.limit < least_to_sign_in()
     print(f"Password hashes: {as_said(counted)}, counted from {counted.how}"
           f"{'. A sign-in may get the web server ended by the system' if too_little else ''}", flush=True)
 
@@ -326,8 +355,8 @@ def as_said(counted: Optional[_Turns] = None) -> str:
     if counted.limit is None:
         return f"{counted.count} at once"
     said = f"{counted.count} at once for the {memory_limit.describe(counted.limit)} this vault may use"
-    if counted.limit < LEAST_TO_SIGN_IN_BYTES:
-        said += (f", less than the about {memory_limit.describe(LEAST_TO_SIGN_IN_BYTES)} a vault needs to sign "
+    if counted.limit < least_to_sign_in():
+        said += (f", less than the about {memory_limit.describe(least_to_sign_in())} a vault needs to sign "
                  f"anyone in")
     return said
 

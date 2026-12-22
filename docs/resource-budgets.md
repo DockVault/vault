@@ -253,7 +253,11 @@ Set `MAX_CONCURRENT_TRANSFERS` at or below the figure for the memory available; 
 suits 1 GB and above.
 
 **A caution on those rows:** they extrapolate one measured point, and run-to-run spread on this
-host reaches 11%.
+host reaches 11%. They are also of an earlier release: the vault has grown since. Measured with 0.41.0, on two
+processor cores and without the file cache, its container rests at 203 to 208 MiB with the web server alone and at
+315 to 322 MiB with the SFTP server beside it, and the administration's own process takes about 140 MiB more while
+it runs on demand. So count about 100 MB more at rest than the table does. Transfers cost less than it says: sixteen
+downloads at once added about 75 MiB in all, four uploads about 60 MiB.
 
 **Concurrency is now enforced, not merely described.** `MAX_CONCURRENT_TRANSFERS` (16 by default)
 caps how many transfers are carried at once, counting downloads, upload assembly, copies of files
@@ -356,10 +360,11 @@ most 10 seconds in all. A vault's previews also hold a transfer slot while they 
 ## Signing in
 
 A password is checked with Argon2id (time cost 3, 64 MiB of memory, parallelism 4), and so is a new one hashed: each
-takes 64 MiB while it runs, a fraction of a second, on top of the vault at rest (198-202 MiB measured for the
-one-container vault, its web server and its SFTP server).
+takes 64 MiB while it runs, a fraction of a second, on top of the vault at rest: 203 to 208 MiB with the web server
+alone in its container, 315 to 322 MiB with the SFTP server beside it.
 
-Measured on the one-container vault limited to 336 MiB (the database 128 MiB, Redis 24 MiB, no swap) before the rule
+Measured on a vault that runs no SFTP server, limited to 336 MiB (the database 128 MiB, Redis 24 MiB, no swap) before
+the rule
 below: two people signing in at the same moment took it to 331-335 MiB. In a first run, four people signing in at
 the same moment ended its web server three times in three minutes (the system ends a process that passes its
 container's limit) and nobody got in, and 25 ended it six times; in the run of the table further down, where each
@@ -368,33 +373,52 @@ all got in (the vault's peak 460 and 651 MB, as that run reported it). The vault
 whatever its memory.
 
 **So password hashes take turns, as many at once as the memory the vault may use leaves room for.** The vault reads
-what it may use as it starts, keeps 256 MiB for the vault at rest, and lets one hash run for each 64 MiB of the
-rest: at least one, at most eight. Each server reads it as it starts: the web server, the SFTP server and the
+what it may use as it starts, sets aside what it takes at rest (204 MiB, and 114 MiB more where the SFTP server runs
+in the same container, and 144 MiB more where the administration runs on demand) and 128 MiB for its other work, and
+lets one hash run for each 64 MiB of what is left: at least one, at most eight. Each server reads it as it starts: the
+web server, the SFTP server and the
 administration on demand. What it may use is its container's limit (cgroup v2 `memory.max`, or v1's
 `memory.limit_in_bytes`) where that is at most the host's memory. With no limit, or one larger than the host's
 memory, the host's memory is shared with the database, the cache and the system, so it is what the host had free as
 the vault started (`MemAvailable` in `/proc/meminfo`) plus what the vault used then (its cgroup's memory less the
 file cache). That is the shipped setup on a small server: its compose files give the web server's container a 4 GiB
 limit, so on a server with less memory the vault counts what was free. A server of 512 MiB where the vault found 230
-MiB free and used 110 MiB as it started counts 340 MiB, one hash at once, not the four of a container limited to 512
+MiB free and used 110 MiB as it started counts 340 MiB, one hash at once, not the two of a container limited to 512
 MiB (the rule's arithmetic, not a measurement on such a server). There is no setting: give the container more memory
 and it takes more turns. The start's log says the figure, how it was found and the turns, for example `Password
 hashes: 1 at once for the 336 MiB this vault may use, counted from its container's limit`.
 
-| The memory counted | Hashes at once |
-|---|---|
-| up to 383 MiB | 1 |
-| 512 MiB | 4 |
-| 768 MiB and more | 8 |
+| Hashes at once | Web server alone | With the SFTP server in the container |
+|---|---|---|
+| 1 | up to 459 MiB | up to 573 MiB |
+| 2 | from 460 MiB | from 574 MiB |
+| 4 | from 588 MiB | from 702 MiB |
+| 8 | from 844 MiB | from 958 MiB |
 
 The memory counted is the container's own limit, or what was free and the vault's own use as above.
 
-**A vault needs about 270 MiB to sign anyone in**: about 200 MiB at rest (the web server and the SFTP server of the
-one-container vault) and one hash. Below that even one sign-in may get its web server ended: on a vault limited to
-240 MiB the administrator could not sign in, and the web server was ended 28 times in five minutes. Then the start's
-line ends `... 240 MiB this vault may use, less than the about 270 MiB a vault needs to sign anyone in, counted from
-its container's limit. A sign-in may get the web server ended by the system`, and each busy line for a hash says the
-same, so an operator sees why.
+**A vault needs about 268 MiB to sign anyone in, and about 382 MiB with the SFTP server in its container**: itself at
+rest, and one hash. Below that even one sign-in may get its web server ended. One is let in all the same, as nobody
+could sign in otherwise. Without the SFTP server, a vault limited to 240 MiB could not sign its administrator in, and
+its web server was ended 28 times in five minutes; with it, one limited to 352 MiB lost its web server at the first
+sign-in. Then the start's line ends `... 336 MiB this vault may use, less than the about 382 MiB a vault needs to sign
+anyone in, counted from its container's limit. A sign-in may get the web server ended by the system`, and each busy
+line for a hash says the same, so an operator sees why.
+
+**Up to 0.40.0 the SFTP server was not counted.** 256 MiB were set aside for the vault at rest, whatever ran in its
+container, and 512 MiB gave four hashes at once. With the SFTP server the vault rests at 315 to 322 MiB, so four hashes
+did not fit. Measured on two processor cores, no swap, each person trying again until they were in:
+
+| 512 MiB, with the SFTP server | 0.40.0: restarts, the last one in after | 0.41.0: restarts, the last one in after | 0.41.0: peak |
+|---|---|---|---|
+| 1 person | none, 0.1 s | none, 0.1 s | 383 MiB |
+| 4 people at once | 1 to 2, 10 to 20 s | none, 0.4 s | 383 MiB |
+| 25 people at once | 6 to 8, 67 to 91 s | none, 2.5 s | 384 MiB |
+
+0.41.0 was also measured in less, with the SFTP server: at 384 and at 448 MiB, 25 people at once were all in within 2.7
+seconds and nothing was restarted. In 4 GiB it is as fast as before (25 people in 3.2 and 3.0 seconds). What it does not
+yet do is count everything at once: in 512 MiB with the SFTP server, twelve large transfers, eight previews and 25
+people signing in at the same moment went through in one run and restarted the vault once in another.
 
 Every place the vault hashes or checks a password takes a turn (`app/core/hash_slots.py`): sign-ins on the web and
 over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, a file's own password,
@@ -467,14 +491,14 @@ loading six of a dashboard's requests. These are API clients, not browsers: a br
 | 8 | none | 11 times | all | 1.1 s | 268 MiB |
 | 25 | none | 13 times | all | 3.4 s | 270 MiB |
 
-The vault rested at 199-202 MiB; after the rule nothing was ended, the container never met its limit and never
+This vault ran no SFTP server and rested at 199-202 MiB; after the rule nothing was ended, the container never met its
+limit and never
 restarted, and no sign-in or request was answered busy. One at a time, a sign-in took about 0.14 s on that host; on a
 slower one a burst waits longer, and a sign-in that waited 10 seconds is answered busy: the sign-in page says so, and
 the person tries again.
 
-The same at 512 MiB, where four hashes run at once: 4, 8 and 25 people were all in within 0.7, 1.5 and 3.9 seconds,
-the vault's peak was 459, 461 and 464 MiB, and nothing met the limit. It was no faster than one at a time: one hash
-already uses several of the processor's cores.
+The same vault in 512 MiB, where four hashes then ran at once, had 4, 8 and 25 people in within 0.7, 1.5 and 3.9 seconds.
+It was no faster than one at a time: one hash already uses several of the processor's cores.
 
 **A request on the event loop never waits for a database connection.** Once, 25 people signing in at the same
 moment, their pages loading, kept a vault from answering for ten minutes: all of its 38 database connections were
@@ -720,6 +744,8 @@ encoder can shrink need far more than that at full size; a person in a room need
 
 ### Within 512 MiB
 
+The vault measured here ran no SFTP server: with one it does not fit in 336 MiB (Signing in, above).
+
 With the four containers held to 512 MiB together (`mem_limit`: vault 336, database 128, Redis 24, relay 24), ten
 two-person calls with sound and ten with cameras directly, five of each through the relay and a six-person camera call
 through the relay all ran, twice each, with no container killed or restarted. The four took 314 MB together at most.
@@ -772,7 +798,8 @@ host's cgroups and Docker).
 
 ## On the 500 MB target
 
-**Reached, and no longer dependent on file size — on either protocol.** A 500 MB deployment fits
+**Reached, and no longer dependent on file size — on either protocol.** With the vault's container at 336 MiB it is
+reached without the SFTP server only: with it the vault needs about 382 MiB to sign anyone in. A 500 MB deployment fits
 the stack at rest with room for several concurrent transfers, whatever the files weigh, and an idle
 SFTP handle costs one or two records rather than the file. Size the SFTP side by concurrent handles
 times two record-sizes, as above, and remember that nothing enforces either count. The default `MAX_FILE_SIZE_MB` of 1024 no

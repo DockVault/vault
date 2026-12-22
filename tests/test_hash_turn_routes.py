@@ -156,7 +156,7 @@ def test_a_burst_answered_busy_is_one_line_now_and_then_with_how_many_more(monke
 
 @pytest.mark.parametrize("mib, said", [
     (336, "1 at once for the 336 MiB this vault may use (POST"),
-    (240, "1 at once for the 240 MiB this vault may use, less than the about 270 MiB a vault needs to sign anyone "
+    (240, "1 at once for the 240 MiB this vault may use, less than the about 268 MiB a vault needs to sign anyone "
           "in (POST"),
 ])
 def test_the_busy_line_says_the_memory_and_when_it_is_less_than_a_sign_in_needs(mib, said, capsys):
