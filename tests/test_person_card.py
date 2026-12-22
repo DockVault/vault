@@ -8,6 +8,7 @@
 """
 import ast
 import itertools
+import re
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -17,13 +18,15 @@ import pytest
 import sqlalchemy as sa
 
 from _bare_api_env import set_bare_api_env
+from _route_walk import served_routes
 
 set_bare_api_env()
 
 from test_contacts import _befriend, _policy, town  # noqa: E402,F401
 from test_host_accounts import _insert, _person, _rows, _vault, world  # noqa: E402,F401
-from test_profile_photos import _as, _json, _photo  # noqa: E402
+from test_profile_photos import _as, _json, _photo, _send  # noqa: E402
 
+from app.api import api_server as api  # noqa: E402
 from app.core import config as config_module  # noqa: E402
 from app.core import contacts as C  # noqa: E402
 from app.core import deployment_profile as profile  # noqa: E402
@@ -147,8 +150,7 @@ def _bobs_vault(w):
 def _adas_vault(w, *, by_key=False):
     vault = _vault(w, w.ada, "ada's")
     if by_key:
-        _insert(w, "vault_member_keys", vault_id=vault, user_id=w.bob, encrypted_dek="x", ephemeral_public_key="x",
-                is_active=True)
+        _key(w, vault, w.bob)
     else:
         _member(w, vault, w.bob)
 
@@ -171,6 +173,19 @@ def _by_department(w):
     vault = _vault(w, w.cy, "cy's")
     _insert(w, "vault_group_access", vault_id=vault, group_id=_department(w, w.ada), permission="read")
     _written(w, vault, w.bob)
+
+
+def _key(w, vault, user, *, active=True):
+    _insert(w, "vault_member_keys", vault_id=vault, user_id=user, encrypted_dek="x", ephemeral_public_key="x",
+            is_active=active)
+
+
+def _the_vault_of_a_room_that_is_gone(w):
+    """A room's vault still names its people in its own rows after the room let them go: they are the room's."""
+    vault = _vault(w, w.bob, "a room's")
+    _member(w, vault, w.ada, manage=True)
+    _written(w, vault, w.bob)
+    _change(w, "vaults", {"id": vault}, room_id=_room(w, w.bob, state="erased"))
 
 
 WAYS = {
@@ -225,6 +240,9 @@ NEARLY = {
     "a request he took back": lambda w: _request(w, w.bob, w.ada, "withdrawn"),
     "another member of a vault she does not manage": _cys_vault,
     "a member of a vault that is gone": lambda w: _cys_vault(w, manager=True, wrote="added", active=False),
+    "a member of her vault whose key was taken back": lambda w: _key(w, _vault(w, w.ada, "ada's"), w.bob, active=False),
+    "the owner of a vault whose key was taken back": lambda w: _key(w, _vault(w, w.bob, "bob's"), w.ada, active=False),
+    "the vault of a room that is gone": _the_vault_of_a_room_that_is_gone,
     "a file in a vault she is not in": lambda w: _cys_vault(w, wrote="added", ada=False),
     "a share she only addressed to him": lambda w: _share(w, w.ada, addressed=[w.bob]),
     "a share he only addressed to her": lambda w: _share(w, w.bob, addressed=[w.ada]),
@@ -245,6 +263,30 @@ def test_there_is_no_card_of_whoever_is_named_to_her_nowhere(square, near):
     _policy(w, directory_discovery="off")
     NEARLY[near](w)
     assert _card(w, w.ada, w.bob) == REFUSED
+
+
+def test_a_file_that_has_expired_names_nobody(square, monkeypatch):
+    from app.core import file_expiry
+    monkeypatch.setattr(file_expiry, "enforcement_enabled", lambda: True)
+    w = square
+    _policy(w, directory_discovery="off")
+    vault = _vault(w, w.ada, "ada's")
+    _written(w, vault, w.bob, expires_at=datetime.utcnow() + timedelta(days=1))
+    assert _card(w, w.ada, w.bob)[0] == 200
+    _change(w, "files", {"vault_id": vault}, expires_at=datetime.utcnow() - timedelta(days=1))
+    assert _card(w, w.ada, w.bob) == REFUSED
+
+
+@pytest.mark.parametrize("default", ["contacts", "nobody"])
+def test_somebody_who_chose_nothing_is_under_the_vaults_own_default(square, default):
+    w = square
+    _policy(w, directory_discovery="prefix", default_findable_by=default)
+    _chat(w, w.ada, w.bob)
+    assert _shown(_card(w, w.ada, w.bob)) == set()
+    _befriend(w, w.ada, w.bob)
+    assert _shown(_card(w, w.ada, w.bob)) == (set(VALUES) if default == "contacts" else set())
+    _change(w, "users", {"id": w.bob}, findable_by="anyone")
+    assert _shown(_card(w, w.ada, w.bob)) == set(VALUES), "his own choice comes before the default"
 
 
 @pytest.mark.parametrize("off, way", [
@@ -639,6 +681,50 @@ def test_nothing_is_written_down_about_who_looked_at_whom(square):
     before = len(_rows(w, "audit_logs"))
     assert _card(w, w.ada, w.bob)[0] == 200 and _card(w, w.ada, w.dee)[0] == 200
     assert len(_rows(w, "audit_logs")) == before
+
+
+def _said_of_bob(w, viewer, places, **kw) -> tuple:
+    """Every GET route of the app, asked by ``viewer`` about bob, their vault, file, department, chat and room:
+    ({route: the details of bob in its answer}, how many answered)."""
+    held, answered = {}, 0
+    with _as(w, viewer, **kw):
+        for path in sorted({path for path, route in served_routes(api.app.routes)
+                            if "GET" in (getattr(route, "methods", None) or ())}):
+            url = re.sub(r"\{(\w+)[^}]*\}", lambda m: str(places.get(m.group(1), uuid.uuid4())), path)
+            for query in (b"", b"q=bob&search=bob&query=bob&username=bob"):
+                try:
+                    status, _headers, body = _send("GET", url, query=query)
+                except Exception:  # noqa: BLE001 -- a route this bare database cannot serve
+                    continue
+                answered += status == 200
+                text = body.decode("utf-8", "replace")
+                held.setdefault(path, set()).update(name for name in ("full_name", "phone") if VALUES[name] in text)
+    return {path: names for path, names in held.items() if names}, answered
+
+
+def test_no_other_answer_of_the_app_carries_a_full_name_or_a_number(square, monkeypatch):
+    """Ada meets bob in every way there is. Whatever she asks for, his full name and number come on the card alone, and
+    never to a temporary credential of hers or to somebody from outside. The administrator's sweep is the control."""
+    w = square
+    vault = _vault(w, w.ada, "ada's")
+    _member(w, vault, w.bob, manage=True)
+    _written(w, vault, w.bob, modified_by=w.bob)
+    _befriend(w, w.ada, w.bob)
+    _share(w, w.bob, w.ada)
+    _share(w, w.ada, w.bob)
+    places = {"user_id": w.bob, "person_id": w.bob, "vault_id": vault, "file_id": _rows(w, "files")[0]["id"],
+              "group_id": _department(w, w.ada, w.bob), "conversation_id": _chat(w, w.ada, w.bob),
+              "room_id": _room(w, w.ada, w.bob, w.eve, roles=("admin",))}
+    card = "/people/{user_id}/card"
+    found, answered = _said_of_bob(w, w.ada, places)
+    assert found == {card: {"full_name", "phone"}} and answered > 60
+    assert _said_of_bob(w, w.ada, places, temp=True)[0] == {}
+    assert _said_of_bob(w, w.eve, places)[0] == {}
+    own = _said_of_bob(w, w.bob, places)[0]
+    assert set(own) == {card, "/users/me"}
+    root = _said_of_bob(w, _root(w), places)[0]
+    assert {card, "/users", "/users/{user_id}"} <= set(root), root
+    assert set(root) <= {card, "/users", "/users/{user_id}", "/users/page"}, root
 
 
 def test_the_rule_has_one_door():
