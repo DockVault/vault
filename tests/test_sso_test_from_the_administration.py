@@ -94,6 +94,21 @@ def test_a_test_that_did_not_pass_comes_back_there_too(monkeypatch, place):
     assert status == 200 and body["tested"] is False and row.last_test["outcome"] != "ok"
 
 
+def test_a_reason_alone_comes_back_there_too(monkeypatch, place):
+    """What cannot wait under a code: an answer at another provider's address, and one that could not be kept."""
+    from app.core import sso_state
+    h, row = _harness(monkeypatch)
+    state = _started(h, row, place)
+    status, _, headers = _call(h.S, "GET", f"/auth/sso/{uuid.uuid4()}/callback?state={state}&code=c0de")
+    assert (status, headers["location"]) == (302, AT + "/#sso-error=provider_mix_up")
+    state = _started(h, row, place)
+
+    def lost(record, **more):
+        raise sso_state.Unavailable("the cache is away")
+    monkeypatch.setattr(sso_state, "store_handover", lost)
+    assert _callback(h, row, f"state={state}&error=access_denied")["location"] == AT + "/#sso-error=provider_error"
+
+
 def test_with_no_address_set_nothing_starts_and_the_page_is_told_what_to_set(monkeypatch, place):
     h, row = _harness(monkeypatch)
     place.address("")

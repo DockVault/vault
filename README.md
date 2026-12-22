@@ -368,7 +368,8 @@ its port, and `ALLOWED_HOSTS` already lists the vault's name. With `ADMIN_ALLOWE
 that list holds, and one the certificate names. A vault named by an IP address has a certificate for that address,
 which a tunnel cannot give a browser: give it a host name. `ADMIN_SURFACE_URL` (for example
 `https://vault.example.com:8001`) shows administrators a link to the administration in the web app, and
-`admin status` prints it.
+`admin status` prints it. A test sign-in of a single sign-on provider comes back to that address, so set it before
+you add one: a provider is turned on only after a test passed.
 
 **Who signs in there.** Administrators, those who hold a management grant (to view or to manage users), auditors
 whose right is in force, an auditor whose right is suspended, before its end, who may confirm it again, and the
@@ -1281,7 +1282,8 @@ one.
   Keycloak and Authentik, and takes any other OpenID Connect provider. Each provider's **Connection** page shows
   the addresses to give the provider's console: the redirect address
   `https://<address>/auth/sso/<provider id>/callback`, the back-channel logout address and the sign-out return
-  address. A provider is turned on only after a **Test sign-in** passed with its settings as they are now.
+  address. A provider is turned on only after a **Test sign-in** passed with its settings as they are now. Where the
+  administration runs on demand, that test needs `ADMIN_SURFACE_URL`.
 - **Who gets in.** By default only people who were invited or are already linked sign in through a provider.
   Making accounts at a first sign-in, or linking an existing account by its email, needs the provider to say who
   may sign in: a tenant, a domain, required groups, or the sign-up domain list when it is an allow-list. A link by

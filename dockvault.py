@@ -14774,7 +14774,8 @@ def build_parser():
                          "default)")
     sp.add_argument("--admin-surface-url", dest="admin_surface_url",
                     help="the address of the administration (https://admin.example.com), for the web app to show "
-                         "administrators a link to it")
+                         "administrators a link to it, and for a single sign-on provider's test sign-in to come "
+                         "back to where the administration runs on demand")
     sp.add_argument("--admin-allowed-networks", dest="admin_allowed_networks",
                     help="addresses and ranges the administration may be reached from, comma-separated "
                          "(192.0.2.0/24,2001:db8::/32); empty allows any. The client address is the one "

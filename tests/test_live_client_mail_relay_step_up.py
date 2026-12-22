@@ -86,7 +86,7 @@ class Server:
 
 def _client(monkeypatch, answer, *, signed_in=True):
     server = Server(answer)
-    monkeypatch.setattr(conftest.requests, "Session", server.session())
+    monkeypatch.setattr(conftest, "FreshAfterIdle", server.session())
     client = ApiClient("http://vault.test")
     if signed_in:
         client.login("ada", "ada-password")
