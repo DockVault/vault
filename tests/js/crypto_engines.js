@@ -87,6 +87,17 @@ window.check = async () => {
   out.member_opens_by_team = await lib.dekCheck(await lib.unwrapVaultDEK(teamDek.wrappedDEK,
     teamDek.ephemeralPublicKey, got.privateKey, { vaultId, dekEpoch: 1, teamMode: true }), vaultId, 1) === check;
 
+  // A private key with the sender's scalar and somebody else's public point: the team's, then the account's own. Some
+  // engines take it and give that point back, so it would pass for the key it is not.
+  const mixed = async (pem) => {
+    const form = new Uint8Array(await crypto.subtle.exportKey('pkcs8', (await lib.generateKeypair()).privateKey));
+    form.set(bytes(pem.replace(/-----[^-]+-----|\s/g, '')).subarray(-97), form.length - 97);
+    return form;
+  };
+  out.mixed_team_key = (await lib.compareTeamPrivateKeyToPublic(await mixed(teamPem), teamPem)) === true;
+  out.mixed_account_key = await lib.privateKeyMatchesRegisteredPublicKey(
+    '-----BEGIN PRIVATE KEY-----\n' + b64(await mixed(owner.pem)) + '\n-----END PRIVATE KEY-----', owner.pem);
+
   // The public point of a private scalar, which no engine gives. Each key goes in with another key's point beside
   // it, or with none, and comes out with its own.
   const hex = text => Uint8Array.from(text.match(/../g), pair => parseInt(pair, 16));

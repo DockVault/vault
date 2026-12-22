@@ -257,6 +257,8 @@ const CryptoProviders = (() => {
             kemOutputSha384: 'a0f8f398f5b5c216c5b6d350eb74c5d5a81de0dfac369482e58e811e2e5e5046'
                 + '892958e3a219f8ce774ed3933bee5843',
             shared: '8c028c6ea72a1c59408e2b15dd8fed8008517e861cd2329b159bda1919ea656c',
+            // Made for this file with OpenSSL's SHAKE256 and SHA3-256: the secret when bit 0 of the output is changed.
+            rejected: 'ecf232bd4e677e33c590f1f32f7adfef9e5fe5306c2ad5d51730ae9ec2e85491',
         }),
     });
 
@@ -325,8 +327,6 @@ const CryptoProviders = (() => {
 
     const octets = value => (ArrayBuffer.isView(value)
         ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value));
-    const unb64url = value => Uint8Array.from(
-        atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 
     // Every public point is checked here before the platform is given it: 0x04, then two whole coordinates below
     // the field's prime that satisfy the curve's equation. Not every engine checks this at import: one takes a
@@ -360,19 +360,6 @@ const CryptoProviders = (() => {
         checkPoint(curve, bytes.subarray(head.length));
     }
 
-    // The public half of a private key, as the platform writes it out: the point the key came with, which an
-    // engine may have taken from the key's encoding without a check.
-    function checkJwk(curve, jwk) {
-        const point = new Uint8Array(curve.point);
-        point[0] = 0x04;
-        [jwk.x, jwk.y].forEach((value, i) => {
-            const raw = unb64url(value);
-            if (raw.length > curve.coordinate) throw new TypeError('a coordinate is too long');
-            point.set(raw, 1 + (i + 1) * curve.coordinate - raw.length);
-        });
-        checkPoint(curve, point);
-    }
-
     function known(table, alg) {
         if (!Object.prototype.hasOwnProperty.call(table, alg)) throw new TypeError(`not implemented: ${alg}`);
         return table[alg];
@@ -383,6 +370,7 @@ const CryptoProviders = (() => {
     // or throws when the page has none.
     function webCrypto(subtle) {
         const library = () => ['WebCrypto', 'platform'];
+        const { pointOf } = scalars(subtle);
         const curveOf = suite => known(CURVES, kemAlgorithmOf(suite));
         const ecdh = suite => ({ name: 'ECDH', namedCurve: curveOf(suite).namedCurve });
 
@@ -421,13 +409,20 @@ const CryptoProviders = (() => {
             privateFromPkcs8: (suite, der, extractable, usages) =>
                 subtle().importKey('pkcs8', der, ecdh(suite), extractable, usages),
             privateToPkcs8: (suite, key) => subtle().exportKey('pkcs8', key),
-            // The platform cannot read a public key off a private one directly: the private key must
-            // be extractable, and its public half is carried over as a JWK.
+            // The point of the scalar, whatever point the platform keeps beside it: the private key must be
+            // extractable.
             async publicOfPrivate(suite, privateKey) {
-                const jwk = await subtle().exportKey('jwk', privateKey);
-                checkJwk(curveOf(suite), jwk);
-                return subtle().importKey(
-                    'jwk', { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, ecdh(suite), true, []);
+                const curve = curveOf(suite);
+                const der = new Uint8Array(await subtle().exportKey('pkcs8', privateKey));
+                let scalar = null;
+                try {
+                    scalar = scalarOfPkcs8(curve, der);
+                    if (!scalarInRange(scalar, hex(curve.order))) throw new TypeError('not a P-384 private key');
+                    return await kem.publicFromRaw(suite, await pointOf(curve, scalar));
+                } finally {
+                    der.fill(0);
+                    if (scalar) scalar.fill(0);
+                }
             },
             async selfTest() {
                 const k = KNOWN_ANSWERS.p384;
@@ -444,6 +439,16 @@ const CryptoProviders = (() => {
                 expect(same(await kem.decapsulate(suite, secret, peer), hex(k.shared)), 'P-384 shared secret');
                 const own = await kem.publicOfPrivate(suite, fromJwk);
                 expect(same(await kem.publicToRaw(suite, own), point), 'P-384 public point');
+                // The same scalar beside another key's point: an engine refuses it, or the scalar's point comes back.
+                let mixed = null;
+                try {
+                    mixed = await kem.privateFromPkcs8(suite,
+                        pkcs8Of(curveOf(suite), hex(k.scalar), hex(k.peerPoint)), true, ['deriveBits']);
+                } catch (error) {
+                    // Refused.
+                }
+                expect(!mixed || same(await kem.publicToRaw(suite, await kem.publicOfPrivate(suite, mixed)), point),
+                    'the public point of a P-384 scalar beside another');
                 const viaSpki = await kem.publicFromSpki(suite, await kem.publicToSpki(suite, own));
                 expect(same(await kem.publicToRaw(suite, viaSpki), point), 'P-384 SPKI round trip');
                 // What the uses rely on is this provider's own check, not the engine's: some engines have none.
@@ -694,6 +699,71 @@ const CryptoProviders = (() => {
         return [y, p - y].map(root => hex(root.toString(16).padStart(2 * curve.coordinate, '0')));
     }
 
+    // One P-384 private key's one PKCS#8 form: with its public point, and with no curve parameters.
+    const pkcs8Of = (curve, scalar, point) => concat(hex(curve.pkcs8), scalar, hex(curve.pkcs8Point), point);
+
+    // The public half of a P-384 private key, worked out from its scalar. Some engines take a private key with a point
+    // that is another key's and hand that point back, so nothing here asks the platform for it.
+    function scalars(subtle) {
+        const ecdh = curve => ({ name: 'ECDH', namedCurve: curve.namedCurve });
+
+        // A private key for the two steps below, from the scalar alone. One engine refuses a key without its public
+        // point; it takes the scalar beside another key's point, and uses the scalar. There the generator stands in
+        // for the point that is not known yet. Such a key does those two steps and leaves this function's caller
+        // with nothing: its public half is wrong, and the engine would hand that out.
+        async function scalarAlone(curve, scalar, algorithm, usage) {
+            const load = async (der) => {
+                try {
+                    return await subtle().importKey('pkcs8', der, algorithm, false, [usage]);
+                } finally {
+                    der.fill(0);
+                }
+            };
+            try {
+                return await load(concat(hex(curve.pkcs8Scalar), scalar));
+            } catch (error) {
+                return load(pkcs8Of(curve, scalar, hex(curve.generator)));
+            }
+        }
+
+        // The platform gives no public point for a scalar: engines differ on a private key without one, and some
+        // take a private key with a point that is another key's. So the point is worked out in steps they agree
+        // on. The scalar's exchange with the generator is the point's x; of the two points at x, the right one
+        // verifies a signature the scalar makes.
+        async function pointOf(curve, scalar) {
+            const ecdsa = { name: 'ECDSA', namedCurve: curve.namedCurve };
+            const signing = { name: 'ECDSA', hash: 'SHA-384' };
+            const message = ascii('which of two points');
+            const agreeing = await scalarAlone(curve, scalar, ecdh(curve), 'deriveBits');
+            const signer = await scalarAlone(curve, scalar, ecdsa, 'sign');
+            const generator = await subtle().importKey('raw', hex(curve.generator), ecdh(curve), false, []);
+            const x = new Uint8Array(await subtle().deriveBits(
+                { name: 'ECDH', public: generator }, agreeing, curve.bits));
+            const signature = await subtle().sign(signing, signer, message);
+            const verified = [];
+            for (const y of rootsAt(curve, x)) {
+                const point = concat([0x04], x, y);
+                const key = await subtle().importKey('raw', point, ecdsa, false, ['verify']);
+                if (await subtle().verify(signing, key, signature, message)) verified.push(point);
+            }
+            if (verified.length !== 1) throw new TypeError('no single point for this scalar');
+            return verified[0];
+        }
+
+        // A P-384 pair from its scalar alone. The platform's key always comes with the point worked out here.
+        async function pairOf(curve, scalar) {
+            const point = await pointOf(curve, scalar);
+            const der = pkcs8Of(curve, scalar, point);
+            try {
+                return { point, key: await subtle().importKey('pkcs8', der, ecdh(curve), false, ['deriveBits']) };
+            } finally {
+                der.fill(0);
+            }
+        }
+
+        return { pointOf, pairOf };
+    }
+
     // The private scalar inside a P-384 private key the platform wrote out as PKCS#8 (RFC 5958, RFC 5915). What
     // comes after the scalar differs from engine to engine, and is not read.
     function scalarOfPkcs8(curve, der) {
@@ -740,6 +810,7 @@ const CryptoProviders = (() => {
     // copy of a value stays somewhere in memory; no copy is kept on purpose.)
     function hybrid(subtle, pq) {
         const secrets = new WeakMap();
+        const { pointOf, pairOf } = scalars(subtle);
         let lib = null;
 
         const kemOf = suite => known(HYBRID_KEMS, kemAlgorithmOf(suite));
@@ -750,65 +821,11 @@ const CryptoProviders = (() => {
 
         function secretOf(key) {
             const secret = secrets.get(key);
-            if (!secret) throw new TypeError('not a hybrid private key of this page');
+            if (!secret) {
+                throw Object.assign(new TypeError('not a hybrid private key of this page'),
+                    { noSuchKey: true });
+            }
             return secret;
-        }
-
-        // A private key for the two steps below, from the scalar alone. One engine refuses a key without its public
-        // point; it takes the scalar beside another key's point, and uses the scalar. There the generator stands in
-        // for the point that is not known yet. Such a key does those two steps and leaves this function's caller
-        // with nothing: its public half is wrong, and the engine would hand that out.
-        async function scalarAlone(curve, scalar, algorithm, usage) {
-            const load = async (der) => {
-                try {
-                    return await subtle().importKey('pkcs8', der, algorithm, false, [usage]);
-                } finally {
-                    der.fill(0);
-                }
-            };
-            try {
-                return await load(concat(hex(curve.pkcs8Scalar), scalar));
-            } catch (error) {
-                return load(pkcs8Of(curve, scalar, hex(curve.generator)));
-            }
-        }
-
-        // The platform gives no public point for a scalar: engines differ on a private key without one, and some
-        // take a private key with a point that is another key's. So the point is worked out in steps they agree
-        // on. The scalar's exchange with the generator is the point's x; of the two points at x, the right one
-        // verifies a signature the scalar makes.
-        async function pointOf(curve, scalar) {
-            const ecdsa = { name: 'ECDSA', namedCurve: curve.namedCurve };
-            const signing = { name: 'ECDSA', hash: 'SHA-384' };
-            const message = ascii('which of two points');
-            const agreeing = await scalarAlone(curve, scalar, ecdh(curve), 'deriveBits');
-            const signer = await scalarAlone(curve, scalar, ecdsa, 'sign');
-            const generator = await subtle().importKey('raw', hex(curve.generator), ecdh(curve), false, []);
-            const x = new Uint8Array(await subtle().deriveBits(
-                { name: 'ECDH', public: generator }, agreeing, curve.bits));
-            const signature = await subtle().sign(signing, signer, message);
-            const verified = [];
-            for (const y of rootsAt(curve, x)) {
-                const point = concat([0x04], x, y);
-                const key = await subtle().importKey('raw', point, ecdsa, false, ['verify']);
-                if (await subtle().verify(signing, key, signature, message)) verified.push(point);
-            }
-            if (verified.length !== 1) throw new TypeError('no single point for this scalar');
-            return verified[0];
-        }
-
-        // One private key's one PKCS#8 form: with its public point, and with no curve parameters.
-        const pkcs8Of = (curve, scalar, point) => concat(hex(curve.pkcs8), scalar, hex(curve.pkcs8Point), point);
-
-        // A P-384 pair from its scalar alone. The platform's key always comes with the point worked out here.
-        async function pairOf(curve, scalar) {
-            const point = await pointOf(curve, scalar);
-            const der = pkcs8Of(curve, scalar, point);
-            try {
-                return { point, key: await subtle().importKey('pkcs8', der, ecdh(curve), false, ['deriveBits']) };
-            } finally {
-                der.fill(0);
-            }
         }
 
         async function agree(curve, privateKey, point) {
@@ -1018,7 +1035,7 @@ const CryptoProviders = (() => {
                     'the hybrid KEM receiving');
                 const changed = sent.kemOutput.slice();
                 changed[0] ^= 0x01;
-                expect(!same(await provider.decapsulate(suite, key, changed), hex(a.shared)),
+                expect(same(await provider.decapsulate(suite, key, changed), hex(a.rejected)),
                     'the hybrid KEM receiving a changed output');
                 provider.forget(suite, key);
             },

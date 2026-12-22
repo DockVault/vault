@@ -327,10 +327,11 @@ stored beside a seed.
 - The public point of a P-384 scalar is worked out in the page, in steps every engine takes alike, and no engine is
   recognised by its name.
 - The library is asked for when the key type is first used (`options.pq`). A library that does not arrive is
-  `CRYPTO_UNAVAILABLE @ provider.load` and is asked for again at the next use; one that arrives and answers
-  wrongly is dropped like any other provider. In the app its tag waits in a `<template>` of `static/index.html`,
-  integrity value included, and `static/js/app.js` runs a copy of that tag the first time (`pqLoader`): nobody
-  without a hybrid key downloads it. The package `@dockvault/crypto` holds the library, and there it is found
+  `CRYPTO_NOT_LOADED @ provider.load` for the client, never a statement about the browser, and is asked for again at
+  the next use; one that arrives and answers wrongly is dropped like any other provider. The loader's promise must
+  settle, because every use waits for it: the app gives the fetch 20 seconds. In the app its tag waits in a
+  `<template>` of `static/index.html`, integrity value included, and `static/js/app.js` runs a copy of that tag the
+  first time (`pqLoader`): nobody without a hybrid key downloads it. The package `@dockvault/crypto` holds the library, and there it is found
   without being passed.
 
 AES-256-GCM takes a 12-byte nonce, as on the server (`pyca-aesgcm` refuses any other length): `seal` and
@@ -358,10 +359,11 @@ random source stays the crypto module's own gate, and there is no hook to pass o
 **Points are checked by the provider.** Engines differ in what they check when a public key is imported:
 WebKit on Linux (26.5) imports a P-384 point that is not on the curve, or one whose x is not reduced, and agrees
 a key with it. An agreement with such a point can give away the private key used in it. So the provider checks
-every public point itself, before the platform is given it, in the three places one comes in: `publicFromRaw` (a
-wrap's one-time key), `publicFromSpki` (a person's, a team's or the server's public key) and `publicOfPrivate` (the
-public half a private key came with). A point is 97 bytes: `04`, then x and y below the field's prime, on the
-curve. The point at infinity, a compressed point and any other length are refused, and an SPKI key has the one
+every public point itself, before the platform is given it, in the two places one comes in: `publicFromRaw` (a
+wrap's one-time key) and `publicFromSpki` (a person's, a team's or the server's public key). The public half of a
+private key (`publicOfPrivate`) is worked out from its scalar: some engines take a private key whose point is another
+key's and hand that point back, which would let one key pass for another. A point is 97 bytes: `04`, then x and y
+below the field's prime, on the curve. The point at infinity, a compressed point and any other length are refused, and an SPKI key has the one
 encoding every client writes: the named curve and an uncompressed point. The platform is given a copy of the bytes
 that were checked. The arithmetic is BigInt, and works on public values only. Tests give a platform that accepts
 any point each of these forms and hold that it is asked to import none (`tests/test_crypto_providers_js.py`), and
@@ -370,7 +372,8 @@ every change (`.github/workflows/browser-engines.yml`).
 
 **Self-tests.** A family checks itself the first time it is used, against published answers:
 NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, the PKCS#8 and SPKI round
-trips, a point off the curve refused by the provider's own check, as raw bytes and as SPKI), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914 section 11's
+trips, the scalar's own point for a key that came with another's, a point off the curve refused by the
+provider's own check, as raw bytes and as SPKI), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914 section 11's
 two PBKDF2-HMAC-SHA256 vectors (the first, c = 1, as bytes and as a key; the second, c = 80,000, as bytes, so a
 platform that ignores the iteration count is caught), RFC 4231 Test Case 2, GCM Test Cases 14 and 16 (sealed,
 opened, a changed tag refused as an authentication failure; 16 with associated data, and refused when that
@@ -378,7 +381,7 @@ data is changed), RFC 3394 section 4.6 (wrapped, unwrapped, a changed wrap refus
 providers of the version-3 formats have Wycheproof's HKDF-SHA384 (as bytes and as a key), RFC 4231 Test Case 2
 with SHA-384, SHA-384 of "abc", and the first MLKEM1024-P384 vector of `draft-irtf-cfrg-concrete-hybrid-kems`: the
 seed's expansion, the public key, the KEM output and the shared secret, sent and opened, and another secret from a
-changed KEM output; before it, the public point of the CAVP scalar. The
+changed KEM output, and that one to its bytes; before it, the public point of the CAVP scalar. The
 80,000 iterations run once a page, the first time the family is used: tens of milliseconds, where unlocking an
 envelope runs 600,000 or more. These are the cases of the vector files of section 5,
 and a test holds `KNOWN_ANSWERS` to them. The checks generate no key and draw no randomness. A
@@ -427,8 +430,8 @@ and over forms the vectors do not hold; the same file runs in the browser engine
 `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every write of every use, let through or
 refused as its suites' statuses say, a refused one asking the platform for nothing; every known answer recomputed in
 Python, and equal to the server's copy where both hold one; every family passes on Node's WebCrypto, making no key and
-drawing nothing; twenty wrong platforms, each a Proxy that changes one answer of the real one, each losing its family
-and no other; a page without crypto; every use against the registry, and the table of uses that cannot be changed; a
+drawing nothing; thirty-two wrong platforms, each a Proxy that changes one answer of the real one, each losing its
+family and no other; a page without crypto; every use against the registry, and the table of uses that cannot be changed; a
 reserved suite, a doubled or missing component and no registry; the keys that come back; the methods each family must
 offer; the client reaching the platform only through the providers; every call in the client naming a known use or
 passing on the one it was given, every use named somewhere, and no suite name in the client. Given a file of

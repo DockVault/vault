@@ -77,7 +77,6 @@ const flip = buf => {
 // The generator of P-384 (FIPS 186-4, D.1.2.4), as a point.
 const GENERATOR = '04aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7'
     + '3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f';
-const b64url = bytes => Buffer.from(bytes).toString('base64url');
 
 function refusal(err) {
     if (err && err.code && err.operation) return `${err.code} @ ${err.operation}`;
@@ -115,7 +114,6 @@ function lying(change) {
 }
 
 const peer = hex(K.p384.peerPoint);
-const peerJwk = { x: b64url(peer.subarray(1, 49)), y: b64url(peer.subarray(49, 97)) };
 const named = params => (typeof params === 'string' ? params : params.name);
 const notSupported = () => {
     const err = new Error('not supported here');
@@ -202,8 +200,19 @@ const LIES = {
         change: { deriveBits: flipWhen('ECDH') } },
     'a private key gives another public key': {
         family: 'kem',
-        change: { exportKey: async (f, fmt, key) => (fmt === 'jwk'
-            ? Object.assign(await f(fmt, key), peerJwk) : f(fmt, key)) } },
+        change: { exportKey: async (f, fmt, key) => (fmt === 'pkcs8'
+            ? f(fmt, (await real.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits'])).privateKey)
+            : f(fmt, key)) } },
+    // Only the self-test's one key that has another key's point beside its scalar shows it.
+    "a private key beside another key's point is taken for a third": {
+        family: 'kem',
+        change: { importKey: async (f, fmt, data, ...rest) => {
+            const mixed = fmt === 'pkcs8' && toHex(data).endsWith(toHex(peer));
+            return f(fmt, mixed ? await real.exportKey('pkcs8', (await real.generateKey(
+                { name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits'])).privateKey) : data, ...rest);
+        } } },
+    'ECDSA verifies a signature under any key': {
+        family: 'kem', also: ['kem-hybrid'], change: { verify: async () => true } },
     'SPKI carries another key': {
         family: 'kem',
         change: { exportKey: async (f, fmt, key) => {
@@ -356,19 +365,27 @@ const BAD_POINTS = {
     'no bytes': new Uint8Array(0),
 };
 
+// A P-384 private key's PKCS#8 form without its public point.
+const pkcs8Alone = scalar => joined(
+    hex('304e020100301006072a8648ce3d020106052b81040022043730350201010430'), scalar).buffer;
+
 // An engine that takes any point, as some do: a point it would refuse becomes one it knows. No bad point may get
 // as far as the engine, so what it was asked to import is counted.
 async function points() {
     const imports = [];
     const alg = { name: 'ECDH', namedCurve: 'P-384' };
-    let jwkOf = null;
+    const exports = [];
+    let privateAs = null;
     const lax = new Proxy(real, {
         get(target, prop) {
             const value = target[prop];
             if (typeof value !== 'function') return value;
             if (prop === 'exportKey') {
-                return async (fmt, key) => (fmt === 'jwk' && jwkOf
-                    ? Object.assign(await real.exportKey(fmt, key), jwkOf) : real.exportKey(fmt, key));
+                return async (fmt, key) => {
+                    if (key.type !== 'private') return real.exportKey(fmt, key);
+                    exports.push(fmt);
+                    return privateAs || real.exportKey(fmt, key);
+                };
             }
             if (prop !== 'importKey') return value.bind(target);
             return (fmt, data, a, ...rest) => {
@@ -381,7 +398,7 @@ async function points() {
         },
     });
     const set = makeSet({ subtle: () => lax });
-    const out = { families: results(await set.report()), raw: {}, spki: {}, jwk: {}, good: {} };
+    const out = { families: results(await set.report()), raw: {}, spki: {}, good: {} };
     const kem = await set.kem('key').ready();
     const pair = await real.generateKey(alg, true, ['deriveBits']);
     const tried = async (fn) => {
@@ -395,10 +412,6 @@ async function points() {
         own[1] = 0x15 + point.length;
         own[21] = point.length + 1;
         out.spki[name] = await tried(() => kem.publicFromSpki(joined(point.length === 97 ? SPKI_HEAD : own, point)));
-        if (point.length !== 97 || point[0] !== 4) continue;
-        jwkOf = { x: b64url(point.subarray(1, 49)), y: b64url(point.subarray(49, 97)) };
-        out.jwk[name] = await tried(() => kem.publicOfPrivate(pair.privateKey));
-        jwkOf = null;
     }
     // A good point under another head: another curve's name, and a bit string said to have an unused bit.
     for (const [name, at] of [['named as another curve', 19], ['with an unused bit', 22]]) {
@@ -412,7 +425,42 @@ async function points() {
     out.good.raw_as_a_buffer = await tried(() => kem.publicFromRaw(peer.slice().buffer));
     out.good.raw_inside_a_buffer = await tried(() => kem.publicFromRaw(joined([9, 9], peer, [9]).subarray(2, 99)));
     out.good.spki = await tried(() => kem.publicFromSpki(joined(SPKI_HEAD, peer)));
-    out.good.jwk = await tried(() => kem.publicOfPrivate(pair.privateKey));
+    // The public half of a private key is the point of its scalar. The engine hands the key out with another key's
+    // point, with one off the curve, and with none; what comes back is the scalar's point each time.
+    const own = toHex(await real.exportKey('raw', pair.publicKey));
+    const whole = new Uint8Array(await real.exportKey('pkcs8', pair.privateKey));
+    const at = toHex(whole).indexOf(own) / 2;
+    const beside = (point) => { const der = whole.slice(); der.set(point, at); return der.buffer; };
+    out.half = {};
+    exports.length = 0;
+    // The copies of the scalar the module makes for itself, which nothing else shows.
+    const { slice } = Uint8Array.prototype;
+    const scalars = [];
+    for (const [name, der] of [['its own point', null], ["another key's point", beside(peer)],
+        ['a point off the curve', beside(new Uint8Array(flip(peer)))], ['no point', pkcs8Alone(whole.slice(35, 83))]]) {
+        privateAs = der;
+        out.half[name] = await tried(async () => {
+            Uint8Array.prototype.slice = function kept(...args) {
+                const part = slice.apply(this, args);
+                if (part.length === 48) scalars.push(part);
+                return part;
+            };
+            let half;
+            try {
+                half = await kem.publicOfPrivate(pair.privateKey);
+            } finally {
+                Uint8Array.prototype.slice = slice;
+            }
+            if (toHex(await kem.publicToRaw(half)) !== own) throw new Error('other');
+        });
+    }
+    out.scalars = [scalars.length > 0, scalars.filter(raw => raw.some(byte => byte)).length];
+    out.exports = Array.from(new Set(exports));
+    // What the platform wrote is wiped, and a key whose scalar is no scalar of the curve is refused.
+    out.wiped = toHex(privateAs) === '00'.repeat(privateAs.byteLength);
+    privateAs = pkcs8Alone(new Uint8Array(48).fill(255));
+    out.half['a scalar that is too large'] = await tried(() => kem.publicOfPrivate(pair.privateKey));
+    privateAs = null;
     // The platform writes the one form the check takes.
     out.head = toHex((await real.exportKey('spki', pair.publicKey)).slice(0, 23)) === toHex(SPKI_HEAD);
     return out;

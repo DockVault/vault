@@ -62,6 +62,8 @@ EXPECTED = {
     "one_time_point_off_the_curve": "WRAP_INVALID",
     "team_key_is_the_teams": True,
     "member_opens_by_team": True,
+    "mixed_team_key": False,
+    "mixed_account_key": False,
     "points": {name: _point(int(scalar, 16)) for name, scalar in _scalars().items()},
     "hybrid": {"lengths": [1665, 1665, 32], "opened": True, "by_another": False, "key_from_its_seed": True},
     "version_3": answers(),

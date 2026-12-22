@@ -27,6 +27,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 
 import crypto_kat_vectors as vectors
 from app.core import crypto_suites
@@ -84,6 +85,21 @@ def _text(case: dict, name: str) -> str:
 def _sha384(case: dict, name: str) -> str:
     """What the browser's module keeps of a value of 1,665 bytes: its SHA-384."""
     return hashlib.sha384(_b(case, name)).hexdigest()
+
+
+def _rejected(case: dict) -> str:
+    """The hybrid secret of the case's KEM output with bit 0 of its first byte changed. ML-KEM answers a changed
+    ciphertext with a secret of its own, SHAKE256 of the key's z and the ciphertext (FIPS 203, algorithm 18), and the
+    draft's combiner takes that one as it takes the right one."""
+    changed = bytearray(_b(case, "kem_output"))
+    changed[0] ^= 0x01
+    ciphertext, one_time_point = bytes(changed[:-97]), bytes(changed[-97:])
+    z = hashlib.shake_256(_b(case, "seed")).digest(64)[32:]
+    kem_secret = hashlib.shake_256(z + ciphertext).digest(32)
+    scalar = ec.derive_private_key(int(case["expanded_scalar"], 16), ec.SECP384R1())
+    agreed = scalar.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), one_time_point))
+    own_point = _b(case, "public_key")[-97:]
+    return hashlib.sha3_256(kem_secret + agreed + one_time_point + own_point + b"MLKEM1024-P384").hexdigest()
 
 
 # Each answer the server's providers embed, and the value of its file's case it must equal.
@@ -166,6 +182,7 @@ BROWSER = {
     ("mlkem1024P384", "oneTimeScalar"): (HYBRID, lambda c: c["randomness"][64:]),
     ("mlkem1024P384", "kemOutputSha384"): (HYBRID, lambda c: _sha384(c, "kem_output")),
     ("mlkem1024P384", "shared"): (HYBRID, lambda c: c["shared_secret"]),
+    ("mlkem1024P384", "rejected"): (HYBRID, _rejected),
 }
 
 

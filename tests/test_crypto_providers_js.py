@@ -187,6 +187,8 @@ def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
     "PBKDF2 gives another key",
     "ECDH gives another secret",
     "a private key gives another public key",
+    "a private key beside another key's point is taken for a third",
+    "ECDSA verifies a signature under any key",
     "SPKI carries another key",
     "AES-GCM seals to other bytes",
     "AES-GCM opens a changed tag",
@@ -216,6 +218,7 @@ def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(see
     # The hybrid key type agrees by the platform's ECDH and hashes by its SHA-384, and HKDF has a provider for each
     # hash, so an answer that is wrong in what they share stops each of them.
     also = {"SHA-384 gives another hash": ["kem-hybrid"], "ECDH gives another secret": ["kem-hybrid"],
+            "ECDSA verifies a signature under any key": ["kem-hybrid"],
             "HKDF is not there": ["kdf-sha384"]}.get(lie, [])
     assert result["also"] == also
     assert result["families"] == {f: ("failed" if f in (family, *also) else "passed") for f in PLACES}
@@ -226,27 +229,43 @@ def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(see
 
 def test_every_family_has_a_wrong_answer_its_self_test_catches(seen):
     assert {result["family"] for result in seen["lies"].values()} == set(PLACES)
-    assert len(seen["lies"]) == 30
+    assert len(seen["lies"]) == 32
 
 
 def test_no_point_off_the_curve_reaches_the_platform_in_any_form(seen):
     """One engine takes a point that is not on the curve and agrees a key with it, so the provider checks every point
     itself. The engine here takes any point: the family still passes, and it is never asked to import a bad one.
 
-    (mutation: drop checkPoint from publicFromRaw, checkSpki from publicFromSpki or checkJwk from publicOfPrivate;
+    (mutation: drop checkPoint from publicFromRaw, or checkSpki from publicFromSpki;
     drop the bound on x or on y, the equation, the length, the first byte or the SPKI head's comparison -> red.)
     """
     p = seen["points"]
     assert p["families"] == {f: "passed" for f in PLACES}
-    assert (len(p["raw"]), len(p["spki"]), len(p["jwk"])) == (12, 14, 5)
-    for form in ("raw", "spki", "jwk"):
+    assert (len(p["raw"]), len(p["spki"])) == (12, 14)
+    for form in ("raw", "spki"):
         for name, seen_here in p[form].items():
             assert seen_here["answer"].startswith("uncoded TypeError"), (form, name, seen_here)
             assert seen_here["imports"] == 0, (form, name)
     assert set(p["good"]) == {"raw", "raw_as_a_buffer", "raw_inside_a_buffer", "raw_with_x_of_zero",
-                              "raw_with_y_of_one", "spki", "jwk"}
+                              "raw_with_y_of_one", "spki"}
     assert all(g == {"answer": "accepted", "imports": 1} for g in p["good"].values()), p["good"]
     assert p["head"] is True
+
+
+def test_the_public_half_of_a_private_key_is_the_point_of_its_scalar(seen):
+    """Some engines take a private key whose point is another key's, and hand that point back. A key made so would
+    pass every comparison with the public key it claims, and open and sign as another.
+
+    (mutation: read the point out of the platform's own encoding of the key; keep the bytes the platform wrote, or the
+    scalar; drop the scalar's range -> red.)
+    """
+    p = seen["points"]
+    half = {name: case["answer"] for name, case in p["half"].items()}
+    assert half.pop("a scalar that is too large") == "uncoded TypeError: not a P-384 private key"
+    assert set(half) == {"its own point", "another key's point", "a point off the curve", "no point"}
+    assert set(half.values()) == {"accepted"}, half
+    assert p["exports"] == ["pkcs8"] and p["wiped"] is True
+    assert p["scalars"] == [True, 0]                        # copies of the scalar were seen, and none is left
 
 
 def test_any_refusal_of_a_changed_ciphertext_passes_the_aead_self_test_and_an_opening_fails_it(seen):
