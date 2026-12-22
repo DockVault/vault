@@ -30,7 +30,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # Your account's two-factor section, as shipped; a name that is not in app.js is left out (and its test fails on what
 # the page does, not on a missing name).
 _SHIPPED = ("_el", "authHeaders", "_sfError", "_sfQrLargerPutAway", "_sfQrLarger", "renderAccount2FA",
-            "account2FASetup", "_account2FAPasskeys", "account2FADisable", "account2FAChange",
+            "account2FASetup", "_account2FAPasskeys", "_accountFactorsChanged", "account2FADisable", "account2FAChange",
             "account2FARegenerate", "renderEnrollmentWizard", "_signInFetch")
 
 
@@ -295,6 +295,37 @@ out({ seen, deleted: asked.filter((a) => a.method === 'DELETE').length });
 ENROLL_URL = "/users/me/second-factor/totp/enroll"
 CONFIRM_URL = "/users/me/second-factor/totp/confirm"
 ACK_URL = "/users/me/second-factor/recovery/acknowledge"
+
+
+def test_the_passkeys_are_drawn_again_when_an_authenticator_app_came_or_went():
+    """Whether a passkey may be removed hangs on the app: with it set up, the last passkey may go; with it turned off,
+    the last one must stay. A list drawn before says the opposite, until the account is opened again."""
+    out = page_node("""
+let drawn = 0;
+global.renderAccountPasskeys = () => { drawn++; };
+answers['GET /users/me/second-factor'] = STATE({ passkeys: 1 });
+let complete = null;
+renderEnrollmentWizard = (box, given) => { complete = given.onComplete; };
+await renderAccount2FA();
+button('Add an authenticator app').click();
+document.getElementById('us-2fa-cur-pw').value = 'pw';
+button('Continue').click();
+const before = drawn;
+answers['GET /users/me/second-factor'] = STATE({ enrolled: true, method: 'totp', status: 'active', passkeys: 1 });
+complete();
+await tick();
+const added = drawn;
+const saysOn = said()[0];
+answers['DELETE /users/me/second-factor'] = {};
+confirmAnswer = true;
+await account2FADisable(document.createElement('div'), STATE({ enrolled: true, passkeys: 1 }));
+const removed = drawn;
+answers['DELETE /users/me/second-factor'] = new Error('refused');
+await account2FADisable(document.createElement('div'), STATE({ enrolled: true, passkeys: 1 }));
+out({ before, added, removed, refused: drawn, saysOn });
+""")
+    assert (out["before"], out["added"], out["removed"], out["refused"]) == (0, 1, 2, 2), out
+    assert "is on" in out["saysOn"], out
 
 
 def test_an_account_that_holds_a_passkey_adds_an_authenticator_app_after_its_second_factor_each_time_asked():

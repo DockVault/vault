@@ -9933,6 +9933,12 @@ async function renderAccount2FA() {
     }
 }
 
+// An authenticator app came or went: a passkey that had to stay may go now, or one that could go is the last factor.
+function _accountFactorsChanged() {
+    renderAccount2FA();
+    renderAccountPasskeys();
+}
+
 function account2FASetup(body) {
     body.replaceChildren();
     body.appendChild(_el('h4', 'text-sm font-bold mb-xs', 'Set up two-factor authentication'));
@@ -9949,7 +9955,7 @@ function account2FASetup(body) {
     function go() {
         if (!pw.value) { _sfError(err, 'Enter your current password.'); return; }
         const wiz = _el('div'); body.replaceChildren(wiz);
-        renderEnrollmentWizard(wiz, { token: authToken, password: pw.value, onComplete: renderAccount2FA });
+        renderEnrollmentWizard(wiz, { token: authToken, password: pw.value, onComplete: _accountFactorsChanged });
     }
     cont.addEventListener('click', go);
     pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
@@ -9981,7 +9987,7 @@ async function account2FADisable(msg, st) {
     msg.replaceChildren();
     try {
         await apiRequest('/users/me/second-factor', { method: 'DELETE' });
-        renderAccount2FA();
+        _accountFactorsChanged();
     } catch (e) {
         msg.replaceChildren(_el('div', 'alert alert-error', (e && e.message) || 'Could not turn off two-factor.'));
     }
