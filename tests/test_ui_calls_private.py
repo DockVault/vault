@@ -484,15 +484,31 @@ def test_a_message_that_is_lost_or_comes_twice_leaves_nobody_in_silence(people, 
         done.append(event)
         return [] if how == "lost" else [event, event]
     (b if kind == "offer" else a).vault.change = change
-    people.call(a, b, "video", "accept-video")
-    ended, took, words = _both_or_neither(people, a, b, 40)
-    print(kind, how, ended, round(took, 1), a.signs(), b.signs(), words)
-    assert done
-    if how == "lost" and ended == "over":
+    # A message that comes twice meets the first one at another moment each time.
+    for more in range(1 if how == "lost" else 3):
+        if more:
+            a.page.locator('.call-btn[data-key="leave"]').click()
+            for one in (a, b):
+                one.page.wait_for_function("() => !window.Calls.inCall()", timeout=15000)
+            a.page.wait_for_timeout(1500)
+            done.clear()
+        since = time.time()
+        people.call(a, b, "video", "accept-video")
+        ended, took, words = _both_or_neither(people, a, b, 40)
+        print(kind, how, ended, round(took, 1), a.signs(), b.signs(), words)
+        assert done
+        if ended == "over":
+            break
+    # That the call was answered the vault says again when it is asked, so there the call comes up all the same.
+    if how == "lost" and kind != "answered" and ended == "over":
         # Never silence on one side: both are told, at the same time.
         assert all("could not be connected" in one or "not connected" in one for one in words), words
         return
     assert ended == "up"
+    # And once: a second number would be a second connection.
+    numbers = {e["signal"].get("gen") for at, e in b.vault.told
+               if at > since and (e.get("signal") or {}).get("type") == "offer"}
+    assert len(numbers) == 1, numbers
     # It lasts: a second connection that comes up late must not take the first one's place in silence.
     a.page.wait_for_timeout(6000)
     cw.hears(a, b, seconds=5)
@@ -716,15 +732,16 @@ def test_a_break_in_the_line_and_back(people, cable, seconds):
     cw.hears(a, b, seconds=5)
 
 
-# ---- A worker that is slow once -------------------------------------------------------------------------------------
+# ---- A worker that is slow at first ---------------------------------------------------------------------------------
 
-SLOW_ONCE = """{
+# From the secret on it takes three seconds to answer about a line, longer than the page waits; after four it is quick.
+SLOW_AT_FIRST = """{
     const say = self.postMessage.bind(self), late = new Set();
-    let done = false;
+    let from = 0;
     self.addEventListener('message', ({ data }) => {
-        if (done || data.op !== 'stream' || data.side !== 'send' || data.media !== '%s' || data.source === null) return;
-        done = true;
-        late.add(data.id);
+        if (data.op === 'secret') from = from || Date.now();
+        if (data.op !== 'stream' || data.side !== 'send' || data.media !== '%s') return;
+        if (from && Date.now() - from < 4000) late.add(data.id);
     });
     self.postMessage = (what, ...more) => {
         if (late.delete(what && what.id)) setTimeout(() => say(what, ...more), 3000);
@@ -735,9 +752,9 @@ SLOW_ONCE = """{
 
 
 @pytest.mark.parametrize("media", ["audio", "video"])
-def test_one_late_answer_of_the_worker_leaves_nobody_unheard_or_unseen(people, media):
+def test_late_answers_of_the_worker_leave_nobody_unheard_or_unseen(people, media):
     whole = (Path(__file__).resolve().parents[1] / "static/js/call_frames.worker.js").read_text(encoding="utf-8")
-    a, b = people.open("ada", worker=SLOW_ONCE % media + whole), people.open("bob")
+    a, b = people.open("ada", worker=SLOW_AT_FIRST % media + whole), people.open("bob")
     people.call(a, b, "video", "accept-video")
     began = time.time()
     cw.hears(a, b, seconds=20)
