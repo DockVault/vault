@@ -411,7 +411,11 @@ administrator opens and an export of the log. Opened where that did not fit, it 
 server the vault's web server was ended and the container restarted, and in 512 MiB with it the administration was
 ended at its first sign-in. So `admin start` first looks whether 248 MiB are free, for up to ten seconds, and starts
 nothing if they are not; `--anyway` starts it all the same. In practice it needs a container of about 460 MiB, and of
-about 570 MiB with the SFTP server.
+about 570 MiB with the SFTP server. Where it can be opened and the container has less, the start's line says so: `...
+512 MiB this vault may use, less than the about 566 MiB it needs with the administration on demand open`.
+
+It also takes turns away, since its memory is set aside also while it is closed. With the SFTP server and the
+administration on demand a vault of 1 GiB checks six passwords at once, not eight; eight again from 1102 MiB.
 
 **Up to 0.40.0 the SFTP server was not counted.** 256 MiB were set aside for the vault at rest, whatever ran in its
 container, and 512 MiB gave four hashes at once. With the SFTP server the vault rests at 315 to 322 MiB, so four hashes
@@ -423,11 +427,13 @@ did not fit. Measured on two processor cores, no swap, each person trying again 
 | 4 people at once | 1 to 2, 10 to 20 s | none, 0.4 s | 383 MiB |
 | 25 people at once | 6 to 8, 67 to 91 s | none, 2.5 to 4.1 s | 384 MiB |
 
-0.41.0 was also measured in less, with the SFTP server: at 384 and at 448 MiB, 25 people at once were all in within 2.7
-seconds and nothing was restarted. In 4 GiB it is as fast as before (25 people in 3.2 and 3.0 seconds). What it does not
-yet do is count everything at once: in 512 MiB with the SFTP server, twelve large transfers, eight previews and 25
-people signing in at the same moment went through in two runs of three, with a peak of 502 MiB, and restarted the vault
-once in the third.
+0.41.0 was also measured in less, with the SFTP server: at 384 and at 448 MiB, 25 people at once were all in within
+2.7 seconds and nothing was restarted. **384 MiB leaves nothing beside a password check, though**: with logos sent
+while 25 people signed in, or some minutes after many long notes were stored, such a vault was restarted in some of
+the runs. At 448 MiB nothing of that kind was, so give a vault with the SFTP server that much or more. In 4 GiB it is
+as fast as before (25 people in 3.2 and 3.0 seconds). What it does not yet do is count everything at once: in 512 MiB
+with the SFTP server, twelve large transfers, eight previews and 25 people signing in at the same moment went through
+in two runs of three, with a peak of 502 MiB, and restarted the vault once in the third.
 
 Every place the vault hashes or checks a password takes a turn (`app/core/hash_slots.py`): sign-ins on the web and
 over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, a file's own password,
@@ -601,39 +607,72 @@ ceiling alone.
 only: four files of 60 MB sent at the same moment to a vault limited to 512 MiB, its SFTP server beside it, restarted it
 six times in a minute, and none was stored. Now each takes a place before its body is read:
 
-- Together they take at most what the vault has beyond itself at rest, 28 MiB that it grows by as it works, and its
-  password hashes (Signing in, above), and a place is given only while that much memory, and one hash's more, is free
-  at that moment. So in 512 MiB with the SFTP server one 60 MB file is received at a time, in 1 GiB two, in 4 GiB
-  about forty.
+- Files over 8 MiB take together at most what the vault has beyond itself at rest, 28 MiB that it grows by as it
+  works, and its password hashes (Signing in, above), and one gets its place only while that much memory, and one
+  hash's more, is free at that moment. So in 512 MiB with the SFTP server one 60 MB file is received at a time, in 1
+  GiB two, in 4 GiB about forty.
+- What a request takes beside its body is counted as it was measured, by its size and kind: for a file 2 MiB and two
+  and a half times its body, at most 16 MiB; for an email image, which goes into the database in one piece, ten times
+  its body; for a long text, which is parsed whole, five times.
+- **Small ones do not wait for large ones.** A body of up to 8 MiB stands in a line of its own, and one that takes at
+  most 8 MiB in all (a logo) needs no more than its own room. In 384 MiB with the SFTP server a logo of 100 KB was
+  stored in 0.1 seconds, and beside a file on its way in at most 0.7. In a vault that small a larger one, up to 8 MiB,
+  goes in after a second in which nobody signs in, since a password check and such a file do not both fit there. Once a
+  large file has waited five seconds, an account that had a turn since then holds its next small ones back, so that a
+  stream of them does not keep the file out.
 - One that does not fit yet waits, its body unread, at most 20 seconds. The next is the one whose account holds no
   place, or held one the longest ago, so nobody keeps the others out by sending file after file. After the wait it is
   answered `503` with `Retry-After: 5`: "The server has no room for another file sent this way right now. Nothing was
-  stored. Try again in a few seconds." At most 64 wait, 16 of one account; one more is answered so at once. One that
-  would be alone is let in at the end of its wait if it fits without the hash's share.
+  stored. Try again in a few seconds." At most 64 wait in a line, 16 of one account; one more is answered so at once.
+- One that would not fit with nothing else there stands behind the others. At the end of its wait it is answered `413`
+  with the size that would fit at that moment, or `503` while something here still takes memory.
+- A large one that would be alone is let in at the end of its wait without the hash's share, if 32 MiB stay free
+  beside it. It does not where the vault holds more than usual, for example while the administration on demand is
+  open: in 544 MiB with it and the SFTP server, files of 34 and 36 MB were stored and files of 50 to 60 MB were told a
+  limit, mostly 34 to 36 MiB. In 30 such requests nothing was restarted.
 - One that can never fit is refused at once with `413`, the limit and the reason: "This server's memory has room for no
-  more in one request." That limit is below the cap on a small server alone: 22 MiB in 448 MiB with the SFTP server, 24
-  MiB in 336 MiB without it. It is never below 8 MiB.
-- A request that declares no length counts as the largest it may be, and is cut there.
+  more in one request." That limit is below the cap on a small server alone:
+
+  | The vault's container | Largest file in one request |
+  |---|---|
+  | 384 MiB, with the SFTP server | 8 MiB |
+  | 448 MiB, with the SFTP server | 22 MiB |
+  | 336 MiB, without it | 24 MiB |
+
+  It is never below 8 MiB. Larger files go in parts, with the resumable uploader (`POST /vaults/{vault_id}/uploads`),
+  as the web page and the desktop app send every file; over SFTP; or through an upload link. None of these has this
+  limit.
+- **Long texts take a place too**: a note, an email template or any other body over 1 MiB that is read whole. 24 notes
+  of 7.4 MB at once restarted a vault of 512 MiB with the SFTP server before; now they wait their turn, 16 of one
+  account at most.
+- A file that declares no length counts as the largest it may be. Where that does not fit it gets the room there is at
+  the end of its wait, and is cut there. A text without a length takes its place once more than 1 MiB of it came.
+- **A body of which nothing came for 60 seconds is answered `408` and makes room, whoever waits, also nobody.** Its
+  sender may be gone without a word (a laptop put to sleep, a line cut), and would keep its own account out.
 - While somebody else waits, a body that comes slower than 64 KiB a second over its last ten seconds, once it has had
-  30 seconds, is answered `408` and makes room. With nobody else waiting it may take its time. The figure is low on
-  purpose: a home line often sends 1 Mbit/s, about 120 KiB a second, and such a person must not lose their upload
-  because somebody else came. The price: where there is room for one such file at a time, a slow sender can hold that
-  room for up to 17 minutes, and others who send whole files are told meanwhile that the server is busy. The web page,
-  resumable uploads and upload links are not affected. Give the vault more memory if you see this often.
+  30 seconds, is answered `408` and makes room. Somebody who had a turn after the slow one's last does not end it: two
+  people on slow lines who try again at once would end each other in turn, and neither would store anything. While
+  anybody waits, no body takes longer than its length needs at that speed, and 30 seconds. With nobody waiting it may
+  take its time. Only the seconds in which the server waits for the sender count, not those in which it is busy
+  itself. The figure is low on purpose: a home line often sends 1 Mbit/s, about 120 KiB a second, and such a person
+  must not lose their upload because somebody else came. The price: where there is room for one such file at a time, a
+  slow sender can hold that room for up to 17 minutes, and others who send whole files are told meanwhile that the
+  server is busy. The web page, resumable uploads and upload links are not affected. Give the vault more memory if you
+  see this often.
 - Files that come over SFTP with streaming turned off (`SFTP_STREAMING_UPLOAD=false`, not the default) are not counted
   here: they take up to `SFTP_STAGING_TMPFS_MB` of the same memory.
 
-Where `/tmp` is not in memory, or the memory cannot be read, nothing is held back. The files are never written to the
-server's disk to save memory: they come unencrypted.
+Where the memory cannot be read nothing is held back, and where `/tmp` is not in memory no file is; long texts are.
+The files are never written to the server's disk to save memory: they come unencrypted.
 
 Measured in 512 MiB with the SFTP server on two cores, on a computer that was busy with other work too: four files of 60
 MB at once were all stored within 4 to 11 seconds, twelve within 11 to 30 seconds, and four with 25 people signing in
 at the same moment within 5 to 12 seconds, everybody in within 3 to 6. Nothing was restarted, and the vault's peak was
 467 MiB. In 4 GiB the same four and twelve took as long as before.
 
-The other two forms the framework writes to `/tmp`, a brand's logo and an email image, take places the same way. A file
-sent to an upload link with `curl` does not go through `/tmp`: it is read as it arrives and stored in pieces. Four files
-of 300 MB at once through one link took the same vault to 355 MiB.
+The other two forms the framework writes to `/tmp`, a brand's logo and an email image, take places among the small
+ones. A file sent to an upload link with `curl` does not go through `/tmp`: it is read as it arrives and stored in
+pieces. Four files of 300 MB at once through one link took the same vault to 355 MiB.
 
 ## WebSocket messages
 
