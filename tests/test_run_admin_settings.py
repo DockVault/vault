@@ -37,6 +37,7 @@ from app.core import models as m  # noqa: E402
 pytestmark = pytest.mark.unit
 
 REFUSED = (403, {"detail": run_admins.NO_SETTINGS})
+REFUSED_ELSE = (403, {"detail": run_admins.NO_THIS_SETTING})
 STEP_UP = (418, {"detail": "a step-up is asked for"})
 
 
@@ -91,7 +92,15 @@ STORED = {
     "company_url": "https://elsewhere.example", "website_url": "https://elsewhere.example",
     "docs_url": "https://elsewhere.example", "privacy_policy_url": "https://elsewhere.example",
     "recording_notice_legal_basis": "consent", "recording_notice_contact": "a@example.com",
+    "app_name": "Sign in at elsewhere.example", "app_full_name": "Elsewhere", "app_tagline": "elsewhere.example",
+    "app_description": "elsewhere.example", "company_name": "Elsewhere", "copyright_holder": "Elsewhere",
 }
+
+
+def _refusal(*keys):
+    """What a request that names these settings is answered: the sentence about signing in and where mail leads as soon
+    as one of them has to do with either, else the one that says only that it cannot change this."""
+    return REFUSED if run_admins.SIGN_IN_AND_LINKS.intersection(keys) else REFUSED_ELSE
 
 
 def _changes(t):
@@ -123,11 +132,12 @@ def _changes(t):
 
 
 def test_each_change_is_refused_before_a_step_up_and_recorded_without_its_value(settings):
-    """Every setting that decides who can sign in or where a message goes, through every route that saves one: the
-    sentence, nothing saved, and one row that names the setting and holds no value."""
+    """Every setting that decides who can sign in or where a message goes, or that is kept from it for another reason,
+    through every route that saves one: the sentence, nothing saved, and one row that names the setting and holds no
+    value."""
     before, changes = settings.stored(), _changes(settings)
     for key, method, path, body in changes:
-        assert _call(settings.w, settings.temporary, method, path, body) == REFUSED, (method, path, body)
+        assert _call(settings.w, settings.temporary, method, path, body) == _refusal(key), (method, path, body)
         assert settings.tries()[-1] == (settings.temporary, "failure", {"kind": "settings", "keys": [key]}), (key, path)
     assert settings.stored() == before
     assert len(settings.tries()) == len(changes)
@@ -142,7 +152,7 @@ def test_an_account_of_its_own_and_a_standard_deployment_go_ahead(settings):
     def goes_on(actor):
         for _key, method, path, body in _changes(settings):
             answer = _call(settings.w, actor, method, path, body)
-            assert answer != REFUSED, (method, path, body)
+            assert answer not in (REFUSED, REFUSED_ELSE), (method, path, body)
             if path != "/settings" and not path.startswith("/email/"):
                 assert answer == STEP_UP or answer[0] in (400, 404, 409), (method, path, answer)
     goes_on(settings.root)
@@ -160,7 +170,8 @@ def test_what_is_open_is_saved_and_one_kept_setting_refuses_the_whole_request(se
     from app.core import settings_store
     w = settings.w
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
-    status, answer = _call(w, settings.temporary, "PUT", "/settings", {"note_max_chars": 5000, "app_name": "Ours"})
+    status, answer = _call(w, settings.temporary, "PUT", "/settings",
+                           {"note_max_chars": 5000, "primary_color": "#112233"})
     assert status == 200, answer
     before = settings.stored()
     both = {"note_max_chars": 9000, "password_reset_enabled": True}
@@ -179,7 +190,7 @@ def test_the_row_names_settings_and_only_counts_what_is_no_setting_s_name(settin
     assert _call(w, settings.temporary, "PUT", "/settings", odd) == REFUSED
     assert settings.tries()[-1][2] == {"kind": "settings", "keys": ["smtp_server"], "count": 3}
     many = {f"setting_{n:02d}": 1 for n in range(25)}
-    assert _call(w, settings.temporary, "PUT", "/settings", many) == REFUSED
+    assert _call(w, settings.temporary, "PUT", "/settings", many) == REFUSED_ELSE
     assert settings.tries()[-1][2] == {"kind": "settings", "keys": sorted(many)[:20], "count": 5}
 
 
@@ -282,7 +293,7 @@ def test_one_without_an_address_sends_none(settings, monkeypatch):
 # The routes that change something of the Settings pages and are open to it, by why. A route of _SETTINGS that is not
 # here is refused to it, on every deployment (the last group) or on a personal one (_changes).
 OPEN_ROUTES = {
-    "how the vault looks, and what it looks for": (
+    "its logo, and whether it looks for a new version": (
         "PUT /api/update-settings", "POST /settings/brand/asset/{slot}", "DELETE /settings/brand/asset/{slot}"),
     "the viewer's own marks on the pages": ("POST /admin/get-started", "POST /settings/catalogue/seen"),
     "judged setting by setting (SETTINGS_OPEN)": (
@@ -293,8 +304,8 @@ OPEN_ROUTES = {
          "POST /settings/value-removals/{request_id}/cancel"),
     "shows what an erase would take, and takes nothing": (
         "POST /settings/erase-requests/preview", "POST /settings/value-removals/preview"),
-    "what is recorded, and says it has seen a warning": (
-        "PUT /settings/recording", "POST /settings/audit-integrity/acknowledge"),
+    "what is recorded: more of it, never less (below)": ("PUT /settings/recording",),
+    "says it has seen a warning": ("POST /settings/audit-integrity/acknowledge",),
     "whether the log may be fetched, and the end of a token: it cannot make one": (
         "PUT /settings/logs", "POST /settings/logs/{token_id}/disable"),
     "a test through the vault's own mail server, to its own address or the vault's": (
@@ -402,6 +413,11 @@ KEPT = {
         "support_email", "company_url", "website_url", "docs_url", "privacy_policy_url", "brand_support_email",
         "brand_company_url", "brand_website_url", "brand_docs_url", "brand_privacy_policy_url", "recording_notice",
         "recording_notice_legal_basis", "recording_notice_contact"),
+    "the names and words that stand on the sign-in page and in every message, where one can hold an address": (
+        "app_name", "app_full_name", "app_tagline", "app_description", "company_name", "copyright_holder",
+        "brand_full_name", "brand_tagline", "brand_company_name", "brand_copyright_holder"),
+    "what tells the other administrators of a leak or of a decoy that was opened": (
+        "tripwire_mode_response_hit", "tripwire_mode_decoy_presented"),
     "access to people's vaults for a case, and rooms with people from outside": (
         "compliance_access", "compliance_auditor_grant_days", "compliance_auditor_not_admin", "compliance_export",
         "compliance_export_ttl_hours", "compliance_hold_confirm_days", "compliance_hold_purge_delay_days",
@@ -454,8 +470,8 @@ def test_only_a_temporary_administrator_on_a_personal_deployment_is_asked(settin
     from app.core import models as m
     with settings.w.factory() as db:
         root, temporary = db.get(m.User, settings.root), db.get(m.User, settings.temporary)
-        assert run_admins.may_set(temporary, "app_name") and run_admins.may_set(root, "smtp_server")
-        for key in ("smtp_server", "App_Name", "", "app_name ", None):
+        assert run_admins.may_set(temporary, "primary_color") and run_admins.may_set(root, "smtp_server")
+        for key in ("smtp_server", "app_name", "Primary_Color", "", "primary_color ", None):
             assert not run_admins.may_set(temporary, key), key
         settings.standard()
         assert run_admins.may_set(temporary, "smtp_server")
@@ -463,6 +479,104 @@ def test_only_a_temporary_administrator_on_a_personal_deployment_is_asked(settin
 
 def test_the_sentence_says_who_can(settings):
     """An administrator with an account of its own (whose save goes on, above), and the server's operator on the
-    host."""
+    host, by commands the host has. A setting that has nothing to do with signing in or with where a message leads is
+    told apart: its sentence speaks of neither, and names no command, since the host has none for it."""
+    from app.core import host_operator
     assert "account of its own" in run_admins.NO_SETTINGS and "on the host" in run_admins.NO_SETTINGS
-    assert _person(settings.w, "somebody")
+    for command, second in (("mail-server", "set"), ("password-reset", None), ("settings", "set")):
+        assert " ".join(filter(None, (command, second))) in run_admins.NO_SETTINGS
+        assert command in host_operator.ACTIONS and (second is None or second in host_operator.SECOND_WORDS[command])
+    assert "account of its own" in run_admins.NO_THIS_SETTING
+    for words in ("sign in", "message", "link", "on the host"):
+        assert words not in run_admins.NO_THIS_SETTING
+
+
+# The groups of KEPT whose settings decide who signs in, or where a message or a link leads.
+OF_SIGNING_IN_OR_MAIL = (
+    "where mail goes", "who can sign in, as whom, and with what", "the second factor, passkeys and what asks for them",
+    "how many tries a guess gets", "where the pages and the messages send people for help or a policy")
+
+
+def test_the_sentence_of_each_kept_setting_is_true():
+    """Which sentence a kept setting gets, by the groups above: "how people sign in, or where messages and links lead"
+    for these alone. The notice of what is recorded stands beside the addresses, and is neither."""
+    of_these = {key for group in OF_SIGNING_IN_OR_MAIL for key in KEPT[group]} - {
+        key for key in KEPT[OF_SIGNING_IN_OR_MAIL[-1]] if key.startswith("recording_notice")}
+    # "email": the group that locks the mail server's settings together, and no setting of its own.
+    assert run_admins.SIGN_IN_AND_LINKS - {"email"} == of_these
+
+
+# --------------------------------------------------------------------------- what is recorded
+
+@pytest.fixture
+def levels(settings, monkeypatch):
+    """The recording levels as .env lets everything be recorded in full, with one saved: ``levels.now()`` the levels in
+    force, ``levels.save(actor, **levels)`` a save, whose step-up runs ``levels.meanwhile``."""
+    from app.api import recording_levels_router as routes
+    from app.core import audit_privacy as ap
+    from app.core.config import settings as env
+    w = settings.w
+    for key in ap.POLICY_KEYS:
+        monkeypatch.setattr(env, ap.env_field(key), "full")
+    monkeypatch.setattr(routes, "refusal", lambda *_a: None)
+    settings.meanwhile = lambda: None
+    monkeypatch.setattr(routes, "_step_up", lambda *_a, **_k: settings.meanwhile())
+
+    def write(**levels):
+        with w.factory() as db:
+            ap.write_version(db, {**ap.POLICY_ONE, **levels}, previous=ap.read_latest(db), reason="admin")
+            db.commit()
+
+    def now():
+        with w.factory() as db:
+            return dict(ap.read_latest(db).levels)
+    settings.write, settings.now = write, now
+    settings.save = lambda actor, **levels: _call(w, actor, "PUT", "/settings/recording", {"levels": levels})
+    write()
+    return settings
+
+
+def test_it_has_more_recorded_and_never_less(levels):
+    """What it does in its run is read in the audit log afterwards, addresses and names with it. Less of any one kind is
+    refused before the step-up, whatever else the save asks for, and the try is recorded by the name of the setting. The
+    levels as they are, or more, are saved; an administrator with an account of its own lowers them, and so does a
+    temporary one on a standard deployment."""
+    refused = (403, {"detail": run_admins.NO_LESS_RECORDED})
+    levels.meanwhile = lambda: pytest.fail("a step-up was asked for")
+    before = levels.now()
+    for less in ({"ip": "shortened"}, {"ip": "none"}, {"user_agent": "none"}, {"signin_names": "fingerprint"},
+                 {"emails": "none"}, {"names": "full", "ip": "none"}):
+        assert levels.save(levels.temporary, **less) == refused, less
+        assert levels.tries()[-1] == (levels.temporary, "failure", {"kind": "settings", "keys": ["audit_levels"]})
+    assert levels.now() == before and len(levels.tries()) == 6
+    levels.meanwhile = lambda: None
+    assert levels.save(levels.temporary, names="full")[0] == 200
+    assert levels.save(levels.temporary)[0] == 200 and levels.now() == {**before, "names": "full"}
+    assert levels.save(levels.root, ip="shortened")[0] == 200 and levels.now()["ip"] == "shortened"
+    levels.standard()
+    assert levels.save(levels.temporary, ip="none")[0] == 200 and levels.now()["ip"] == "none"
+    assert len(levels.tries()) == 6
+
+
+def test_less_than_what_was_saved_while_its_password_was_asked_for_is_refused_too(levels):
+    """Its page is of a moment ago: more than what was recorded then is less than what somebody has saved since. The
+    levels it holds locked are the ones that count."""
+    levels.write(ip="none")
+    levels.meanwhile = levels.write           # everything in full again, while the password is typed
+    assert levels.save(levels.temporary, ip="shortened") == (403, {"detail": run_admins.NO_LESS_RECORDED})
+    assert levels.now()["ip"] == "full"
+
+
+# --------------------------------------------------------------------------- the request limits, open to it
+
+def test_it_cannot_shut_everybody_out_with_a_request_limit(settings, monkeypatch):
+    """The general request limits are open to it, and count everybody's requests. One request a day is refused like any
+    other value nobody could take back; the least that may be saved is saved."""
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    w, before = settings.w, settings.stored()
+    for body in ({"rate_limit_api_default": 1, "rate_limit_api_default_window": 86400}, {"rate_limit_api_default": 99},
+                 {"rate_limit_api_poll": 1}, {"rate_limit_api_call_window": 61}):
+        status, answer = _call(w, settings.temporary, "PUT", "/settings", body)
+        assert status == 400 and "nobody could open the page to put it right" in answer["detail"], (body, answer)
+    assert settings.stored() == before
+    assert _call(w, settings.temporary, "PUT", "/settings", {"rate_limit_api_default": 100})[0] == 200

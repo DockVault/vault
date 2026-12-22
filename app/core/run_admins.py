@@ -357,18 +357,18 @@ def refuse_vault_list(db, actor) -> None:
 
 # The settings a temporary administrator may change on a personal deployment (kept_from_people), by why each is open.
 # Every other one is refused to it there (refuse_settings), so a setting added later is refused until somebody has asked
-# of it whether it decides who can sign in, or as whom, or where a message goes, and has put it here. Each under the
+# of it whether it decides who can sign in, or as whom, or where a message goes, or what stands in one or on the sign-in
+# page in words, or whether the vault still notices what is done to it, and has put it here. Each under the
 # name it is saved under (PUT /settings, the settings registry) and, where the Settings pages call it something else
 # (app/core/settings_pages.py), under that one too. tests/test_run_admin_settings.py keeps both lists whole.
 SETTINGS_OPEN = {
-    "how the vault looks and what it is called": (
-        "app_name", "app_description", "app_full_name", "app_tagline", "company_name", "copyright_holder",
+    # Its colours and its logo. The words it is called by stand in every message and on the sign-in page, where a name
+    # can hold an address to go to: those are kept.
+    "how the vault looks": (
         "show_name_beside_logo", "primary_color", "secondary_color", "accent_color", "success_color", "warning_color",
-        "error_color", "text_color", "background_color",
-        "brand_full_name", "brand_tagline", "brand_company_name", "brand_copyright_holder", "brand_show_name",
-        "brand_primary_color", "brand_secondary_color", "brand_accent_color", "brand_success_color",
-        "brand_warning_color", "brand_error_color", "brand_text_color", "brand_background_color", "brand_logo",
-        "brand_favicon"),
+        "error_color", "text_color", "background_color", "brand_show_name", "brand_primary_color",
+        "brand_secondary_color", "brand_accent_color", "brand_success_color", "brand_warning_color",
+        "brand_error_color", "brand_text_color", "brand_background_color", "brand_logo", "brand_favicon"),
     "how much people may keep, and what": (
         "max_file_size", "allowed_file_types", "default_user_quota", "max_vaults_per_user", "max_vault_size",
         "storage_counts_stored_bytes", "deployment_storage_limit_gb", "deployment_storage_limit"),
@@ -410,9 +410,9 @@ SETTINGS_OPEN = {
         "audit_max_days", "audit_min_days", "audit_admin_min_days", "audit_max_mb", "security_record_days",
         "security_alert_retention_days", "ended_invitation_days", "ended_one_time_proof_days",
         "notification_retention_days", "log_pull_sink_max_mb"),
-    "what is recorded and what is noticed": (
-        "audit_levels", "tripwire_mode_response_hit", "tripwire_mode_decoy_presented", "log_components",
-        "log_hide_endpoint"),
+    "what is recorded: more of it, never less (refuse_recording_less)": ("audit_levels",),
+    "whether the log may be fetched, for which it can make no token (refuse_log_token)": (
+        "log_components", "log_hide_endpoint"),
     "how many requests the vault takes, but for the ones that sign in": (
         "rate_limit_api_default", "rate_limit_api_default_window", "rate_limit_api_upload",
         "rate_limit_api_upload_window", "rate_limit_api_upload_chunk", "rate_limit_api_upload_chunk_window",
@@ -421,6 +421,26 @@ SETTINGS_OPEN = {
     "when it looks for a new version, and whether people are told of one": ("update_check_interval", "tell_whats_new"),
 }
 _OPEN = frozenset(chain.from_iterable(SETTINGS_OPEN.values()))
+# Of the others, the ones that decide how people sign in or where messages and links lead: the refusal of one of these
+# says so (NO_SETTINGS) and names the commands of the host. That of any other says "this setting" (NO_THIS_SETTING).
+SIGN_IN_AND_LINKS = frozenset((
+    "smtp_server", "smtp_port", "smtp_username", "smtp_password", "smtp_allow_insecure_tls", "from_email", "from_name",
+    "email", "email_profiles", "email_templates", "email_actions", "password_reset_enabled",
+    "password_reset_ttl_minutes", "password_reset_link_lifetime", "email_requirement",
+    "email_change_requires_verification", "email_change_otp_ttl_minutes", "email_change_code_lifetime",
+    "invite_enabled", "invite_ttl_hours", "signup_enabled", "signup_email_domain_mode", "signup_email_domains",
+    "signup_domain_mode", "signup_domains", "login_identifier", "password_min_length", "password_requirements",
+    "require_uppercase", "require_lowercase", "require_numbers", "require_special", "session_timeout",
+    "session_renewal_max_hours", "sftp_require_temp_cred_groups", "sftp_temp_credential_departments", "sso",
+    "mfa_mode", "mfa_allowed_methods", "mfa_required_user_ids", "mfa_required_group_ids", "mfa_email_code_ttl_minutes",
+    "mfa_email_ttl", "mfa_sftp_policy", "step_up_actions", "webauthn_mode", "webauthn_sign_in",
+    "webauthn_required_roles", "webauthn_enrollment_grace_days", "webauthn_require_uv", "webauthn_allowed_algs",
+    "webauthn_attestation", "webauthn_allowed_aaguids", "webauthn_device_bound_roles", "max_login_attempts",
+    "rate_limit_login_window_seconds", "lockout_duration", "lockout_backstop_multiplier", "rate_limit_vault_attempts",
+    "rate_limit_vault_attempts_admin", "rate_limit_vault_window_seconds", "rate_limit_sftp_key_attempts",
+    "rate_limit_device_sync_attempts", "rate_limit_device_sync_window_seconds", "rate_limit_api_auth",
+    "rate_limit_api_auth_window", "support_email", "company_url", "website_url", "docs_url", "privacy_policy_url",
+    "brand_support_email", "brand_company_url", "brand_website_url", "brand_docs_url", "brand_privacy_policy_url"))
 
 
 def may_set(actor, key) -> bool:
@@ -431,13 +451,25 @@ def may_set(actor, key) -> bool:
 
 def refuse_settings(db, actor, keys) -> None:
     """Refuse ``actor``, when it is a temporary administrator on a personal deployment, a request that names a setting
-    it may not change there (may_set; 403, NO_SETTINGS), and record it (record_refusal). ``keys``: every setting the
-    request names, changed or not: what is in force decides nothing here, and the pages send only what was changed.
+    it may not change there (may_set; 403, NO_SETTINGS, or NO_THIS_SETTING when none of them has to do with signing in
+    or with where a message leads), and record it (record_refusal). ``keys``: every setting the request names, changed
+    or not: what is in force decides nothing here, and the pages send only what was changed.
     Every route that changes a setting asks this first, before a step-up is spent and before anything is written."""
     kept = [key for key in keys if not may_set(actor, key)]
     if kept:
         record_refusal(db, actor, "settings", keys=kept)
-        raise _refused(NO_SETTINGS)
+        raise _refused(NO_SETTINGS if SIGN_IN_AND_LINKS.intersection(filter(_named, kept)) else NO_THIS_SETTING)
+
+
+def refuse_recording_less(db, actor, now, asked) -> None:
+    """Refuse ``actor``, when it is a temporary administrator on a personal deployment, recording levels ``asked`` of
+    which any kind of data is recorded less than the levels in force ``now`` (app/core/audit_privacy.py; 403,
+    NO_LESS_RECORDED), and record it: what it does in its run is read there afterwards. More may be recorded. Asked by
+    PUT /settings/recording before a step-up, and again on the levels it holds locked."""
+    from app.core import audit_privacy as ap
+    if kept_from_people(actor) and any(ap.rank(asked[key]) < ap.rank(now[key]) for key in ap.POLICY_KEYS):
+        record_refusal(db, actor, "settings", keys=(ap.LOCK_GROUP,))
+        raise _refused(NO_LESS_RECORDED)
 
 
 def refuse_mail_to_others(db, actor, addresses) -> None:
@@ -453,12 +485,17 @@ def refuse_mail_to_others(db, actor, addresses) -> None:
 
 
 # The audit row of a try refused on a personal deployment. Its ``kind``: which of somebody's sign-in details (the kinds
-# of app/core/credential_changes.py), "details" (their full name or phone number), "vaults" (the list of theirs),
-# "settings", or "mail" (a message sent by hand).
+# of app/core/credential_changes.py), "details" (their full name or phone number), "account" (its
+# deletion), "vaults" (the list of theirs), "settings", or "mail" (a message sent by hand).
 REFUSED_ACTION = "run_administrator_refused"
 # A setting's name as a row may keep it. A request names whatever it likes, so any other name is only counted.
 _KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _KEYS_SHOWN = 20
+
+
+def _named(key) -> bool:
+    """Whether ``key`` reads as a setting's name."""
+    return isinstance(key, str) and _KEY.fullmatch(key) is not None
 
 
 def record_refusal(db, actor, kind, *, target=None, keys=()) -> None:
@@ -467,7 +504,7 @@ def record_refusal(db, actor, kind, *, target=None, keys=()) -> None:
     session is rolled back first, since writing the row commits. The refusal stands when the row cannot be written."""
     from app.services.audit_logger import AuditLogger
     details = {"kind": kind}
-    named = sorted({key for key in keys if isinstance(key, str) and _KEY.fullmatch(key)})
+    named = sorted({key for key in keys if _named(key)})
     if named:
         details["keys"] = named[:_KEYS_SHOWN]
     unnamed = len(set(map(str, keys))) - len(details.get("keys", ()))

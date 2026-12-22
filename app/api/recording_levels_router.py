@@ -8,7 +8,8 @@
 
 A save is refused when a level is not one its kind has, when it is above the .env limit (the answer names the
 line to add), when the deployment locks the levels (SETTINGS_LOCKED_KEYS names audit_levels), and when it would
-record less than earlier releases do while an SFTP server of another version may be running: that server
+record less than now for a temporary administrator of a personal deployment (app/core/run_admins.py), or less than
+earlier releases do while an SFTP server of another version may be running: that server
 records as earlier releases did, whatever the levels say. Saving asks for the password every time, plus any
 second factor the account has enrolled (the fixed step-up ``admin.audit_privacy.write``), which no setting of
 the step-up matrix weakens. The new version and its audit row are written in one transaction: when the row
@@ -28,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.api.user_management_api import require_interactive_admin
 from app.core import audit_privacy as ap
-from app.core import fixed_step_up
+from app.core import fixed_step_up, run_admins
 from app.core.database import get_db
 from app.core.models import AuditPrivacyPolicy, User
 
@@ -188,6 +189,7 @@ def put_recording_levels(body: RecordingLevels, request: Request,
                                                          f"{', '.join(ap.CHOICES[key])}, not {level}"))
     latest = ap.read_latest(db) or ap.DEFAULT_POLICY
     asked = {key: body.levels.get(key, latest.levels.get(key)) for key in ap.POLICY_KEYS}
+    run_admins.refuse_recording_less(db, current_user, ap.effective(latest.levels), asked)
     why = refusal(db, latest, asked)
     if why:
         raise HTTPException(status_code=why[0], detail=why[1])
@@ -198,6 +200,7 @@ def put_recording_levels(body: RecordingLevels, request: Request,
         latest = ap.read_latest(db) or ap.DEFAULT_POLICY
         # A kind left out keeps the level it has now: another save may have ended while the password was asked for.
         asked = {key: body.levels.get(key, latest.levels.get(key)) for key in ap.POLICY_KEYS}
+        run_admins.refuse_recording_less(db, current_user, ap.effective(latest.levels), asked)
         if dict(latest.levels) == asked:
             db.rollback()
             limit_statements(db)
