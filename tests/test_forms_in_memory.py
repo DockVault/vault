@@ -714,7 +714,8 @@ def test_logos_sent_one_after_the_other_keep_nothing_larger_out(clock, free, bud
     run_coroutine(go(), timeout=60)
 
 
-def test_a_small_one_that_waited_for_a_large_one_is_told_to_try_again(clock):
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_small_one_that_waited_for_a_large_one_is_told_to_try_again(clock, declared):
     """A note of 5 MiB was told that the limit is 8. And were it let in at the end of its wait, sixteen that wait would
     keep the large one out by turns: 23 minutes were counted. Mutations: told a limit; let in: caught."""
     free = [118]
@@ -723,7 +724,7 @@ def test_a_small_one_that_waited_for_a_large_one_is_told_to_try_again(clock):
     async def go():
         forms._give(1, "a").let_go()
         beside = forms._give(81 * MiB, "c", 7 * MiB, fm.SMALL_ONES)
-        note = asyncio.ensure_future(forms.take(5 * MiB, "a", fm.TEXT))
+        note = asyncio.ensure_future(forms.take(5 * MiB, "a", fm.TEXT, declared))
         while clock[0] < 1012:
             await asyncio.sleep(0.001)
         large = asyncio.ensure_future(forms.take(20 * MiB, "b"))
@@ -844,9 +845,12 @@ def test_what_a_place_is_that_got_the_room_there_was(clock):
         assert (place.limit, place.line) == (1 * MiB, fm.SMALL_ONES)
         place.let_go()
         beside.let_go()
-        forms._free = lambda: 120 * MiB
+        forms._free = lambda: 500 * MiB                       # it came free since the look before
+        assert forms._at_the_end(fm._Waiting("a"), 20 * MiB, fm.FILE, False).limit == 20 * MiB
+        forms._held.clear()
+        forms._free = lambda: 150 * MiB
         forms._give(40 * MiB, "b")
-        with pytest.raises(fm.NoRoom):                        # two large ones only with a hash's worth to spare
+        with pytest.raises(fm.NoRoom):                        # never beside another large one
             await forms.take(65 * MiB, "a", declared=False)
     run_coroutine(go(), timeout=30)
 
@@ -877,15 +881,16 @@ def test_one_that_can_never_fit_is_told_so_also_while_others_send(clock):
     run_coroutine(go())
 
 
-@pytest.mark.parametrize("path,free,beside", [(FILES, 84, True), (FILES, 84, False), ("/notes", 60, True),
-                                              ("/notes", 40, False)])
-def test_one_that_is_longer_than_the_room_beside_others_is_told_to_try_again(clock, path, free, beside):
+@pytest.mark.parametrize("path,free,beside,cut", [(FILES, 132, True, 26), (FILES, 132, False, 36),
+                                                  ("/notes", 112, True, 3), ("/notes", 40, False, 6)])
+def test_one_that_is_longer_than_the_room_beside_others_is_told_to_try_again(clock, path, free, beside, cut):
     """It was told a limit of the server's, though alone it is stored. Mutations: a file told a limit; a text; nobody
     told one: caught."""
     forms = fm.FormsInMemory(134 * MiB, free=lambda: free * MiB)
     if beside:
         forms._give(10 * MiB, "b", line=fm.SMALL_ONES)
-    (status, body, headers), _ = _post(forms, [b"x" * MiB] * 40, declared=None, path=path)
+    (status, body, headers), read = _post(forms, [b"x" * MiB] * 40, declared=None, path=path)
+    assert read == cut + 1, "it had the room there was"
     if beside:
         assert status == 503 and dict(headers)[b"retry-after"] == b"5" and b"Try again in a few seconds" in body
     else:
@@ -1272,8 +1277,9 @@ def test_a_text_that_declares_no_length_takes_a_place_once_it_is_long(clock):
         await _stored(send)
     (status, _, _), _ = _post(forms, [b"x" * KIB], declared=None, path="/notes", app=app)
     assert status == 200 and seen == [[]] and clock[0] == 1000.0
-    (status, _, _), _ = _post(forms, [b"x" * MiB] * 3, declared=None, path="/notes", app=app)
-    assert status == 200 and len(seen[1]) == 1 and seen[1][0][1] == 3 * MiB and not forms._held
+    pieces = [b"x" * 40 * KIB] * 2 + [b"x" * MiB] * 3
+    (status, _, _), _ = _post(forms, pieces, declared=None, path="/notes", app=app)
+    assert status == 200 and len(seen[1]) == 1 and seen[1][0][1] == 3 * MiB + 80 * KIB and not forms._held
     forms._free = lambda: 20 * MiB                                # 8 MiB would take 52; 2 take 16
     (status, body, _), read = _post(forms, [b"x" * MiB] * 5, declared=None, path="/notes", app=app)
     assert (status, read) == (413, 3) and b"is 2 MiB. This server's memory has room for no more" in body
