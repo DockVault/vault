@@ -6,12 +6,15 @@ it (python -m app.core.host_operator).
   * each is recorded and audited as done by the host operator (operator@host);
   * approving a held request applies it as it was asked for;
   * nothing changes unless the account's username is given twice and matches;
-  * the secret is only in the tool's answer: not in the web container's log, not in the audit log.
+  * the secret is only in the tool's answer: not in the web container's log, not in the audit log;
+  * an invitation and an account are each found by their id: what became of the invitation, one revoked by its id, its
+    address or its token on standard input, and an account that manages people left alone when asked to.
 
 test_dockvault_accounts.py covers the host side offline.
 """
 import json
 import subprocess
+import uuid
 
 import pytest
 
@@ -24,10 +27,10 @@ pytestmark = pytest.mark.integration
 HOST = "operator@host"
 
 
-def tool(*args):
+def tool(*args, stdin=None):
     try:
         r = subprocess.run(["docker", "exec", "-i", API, "python", "-m", "app.core.host_operator", *args],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+                           input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     except FileNotFoundError as exc:
         pytest.skip(f"docker unavailable: {exc}")
     except subprocess.TimeoutExpired as exc:
@@ -139,6 +142,53 @@ def test_a_reset_for_an_account_that_signs_in_only_through_its_provider_is_refus
         assert answer["ok"] and answer["sso_only"] is True, answer
     finally:
         psql(f"UPDATE users SET sso_only = false WHERE id='{uid}'")
+
+
+def test_an_invitation_and_the_account_it_made_are_each_found_by_their_id(admin):
+    """The whole way of an invitation from the host: waiting, accepted with the account's address, and accepted with no
+    account once that is deleted. The account is acted on by its id alone, and left alone once it manages people."""
+    address = f"by-id-{uuid.uuid4().hex[:10]}@example.com"
+    made = tool("invite", "--email", address, "--ttl-hours", "1")
+    assert tool("lookup", "--invitation", made["invitation"]) == {
+        "ok": True, "invitation": {"state": "waiting"}, "account": None}
+    accepted = ApiClient(BASE_URL).post(f"/invites/{made['token']}/accept", json={"password": "Host-By-Id-42!x"})
+    assert accepted.status_code == 200, accepted.text
+    assert tool("lookup", "--invitation", made["invitation"]) == {
+        "ok": True, "invitation": {"state": "accepted"}, "account": {"email": address, "email_confirmed": True}}
+    account = tool("lookup", "--username", made["username"])["account"]
+    by_id = ("--account-id", account["id"])
+    try:
+        assert tool("lookup", *by_id)["account"] == account and account["manager"] is False
+        assert tool("set-limits", *by_id, "--vaults", "3", "--not-a-manager")["limits"]["vaults"] == 3
+        refused = tool("set-limits", *by_id, "--username", "admin", "--vaults", "4")
+        assert not refused["ok"] and "do not name one account" in refused["error"], refused
+        granted = admin.post(f"/permissions/users/{account['id']}/grant", json={"endpoint_group": "USER_VIEW"})
+        assert granted.status_code == 200, granted.text
+        assert tool("lookup", *by_id)["account"]["manager"] is True
+        for change in (("set-limits", "--vaults", "5"), ("suspend",), ("delete-person", "--with-data")):
+            refused = tool(*change, *by_id, "--not-a-manager")
+            assert not refused["ok"] and refused["manager"] is True, (change, refused)
+        assert tool("limits", *by_id)["limits"]["vaults"] == 3
+    finally:
+        gone = tool("delete-person", "--with-data", *by_id)
+    assert gone["ok"] and gone["account"] == made["username"], gone
+    assert tool("lookup", "--invitation", made["invitation"]) == {
+        "ok": True, "invitation": {"state": "accepted"}, "account": None}
+
+
+def test_an_invitation_is_revoked_by_its_token_on_standard_input_by_its_id_or_by_its_address(admin):
+    """The token comes through the exec's own standard input, as a tool on the host gives it."""
+    for way in ("token", "id", "address"):
+        address = f"revoked-{way}-{uuid.uuid4().hex[:10]}@example.com"
+        made = tool("invite", "--email", address, "--ttl-hours", "1")
+        named = {"token": ["--token-stdin"], "id": ["--invitation", made["invitation"]],
+                 "address": ["--email", address]}
+        stdin = made["token"] + "\n" if way == "token" else None
+        assert tool("revoke-invite", *named[way], stdin=stdin) == {
+            "ok": True, "revoked": True, **({"invitations": 1} if way == "address" else {})}
+        assert tool("lookup", "--invitation", made["invitation"])["invitation"] == {"state": "ended"}
+        again = tool("revoke-invite", *named[way], stdin=stdin)
+        assert not again["ok"] and "waiting to be used" in again["error"], again
 
 
 def test_an_unknown_account_is_refused(admin):
