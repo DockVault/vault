@@ -2,12 +2,16 @@
 
 A release tag cannot be moved, and its run audits the locked dependencies: an advisory published between a candidate's
 audit and the tag has spent a version number before. So the gate, which is run before the tag is pushed, refuses
-without a passed audit of the release's own lock file from the last 24 hours. pip-audit itself is stood in for here:
-its answers and exit statuses are those of the pinned 2.10.1.
+without a passed audit of the release's own lock file, and of the versions its bundled web library was built from,
+from the last 24 hours. pip-audit itself is stood in for here: its answers and exit statuses are those of the pinned
+2.10.1. So are the npm registry and the OSV database, in the form they answered in on 22 December 2026.
 """
 import datetime
+import http.client
 import importlib.util
+import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -46,6 +50,32 @@ def _said(*packages):
 CLEAN = _said(_package("fastapi", "0.165.2"), _package("typing-extensions", "4.16.0"))
 FOUND = _said(_package("fastapi", "0.165.2", ADVISORY), _package("typing-extensions", "4.16.0"))
 KNOWN = _said(_package("jinja2", "2.10", {**ADVISORY, "id": "PYSEC-2019-217"}))
+VENDORED = json.dumps({"packages": [
+    {"name": "@noble/post-quantum", "version": "0.8.0", "integrity": "sha512-pq"},
+    {"name": "@noble/hashes", "version": "2.5.0", "integrity": "sha512-hashes"}]}).encode()
+KNOWN_NPM = ("@babel/traverse", "7.23.0")
+
+
+def _osv(answers=()):
+    """Stands in for the OSV database: an answer, or an exception, by package name. It says {} of a package with no
+    advisory, and of one that does not exist."""
+    answers = {KNOWN_NPM[0]: {"vulns": [{"id": "GHSA-67hx-6x53-jw92"}]}, **dict(answers)}
+
+    def ask(name, version):
+        ask.asked.append((name, version))
+        if isinstance(answers.get(name), Exception):
+            raise answers[name]
+        return answers.get(name, {})
+    ask.asked = []
+    return ask
+
+
+def _npm(name, version, raw=VENDORED):
+    """Stands in for the npm registry, which has the packages `raw` names and no other."""
+    for one in json.loads(raw)["packages"]:
+        if (one["name"], one["version"]) == (name, version):
+            return {"name": name, "version": version, "dist": {"integrity": one["integrity"]}}
+    raise OSError("HTTP Error 404: Not Found")
 
 
 class _PipAudit:
@@ -64,27 +94,105 @@ class _PipAudit:
         return subprocess.CompletedProcess(command, status, printed)
 
 
+def _checkout(path):
+    (path / "requirements.lock").write_bytes(LOCK)
+    (path / da.VENDORED).parent.mkdir(parents=True, exist_ok=True)
+    (path / da.VENDORED).write_bytes(VENDORED)
+    return path
+
+
 @pytest.fixture
 def checkout(tmp_path):
-    (tmp_path / "requirements.lock").write_bytes(LOCK)
-    return tmp_path
+    return _checkout(tmp_path)
 
 
-def _audit(checkout, tool, at=NOW):
-    return da.audit(checkout, checkout / da.RECORD, runner=tool, now=lambda: at)
+def _audit(checkout, tool, at=NOW, ask=None, published=_npm):
+    return da.audit(checkout, checkout / da.RECORD, runner=tool, now=lambda: at, ask=ask or _osv(),
+                    published=published)
 
 
-def test_a_passed_audit_writes_what_was_asked_when_of_which_lock_file_and_with_which_result(checkout):
-    tool = _PipAudit()
-    assert _audit(checkout, tool) == 0
+def test_a_passed_audit_writes_what_was_asked_when_of_which_two_files_and_with_which_result(checkout):
+    tool, ask = _PipAudit(), _osv()
+    assert _audit(checkout, tool, ask=ask) == 0
     assert json.loads((checkout / da.RECORD).read_text()) == {
-        "format": "dockvault-dependency-audit/2", "asked": ASKED, "lock": "requirements.lock",
-        "lock_sha256": da.lock_hash(LOCK), "audited_at": "2026-12-22T20:00:30Z",
-        "result": {"packages": 2, "advisories": 0}}
+        "format": "dockvault-dependency-audit/3", "asked": ASKED, "lock": "requirements.lock",
+        "lock_sha256": da.lock_hash(LOCK), "vendored_asked": "https://api.osv.dev/v1/query",
+        "vendored": "docs/third-party/noble/vendor.json", "vendored_sha256": da.lock_hash(VENDORED),
+        "audited_at": "2026-12-22T20:00:30Z", "result": {"packages": 2, "vendored": 2, "advisories": 0}}
+    assert ask.asked == [("@noble/post-quantum", "0.8.0"), ("@noble/hashes", "2.5.0"), KNOWN_NPM]
     (command, kwargs), (control, _) = tool.calls
     assert ["python", *command[1:]] == ASKED.split()
     assert kwargs["cwd"] == checkout
     assert control[:-1] == command[:-1] and tool.locks[1].startswith("jinja2==2.10 --hash=sha256:")
+
+
+def _registry(**other):
+    """The npm registry with something else about @noble/hashes."""
+    return lambda name, version: {**_npm(name, version), **(other if name == "@noble/hashes" else {})}
+
+
+@pytest.mark.parametrize("ask, published, said", [
+    (_osv({"@noble/hashes": {"vulns": [{"id": "GHSA-x"}]}}), _npm, "library:\n  @noble/hashes 2.5.0: GHSA-x\n"),
+    (_osv({"@noble/hashes": {"vulns": [{"id": "GHSA-x"}, {"id": "GHSA-y", "withdrawn": "2026-01-01T00:00:00Z"}]}}),
+     _npm, "\n  @noble/hashes 2.5.0: GHSA-x\n"),
+    # No answer, or no whole one.
+    *((_osv({"@noble/hashes": answer}), _npm, f"@noble/hashes 2.5.0: no answer that can be read ({kind})")
+      for answer, kind in [
+          (OSError("no route"), "OSError"), (http.client.IncompleteRead(b""), "IncompleteRead"),
+          (ValueError("not JSON"), "ValueError"), ([], "AttributeError"), (None, "AttributeError"),
+          ({"vulns": None}, "TypeError"), ({"vulns": [{}]}, "KeyError"), ({"vulns": ["GHSA-x"]}, "AttributeError"),
+          ({"vulns": [], "next_page_token": "more"}, "ValueError"), ({"code": 3, "message": "Invalid"}, "ValueError")]),
+    # Nothing is said against what does not exist: the registry has to have it, as the file that was built from.
+    (_osv(), lambda name, version: _npm(name, version, VENDORED.replace(b"2.5.0", b"2.5.1")),
+     "@noble/hashes 2.5.0: no answer that can be read (OSError)"),
+    (_osv(), lambda name, version: {}, "@noble/hashes 2.5.0: no answer that can be read (KeyError)"),
+    (_osv(), _registry(version="2.5.1"), "@noble/hashes 2.5.0: the npm registry has another file than docs/third-"),
+    (_osv(), _registry(name="hashes"), "@noble/hashes 2.5.0: the npm registry has another file"),
+    (_osv(), _registry(dist={"integrity": "sha512-x"}), "@noble/hashes 2.5.0: the npm registry has another file"),
+    # A database that does not name what is known.
+    *((_osv({KNOWN_NPM[0]: answer}), _npm, "did not name the published advisory of @babel/traverse 7.23.0")
+      for answer in ({}, {"vulns": []}, {"vulns": [{"id": "GHSA-x", "withdrawn": "2026"}]}, OSError("no route"))),
+])
+def test_an_advisory_of_the_bundled_library_or_no_proof_that_there_is_none_leaves_no_record(checkout, capsys, ask,
+                                                                                           published, said):
+    """The library is in the source as a file, so no lock file and no scan of one speaks of it. Control: with an answer
+    that names nothing, or only an advisory that was withdrawn, the record is written."""
+    withdrawn = _osv({"@noble/hashes": {"vulns": [{"id": "GHSA-y", "withdrawn": "2026-01-01T00:00:00Z"}]}})
+    assert _audit(checkout, _PipAudit(), ask=withdrawn) == 0
+    assert _audit(checkout, _PipAudit(), ask=ask, published=published) == 1
+    assert not (checkout / da.RECORD).exists()
+    assert said in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raw", [
+    b"", b"[]", b"{}", b'{"packages": []}', b'{"packages": [{"name": "@noble/hashes", "version": "2.5.0"}]}',
+    VENDORED.replace(b'"sha512-hashes"', b"null"), VENDORED.replace(b'"sha512-hashes"', b'""')])
+def test_a_record_of_the_library_that_does_not_say_what_it_was_built_from_is_no_clean_answer(checkout, raw):
+    (checkout / da.VENDORED).write_bytes(raw)
+    published = _registry(dist={"integrity": None if b"null" in raw else ""})
+    assert _audit(checkout, _PipAudit(), published=published) == 1 and not (checkout / da.RECORD).exists()
+
+
+def test_every_version_the_bundled_library_was_built_from_is_asked_about():
+    raw, ask = (ROOT / da.VENDORED).read_bytes(), _osv()
+    assert da.vendored_problems(raw, ask, lambda name, version: _npm(name, version, raw)) == []
+    asked = ask.asked[:-1]
+    assert [name for name, _ in asked] == [one["name"] for one in json.loads(raw)["packages"]] and len(asked) >= 2
+    assert all(name.startswith("@noble/") and re.fullmatch(r"\d+\.\d+\.\d+", version) for name, version in asked)
+
+
+def test_the_questions_are_put_in_the_form_the_two_services_read(monkeypatch):
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append((request, timeout) if isinstance(request, str) else
+                    (request.full_url, request.get_method(), json.loads(request.data), timeout))
+        return io.BytesIO(b'{"a": 1}')
+    monkeypatch.setattr(da.urllib.request, "urlopen", urlopen)
+    assert da.ask_osv("@noble/hashes", "2.5.0") == da.ask_npm("@noble/hashes", "2.5.0") == {"a": 1}
+    assert seen == [("https://api.osv.dev/v1/query", "POST",
+                     {"package": {"ecosystem": "npm", "name": "@noble/hashes"}, "version": "2.5.0"}, 30),
+                    ("https://registry.npmjs.org/@noble%2Fhashes/2.5.0", 30)]
 
 
 @pytest.mark.parametrize("answer, known, status, words", [
@@ -158,12 +266,34 @@ def test_the_lock_file_a_release_carries_is_read_whole():
     assert len(da.pinned(raw)) == len(re.findall(rb"(?m)^[A-Za-z0-9]\S*==", raw)) > 40
 
 
+#: What a Python process reads as it starts: the two services answer from here, and nothing leaves the machine.
+_SERVICES = f"""
+import io, json, urllib.request
+
+def urlopen(request, timeout):
+    if isinstance(request, str):
+        name, version = request.removeprefix("https://registry.npmjs.org/").replace("%2F", "/").rsplit("/", 1)
+        integrity, = [p["integrity"] for p in json.loads({VENDORED!r})["packages"] if p["name"] == name]
+        answer = dict(name=name, version=version, dist=dict(integrity=integrity))
+    else:
+        known = json.loads(request.data)["package"]["name"] == {KNOWN_NPM[0]!r}
+        answer = dict(vulns=[dict(id="GHSA-67hx-6x53-jw92")]) if known else dict()
+    return io.BytesIO(json.dumps(answer).encode())
+
+urllib.request.urlopen = urlopen
+"""
+
+
 def _command(tmp_path, tool, *args):
     """The command itself in a process of its own, on a checkout where `python -m pip_audit` finds `tool`."""
-    (tmp_path / "requirements.lock").write_bytes(LOCK)
+    _checkout(tmp_path)
     (tmp_path / "pip_audit.py").write_text(tool)
+    services = tmp_path / "services"
+    services.mkdir(exist_ok=True)
+    (services / "sitecustomize.py").write_text(_SERVICES)
     command = [sys.executable, ROOT / ".github/scripts/dependency_audit.py", "--repository", tmp_path, *args]
-    return subprocess.run(command, capture_output=True, text=True, timeout=60)
+    return subprocess.run(command, capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PYTHONPATH": str(services)})
 
 
 #: pip-audit as the command starts it: finds nothing in the lock file, and what there is in the other one.
@@ -181,7 +311,7 @@ _WORKS = (f"import sys\nknown = sys.argv[-1] != 'requirements.lock'\n"
 ])
 def test_the_commands_own_exit_status_is_0_for_a_passed_audit_only(tmp_path, tool, status):
     passed = _command(tmp_path, _WORKS)
-    assert passed.returncode == 0 and "found nothing in 2 packages" in passed.stdout, passed.stderr
+    assert passed.returncode == 0 and "in 2 packages and the 2 of the web" in passed.stdout, passed.stderr
     assert (tmp_path / da.RECORD).exists()
     failed = _command(tmp_path, tool)
     assert failed.returncode == status, failed.stderr
@@ -195,8 +325,8 @@ def test_the_record_is_written_where_it_is_asked_for_and_nowhere_else(tmp_path):
     done = _command(checkout, _WORKS, "--record", elsewhere)
     assert done.returncode == 0 and str(elsewhere) in done.stdout, done.stderr
     record = json.loads(elsewhere.read_text())
-    assert record["asked"] == ASKED and record["result"] == {"packages": 2, "advisories": 0}
-    assert da.problem(elsewhere, da.lock_hash(LOCK), da.utc_now()) is None
+    assert record["asked"] == ASKED and record["result"] == {"packages": 2, "vendored": 2, "advisories": 0}
+    assert da.problem(elsewhere, da.lock_hash(LOCK), da.lock_hash(VENDORED), da.utc_now()) is None
     assert not (checkout / da.RECORD).exists()
     # Nor is an older one left there when the next audit fails.
     assert _command(checkout, "", "--record", elsewhere).returncode == 1 and not elsewhere.exists()
@@ -230,7 +360,8 @@ def test_a_lock_file_that_changed_under_the_audit_is_not_recorded(checkout, caps
 def test_the_record_is_dated_from_before_the_audit_not_after(checkout):
     """An advisory published while it ran may not be in its answer."""
     times = [NOW, NOW + datetime.timedelta(hours=1)]
-    assert da.audit(checkout, checkout / da.RECORD, runner=_PipAudit(), now=lambda: times.pop(0)) == 0
+    assert da.audit(checkout, checkout / da.RECORD, runner=_PipAudit(), now=lambda: times.pop(0), ask=_osv(),
+                    published=_npm) == 0
     assert json.loads((checkout / da.RECORD).read_text())["audited_at"] == "2026-12-22T20:00:30Z"
 
 
@@ -254,14 +385,21 @@ def test_the_audit_is_the_one_the_tests_run(checkout):
     ({}, NOW - datetime.timedelta(minutes=6), "still to come"),
     ({"lock_sha256": da.lock_hash(LOCK + b"x")}, NOW, "was of another requirements.lock"),
     ({"lock_sha256": None}, NOW, "was of another requirements.lock"),
+    ({"vendored_sha256": da.lock_hash(VENDORED + b"x")}, NOW, "was of another docs/third-party/noble/vendor.json"),
+    ({"vendored_sha256": None}, NOW, "was of another docs/third-party/noble/vendor.json"),
     ({"lock": "tests/requirements-test.lock"}, NOW, "not the record of one in a form"),
-    ({"format": "dockvault-dependency-audit/1"}, NOW, "not the record of one in a form"),
+    ({"vendored": "vendor.json"}, NOW, "not the record of one in a form"),
+    ({"vendored_asked": "nobody"}, NOW, "not the record of one in a form"),
+    ({"format": "dockvault-dependency-audit/2"}, NOW, "not the record of one in a form"),
     ({"asked": ASKED.replace("--strict ", "")}, NOW, "not the record of one in a form"),
-    ({"result": {"packages": 2, "advisories": 1}}, NOW, "did not pass: 2 packages, 1 advisories"),
-    ({"result": {"packages": 2, "advisories": False}}, NOW, "did not pass"),
-    ({"result": {"packages": 0, "advisories": 0}}, NOW, "did not pass"),
-    ({"result": {"packages": True, "advisories": 0}}, NOW, "did not pass"),
-    ({"result": {"packages": 2}}, NOW, "cannot be read"),
+    ({"result": {"packages": 2, "vendored": 2, "advisories": 1}}, NOW,
+     "did not pass: 2 packages, 2 of the bundled library, 1 advisories"),
+    ({"result": {"packages": 2, "vendored": 2, "advisories": False}}, NOW, "did not pass"),
+    ({"result": {"packages": 0, "vendored": 2, "advisories": 0}}, NOW, "did not pass"),
+    ({"result": {"packages": 2, "vendored": 0, "advisories": 0}}, NOW, "did not pass"),
+    ({"result": {"packages": True, "vendored": 2, "advisories": 0}}, NOW, "did not pass"),
+    ({"result": {"packages": 2, "advisories": 0}}, NOW, "cannot be read"),
+    ({"result": {"packages": 2, "vendored": 2}}, NOW, "cannot be read"),
     ({"result": "passed"}, NOW, "cannot be read"),
     ({"audited_at": "yesterday"}, NOW, "cannot be read"),
     ({"audited_at": 7}, NOW, "cannot be read"),
@@ -270,16 +408,16 @@ def test_what_the_gate_takes_for_an_audit(checkout, record, now, words):
     _audit(checkout, _PipAudit())
     path = checkout / da.RECORD
     path.write_text(json.dumps({**json.loads(path.read_text()), **record}))
-    said = da.problem(path, da.lock_hash(LOCK), now)
+    said = da.problem(path, da.lock_hash(LOCK), da.lock_hash(VENDORED), now)
     assert (said is None) if words is None else words in said, said
 
 
 def test_a_record_that_is_missing_or_no_record_is_said(checkout):
     path = checkout / da.RECORD
-    assert "there is no record of one" in da.problem(path, "x", NOW)
+    assert "there is no record of one" in da.problem(path, "x", "y", NOW)
     for raw in (b"", b"[]", b"{}", b"\xff"):
         path.write_bytes(raw)
-        assert "cannot be read" in da.problem(path, "x", NOW), raw
+        assert "cannot be read" in da.problem(path, "x", "y", NOW), raw
 
 
 def test_a_checkout_with_windows_line_endings_has_the_same_hash():
@@ -291,12 +429,12 @@ def test_a_checkout_with_windows_line_endings_has_the_same_hash():
 
 @pytest.fixture
 def tagged(tmp_path):
-    """A repository whose checked-out commit is the release v0.8.0 and carries a lock file; returns what runs the
-    gate's command on it."""
+    """A repository whose checked-out commit is the release v0.8.0 and carries a lock file and the record of the bundled
+    library; returns what runs the gate's command on it."""
     history = _History(tmp_path / "repo")
     history.commit("0.7.0")
-    (history.path / "requirements.lock").write_bytes(LOCK)
-    _git(history.path, "add", "requirements.lock")
+    _checkout(history.path)
+    _git(history.path, "add", "requirements.lock", da.VENDORED)
     sha = history.commit("0.8.0")
     history.push()
     output = tmp_path / "output"
@@ -310,10 +448,12 @@ def tagged(tmp_path):
     return gate
 
 
-def _record(path, at, lock=LOCK, advisories=0):
+def _record(path, at, lock=LOCK, vendored=VENDORED, advisories=0):
     path.write_text(json.dumps({"format": da.FORMAT, "asked": da.ASKED, "lock": da.LOCK,
-                                "lock_sha256": da.lock_hash(lock), "audited_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                "result": {"packages": 2, "advisories": advisories}}))
+                                "lock_sha256": da.lock_hash(lock), "vendored_asked": da.OSV, "vendored": da.VENDORED,
+                                "vendored_sha256": da.lock_hash(vendored),
+                                "audited_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                "result": {"packages": 2, "vendored": 2, "advisories": advisories}}))
 
 
 def test_the_gate_refuses_without_a_fresh_audit_and_says_how_to_make_one(tagged, capsys):
@@ -328,17 +468,23 @@ def test_the_gate_refuses_without_a_fresh_audit_and_says_how_to_make_one(tagged,
     assert tagged()[0] == 1 and "the last one was at" in capsys.readouterr().out
     _record(record, now, LOCK + b"idna==3.12\n")
     assert tagged()[0] == 1 and "another requirements.lock" in capsys.readouterr().out
+    _record(record, now, vendored=VENDORED.replace(b"0.8.0", b"0.8.1"))
+    assert tagged()[0] == 1 and "another docs/third-party/noble/vendor.json" in capsys.readouterr().out
     _record(record, now, advisories=1)
-    assert tagged()[0] == 1 and "did not pass: 2 packages, 1 advisories" in capsys.readouterr().out
+    assert tagged()[0] == 1 and "of the bundled library, 1 advisories" in capsys.readouterr().out
     _record(record, now - datetime.timedelta(hours=23))
     status, output = tagged()
     assert status == 0 and "tag=v0.8.0\n" in output
 
 
-def test_the_gate_judges_the_lock_file_of_the_commit_not_of_the_working_tree(tagged):
+def test_the_gate_judges_the_two_files_of_the_commit_not_of_the_working_tree(tagged):
     edited = LOCK + b"idna==3.12\n"
     (tagged.path / "requirements.lock").write_bytes(edited)
     _record(tagged.path / da.RECORD, da.utc_now(), edited)
+    assert tagged()[0] == 1
+    other = VENDORED.replace(b"0.8.0", b"0.8.1")
+    (tagged.path / da.VENDORED).write_bytes(other)
+    _record(tagged.path / da.RECORD, da.utc_now(), vendored=other)
     assert tagged()[0] == 1
     _record(tagged.path / da.RECORD, da.utc_now())
     assert tagged()[0] == 0
