@@ -30,6 +30,8 @@ FAMILIES = ("test_*crypto*.py", "test_*wrap*.py", "test_*envelope*.py", "test_zk
 NOT_IN_THE_PACKAGE = ("tests/test_client_crypto_errors_v1.py::test_a_server_status_never_becomes_a_crypto_code",
                       "tests/test_hybrid_wrap_v3_js.py::test_without_the_library_the_page_says_it_cannot_read_and_not_"
                       "that_the_wrap_is_damaged",
+                      "tests/test_crypto_providers_js.py::test_only_the_hybrid_key_type_asks_for_the_library_and_a_page_"
+                      "without_it_loses_nothing_else",
                       # Its suite is reserved until the server has the route, and a package cannot be told otherwise.
                       "tests/test_hybrid_wrap_v3_js.py::test_the_page_proves_that_it_holds_a_hybrid_key_and_only_for_"
                       "its_own_challenge")
