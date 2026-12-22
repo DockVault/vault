@@ -1350,6 +1350,16 @@ Invitations made from the host:
   is confirmed. The row holds what it held: the address the invitation was made for, which stays there when the account
   changes its own. When the account is deleted, the row names no account, and the pruner deletes it as before.
 
+Steps refused to a temporary administrator, and what is set from the host:
+
+- The audit log records each step a temporary administrator is refused under `DEPLOYMENT_PROFILE=personal`
+  (`run_administrator_refused`): who asked, what kind of step, and the account it was for or the names of the settings
+  it named, never a value sent. It is a security record and follows their retention.
+- A change of the mail server or of password reset made from the host is recorded as an administrator's is, under
+  `operator@host`. The password is stored encrypted, where it always was, and is in no record.
+- `email_template_updated` and `email_action_updated` name the fields that changed (`fields`), never a message's
+  wording.
+
 Full name and phone number:
 
 - `person_details` (see [Accounts and sign-in](#accounts-and-sign-in)): a person's full name and phone number, both
@@ -1366,7 +1376,8 @@ Full name and phone number:
 - The audit log records that a full name or phone number changed, whose and by whom, never what it was or is. A
   provider's value that is refused (too long, not a number) is noted in the server's log without the value.
 - An account's details are part of an administrator's list of accounts (`GET /users`) and of the person's own account
-  (`GET /users/me`), which is how a copy of them is taken. A temporary credential is given neither.
+  (`GET /users/me`), which is how a copy of them is taken. A temporary credential is given neither, and with
+  `DEPLOYMENT_PROFILE=personal` a temporary administrator neither of anybody but itself.
 - To other people they are shown on the card with a person's details, by four settings in Settings, Accounts & Access,
   "What people see about each other": `people_see_full_name` (`PEOPLE_SEE_FULL_NAME`, on), `people_see_email`
   (`PEOPLE_SEE_EMAIL`, on), `people_see_phone` (`PEOPLE_SEE_PHONE`, off) and `people_outside_see_details`

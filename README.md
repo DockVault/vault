@@ -428,12 +428,15 @@ with a sentence that says who can take it: an administrator with an account of t
 **Under the personal profile it is kept from people's files.** With `DEPLOYMENT_PROFILE=personal` it changes nobody's
 sign-in details but its own: no reset link, made or sent, no password, no address or its confirmation, no passkey
 removed and no second factor reset, for anyone. The person can, under Your account, and you can on the host
-(`python dockvault.py accounts`). It cannot see or change who has access to somebody else's vault, nor extend
-somebody else's link or share; it cannot add people to a department that opens a vault or a shared item to them; and
-the lists of links and the Client tasks page do not show it what people wrote (a note's title, a link's label and
-message, a vault's name). It still ends sessions, and switches off, locks, unlocks or deletes a person's account. It
-also still sets the mail server and the wording of the emails, which are set nowhere else: reset links and sign-in
-codes go through that server, so look in Activity at any change to it that you did not ask for.
+(`python dockvault.py accounts`). It cannot see or change who has access to somebody else's vault or share, nor extend
+somebody else's link; it cannot add people to a department that opens a vault or a shared item to them; the lists of
+links and the Client tasks page do not show it what people wrote (a note's title, a link's label and message, a
+vault's name); and it is not shown people's full names and phone numbers. It still ends sessions, and switches off,
+locks, unlocks or deletes a person's account. It reads the settings that decide how people sign in and where the
+vault's mail goes, and changes none of them, because reset links and sign-in codes go through that mail: you set the
+mail server and password reset on the host (`mail-server` and `password-reset`, below). In 0.39.1 and 0.40.0 it could
+change them: if you ran one there, look once at `mail-server show` and `password-reset status`, and at the wording of
+the messages and the sign-in rules in Settings.
 
 **What can stand after it.** What it changes in people's accounts and in settings stays after it is gone. None of
 it lets the temporary administrator's own account back in, but a password it chose signs in until the person

@@ -298,14 +298,23 @@ account), or the server's operator on the host.
 Under the personal profile (`DEPLOYMENT_PROFILE=personal`) it is kept from people's files as well. It changes nobody's
 sign-in details but its own (a reset link made or sent, a password, an address or its confirmation, a passkey, a second
 factor): the person can, under Your account, and the server's operator can on the host. It cannot see or change who has
-access to somebody else's vault, extend somebody else's link or share, or add people to a department that opens a
-vault or a shared item to them. The lists of links and the Client tasks page do not show it what people wrote: a note's
-title, a link's label and message, a vault's name. Ending sessions, and switching off, locking, unlocking or deleting a
-person's account, stay open to it.
+access to somebody else's vault or share, extend somebody else's link, or add people to a department that opens a vault
+or a shared item to them. The lists of links and the Client tasks page do not show it what people wrote: a note's
+title, a link's label and message, a vault's name. It is not shown people's full names and phone numbers. Ending
+sessions, and switching off, locking, unlocking or deleting a person's account, stay open to it.
 
-It also still sets the mail server and the wording of the emails, which are set nowhere else. Reset links and sign-in
-codes go through that server, so whoever chooses it could have them sent to themselves. Each change is in Activity:
-look there for one that nobody asked for.
+It reads the settings that decide how people sign in and where the vault's mail goes, and changes none of them: the mail
+server, the messages and their wording, password reset, the second factor, passkeys, the password rules, the sign-in
+limits. Whoever could change those could have a reset link for anybody sent to themselves, or take the second factor
+off everybody. Settings marks them Read only. The server's operator sets the mail server and password reset on the
+host (`mail-server` and `password-reset`, see the README). Each try is in Activity, as
+`run_administrator_refused`.
+
+**If you ran a temporary administrator on such a deployment with 0.39.1 or 0.40.0, look once.** There it could still
+change all of these, and what it changed stayed. Check the mail server and who sends what
+(`mail-server show`), password reset (`password-reset status`), the wording of the messages (Settings, Email) and the
+sign-in rules (Settings, Accounts & Access and Sign-in methods), and in Activity the changes made under a name that
+starts with `run-admin-`.
 
 ### What can stand after it
 
