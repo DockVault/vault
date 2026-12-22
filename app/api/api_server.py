@@ -231,7 +231,11 @@ async def _file_service_error_handler(request: StarletteRequest, exc: FileServic
         status_code = status.HTTP_409_CONFLICT
     else:
         status_code = status.HTTP_400_BAD_REQUEST
-    return JSONResponse(status_code=status_code, content={"detail": str(exc)})
+    content = {"detail": str(exc)}
+    if getattr(exc, "vault_id", None):
+        # Which vault refused its password: a copy or a move sends two, and the page never repeats a refused one.
+        content["vault_id"] = str(exc.vault_id)
+    return JSONResponse(status_code=status_code, content=content)
 
 
 @app.exception_handler(AuthorizationError)
@@ -31233,7 +31237,8 @@ def _vault_again(db, user, vault_id, password_hash_before, *, allow_share=False)
         vault_id, user, None, require_password=False, allow_share=allow_share)
     if _vault_credential_fingerprint(db, vault_id) != password_hash_before:
         raise PasswordRequiredError(
-            "This vault's password changed while the transfer waited for its turn. Enter the password again.")
+            "This vault's password changed while the transfer waited for its turn. Enter the password again.",
+            vault_id)
     return vault
 
 

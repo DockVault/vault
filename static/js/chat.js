@@ -500,6 +500,7 @@
             local._state = 'failed';
             local._error = (err && err.message) || 'Not sent';
             local._body = body;
+            local._passwordRefused = passwordRefused(err);
             local._prepare = e.prepare || null;
             emit('messages', id);
             return false;
@@ -508,6 +509,8 @@
 
     async function retry(id, local) {
         if (!local || !local._body) return;
+        if (local._passwordRefused && !(await askPasswordsAgain(local._body))) return;
+        local._passwordRefused = false;
         local._state = 'sending';
         emit('messages', id);
         try {
@@ -520,8 +523,33 @@
         } catch (err) {
             local._state = 'failed';
             local._error = (err && err.message) || 'Not sent';
+            local._passwordRefused = passwordRefused(err);
             emit('messages', id);
         }
+    }
+
+    // The message was refused for the password of a vault its files are in (app/core/chat.py _open_vault). Sent again
+    // as it is, the same password would count as another wrong try and lock the person out of the vault.
+    function passwordRefused(err) {
+        return /^(The password of a vault you picked files from is|A vault you picked files from needs its) /
+            .test((err && err.message) || '');
+    }
+
+    // The passwords of the vaults a message's files are in, asked again before it is sent again. False: not given.
+    async function askPasswordsAgain(body) {
+        const typed = {};
+        const vaults = Object.keys(body.vault_passwords || {}).length ? Object.keys(body.vault_passwords)
+            : [...new Set((body.files || []).map((f) => f.vault_id))];
+        for (const vaultId of vaults) {
+            const known = ((typeof state !== 'undefined' && state.allVaults) || [])
+                .find((v) => String(v.id) === String(vaultId));
+            const password = await showPrompt('Enter the password of the vault the files of this message are in.',
+                known ? `Unlock "${known.name}"` : 'Vault password', { password: true, placeholder: 'Vault password' });
+            if (!password) return false;
+            typed[vaultId] = password;
+        }
+        body.vault_passwords = typed;
+        return true;
     }
 
     function discard(id, local) {
@@ -1758,6 +1786,10 @@
 
     // Vault passwords typed to preview a file sent from a password-protected vault, kept in this page until sign-out.
     const previewPasswords = new Map();
+    // One the vault refused (its password changed since) is not kept: sent again, it would count as another wrong try.
+    document.addEventListener('dockvault:vault-password-refused', (e) => {
+        if (e.detail.is(previewPasswords.get(e.detail.vaultId))) previewPasswords.delete(e.detail.vaultId);
+    });
     // Above this a preview's Download fetches nothing here: "Show in Shared" leads to the vault's own download.
     const CHAT_DOWNLOAD_MAX = 100 * 1024 * 1024;
 
@@ -1782,7 +1814,8 @@
             vault: { id: a.vault_id, has_password: !!a.vault_has_password, type: 'standard' },
             password,
             size: a.size || 0,
-            download: a.can_download !== false && (a.size || 0) <= CHAT_DOWNLOAD_MAX ? () => downloadHere(a, headers) : null,
+            download: a.can_download !== false && (a.size || 0) <= CHAT_DOWNLOAD_MAX
+                ? () => (a.vault_has_password ? downloadAttachment(attachmentId) : downloadHere(a, headers)) : null,
             go: {
                 label: inShared ? 'Show in Shared' : 'Show in its vault',
                 icon: 'folder',
@@ -1847,7 +1880,8 @@
     // from the vault page).
     async function downloadHere(a, headers) {
         try {
-            const resp = await fetch(`${API_BASE}/vaults/${encodeURIComponent(a.vault_id)}/files/${encodeURIComponent(a.file_id)}/download`, { headers });
+            const resp = await fetchFromVault(`${API_BASE}/vaults/${encodeURIComponent(a.vault_id)}`
+                + `/files/${encodeURIComponent(a.file_id)}/download`, { headers });
             if (!resp.ok) {
                 let why = 'The file could not be downloaded';
                 try { const j = await resp.json(); if (j && typeof j.detail === 'string') why = j.detail; } catch (_) { /* not JSON */ }

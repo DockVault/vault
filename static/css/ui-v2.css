@@ -1055,6 +1055,14 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
 .empty-state-center h3 { margin: 0; color: var(--text-primary); font-size: var(--text-lg); font-weight: 600; }
 .empty-state-center p { margin: 0; max-width: 40ch; font-size: var(--text-sm); color: var(--text-tertiary); }
 
+/* An open vault whose password changed: the cover stands where its tabs and files were. */
+.vault-covered[hidden] { display: none; }
+#vault-view-section.vault-is-covered > *:not(.vault-view-head):not(.vault-covered) { display: none !important; }
+.vault-covered-form { width: min(100%, 320px); margin-top: var(--space-sm); display: flex; flex-direction: column; gap: var(--space-sm); }
+.vault-covered-form .vault-covered-error { max-width: none; color: var(--error-strong); }
+.vault-covered-form .vault-covered-error:empty { display: none; }
+.vault-covered-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); justify-content: center; }
+
 /* ----------------------------------------------------------------------------
    19. Vault view — compact header, tabs, files toolbar, table, grid, bulk,
        upload tray, drag-drop

@@ -228,13 +228,19 @@ class FileNotFoundError(FileServiceError):
 
 
 class PasswordRequiredError(FileServiceError):
-    """Raised when password is required but not provided."""
-    pass
+    """Raised when password is required but not provided. ``vault_id``: the vault that asked for its own."""
+
+    def __init__(self, message="", vault_id=None):
+        super().__init__(message)
+        self.vault_id = vault_id
 
 
 class InvalidPasswordError(FileServiceError):
-    """Raised when provided password is invalid."""
-    pass
+    """Raised when provided password is invalid. ``vault_id``: the vault that refused its own."""
+
+    def __init__(self, message="", vault_id=None):
+        super().__init__(message)
+        self.vault_id = vault_id
 
 
 class RateLimitExceededError(FileServiceError):
@@ -971,16 +977,16 @@ class VaultService:
                 # otherwise fall through to the real-password check.
                 if not self._redeem_temp_passcode(user, vault, current_vault_passcode(), _burn):
                     if not vault_password:
-                        raise PasswordRequiredError("Vault password is required")
+                        raise PasswordRequiredError("Vault password is required", vault_id)
                     if not verify_password(vault_password, vault.password_hash):
                         _burn()
-                        raise InvalidPasswordError("Invalid vault password")
+                        raise InvalidPasswordError("Invalid vault password", vault_id)
             elif vault_password:
                 # Soft-verify: a password supplied on a metadata read — verify it and rate-limit
                 # failures (no passcode path here; the passcode is a file-access gate).
                 if not verify_password(vault_password, vault.password_hash):
                     _burn()
-                    raise InvalidPasswordError("Invalid vault password")
+                    raise InvalidPasswordError("Invalid vault password", vault_id)
 
         # When the vault was opened: written at most once a minute, by a thread of its own, never by the
         # request (app/core/vault_access.py). The commit ends the transaction as it always did.

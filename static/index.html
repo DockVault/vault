@@ -25,7 +25,7 @@
          To adopt v2 permanently: keep only ui-v2.css, delete redesign.css +
          ui-boot.js + the Interface switcher in the profile dropdown. -->
     <link rel="stylesheet" href="/static/css/redesign.css?v=20261213a" integrity="sha384-rVoSYwWrYxrfP0Cxgzav+B4AJZ/qts9+5EyK6iHP496MAppYw1NKhYRNlpcX2Nua" id="skin-v1" disabled>
-    <link rel="stylesheet" href="/static/css/ui-v2.css?v=20261213a" integrity="sha384-BfZ1TpwHTj05DeC8cl2g2rWA6Y3FZKsvt+/gKIImUli5SYIgvWtJ6mFN1M4XFfbi" id="skin-v2">
+    <link rel="stylesheet" href="/static/css/ui-v2.css?v=20261213a" integrity="sha384-mbFe6bQV2ibw7zPbySz/OvYUbpQTZ1OQFaatgIG9xX/kmvPlxb7l8VTi+VMU4yeV" id="skin-v2">
     <link rel="stylesheet" href="/static/css/activity.css?v=20261217a" integrity="sha384-A9xIGgo7xdwSrQ5/wP73oefcBCS8iSthO9obhFItwL4bNWmnlyV2V0miKx5QD5A3">
     <link rel="stylesheet" href="/static/css/compliance.css?v=20261221a" integrity="sha384-iMeg7/PCHe13/vpGeStH6KsAByStwBc/+F794clay35J4wAdjNC2s5+Z+oqeq8Xe">
     <link rel="stylesheet" href="/static/css/settings-levels.css?v=20261126e" integrity="sha384-oDFnzZcC99JTUb7F9XBog27Hk8jf4Xx57fUxY+awYGzRStgg4elbTVLyRBU5cL3Q">
@@ -783,6 +783,23 @@
                         <h1 class="vault-view-title" id="vault-view-title">Vault Name</h1>
                         <span id="vault-view-lock-icon" class="vault-lock"></span>
                         <span class="vault-view-desc" id="vault-view-description"></span>
+                    </div>
+
+                    <!-- In place of the vault when its password changed while it was open (coverVault, app.js) -->
+                    <div id="vault-covered" class="empty-state-center vault-covered" hidden>
+                        <svg class="icon"><use href="#i-lock"/></svg>
+                        <h3 id="vault-covered-title" role="status"></h3>
+                        <p id="vault-covered-text"></p>
+                        <form id="vault-covered-form" class="vault-covered-form">
+                            <input type="password" id="vault-covered-password" class="form-control" placeholder="Vault password"
+                                   aria-label="Vault password" aria-describedby="vault-covered-text vault-covered-error"
+                                   autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false">
+                            <p id="vault-covered-error" class="vault-covered-error" role="alert"></p>
+                            <div class="vault-covered-actions">
+                                <button type="submit" id="vault-covered-go" class="btn btn-primary">Unlock</button>
+                                <button type="button" id="vault-covered-leave" class="btn btn-secondary">Leave the vault</button>
+                            </div>
+                        </form>
                     </div>
 
                     <!-- Primary tab navigation -->
@@ -4678,7 +4695,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-Y0umSD6OIGBMish9mTEg9IrfPW7R4bfkgaxpTPjf+3ATdmymob9C2VdFG3FaO+xa"></script>
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
-    <script src="/static/js/app.js?v=20261221a" integrity="sha384-QjHdftAFdyYfiAf54AllfMK8/irh8XuAfzfJ1x55NCxmi/hMb8ZskLuAczE4UWU7"></script>
+    <script src="/static/js/app.js?v=20261221a" integrity="sha384-Xh30cLlYV/4oeEPF9Ix/NQIZZuW0ru8Jg6cyfYRYpoq0Dc5JpHFgvQBrZ87aIjC0"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-r4KGwl6/mc14e6OSkVdVeD6HpjxHGqn7SrcLjUUfrYi+k6nAzuX+CZnjGkt14KZ0"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -4702,7 +4719,7 @@
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-qnGmb14h1WHzpisWE5E6+XTqLlA6U07T5/9Y8udNyHkAape5DNmqmuHUkQx8Y8zV"></script>
     <script src="/static/js/chat-picker.js?v=20261221a" integrity="sha384-y+308zSPaT/CCitkFNheH8mXP3xmmKaPU3DneRY+guzw4EfKpS/1mvPUlEEldAQQ"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
-    <script src="/static/js/chat.js?v=20261221a" integrity="sha384-o6kciihJfhMbOBhORZ0X6MExcfNw4wRaEPv0G0TvAVs6nx8IlPk/JWMesYE0n/PN"></script>
+    <script src="/static/js/chat.js?v=20261221a" integrity="sha384-NBmIoCFJjKIxoOKeQzz7aKTBYHht14FRIWCCeiHymV084AOALe0k5OfyWm21E+Gg"></script>
     <script src="/static/js/rooms.js?v=20261221a" integrity="sha384-GZbmP+SyZmDpTdLWcRrRXQxKDI/OPrbjgsZI0C4puwh7Lx50unEOwQWDQsAiDfyk"></script>
     <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
     <script src="/static/js/calls.js?v=20261221a" integrity="sha384-SBAmOlIRR9TzLTPLQGYQ/4+Z24P4KJNMcO/PIa5U3iVcBX5tp7ZryJiQR0y0Pwaa"></script>

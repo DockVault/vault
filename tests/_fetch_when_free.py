@@ -11,7 +11,8 @@ def shipped() -> str:
     most = re.search(r"^const SIGN_OUT_RETRY_MOST_MS = \d+;$", js, re.M).group(0)
     after = re.search(r"^function _retryAfterMs\(value\) \{\n.*?^\}\n", js, re.M | re.S).group(0)
     start = js.index("const BUSY_RETRIES = ")
-    return most + "\n" + after + js[start:js.index("\n}\n", start) + 3]
+    refused = js[js.index("const VAULT_PASSWORD_REFUSED = "):js.index("\nfunction apiRequest(")]
+    return most + "\n" + after + js[start:js.index("\n}\n", start) + 3] + refused
 
 
 def with_it(harness: str) -> str:
