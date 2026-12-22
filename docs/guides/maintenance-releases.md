@@ -209,7 +209,9 @@ the signing key or the image registry, and does not hold up a release.
 
 - `VERSION` and the upgrade matrix must already be the release's, and the commit must contain all of
   `main`. Otherwise the run stops at its first job and says why.
-- It does not run the test suites: start `tests.yml` and `setup-matrix.yml` on the same commit.
+- It does not run the vault's test suites: start `tests.yml` and `setup-matrix.yml` on the same commit.
+- Where the repository variable `NPM_PACKAGES` is set, it also builds, packs and tests the two npm packages (the job
+  `packages`), and stages nothing at npm. Without the variable it leaves them out, as a release does.
 - What only a release can show is left: the signing environment, the login to the image registry, the
   attestations and the GitHub Release.
 - It practises a release from `main`, not one from a maintenance branch.
@@ -254,6 +256,12 @@ same image. Never move or delete the tag.
   list for its release, until the re-run completes. So run it again at once.
 - **It failed while the GitHub Release was being made** and left a draft: the re-run stops at the draft
   and says so. Delete the draft, then run it again; only a draft may be deleted.
+
+- **Only `packages` or `publish-packages` failed:** the vault is released, and only the npm packages are missing. Run
+  the failed jobs again. When `packages` stops at the authors of a change, no re-run helps: it says what to do, and the
+  packages come with the next version ([Shared packages](../design/shared-packages.md)).
+- **The run waits at `publish-packages`:** it asks for your approval of the environment `npm-packages`. The next
+  release waits until you approve or reject it ([At each release](../design/shared-packages.md#at-each-release)).
 
 Never delete a published release. Where the repository's releases are immutable, its files cannot be
 replaced and no release can be made again for its tag, so a published release that is wrong is followed

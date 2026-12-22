@@ -18,6 +18,9 @@ name: Release
 # build and the scans as they are, then the job `practice` in place of `sign-web-files` and `publish`.
 # It signs with a key it throws away, copies the image to a registry that ends with the job, and
 # publishes nothing. The suites are not run again; they have workflows of their own to start by hand.
+#
+# Beside all this, and only when the repository variable NPM_PACKAGES says so, `packages` builds the npm
+# packages for apps (in a practice run too) and `publish-packages` stages them at npm after `publish`.
 
 on:
   push:
@@ -866,8 +869,9 @@ jobs:
             dockvault-verify-status.json.sig
 
   # The two npm packages for apps (docs/design/shared-packages.md). Off until the repository variable
-  # NPM_PACKAGES says `build` or `publish`. Neither job is one the vault's own release waits for: a
-  # package that does not build never holds back an image.
+  # NPM_PACKAGES says `build` or `publish`. The vault's own release waits for neither job. It does run the
+  # packages' tests among its own (tests/test_shared_packages.py builds both), whatever the variable says,
+  # so a change that breaks a package's build stops there, before the image.
   packages:
     name: Build and test the npm packages
     needs: validate
@@ -876,10 +880,15 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      crypto_sha256: ${{ steps.pack.outputs.crypto_sha256 }}
+      api_sha256: ${{ steps.pack.outputs.api_sha256 }}
 
     steps:
+      # The whole history: the build reads who wrote the files the packages are made from.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           ref: ${{ needs.validate.outputs.sha }}
           persist-credentials: false
 
@@ -901,11 +910,11 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
-      - name: Install the locked tools
+      # Until the packages are packed and kept, only what a lock file names by its hash is installed here.
+      # The test tools have no hashes, so they come after: nothing they do can reach what is published.
+      - name: Install what the build needs
         run: |
-          python -m pip install -r tests/requirements-test.lock
-          python -m pip install --force-reinstall --require-hashes -r requirements.lock
-          python -m playwright install chromium
+          python -m pip install --require-hashes -r requirements.lock
           npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Build both and check their types
@@ -913,29 +922,23 @@ jobs:
           npm run build
           npm run typecheck
 
-      - name: Test the built packages in Node and in Chromium
-        run: |
-          python packages/run_vectors.py packages/crypto/dist/index.js
-          python -m pytest tests/test_shared_packages.py tests/test_ui_shared_packages.py -rs \
-            --junitxml="$RUNNER_TEMP/packages.xml"
-          # A test that was skipped proved nothing.
-          python - "$RUNNER_TEMP/packages.xml" <<'PY'
-          import sys
-          import xml.etree.ElementTree as ET
-          suite = ET.parse(sys.argv[1]).getroot().find("testsuite")
-          sys.exit(0 if int(suite.get("tests")) and not int(suite.get("skipped")) else "a test was skipped")
-          PY
-
-      - name: Pack what was tested
+      # The hashes leave the job as its outputs, which no later step can change.
+      - name: Pack both and take their hashes
+        id: pack
         env:
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/npm"
           npm pack ./packages/crypto/dist ./packages/api/dist --ignore-scripts --pack-destination "$RUNNER_TEMP/npm"
-          test -s "$RUNNER_TEMP/npm/dockvault-crypto-${VERSION}.tgz"
-          test -s "$RUNNER_TEMP/npm/dockvault-api-${VERSION}.tgz"
-          (cd "$RUNNER_TEMP/npm" && sha256sum -- *.tgz) | tee -a "$GITHUB_STEP_SUMMARY"
+          cd "$RUNNER_TEMP/npm"
+          for package in crypto api; do
+            file="dockvault-${package}-${VERSION}.tgz"
+            test -s "$file"
+            sum="$(sha256sum "$file" | cut -d ' ' -f 1)"
+            echo "${package}_sha256=${sum}" >> "$GITHUB_OUTPUT"
+            echo "${sum}  ${file}" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: Keep the packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -946,15 +949,55 @@ jobs:
           overwrite: true
           retention-days: 30
 
-  # Stages the tested tarballs at npm, where a maintainer approves them. npm trusts this workflow by
-  # its file name (trusted publishing), so there is no npm token here to hold or to lose. One job for
-  # each package: npm takes a version once, and a re-run of failed jobs repeats only the one that failed.
+      - name: Install the test tools
+        run: |
+          python -m pip install -r tests/requirements-test.lock
+          python -m pip install --force-reinstall --require-hashes -r requirements.lock
+          python -m playwright install chromium
+
+      # The tests read the packed files, unpacked, and not a build of their own.
+      - name: Test the packed files in Node and in Chromium
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          CRYPTO_SHA256: ${{ steps.pack.outputs.crypto_sha256 }}
+          API_SHA256: ${{ steps.pack.outputs.api_sha256 }}
+          DOCKVAULT_PACKED: ${{ runner.temp }}/packed
+        run: |
+          set -euo pipefail
+          (cd "$RUNNER_TEMP/npm" && sha256sum --check --strict - <<SUMS
+          ${CRYPTO_SHA256}  dockvault-crypto-${VERSION}.tgz
+          ${API_SHA256}  dockvault-api-${VERSION}.tgz
+          SUMS
+          )
+          for package in crypto api; do
+            mkdir -p "$DOCKVAULT_PACKED/$package"
+            tar -xzf "$RUNNER_TEMP/npm/dockvault-${package}-${VERSION}.tgz" --strip-components=1 \
+              -C "$DOCKVAULT_PACKED/$package"
+          done
+          python packages/run_vectors.py "$DOCKVAULT_PACKED/crypto/index.js"
+          python -m pytest tests/test_shared_packages.py tests/test_ui_shared_packages.py -rs \
+            --junitxml="$RUNNER_TEMP/packages.xml"
+          # A test that was skipped proved nothing.
+          python - "$RUNNER_TEMP/packages.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          suite = ET.parse(sys.argv[1]).getroot().find("testsuite")
+          sys.exit(0 if int(suite.get("tests")) and not int(suite.get("skipped")) else "a test was skipped")
+          PY
+
+  # Stages the tested tarballs at npm, where a maintainer approves them. npm trusts this workflow by its
+  # file name and by the environment the job names (trusted publishing), so there is no npm token here to
+  # hold or to lose. npm asks for no branch or tag, so the file name alone would let a branch's own copy of
+  # this file stage a package. The environment's rules, at GitHub, are what admits only release tags, and
+  # only after the owner's approval. One job for each package: npm takes a version once, and a re-run of
+  # failed jobs repeats only the one that failed.
   publish-packages:
     name: Stage the npm package ${{ matrix.package }}
     needs: [validate, publish, packages]
     if: ${{ github.event_name == 'push' && success() && vars.NPM_PACKAGES == 'publish' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: npm-packages
     permissions:
       contents: read
       id-token: write
@@ -964,11 +1007,11 @@ jobs:
         package: [crypto, api]
 
     steps:
-      # Staging and trusted publishing need the npm that comes with Node 24.
+      # Its npm, 11.19.1, holds this repository's identity, so the version is exact. Staging needs 11.15 or later.
       - name: Set up Node 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24"
+          node-version: "24.22.3"
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
@@ -978,7 +1021,16 @@ jobs:
           name: npm-packages
           path: ${{ runner.temp }}/npm
 
-      # The npm tag follows the image's: `latest` only for the highest version there is.
+      # Any job of a run can put another artifact in the place of this one. The hash came another way.
+      - name: Refuse a package that is not the tested one
+        env:
+          FILE: ${{ runner.temp }}/npm/dockvault-${{ matrix.package }}-${{ needs.validate.outputs.version }}.tgz
+          SHA256: ${{ needs.packages.outputs[format('{0}_sha256', matrix.package)] }}
+        run: echo "${SHA256}  ${FILE}" | sha256sum --check --strict -
+
+      # The npm tag follows the image's: `latest` only for the highest version there is. For that one no tag is
+      # named: npm then uses `latest` itself, and refuses it when a higher version is already published.
+      # `--provenance` is said, not left to npm, which goes on without it when it cannot ask the registry.
       - name: Stage the package
         env:
           PACKAGE: ${{ matrix.package }}
@@ -987,12 +1039,14 @@ jobs:
         run: |
           set -euo pipefail
           case "$IS_LATEST" in
-            true) tag=latest ;;
-            false) tag="release-${VERSION%.*}" ;;
+            true) tag=() ;;
+            false) tag=(--tag "release-${VERSION%.*}") ;;
             *) echo "::error::the release did not say whether it is the latest"; exit 1 ;;
           esac
-          npm stage publish "$RUNNER_TEMP/npm/dockvault-${PACKAGE}-${VERSION}.tgz" --ignore-scripts --tag "$tag"
-          echo "@dockvault/${PACKAGE} ${VERSION} is staged under ${tag}: approve it at npm." >> "$GITHUB_STEP_SUMMARY"
+          npm stage publish "$RUNNER_TEMP/npm/dockvault-${PACKAGE}-${VERSION}.tgz" \
+            --ignore-scripts --provenance "${tag[@]}"
+          echo "@dockvault/${PACKAGE} ${VERSION} is staged under ${tag[1]:-latest}: approve it at npm." \
+            >> "$GITHUB_STEP_SUMMARY"
 
   # A practice run's last job: what `sign-web-files` and `publish` do, with their own steps, as far as it
   # can be done without the key and without publishing. It names no environment and reads no secret, its

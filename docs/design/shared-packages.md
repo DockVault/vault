@@ -110,37 +110,72 @@ agreement. To build the packages for yourself without it: `npm run build --works
 
 ## Publishing
 
-The release workflow, `.github/workflows/release.yml`, does it, in two jobs that nothing of the vault's own release
-waits for. The repository variable `NPM_PACKAGES` switches them:
+The release workflow, `.github/workflows/release.yml`, does it, in two jobs that the vault's own release does not wait
+for. The repository variable `NPM_PACKAGES` switches them:
 
 | `NPM_PACKAGES` | What a release does |
 | --- | --- |
 | not set, or any other value | nothing: the state it ships in |
-| `build` | `packages` builds and tests both and keeps the two tarballs as the run's artifact `npm-packages` |
+| `build` | `packages` builds, packs and tests both, and keeps the two tarballs as the run's artifact `npm-packages` |
 | `publish` | the same, then `publish-packages` stages both at npm, once the vault's own release is out |
+
+A practice run of the release does the work of `packages` too, when the variable is set. What can hold the vault's
+release back is the packages' tests: `tests/test_shared_packages.py` builds both packages, and it is one of the vault's
+own tests, whatever the variable says.
+
+`packages` installs only what a lock file names by its hash until both packages are packed, their SHA-256 taken and the
+files kept. The test tools, which have no hashes, are installed after that, and the tests run on the packed files. The
+two hashes are in the job's summary.
 
 `publish-packages` runs on GitHub's own runner and holds no npm token. npm trusts the workflow (trusted publishing over
 OpenID Connect), records from which commit and run each package was built (provenance), and lets it only stage. A staged
 version is not public until a maintainer approves it at npm with their second factor.
 
-It publishes the tarballs that `packages` tested, and builds nothing. npm accepts a version once, so when one of the two
-fails, `gh run rerun <run id> --failed` runs that one again.
+It builds nothing. It takes the two tarballs that `packages` tested, and stops when one of them does not have the
+SHA-256 that `packages` answered. npm accepts a version once, so when one of the two fails,
+`gh run rerun <run id> --failed` runs that one again.
+
+npm looks at the workflow's file name, and never at the branch, so by itself it would let any branch with its own copy
+of the file stage a package. What stops that is the environment `npm-packages`, which the job names and npm is told to
+ask for: GitHub gives it to a run only as the environment's rules allow. **An environment that nobody made has no
+rules.** GitHub makes one by itself when a workflow names it. So it must exist, with its rules, before npm trusts
+anything.
 
 ### Switching it on
 
 npm lets a trusted publisher be set only for a package that exists, so the first version is published by hand:
 
-1. Set the repository variable `NPM_PACKAGES` to `build` and make a release. A practice run builds them too, but only to
+1. At GitHub, in the repository's settings under Environments, create the environment `npm-packages`:
+   - under Deployment branches and tags, choose "Selected branches and tags" and add one rule, for tags: `v*`;
+   - make yourself its required reviewer, and leave "Prevent self-review" off if you also push the release tags;
+   - turn off "Allow administrators to bypass configured protection rules";
+   - give it no secret: none is needed.
+2. Set the repository variable `NPM_PACKAGES` to `build` and make a release. A practice run builds them too, but only to
    look at: npm keeps a version for good, and a practice run's is not of the released commit.
-2. Download the artifact `npm-packages` from the release's own run (the one its tag started), and publish each file
-   signed in as an owner of the npm organisation `dockvault`, with the second factor:
-   `npm publish dockvault-crypto-X.Y.Z.tgz` and `npm publish dockvault-api-X.Y.Z.tgz`. These two have no provenance.
-3. At npm, in the settings of each package, add a trusted publisher: GitHub Actions, organisation `DockVault`,
-   repository `vault`, workflow file `release.yml`, no environment, and allow only `npm stage publish`.
-4. In the same settings, under Publishing access, choose "Require two-factor authentication and disallow tokens".
-5. Set `NPM_PACKAGES` to `publish`. npm drops a trusted publisher that has published nothing two days after it was
-   set, so do steps 3 and 5 just before a release.
-6. After each release, approve the two staged versions at npm (Staged Packages), or with `npm stage approve <id>`.
+3. When the job `packages` of the release's own run (the one its tag started) is green, download the run's artifact
+   `npm-packages`. Compare the SHA-256 of each file with the one in the job's summary. Then publish both, signed in as
+   an owner of the npm organisation `dockvault`, with the second factor: `npm publish dockvault-crypto-X.Y.Z.tgz` and
+   `npm publish dockvault-api-X.Y.Z.tgz`. These two have no provenance.
+4. At npm, in the settings of each package, add a trusted publisher: GitHub Actions, organisation `DockVault`,
+   repository `vault`, workflow file `release.yml`, environment `npm-packages`, and allow only `npm stage publish`.
+   Never leave the environment empty.
+5. In the same settings, under Publishing access, choose "Require two-factor authentication and disallow tokens".
+6. Set `NPM_PACKAGES` to `publish`. npm drops a trusted publisher that has published nothing two days after it was
+   set, and a staged version is not a published one. So do steps 4 and 6 just before a release, and approve both
+   packages within those two days.
+
+### At each release
+
+1. On the run's page, approve the deployment to `npm-packages`. One approval lets both packages through. Do not leave
+   it waiting: the run is not over until you approve or reject it, and the next release waits for the run.
+2. Look at what was staged: `npm stage list`, then `npm stage download <id>` for each, and compare the SHA-256 of the
+   file with the one in the summary of the run's job `packages`. `npm stage` needs npm 11.15 or later.
+3. Approve both at npm (Staged Packages), or with `npm stage approve <id>`. Approve releases in the order of their
+   versions, and reject (`npm stage reject <id>`) a staged version when a higher one is already published: approved
+   later, it could take the tag `latest` back. `npm dist-tag add @dockvault/<name>@<version> latest` puts it right.
+
+When npm does not accept the run, because the trusted publisher is gone or one of its settings does not match, the step
+ends with a 401 or a 404 about the package. It says nothing of the trusted publisher, so look there first.
 
 The workflow's file name is part of what npm trusts: `release.yml` starts the run and holds the job. If the job ever
 moves to a reusable workflow, npm still checks the name of the workflow that calls it, and both

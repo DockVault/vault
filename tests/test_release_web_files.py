@@ -66,15 +66,17 @@ def test_the_list_is_built_and_signed_after_the_scans_and_before_authentication(
 
 def test_one_job_of_every_workflow_runs_in_the_signing_environment():
     """The key is a secret of the environment web-files-signing, which GitHub gives to a job that names it, the whole
-    job, and only on a release tag. One job names it, of all the workflows, and one step reads the key."""
-    naming = set()
+    job, and only on a release tag. One job names it, of all the workflows, and one step reads the key. The only other
+    environment is that of the job that stages the npm packages, and it holds no secret."""
+    naming = {}
     for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
         text = path.read_text(encoding="utf-8")
-        naming |= {(path.name, name) for name, job in yaml.safe_load(text)["jobs"].items() if "environment" in job}
+        naming |= {(path.name, name): job["environment"] for name, job in yaml.safe_load(text)["jobs"].items()
+                   if "environment" in job}
         assert text.count("secrets.WEB_FILES_SIGNING_KEY") == (path.name == "release.yml"), path.name
         assert "secrets: inherit" not in text and "toJSON(secrets" not in text, path.name
-    assert naming == {("release.yml", "sign-web-files")}
-    assert JOBS["sign-web-files"]["environment"] == "web-files-signing"
+    assert naming == {("release.yml", "sign-web-files"): "web-files-signing",
+                      ("release.yml", "publish-packages"): "npm-packages"}
 
 
 def test_the_job_that_can_read_the_key_runs_nothing_but_githubs_own_actions_and_the_signer():
@@ -513,7 +515,7 @@ def test_the_documents_say_what_the_release_and_the_check_do():
     """Who may read the key, what the list says of the image and the pages, and what a check cannot tell."""
     docs = {name: " ".join((ROOT / "docs" / name).read_text(encoding="utf-8").split())
             for name in ("supply-chain-controls.md", "guides/hardening.md", "guides/maintenance-releases.md")}
-    signing = [name for name, job in JOBS.items() if "environment" in job]
+    signing = [name for name, job in JOBS.items() if job.get("environment") == "web-files-signing"]
     assert signing == ["sign-web-files"]
     for name in ("supply-chain-controls.md", "guides/maintenance-releases.md"):
         assert "`sign-web-files`" in docs[name], name
