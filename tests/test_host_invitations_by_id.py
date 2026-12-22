@@ -97,8 +97,30 @@ def test_an_expired_a_revoked_and_an_unknown_invitation_have_ended_alike(world, 
     _update(world, "account_invitations", {"email": "late@example.com"},
             expires_at=datetime.utcnow() - timedelta(seconds=1))
     assert _host(capsys, "revoke-invite", "--invitation", revoked["invitation"])[1] == 0
-    for asked in (expired["invitation"], revoked["invitation"], uuid.uuid4(), "no-such-invitation", "", "x" * 300):
+    for asked in (expired["invitation"], revoked["invitation"], uuid.uuid4(), "no-such-invitation", "x" * 8, "7" * 64):
         assert _what_became(capsys, asked) == NOTHING_THERE, asked
+
+
+@pytest.mark.parametrize("asked", ["", " ", "x" * 7, "x" * 65, "ada@example.com", "a1b2c3d4 ", "a1b2/c3d4",
+                                   "ada_lovelace", "\u0430\u0431\u0432\u0433\u0434\u0435\u0436\u0437", "a1b2c3d4\n"])
+def test_what_cannot_be_an_invitations_id_is_refused_and_never_answered_as_ended(world, capsys, asked):
+    """A token, an address or a cut id given in its place: "ended" would be taken for the person's own invitation."""
+    answer, code, _err = _host(capsys, "lookup", "--invitation", asked)
+    assert (answer, code) == ({"ok": False, "error": host_accounts.NOT_AN_ID}, 2)
+    assert not asked.strip() or asked not in answer["error"]
+
+
+def test_a_token_that_only_begins_like_an_invitations_is_refused(world, capsys, monkeypatch):
+    """The first letters of a token are kept as readable text and are in the audit log: they open nothing."""
+    made, _code, _err = _invite(capsys)
+    begins = made["token"][:invitations.PREFIX_LEN]
+    for token in (begins, begins + "x" * (len(made["token"]) - len(begins)), made["token"][:-1], made["token"] + "x"):
+        _stdin(monkeypatch, token)
+        assert _host(capsys, "revoke-invite", "--token-stdin")[:2] == (
+            {"ok": False, "error": host_accounts.NO_SUCH_INVITATION}, 2), token
+    assert _rows(world, "account_invitations")[0]["revoked_at"] is None
+    _stdin(monkeypatch, made["token"])
+    assert _host(capsys, "revoke-invite", "--token-stdin")[1] == 0
 
 
 def test_asking_what_became_of_an_invitation_changes_nothing_and_answers_while_the_vault_starts(world, capsys):

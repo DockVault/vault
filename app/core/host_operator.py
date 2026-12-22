@@ -128,8 +128,9 @@ secret where others on the host can read it, in the command's arguments), by its
 address (``--email``): every invitation to that address still waiting is revoked then, and ``invitations`` says how
 many. ``lookup --invitation`` says what became of one, and changes nothing: ``invitation`` with its ``state``,
 ``waiting`` (not used, and it still can be), ``accepted`` or ``ended`` (it expired, was revoked, or there is none with
-that id), and ``account``, for an accepted one whose account still exists the ``email`` the account holds today and
-``email_confirmed`` (whether the vault has it confirmed: app/core/email_confirmation.py), else null. An accepted
+that id; what cannot be an id, 8 to 64 letters, digits and dashes, is refused), and ``account``, for an accepted one
+whose account still exists the ``email`` the account holds today and ``email_confirmed`` (whether the vault has it
+confirmed: app/core/email_confirmation.py), else null. An accepted
 invitation made here is kept as long as its account. ``suspend`` and ``reactivate`` turn an account off and on exactly
 as an administrator does (off: every session ends at once, and nothing signs in as it), and answer the account as
 ``lookup`` does, with ``changed``; ``reactivate`` takes a place as ``invite`` does, and is refused (``full``) when
@@ -242,6 +243,7 @@ after the answer.
 """
 import argparse
 import json
+import re
 import secrets
 import string
 import sys
@@ -355,8 +357,47 @@ class ArgumentRefused(Exception):
     with nothing on standard output."""
 
 
+# What argparse says of arguments that do not read, and how it is said here: what was typed is never repeated. It may
+# be a secret given in the wrong place (a token without its option, a password, which no command takes there), and the
+# answer is kept by whoever runs the command. The names in them are the command's own.
+_SAID = (
+    (r"argument (\S+): invalid choice: .* \(choose from (.*)\)", r"argument \1: invalid choice (choose from \2)"),
+    (r"argument (\S+): (invalid \w+ value): .*", r"argument \1: \2"),
+    (r"argument (\S+): ignored explicit argument .*", r"argument \1: it takes no value"),
+    (r"argument (\S+): (expected [\w ]+)", r"argument \1: \2"),
+    (r"ambiguous option: .* could match (.*)", r"ambiguous option (it could match \1)"),
+    (r"(the following arguments are required: .*)", r"\1"),
+)
+
+
+def _without_what_was_typed(message) -> str:
+    for pattern, said in _SAID:
+        found = re.fullmatch(pattern, message, re.DOTALL)
+        if found:
+            return found.expand(said)
+    return "one of them is not known"
+
+
+def _unknown_arguments(rest) -> str:
+    """The first argument nothing here knows by its name, when it reads as an option's, never with its value; the
+    others counted."""
+    name = rest[0].partition("=")[0]
+    if not re.fullmatch(r"--[a-z][a-z-]{0,30}", name):
+        return f"unrecognized arguments: {len(rest)}, not repeated here"
+    return f"unrecognized arguments: {name}" + (f" and {len(rest) - 1} more" if len(rest) > 1 else "")
+
+
 class _Parser(argparse.ArgumentParser):
+    def parse_args(self, args=None, namespace=None):
+        known, rest = self.parse_known_args(args, namespace)
+        if rest:
+            self._refuse(_unknown_arguments(rest))
+        return known
+
     def error(self, message):
+        self._refuse(_without_what_was_typed(message))
+
+    def _refuse(self, message):
         # Said on standard error too, as argparse says it (a tool that reads the words "invalid choice" there still
         # finds them), and raised for run() to answer.
         try:
@@ -869,13 +910,25 @@ def _token_as_one(argv) -> list:
     return out
 
 
+def _not_text(item) -> bool:
+    """Whether an argument held bytes that are no text in UTF-8, which Python reads as halves of characters."""
+    try:
+        item.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def _parse(argv):
     """``(args, None)``, or ``(None, (answer, code))`` when the arguments do not read (refused, exit 2) or asked for
     the help (written on standard error)."""
     import contextlib
+    argv = _token_as_one(sys.argv[1:] if argv is None else argv)
+    if any(_not_text(item) for item in argv):
+        return None, ({"ok": False, "error": "The arguments are not text in UTF-8. Nothing was done."}, 2)
     try:
         with contextlib.redirect_stdout(sys.stderr):
-            args = build_parser().parse_args(_token_as_one(sys.argv[1:] if argv is None else argv))
+            args = build_parser().parse_args(argv)
     except ArgumentRefused as refused:
         return None, ({"ok": False, "error": f"The arguments do not read: {refused}. Nothing was done."}, 2)
     except SystemExit as done:              # --help, said on standard error
@@ -1306,7 +1359,10 @@ def _run(args, api) -> int:
             from app.core import host_accounts
             if args.username or args.account_id:
                 return _refuse("Look up an account or an invitation, one at a time.")
-            return _answer({"ok": True, **host_accounts.invitation_state(db, args.invitation)})
+            try:
+                return _answer({"ok": True, **host_accounts.invitation_state(db, args.invitation)})
+            except host_accounts.Refused as refused:
+                return _answer(refused.answer, 2)
 
         user = _account_named(db, args)
         if args.action == "lookup":

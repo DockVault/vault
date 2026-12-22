@@ -40,6 +40,7 @@ account manages people or audits (app/core/run_admins.py reaches_a_manager), jud
 """
 from __future__ import annotations
 
+import re
 import secrets
 import types
 import uuid
@@ -456,6 +457,10 @@ def invite(db, api, *, email, ttl_hours, username=None, entitlements=None) -> di
 
 # What became of an invitation, as ``lookup --invitation`` says it.
 WAITING, ACCEPTED, ENDED = "waiting", "accepted", "ended"
+# An invitation's id as whoever keeps it may read it.
+AN_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+NOT_AN_ID = ("That is not an invitation's id: it has 8 to 64 letters, digits and dashes, as invite answered it. "
+             "Nothing was looked up.")
 
 
 def invitation_state(db, invitation, now: Optional[datetime] = None) -> dict:
@@ -463,9 +468,12 @@ def invitation_state(db, invitation, now: Optional[datetime] = None) -> dict:
     for one made before it did). ``state`` is WAITING while it can still be used; ACCEPTED once an account was made by
     it, with the address the account holds today and whether the vault has it confirmed
     (app/core/email_confirmation.py), or ``account`` None when that account is gone; ENDED when it expired, was
-    revoked, or there is none with that id. Nothing else of the account, and nothing is changed."""
+    revoked, or there is none with that id. Nothing else of the account, and nothing is changed. What cannot be an id
+    at all is refused, never answered as an invitation that ended: whoever asks would take it for this person's."""
     from app.core import email_confirmation
     from app.core.models import AccountInvitation, User
+    if not AN_ID.fullmatch(invitation or ""):
+        raise Refused(NOT_AN_ID)
     now = now or datetime.utcnow()
     invitation_id = as_id(invitation)
     row = (db.query(AccountInvitation).filter(AccountInvitation.id == invitation_id).first()
