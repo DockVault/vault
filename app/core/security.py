@@ -78,6 +78,7 @@ class SecretPurpose(str, enum.Enum):
     KEY_PROOF_CHALLENGE_KEY = "key-proof-challenge-key"
     ACCOUNT_CHALLENGE_KEY = "account-challenge-key"
     ACCOUNT_CHALLENGE = "account-challenge"
+    CALL_MEDIA_SECRET = "call-media-secret"
 
 
 class SealedSecretRefused(ValueError):

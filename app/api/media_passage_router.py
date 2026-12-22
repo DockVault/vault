@@ -25,7 +25,7 @@ from app.api.chat_router import CallDevice
 from app.api.user_management_api import get_current_user
 from app.core.database import get_db
 from app.core.models import User
-from app.core import group_calls, media_passage, media_server
+from app.core import group_calls, media_elsewhere, media_passage, media_server
 from app.core import websocket_guard
 
 log = logging.getLogger("dockvault.calls")
@@ -38,6 +38,8 @@ CLOSE_REFUSED, CLOSE_AWAY = 1008, 1013
 # How often the passages' sessions and places are looked at, and how often the media server's rooms.
 LOOK_SECONDS = 5.0
 FOLLOW_SECONDS = 10.0
+# How often the entry of a media server elsewhere is read again, for a change made through another process.
+READ_SECONDS = 15.0
 # A side that does not take a message for this long is gone.
 STUCK_SECONDS = 10.0
 OPEN_SECONDS = 5.0
@@ -151,10 +153,11 @@ class Watch:
         self.waiting: Dict[str, Optional[str]] = {}     # calls to follow, with the room's name where it is known
         self.running = set()                            # calls being followed
         self.dropped: Dict[str, int] = {}               # kinds not passed on, by direction and number
+        self.at: Optional[media_server.Server] = None   # the media server the open passages go to
 
     def start(self) -> None:
         """Called on the server's loop as it begins to serve."""
-        if media_server.server() is not None and self.task is None:
+        if self.task is None:
             self.loop = asyncio.get_running_loop()
             self.task = self.loop.create_task(self._look())
 
@@ -195,6 +198,22 @@ class Watch:
         self.next_open = turn + 1.0 / OPENED_PER_SECOND
         await asyncio.sleep(turn - now)
 
+    # ---- another media server
+
+    def server_changed(self) -> None:
+        """Another media server than before was entered, or none: from any thread. The passages to the one before end,
+        and their pages open new ones; a call must not go through two."""
+        loop = self.loop
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self._other_server)
+
+    def _other_server(self) -> None:
+        at = media_server.server()
+        if at != self.at:
+            self.at = at
+            for passage in list(self.open.values()):
+                passage.close(CLOSE_AWAY)
+
     # ---- following the list
 
     def changed(self, call_id, room: Optional[str] = None) -> None:
@@ -228,9 +247,16 @@ class Watch:
 
     async def _look(self) -> None:
         followed = 0.0
+        read = None
         while True:
-            await asyncio.sleep(LOOK_SECONDS)
             try:
+                if not media_server.given() and (read is None or time.monotonic() - read >= READ_SECONDS - 1):
+                    await self.loop.run_in_executor(self.pool, media_elsewhere.refresh)
+                    read = time.monotonic()
+                self._other_server()
+                await asyncio.sleep(LOOK_SECONDS)
+                if self.at is None:
+                    continue
                 await self._look_once()
                 if time.monotonic() - followed >= FOLLOW_SECONDS - 1:
                     followed = time.monotonic()
@@ -241,6 +267,7 @@ class Watch:
                         self._follow_soon(call_id, room)
             except Exception as exc:  # noqa: BLE001 -- the next look comes in LOOK_SECONDS
                 log.warning("calls: the passages could not be looked at (%s)", type(exc).__name__)
+                await asyncio.sleep(LOOK_SECONDS)
 
     async def _look_once(self) -> None:
         from app.api.api_server import _ws_sessions_ended
@@ -381,9 +408,12 @@ async def passage(websocket: WebSocket, call_id: uuid.UUID):
             WATCH.pool, lambda: _place(claims, call_id, device, connecting=websocket.scope))
         await WATCH.pace()
         await loop.run_in_executor(WATCH.pool, media_server.open_room, at, place.room, place.people)
-        upstream = await _connect(at, place, websocket)
+        found = await loop.run_in_executor(WATCH.pool, media_server.address, at)
+        upstream = await _connect(at, found, place, websocket)
         # Again, now that it stands: whoever was taken out meanwhile does not come in behind the one who took them out.
         await loop.run_in_executor(WATCH.pool, lambda: _place(claims, call_id, device))
+        if at != media_server.server():
+            raise media_server.Unreachable("another one now")
         held = Open(str(call_id), place.room, place.name, claims)
         WATCH.add(held)
         websocket_guard.larger_messages(websocket.scope, media_passage.LARGE)
@@ -410,9 +440,9 @@ async def _close(websocket: WebSocket, code: int) -> None:
         pass
 
 
-async def _connect(at: media_server.Server, place, websocket: WebSocket):
-    """The connection to the media server for this place: no redirect followed, no proxy taken from the environment,
-    and nothing of the browser but its family and what media_passage.asked lets through."""
+async def _connect(at: media_server.Server, found: str, place, websocket: WebSocket):
+    """The connection to the media server, at its address ``found``, for this place: no redirect followed, no proxy
+    taken from the environment, and nothing of the browser but its family and what media_passage.asked lets through."""
     from urllib.parse import urlencode
     from websockets.asyncio.client import connect
     from websockets.exceptions import WebSocketException
@@ -427,7 +457,8 @@ async def _connect(at: media_server.Server, place, websocket: WebSocket):
         return await Straight(
             at.signalling + "?" + query, additional_headers={"Authorization": "Bearer " + ticket},
             user_agent_header=media_passage.browser_family(websocket.headers.get("user-agent")), proxy=None,
-            compression=None, max_size=MAX_DOWN, max_queue=16, open_timeout=OPEN_SECONDS, close_timeout=2)
+            compression=None, host=found, port=at.port, ssl=media_server.tls(at), max_size=MAX_DOWN, max_queue=16,
+            open_timeout=OPEN_SECONDS, close_timeout=2)
     except WebSocketException as exc:
         raise media_server.Unreachable(type(exc).__name__) from None
 

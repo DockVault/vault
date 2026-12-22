@@ -1427,6 +1427,8 @@ from app.api.chat_router import router as chat_router  # noqa: E402
 app.include_router(chat_router)
 from app.api.media_passage_router import router as media_passage_router  # noqa: E402
 app.include_router(media_passage_router)
+from app.api.media_server_router import router as media_server_router  # noqa: E402
+app.include_router(media_server_router)
 # Secure rooms: their people, roles and allow list (app/api/rooms_router.py).
 from app.api.rooms_router import router as rooms_router  # noqa: E402
 app.include_router(rooms_router)

@@ -170,6 +170,15 @@ compares the answer against.
 The two values of one challenge are kept under two purposes, so the challenge does not open as the key or the
 key as the challenge.
 
+### 2.9 `call-media-secret`
+
+The API secret of a media server for group calls that runs elsewhere, entered on the settings page.
+
+- Stored in `system_settings`, in the row `call_media_server`, as `secret_enc`.
+- Row: `call_media_server`, the key of that settings row.
+- Sealed by `save` in `app/core/media_elsewhere.py`.
+- Opened by `_opened`, from `refresh`, in `app/core/media_elsewhere.py`.
+
 A new place that keeps a sealed secret adds a section here and a purpose to the table of the reader, in the
 same change. The table is `SecretPurpose` in `app/core/security.py`; `decrypt_secret` and
 `decrypt_secret_strict` take one of its members and refuse anything else. A purpose is lowercase ASCII letters

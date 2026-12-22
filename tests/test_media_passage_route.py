@@ -3,6 +3,7 @@ that answers as LiveKit does stands in for it. What the vault's list says is eac
 import asyncio
 import json
 import socket
+import ssl
 from contextlib import asynccontextmanager
 
 import jwt
@@ -101,14 +102,15 @@ def world(monkeypatch):
     monkeypatch.setattr(r, "_place", place)
     monkeypatch.setattr(r, "follow", lambda call_id, room=None: state.names)
 
-    def run(test):
+    def run(test, elsewhere=None, **options):
         async def main():
             media = Media()
             app = FastAPI()
             app.include_router(r.router)
             guarded = guard.WebSocketGuardMiddleware(app, allow_connect=lambda source: True, source=lambda scope: "x")
-            async with serving(media.app) as at, serving(guarded, **guard.server_options()) as port:
-                monkeypatch.setattr(ms, "server", lambda settings=None: ms.Server("127.0.0.1", at, "vault", SECRET))
+            async with serving(media.app, **options) as at, serving(guarded, **guard.server_options()) as port:
+                there = elsewhere(at) if elsewhere else ms.Server("127.0.0.1", at, "vault", SECRET)
+                monkeypatch.setattr(ms, "server", lambda settings=None: there)
                 watch.loop = asyncio.get_running_loop()
 
                 def open_passage(name="nameA", more=""):
@@ -225,7 +227,8 @@ def test_a_connection_that_is_sent_elsewhere_takes_no_ticket_there(world, monkey
         server = await asyncio.start_server(elsewhere, "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         target = b"ws://127.0.0.1:%d/taken" % port
-        monkeypatch.setattr(ms.Server, "signalling", property(lambda self: f"ws://127.0.0.1:{port}/rtc"))
+        monkeypatch.setattr(ms, "server", lambda settings=None: ms.Server("127.0.0.1", port, "vault", SECRET))
+        monkeypatch.setattr(ms, "open_room", lambda at, room, people: None)
         with pytest.raises(InvalidStatus):
             async with open_passage():
                 pass
@@ -391,3 +394,63 @@ def test_what_a_try_counts_for_and_what_it_may_cost_before(monkeypatch):
     stands[0] = False
     assert tried(r.Refused, connecting="here") == ([mine, "session", ("ended", "here", sid)], 401)
     assert tried(r.Refused) == (["session"], 401)
+
+
+def test_a_media_server_elsewhere_is_reached_over_tls_by_its_name(world, monkeypatch, tmp_path):
+    from _tls_pair import write_pair
+    pem = write_pair(tmp_path / "both.pem", "media.example.com")
+    trusting = ssl.create_default_context(cafile=pem)
+    monkeypatch.setattr(ms, "_checked", lambda: trusting)
+    monkeypatch.setattr(ms, "address", lambda at, seconds=0: "127.0.0.1")
+    name = ["media.example.com"]
+
+    async def through(media, open_passage, state):
+        async with open_passage() as page:
+            await until(lambda: media.sockets)
+            assert media.came[0][3]["host"].startswith("media.example.com:")
+            await media.sockets["nameA"].send_bytes(field(1, b"joined"))
+            assert await page.recv() == field(1, b"joined")
+
+    async def refused(media, open_passage, state):
+        with pytest.raises(InvalidStatus):
+            async with open_passage():
+                pass
+        assert media.came == []                                 # the ticket never left
+    given = {"elsewhere": lambda at: ms.Server(name[0], at, "vault", SECRET, True, True), "ssl_certfile": pem}
+    world(through, **given)
+    name[0] = "other.example.com"
+    world(refused, **given)
+    name[0] = "media.example.com"
+    monkeypatch.setattr(ms, "_checked", ssl.create_default_context)
+    world(refused, **given)
+
+
+def test_the_administrators_test_reads_version_and_addresses_over_tls(world, monkeypatch, tmp_path):
+    from _tls_pair import write_pair
+    from app.core import media_check as mc
+    pem = write_pair(tmp_path / "both.pem", "media.example.com")
+    trusting = ssl.create_default_context(cafile=pem)
+    monkeypatch.setattr(ms, "_checked", lambda: trusting)
+    monkeypatch.setattr(ms, "address", lambda at, seconds=0: "127.0.0.1")
+    ways = [("udp", "8.8.4.4", 7882, "typ host"), ("tcp", "8.8.4.4", 7881, "typ host tcptype passive")]
+
+    async def test(media, open_passage, state):
+        asking = asyncio.create_task(asyncio.to_thread(mc._connected, ms.server(), "room9"))
+        await until(lambda: media.sockets)
+        claims = media.came[0][0]
+        assert claims["video"]["room"] == "room9" and claims["video"]["canPublishSources"] == []
+        ws = media.sockets[claims["sub"]]
+        await ws.send_bytes(field(1, field(12, field(2, b"1.14.1"))))
+        for protocol, address, port, more in ways:
+            said = json.dumps({"candidate": f"candidate:1 1 {protocol} 1 {address} {port} {more}"}).encode()
+            await ws.send_bytes(field(4, field(1, said)))
+        version, found = await asking
+        assert version == "1.14.1" and [tuple(w) for w in found] == [
+            ("udp", "8.8.4.4", 7882, True), ("tcp", "8.8.4.4", 7881, True)]
+
+        asking = asyncio.create_task(asyncio.to_thread(mc._connected, ms.server(), "room9"))
+        await until(lambda: len(media.came) == 2)
+        await media.sockets["test"].send_bytes(field(4, field(1, b"{not json")))
+        with pytest.raises(ms.Unreachable):                     # what makes no sense is an answer, not a crash
+            await asking
+    world(test, elsewhere=lambda at: ms.Server("media.example.com", at, "vault", SECRET, True, True), ssl_certfile=pem)

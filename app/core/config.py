@@ -366,8 +366,12 @@ class Settings(BaseSettings):
     call_turn_ttl_seconds: int = Field(default=7200, ge=300, le=86400)
     call_stun_urls: str = Field(default="")
     # The media server for group calls (app/core/media_server.py): "on" while deploy/docker-compose.media-server.yml
-    # runs beside this server, and the secret the two share. Off: group calls go between the browsers.
+    # runs beside this server, and the secret the two share. Off: group calls go between the browsers. Or one elsewhere:
+    # CALL_MEDIA_URL (wss://media.example.com), with its API key and secret. Named here it may be inside the own network,
+    # and the settings page only shows it; without either, an administrator may enter one there.
     call_media: str = Field(default="")
+    call_media_url: str = Field(default="")
+    call_media_key: str = Field(default="")
     call_media_secret: str = Field(default="")
 
     # Temporary Credentials Configuration

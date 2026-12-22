@@ -15,10 +15,12 @@ Every request here has a deadline, follows no redirect and takes no proxy from t
 """
 from __future__ import annotations
 
+import functools
 import http.client
 import json
 import secrets
 import socket
+import ssl
 import threading
 import time
 from concurrent.futures import Future
@@ -49,25 +51,52 @@ class Server(NamedTuple):
     port: int
     key: str
     secret: str
+    # Elsewhere: over TLS, its certificate and name always checked; and, unless the deployment itself named it, only at
+    # a public address, looked at where the connection is made.
+    tls: bool = False
+    anywhere: bool = True
 
     def __repr__(self) -> str:                  # never the secret, in a log line or a test's diff
         return f"Server({self.host}:{self.port})"
 
     @property
     def signalling(self) -> str:
-        return f"ws://{self.host}:{self.port}/rtc"
+        return f"{'wss' if self.tls else 'ws'}://{self.host}:{self.port}/rtc"
+
+
+def given(settings=None) -> bool:
+    """Whether the deployment's own settings say which media server there is; the panel then only shows it."""
+    if settings is None:
+        from app.core.config import settings
+    beside = _word(settings, "call_media").lower() in ("on", "true", "yes", "1")
+    return beside or bool(_word(settings, "call_media_url"))
+
+
+def _word(settings, name: str) -> str:
+    return str(getattr(settings, name, "") or "").strip()
 
 
 def server(settings=None) -> Optional[Server]:
-    """The media server of this deployment, or None when it runs none (or its secret is too short to be one)."""
+    """The media server of this deployment, or None when it has none (or its secret is too short to be one): the one
+    its settings name, elsewhere or beside this server, else the one entered on the settings page
+    (app/core/media_elsewhere.py; as this process last read it, so nothing here waits for the database)."""
     if settings is None:
         from app.core.config import settings
-    if str(getattr(settings, "call_media", "") or "").strip().lower() not in ("on", "true", "yes", "1"):
-        return None
-    secret = str(getattr(settings, "call_media_secret", "") or "").strip()
+    if not given(settings):
+        from app.core import media_elsewhere
+        return media_elsewhere.held()
+    secret = _word(settings, "call_media_secret")
     if len(secret) < SECRET_LENGTH:
         return None
-    return Server(BESIDE, CONTROL_PORT, KEY_NAME, secret)
+    url = _word(settings, "call_media_url")
+    if not url:
+        return Server(BESIDE, CONTROL_PORT, KEY_NAME, secret)
+    from app.core import media_elsewhere
+    try:
+        host, port = media_elsewhere.place(url, private=True)
+    except ValueError:
+        return None
+    return Server(host, port, _word(settings, "call_media_key") or KEY_NAME, secret, True, True)
 
 
 # --------------------------------------------------------------------------- tickets
@@ -108,7 +137,7 @@ _LOOKING = {}
 
 def _look_up(host: str, found: Future) -> None:
     try:
-        out, why = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)[0][4][0], None
+        out, why = [found[4][0] for found in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)], None
     except Exception as exc:  # noqa: BLE001 -- told to whoever waits for it
         out, why = None, exc
     with _LOOK:
@@ -119,15 +148,47 @@ def _look_up(host: str, found: Future) -> None:
         found.set_exception(why)
 
 
-def _address(host: str, seconds: float) -> str:
-    """The network address of ``host``. When its container is gone, the answer that there is none takes seconds, and
-    no time limit of a connection counts for it: so it is looked up apart, once for all, and waited for only so long."""
+def address(at: Server, seconds: float = ANSWER_SECONDS) -> str:
+    """The network address of the media server, for a connection made now; Unreachable when there is none it may take.
+    When its container is gone, the answer that there is none takes seconds, and no time limit of a connection counts
+    for it: so it is looked up apart, once for all, and waited for only so long."""
+    host = at.host
     with _LOOK:
         found = _LOOKING.get(host)
         if found is None:
             found = _LOOKING[host] = Future()
             threading.Thread(target=_look_up, args=(host, found), name="call-media-name", daemon=True).start()
-    return found.result(seconds)
+    try:
+        addresses = found.result(seconds)
+    except Exception as exc:  # noqa: BLE001 -- whatever the lookup met, there is no address now
+        raise Unreachable(type(exc).__name__) from None
+    if not at.anywhere:
+        from app.services.oidc_client import _address_is_private
+        addresses = [a for a in addresses if not _address_is_private(a)]
+    if not addresses:
+        raise Unreachable("no public address")
+    return addresses[0]
+
+
+@functools.lru_cache(maxsize=1)
+def _checked() -> ssl.SSLContext:
+    return ssl.create_default_context()             # reads every authority the system trusts: once is enough
+
+
+def tls(at: Server) -> Optional[ssl.SSLContext]:
+    """What a connection to it is encrypted with: certificate and name are checked. None for the one beside."""
+    return _checked() if at.tls else None
+
+
+class _Https(http.client.HTTPSConnection):
+    """To an address already chosen, with the certificate checked for the server's name."""
+    def __init__(self, at: Server, found: str, timeout: float):
+        super().__init__(found, at.port, timeout=timeout, context=tls(at))
+        self._name = at.host
+
+    def connect(self):
+        http.client.HTTPConnection.connect(self)
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self._name)
 
 
 def _request(at: Server, method: str, path: str, *, body: Optional[dict] = None, bearer: Optional[str] = None,
@@ -139,8 +200,9 @@ def _request(at: Server, method: str, path: str, *, body: Optional[dict] = None,
         headers["Authorization"] = "Bearer " + bearer
     connection = None
     try:
-        address = _address(at.host, seconds)
-        connection = http.client.HTTPConnection(address, at.port, timeout=max(0.01, deadline - time.monotonic()))
+        found = address(at, seconds)
+        left = max(0.01, deadline - time.monotonic())
+        connection = _Https(at, found, left) if at.tls else http.client.HTTPConnection(found, at.port, timeout=left)
         connection.request(method, path, body=json.dumps(body) if body is not None else None, headers=headers)
         # One read can wait no longer than what is left; the answer is small, so there are few.
         connection.sock.settimeout(max(0.01, deadline - time.monotonic()))
@@ -157,6 +219,8 @@ def _request(at: Server, method: str, path: str, *, body: Optional[dict] = None,
                 return answer.status, data
             data += more
         raise Unreachable("the answer is too long")
+    except Unreachable:
+        raise
     except (OSError, http.client.HTTPException, ValueError) as exc:
         raise Unreachable(type(exc).__name__) from None
     finally:

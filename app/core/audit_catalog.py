@@ -86,6 +86,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # Who may sign in through whom is an administrator's setting: kept with the other settings' records, which
     # the size cap never deletes and the administrators' minimum protects (app/core/audit_retention.py).
     AuditAction("sso_provider_tested", "administration", "Single sign-on provider tested", "notice"),
+    AuditAction("call_media_server_changed", "administration", "Media server for group calls changed", "warning"),
+    AuditAction("call_media_server_tested", "administration", "Media server for group calls tested", "notice"),
     AuditAction("sso_provider_created", "administration", "Single sign-on provider added", "warning"),
     AuditAction("sso_provider_updated", "administration", "Single sign-on provider changed", "warning"),
     AuditAction("sso_provider_deleted", "administration", "Single sign-on provider removed", "warning"),

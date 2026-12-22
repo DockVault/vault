@@ -767,7 +767,7 @@ CHANGE_KINDS = ("administration", "security", "compliance")
 CHANGES_NOTHING = frozenset((
     # Exports, tests and sends: something read out or sent, nothing changed.
     "audit_exported", "client_task_exported", "sso_provider_tested", "test_email_sent", "email_action_test_sent",
-    "email_profile_test_sent", "email_template_sent", "tripwire_self_test", "tripwire_digest",
+    "call_media_server_tested", "email_profile_test_sent", "email_template_sent", "tripwire_self_test", "tripwire_digest",
     # Refusals: what was asked and not done, whatever status its row was written with.
     "access_denied", "account_change_refused_role", "admin_access_refused_outside", "admin_access_denied",
     "device_access_denied", "endpoint_permission_denied", "id_scope_denied", "mail_relay_change_refused",

@@ -425,7 +425,7 @@ CALL_MEDIA_COMPOSE = ("deploy", "docker-compose.media-server.yml")
 CALL_MEDIA_UDP_PORT = 7882
 CALL_MEDIA_TCP_PORT = 7881
 CALL_MEDIA_ENV_KEYS = ("CALL_MEDIA", "CALL_MEDIA_ADDRESS", "CALL_MEDIA_SECRET", "CALL_MEDIA_UDP_PORT",
-                       "CALL_MEDIA_TCP_PORT", "CALL_MEDIA_MEMORY")
+                       "CALL_MEDIA_TCP_PORT", "CALL_MEDIA_MEMORY", "CALL_MEDIA_URL", "CALL_MEDIA_KEY")
 ADMIN_BIND = "127.0.0.1"
 # dockvault.py admin start: the minutes when none are named (never more than ADMIN_ON_DEMAND_MAX_MINUTES), and how long
 # it waits for a start the vault answered "starting" to serve, asking every few seconds.
@@ -1275,6 +1275,18 @@ def call_media_status_lines(env):
     """What `status` says of the media server while .env runs it, as (text, colour): the address and ports it gives
     browsers, what is wrong with them (red: it does not start, or nobody reaches it), and that a private address reaches
     only its own network (yellow). Nothing when it is off. It asks nothing of the network."""
+    elsewhere = str((env or {}).get("CALL_MEDIA_URL") or "").strip()
+    if elsewhere and call_media_on(env):
+        return [("CALL_MEDIA=on and CALL_MEDIA_URL are both set: calls go to the one elsewhere (%s), and the one on "
+                 "this host runs for nothing. Remove one of the two lines." % elsewhere, "yellow")]
+    if elsewhere:
+        if not elsewhere.lower().startswith(("wss://", "https://")):
+            return [("CALL_MEDIA_URL must begin with wss:// (%s): group calls go between the browsers." % elsewhere,
+                     "red")]
+        if len(str(env.get("CALL_MEDIA_SECRET") or "").strip()) < 32:
+            return [("CALL_MEDIA_SECRET is missing or shorter than 32 characters: the media server at %s is not used."
+                     % elsewhere, "red")]
+        return [("elsewhere, at %s (Settings, Chats and rooms tests it)." % elsewhere, "grey")]
     if not call_media_on(env):
         return []
     lines = []
@@ -2182,7 +2194,7 @@ def build_env_lines(cfg):
     for name in CALL_MEDIA_ENV_KEYS:
         value = str(cfg.get(name.lower()) or "").strip()
         if value:
-            bare(name, "'%s'" % value if name == "CALL_MEDIA_SECRET" else value)
+            bare(name, "'%s'" % value if name in ("CALL_MEDIA_SECRET", "CALL_MEDIA_URL", "CALL_MEDIA_KEY") else value)
     if cfg.get("plan_log_pull"):
         # Opting in here closes the log-404 trap: the endpoint needs BOTH the plan flag and a
         # strong pepper before it will serve (then an admin still ticks a component in the UI).

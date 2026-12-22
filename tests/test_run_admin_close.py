@@ -134,7 +134,7 @@ def test_the_administration_count_is_of_changes(linked, capsys):
                    "auditor_suspended", "hold_released", "case_approved", "case_extended"):
         _wrote(w, first, action)
     for action in ("audit_exported", "client_task_exported", "sso_provider_tested", "test_email_sent",
-                   "email_action_test_sent", "email_profile_test_sent", "email_template_sent", "access_denied",
+                   "call_media_server_tested", "email_action_test_sent", "email_profile_test_sent", "email_template_sent", "access_denied",
                    "tripwire_mode_refused", "client_task_progress_mismatch", "case_file_viewed",
                    "case_export_completed", "audit_name_revealed", "case_access_refused", "hold_blocked_delete"):
         _wrote(w, first, action)

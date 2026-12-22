@@ -14,7 +14,7 @@
     <!-- First of all files, to notice when one of the others does not come. See static/js/page-files.js. -->
     <script src="/static/js/page-files.js?v=20261225a" integrity="sha384-xya6HByUgyUKLwBxvSybIo2bVSTYnsq+g28icM8Ssfth+GwBwmmMS5bwlh4RVBEi"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=20261228a" integrity="sha384-gWvzTXoxRXgiPSt3zT9SlcrcDIOT9/HcugVs/t71PfqM1gZ6jW/7vZHi8nFCPvQn">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-//kkW+dKkHs0PkR+Qqp6phNXWSHeHG6/YJYG+esPkcvmOpOSnfth1DmRMMcb0eS5">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-Isck3N8e4nGGCpPQfzFLRuoNUR3Um8k4De7Ti+ZQghP3Lr7EXuIPxfW3EP6beqId">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -2546,6 +2546,20 @@
                                 <div id="chat-settings-groups"></div>
                             </div>
                         </div>
+                        <!-- Which media server group calls go through, one entered here, and its test
+                             (static/js/settings-media-server.js). -->
+                        <div class="card mb-lg" id="media-server-card">
+                            <div class="card-header"><h3>Media server for group calls</h3></div>
+                            <div class="p-lg">
+                                <p class="text-secondary mb-md">
+                                    With a media server (LiveKit) a group call holds more than six people. It passes on
+                                    sound and pictures it cannot open: the browsers encrypt them. Whoever runs it can
+                                    see each person's network address, who sends when, and how much.
+                                </p>
+                                <div id="media-server-box"><p class="text-secondary">Loading…</p></div>
+                                <p class="sr-only" id="media-server-said" role="status"></p>
+                            </div>
+                        </div>
                     </div>
 
                     <!-- Email Settings Tab -->
@@ -5038,6 +5052,7 @@
     <script src="/static/js/activity-archive.js?v=20261108a" integrity="sha384-HPAY4ykY+X3lb7GG0JGubFxa0R/UViSsRms939g5JcLleB7+m23o6ZzTcL9Omt8D"></script>
     <script src="/static/js/settings-records.js?v=20261228a" integrity="sha384-ugfwUaAAa2Ta0/i+dhAuplqkHHiXv8dO6/8/X/QlVWy8vwFKAFyEMAeDitLOZifu"></script>
     <script src="/static/js/settings-retention.js?v=20261228a" integrity="sha384-OiPwPvZRL7B4nBB+r1KVGZlfkERs79egdMWgJ0IrISaEWvVrIQ6rpbQzLYumBvjT"></script>
+    <script src="/static/js/settings-media-server.js?v=20261222a" integrity="sha384-7PAnMfR+cmZZFyHsxi3NrTfAyH3vcxUvs+2/P9VJLBLa+MrGgLrewWAwSMRi3kBn"></script>
     <script src="/static/js/settings-signin.js?v=20261228a" integrity="sha384-laLj9jX+dGNg688MHX4XrEy+/nYo5+08kMCzG+XLWVTOHauGnoMzVDdmZ1D5Z9Qv"></script>
     <script src="/static/js/settings-sso.js?v=20261228a" integrity="sha384-IUBcuNnS7hwWvw16WFYC6/Q2S0N+gGg+Do6uvGd9D0fljSHF/GVl47Yoyjbn6iql"></script>
     <script src="/static/js/settings-erase.js?v=20261228a" integrity="sha384-YWAN6sVpFSgq126oXQ+x4l66FOvU+nNUr69Wdkl21SniXPmNY8aj0mcbu+OtA/Vl"></script>
