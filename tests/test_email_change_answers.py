@@ -129,7 +129,8 @@ def direct(people, monkeypatch):
     monkeypatch.setattr(security, "verify_password", lambda given, stored: given == PASSWORD)
     w.step_up = api._enforce_step_up
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
-    monkeypatch.setattr(api.UserResponse, "model_validate", classmethod(lambda cls, user: {"email": user.email}))
+    monkeypatch.setattr(api.UserResponse, "model_validate",
+                        classmethod(lambda cls, user: SimpleNamespace(email=user.email)))
     return w
 
 
@@ -148,7 +149,7 @@ def test_a_taken_and_an_invited_address_are_refused_alike_and_recorded(direct):
         ("failure", {"fields": ["email"], "reason": "email_not_available"})] * 3
     assert {str(r["user_id"]) for r in rows} == {str(w.bob)}
     assert _rows(w, "users", username="bob")[0]["email"] == "bob@example.com"
-    assert _change(w, w.bob, email="new@example.com") == {"email": "new@example.com"}
+    assert _change(w, w.bob, email="new@example.com").email == "new@example.com"
 
 
 def test_an_account_has_a_few_tries_whatever_the_address(direct, monkeypatch):
@@ -157,13 +158,13 @@ def test_an_account_has_a_few_tries_whatever_the_address(direct, monkeypatch):
     w = direct
     w.left = 2
     assert _refused(lambda: _change(w, w.bob, email="carol@example.com")) == OWN
-    assert _change(w, w.bob, email="new@example.com") == {"email": "new@example.com"}
+    assert _change(w, w.bob, email="new@example.com").email == "new@example.com"
     past = {email: _refused(lambda: _change(w, w.bob, email=email))[0]
             for email in ("carol@example.com", "free@example.com")}
     assert set(past.values()) == {429}
     assert set(w.tries) == {(f"account:{w.bob}", *api.ADDRESS_TRIES, False)} and api.ADDRESS_TRIES == (5, 3600)
     w.left = 100
-    assert _change(w, w.bob, email=None) == {"email": None}
+    assert _change(w, w.bob, email=None).email is None
     assert len(w.tries) == 4, "taking the address away asks nothing of anybody"
 
     def down(*a, **k):
