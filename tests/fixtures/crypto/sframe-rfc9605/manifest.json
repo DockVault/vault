@@ -1,0 +1,12 @@
+{
+  "schema": "dockvault-crypto-manifest-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "SFrame, RFC 9605",
+  "vectors": [
+    {
+      "path": "sframe-rfc9605.json",
+      "sha256": "66ad03b1ce42588b5a67570aff1dab98c9ae7daadce43083166dcddfd1a1d194"
+    }
+  ]
+}

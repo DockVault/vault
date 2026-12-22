@@ -1,0 +1,713 @@
+"""The frame worker of a call: what it seals, what it opens, and all that it refuses.
+
+``static/js/call_frames.worker.js`` runs here on Node's own cryptography and streams (``tests/js/call_frames.js``),
+with a clock the test moves. ``tests/call_frames_reference.py`` is a second implementation; it is held to RFC 9605's
+vectors first, and then the two are held to each other, both ways.
+
+A frame that must not be played is judged by what comes out of the worker, never by what it says about it, and each
+of those tests also sends a good frame, so that a worker that lets nothing through fails here too.
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+import call_frames_reference as ref
+import crypto_reference_vectors as vectors
+from _js_source import strip_comments
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKER = ROOT / "static" / "js" / "call_frames.worker.js"
+HARNESS = ROOT / "tests" / "js" / "call_frames.js"
+FIXTURE = ROOT / "tests" / "fixtures" / "crypto" / "sframe-rfc9605"
+
+CALL = "3f2b8c1e-5d47-4a90-8e6b-0c9d1a2b3c4d"
+ADA, BEN, CAM, DAN = (ref.key_name(n) for n in ("ada", "ben", "cam", "dan"))
+SECRET, SECOND, THIRD = (hashlib.sha256(n.encode()).digest() for n in ("one", "two", "three"))
+LIST = hashlib.sha384(b"list").digest()
+SOUND = [bytes([n]) * (30 + n) for n in range(1, 9)]
+WHOLE = ref.WHOLE_PICTURE + b"whole picture"
+LATER = ref.LATER_PICTURE + b"later picture"
+
+
+# ---- Driving the worker ---------------------------------------------------------------------------------------------
+
+def run(*steps, broken=None):
+    """What each step gave."""
+    node = shutil.which("node")
+    assert node, "these tests need Node"
+    done = subprocess.run([node, str(HARNESS)], input=json.dumps({"break": broken, "steps": steps}),
+                          capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)["results"]
+
+
+def tell(op, **message):
+    return {"do": "tell", "message": {"op": op, **message}}
+
+
+def hexed(value: bytes) -> dict:
+    return {"hex": value.hex()}
+
+
+def direct(secret=SECRET, line="ben", me=ADA, peer=BEN):
+    return tell("secret", kind="direct", line=line, secret=hexed(secret), me=me, peer=peer)
+
+
+def server(number, secret, names=(ADA, BEN, CAM), line="room", me=ADA, call=CALL, list_hash=LIST):
+    return tell("secret", kind="server", line=line, secret=hexed(secret), me=me, call=call, number=number,
+                list=hexed(list_hash), names=list(names))
+
+
+def sends(stream="mic", source="microphone", line="ben"):
+    media = "audio" if stream.startswith("mic") else "video"
+    return tell("stream", stream=stream, side="send", media=media, line=line, source=source)
+
+
+def hears(stream="in", media="audio", line="ben", frm=BEN):
+    return tell("stream", stream=stream, side="receive", media=media, line=line, **{"from": frm})
+
+
+def attach(stream):
+    return {"do": "attach", "stream": stream}
+
+
+def frames(stream, *data):
+    return {"do": "frames", "stream": stream, "data": [d.hex() for d in data]}
+
+
+def wait(ms):
+    return {"do": "wait", "ms": ms}
+
+
+def out(result):
+    """The frames that came out of a "frames" step, None for each that did not."""
+    return [None if item is None else bytes.fromhex(item) for item in result]
+
+
+SET = {"ok": True, "result": "set"}
+SAME = {"ok": True, "result": "same"}
+OK = {"ok": True}
+
+
+def refused(why):
+    return {"ok": False, "why": why}
+
+
+def from_ben(secret=SECRET):
+    """Ben's sending side, towards Ada."""
+    return ref.Sender(ref.direct_base(secret, BEN, ADA))
+
+
+def in_room(sender, number, secret, call=CALL, list_hash=LIST):
+    return ref.Sender(ref.server_base(secret, call, number, list_hash, sender), number)
+
+
+# ---- RFC 9605 -------------------------------------------------------------------------------------------------------
+
+@functools.cache
+def _rfc() -> dict:
+    return vectors.load_unreleased_vector(FIXTURE / "sframe-rfc9605.json")
+
+
+def _rfc_frame() -> dict:
+    return {name: value if isinstance(value, int) else bytes.fromhex("".join(value))
+            for name, value in _rfc()["sframe"].items()}
+
+
+def test_the_published_vectors_are_the_pinned_ones():
+    manifest = json.loads((FIXTURE / "manifest.json").read_text(encoding="utf-8"))
+    assert [v["path"] for v in manifest["vectors"]] == ["sframe-rfc9605.json"]
+    assert vectors.sha256_file(FIXTURE / "sframe-rfc9605.json") == manifest["vectors"][0]["sha256"]
+    assert len(_rfc()["headers"]) == 289
+
+
+def test_the_second_implementation_gives_the_rfcs_own_bytes():
+    for key_number, counter, encoded in _rfc()["headers"]:
+        data = bytes.fromhex(encoded)
+        assert ref.header(int(key_number), int(counter)) == data
+        assert ref.read_header(data) == (int(key_number), int(counter), len(data))
+    v = _rfc_frame()
+    assert ref.sframe_key(v["base_key"], v["kid"]) == (v["sframe_key"], v["sframe_salt"])
+    assert ref.nonce(v["sframe_salt"], v["ctr"]) == v["nonce"]
+    assert ref.sframe_seal(v["base_key"], v["kid"], v["ctr"], v["metadata"], v["pt"]) == v["ct"]
+    assert ref.sframe_open(v["base_key"], v["metadata"], v["ct"]) == v["pt"]
+
+
+def test_the_worker_writes_and_reads_the_rfcs_headers():
+    """Every one, but those with a number a JavaScript number cannot hold: these the worker never writes, and refuses
+    to read rather than to round."""
+    rows = _rfc()["headers"]
+    [got] = run({"do": "headers", "read": [r[2] for r in rows], "write": [r[:2] for r in rows]})
+    exact = 0
+    for (key_number, counter, encoded), read, written in zip(rows, got["read"], got["write"], strict=True):
+        if max(int(key_number), int(counter)) < 2 ** 53:
+            exact += 1
+            assert read == [key_number, counter, len(encoded) // 2]
+            assert written == encoded
+        else:
+            assert read is None and written is None, encoded
+    assert exact == 196
+
+
+def test_the_worker_reads_no_header_that_is_not_written_the_short_way():
+    good = [ref.header(300, 9), ref.header(3, 7), ref.header(8, 8)]
+    bad = [b"", bytes([0x80]), bytes([0x08]), bytes([0x90, 1]), bytes([0x80, 7]), bytes([0x08, 7]),
+           bytes([0x90, 0, 9]), bytes([0x09, 0, 9]), bytes([0x88, 9])]
+    [got] = run({"do": "headers", "read": [h.hex() for h in good + bad], "write": []})
+    assert got["read"] == [["300", "9", 4], ["3", "7", 1], ["8", "8", 3]] + [None] * len(bad)
+
+
+def test_the_worker_seals_and_opens_the_rfcs_frame():
+    v = _rfc_frame()
+    step = {"do": "sframe", "base": v["base_key"].hex(), "number": v["kid"], "counter": v["ctr"],
+            "plain": v["pt"].hex(), "metadata": v["metadata"].hex(), "sealed": v["ct"].hex()}
+    changed = dict(step, sealed=(v["ct"][:-1] + bytes([v["ct"][-1] ^ 1])).hex())
+    [good, bad] = run(step, changed)
+    assert good == {"salt": v["sframe_salt"].hex(), "sealed": v["ct"].hex(), "opened": v["pt"].hex()}
+    assert bad["opened"] is None
+
+
+def test_a_frame_key_cannot_be_read_back():
+    [exported] = run({"do": "readable", "base": "00" * 32, "number": 1})
+    assert exported is False
+
+
+# ---- The two implementations against each other ---------------------------------------------------------------------
+
+def test_the_second_implementation_opens_what_the_worker_seals():
+    speaker = ref.Sender(ref.direct_base(SECRET, ADA, BEN))
+    many = [bytes([n]) * (n + 1) for n in range(20)]
+    results = run(direct(), sends("mic"), attach("mic"), frames("mic", *many),
+                  sends("cam", "camera"), attach("cam"), frames("cam", WHOLE, LATER, LATER),
+                  sends("cam", "screen"), frames("cam", WHOLE))
+    assert results[0] == SET
+    sound = out(results[3])
+    for counter, (plain, sealed) in enumerate(zip(many, sound, strict=True)):
+        assert plain not in sealed or len(plain) < 3
+        assert speaker.open(False, sealed) == (ref.MICROPHONE, counter, plain)
+        assert speaker.seal(ref.MICROPHONE, counter, plain) == sealed, "the same bytes, not only ones that open"
+    pictures = out(results[6])
+    assert [speaker.open(True, p) for p in pictures] == [
+        (ref.CAMERA, 0, WHOLE), (ref.CAMERA, 1, LATER), (ref.CAMERA, 2, LATER)]
+    assert pictures[0][:10] == WHOLE[:10] and pictures[0][10:].find(b"whole") < 0
+    assert pictures[1][:1] == LATER[:1] and pictures[1][1:].find(b"later") < 0
+    assert speaker.open(True, out(results[8])[0]) == (ref.SCREEN, 0, WHOLE), "a source has a counter of its own"
+
+
+def test_the_worker_opens_what_the_second_implementation_seals():
+    ben = from_ben()
+    sound = [ben.seal(ref.MICROPHONE, c, SOUND[0] + bytes([i])) for i, c in enumerate([0, 7, 8, 255, 256, 70000])]
+    pictures = [ben.seal(ref.CAMERA, 0, WHOLE), ben.seal(ref.CAMERA, 1, LATER)]
+    results = run(direct(), hears(), attach("in"), frames("in", *sound),
+                  hears("see", "video"), attach("see"), frames("see", *pictures), {"do": "said"})
+    assert out(results[3]) == [SOUND[0] + bytes([i]) for i in range(6)]
+    assert out(results[6]) == [WHOLE, LATER]
+    assert results[7] == [{"op": "opened", "stream": "in", "source": "microphone"},
+                          {"op": "opened", "stream": "see", "source": "camera"}]
+
+
+@pytest.mark.parametrize("number", [1, 2, 63, 64, 5000, 2 ** 31 - 1])
+def test_both_ways_through_a_media_server(number):
+    ada, cam = in_room(ADA, number, SECRET), in_room(CAM, number, SECRET)
+    results = run(server(number, SECRET), sends("mic", line="room"), attach("mic"), frames("mic", *SOUND[:2]),
+                  sends("cam", "screen", line="room"), attach("cam"), frames("cam", WHOLE),
+                  hears(line="room", frm=CAM), attach("in"), frames("in", cam.seal(ref.MICROPHONE, 0, SOUND[3])))
+    assert [ada.open(False, f) for f in out(results[3])] == [(0, 0, SOUND[0]), (0, 1, SOUND[1])]
+    assert ada.open(True, out(results[6])[0]) == (ref.SCREEN, 0, WHOLE)
+    assert out(results[9]) == [SOUND[3]]
+
+
+# ---- Sending: no key, no frame --------------------------------------------------------------------------------------
+
+def test_nothing_leaves_before_the_page_said_what_it_is_and_gave_a_key():
+    results = run(attach("mic"), frames("mic", SOUND[0]),                       # not declared
+                  sends("mic", None), frames("mic", SOUND[1]),                  # no source
+                  sends("mic"), frames("mic", SOUND[2]),                        # no key
+                  direct(), frames("mic", SOUND[3]),                            # now
+                  sends("mic", None), frames("mic", SOUND[4]),
+                  tell("stream", stream="mic", side="send", media="audio", line=None, source="microphone"),
+                  frames("mic", SOUND[5]),
+                  tell("alive"))
+    for at in (1, 3, 5, 9, 11):
+        assert out(results[at]) == [None], at
+    [sealed] = out(results[7])
+    assert ref.Sender(ref.direct_base(SECRET, ADA, BEN)).open(False, sealed) == (0, 0, SOUND[3])
+    counts = results[12]["streams"]["mic"]
+    assert counts["sealed"] == 1 and counts["dropped"] == {"no source": 2, "no key": 2}
+
+
+def test_an_error_while_sealing_drops_the_frame():
+    results = run(direct(), sends("mic"), attach("mic"), frames("mic", *SOUND[:3]), tell("alive"),
+                  broken="encrypt throws")
+    assert out(results[3]) == [None] * 3
+    assert results[4]["streams"]["mic"]["dropped"] == {"failed": 3}
+
+
+def test_an_empty_frame_is_not_sealed():
+    results = run(direct(), sends("mic"), attach("mic"), sends("cam", "camera"), attach("cam"),
+                  frames("mic", b"", SOUND[0]), frames("cam", b"", WHOLE))
+    assert [item is None for item in results[5] + results[6]] == [True, False, True, False]
+
+
+def test_a_forgotten_line_sends_and_opens_nothing_more():
+    ben = from_ben()
+    results = run(direct(), sends("mic"), attach("mic"), hears(), attach("in"),
+                  frames("mic", SOUND[0]), frames("in", ben.seal(0, 0, SOUND[0])),
+                  tell("forget", line="ben"),
+                  frames("mic", SOUND[1]), frames("in", ben.seal(0, 1, SOUND[1])), {"do": "held", "line": "ben"})
+    assert None not in out(results[5]) and out(results[6]) == [SOUND[0]]
+    assert out(results[8]) == [None] and out(results[9]) == [None]
+    assert results[10] is None
+
+
+def test_a_frame_whose_line_ended_while_it_was_worked_on_goes_nowhere():
+    ben = from_ben()
+    begin_in = {"do": "begin", "stream": "in", "data": ben.seal(0, 0, SOUND[0]).hex()}
+    begin_mic = {"do": "begin", "stream": "mic", "data": SOUND[0].hex()}
+    start = (direct(), sends("mic"), attach("mic"), hears(), attach("in"))
+    over, finish = tell("forget", line="ben"), {"do": "finish"}
+    assert run(*start, begin_mic, over, finish)[-1] is None
+    assert run(*start, begin_in, over, finish)[-1] is None
+    assert run(*start, begin_in, hears(frm=ADA), finish)[-1] is None, "nor one of a stream that became another's"
+    assert run(*start, begin_mic, finish)[-1] is not None and run(*start, begin_in, finish)[-1] is not None
+
+
+@pytest.mark.parametrize("first", [
+    pytest.param("00000001674200", id="H.264"),
+    pytest.param("82498342001df00d", id="VP9"),
+    pytest.param("83498342001df00d", id="VP9 that forgives losses"),
+    pytest.param("12000a0a0000000b", id="AV1"),
+])
+def test_a_picture_of_another_codec_never_leaves(first):
+    """Its first bytes would leave in the clear as if they were VP8's."""
+    other = bytes.fromhex(first)
+    results = run(direct(), sends("cam", "camera"), attach("cam"),
+                  frames("cam", other + b"x" * 40, other[:-1] + b"y" * 40, LATER),
+                  frames("cam", WHOLE, LATER),
+                  frames("cam", bytes.fromhex("000000016742") + b"z" * 40, LATER), tell("alive"))
+    assert out(results[3]) == [None] * 3
+    assert None not in out(results[4])
+    assert out(results[5]) == [None] * 2, "a codec changed on the way is stopped as well"
+    assert results[6]["streams"]["cam"]["dropped"] == {"format": 5}
+
+
+def test_a_whole_picture_shorter_than_its_clear_bytes_never_leaves():
+    results = run(direct(), sends("cam", "camera"), attach("cam"), frames("cam", WHOLE[:9], WHOLE[:10]))
+    assert [item is None for item in results[3]] == [True, False]
+
+
+def test_a_stream_carries_only_the_sources_of_its_kind():
+    answers = run(direct(), sends("mic", "camera"), sends("cam", "microphone"), sends("mic", "loudspeaker"),
+                  sends("mic", "microphone"), sends("cam", "screen"))
+    assert answers[1:4] == [refused("malformed")] * 3
+    assert answers[4:] == [OK, OK]
+
+
+# ---- Receiving: what does not open is not played --------------------------------------------------------------------
+
+def _changed(data: bytes, at: int) -> bytes:
+    return data[:at] + bytes([data[at] ^ 0x40]) + data[at + 1:]
+
+
+def _bad_sound() -> dict:
+    ben = from_ben()
+    good = ben.seal(0, 100, SOUND[0])
+    return {
+        "a frame as it is": SOUND[0],
+        "an empty frame": b"",
+        "a server's silent frame": bytes.fromhex("f8fffe"),
+        "one byte": b"\x00",
+        "a header alone": ref.header(0, 101),
+        "cut short by one byte": good[:-1],
+        "one byte longer": good + b"\0",
+        "without its tag": good[:-16],
+        "the camera's key on a line of sound": ben.seal(ref.CAMERA, 101, SOUND[0], clear=0),
+        "the screen's key on a line of sound": ben.seal(ref.SCREEN, 101, SOUND[0], clear=0),
+        "a source nobody has": ben.seal(3, 101, SOUND[0], clear=0),
+        "another number": ref.Sender(ben.base, 1).seal(0, 101, SOUND[0]),
+        "another version of the format": ref.Sender(ben.base, 0, version=2).seal(0, 101, SOUND[0]),
+        "bytes said to be readable": good[:3] + b"\0" + good[3:],
+        "another secret": from_ben(SECOND).seal(0, 101, SOUND[0]),
+        "what I sent, sent back to me": ref.Sender(ref.direct_base(SECRET, ADA, BEN)).seal(0, 101, SOUND[0]),
+        "sealed by somebody else": ref.Sender(ref.direct_base(SECRET, CAM, ADA)).seal(0, 101, SOUND[0]),
+        "sealed for somebody else": ref.Sender(ref.direct_base(SECRET, BEN, CAM)).seal(0, 101, SOUND[0]),
+        **{f"byte {at} changed": _changed(good, at) for at in range(len(good))},
+    }
+
+
+def test_every_kind_of_bad_sound_is_opened_0_times():
+    bad = _bad_sound()
+    ben = from_ben()
+    results = run(direct(), hears(), attach("in"), frames("in", *bad.values()),
+                  frames("in", ben.seal(0, 100, SOUND[0]), ben.seal(0, 101, SOUND[1])))
+    played = [name for name, item in zip(bad, out(results[3]), strict=True) if item is not None]
+    assert played == []
+    assert out(results[4]) == [SOUND[0], SOUND[1]], "and none of them used up a counter"
+
+
+def test_every_kind_of_bad_picture_is_opened_0_times():
+    ben = from_ben()
+    whole, later = ben.seal(ref.CAMERA, 10, WHOLE), ben.seal(ref.CAMERA, 11, LATER)
+    bad = {
+        "a picture as it is": WHOLE,
+        "a later picture as it is": LATER,
+        "sound": ben.seal(ref.MICROPHONE, 0, WHOLE, clear=10),
+        "a source nobody has": ben.seal(3, 0, WHOLE, clear=10),
+        "nothing in the clear": ben.seal(ref.CAMERA, 12, WHOLE, clear=0),
+        "one more byte in the clear": ben.seal(ref.CAMERA, 12, WHOLE, clear=11),
+        **{f"byte {at} of a whole picture changed": _changed(whole, at) for at in range(len(whole))},
+        **{f"byte {at} of a later picture changed": _changed(later, at) for at in range(len(later))},
+        "a later picture that says it is whole": bytes([later[0] ^ 1]) + later[1:],
+        "a whole picture that says it is a later one": bytes([whole[0] ^ 1]) + whole[1:],
+    }
+    results = run(direct(), hears("see", "video"), attach("see"), frames("see", *bad.values()),
+                  frames("see", whole, later))
+    played = [name for name, item in zip(bad, out(results[3]), strict=True) if item is not None]
+    assert played == []
+    assert out(results[4]) == [WHOLE, LATER]
+
+
+def test_a_receiver_nobody_named_plays_nothing():
+    ben = from_ben()
+    results = run(direct(), attach("in"), frames("in", ben.seal(0, 0, SOUND[0])),
+                  tell("stream", stream="in", side="receive", media="audio", line=None), {"do": "said"},
+                  frames("in", ben.seal(0, 1, SOUND[1])),
+                  hears(), frames("in", ben.seal(0, 2, SOUND[2])), {"do": "said"})
+    assert out(results[2]) == [None] and out(results[5]) == [None]
+    assert results[4] == []
+    assert out(results[7]) == [SOUND[2]]
+    assert results[8] == [{"op": "opened", "stream": "in", "source": "microphone"}]
+
+
+def test_a_stream_shown_under_another_name_does_not_open():
+    """Through a media server everybody holds the secret, and the server says whose stream each is."""
+    ben, dan = in_room(BEN, 5, SECRET), in_room(DAN, 5, SECRET)
+    results = run(server(5, SECRET), hears("as-cam", line="room", frm=CAM), attach("as-cam"),
+                  hears("as-ben", line="room", frm=BEN), attach("as-ben"),
+                  frames("as-cam", ben.seal(0, 0, SOUND[0])), frames("as-ben", ben.seal(0, 0, SOUND[0])),
+                  hears("as-dan", line="room", frm=DAN), attach("as-dan"), frames("as-dan", dan.seal(0, 0, SOUND[0])),
+                  hears("as-me", line="room", frm=ADA), attach("as-me"),
+                  frames("as-me", in_room(ADA, 5, SECRET).seal(0, 0, SOUND[0])))
+    assert out(results[5]) == [None]
+    assert out(results[6]) == [SOUND[0]]
+    assert out(results[9]) == [None], "somebody who is not on the list is not heard"
+    assert out(results[12]) == [None], "nor am I"
+
+
+@pytest.mark.parametrize("other", [
+    {"call": "3f2b8c1e-5d47-4a90-8e6b-0c9d1a2b3c4e"}, {"list_hash": hashlib.sha384(b"other").digest()},
+])
+def test_another_call_or_another_list_of_people_gives_other_keys(other):
+    results = run(server(5, SECRET), hears(line="room"), attach("in"),
+                  frames("in", in_room(BEN, 5, SECRET, **other).seal(0, 0, SOUND[0])),
+                  frames("in", in_room(BEN, 5, SECRET).seal(0, 0, SOUND[0])))
+    assert out(results[3]) == [None] and out(results[4]) == [SOUND[0]]
+
+
+def test_a_stream_that_becomes_another_persons_starts_anew():
+    ben, cam = in_room(BEN, 5, SECRET), in_room(CAM, 5, SECRET)
+    results = run(server(5, SECRET), hears("see", "video", line="room"), attach("see"),
+                  frames("see", ben.seal(ref.CAMERA, 0, WHOLE)), {"do": "said"},
+                  hears("see", "video", line="room", frm=CAM),
+                  frames("see", cam.seal(ref.CAMERA, 1, LATER)), {"do": "said"},
+                  frames("see", cam.seal(ref.CAMERA, 2, WHOLE)), {"do": "said"},
+                  frames("see", ben.seal(ref.CAMERA, 1, WHOLE)))
+    opened = [{"op": "opened", "stream": "see", "source": "camera"}]
+    assert (out(results[3]), results[4]) == ([WHOLE], opened)
+    assert (out(results[6]), results[7]) == ([None], []), "a picture that builds on one nobody here has seen"
+    assert (out(results[8]), results[9]) == ([WHOLE], opened)
+    assert out(results[10]) == [None]
+
+
+def test_a_camera_and_a_screen_are_told_apart_by_the_seal():
+    ben = from_ben()
+    results = run(direct(), hears("see", "video"), attach("see"),
+                  frames("see", ben.seal(ref.CAMERA, 0, WHOLE), ben.seal(ref.SCREEN, 0, WHOLE),
+                         ben.seal(ref.SCREEN, 1, LATER), ben.seal(ref.CAMERA, 1, WHOLE)),
+                  {"do": "said"})
+    assert None not in out(results[3])
+    assert [m["source"] for m in results[4]] == ["camera", "screen", "camera"]
+
+
+# ---- Repeats --------------------------------------------------------------------------------------------------------
+
+def test_a_repeat_is_played_once_and_a_frame_too_old_never():
+    ben = from_ben()
+    order = [0, 1, 0, 1, 5, 3, 3, 5, 4, 2000, 977, 976, 975, 1999, 1999, 2000, 4, 3024, 2000, 2001, 5000, 3977, 3976]
+    fresh = [0, 1, 5, 3, 4, 2000, 977, 1999, 3024, 2001, 5000, 3977]
+    results = run(direct(), hears(), attach("in"), frames("in", *(ben.seal(0, c, SOUND[0]) for c in order)),
+                  tell("alive"))
+    played = [c for c, item in zip(order, out(results[3]), strict=True) if item is not None]
+    assert played == fresh
+    dropped = results[4]["streams"]["in"]["dropped"]
+    assert sum(dropped.values()) == len(order) - len(fresh) and set(dropped) == {"repeat", "old"}
+
+
+def test_each_counter_of_a_long_shuffled_run_opens_once():
+    """Against a plain set of what was seen, across many turns of the memory of 1,024."""
+    import random
+    draw = random.Random(20261222)
+    order, base = [], 0
+    for _ in range(700):
+        base += draw.choice([0, 1, 1, 2, 60, 900])
+        order.append(max(0, base - draw.choice([0, 0, 1, 5, 300, 1022, 1023, 1024, 1025, 1500])))
+    seen, highest, expected = set(), -1, []
+    for c in order:
+        fresh = c not in seen and highest - c < 1024
+        expected.append(fresh)
+        if fresh:
+            seen.add(c)
+            highest = max(highest, c)
+    assert 100 < sum(expected) < 650
+    ben = from_ben()
+    results = run(direct(), hears(), attach("in"), frames("in", *(ben.seal(0, c, b"s") for c in order)))
+    assert [item is not None for item in results[3]] == expected
+
+
+def test_one_frame_in_two_streams_at_the_same_moment_is_played_once():
+    ben = in_room(BEN, 5, SECRET)
+    results = run(server(5, SECRET), hears("a", line="room"), attach("a"), hears("b", line="room"), attach("b"),
+                  {"do": "at-once", "streams": ["a", "b"], "data": ben.seal(0, 0, SOUND[0]).hex()},
+                  {"do": "at-once", "streams": ["a", "b"], "data": ben.seal(0, 1, SOUND[1]).hex()})
+    for at in (5, 6):
+        assert sorted(item is None for item in results[at]) == [False, True]
+
+
+# ---- Secrets: a counter never starts again under a key --------------------------------------------------------------
+
+def test_the_secret_in_use_given_again_changes_nothing():
+    ben, speaker = from_ben(), ref.Sender(ref.direct_base(SECRET, ADA, BEN))
+    results = run(direct(), sends("mic"), attach("mic"), frames("mic", *SOUND[:2]),
+                  hears(), attach("in"), frames("in", ben.seal(0, 0, SOUND[0])),
+                  direct(), frames("mic", SOUND[2]), frames("in", ben.seal(0, 0, SOUND[0]), ben.seal(0, 1, SOUND[1])))
+    assert results[7] == SAME
+    assert [speaker.open(False, f)[1] for f in out(results[3]) + out(results[8])] == [0, 1, 2]
+    assert out(results[9]) == [None, SOUND[1]], "nor are the counters heard forgotten"
+
+
+def test_a_secret_used_before_is_refused():
+    room = run(server(1, SECRET), server(2, SECOND), server(3, SECRET), server(1, SECRET), server(2, SECOND),
+               server(2, SECOND, list_hash=hashlib.sha384(b"other").digest()),
+               direct(SECOND), direct(THIRD, "ben"), direct(THIRD, "cam", peer=CAM),
+               tell("forget", line="ben"), direct(THIRD, "ben"), tell("forget", line="room"), server(9, SECOND),
+               server(9, hashlib.sha256(b"four").digest()))
+    assert room[:2] == [SET, SET]
+    assert room[2:4] == [refused("used")] * 2
+    assert room[4] == SAME
+    assert room[5:7] == [refused("used")] * 2
+    assert room[7] == SET
+    assert room[8] == refused("used"), "not on another line either"
+    assert room[10] == refused("used") and room[12] == refused("used"), "nor once its line is over"
+    assert room[13] == SET
+
+
+def test_one_secret_for_a_number_and_numbers_only_go_up():
+    results = run(server(5, SECRET), server(5, SECOND), server(4, SECOND), server(6, THIRD),
+                  {"do": "held", "line": "room"}, direct(line="d"),
+                  direct(hashlib.sha256(b"four").digest(), line="d2"),
+                  direct(hashlib.sha256(b"five").digest(), line="d2"))
+    assert results[:5] == [SET, refused("number"), refused("number"), SET, [5, 6]]
+    assert results[5] == refused("used")
+    assert results[6:] == [SET, refused("number")], "a new connection is a new line"
+
+
+def test_a_line_belongs_to_the_people_it_began_with():
+    results = run(direct(), direct(SECOND, peer=CAM), direct(SECOND, me=CAM), server(1, SECOND, line="ben"),
+                  direct(SECOND, "x", peer=ADA))
+    assert results == [SET] + [refused("another line")] * 3 + [refused("malformed")]
+
+
+@pytest.mark.parametrize("wrong", [
+    {"secret": hexed(b"x" * 31)}, {"secret": hexed(b"")}, {"secret": "text"}, {"secret": None}, {"number": 0},
+    {"number": -1}, {"number": 1.5}, {"number": "2"}, {"number": 2 ** 31}, {"call": "x"}, {"call": CALL.upper()},
+    {"list": hexed(b"x" * 47)}, {"list": None}, {"names": [BEN, CAM]}, {"names": [ADA, BEN, BEN]},
+    {"names": [ADA, BEN[:-1]]}, {"names": None}, {"me": "ada"}, {"line": ""}, {"line": 7}, {"kind": "other"},
+])
+def test_a_malformed_secret_is_refused_and_changes_nothing(wrong):
+    good = server(2, SECOND)
+    bad = {"do": "tell", "message": {**good["message"], **wrong}}
+    results = run(server(1, SECRET), bad, {"do": "held", "line": "room"}, good)
+    assert results == [SET, refused("malformed"), [1], SET]
+
+
+def test_the_bytes_of_a_secret_are_overwritten_once_the_keys_are_made():
+    after = run(direct(), {"do": "secret-after"}, direct(), {"do": "secret-after"},
+                server(0, SECOND), {"do": "secret-after"})
+    assert after[0] == SET and after[4] == refused("malformed")
+    assert after[1] == after[3] == after[5] == "00" * 32
+
+
+def test_a_counter_whose_frame_failed_to_seal_is_not_given_again():
+    """What a platform did with the bytes before it failed is not known, so the counter is spent."""
+    results = run(direct(), sends("mic"), attach("mic"), frames("mic", *SOUND[:3]), broken="encrypt fails once")
+    first, *others = out(results[3])
+    assert first is None
+    speaker = ref.Sender(ref.direct_base(SECRET, ADA, BEN))
+    assert [speaker.open(False, f)[1] for f in others] == [1, 2]
+
+
+# ---- A call through a media server: changing secrets ----------------------------------------------------------------
+
+def test_a_sender_moves_to_a_new_secret_after_a_moment():
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), frames("mic", SOUND[0]),
+                  server(2, SECOND), frames("mic", SOUND[0]), wait(299), frames("mic", SOUND[0]),
+                  wait(1), frames("mic", SOUND[0]))
+    numbers = [ref.read_header(out(results[at])[0])[0] // 4 for at in (3, 5, 7, 9)]
+    assert numbers == [1, 1, 1, 2]
+
+
+def test_people_joining_all_the_time_do_not_hold_a_sender_back():
+    for every, behind in ((200, 2), (100, 3), (20, 3)):
+        steps = [server(1, SECRET), sends("mic", line="room"), attach("mic")]
+        for number in range(2, 42):
+            steps += [wait(every), server(number, hashlib.sha256(b"n%d" % number).digest()), frames("mic", SOUND[0])]
+        at = [ref.read_header(out(r)[0])[0] // 4 for r in run(*steps)[5::3]]
+        # The newest secret that is 300 ms old, or the oldest of the four still held.
+        assert at[5:] == [number - behind for number in range(7, 42)], every
+
+
+def test_after_a_leave_the_older_secret_is_gone_in_two_seconds():
+    """Whoever left knows it, and could speak as anybody with a server's help."""
+    ben_old, ben_new = in_room(BEN, 1, SECRET), in_room(BEN, 2, SECOND)
+    results = run(server(1, SECRET), hears(line="room"), attach("in"), frames("in", ben_old.seal(0, 0, SOUND[0])),
+                  server(2, SECOND, names=(ADA, BEN)), wait(1999), frames("in", ben_old.seal(0, 1, SOUND[1])),
+                  wait(1), frames("in", ben_old.seal(0, 2, SOUND[2]), ben_new.seal(0, 0, SOUND[3])),
+                  {"do": "held", "line": "room"})
+    assert out(results[3]) == [SOUND[0]] and out(results[6]) == [SOUND[1]]
+    assert out(results[8]) == [None, SOUND[3]]
+    assert results[9] == [2]
+
+
+def test_an_old_secret_ends_on_time_also_when_the_timers_are_late():
+    old = in_room(BEN, 1, SECRET)
+    results = run(server(1, SECRET), hears(line="room"), attach("in"), server(2, SECOND, names=(ADA, BEN)),
+                  {"do": "wait", "ms": 2000, "timers": False}, frames("in", old.seal(0, 0, SOUND[0])))
+    assert out(results[5]) == [None]
+
+
+def test_after_a_join_the_older_secret_stays_ten_seconds_and_never_more_than_four():
+    ben = in_room(BEN, 1, SECRET)
+    everybody = (ADA, BEN, CAM, DAN)
+    results = run(server(1, SECRET), hears(line="room"), attach("in"), server(2, SECOND, names=everybody),
+                  wait(9999), frames("in", ben.seal(0, 0, SOUND[0])), wait(1), frames("in", ben.seal(0, 1, SOUND[1])))
+    assert out(results[5]) == [SOUND[0]] and out(results[7]) == [None]
+    many = run(*(server(n, hashlib.sha256(b"m%d" % n).digest()) for n in range(1, 8)), {"do": "held", "line": "room"})
+    assert many[-1] == [4, 5, 6, 7]
+
+
+def test_a_leave_shortens_what_an_earlier_join_allowed_and_a_join_does_not_lengthen_it():
+    everybody = (ADA, BEN, CAM, DAN)
+    held = {"do": "held", "line": "room"}
+    results = run(server(1, SECRET), server(2, SECOND, names=everybody), wait(1000),
+                  server(3, THIRD, names=(ADA, BEN, DAN)), wait(1000),
+                  server(4, hashlib.sha256(b"four").digest(), names=everybody), held, wait(999), held, wait(2), held)
+    assert results[6] == [1, 2, 3, 4] and results[8] == [1, 2, 3, 4]
+    assert results[10] == [3, 4]
+
+
+def test_old_secrets_go_on_time_when_nobody_speaks():
+    source = strip_comments(WORKER.read_text(encoding="utf-8"))
+    assert "setTimeout(() => line.wipeOld(performance.now())" in source
+    # "held" reads what is there and wipes nothing by itself.
+    results = run(server(1, SECRET), server(2, SECOND, names=(ADA, BEN)), {"do": "held", "line": "room"},
+                  wait(2001), {"do": "held", "line": "room"})
+    assert results[2] == [1, 2] and results[4] == [2]
+
+
+def test_without_a_new_secret_after_a_leave_sending_stops_after_ten_seconds():
+    left = tell("left", line="room", number=2)
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), left, wait(6000), left,
+                  wait(3999), frames("mic", SOUND[0]), wait(1), frames("mic", SOUND[1]), {"do": "said"},
+                  server(2, SECOND, names=(ADA, BEN)), {"do": "said"}, frames("mic", SOUND[2]))
+    assert results[3] == OK
+    assert None not in out(results[7])
+    assert out(results[9]) == [None]
+    assert results[10] == [{"op": "paused", "line": "room"}]
+    assert results[12] == [{"op": "resumed", "line": "room"}]
+    assert None not in out(results[13])
+
+
+def test_a_secret_for_an_earlier_change_does_not_end_the_wait_for_a_later_one():
+    def left(number):
+        return tell("left", line="room", number=number)
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), left(2), wait(5000), left(3),
+                  server(2, SECOND, names=(ADA, BEN)), wait(9999), frames("mic", SOUND[0]), wait(1),
+                  frames("mic", SOUND[1]), server(3, THIRD, names=(ADA, BEN)), left(3), wait(20000),
+                  frames("mic", SOUND[2]))
+    assert None not in out(results[8]) and out(results[10]) == [None] and None not in out(results[14])
+
+
+# ---- Pictures that build on one another -----------------------------------------------------------------------------
+
+def test_pictures_wait_for_one_that_stands_alone_and_ask_for_it_once_a_second():
+    ben = from_ben()
+    asked = {"do": "asked", "stream": "see"}
+    later = [ben.seal(ref.CAMERA, n, LATER) for n in range(1, 6)]
+    results = run(direct(), hears("see", "video"), attach("see"), frames("see", later[0], later[1]), asked,
+                  wait(1000), frames("see", later[2]), asked,
+                  frames("see", ben.seal(ref.CAMERA, 6, WHOLE), later[3]), wait(5000), frames("see", later[4]), asked)
+    assert out(results[3]) == [None, None] and results[4] == 1
+    assert out(results[6]) == [None] and results[7] == 2
+    assert out(results[8]) == [WHOLE, LATER]
+    assert out(results[10]) == [LATER] and results[11] == 2, "nothing was lost, so nothing is asked"
+
+
+def test_a_picture_lost_here_is_asked_for_and_the_others_go_on():
+    ben = from_ben()
+    asked = {"do": "asked", "stream": "see"}
+    results = run(direct(), hears("see", "video"), attach("see"), frames("see", ben.seal(ref.CAMERA, 0, WHOLE)),
+                  frames("see", LATER, ben.seal(ref.CAMERA, 1, LATER)), asked,
+                  frames("see", ben.seal(ref.CAMERA, 1, LATER)), wait(1000),
+                  frames("see", ben.seal(ref.CAMERA, 2, LATER)), asked,
+                  frames("see", ben.seal(ref.CAMERA, 3, WHOLE)), wait(1000),
+                  frames("see", ben.seal(ref.CAMERA, 4, LATER), ben.seal(ref.CAMERA, 4, LATER)), wait(1000),
+                  frames("see", ben.seal(ref.CAMERA, 5, LATER)), asked)
+    assert out(results[4]) == [None, LATER] and results[5] == 1
+    assert results[9] == 2, "asked again, for the first request can be lost as well"
+    assert out(results[12]) == [LATER, None]
+    assert results[15] == 2, "a repeat is no loss"
+
+
+# ---- Whether this browser can do it ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("broken, works", [
+    (None, True), ("encrypt throws", False), ("encrypt lies", False), ("decrypt accepts", False),
+    ("nothing else covered", False),
+])
+def test_the_worker_tries_itself_on_the_rfcs_frame(broken, works):
+    [answer] = run(tell("try"), broken=broken)
+    assert answer["ok"] is works
+
+
+def test_an_unknown_message_is_refused():
+    assert run(tell("open the door")) == [refused("unknown")]
+
+
+def test_the_worker_loads_nothing_and_sends_nothing_anywhere_but_to_its_page():
+    source = strip_comments(WORKER.read_text(encoding="utf-8"))
+    ways = (r"importScripts|\bimport\s*\(|\bfetch\s*\(|XMLHttpRequest|WebSocket|EventSource|WebTransport|sendBeacon|"
+            r"BroadcastChannel|indexedDB|\bcaches\b|console\.|\beval\s*\(|new\s+Function|new\s+Worker|navigator")
+    assert not re.search(ways, source)
+    assert re.search(ways, "fetch('/x')") and re.search(ways, "importScripts('x')")
+    assert source.count("postMessage(") == 1
+
+
+def test_no_frame_goes_on_that_was_not_sealed_or_opened():
+    """One place hands a frame on, and only behind bytes made here."""
+    source = strip_comments(WORKER.read_text(encoding="utf-8"))
+    assert source.count("enqueue(") == 1
+    before = source[:source.index("controller.enqueue(frame)")]
+    assert before.rstrip().endswith("+= 1;")
+    assert re.search(r"if \(made instanceof Uint8Array\) \{[^{}]*\Z", before)
+    assert "frame.data = made.buffer;" in before
