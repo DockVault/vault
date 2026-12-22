@@ -69,9 +69,9 @@ def server(number, secret, names=(ADA, BEN, CAM), line="room", me=ADA, call=CALL
                 list=hexed(list_hash), names=list(names))
 
 
-def sends(stream="mic", source="microphone", line="ben"):
+def sends(stream="mic", source="microphone", line="ben", **more):
     media = "audio" if stream.startswith("mic") else "video"
-    return tell("stream", stream=stream, side="send", media=media, line=line, source=source)
+    return tell("stream", stream=stream, side="send", media=media, line=line, source=source, **more)
 
 
 def hears(stream="in", media="audio", line="ben", frm=BEN):
@@ -309,10 +309,10 @@ def test_a_whole_picture_shorter_than_its_clear_bytes_never_leaves():
 
 # ---- Sending: the size of a frame of sound does not follow the words ------------------------------------------------
 
-def sealed_sizes(lengths, name="mic") -> list:
+def sealed_sizes(lengths, even=True) -> list:
     """What the sealed frames of these lengths measure without header and tag, with their sound compared."""
     sound = [bytes([1 + i % 250]) * n for i, n in enumerate(lengths)]
-    [*_, sealed] = run(direct(), sends(name), attach(name), frames(name, *sound))
+    [*_, sealed] = run(direct(), sends(even=even), attach("mic"), frames("mic", *sound))
     ada = ref.Sender(ref.direct_base(SECRET, ADA, BEN))
     sealed = out(sealed)
     assert [ada.open(False, item)[2] for item in sealed] == sound
@@ -346,8 +346,27 @@ def test_one_frame_of_another_size_and_all_are_filled_for_good(other):
     assert sizes == [172] * 100 + [82] * 2 + [172] * 121, "that frame itself already has the usual size"
 
 
-def test_a_long_silence_is_not_taken_for_frames_of_one_size():
-    assert set(sealed_sizes([3] * 130 + [81, 90] + [3] * 10)) == {172}
+TALK = [81, 96, 160, 123, 44, 70, 88]
+
+
+@pytest.mark.parametrize("said", [False, True])
+def test_the_first_word_after_a_long_silence_does_not_show_in_firefox(said):
+    """Its frames follow the sound: 3 bytes each while somebody listens or is muted. Also when the page is wrong
+    about the browser."""
+    assert set(sealed_sizes([3] * 150 + TALK + [3] * 10 + TALK, even=said)) == {172}
+
+
+def test_the_first_word_after_a_long_silence_does_not_show_in_chromium():
+    """With cbr=1 silence and speech both have 80 bytes; the one change comes at the 101st frame, whatever is said."""
+    assert sealed_sizes([80] * 300) == [172] * 100 + [82] * 200
+
+
+def test_a_steady_hum_is_filled_where_the_browser_did_not_promise_one_size():
+    """An even sound can give many frames of one size by chance."""
+    assert set(sealed_sizes([81] * 300 + TALK, even=False)) == {172}
+
+
+def test_very_short_frames_are_not_taken_for_frames_of_one_size():
     assert set(sealed_sizes([39] * 130)) == {172}
     assert sealed_sizes([40] * 101)[-1] == 42, "from 40 bytes on it counts"
 

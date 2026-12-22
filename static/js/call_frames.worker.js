@@ -20,8 +20,8 @@
  *
  * What is sealed of a picture is the rest of its bytes. What is sealed of sound is its length in two bytes, the sound,
  * and zeros up to a size that does not follow the words: how long a frame of speech is tells much about what was said.
- * A browser that makes every frame the same size by itself is noticed after a moment, and nothing is added from then
- * on. An opener refuses a length that does not fit and filling that is not zero.
+ * Where the page says that the browser makes every frame the same size by itself, and it does, nothing is added after
+ * a moment. An opener refuses a length that does not fit and filling that is not zero.
  *
  * The key number is 4 x the number of the call's secret + the source: 0 microphone, 1 camera, 2 screen. So each source
  * has a key and a counter of its own, and what a stream shows is known from the seal, never from what a server says.
@@ -34,9 +34,11 @@
  *                                                    the secret of a call through a media server at one number
  *     left    line, number                           somebody left with this number: without a secret for it or a later
  *                                                    one, sending stops after 10 s
- *     stream  stream, side, media, line, source, from
+ *     stream  stream, side, media, line, source, from, even
  *                                                    what one sender or receiver carries; a source or a line of null
- *                                                    drops its frames
+ *                                                    drops its frames. even: true for sound the browser was asked to
+ *                                                    make in frames of one size (cbr=1), where its own description of
+ *                                                    the connection still says so
  *     forget  stream | line                          that stream or that line is over; its keys go
  *     alive                                          a sign of life, with the counts of every stream: how many frames
  *                                                    were sealed or opened, their bytes as sent, and why others were
@@ -76,8 +78,9 @@ const CallFrames = (() => {
     const SOUND_SIZES = Object.freeze([170, 340, 680, 1360]);
     const LENGTH_BYTES = 2;
     const MAX_SOUND = 0xffff;
-    // This many frames in a row of one size, and the browser makes them so. Shorter ones do not count: a browser whose
-    // frames follow the sound makes very short ones, all alike, while nobody speaks.
+    // This many frames in a row of one size, and the word of the page that the browser makes them so is believed.
+    // Shorter ones do not count: a browser whose frames follow the sound makes very short ones, all alike, while nobody
+    // speaks, and the first word would show as the moment the size changes.
     const EVEN_AFTER = 100;
     const EVEN_LEAST = 40;
 
@@ -397,14 +400,13 @@ const CallFrames = (() => {
 
     /** The size this frame is filled up to. One frame of another size, and all of the stream are filled for good. */
     function soundSize(stream, length) {
-        if (stream.even === undefined) stream.even = { size: 0, count: 0, off: false };
         const { even } = stream;
         if (length >= EVEN_LEAST && !even.off) {
             if (even.count && even.size !== length) even.off = true;
             even.size = length;
             even.count += 1;
         } else if (even.count) even.off = true;
-        if (!even.off && even.count > EVEN_AFTER) return length;
+        if (even.said && !even.off && even.count > EVEN_AFTER) return length;
         const last = SOUND_SIZES[SOUND_SIZES.length - 1];
         return SOUND_SIZES.find(size => size >= length) || Math.ceil(length / last) * last;
     }
@@ -535,7 +537,7 @@ const CallFrames = (() => {
             return { ok: true };
         }
 
-        setStream({ stream: id, side, media, line, source, from }) {
+        setStream({ stream: id, side, media, line, source, from, even }) {
             const sends = side === 'send';
             if (!isId(id) || (!sends && side !== 'receive') || !Object.hasOwn(SOURCES_OF, media)
                 || (line !== null && !isId(line))
@@ -543,9 +545,10 @@ const CallFrames = (() => {
                 || (!sends && line !== null && !isName(from))) throw new Refusal('malformed');
             const stream = this.streams.get(id) || {
                 id, side, media, sealed: 0, opened: 0, bytes: 0, spent: 0, dropped: {},
-                asked: -Infinity,
+                asked: -Infinity, even: { said: false, size: 0, count: 0, off: false },
             };
             if (stream.side !== side || stream.media !== media) throw new Refusal('another stream');
+            stream.even.said = even === true;
             if (sends) {
                 stream.source = source === null ? null : SOURCES[source];
             } else if (stream.line !== line || stream.from !== from) {
