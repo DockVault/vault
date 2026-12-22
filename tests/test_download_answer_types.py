@@ -440,7 +440,8 @@ def test_the_public_download_takes_its_type_from_the_rule_and_nothing_else():
     [headers] = [n for n in ast.walk(serve) if isinstance(n, ast.Assign)
                  and any(isinstance(t, ast.Name) and t.id == "headers" for t in n.targets)]
     given = {k.value: ast.unparse(v) for k, v in zip(headers.value.keys, headers.value.values)}
-    assert given["Content-Disposition"] == "_content_disposition(file_name)"
+    # An attachment under the file's own name; to a terminal, where nobody sees the name first, under a fixed one.
+    assert given["Content-Disposition"] == "_content_disposition(link_terminal.SAVED_NAME if via else file_name)"
     assert given["X-Content-Type-Options"] == "'nosniff'"
     assert given["Content-Security-Policy"] == "_NOTHING_RUNS_POLICY"
     assert S._NOTHING_RUNS_POLICY == NOTHING_RUNS
@@ -499,8 +500,9 @@ def _names_the_type_header(tree):
 
 
 def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
-    """The list above reads the API's modules for answers that are given a type. Outside them two answers are, a
-    JSON one and the web app's manifest (JSON too, read by the browser to add the vault to a Home Screen). And no answer anywhere has a Content-Type written into its headers, where it would take the place
+    """The list above reads the API's modules for answers that are given a type. Outside them three answers are, a
+    JSON one, the web app's manifest (JSON too, read by the browser to add the vault to a Home Screen) and the one line
+    of plain text curl and wget are told. And no answer anywhere has a Content-Type written into its headers, where it would take the place
     of the type the answer was given and stand outside the list: the header is named in two places only, the
     middleware reading the type of an answer, and the fixed JSON refusal of a request body that is too large.
     A third names it on a request the vault sends, not on an answer it gives: the form the single sign-on client
@@ -514,7 +516,8 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
         found = _names_the_type_header(ast.parse(path.read_text(encoding="utf-8")))
         if found:
             named[where] = found
-    assert typed == {"core/response_hash_utils.py": ["'application/json'"],
+    assert typed == {"core/link_terminal.py": ["'text/plain; charset=utf-8'"],
+                     "core/response_hash_utils.py": ["'application/json'"],
                      "routers/info.py": ["'application/manifest+json'"]}
     assert named == {
         "api/api_server.py": ["response.headers.get('content-type', '')"],

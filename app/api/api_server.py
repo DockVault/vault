@@ -42,6 +42,7 @@ bootstrap_entrypoint("API")
 
 from app.core.database import get_db, init_db, check_db_connection, redis_probe_ping
 from app.core import vault_attempt_throttle
+from app.core import link_terminal
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
 from app.core import zero_knowledge_rules as zk_rules
@@ -5317,6 +5318,8 @@ async def get_settings(
     data["public_note_link_user_cap"] = note_link_policy.public_note_link_user_cap(_blob)
     # Public FILE/FOLDER-link master switch (default OFF); shares the per-user cap above.
     data["public_file_links_enabled"] = note_link_policy.public_file_links_enabled(_blob)
+    # Whether file links and upload links also answer curl and wget (default ON).
+    data["link_terminal_enabled"] = note_link_policy.link_terminal_enabled(_blob)
     # Receiver (upload-link) master switch (default OFF) + the per-user active-receiver cap.
     data["public_receivers_enabled"] = receiver_policy.public_receivers_enabled(_blob)
     data["public_receiver_user_cap"] = receiver_policy.public_receiver_user_cap(_blob)
@@ -19813,15 +19816,16 @@ async def public_link_page(token: str):
     return resp
 
 
-def _link_audit(db, action: str, resource_type: str, client_ip: str):
+def _link_audit(db, action: str, resource_type: str, client_ip: str, via: Optional[str] = None):
     """The audit row of an anonymous request on a link, for every outcome of it: ``audit(status, reason, link_id)``.
-    Best-effort."""
+    ``via`` says how it came, when not through the link's page. Best-effort."""
     def _audit(status, reason=None, link_id=None):
+        details = {k: v for k, v in (("reason", reason), ("via", via)) if v}
         try:
             AuditLogger(db).log_action(
                 action=action, status=status, resource_type=resource_type,
                 resource_id=str(link_id) if link_id else None,
-                details={"reason": reason} if reason else None, ip_address=client_ip)
+                details=details or None, ip_address=client_ip)
         except Exception:
             pass
     return _audit
@@ -19837,11 +19841,13 @@ class _OpenPublicLink(NamedTuple):
     audit: Any
 
 
-async def _publiclink_open(token: str, secret: Optional[str], request, db) -> _OpenPublicLink:
+async def _publiclink_open(token: str, secret: Optional[str], request, db,
+                           via: Optional[str] = None) -> _OpenPublicLink:
     """Every gate of a public file/folder link, in the order each way of using one asks them; the one place that
     checks a link's PIN or password. Rate-limited per IP AND per token (fail-closed); the master switch; the link
     present and usable; the live vault and owner; the secret, with its per-link lockout; the target still there. A
-    missing or unusable link is the SAME uniform 404 (no oracle). Spends nothing."""
+    missing or unusable link is the SAME uniform 404 (no oracle). Spends nothing. ``via`` (link_terminal.VIA) is a
+    request of a terminal, which has a switch of its own under the master one."""
     from app.core.security import verify_password
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
 
@@ -19866,10 +19872,12 @@ async def _publiclink_open(token: str, secret: Optional[str], request, db) -> _O
         raise HTTPException(status_code=429, detail="Too many requests.",
                             headers={"Retry-After": str(_retry)})
 
-    _audit = _link_audit(db, "public_link_redeem", "public_link", client_ip)
+    _audit = _link_audit(db, "public_link_redeem", "public_link", client_ip, via)
 
     # Kill switch: turning the feature off stops already-minted links from serving too.
-    if not note_link_policy.public_file_links_enabled(_global_settings_blob(db)):
+    blob = _global_settings_blob(db)
+    if not note_link_policy.public_file_links_enabled(blob) \
+            or (via and not note_link_policy.link_terminal_enabled(blob)):
         _audit("failure", reason="feature_disabled")
         raise HTTPException(status_code=404, detail="This link is not available.")
 
@@ -19998,13 +20006,66 @@ async def redeem_public_link(
     if bool(getattr(payload, "peek", False)):
         # A visit is not a download: return metadata only, consuming no use and minting no grant.
         _audit("success", reason="peek", link_id=link.id)
-        return {**meta, "message": getattr(link, "message", None) or None, "brand": _brand_name(db), "grant": None}
+        return {**meta, "message": getattr(link, "message", None) or None, "brand": _brand_name(db), "grant": None,
+                "terminal": note_link_policy.link_terminal_enabled(_global_settings_blob(db))}
 
     grant = _publiclink_spend(opened, db)
 
     # Names are the Standard vault's in-memory-decrypted plaintext (the ORM load event restores it).
     _audit("success", link_id=link.id)
     return {**meta, "message": getattr(link, "message", None) or None, "brand": _brand_name(db), "grant": grant}
+
+
+@app.post("/p/{token}")
+async def download_from_a_terminal(token: str, request: Request, db: Session = Depends(get_db)):
+    """PUBLIC: download one file of a public link with one command of curl or wget (app/core/link_terminal.py). The body
+    is the word ``get``, for a link of one file, or the id of a file directly in the folder a link is of; a PIN or
+    password is HTTP Basic's, for the user ``link``. Every check, limit and record is the link page's own: one use is
+    spent as its download spends one. Every refusal is one line of plain text. A browser is refused, before anything is
+    read: its page is this address opened with GET."""
+    from starlette.requests import ClientDisconnect
+    try:
+        link_terminal.refuse_a_browser(request.headers)
+        if _publiclink_is_speculative(request):
+            raise link_terminal.Refused(status_code=403, detail=link_terminal.FROM_A_BROWSER)
+        file_id = link_terminal.asked_for(await request.body())
+        password = link_terminal.password_given(request.headers)
+        opened = await _publiclink_open(token, password, request, db, via=link_terminal.VIA)
+        file_id = _publiclink_file_asked_for(opened, file_id, db)
+        link_id, vault_id = opened.link.id, opened.vault.id
+        grant = _publiclink_spend(opened, db)
+        opened.audit("success", link_id=link_id)
+        try:
+            return await _serve_public_link_download(token, file_id, request, db, grant, via=link_terminal.VIA)
+        except Exception as failed:
+            # Refused before the grant was used (a limit, a check that no longer passes): nobody else has the grant,
+            # so what it was minted for goes back. Once it is used, the function above settles the use itself.
+            if _publiclink_consume_grant(grant, link_id, opened.client_ip):
+                refused = failed.status_code if isinstance(failed, HTTPException) else None
+                _publiclink_refund_use(db, link_id, vault_id, file_id,
+                                       {429: "too_many_requests", 503: "busy"}.get(refused, "no_longer_available"),
+                                       opened.client_ip)
+            raise
+    except HTTPException as refused:
+        return link_terminal.refusal(refused)
+    except ClientDisconnect:                        # gone before the word came: nothing was asked, nobody reads this
+        return link_terminal.answer(400, link_terminal.SEND_GET)
+
+
+def _publiclink_file_asked_for(opened: _OpenPublicLink, file_id: Optional[uuid.UUID], db):
+    """The id of the file a terminal asked for (None: the word ``get``), checked before a use is spent: the link's one
+    file, or a live file without a password directly in the folder it is of, which is what its page lists."""
+    if opened.link.target_type == "file":
+        if file_id in (None, opened.target.id):
+            return opened.target.id
+    elif file_id is None:
+        raise link_terminal.Refused(status_code=400, detail=link_terminal.IS_A_FOLDER)
+    elif db.query(File.id).filter(File.id == file_id, File.vault_id == opened.vault.id,
+                                  File.folder_id == opened.target.id, File.password_hash.is_(None),
+                                  file_expiry.live_clause()).first() is not None:
+        return file_id
+    opened.audit("failure", reason="not_available", link_id=opened.link.id)
+    raise link_terminal.Refused(status_code=404, detail=link_terminal.NOT_IN_FOLDER)
 
 
 def _publiclink_is_speculative(request) -> bool:
@@ -20069,7 +20130,7 @@ async def download_public_link(
         return _public_download_refused(token, refused)
 
 
-async def _serve_public_link_download(token, file_id, request, db, presented_grant):
+async def _serve_public_link_download(token, file_id, request, db, presented_grant, via=None):
     """Serve one file of a redeemed public link for `presented_grant`, which is single-use. The redeem
     that minted the grant spent the link's use, so the download spends nothing and does NOT ask whether
     the link has a use left: a link capped at N downloads delivers N. It refuses a prefetch or preview
@@ -20081,7 +20142,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
     its transfer slot holding no database connection, and the gates are asked again once it has one.
     When the server fails after the grant is used and before the first byte of the file goes out, or a
     gate no longer lets it through after the wait, the redeem's use is given back
-    (_publiclink_refund_use)."""
+    (_publiclink_refund_use). To a terminal (``via``) the file is sent under one fixed name."""
     import time as _t
     from app.core.id_scope import id_in_scope
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
@@ -20170,6 +20231,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
+    came = {"via": via} if via else {}
 
     # From here the use the redeem spent belongs to this download, and the grant is gone. Until the first
     # byte of the file is on its way, a failure is the server's (no slot, a missing blob, a read or
@@ -20206,7 +20268,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
         file_name = download.name or "download"
         mime_type = download.mime_type
         headers = {
-            "Content-Disposition": _content_disposition(file_name),
+            "Content-Disposition": _content_disposition(link_terminal.SAVED_NAME if via else file_name),
             "Content-Length": str(download.total_length),
             "Cache-Control": "no-store",
             "X-Robots-Tag": "noindex, nofollow",
@@ -20250,7 +20312,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
             action="public_link_download", status="authorized", user=None,
             resource_type="file", resource_id=str(file_id),
             details={"vault_id": str(vault_id), "public_link_id": str(link_id),
-                     "file_name": file_name}, ip_address=client_ip)
+                     "file_name": file_name, **came}, ip_address=client_ip)
     except Exception:
         pass
 
@@ -20293,7 +20355,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
                          "outcome": ("completed" if state["terminal_success"]
                                      else "disconnected" if state["disconnected"]
                                      else type(failure).__name__ if failure is not None
-                                     else "incomplete")},
+                                     else "incomplete"), **came},
                 ip_address=client_ip)
         except Exception:
             pass

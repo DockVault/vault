@@ -130,6 +130,8 @@ _PUBLIC_ROUTES: Sequence[Tuple[Tuple[str, ...], str]] = (
     (_POST, "/reset/use"),
     (_POST, "/note-links/{token}/redeem"),
     (_POST, "/public-links/{token}/redeem"),
+    # A download from a terminal: the word "get" or a file's id.
+    (_POST, "/p/{token}"),
     (_POST, "/receivers/{token}/upload-session"),
     (_POST, "/receivers/{token}/upload-session/{session_id}/complete"),
     # Device sync: the device secret is resolved after the framework has read the body.

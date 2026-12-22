@@ -81,6 +81,8 @@ COMPUTED = {
      "'receiver_pause' if want else 'receiver_resume'"): ("receiver_pause", "receiver_resume"),
     ("app/sftp/sftp_server.py", "rename",
      "'file_rename' if f is not None else 'folder_rename'"): ("file_rename", "folder_rename"),
+    # The audit of a request on a link, made by _link_audit for the action it is given.
+    ("app/api/api_server.py", "_audit", "action"): ("public_link_redeem", "receiver_upload_open"),
     ("app/services/sso_freshness.py", "_audit", "action"): ("sso_freshness_warned", "sso_freshness_expired"),
     # A detection writes its detector's action, one of app/core/tripwire.py's ACTIONS (register refuses any other), or
     # for one that matched an entry marked expected, EXPECTED, and for a self-test, SELF_TEST.

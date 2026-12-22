@@ -13559,6 +13559,8 @@ async function loadSettings() {
         if (nlCap) nlCap.value = settings.public_note_link_user_cap != null ? settings.public_note_link_user_cap : 50;
         const pflEn = document.getElementById('setting-public-file-links-enabled');
         if (pflEn) pflEn.checked = settings.public_file_links_enabled === true;
+        const ltEn = document.getElementById('setting-link-terminal-enabled');
+        if (ltEn) ltEn.checked = settings.link_terminal_enabled !== false;
         const rcEn = document.getElementById('setting-public-receivers-enabled');
         if (rcEn) rcEn.checked = settings.public_receivers_enabled === true;
         const rcCap = document.getElementById('setting-public-receiver-user-cap');
@@ -13692,6 +13694,8 @@ async function saveAllSettings() {
         if (nlCapEl && nlCapEl.value !== '') settings.public_note_link_user_cap = parseInt(nlCapEl.value, 10);
         const pflEnEl = document.getElementById('setting-public-file-links-enabled');
         if (pflEnEl) settings.public_file_links_enabled = pflEnEl.checked;
+        const ltEnEl = document.getElementById('setting-link-terminal-enabled');
+        if (ltEnEl) settings.link_terminal_enabled = ltEnEl.checked;
         const rcEnEl = document.getElementById('setting-public-receivers-enabled');
         if (rcEnEl) settings.public_receivers_enabled = rcEnEl.checked;
         const rcCapEl = document.getElementById('setting-public-receiver-user-cap');

@@ -31,6 +31,8 @@ LINK_FAMILIES = ("/l/", "/p/", "/u/", "/public-links/", "/note-links/", "/receiv
 
 # The pages a link's address opens: the only link routes a HEAD reaches.
 PAGES = ("/l/{token}", "/p/{token}", "/u/{token}")
+# Those of them that also answer one command of curl or wget, with a POST.
+TERMINAL = ("/p/{token}",)
 
 # Set per request by the rate limiter: the time a window resets moves between two requests.
 PER_REQUEST = {"x-ratelimit-reset", "x-ratelimit-remaining"}
@@ -116,6 +118,10 @@ def test_a_page_answers_head_with_its_get_handler_which_reads_no_link():
             if path == page:
                 for method in route.methods:
                     handlers[method] = route
+        # A file link's page answers curl and wget too, with POST alone and by a function of its own.
+        terminal = handlers.pop("POST", None)
+        assert (terminal is not None) == (page in TERMINAL), page
+        assert terminal is None or terminal.endpoint is not handlers["GET"].endpoint, page
         assert set(handlers) == {"GET", "HEAD"}, (page, set(handlers))
         assert handlers["HEAD"].endpoint is handlers["GET"].endpoint, page
         for route in handlers.values():

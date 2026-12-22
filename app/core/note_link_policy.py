@@ -9,6 +9,8 @@ Settings (in the global settings blob, like sharing_enabled):
   * public_note_links_enabled  — bool, default True (available out of the box, like sharing_enabled;
                                  an admin can turn it off)
   * public_note_link_user_cap  — int, a per-USER cap on active public links (anti-abuse), default 50
+  * link_terminal_enabled      — bool, default True: file links and upload links also answer curl and wget
+                                 (app/core/link_terminal.py), while each kind of link is on
 """
 from __future__ import annotations
 
@@ -51,6 +53,11 @@ def public_file_links_enabled(settings_blob: dict) -> bool:
     return (deployment_profile.overlay(settings_blob) or {}).get("public_file_links_enabled", False) is True
 
 
+def link_terminal_enabled(settings_blob: dict) -> bool:
+    # Default ON: the checks are those of the links' pages. It only narrows: a kind of link that is off stays off.
+    return (settings_blob or {}).get("link_terminal_enabled", True) is not False
+
+
 def public_note_link_user_cap(settings_blob: dict) -> int:
     raw = (settings_blob or {}).get("public_note_link_user_cap", DEFAULT_USER_CAP)
     try:
@@ -61,7 +68,7 @@ def public_note_link_user_cap(settings_blob: dict) -> int:
 
 
 def validate_settings(payload: dict) -> None:
-    """Raise ValueError if the two public-note-link settings keys carry bad values. Called from the
+    """Raise ValueError if the public-link settings keys carry bad values. Called from the
     settings validator; only checks keys actually present in the payload."""
     if "public_note_links_enabled" in payload and not isinstance(
             payload["public_note_links_enabled"], bool):
@@ -69,6 +76,8 @@ def validate_settings(payload: dict) -> None:
     if "public_file_links_enabled" in payload and not isinstance(
             payload["public_file_links_enabled"], bool):
         raise ValueError("public_file_links_enabled must be true or false")
+    if "link_terminal_enabled" in payload and not isinstance(payload["link_terminal_enabled"], bool):
+        raise ValueError("link_terminal_enabled must be true or false")
     if "public_note_link_user_cap" in payload:
         v = payload["public_note_link_user_cap"]
         if isinstance(v, bool) or not isinstance(v, int) or not (1 <= v <= MAX_USER_CAP):

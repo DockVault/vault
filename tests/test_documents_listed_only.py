@@ -64,7 +64,8 @@ def test_no_route_makes_a_page_of_its_own():
     ("GET", "/p/sample-token/more", 404),
     ("GET", "/static/no-such-file.html", 404),
     ("GET", "/static/", 404),
-    ("POST", "/p/sample-token", 405),
+    ("POST", "/l/sample-token", 405),
+    ("POST", "/p/sample-token", 400),       # a terminal's request, answered in plain text
     ("GET", "/public-links/sample-token/download/not-an-id", 422),
     ("GET", "/vaults", (401, 403)),
 ])

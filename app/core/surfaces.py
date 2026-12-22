@@ -282,6 +282,7 @@ ROUTES = {
     "POST /notifications/{notification_id}/read": USER,
     "GET /p/{token}": USER,
     "HEAD /p/{token}": USER,
+    "POST /p/{token}": USER,
     "GET /permissions/users/{user_id}": USER,
     "GET /privacy/recording": USER,
     "GET /privacy/recording/history": USER,

@@ -93,6 +93,7 @@ FIELDS: dict[str, tuple] = {
     "notelinks": (
         ("note_max_chars", A, "0.16.0"),
         ("public_note_link_user_cap", A, "0.15.0"),
+        ("link_terminal_enabled", A, "0.41.0"),
         ("link_tags", A, "0.15.0"),
     ),
     "uploadlinks": (

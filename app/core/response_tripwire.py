@@ -161,6 +161,7 @@ EXEMPT: Tuple[Exemption, ...] = (
     Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/download", "A download: " + _FILE_BYTES + "."),
     Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/preview", "A preview: " + _FILE_BYTES + "."),
     Exemption(_READ, "/public-links/{token}/download/{file_id}", "A public link's download: " + _FILE_BYTES + "."),
+    Exemption(("POST",), "/p/{token}", "A public link's download from a terminal: " + _FILE_BYTES + "."),
     Exemption(_READ, "/compliance/cases/{case_id}/files/{file_id}/content",
               "A file shown in a compliance case: " + _FILE_BYTES + "."),
     Exemption(_READ, "/vaults/{vault_id}/files/{file_id}/preview-render", "A rendered preview: " + _RENDERED + "."),
