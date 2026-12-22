@@ -369,8 +369,9 @@ ROWS = (
     Row(INVITATIONS,
         "Open invitations made from the host give the account a limit or withhold an extra. A release before "
         "{introduced} would make the account with the deployment's defaults instead.",
-        "Revoke those invitations (python -m app.core.host_operator revoke-invite with the token invite printed), or "
-        "wait until they expire, and invite those people again once the earlier release runs; " + _THEN_START,
+        "Revoke those invitations (python -m app.core.host_operator revoke-invite --email with the address each was "
+        "made for), or wait until they expire, and invite those people again once the earlier release runs; "
+        + _THEN_START,
         _invitations, ("account_invitations",)),
     Row(ADMIN_ACCESS,
         "The administration answers only from the networks or host names this deployment lists "

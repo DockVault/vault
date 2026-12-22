@@ -613,8 +613,8 @@ def test_every_row_refuses_going_back_and_each_undo_clears_it(drill, tmp_path, m
     # public-links-withheld-with-live-links: Pat given public links again, from the host.
     drill.host("set-entitlements", "--username", pat_name, "--confirm-username", pat_name, "--public-links", "on")
     expect("public links given back, from the host", drop={rbm.LINKS})
-    # host-invitations-with-limits: the invitation revoked from the host, with the token invite printed.
-    drill.host("revoke-invite", "--token", invited["token"])
+    # host-invitations-with-limits: the invitation revoked from the host, by the address it was made for.
+    drill.host("revoke-invite", "--email", invited["email"])
     expect("the invitation revoked, from the host", drop={rbm.INVITATIONS})
     # Then a start of the code under test, as every undo ends.
     drill.start(drill.candidate, "the start after every undo")
