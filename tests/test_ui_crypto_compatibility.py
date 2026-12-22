@@ -427,6 +427,7 @@ def test_hierarchical_zero_knowledge_upload_download_survives_fresh_login(
     cleanup_errors = []
     passphrase = "crypto-hierarchical-test-passphrase"
     vault_name = _unique("crypto_hierarchical")
+    vault_label = _unique("crypto_label")
     file_name = _unique("crypto_hierarchical_file") + ".txt"
     marker = _unique("CRYPTO_HIERARCHICAL_PAYLOAD")
     plaintext = (f"{marker} hierarchical fresh-login round-trip\n".encode("utf-8")) * 5
@@ -459,10 +460,14 @@ def test_hierarchical_zero_knowledge_upload_download_survives_fresh_login(
         writer.select_option("#vault-type", "zero_knowledge")
         expect(writer.locator("#vault-hierarchical-wrap")).to_be_visible(timeout=5_000)
         writer.check("#vault-hierarchical")
+        writer.fill("#vault-label", vault_label)
         writer.click("#create-vault-form button[type=submit]")
         expect(writer.locator("#create-vault-modal")).to_be_hidden(timeout=20_000)
 
-        matches = [v for v in owner.get("/vaults").json() if v["name"] == vault_name]
+        # The server is told the label alone: the name is sealed in the browser.
+        listed = owner.get("/vaults")
+        assert vault_name not in listed.text
+        matches = [v for v in listed.json() if v["name"] == vault_label]
         assert len(matches) == 1, f"hierarchical vault mismatch: {matches!r}"
         vault_id = matches[0]["id"]
         keys = owner.get(f"/ecc/vaults/{vault_id}/keys")
