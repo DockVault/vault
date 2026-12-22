@@ -778,8 +778,9 @@ def test_a_case_whose_cover_found_no_chats_is_not_covered_again_at_each_start(db
 
 
 def test_a_case_whose_cover_fails_is_said_and_waits_while_the_others_are_covered(db, people, monkeypatch):  # noqa: F811
-    """One case's conversations are busy, another's cover fails partway: each is rolled back and said with its number
-    and the kind of error, and the third is covered. The next run covers the two."""
+    """One case's conversations are busy, another's cover fails partway: each is rolled back and said with the kind of
+    error, and the third is covered. The next run covers the two. The log says that it is a case and where to look,
+    never which one: somebody a case concerns may read the log."""
     conv = _talk(db, people.olga, people.otto)
     _say(db, conv, people.olga, "hello")
     busy, broken, fine = (_approve(db, _ask(db, people.uma, _chats(people.olga) + _vaults(people.v1), hold=True),
@@ -801,8 +802,9 @@ def test_a_case_whose_cover_fails_is_said_and_waits_while_the_others_are_covered
     monkeypatch.setattr(cch, "cover", cover)
     monkeypatch.setattr(cch.logger, "warning", lambda text, *args: said.append(text % args))
     assert cch.cover_unrecorded(db) == [fine.id]
-    told_of = "The chats of case {} are not covered yet ({}): asked again at the next pass"
-    assert sorted(said) == sorted([told_of.format(busy.number, "Busy"), told_of.format(broken.number, "RuntimeError")])
+    told_of = ("The chats of a compliance case are not covered yet ({}): asked again at the next pass. "
+               "Look at the cases on the Compliance page.")
+    assert sorted(said) == [told_of.format("Busy"), told_of.format("RuntimeError")]
     records = {c.id: db.query(m.ComplianceCaseChat).filter_by(case_id=c.id).count() for c in (busy, broken, fine)}
     assert records == {busy.id: 0, broken.id: 0, fine.id: 1}
     assert (_covered_said(db, busy), _covered_said(db, broken)) == ([], [])

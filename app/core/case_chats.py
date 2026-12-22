@@ -445,13 +445,13 @@ def cover_unrecorded(db) -> list:
     returning leaves a case whose scope asks for chats with no record of them, which reads none and whose hold keeps
     none. Its cover is written as its approval writes it (lock, then cover), with an audit row under the case saying
     how many conversations, one case per transaction. A case that fails, its conversations busy or any other error,
-    is rolled back, said with its number and the error's kind, and asked for again at the next start or daily pass;
-    the others go on. Run at each start and in the pruner's daily pass. Returns the ids of the cases covered."""
+    is rolled back and asked for again at the next start or daily pass; the others go on. The container's log says
+    that there is one and the error's kind, never which: the Compliance page shows it to those who may see it. Run at
+    each start and in the pruner's daily pass. Returns the ids of the cases covered."""
     from app.core import cases
     from app.core.models import ComplianceCase
     done = []
     for case_id in unrecorded(db):
-        number = None
         try:
             # The case's row first, as an approval or a close holds it, and its status read again under it: a case
             # closed since the question above is left as it is.
@@ -460,7 +460,6 @@ def cover_unrecorded(db) -> list:
             if case is None or case.status not in _OPEN:
                 db.rollback()
                 continue
-            number = case.number
             lock(db, case)
             covered = cover(db, case)
             cases._audit(db, COVERED, case, actor_name=cases.SYSTEM, details={"chats": covered})
@@ -468,8 +467,8 @@ def cover_unrecorded(db) -> list:
             done.append(case_id)
         except Exception as exc:  # noqa: BLE001 -- one case's failure never stops the others
             db.rollback()
-            logger.warning("The chats of case %s are not covered yet (%s): asked again at the next pass",
-                           number or case_id, type(exc).__name__)
+            logger.warning("The chats of a compliance case are not covered yet (%s): asked again at the next pass. "
+                           "Look at the cases on the Compliance page.", type(exc).__name__)
     return done
 
 
