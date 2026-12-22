@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import smtplib
 import ssl
+import unicodedata
+from email.errors import NonASCIILocalPartDefect
+from email.headerregistry import Address, HeaderRegistry
 from email.message import EmailMessage
 from typing import Optional
 
@@ -245,6 +248,23 @@ def seed_default_profile(db: Session) -> bool:
     return True
 
 
+def sender_address(cfg: dict) -> Address:
+    """The sender of a message sent with ``cfg``, for its From header. The name is quoted where it must be: a comma, a
+    bracket or an @ written as it stands would end the name and begin another address, and the message would be refused
+    by the mail server or go out from that one. Raises ValueError for a From address that is not one address, and for
+    a name that holds a line break or another control character."""
+    name = (cfg.get("from_name") or "").strip()
+    if any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in name):
+        raise ValueError("the sender's name holds a control character")
+    name.encode("utf-8")        # half a character pair (UnicodeError, a ValueError too) could never be sent
+    # Read as a From header is, so that an address stored in brackets, or with its name before it, stays usable.
+    read = HeaderRegistry()("From", (cfg.get("from_email") or "").strip())
+    if len(read.addresses) != 1 or not all(isinstance(d, NonASCIILocalPartDefect) for d in read.defects):
+        raise ValueError("the sender's address is not one address")
+    sender = read.addresses[0]
+    return Address(name or sender.display_name, sender.username, sender.domain)
+
+
 def build_message(cfg: dict, *, to_addr: str, subject: str, text_body: str,
                   html_body: Optional[str] = None, inline_images=None) -> EmailMessage:
     """Build an EmailMessage (rejects header injection via EmailMessage). Raises EmailSendError
@@ -253,9 +273,7 @@ def build_message(cfg: dict, *, to_addr: str, subject: str, text_body: str,
     try:
         msg = EmailMessage()
         msg["Subject"] = subject
-        from_email = (cfg.get("from_email") or "").strip()
-        from_name = (cfg.get("from_name") or "").strip()
-        msg["From"] = f"{from_name} <{from_email}>" if from_name else from_email
+        msg["From"] = sender_address(cfg)
         msg["To"] = to_addr
         msg.set_content(text_body or "")
         if html_body is not None:

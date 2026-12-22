@@ -197,7 +197,12 @@ def _validate_profile_fields(p: ProfileIn) -> None:
         if value and _CTRL_RE.search(value):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail=f"{label} contains invalid control characters.")
-    if "@" not in (p.from_email or "") or (p.from_email or "").strip() != p.from_email:
+    try:
+        email_send.sender_address({"from_email": p.from_email})
+        usable = (p.from_email or "").strip() == p.from_email
+    except ValueError:
+        usable = False          # every message sent with it would be refused
+    if not usable:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="From address must be a valid email address.")
 

@@ -6040,7 +6040,6 @@ async def send_test_email(
     if cfg.get(_email_send.PASSWORD_REFUSED):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=cfg[_email_send.PASSWORD_REFUSED])
     password = cfg["smtp_password"]
-    from_name = cfg["from_name"].strip()
 
     try:
         # EmailMessage encodes headers safely (rejects CRLF header injection). Building it INSIDE
@@ -6048,7 +6047,7 @@ async def send_test_email(
         # text there) surfaces as a clean 400 below rather than an unhandled 500.
         msg = EmailMessage()
         msg["Subject"] = "DockVault test email"
-        msg["From"] = f"{from_name} <{from_email}>" if from_name else from_email
+        msg["From"] = _email_send.sender_address(cfg)
         msg["To"] = to_addr
         msg.set_content(
             "This is a test email from your vault's SMTP configuration.\n"

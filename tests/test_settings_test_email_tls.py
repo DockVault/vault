@@ -10,6 +10,8 @@ Each test drives the route against a real TLS mail server on 127.0.0.1 (tests/_m
 "Trusted" here means signed by a test authority added to the trust store the vault's own context loads.
 test_settings_test_email_tls_live.py does the same against a running stack.
 """
+import email
+import email.policy
 import smtplib
 import ssl
 import tempfile
@@ -178,6 +180,23 @@ def test_the_certificate_is_checked_as_system_mail_checks_it_for_the_same_settin
             profile, to_addr="someone@example.test", subject="s", text_body="b"))
     assert [s["tls"] for s in server.sessions] == ["refused", "refused", "ok"], server.sessions
     assert [s["auth"] is None for s in server.sessions] == [True, True, False]
+
+
+def test_the_test_message_is_from_the_stored_name_whole_and_the_stored_address(db, admin, workdir, monkeypatch):
+    """A name with a comma, a bracket or an @ used to be read as another address, and the message was sent from that."""
+    trusted = mail.authority()
+    _trust(monkeypatch, trusted[0])
+    with _serve(workdir, ["127.0.0.1"], issuer=trusted) as server:
+        _store_settings(db, server.port, from_name="Acme, Inc. <info@other.example>")
+        _send(db, admin)
+        db.query(SystemSetting).delete()
+        _store_settings(db, server.port, from_email="vault@example.test,info@other.example")
+        with pytest.raises(HTTPException) as refused:
+            _send(db, admin)
+    assert refused.value.status_code == 400 and "From name/address" in refused.value.detail
+    assert len(server.sessions) == 1
+    sent = email.message_from_string(server.sessions[0]["message"], policy=email.policy.default)["From"].addresses
+    assert [(a.display_name, a.addr_spec) for a in sent] == [("Acme, Inc. <info@other.example>", "vault@example.test")]
 
 
 def test_a_test_send_the_mail_server_refuses_logs_its_class_and_reply_code_never_its_text(db, admin, monkeypatch,

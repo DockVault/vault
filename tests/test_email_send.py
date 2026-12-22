@@ -7,6 +7,8 @@ failure maps to a categorized EmailSendError with a GENERIC message (no exceptio
 no password).
 """
 
+import email
+import email.policy
 import smtplib
 
 import pytest
@@ -271,6 +273,86 @@ def test_build_message_text_only_shape():
     assert msg["To"] == "r@x.example"
     assert "Ops" in msg["From"] and "from@example.com" in msg["From"]
     assert "Body" in msg.get_content()
+
+
+# ------------------------------------------------------------------------------- the sender's name and address
+
+def _as_sent(msg):
+    """(the sender the mail server is told, the senders the reader's mail program reads) of ``msg``, written and
+    addressed by smtplib itself."""
+    told = {}
+    client = smtplib.SMTP()
+    client.ehlo_or_helo_if_needed = lambda: None
+    client.sendmail = lambda sender, to, data, *a, **k: told.update(sender=sender, data=data)
+    client.send_message(msg)
+    read = email.message_from_bytes(told["data"], policy=email.policy.default)["From"].addresses
+    return told["sender"], [(a.display_name, a.addr_spec) for a in read]
+
+
+@pytest.mark.parametrize("name", [
+    "Our vault", "Acme, Inc.", "Acme; Vault", "Vault [Acme]", "Vault (Acme)", "Vault <Acme>", "Vault: Acme",
+    "Info <info@other.example>", "vault@other.example", "other@other.example,", 'The "Vault"', '"', "back\\slash",
+    "Dr. Müller, Praxis", "Müller GmbH", "Αρχείο, Α.Ε.", "Αρχείο <info@other.example>", "O'Neill & Söhne; Büro @ Köln",
+    "Αρχείο εγγράφων, " * 7, "a, " * 39 + "b",
+])
+def test_a_senders_name_is_the_whole_name_and_the_address_stays_the_vaults(name):
+    msg = es.build_message(_cfg(from_name=name), to_addr="r@x.example", subject="s", text_body="b")
+    assert _as_sent(msg) == ("from@example.com", [(name.strip(), "from@example.com")])
+
+
+def test_an_address_stored_with_brackets_or_a_name_is_still_sent_from():
+    """The older settings took any text there, and such an address has always worked on its own."""
+    for stored, name, sender in (("<from@example.com>", "", ("", "from@example.com")),
+                                 ("Our vault <from@example.com>", "", ("Our vault", "from@example.com")),
+                                 ("Our vault <from@example.com>", "Acme, Inc.", ("Acme, Inc.", "from@example.com")),
+                                 ("vault@münchen.example", "", ("", "vault@münchen.example"))):
+        read = es.build_message(_cfg(from_email=stored, from_name=name), to_addr="r@x.example", subject="s",
+                                text_body="b")["From"].addresses
+        assert [(a.display_name, a.addr_spec) for a in read] == [sender], stored
+
+
+def test_a_sender_with_a_letter_no_plain_mail_address_has_is_sent_to_a_server_that_takes_it():
+    read = es.build_message(_cfg(from_email="büro@example.com"), to_addr="r@x.example", subject="s",
+                            text_body="b")["From"].addresses
+    assert [(a.display_name, a.username, a.domain) for a in read] == [("V", "büro", "example.com")]
+
+
+@pytest.mark.parametrize("address", ["", "vault", "vault@", "@example.com", "a@example.com,b@other.example",
+                                     "a@example.com;b@other.example", "a@b@example.com", "a@exa mple.com",
+                                     "a b@example.com", "Acme, Inc. <a@example.com>", "a@example.com\r\nBcc: b@other.example"])
+@pytest.mark.parametrize("name", ["", "Acme, Inc."])
+def test_a_from_address_that_is_not_one_address_is_refused_with_a_sentence(address, name):
+    with pytest.raises(es.EmailSendError) as ei:
+        es.build_message(_cfg(from_email=address, from_name=name), to_addr="r@x.example", subject="s", text_body="b")
+    assert ei.value.category == "config" and "check the From name and address" in ei.value.message
+
+
+@pytest.mark.parametrize("name", ["V\r\nBcc: b@other.example", "V\x85V", "V\u2028V", "V\x00V", "V\ud800"])
+def test_a_senders_name_with_a_line_break_or_half_a_character_is_refused_with_a_sentence(name):
+    with pytest.raises(es.EmailSendError) as ei:
+        es.build_message(_cfg(from_name=name), to_addr="r@x.example", subject="s", text_body="b")
+    assert ei.value.category == "config" and "check the From name and address" in ei.value.message
+    with pytest.raises(ValueError):
+        es.sender_address(_cfg(from_name=name))
+
+
+def test_a_sending_profile_is_saved_only_with_an_address_a_message_can_be_sent_from():
+    from _bare_api_env import set_bare_api_env
+    set_bare_api_env()
+    from fastapi import HTTPException
+    from app.api import email_studio_router as studio
+
+    def save(address):
+        studio._validate_profile_fields(studio.ProfileIn(
+            name="Relay", smtp_server="mail.example.com", from_email=address, from_name="Acme, Inc."))
+
+    for address in ("vault@example.com", "Our vault <vault@example.com>", "büro@example.com"):
+        save(address)
+    for address in ("vault", "a@example.com,b@other.example", "a@b@example.com", "a@exa mple.com", " a@example.com"):
+        with pytest.raises(HTTPException) as refused:
+            save(address)
+        assert (refused.value.status_code, refused.value.detail) == (
+            400, "From address must be a valid email address."), address
 
 
 def test_batch_sends_all_over_one_connection(fake_smtp):
