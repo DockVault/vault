@@ -502,12 +502,14 @@ def _standing(pol: Policy, standing):
     return None
 
 
-def reach_conditions(actor, pol: Policy, *, standing=False, scope: Optional[str] = None, exempt=None) -> list:
+def reach_conditions(actor, pol: Policy, *, standing=False, scope: Optional[str] = None, exempt=None,
+                     as_admin: Optional[bool] = None) -> list:
     """The conditions on ``users`` for the accounts ``actor`` may reach under ``pol``: ``standing``, active and not
     external (True where a place always asked it; ONCE_SET where it never did: once the policy or the person's own
     choice is set); ``scope``, the deployment's directory_search_scope where a place always applied it
     (``same_department``: sharing a department with ``actor``; None where it never applied); and the rule
-    (reach_rule). An administrator acting with administrator power passes the scope and the rule. ``exempt``: a
+    (reach_rule). An administrator acting with administrator power passes the scope and the rule (``as_admin``: whether
+    ``actor`` does, where the place decides it itself, as the chat; None: read here). ``exempt``: a
     condition on ``users`` for people the place already relates the actor to (a member of the vault in hand), who are
     outside all of it: the place reaches nobody new in them."""
     from sqlalchemy import and_, or_, true
@@ -515,7 +517,7 @@ def reach_conditions(actor, pol: Policy, *, standing=False, scope: Optional[str]
     stands = _standing(pol, standing)
     if stands is not None:
         conditions.append(stands)
-    if not _acts_as_admin(actor):
+    if not (_acts_as_admin(actor) if as_admin is None else as_admin):
         if scope == "same_department":
             conditions.append(same_department(actor.id))
         conditions.append(reach_rule(actor.id, pol, through_contacts=not _is_temporary(actor)))

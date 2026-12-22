@@ -111,7 +111,8 @@ _spec(GROUP_CALLS, "bool", False, "Group calls (preview)",
       "other person in the call, so a phone on mobile data, or any slow connection, may struggle as the call grows. "
       "Off until an administrator turns it on.")
 _spec(GROUPS, "bool", True, "Group chats",
-      "Whether people may make group conversations.", level=registry.ADVANCED)
+      "Whether people may make group conversations and add people to the ones there are. Off: people already in a "
+      "group keep reading and writing in it, and may leave it.", level=registry.ADVANCED)
 _spec(MAX_GROUP, "int", 50, "Most people in a group",
       "How many people one group conversation may hold, its maker included.", minimum=3, maximum=500,
       unit="people", level=registry.ADVANCED)
@@ -127,9 +128,11 @@ _spec(DELETE_WINDOW, "int", 0, "Delete for everyone within",
       "How long after sending a message may be deleted for everyone. No limit: always.", minimum=1, maximum=10080,
       unlimited=0, unit="minutes", level=registry.ADVANCED)
 _spec(TYPING, "bool", True, "Typing indicator",
-      "Whether the others in a conversation see that someone is typing.", level=registry.ADVANCED)
+      "Whether the others in a conversation see that someone is typing. Only people who may message each other see "
+      "it of each other, and nobody sees it of a person who hides when they are online.", level=registry.ADVANCED)
 _spec(RECEIPTS, "bool", True, "Read receipts",
-      "Whether a sender sees that their message was read.", level=registry.ADVANCED)
+      "Whether a sender sees that their message was read. Only people who may message each other see it of each "
+      "other, and nobody sees it of a person who hides when they are online.", level=registry.ADVANCED)
 _spec(PRESENCE, "bool", True, "Show who is online",
       "Whether people see which of the people they talk with are online now. Each person may hide their own, and "
       "then sees nobody's. Nothing about it is stored.", level=registry.ADVANCED)

@@ -28,7 +28,9 @@ any endpoint, on either surface:
   anything aside from their storage (account_limits.unreserved): what they store counts toward the storage limit as
   it arrives, the main vault's size is the storage limit and a link's its total, never above it;
 - no secure rooms and no calls (REGISTERED): both need a workspace of one's own, and the people of one of these
-  deployments may be strangers to each other. Chats stay as the deployment has them, under the same discovery rules;
+  deployments may be strangers to each other. Chats stay as the deployment has them, under the same discovery rules,
+  and nothing widens whom they reach: ``chat_reach`` is held at ``directory`` (REGISTERED), and an administrator's
+  power does not pass the reach rule there (app/core/chat.py, _acts_as_admin);
 - no SFTP for anyone: the SFTP server does not start and refuses every sign-in, and the app makes neither a temporary
   credential nor an SSH key; a temporary credential's web session opened before the switch is refused at its next
   request, as an ended one;
@@ -125,6 +127,7 @@ REGISTERED = {
     "rooms_enabled": False,
     "chat_calls_enabled": False,
     "chat_group_calls_enabled": False,
+    "chat_reach": "directory",
 }
 
 # The .env lines a personal deployment may not turn on: SFTP (run_combined.py starts its server under RUN_SFTP) and

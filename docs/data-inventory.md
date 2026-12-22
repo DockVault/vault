@@ -1108,7 +1108,8 @@ Chats and each person's main vault:
   message deleted for everyone, files sent in a chat (the number, the conversation and the message: no names) and a
   main vault made, or a vault of the person's own taken as it (`chat_conversation_started`, `chat_people_added`,
   `chat_person_removed`, `chat_left`, `chat_message_deleted`, `chat_files_sent`, `default_vault_created`,
-  `default_vault_taken`). No message text is ever logged.
+  `default_vault_taken`). No message text is ever logged. Whom a conversation is started with is not recorded, but
+  for an administrator's: their rows hold the account ids of the people they started it with or added (`user_ids`).
 - The live socket carries, to each member's own sessions, that something changed in a chat (which chat, the kind
   of change, the message's number): never its text, which the page then reads under the person's own
   authorization.

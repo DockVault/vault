@@ -9,6 +9,12 @@ while the administrator's ``chat_presence`` setting is off. A person who chose n
 (``users.chat_show_online`` false) is never marked, and sees nobody's status either: showing is mutual. An account
 that is no longer active is never reported. Only people who share a conversation with the caller are ever named,
 so the heartbeat cannot be used to ask about anyone else.
+
+What else shows that a person is there follows the same rule: that they are typing, and how far they have read
+(activity_shown, activity_told). Neither reaches anyone while the person hides when they are online, and in a chat of
+the Chats page both go only between people who may message each other now, whatever administrator power either acts
+with. In a secure room's channel, whose people were brought together by the room, the reach rule is not asked. A
+person's own sessions always have their own read mark. Each of the two has its own setting for the deployment.
 """
 from __future__ import annotations
 
@@ -73,6 +79,33 @@ def partners(db, user) -> list:
         return []
     reachable = chat.may_message(db, user, ids)
     return [i for i in ids if str(i) in reachable]
+
+
+def activity_shown(db, viewer, ids, *, in_room: bool = False) -> set:
+    """The ids (as strings) among ``ids`` whose typing and read marks ``viewer`` may see: those who do not hide when
+    they are online, and outside a secure room those ``viewer`` may message, and who may message them, now."""
+    from app.core import chat
+    from app.core.models import User
+    ids = [i for i in ids if str(i) != str(viewer.id)]
+    if not ids:
+        return set()
+    showing = {str(r[0]) for r in db.query(User.id).filter(User.id.in_(ids), User.chat_show_online.isnot(False)).all()}
+    if in_room or not showing:
+        return showing
+    return chat.may_message_each_other(db, viewer, showing)
+
+
+def activity_told(db, actor, ids, *, in_room: bool = False) -> list:
+    """Those of ``ids`` who are told that ``actor`` is typing or has read something: nobody while ``actor`` hides when
+    they are online, else whom activity_shown would show it to. Never ``actor``."""
+    from app.core import chat
+    others = [i for i in ids if str(i) != str(actor.id)]
+    if not others or not shows(actor):
+        return []
+    if in_room:
+        return others
+    told = chat.may_message_each_other(db, actor, others)
+    return [i for i in others if str(i) in told]
 
 
 def online_partners(db, user) -> list:

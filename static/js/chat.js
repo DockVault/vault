@@ -2480,7 +2480,7 @@
             const shown = !(S.config && S.config.show_online === false);
             popMenu([
                 { label: 'New group', icon: 'users', run: () => startGroup() },
-                setting('presence', false) && {
+                activityShown() && {
                     label: shown ? 'Hide when I am online' : 'Show when I am online', icon: 'eye',
                     run: () => setShowOnline(!shown),
                 },
@@ -3160,11 +3160,26 @@
         return S.online.has(String(id)) ? 'Online' : 'Offline';
     }
 
+    // Whether anything of what a person does shows to others here: online, typing, or having read. "Hide when I am
+    // online" hides them all, so it is offered while any one of them is on.
+    function activityShown() {
+        return setting('presence', false) || setting('typing_indicators', true) || setting('read_receipts', true);
+    }
+
+    // What the choice does, naming only what this vault shows at all.
+    function showOnlineWords(show) {
+        const what = [setting('presence', false) && 'when you are online',
+            setting('typing_indicators', true) && 'when you type', setting('read_receipts', true) && 'what you have read'].filter(Boolean);
+        const said = what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}` : (what[0] || '');
+        if (show) return `The people you may message now see ${said}.`;
+        return `Nobody sees ${said}.` + (setting('presence', false) ? ' You do not see who is online either.' : '');
+    }
+
     async function setShowOnline(show) {
         try {
             const out = await api('/chat/me', { method: 'PUT', body: JSON.stringify({ show_online: !!show }) });
             if (S.config) S.config.show_online = out.show_online !== false;
-            showToast(out.show_online ? 'Others now see when you are online.' : 'You no longer show as online, and you do not see who is.', 'info');
+            showToast(showOnlineWords(out.show_online), 'info');
             heartbeat();
             paintPresence();
             renderHead();
@@ -3212,7 +3227,7 @@
         const people = el('section', 'chat-detail-section');
         const ph = el('div', 'chat-detail-row');
         ph.appendChild(el('h4', null, `People · ${(c.members || []).length}`));
-        if (c.kind === 'group' && c.role === 'owner') {
+        if (c.kind === 'group' && c.role === 'owner' && setting('groups', true)) {
             const add = button('btn btn-ghost btn-sm', 'Add', 'plus');
             add.addEventListener('click', () => addPeople(c));
             ph.appendChild(add);

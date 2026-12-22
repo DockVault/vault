@@ -79,6 +79,9 @@ FILE_GONE = "A file you picked is no longer there."
 # A lock the database did not give: a deadlock it ended here (40P01), a wait longer than a request waits (55P03).
 _LOCK_NOT_HAD = ("40P01", "55P03")
 BUSY = "The vault is busy with this right now. Try again in a moment."
+ADMINISTRATORS_REACH_CONTACTS = ("On this deployment an administrator messages only their own contacts, as everyone "
+                                 "does.")
+GROUPS_OFF = "Group chats are turned off on this vault."
 
 
 class ChatError(Exception):
@@ -112,8 +115,21 @@ def require(user) -> None:
 
 
 def _acts_as_admin(user) -> bool:
-    from app.core import contacts
-    return contacts._acts_as_admin(user)
+    """Whether ``user`` passes the chat's reach rule as an administrator acting with administrator power. Never under
+    the personal profile (app/core/deployment_profile.py): the people there may be strangers to each other, and its
+    administration is for administering, so an administrator messages whom anybody else there would, their contacts."""
+    from app.core import contacts, deployment_profile
+    return not deployment_profile.is_personal() and contacts._acts_as_admin(user)
+
+
+def nobody_words(user, words: str) -> str:
+    """``words``, the refusal of someone ``user`` may not message; to an administrator under the personal profile with
+    the reason their administrator power does not reach further. The same whoever was named, so it tells nothing of
+    them."""
+    from app.core import contacts, deployment_profile
+    if deployment_profile.is_personal() and contacts._acts_as_admin(user):
+        return f"{words} {ADMINISTRATORS_REACH_CONTACTS}"
+    return words
 
 
 def _department_scope(db, me_id):
@@ -133,12 +149,13 @@ def _active_internal():
     return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL, User.admin_run_id.is_(None))  # noqa: E712
 
 
-def may_message(db, me, target_ids=(), *, files: bool = False, usernames=()) -> set:
+def may_message(db, me, target_ids=(), *, files: bool = False, usernames=(), as_admin: Optional[bool] = None) -> set:
     """The ids (as strings) among ``target_ids``, and of the people named exactly (byte for byte, as find_exact
     compares) by ``usernames``, that ``me`` may start a conversation with, add to a group, or (with ``files``) send
     files to, under the chat's reach rule. Never ``me`` themselves. One statement reads the names and the rule
     together, the same statements whatever the names name, so that a name that names nobody and one the rule leaves
-    out cost the same work."""
+    out cost the same work. ``as_admin`` False: as anybody else would, whatever administrator power ``me`` acts
+    with."""
     from sqlalchemy import or_
     from app.core import contacts
     from app.core.models import User
@@ -151,20 +168,36 @@ def may_message(db, me, target_ids=(), *, files: bool = False, usernames=()) -> 
     conditions = [or_(*named), User.id != me.id, _active_internal()]
     reach = cs.value(cs.REACH)
     pol = contacts.policy(db)
+    admin = _acts_as_admin(me) if as_admin is None else as_admin
     if reach == cs.REACH_CONTACTS:
         conditions.append(contacts.contact_exists(me.id, User.id))
     elif reach == cs.REACH_EVERYONE:
-        stranger = _everyone_lets_in(db, me, pol, files=files)
+        stranger = _everyone_lets_in(db, me, pol, files=files, as_admin=admin)
         if stranger is not None:
             conditions.append(or_(contacts.contact_exists(me.id, User.id), stranger))
     else:
-        scope = None if _acts_as_admin(me) else ("same_department" if _department_scope(db, me.id) is not None
-                                                 else None)
-        conditions.extend(contacts.reach_conditions(me, pol, scope=scope))
+        scope = None if admin else ("same_department" if _department_scope(db, me.id) is not None else None)
+        conditions.extend(contacts.reach_conditions(me, pol, scope=scope, as_admin=admin))
     return {str(r[0]) for r in db.query(User.id).filter(*conditions).all()}
 
 
-def _everyone_lets_in(db, me, pol, *, files: bool):
+def may_message_each_other(db, me, target_ids) -> set:
+    """The ids (as strings) among ``target_ids`` of the people ``me`` may message now who may message ``me`` too,
+    neither with administrator power: between them what the chat shows of what somebody is doing (chat_presence)
+    goes. Of the rules only the directory's asks the choices of the person reached, so there ``me``'s own are asked for the way
+    back: a stranger may message ``me`` only while ``me`` lets anyone find them and share with them."""
+    from app.core import contacts
+    allowed = may_message(db, me, target_ids, as_admin=False)
+    if not allowed or cs.value(cs.REACH) != cs.REACH_DIRECTORY:
+        return allowed
+    pol = contacts.policy(db)
+    if (contacts.findable_in_force(getattr(me, contacts.FINDABLE_COLUMN, None), pol) == contacts.ANYONE
+            and contacts.reachable_in_force(getattr(me, contacts.REACHABLE_COLUMN, None), pol) == contacts.ANYONE):
+        return allowed
+    return allowed & _contact_set(db, me.id, [uuid.UUID(i) for i in allowed])
+
+
+def _everyone_lets_in(db, me, pol, *, files: bool, as_admin: bool):
     """Under the everyone reach, the condition on ``users`` a person who is not ``me``'s contact must meet (None:
     none): the department scope, and with ``files`` that they let anyone share with them (their own "who may share
     with me" in force: contacts while share_with_contacts_only holds), since a file gives the recipient a copy in
@@ -173,7 +206,7 @@ def _everyone_lets_in(db, me, pol, *, files: bool):
     from sqlalchemy import and_, func
     from app.core import contacts
     from app.core.models import User
-    if _acts_as_admin(me):
+    if as_admin:
         return None
     wanted = []
     scope = _department_scope(db, me.id)
@@ -534,7 +567,7 @@ def open_direct(db, me, other_id=None, *, username=None):
     allowed = may_message(db, me, _given(db, me, [] if other_id is None else [other_id]),
                           usernames=[] if username is None else [username])
     if not allowed:
-        raise ChatError(404, "Nobody you may message has that name.")
+        raise ChatError(404, nobody_words(me, "Nobody you may message has that name."))
     other = uuid.UUID(next(iter(allowed)))
     key = _direct_key(me.id, other)
     found = db.query(ChatConversation).filter(ChatConversation.direct_key == key).first()
@@ -570,13 +603,13 @@ def create_group(db, me, title, people, usernames=()) -> object:
     account id (``people``) or by their exact username (``usernames``): _given."""
     from app.core.models import ChatConversation, ChatMember
     if not cs.value(cs.GROUPS):
-        raise ChatError(403, "Group chats are turned off on this vault.")
+        raise ChatError(403, GROUPS_OFF)
     title = clean_title(title)
     if not title:
         raise ChatError(400, "A group needs a name.")
     allowed = may_message(db, me, _given(db, me, people), usernames=usernames)
     if not allowed:
-        raise ChatError(400, "Add at least one person you may message.")
+        raise ChatError(400, nobody_words(me, "Add at least one person you may message."))
     if len(allowed) + 1 > int(cs.value(cs.MAX_GROUP)):
         raise ChatError(400, f"A group holds at most {int(cs.value(cs.MAX_GROUP))} people.")
     conv = ChatConversation(id=uuid.uuid4(), kind=GROUP, created_by=me.id)
@@ -664,12 +697,14 @@ def add_members(db, me, conversation_id, people, usernames=()) -> list:
     _not_a_channel(conv)
     if conv.kind != GROUP:
         raise ChatError(400, "People can be added to a group only.")
+    if not cs.value(cs.GROUPS):
+        raise ChatError(403, GROUPS_OFF)
     conv = _locked(db, conv.id)
     _require_owner(db, conv, me, "Only the group's owner can add people.")
     present = {str(i) for i in member_ids(db, conv.id)}
     allowed = may_message(db, me, _given(db, me, people), usernames=usernames) - present
     if not allowed:
-        raise ChatError(400, "Nobody to add: add people you may message who are not in the group.")
+        raise ChatError(400, nobody_words(me, "Nobody to add: add people you may message who are not in the group."))
     # Only the active members fill the group: a deactivated account keeps its row and takes no place.
     if len(_people_now(db, present)) + len(allowed) > int(cs.value(cs.MAX_GROUP)):
         raise ChatError(400, f"A group holds at most {int(cs.value(cs.MAX_GROUP))} people.")
@@ -788,13 +823,19 @@ def _floor(member) -> int:
     return max(int(member.cleared_seq or 0), int(member.joined_seq or 0))
 
 
-def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: int = 0) -> dict:
+def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: int = 0, shown=None) -> dict:
+    """The conversation as ``me``'s page reads it. ``shown``: whose read marks ``me`` sees among its members, as ids
+    (chat_presence.activity_shown), where the caller read them for many conversations at once; None: read here."""
+    from app.core import chat_presence
     from app.core.models import ChatMember, User
     if members is None:
         members = (db.query(ChatMember, User.username, User.is_active)
                    .join(User, User.id == ChatMember.user_id)
                    .filter(ChatMember.conversation_id == conv.id).all())
     receipts = bool(cs.value(cs.RECEIPTS))
+    if receipts and shown is None:
+        shown = chat_presence.activity_shown(db, me, [m.user_id for m, _u, _a in members],
+                                             in_room=conv.room_id is not None)
     # A group whose owner's account was deleted or deactivated is shown as owned by its longest-standing active member,
     # who becomes its owner on their first change of it (_require_owner).
     heir = None
@@ -806,7 +847,7 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: 
     for m, username, active in members:
         role = "owner" if str(m.user_id) == heir else ("member" if heir and m.place == "owner" else m.place)
         entry = {"id": str(m.user_id), "username": username, "role": role, "active": bool(active)}
-        if receipts:
+        if receipts and (entry["id"] == str(me.id) or entry["id"] in shown):
             entry["last_read_seq"] = int(m.last_read_seq or 0)
         people.append(entry)
     title = unseal(conv.id, conv.enc_title, "title") if conv.kind == GROUP else None
@@ -827,6 +868,7 @@ def list_for(db, me, *, room_id=None) -> list:
     conversation ``me`` cleared leaves the list until something new is said in it. The Chats page's chats, or with
     ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room)."""
     from sqlalchemy import and_, func, select
+    from app.core import chat_presence
     from app.core.models import ChatMember, ChatMessage, ChatMessageHide, User
     rows = _listed(db, me, room_id=room_id)
     if not rows:
@@ -854,6 +896,9 @@ def list_for(db, me, *, room_id=None) -> list:
     last = {m.conversation_id: m for m in last_rows}
     names = _names_for(db, last_rows)
     counts = _attachment_counts(db, me.id, [m.id for m in last_rows])
+    # Whose read marks show, read once for every conversation (all of them the Chats page's, or all of one room).
+    shown = chat_presence.activity_shown(db, me, {m.user_id for rows_ in members.values() for m, _u, _a in rows_},
+                                         in_room=room_id is not None) if cs.value(cs.RECEIPTS) else set()
     out = []
     for conv, member in rows:
         msg = last.get(conv.id)
@@ -861,7 +906,7 @@ def list_for(db, me, *, room_id=None) -> list:
         if msg is not None:
             preview = _preview(msg, names, counts.get(msg.id, 0))
         out.append(conversation_dict(db, me, conv, member, members=members.get(conv.id, []), last=preview,
-                                     unread=unread.get(conv.id, 0)))
+                                     unread=unread.get(conv.id, 0), shown=shown))
     return out
 
 

@@ -6,7 +6,8 @@ searching people are limited per account, failing closed while the limiter canno
 
 Message text never reaches the server's log or the audit log: the audit rows of the chat say what happened (a
 conversation started, people added or removed, a message deleted for everyone, files sent and to how many people),
-never what was written.
+never what was written. The row of an administrator who starts a conversation or adds people to a group also holds the
+account ids of those people (_named_by_an_administrator).
 """
 from __future__ import annotations
 
@@ -110,6 +111,14 @@ def _audit(db, request, user, action: str, *, resource_id=None, details=None) ->
         pass
 
 
+def _named_by_an_administrator(user, ids) -> dict:
+    """``{"user_ids": [...]}`` for the audit row of an administrator who starts a conversation or adds people to one:
+    whom they brought together, whatever address they are signed in at. Nothing for anybody else: whom a person
+    talks with is not written into a log their administrators read."""
+    from app.core.admin_power import holds_admin_role
+    return {"user_ids": sorted(str(i) for i in ids)} if holds_admin_role(user) else {}
+
+
 def _members(db, conversation_id) -> list:
     return chat.member_ids(db, conversation_id)
 
@@ -147,7 +156,8 @@ class MyChat(BaseModel):
 def update_my_chat(body: MyChat, request: Request, current_user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
     """The caller's own chat choices: ``show_online``, whether the people they talk with see when they are online
-    (hiding it also hides everyone else's from them). Recorded as ``privacy_changed``."""
+    (hiding it also hides everyone else's from them, and shows nobody that they are typing or what they have read:
+    chat_presence). Recorded as ``privacy_changed``."""
     from app.core import chat_presence
     _ready(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
@@ -282,7 +292,8 @@ def start_conversation(body: NewConversation, request: Request, current_user: Us
             _raise(exc)
     if made:
         _audit(db, request, current_user, "chat_conversation_started", resource_id=conv.id,
-               details={"kind": conv.kind, "people": len(chat.member_ids(db, conv.id))})
+               details={"kind": conv.kind, "people": len(chat.member_ids(db, conv.id)),
+                        **_named_by_an_administrator(current_user, _others(db, conv.id, current_user.id))})
         chat.nudge(_others(db, conv.id, current_user.id), conv.id, "members", seq=conv.last_seq,
                    actor=current_user.id, db=db)
     _, member = chat.membership(db, conv.id, current_user.id)
@@ -332,7 +343,8 @@ def add_people(conversation_id: uuid.UUID, body: People, request: Request,
             conv, member = chat.membership(db, conversation_id, current_user.id)
         except chat.ChatError as exc:
             _raise(exc)
-    _audit(db, request, current_user, "chat_people_added", resource_id=conv.id, details={"added": len(added)})
+    _audit(db, request, current_user, "chat_people_added", resource_id=conv.id,
+           details={"added": len(added), **_named_by_an_administrator(current_user, added)})
     chat.nudge(_members(db, conv.id), conv.id, "members", seq=conv.last_seq, actor=current_user.id, db=db)
     return {"conversation": chat.conversation_dict(db, current_user, conv, member), "added": added}
 
@@ -391,8 +403,10 @@ def clear_conversation(conversation_id: uuid.UUID, current_user: User = Depends(
 @router.post("/chat/conversations/{conversation_id}/read")
 def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depends(get_current_user),
               db: Session = Depends(get_db)):
-    """Mark the conversation read up to ``seq``. The others are told when read receipts are on; the caller's other
-    sessions always are (their unread counts)."""
+    """Mark the conversation read up to ``seq``. The others are told when read receipts are on, and only those the
+    caller's activity shows to (chat_presence.activity_told); the caller's other sessions always are (their unread
+    counts)."""
+    from app.core import chat_presence
     _ready_in(current_user)
     _charge(current_user, chat.READ_LIMIT)
     try:
@@ -400,15 +414,21 @@ def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depen
     except chat.ChatError as exc:
         _raise(exc)
     if moved:
-        told = _members(db, conversation_id) if cs.value(cs.RECEIPTS) else [current_user.id]
+        told = [current_user.id]
+        if cs.value(cs.RECEIPTS):
+            conv, _member = chat.membership(db, conversation_id, current_user.id)
+            told += chat_presence.activity_told(db, current_user, _members(db, conversation_id),
+                                                in_room=conv.room_id is not None)
         chat.nudge(told, conversation_id, "read", seq=seq, actor=current_user.id, db=db)
     return {"last_read_seq": seq}
 
 
 @router.post("/chat/conversations/{conversation_id}/typing")
 def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Tell the others the caller is typing (nothing is stored). Ignored while typing indicators are off; refused, as
-    sending is, to someone the caller may no longer message."""
+    """Tell the others the caller is typing (nothing is stored): those the caller's activity shows to
+    (chat_presence.activity_told), nobody while the caller hides when they are online. Ignored while typing indicators
+    are off; refused, as sending is, to someone the caller may no longer message."""
+    from app.core import chat_presence
     _ready_in(current_user)
     # Charged first: the reach check below reads the people rules, and is no cheaper for a refusal.
     _charge(current_user, chat.TYPING_LIMIT)
@@ -421,8 +441,9 @@ def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_
         _raise(exc)
     if not cs.value(cs.TYPING):
         return {"status": "off"}
-    chat.nudge(_others(db, conversation_id, current_user.id), conversation_id, "typing", actor=current_user.id,
-               db=db)
+    told = chat_presence.activity_told(db, current_user, _members(db, conversation_id),
+                                       in_room=conv.room_id is not None)
+    chat.nudge(told, conversation_id, "typing", actor=current_user.id, db=db)
     return {"status": "sent"}
 
 

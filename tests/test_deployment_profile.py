@@ -337,7 +337,9 @@ def test_rooms_and_calls_are_off_on_a_personal_deployment_whatever_is_saved_and_
 
 def test_nobody_turns_rooms_or_calls_on_inside_a_personal_deployment(deployment, switched_on):
     deployment.profile(P.PERSONAL)
-    for key in P.REGISTERED:
+    held_off = [key for key, value in P.REGISTERED.items() if value is False]
+    assert set(P.REGISTERED) - set(held_off) == {"chat_reach"}, "the test below"
+    for key in held_off:
         spec = settings_registry.spec_for(key)
         assert settings_registry.is_locked(spec), key
         with pytest.raises(settings_registry.SettingRefused, match="locked by the deployment"):
@@ -347,13 +349,30 @@ def test_nobody_turns_rooms_or_calls_on_inside_a_personal_deployment(deployment,
         # The Settings pages' rows say why, in the profile's words, not the .env advice of a lock.
         assert row["pinned"] is True and row["locked_reason"] == P.REASON, row
     rows = {r["key"]: r for r in settings_catalogue.entries(current="0.40.0")}
-    for key in P.REGISTERED:
+    for key in held_off:
         assert rows[key]["locked"] and rows[key]["reason"] == P.REASON and rows[key]["value"] == "off", rows[key]
     assert not rows["chat_enabled"]["locked"]
     deployment.profile(P.STANDARD)
     assert not any(settings_registry.is_locked(settings_registry.spec_for(k)) for k in P.REGISTERED)
     row, = settings_registry.describe(["rooms_enabled"])
     assert row["pinned"] is False and row["locked_reason"] is None, row
+
+
+def test_whom_the_chat_reaches_is_held_at_the_directorys_rules_whatever_is_stored(deployment, monkeypatch):
+    """A value an administrator saved before the profile held it is not in force, and none is taken. Mutation: the
+    setting left out of what the profile holds: caught."""
+    monkeypatch.setattr(settings_registry._cache, "rows", {"chat_reach": ("everyone", 1)})
+    deployment.profile(P.PERSONAL)
+    row, = settings_registry.describe(["chat_reach"])
+    assert (row["value"], row["locked"], row["pinned"], row["locked_reason"]) == ("directory", True, True, P.REASON)
+    for value in ("everyone", "contacts", "directory"):
+        with pytest.raises(settings_registry.SettingRefused, match="locked by the deployment"):
+            settings_registry.store(None, "chat_reach", value)
+    entry = {r["key"]: r for r in settings_catalogue.entries(current="0.41.0")}["chat_reach"]
+    assert entry["locked"] and entry["reason"] == P.REASON, entry
+    deployment.profile(P.STANDARD)
+    row, = settings_registry.describe(["chat_reach"])
+    assert (row["value"], row["locked"]) == ("everyone", False), row
 
 
 def test_a_locked_room_setting_says_the_lock_keeps_its_default(deployment, monkeypatch):
