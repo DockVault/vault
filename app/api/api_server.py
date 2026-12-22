@@ -56,7 +56,7 @@ from app.core.chunk_cleanup import fail_chunk_session
 from app.core.session_hash_utils import hash_session_token
 from app.core.paging import Page, page_of
 from app.core import paging
-from app.core import profile_photos
+from app.core import person_details, profile_photos
 from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum, Vault, File, Folder, Group, user_groups, ChunkedUploadSession, UserPreference, ShareTag, Share, ShareClaim, RetiredObjectId, VaultStorageGrant, SchemaStep, NoteLinkTag, NoteLink, PublicLink, ReceiverTag, Receiver, ReceiverUploadSession, SecondFactorEnrollment, SecondFactorRecoveryCode, SecondFactorAction, PendingLogin
 from app.core import sharing_policy
 from app.core import note_link_policy
@@ -1292,6 +1292,12 @@ def _validate_chip_color(value: Optional[str]) -> Optional[str]:
     raise ValueError("color must be a #hex value or a named preset")
 
 
+def _a_persons_detail(value, info):
+    """A full name or a phone number as a request gives it (app/core/person_details.py): cleaned, None when empty, a 422
+    that says what is wrong with it and never repeats it."""
+    return person_details.clean(info.field_name, value)
+
+
 class UserCreate(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     # Optional at the schema layer so an omitted address is a policy question, not a 422 schema
@@ -1301,11 +1307,18 @@ class UserCreate(BaseModel):
     email: Optional[EmailStr] = None
     password: str = Field(..., min_length=8)
     role: RoleEnum = RoleEnum.USER
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
 
     @field_validator('username')
     @classmethod
     def _clean_username(cls, v):
         return _validate_new_username(v)
+
+    @field_validator('full_name', 'phone')
+    @classmethod
+    def _clean_details(cls, v, info):
+        return _a_persons_detail(v, info)
 
 
 class InviteCreate(BaseModel):
@@ -1314,11 +1327,18 @@ class InviteCreate(BaseModel):
     username: str = Field(..., min_length=3, max_length=50)
     email: Optional[EmailStr] = None
     role: RoleEnum = RoleEnum.USER
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
 
     @field_validator('username')
     @classmethod
     def _clean_username(cls, v):
         return _validate_new_username(v)
+
+    @field_validator('full_name', 'phone')
+    @classmethod
+    def _clean_details(cls, v, info):
+        return _a_persons_detail(v, info)
 
 
 class InviteAccept(BaseModel):
@@ -1384,6 +1404,15 @@ class UserUpdate(BaseModel):
     # the deployment's per-person default; absent to leave it alone.
     zero_knowledge_entitled: Optional[object] = None
     public_links_entitled: Optional[object] = None
+    # The person's full name and phone number (app/core/person_details.py): absent to leave it alone, null or empty to
+    # remove it.
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+
+    @field_validator('full_name', 'phone')
+    @classmethod
+    def _clean_details(cls, v, info):
+        return _a_persons_detail(v, info)
 
 
 class SelfUpdate(BaseModel):
@@ -1395,6 +1424,15 @@ class SelfUpdate(BaseModel):
     email: Optional[EmailStr] = None
     sftp_enabled: Optional[bool] = None
     sftp_password_auth: Optional[bool] = None
+    # One's own full name and phone number (app/core/person_details.py): absent to leave it alone, null or empty to
+    # remove it. Neither signs anybody in, so neither asks for the password.
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+
+    @field_validator('full_name', 'phone')
+    @classmethod
+    def _clean_details(cls, v, info):
+        return _a_persons_detail(v, info)
 
 
 class GroupBrief(BaseModel):
@@ -1411,6 +1449,13 @@ class UserResponse(BaseModel):
     id: uuid.UUID
     username: str
     email: Optional[str] = None
+    # The person's full name and phone number, and where each came from: "person", "administrator" or "provider"
+    # (app/core/person_details.py). Filled in where the person or an administrator reads the account, and never from
+    # the account's row.
+    full_name: Optional[str] = None
+    full_name_from: Optional[str] = None
+    phone: Optional[str] = None
+    phone_from: Optional[str] = None
     role: RoleEnum
     is_active: bool
     is_locked: bool
@@ -6399,7 +6444,8 @@ async def create_invite(
     inv = AccountInvitation(
         username=username, email=email, role=role,
         token_prefix=prefix, token_hash=invitations.hash_invite_token(plaintext, pepper),
-        expires_at=expires_at, created_by=current_user.id, inviter_lineage=inviter_lineage)
+        expires_at=expires_at, created_by=current_user.id, inviter_lineage=inviter_lineage,
+        full_name=payload.full_name, phone=payload.phone)
     db.add(inv)
     try:
         # An invitation holds a place until it is used, revoked or expires: taken last, under the places' turn, so
@@ -6469,6 +6515,7 @@ async def list_invites(
     inviters = dict(db.query(User.id, User.username).filter(User.id.in_(inviter_ids)).all()) if inviter_ids else {}
     out = [{
         "id": str(i.id), "username": i.username, "email": i.email, "role": i.role,
+        "full_name": i.full_name, "phone": i.phone,
         "token_prefix": i.token_prefix, "status": _invite_status(i, now),
         "expires_at": i.expires_at.isoformat(),
         "accepted_at": i.accepted_at.isoformat() if i.accepted_at else None,
@@ -6557,7 +6604,9 @@ async def resend_invite(
     # name never has two live invitations.
     claimed = db.query(AccountInvitation).filter(
         AccountInvitation.id == inv.id, AccountInvitation.revoked_at.is_(None),
-        AccountInvitation.accepted_at.is_(None)).update({AccountInvitation.revoked_at: now}, synchronize_session=False)
+        AccountInvitation.accepted_at.is_(None)).update(
+            {AccountInvitation.revoked_at: now, AccountInvitation.full_name: None, AccountInvitation.phone: None},
+            synchronize_session=False)
     from app.core import rollback_markers
     rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if claimed != 1:
@@ -6566,7 +6615,8 @@ async def resend_invite(
     made = AccountInvitation(
         username=inv.username, email=inv.email, role=inv.role,
         token_prefix=prefix, token_hash=invitations.hash_invite_token(plaintext, pepper),
-        expires_at=now + timedelta(hours=_ttl_h), created_by=inv.created_by, inviter_lineage=inv.inviter_lineage)
+        expires_at=now + timedelta(hours=_ttl_h), created_by=inv.created_by, inviter_lineage=inv.inviter_lineage,
+        full_name=inv.full_name, phone=inv.phone)
     db.add(made)
     try:
         db.commit()
@@ -6629,6 +6679,7 @@ async def revoke_invite(
         raise HTTPException(status_code=404, detail="Invitation not found.")
     if inv.revoked_at is None:
         inv.revoked_at = datetime.utcnow()
+        inv.full_name = inv.phone = None
         db.commit()
         try:
             AuditLogger(db).log_action(
@@ -6990,6 +7041,9 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
             raise HTTPException(status_code=400, detail=CHOSEN_USERNAME_RACE_WORDS)
         raise HTTPException(status_code=409, detail="This invitation cannot be completed.")
 
+    # What the administrator wrote for the person, which the claim below takes off the invitation.
+    invited_as = {name: getattr(inv, name, None) for name in person_details.FIELDS}
+
     # (g) Atomic single-use claim: the invite must still be pending. rowcount==1, or nothing happened
     # and the flushed user is discarded — so a lost race or a mid-window revoke leaves NO half-account.
     now = datetime.utcnow()
@@ -6999,7 +7053,7 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
                AccountInvitation.accepted_at.is_(None),
                AccountInvitation.revoked_at.is_(None),
                AccountInvitation.expires_at > now)
-        .values(accepted_at=now, accepted_user_id=user.id))
+        .values(accepted_at=now, accepted_user_id=user.id, full_name=None, phone=None))
     from app.core import rollback_markers
     rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if res.rowcount != 1:
@@ -7007,8 +7061,10 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
         _audit_accept_failure(db, prefix, client_ip, reason="claim_lost")
         raise generic_miss
 
-    # (h) Grant the role's default permissions inside this same transaction (commit=False).
+    # (h) Grant the role's default permissions inside this same transaction (commit=False), and give the account the
+    # full name and phone number its administrator wrote into the invitation.
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
+    person_details.put(db, user.id, invited_as, person_details.ADMINISTRATOR)
     # An administrator's invitation makes an administrator: recorded as made by whoever invited (who
     # held the link, and could have accepted it themselves), for the two-administrator rule, with the
     # lineage the invitation kept when it was made, so an inviter demoted or deleted since does not
@@ -12744,6 +12800,8 @@ async def create_user(
         password_origin.set_by_other(u, current_user.id)
         if creates_admin:
             _record_admin_grant(db, u, by=current_user)
+        person_details.put(db, u.id, {"full_name": user_create.full_name, "phone": user_create.phone},
+                           person_details.ADMINISTRATOR)
 
     try:
         new_user = auth_service.create_user(
@@ -12766,7 +12824,7 @@ async def create_user(
         # Optionally send the new account a welcome email (opt-in). Best-effort.
         _fire_action_email(db, "account_welcome", email=new_user.email, username=new_user.username)
 
-        return UserResponse.model_validate(new_user)
+        return person_details.onto(db, UserResponse.model_validate(new_user), new_user.id)
     
     except ValueError as e:
         raise HTTPException(
@@ -12798,8 +12856,9 @@ USERS_STATUSES = ("active", "inactive", "locked")
 
 def _users_narrowed(db, query, *, search=None, role=None, status=None, group_id=None):
     """GET /users' rows narrowed by the Users page's filters, each in the query, so a page and its total are of the
-    accounts that match: ``search`` (the username or the address contains it, case-insensitive, its wildcards taken
-    literally; SQLite folds the case of ASCII letters only, PostgreSQL of every letter), ``role``, ``status``
+    accounts that match: ``search`` (the username, the address or the full name contains it, never the phone number;
+    case-insensitive, its wildcards taken literally; SQLite folds the case of ASCII letters only, PostgreSQL of every
+    letter), ``role``, ``status``
     (``active``: active and not locked; ``inactive``: suspended; ``locked``: locked by an administrator, or held by
     an automatic sign-in lock in force) and ``group_id`` (members of that department). A value a route called
     directly leaves as its marker narrows nothing."""
@@ -12807,7 +12866,8 @@ def _users_narrowed(db, query, *, search=None, role=None, status=None, group_id=
     if isinstance(search, str) and search.strip():
         pattern = f"%{_like_escape(search.strip().lower())}%"
         query = query.filter(or_(func.lower(User.username).like(pattern, escape="\\"),
-                                 func.lower(func.coalesce(User.email, "")).like(pattern, escape="\\")))
+                                 func.lower(func.coalesce(User.email, "")).like(pattern, escape="\\"),
+                                 person_details.name_contains(db, User.id, search.strip())))
     if isinstance(role, RoleEnum):
         query = query.filter(User.role == role)
     if status == "active":
@@ -12857,7 +12917,7 @@ async def list_users(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
     page: Optional[Page] = Depends(page_of),
-    search: Optional[str] = Query(None, max_length=128, description="The username or the address contains it."),
+    search: Optional[str] = Query(None, max_length=128, description="In the username, the address or the full name."),
     role: Optional[RoleEnum] = Query(None, description="Only this role."),
     status_: Optional[str] = Query(None, alias="status", pattern="^(active|inactive|locked)$",
                                    description="active (and not locked), inactive (suspended) or locked."),
@@ -12923,9 +12983,12 @@ async def list_users(
     password_notes = sso_only.password_set_notes(db, users)
     photos = profile_photos.versions_for(db, user_ids)
     have_photos = profile_photos.holders(db, user_ids)
+    details = person_details.of(db, user_ids)
     result = []
     for user in users:
         item = UserResponse.model_validate(user)
+        for name, value in details.get(str(user.id), person_details.NONE)._asdict().items():
+            setattr(item, name, value)
         item.password_set_note = password_notes.get(user.id)
         item.photo = photos.get(str(user.id))
         item.has_photo = str(user.id) in have_photos
@@ -12974,17 +13037,22 @@ OWNER_NUMBERS = frozenset({"storage_quota_bytes", "vault_limit", "file_size_limi
                            "public_links_entitled"})
 
 
+# The owner's full name and phone number: a temporary credential's answers leave them out too.
+OWNER_DETAILS = frozenset(person_details.Details._fields)
+
+
 @app.get("/users/me", response_model=UserResponse)
-async def get_current_user_info(current_user: User = Depends(get_current_user)):
+async def get_current_user_info(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """
     Get current user information. A temporary credential's answer leaves out the owner's limits and extras
-    (OWNER_NUMBERS): the fields are absent, not null (null would mean "the deployment's default").
+    (OWNER_NUMBERS), and their full name and phone number (OWNER_DETAILS): the fields are absent, not null (null would
+    mean "the deployment's default").
     """
     answer = UserResponse.model_validate(current_user)
     answer.email_confirmed = email_confirmation.confirmed(current_user)
     if getattr(current_user, "_is_temp_session", False):
-        return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_NUMBERS)))
-    return answer
+        return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_NUMBERS | OWNER_DETAILS)))
+    return person_details.onto(db, answer, current_user.id)
 
 
 async def keep_a_turn_for_a_password(body: SelfUpdate):
@@ -13108,6 +13176,9 @@ async def update_own_account(
             _refuse_sftp_password_for_sso_only(db, user, body.sftp_password_auth, for_owner=True)
             user.sftp_password_auth = body.sftp_password_auth
             changes.append("sftp_password_auth")
+        # The names of the fields that changed, never what they hold now or held before.
+        changes += person_details.put(db, user.id, {name: getattr(body, name) for name in person_details.FIELDS
+                                                    if name in body.model_fields_set}, person_details.PERSON)
 
         if not changes:
             raise HTTPException(status_code=400, detail="No changes were provided.")
@@ -13137,7 +13208,7 @@ async def update_own_account(
                                     ip_address=get_client_ip(request), details={"fields": changes})
         except Exception:  # noqa: BLE001
             pass
-        answer = UserResponse.model_validate(user)
+        answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
         if "password" in changes:
             # As after a reset by link: the new password left the account's SSH keys where they were.
             _remind_of_ssh_keys(db, user, changed=True)
@@ -13425,7 +13496,7 @@ async def confirm_email_change(
                                    details={"old_email": old_email, "new_email": new_email})
     except Exception:  # noqa: BLE001
         pass
-    return UserResponse.model_validate(user)
+    return person_details.onto(db, UserResponse.model_validate(user), user.id)
 
 
 # -- Per-user UI preferences (theme / accent / background / skin) --------------
@@ -15891,7 +15962,10 @@ async def get_user(
             detail="User not found"
         )
 
-    return UserResponse.model_validate(user)
+    answer = UserResponse.model_validate(user)
+    if getattr(current_user, "_is_temp_session", False):
+        return JSONResponse(content=jsonable_encoder(answer, exclude=set(OWNER_DETAILS)))
+    return person_details.onto(db, answer, user.id)
 
 
 @app.get("/users/{user_id}/storage")
@@ -16184,6 +16258,17 @@ async def update_user(
             changes['password'] = 'changed'
             made.append(("password", outcome))
 
+    # The person's full name and phone number: the audit row says which changed, never what it holds. Not a sign-in
+    # detail, so nobody's approval is asked for; a temporary credential changes neither.
+    details = {name: getattr(user_update, name) for name in person_details.FIELDS
+               if name in user_update.model_fields_set}
+    if details:
+        if getattr(current_user, "_is_temp_session", False):
+            raise HTTPException(status_code=403, detail="Temporary credentials cannot change account settings.")
+        for name in person_details.put(db, user.id, details,
+                                       person_details.PERSON if is_self else person_details.ADMINISTRATOR):
+            changes[name] = 'changed'
+
     # SFTP controls — a user may manage their own (or an admin, anyone's).
     if user_update.sftp_enabled is not None:
         changes['sftp_enabled'] = {'old': user.sftp_enabled, 'new': user_update.sftp_enabled}
@@ -16350,13 +16435,13 @@ async def update_user(
         # account as it now stands, plus what is waiting and why.
         for outcome in held:
             _announce_held_change(db, outcome.change, user)
-        answer = UserResponse.model_validate(user)
+        answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
         answer.promotion_password_reset = handed_over
         body = answer.model_dump(mode="json")
         body["held_changes"] = [_held_body(o, user, current_user.id) for o in held]
         body["message"] = " ".join(h["message"] for h in body["held_changes"])
         return JSONResponse(status_code=202, content=body)
-    answer = UserResponse.model_validate(user)
+    answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
     answer.promotion_password_reset = handed_over
     return answer
 
@@ -34064,6 +34149,10 @@ END $$;""",
             # How many usernames chosen for such an invitation were counted (_chosen_username_answer). 0
             # by default, so a release that does not know it still writes an invitation.
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS username_refusals INTEGER NOT NULL DEFAULT 0",
+            # The full name and phone number an administrator wrote into an invitation
+            # (app/core/person_details.py). Nullable.
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS full_name VARCHAR(100)",
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS phone VARCHAR(32)",
             # The indexes of the plan's places (the active accounts, the invitations not yet used) and of the
             # address an invitation waiting holds: create_all builds them on a fresh database, this on an existing
             # one. Idempotent.

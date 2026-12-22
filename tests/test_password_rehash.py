@@ -406,17 +406,18 @@ def test_what_a_sign_in_answers_and_writes_is_as_before_but_a_cheaper_hash(Sessi
 def account_api(monkeypatch):
     from _async_run import run_coroutine
     from app.api import api_server as api
-    from app.core.models import AccountInvitation, PasswordResetToken, SystemSetting
+    from app.core.models import AccountInvitation, PasswordResetToken, PersonDetails, SystemSetting
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
     monkeypatch.setattr(api, "_email_change_requires_verification", lambda db: False)
     monkeypatch.setattr(api, "_count_address_try", lambda who: None)
     monkeypatch.setattr(api, "get_client_ip", lambda request: "192.0.2.9")
-    monkeypatch.setattr(api.UserResponse, "model_validate", classmethod(lambda cls, user: {"email": user.email}))
+    monkeypatch.setattr(api.UserResponse, "model_validate",
+                        classmethod(lambda cls, user: SimpleNamespace(email=user.email)))
     request = SimpleNamespace(headers={}, client=SimpleNamespace(host="192.0.2.9"), cookies={},
                               url=SimpleNamespace(path="/"))
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'account.db'}")
-        for model in (User, AuditLog, AccountInvitation, SystemSetting, PasswordResetToken):
+        for model in (User, AuditLog, AccountInvitation, SystemSetting, PasswordResetToken, PersonDetails):
             model.__table__.create(engine)
         db = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
 
@@ -444,8 +445,7 @@ def _stored_now(db, user_id):
 def test_an_address_change_with_the_current_password_hashes_a_cheaper_one_again_with_the_change(account_api, hashed):
     db = account_api.db
     carol = _person(db, "carol", stored("lower"), "carol@example.test")
-    assert account_api.change(carol, current_password=PASSWORD, email="mine@example.com") == {
-        "email": "mine@example.com"}
+    assert account_api.change(carol, current_password=PASSWORD, email="mine@example.com").email == "mine@example.com"
     new = _stored_now(db, carol.id)
     assert new != stored("lower") and PasswordHasher().verify(new, PASSWORD) and hashed == [PASSWORD]
     rows = db.query(AuditLog).filter(AuditLog.action == "self_account_update").all()

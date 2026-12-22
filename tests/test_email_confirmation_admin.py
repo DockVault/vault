@@ -373,9 +373,9 @@ def test_a_second_change_within_the_window_waits_for_another_administrator(db, w
 
 def test_an_account_reads_whether_its_own_address_is_confirmed(db, world):
     bob = _user(db, "bob")
-    assert run_coroutine(api.get_current_user_info(current_user=bob)).email_confirmed is False
+    assert run_coroutine(api.get_current_user_info(current_user=bob, db=db)).email_confirmed is False
     email_confirmation.confirm(bob)
-    assert run_coroutine(api.get_current_user_info(current_user=bob)).email_confirmed is True
+    assert run_coroutine(api.get_current_user_info(current_user=bob, db=db)).email_confirmed is True
 
 
 # --------------------------------------------------------------------------- the owner, with a code

@@ -1767,6 +1767,24 @@ class PersonPhoto(Base):
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 
+class PersonDetails(Base):
+    """A person's full name and phone number, both optional, with where each came from: the person, an administrator or
+    a sign-in provider (app/core/person_details.py). Read by the person, by administrators, and by the one rule that
+    decides what others see (app/core/person_card.py).
+
+    A whole new table, so create_all builds it on fresh and upgraded databases alike, and no query of accounts carries
+    the fields. The foreign key deletes in the database (ON DELETE CASCADE), so an earlier release that knows nothing of
+    the table still deletes an account with its details."""
+    __tablename__ = 'person_details'
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    full_name = Column(String(100), nullable=True)
+    full_name_from = Column(String(16), nullable=True)         # who set or removed it: person_details.SOURCES
+    phone = Column(String(32), nullable=True)
+    phone_from = Column(String(16), nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
 class ActivitySavedSearch(Base):
     """A named set of Events filters an administrator saved on the Activity page, to load again in one
     click. Kept on the server so it follows the person across browsers and sign-ins; only its owner
@@ -1938,6 +1956,12 @@ class AccountInvitation(Base):
     # deployments by the lightweight migrations, 0 for every invitation; a release that does not know it offers no
     # choice and leaves it at 0.
     username_refusals = Column(Integer, nullable=False, default=0, server_default=text('0'))
+    # The full name and phone number the administrator wrote for the person, put on the account when it is accepted
+    # (app/core/person_details.py) and taken off here then, and when the invitation is revoked. Never shown to who
+    # holds the link. Added to existing deployments by the lightweight migrations, nullable; a release that does not
+    # know them makes the account without.
+    full_name = Column(String(100), nullable=True)
+    phone = Column(String(32), nullable=True)
 
     __table_args__ = (
         Index('idx_account_invitation_prefix', 'token_prefix'),

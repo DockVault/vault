@@ -28,7 +28,7 @@ from app.api import api_server as api  # noqa: E402
 from app.core import admin_grants, invitations  # noqa: E402
 from app.core import credential_changes as cc  # noqa: E402
 from app.core.models import (AccountInvitation, AdminGrant, AuditLog, CredentialChange,  # noqa: E402
-                             PasswordResetToken, RoleEnum, SystemSetting, User)
+                             PasswordResetToken, PersonDetails, RoleEnum, SystemSetting, User)
 
 pytestmark = pytest.mark.unit
 
@@ -41,7 +41,7 @@ def db():
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'invitations.db'}")
         # PasswordResetToken: making an administrator revokes the open reset links a non-administrator made.
         for model in (User, AdminGrant, CredentialChange, AuditLog, AccountInvitation, SystemSetting,
-                      PasswordResetToken):
+                      PasswordResetToken, PersonDetails):
             model.__table__.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         yield session

@@ -629,7 +629,7 @@ def members(db, me, room_id) -> list:
         item = {
             "id": str(user.id),
             "username": user.username,
-            "name": getattr(user, "full_name", None) or user.username,
+            "name": user.username,          # a full name is only for app/core/person_card.py to show
             "role": member.room_role,
             "overseer": bool(member.overseer),
             "external": is_external(user),

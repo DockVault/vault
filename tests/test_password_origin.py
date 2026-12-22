@@ -34,8 +34,8 @@ from app.core import endpoint_permissions as ep  # noqa: E402
 from app.core import password_origin as po  # noqa: E402
 from app.core import password_reset  # noqa: E402
 from app.core.models import (AccountInvitation, AdminGrant, AuditLog, CredentialChange, Group,  # noqa: E402
-                             PasswordResetToken, RoleEnum, SystemSetting, User, UserEndpointPermission,
-                             UserSSHKey, user_groups)
+                             PasswordResetToken, PersonDetails, RoleEnum, SystemSetting, User,
+                             UserEndpointPermission, UserSSHKey, user_groups)
 from app.core.security import hash_password, verify_password  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -49,7 +49,7 @@ def db():
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'origin.db'}")
         for model in (User, UserEndpointPermission, AuditLog, AdminGrant, CredentialChange, AccountInvitation,
-                      PasswordResetToken, SystemSetting, Group, UserSSHKey):
+                      PasswordResetToken, SystemSetting, Group, UserSSHKey, PersonDetails):
             model.__table__.create(engine)
         user_groups.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()

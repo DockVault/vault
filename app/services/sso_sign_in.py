@@ -1026,16 +1026,21 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
     except IntegrityError:
         db.rollback()
         raise Refusal(INVITATION_UNUSABLE, "race_conflict")
+    # What the administrator wrote for the person, which the claim takes off the invitation.
+    from app.core import person_details
+    invited_as = {name: getattr(inv, name, None) for name in person_details.FIELDS}
     claimed = db.query(AccountInvitation).filter(
         AccountInvitation.id == inv.id, AccountInvitation.accepted_at.is_(None),
         AccountInvitation.revoked_at.is_(None), AccountInvitation.expires_at > now,
-    ).update({"accepted_at": now, "accepted_user_id": user.id}, synchronize_session=False)
+    ).update({"accepted_at": now, "accepted_user_id": user.id, "full_name": None, "phone": None},
+             synchronize_session=False)
     from app.core import rollback_markers
     rollback_markers.mark(db, rollback_markers.INVITATIONS)  # written without the ORM: brought in line at the commit
     if claimed != 1:
         db.rollback()          # a lost race or a revoke in the window: the flushed account goes with it
         raise Refusal(INVITATION_UNUSABLE, "claim_lost")
     grant_default_permissions_for_role(str(user.id), user.role, db, commit=False)
+    person_details.put(db, user.id, invited_as, person_details.ADMINISTRATOR)
     inviter_name = None
     if is_admin_role(role):
         inviter = (db.query(User).filter(User.id == inv.created_by).first() if inv.created_by else None)

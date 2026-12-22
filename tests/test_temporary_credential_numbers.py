@@ -31,7 +31,7 @@ set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
 from app.core import account_limits  # noqa: E402
-from app.core.models import (DefaultVault, Group, RoleEnum, SystemSetting, User, Vault,  # noqa: E402
+from app.core.models import (DefaultVault, Group, PersonDetails, RoleEnum, SystemSetting, User, Vault,  # noqa: E402
                              VaultStorageGrant, user_groups)
 
 pytestmark = pytest.mark.unit
@@ -45,6 +45,7 @@ def db():
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'numbers.db'}")
         User.__table__.create(engine)
         Group.__table__.create(engine)
+        PersonDetails.__table__.create(engine)
         user_groups.create(engine)
         SystemSetting.__table__.create(engine)
         # What a refused create reads to say whether the main vault holds most of the owner's budget.
@@ -91,10 +92,10 @@ def test_storage_is_refused_to_a_temporary_credential():
 
 def test_the_account_answer_leaves_the_owners_numbers_out_for_a_temporary_credential(db):
     ada = _person(db, storage=5 * 1024 ** 3, vaults=2, file_size=50 * MB, zk=True, links=False)
-    own = run_coroutine(api.get_current_user_info(current_user=ada))
+    own = run_coroutine(api.get_current_user_info(current_user=ada, db=db))
     assert (own.storage_quota_bytes, own.vault_limit, own.file_size_limit_bytes, own.zero_knowledge_entitled,
             own.public_links_entitled) == (5 * 1024 ** 3, 2, 50 * MB, True, False), "the owner reads their own"
-    answer = run_coroutine(api.get_current_user_info(current_user=_as_temporary(ada)))
+    answer = run_coroutine(api.get_current_user_info(current_user=_as_temporary(ada), db=db))
     body = json.loads(answer.body)
     assert body["username"] == "ada" and body["id"] == str(ada.id), "the rest of the answer is as it was"
     assert not set(api.OWNER_NUMBERS) & set(body), "absent, not null"

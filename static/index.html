@@ -1768,7 +1768,7 @@
                     <div class="toolbar mb-md">
                         <div class="toolbar-search">
                             <svg class="icon icon-sm"><use href="#i-search"/></svg>
-                            <input type="text" id="users-search" placeholder="Search username or email…"
+                            <input type="text" id="users-search" placeholder="Search username, full name or email…"
                                    autocomplete="off" maxlength="128">
                         </div>
                         <select id="users-role-filter" class="form-control toolbar-select" aria-label="Filter by role">
@@ -4013,6 +4013,14 @@
                                     <input type="email" id="new-email" class="form-control">
                                 </div>
                                 <div class="form-group">
+                                    <label for="new-full-name">Full name <span class="text-muted">(optional)</span></label>
+                                    <input type="text" id="new-full-name" class="form-control" maxlength="100" autocomplete="off">
+                                </div>
+                                <div class="form-group">
+                                    <label for="new-phone">Phone <span class="text-muted">(optional)</span></label>
+                                    <input type="tel" id="new-phone" class="form-control" maxlength="32" autocomplete="off">
+                                </div>
+                                <div class="form-group">
                                     <label for="new-password">Password</label>
                                     <input type="password" id="new-password" class="form-control" required minlength="8" autocomplete="new-password">
                                     <!-- The rule is the deployment's (Settings > Security), read when the dialog opens. -->
@@ -4054,6 +4062,14 @@
                                     <input type="email" id="invite-email" class="form-control">
                                     <!-- Says, before anything is sent, whether the invitation will be emailed or must be copied. -->
                                     <small class="form-help" id="invite-send-note" aria-live="polite"></small>
+                                </div>
+                                <div class="form-group">
+                                    <label for="invite-full-name">Full name <span class="text-muted">(optional)</span></label>
+                                    <input type="text" id="invite-full-name" class="form-control" maxlength="100" autocomplete="off">
+                                </div>
+                                <div class="form-group">
+                                    <label for="invite-phone">Phone <span class="text-muted">(optional)</span></label>
+                                    <input type="tel" id="invite-phone" class="form-control" maxlength="32" autocomplete="off">
                                 </div>
                                 <div class="form-group">
                                     <label for="invite-role">Role</label>
@@ -4108,6 +4124,16 @@
                                 <div class="form-group">
                                     <label for="edit-user-email">Email <span class="text-muted">(optional)</span></label>
                                     <input type="email" id="edit-user-email" class="form-control">
+                                </div>
+                                <div class="form-group">
+                                    <label for="edit-user-full-name">Full name <span class="text-muted">(optional)</span></label>
+                                    <input type="text" id="edit-user-full-name" class="form-control" maxlength="100" autocomplete="off">
+                                    <small class="form-help" id="edit-user-full-name-from" hidden></small>
+                                </div>
+                                <div class="form-group">
+                                    <label for="edit-user-phone">Phone <span class="text-muted">(optional)</span></label>
+                                    <input type="tel" id="edit-user-phone" class="form-control" maxlength="32" autocomplete="off">
+                                    <small class="form-help" id="edit-user-phone-from" hidden></small>
                                 </div>
                                 <div class="form-group">
                                     <label for="edit-user-role">Role</label>
@@ -4215,6 +4241,27 @@
                                     <div><span class="text-tertiary text-sm">Last login</span><div id="us-last-login"></div></div>
                                 </div>
                             </div>
+
+                            <!-- The person's own full name and phone number (static/js/person-details.js). -->
+                            <form id="us-details-form" method="post" class="us-section us-credential">
+                                <h4 class="us-section-title">Your details</h4>
+                                <p class="text-secondary text-sm mb-sm" id="us-details-note">Both are optional.
+                                    Administrators can see and change them. Other people see them only where your
+                                    administrator allows it, and you can hide them from other people under Who can
+                                    find me.</p>
+                                <div class="form-group">
+                                    <label for="us-full-name">Full name</label>
+                                    <input type="text" id="us-full-name" class="form-control" maxlength="100" autocomplete="name" disabled>
+                                    <small class="form-help" id="us-full-name-from" hidden></small>
+                                </div>
+                                <div class="form-group">
+                                    <label for="us-phone">Phone</label>
+                                    <input type="tel" id="us-phone" class="form-control" maxlength="32" autocomplete="tel" aria-describedby="us-phone-help" disabled>
+                                    <small class="form-help" id="us-phone-help">Digits, spaces and a + in front. The vault never calls or writes to it.</small>
+                                    <small class="form-help" id="us-phone-from" hidden></small>
+                                </div>
+                                <button type="submit" class="btn btn-primary" id="us-details-save" disabled>Save details</button>
+                            </form>
 
                             <form id="us-password-form" method="post" class="us-section us-credential">
                                 <h4 class="us-section-title">Change password</h4>
@@ -4755,6 +4802,7 @@
     <script src="/static/js/password-policy.js?v=20261113a" integrity="sha384-2NdcmK0movt1+cW7Ka0FcxAUQHv1fuU2e7w6ZtjXIOvLEvO2PaSm/OXHBKSHlvma"></script>
     <script src="/static/js/dialogs.js?v=20261222a" integrity="sha384-3OSoBBFsc0JkKZIcPTS3jKRUOA/E0Ds+pfLUnJiQClmDQ0hGTgM7qQt5nKgjc/p0"></script>
     <script src="/static/js/people.js?v=20261222a" integrity="sha384-D5HrgdK8/g03Djw03qJAhjWEdDplw2YVzYnWgTfswims+ZcSE+SafvxL6ck6u/ho"></script>
+    <script src="/static/js/person-details.js?v=20261222a" integrity="sha384-/Zi8F1wBFdvzixSxXetVleExJnCfIMqmvySBpGwsQZ/R5xCTDWSysxsZm4JxBfY9"></script>
     <script src="/static/js/profile-photo.js?v=20261222a" integrity="sha384-Q7KKTir3+KzaSyBQdCHQWy/dBOgED9tj5J8LWN8DEokSWQS2+nN2sjFqQA8nhmln"></script>
     <script src="/static/js/tables.js?v=20261207a" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
     <script src="/static/js/passkeys.js?v=20261126c" integrity="sha384-4N+07iKVNBYDvR/efz2aGpDN6tBMsbkudwXPx/iuKN3LKqT+v44m0TdQud12/rGt"></script>
@@ -4763,7 +4811,7 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-VNbkmEs1BPcLfAxSRpIrddtCkd2DqcjAHjsfSCw/XGXwvMy85DgyLDPenE/gnjbY"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-SKaQhr8WWIEWvnjZUT/hBG1WtizFRM3XHKRB/LrWMLTdTt7M9vSse29SYG4lEzSx"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-vq2xWGDlC3SlTI5DXzssTO6Gj/GEMuSym8DQoSdvps/1dht3lv2hDCYlWZ7IILxS"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-r4KGwl6/mc14e6OSkVdVeD6HpjxHGqn7SrcLjUUfrYi+k6nAzuX+CZnjGkt14KZ0"></script>

@@ -34,6 +34,14 @@ const storage = {
     }
 };
 
+// The account as this browser keeps it between pages: without the person's full name and phone number, which the page
+// asks for when it shows them (static/js/person-details.js).
+function _accountToKeep(user) {
+    const kept = Object.assign({}, user);
+    ['full_name', 'full_name_from', 'phone', 'phone_from'].forEach(key => { delete kept[key]; });
+    return JSON.stringify(kept);
+}
+
 // Initialize from storage
 authToken = storage.getItem('authToken');
 if (authToken && !isSessionMarker(authToken)) {
@@ -2398,7 +2406,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         storage.setItem('isScopedTemp', isScopedTemp ? '1' : '');
 
         // Store user data
-        storage.setItem('currentUser', JSON.stringify(currentUser));
+        storage.setItem('currentUser', _accountToKeep(currentUser));
 
         // On a page that has ended a session the app is not there to show: a new page opens the session just stored.
         if (_pageEnded) { _replaceAfterSignIn(); return; }
@@ -3270,7 +3278,7 @@ async function finishSecondFactorLogin(accessToken) {
         try {
             const resp = await fetch(`${API_BASE}/users/me`, { headers: { ...authHeaders(accessToken) },
                 signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(10000) : undefined });
-            if (resp.ok) storage.setItem('currentUser', JSON.stringify(await resp.json()));
+            if (resp.ok) storage.setItem('currentUser', _accountToKeep(await resp.json()));
         } catch (_) { /* the new page verifies the token itself */ }
         _replaceAfterSignIn();
         return;
@@ -4716,6 +4724,7 @@ function logout(how, reason) {
     _sfQrLargerPutAway();   // the two-factor set-up's QR code, shown larger, and its hold on Escape and Tab
     if (window.AccountPages) AccountPages.sessionKnown(null);   // and the person's own pages, emptied
     if (window.ProfilePhoto) { try { ProfilePhoto.reset(); } catch (_) {} }   // and every photo the page held
+    if (window.PersonDetails) { try { PersonDetails.reset(); } catch (_) {} }   // and their own details in the form
     // What this page knew of the changes this person's browser makes to their stored data, and what shows them.
     if (typeof ClientTasks !== 'undefined') { try { ClientTasks.clear(); } catch (_) {} }
     clientTasksSession += 1;
@@ -8370,6 +8379,8 @@ function openInviteModal() {
     if (doneFooter) doneFooter.style.display = 'none';
     document.getElementById('invite-username').value = '';
     document.getElementById('invite-email').value = '';
+    document.getElementById('invite-full-name').value = '';
+    document.getElementById('invite-phone').value = '';
     document.getElementById('invite-role').value = 'user';
     _lastInviteLink = null;
     // Email requiredness follows the org policy.
@@ -8453,6 +8464,10 @@ async function submitInvite(e) {
     };
     const email = document.getElementById('invite-email').value.trim();
     if (email) payload.email = email;
+    const fullName = document.getElementById('invite-full-name').value.trim();
+    const phone = document.getElementById('invite-phone').value.trim();
+    if (fullName) payload.full_name = fullName;
+    if (phone) payload.phone = phone;
     try {
         btn.disabled = true;
         const res = await apiRequest('/invites', { method: 'POST', body: JSON.stringify(payload) });
@@ -8527,8 +8542,11 @@ function _inviteRow(inv, canManage) {
     row.setAttribute('data-invite-id', inv.id);
     const name = _el('td');
     name.appendChild(_el('strong', null, inv.username));
+    if (inv.full_name) name.appendChild(_el('div', 'cell-user-sub invite-full-name', inv.full_name));
     row.appendChild(name);
-    row.appendChild(_el('td', 'text-muted', inv.email || '\u2014'));
+    const reach = _el('td', 'text-muted', inv.email || '\u2014');
+    if (inv.phone) reach.appendChild(_el('div', 'cell-user-sub invite-phone', inv.phone));
+    row.appendChild(reach);
     row.appendChild(_el('td', 'invite-status', inv.status));
     const by = _el('td', 'invite-by');
     if (inv.created_by_username) by.appendChild(People.chip({ id: inv.created_by, username: inv.created_by_username }, { small: true }));
@@ -9284,7 +9302,7 @@ function renderUserRow(u) {
                     ${People.placeholder({ id: u.id, username: u.username, photo: u.photo }, { nameless: true })}
                     <div class="cell-user-text">
                         <span class="cell-user-name">${escapeHtml(u.username)}</span>
-                        <span class="cell-user-sub">${escapeHtml(u.email || '')}</span>
+                        <span class="cell-user-sub">${escapeHtml([u.full_name, u.email].filter(Boolean).join(' \u00b7 '))}</span>
                     </div>
                 </div>
             </td>
@@ -9317,6 +9335,8 @@ function renderUserDetail(u) {
     return `
         <div class="row-detail">
             <div class="detail-meta">
+                ${u.full_name ? `<span class="meta-item user-full-name">${iconSvg('user', 'icon-sm')}<span class="meta-label">Full name</span><span class="meta-value">${escapeHtml(u.full_name)}</span></span>` : ''}
+                ${u.phone ? `<span class="meta-item user-phone">${iconSvg('phone', 'icon-sm')}<span class="meta-label">Phone</span><span class="meta-value">${escapeHtml(u.phone)}</span></span>` : ''}
                 <span class="meta-item">${iconSvg('calendar', 'icon-sm')}<span class="meta-label">Created</span><span class="meta-value">${created}</span></span>
                 <span class="meta-item">${iconSvg('clock', 'icon-sm')}<span class="meta-label">Last Login</span><span class="meta-value">${lastLogin}</span></span>
             </div>
@@ -10133,6 +10153,7 @@ function openUserSettingsModal() {
         modal.querySelectorAll('.ssh-keys-list, .ssh-key-name, .ssh-key-public')
             .forEach(el => el.setAttribute('data-user-id', String(currentUser.id)));
         loadUserSshKeys(currentUser.id, modal);
+        if (window.PersonDetails) PersonDetails.open();   // their full name and phone number, asked for now
         renderAccount2FA();   // populate the Two-factor section from GET /users/me/second-factor
         renderAccountPasskeys();
         if (window.Sso) Sso.renderAccount();      // the providers the account is linked to, or could be
@@ -10512,6 +10533,7 @@ function showEditUserModal(userId) {
             document.getElementById('edit-user-id').value = user.id;
             document.getElementById('edit-user-username').value = user.username;
             document.getElementById('edit-user-email').value = user.email || '';
+            if (window.PersonDetails) PersonDetails.fillEdit(user);
             document.getElementById('edit-user-role').value = user.role;
             document.getElementById('edit-user-active').checked = user.is_active;
             renderUserQuotaField(user);
@@ -10758,6 +10780,10 @@ document.getElementById('create-user-form').addEventListener('submit', async (e)
         // An empty string is not a valid address and would come back as a 422.
         const payload = { username, password, role };
         if (email.trim()) payload.email = email.trim();
+        const fullName = document.getElementById('new-full-name').value.trim();
+        const phone = document.getElementById('new-phone').value.trim();
+        if (fullName) payload.full_name = fullName;
+        if (phone) payload.phone = phone;
 
         await apiRequest('/users', {
             method: 'POST',
@@ -28527,7 +28553,7 @@ async function enterAuthedSession() {
         await askPageSurface();          // asked when the page loaded: the account as this page acts with it
         if (asked !== _sessionsEnded) return;
         currentUser = actingAccount(user);
-        try { storage.setItem('currentUser', JSON.stringify(currentUser)); } catch (_) {}
+        try { storage.setItem('currentUser', _accountToKeep(currentUser)); } catch (_) {}
     } catch (e) {
         if (asked !== _sessionsEnded) return;
         // Couldn't reach the server to verify — fail safe to login rather than a
@@ -29360,6 +29386,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // than "". The backend distinguishes an omitted field (leave alone) from
             // an explicit null (clear); "" is neither, and fails validation.
             const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };
+            if (window.PersonDetails) Object.assign(changes, PersonDetails.editChanges());
             // The storage quota, only where limits are set here: the rest of the dialog saves anyway.
             addQuotaChange(changes);
 

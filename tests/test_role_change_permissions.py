@@ -33,8 +33,9 @@ from app.core import account_authority as aa  # noqa: E402
 from app.core import endpoint_permissions as ep  # noqa: E402
 from app.core import password_reset  # noqa: E402
 from app.core.models import (AccountInvitation, AdminGrant, AuditLog, ChatGroupCall,  # noqa: E402
-                             ChatGroupCallParticipant, CredentialChange, Group, PasswordResetToken, RoleEnum,
-                             RoomMember, SystemSetting, User, UserEndpointPermission, UserSSHKey, user_groups)
+                             ChatGroupCallParticipant, CredentialChange, Group, PasswordResetToken, PersonDetails,
+                             RoleEnum, RoomMember, SystemSetting, User, UserEndpointPermission, UserSSHKey,
+                             user_groups)
 
 pytestmark = pytest.mark.unit
 
@@ -52,7 +53,7 @@ def db():
         # ChatGroupCall, ChatGroupCallParticipant: and the places in group calls they no longer count in ended.
         for model in (User, UserEndpointPermission, AuditLog, AdminGrant, CredentialChange, AccountInvitation,
                       PasswordResetToken, SystemSetting, Group, UserSSHKey, RoomMember, ChatGroupCall,
-                      ChatGroupCallParticipant):
+                      ChatGroupCallParticipant, PersonDetails):
             model.__table__.create(engine)
         user_groups.create(engine)          # PATCH /users/{id} answers with the account and its departments
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()

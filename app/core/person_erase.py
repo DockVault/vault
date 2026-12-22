@@ -574,7 +574,9 @@ def _invitations() -> Store:
 
     def change(i, name, placeholder, also):
         changed = _set(i, "username", placeholder)
-        return _set(i, "email", None) or changed
+        for field in ("email", "full_name", "phone"):
+            changed = _set(i, field, None) or changed
+        return changed
     return _changing_store("account_invitations", "Invitations that named them", rows, change)
 
 
@@ -691,6 +693,7 @@ COVERAGE: Dict[str, str] = {
     "active_sessions": DELETED, "pending_logins": DELETED, "devices": DELETED, "device_grants": DELETED,
     "second_factor_enrollments": DELETED, "second_factor_recovery_codes": DELETED, "otp_codes": DELETED,
     "webauthn_credentials": DELETED, "push_subscriptions": DELETED, "person_photos": DELETED,
+    "person_details": DELETED,
     "sso_providers": "sso_providers", "sso_admin_requests": "sso_admin_requests",
     "external_identities": DELETED, "sso_sessions": "deleted with the session, which goes with the account",
     "sso_group_mappings": NO_PERSON,
