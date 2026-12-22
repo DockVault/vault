@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 import types
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,7 +29,7 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
 from cryptography.x509.oid import NameOID
 
 pytestmark = pytest.mark.unit
@@ -133,6 +134,25 @@ def test_a_number_that_is_right_modulo_the_order_but_too_large_is_refused():
     assert dv.es384_verify(key, _raw(r, s), data) is True
     assert s + N < 2 ** 384
     assert dv.es384_verify(key, _raw(r, s + N), data) is False
+
+
+def test_a_point_whose_x_is_larger_than_the_order_is_taken_modulo_the_order():
+    """The curve's x go up to p, and r only up to n, which is smaller: for the few x between the two, r is x - n. No
+    signature made by chance has one, so this one is made backwards, from the point to the key."""
+    data = b"between n and p"
+    digest = int.from_bytes(hashlib.sha384(data).digest(), "big") % N
+    for x in range(N + 1, N + 100):
+        square = (x ** 3 - 3 * x + dv._P384_B) % P
+        y = pow(square, (P + 1) // 4, P)
+        if y * y % P == square:
+            break
+    assert N < x < P and y * y % P == square
+    r, s = x - N, 12345
+    # s * k * G = digest * G + r * key, where k * G is the point (x, y).
+    key = _times(pow(r, N - 2, N), dv._p384_add(_times(s, (x, y)), _times(-digest % N, G)))
+    ec.EllipticCurvePublicNumbers(*key, ec.SECP384R1()).public_key().verify(
+        encode_dss_signature(r, s), data, ec.ECDSA(hashes.SHA384()))        # another implementation takes it
+    assert dv.es384_verify(_spki(key), _raw(r, s), data) is True
 
 
 def test_a_sum_at_infinity_is_refused():
@@ -590,6 +610,40 @@ def test_bytes_behind_a_compressed_file_are_no_part_of_the_release(vault, releas
     vault.answers["/static/js/empty.js"] = (200, {"Content-Encoding": "gzip"}, gzip.compress(b""))
     vault.answers[path] = (200, {"Content-Encoding": "gzip"}, whole)
     assert _run(capsys, tmp_path, vault.address)[0] == 0
+
+
+def test_a_small_answer_that_unpacks_to_a_large_one_takes_no_memory(vault):
+    bomb = gzip.compress(bytes(32 * 1024 * 1024))
+    size = len(bomb)        # so that all of it is read
+    vault.answers["/static/js/app.js"] = (200, {"Content-Encoding": "gzip"}, bomb)
+    tracemalloc.start()
+    try:
+        state, why = dv.check_web_file(dv._web_opener(), vault.address + "/static/js/app.js", "A" * 64, size,
+                                       time.monotonic() + 60)
+        most = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert state == "differs" and "longer than the" in why
+    assert most < 8 * 1024 * 1024, most
+
+
+def test_the_first_release_with_a_list_can_be_checked(vault, release, capsys, tmp_path):
+    vault.version = "0.39.1"
+    release(_list(FILES, version="0.39.1"), version="0.39.1")
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 0 and "every web file is DockVault 0.39.1's" in said, said
+
+
+def test_nothing_the_vault_says_of_itself_acts_on_the_terminal(vault, release, capsys, tmp_path):
+    vault.version = "9.9\x1b[2J\x07 of mine"
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 5 and "version 9.9 of mine," in said
+    assert "\x1b" not in said and "\x07" not in said
+    vault.version = "0.40.0"
+    vault.answers["/static/js/app.js"] = (200, {"Content-Encoding": "x\x1b[2J\x07y"}, b"?")
+    status, said = _run(capsys, tmp_path, vault.address)
+    assert status == 7 and "compressed (xy)" in said
+    assert "\x1b" not in said and "\x07" not in said
 
 
 UNREADABLE = {
