@@ -172,6 +172,29 @@ def test_outside_a_container_its_own_resident_memory(tmp_path):
     assert M.for_the_vault(root).limit == 1150 * MiB
 
 
+def test_a_file_in_a_tmpfs_is_memory_in_use_and_no_cache(tmp_path):
+    """The system counts it among the file cache; it cannot be dropped as that can. Mutation: shmem taken for cache."""
+    root = _system(tmp_path, max=f"{512 * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024), current=f"{400 * MiB}\n",
+                   stat=f"file {150 * MiB}\nshmem {60 * MiB}\nslab_reclaimable {10 * MiB}\n")
+    assert M.vault_in_use(root) == 300 * MiB and M.free_now(root) == 212 * MiB
+
+
+def test_what_is_free_now_is_never_more_than_the_host_has(tmp_path):
+    root = _system(tmp_path, max=f"{4096 * MiB}\n", meminfo=_meminfo(512, 90), current=f"{200 * MiB}\n", stat="file 0\n")
+    assert M.free_now(root) == 90 * MiB
+    assert M.free_now(str(tmp_path / "nothing")) is None
+
+
+def test_whether_a_directory_is_kept_in_memory(tmp_path):
+    (tmp_path / "proc" / "self").mkdir(parents=True)
+    (tmp_path / "proc" / "self" / "mounts").write_text(
+        "overlay / overlay ro 0 0\ntmpfs /tmp tmpfs rw 0 0\n/dev/sda1 /tmp/kept ext4 rw 0 0\n", encoding="ascii")
+    root = str(tmp_path)
+    assert M.is_memory("/tmp", root) and M.is_memory("/tmp/a", root)
+    assert not M.is_memory("/tmp/kept/b", root) and not M.is_memory("/tmpfile", root) and not M.is_memory("/var", root)
+    assert not M.is_memory("/tmp", str(tmp_path / "nothing"))
+
+
 def test_no_free_figure_is_the_hosts_memory(tmp_path):
     root = _system(tmp_path, meminfo=f"MemTotal: {2048 * 1024} kB\n")
     assert M.for_the_vault(root) == (2048 * MiB, "the host's memory", False)

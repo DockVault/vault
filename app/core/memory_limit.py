@@ -10,6 +10,9 @@ cache, the system), so what the vault may use is what the host had free when the
 plus what the vault itself used then (its cgroup's memory less the file cache, which ``MemAvailable`` counts already;
 outside a container, this process's resident memory). It is read once, at the start: see app/core/hash_slots.py.
 
+What is free changes all the time, and is read when it is asked for (``free_now``). A file in a tmpfs is memory in use,
+though the system counts it among the file cache: it cannot be dropped as the cache of a file on a disk can.
+
 Every reading takes ``root``, the directory the system's files are read under ("/"), so a test can lay out files of
 its own.
 """
@@ -24,6 +27,7 @@ CGROUP_V1_USAGE = "sys/fs/cgroup/memory/memory.usage_in_bytes"
 CGROUP_V1_STAT = "sys/fs/cgroup/memory/memory.stat"
 MEMINFO = "proc/meminfo"
 STATM = "proc/self/statm"
+MOUNTS = "proc/self/mounts"
 _NO_LIMIT_FROM = 1 << 60
 
 
@@ -82,13 +86,17 @@ def host_available(root: str = "/") -> Optional[int]:
 
 
 def vault_in_use(root: str = "/") -> Optional[int]:
-    """What the vault uses now: its cgroup's memory less the file cache, else this process's resident memory."""
-    for usage_path, stat_path, cache_names in ((CGROUP_V2_CURRENT, CGROUP_V2_STAT, ("file",)),
-                                               (CGROUP_V1_USAGE, CGROUP_V1_STAT, ("total_cache", "cache"))):
+    """What the vault uses now: its cgroup's memory less what the system drops when somebody needs it, else this
+    process's resident memory. That is the file cache (files in a tmpfs are none) and, where the system says it (v2),
+    its own caches of file names."""
+    for usage_path, stat_path, names in ((CGROUP_V2_CURRENT, CGROUP_V2_STAT, (("file", "shmem"),)),
+                                         (CGROUP_V1_USAGE, CGROUP_V1_STAT,
+                                          (("total_cache", "total_shmem"), ("cache", "shmem")))):
         usage = _number_in(root, usage_path)
         if usage:
             stat = _fields(_read(root, stat_path))
-            cache = next((stat[name] for name in cache_names if name in stat), 0)
+            cache = next((max(0, stat[files] - stat.get(tmpfs, 0)) for files, tmpfs in names if files in stat), 0)
+            cache += stat.get("slab_reclaimable", 0)
             if usage > cache:
                 return usage - cache
             # The two files are read one after the other, and the cache may have grown between: what the process says.
@@ -99,6 +107,32 @@ def vault_in_use(root: str = "/") -> Optional[int]:
         except (AttributeError, ValueError, OSError):
             return None
     return None
+
+
+def free_now(root: str = "/") -> Optional[int]:
+    """What the vault can still take now: what its container's limit leaves it, and never more than the host has free.
+    None when neither can be read."""
+    left = []
+    own, used = container_limit(root), vault_in_use(root)
+    if own is not None and used is not None:
+        left.append(own - used)
+    host = host_available(root)
+    if host is not None:
+        left.append(host)
+    return max(0, min(left)) if left else None
+
+
+def is_memory(path: str, root: str = "/") -> bool:
+    """Whether files under ``path`` are kept in memory (a tmpfs), as the system's list of mounts says."""
+    found = ("", "")
+    for line in (_read(root, MOUNTS) or "").splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        at = parts[1].rstrip("/")
+        if (path == at or path.startswith(at + "/")) and len(at) >= len(found[0]):
+            found = (at, parts[2])
+    return found[1] in ("tmpfs", "ramfs")
 
 
 class Reading(NamedTuple):

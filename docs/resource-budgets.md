@@ -321,9 +321,9 @@ could not cover them in any case.
 **What the ceiling does not cover.** A multipart upload's body is received and spooled by the web
 framework before the endpoint runs, so those bytes arrive whether or not the deployment has a slot
 free — the ceiling governs the encryption work that follows, not the receive. Each part is spooled
-to a temporary file above 1 MB (under `/tmp`, a tmpfs in the shipped compose files: see Request
-bodies below), so this is bounded per request rather than per file, but it is not zero and it is
-not counted here. The resumable path the browser uses does not have this property: its chunks
+to a temporary file above 1 MB (under `/tmp`, a tmpfs in the shipped compose files), and a limit of
+its own holds what all of them take together (see Request bodies below). The resumable path the
+browser uses does not have this property: its chunks
 are written straight to disk by the application itself.
 
 **What the ceiling costs, stated plainly.** A slot is held for as long as its transfer takes, and a
@@ -413,12 +413,13 @@ did not fit. Measured on two processor cores, no swap, each person trying again 
 |---|---|---|---|
 | 1 person | none, 0.1 s | none, 0.1 s | 383 MiB |
 | 4 people at once | 1 to 2, 10 to 20 s | none, 0.4 s | 383 MiB |
-| 25 people at once | 6 to 8, 67 to 91 s | none, 2.5 s | 384 MiB |
+| 25 people at once | 6 to 8, 67 to 91 s | none, 2.5 to 4.1 s | 384 MiB |
 
 0.41.0 was also measured in less, with the SFTP server: at 384 and at 448 MiB, 25 people at once were all in within 2.7
 seconds and nothing was restarted. In 4 GiB it is as fast as before (25 people in 3.2 and 3.0 seconds). What it does not
 yet do is count everything at once: in 512 MiB with the SFTP server, twelve large transfers, eight previews and 25
-people signing in at the same moment went through in one run and restarted the vault once in another.
+people signing in at the same moment went through in two runs of three, with a peak of 502 MiB, and restarted the vault
+once in the third.
 
 Every place the vault hashes or checks a password takes a turn (`app/core/hash_slots.py`): sign-ins on the web and
 over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, a file's own password,
@@ -585,9 +586,40 @@ meets a script that sends one, which is answered `413` with a pointer to the res
 default matches the resumable chunk cap, so no single request to a vault carries more than a chunk may.
 A file sent to an upload link from a terminal is the exception: one request of up to 1 GiB, which is
 never held in memory or in `/tmp` whole but written to the upload's own place on disk as it arrives.
-Requests made at the same time each hold up to the cap until their handlers run; the upload rate
-limit (`RATE_LIMIT_API_UPLOAD`, 60 a minute by default) bounds how many one caller can start. Raise the cap only for a script of your own that needs
-it; `0` turns it off, leaving the file-size ceiling alone.
+Raise the cap only for a script of your own that needs it; `0` turns it off, leaving the file-size
+ceiling alone.
+
+**What such requests hold together is bounded too** (`app/core/forms_in_memory.py`). They were bounded one by one
+only: four files of 60 MB sent at the same moment to a vault limited to 512 MiB, its SFTP server beside it, restarted it
+six times in a minute, and none was stored. Now each takes a place before its body is read:
+
+- Together they take at most what the vault has beyond itself at rest, 28 MiB that it grows by as it works, and its
+  password hashes (Signing in, above), and a place is given only while that much memory, and one hash's more, is free
+  at that moment. So in 512 MiB with the SFTP server one 60 MB file is received at a time, in 1 GiB two, in 4 GiB
+  about forty.
+- One that does not fit yet waits, its body unread, at most 20 seconds. The next is the one whose account holds no
+  place, or held one the longest ago, so nobody keeps the others out by sending file after file. After the wait it is
+  answered `503` with `Retry-After: 5`: "The server has no room for another file sent this way right now. Nothing was
+  stored. Try again in a few seconds." At most 64 wait, 16 of one account; one more is answered so at once. One that
+  would be alone is let in at the end of its wait if it fits without the hash's share.
+- One that can never fit is refused at once with `413`, the limit and the reason: "This server's memory has room for no
+  more in one request." That limit is below the cap on a small server alone: 22 MiB in 448 MiB with the SFTP server, 24
+  MiB in 336 MiB without it. It is never below 8 MiB.
+- A request that declares no length counts as the largest it may be, and is cut there.
+- While somebody else waits, a body that comes slower than 256 KiB a second over its last ten seconds, once it has had
+  30 seconds, is answered `408` and makes room. With nobody else waiting it may take its time.
+
+Where `/tmp` is not in memory, or the memory cannot be read, nothing is held back. The files are never written to the
+server's disk to save memory: they come unencrypted.
+
+Measured in 512 MiB with the SFTP server on two cores, on a computer that was busy with other work too: four files of 60
+MB at once were all stored within 4 to 11 seconds, twelve within 11 to 30 seconds, and four with 25 people signing in
+at the same moment within 5 to 12 seconds, everybody in within 3 to 6. Nothing was restarted, and the vault's peak was
+467 MiB. In 4 GiB the same four and twelve took as long as before.
+
+The other two forms the framework writes to `/tmp`, a brand's logo and an email image, take places the same way. A file
+sent to an upload link with `curl` does not go through `/tmp`: it is read as it arrives and stored in pieces. Four files
+of 300 MB at once through one link took the same vault to 355 MiB.
 
 ## WebSocket messages
 
