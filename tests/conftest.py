@@ -2198,6 +2198,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_sign_out_replaces_the_page.py::test_a_reset_or_invitation_page_brought_back_from_the_cache_is_"
     "loaded_again_without_its_form[chromium-invitation]": INVITATIONS_FROM_HOST,
     "tests/test_ui_signup.py": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_sftp_held_off.py": NO_SFTP,
     "tests/test_ui_ssh_key_provenance.py": NO_SSH_KEYS,
     "tests/test_ui_whats_new.py::test_your_account_opens_on_the_tab_a_highlight_is_about"
     "[chromium-your-ssh-keys-SFTP]": NO_SSH_KEYS,
