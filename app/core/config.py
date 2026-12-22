@@ -1032,6 +1032,12 @@ def _install_settings(candidate: Settings) -> None:
         setattr(settings, field_name, getattr(candidate, field_name))
 
 
+def unreadable_settings(exc: ValidationError) -> str:
+    """The sentence of a start refused for settings that cannot be read, with the name of each and never its value."""
+    names = sorted({str(error["loc"][0]).upper() for error in exc.errors() if error.get("loc")})
+    return "One or more runtime settings have an invalid value" + (": " + ", ".join(names) if names else ".")
+
+
 def initialize_runtime(*, dotenv_path=None, master_password=None, interactive=True) -> Settings:
     """Initialize credentials, validated settings, and runtime directories exactly once."""
     global _runtime_initialized
@@ -1050,11 +1056,8 @@ def initialize_runtime(*, dotenv_path=None, master_password=None, interactive=Tr
 
         try:
             candidate = Settings()
-        except ValidationError:
-            raise RuntimeBootstrapError(
-                "settings-invalid",
-                "One or more runtime settings have an invalid value.",
-            ) from None
+        except ValidationError as exc:
+            raise RuntimeBootstrapError("settings-invalid", unreadable_settings(exc)) from None
 
         _validate_runtime_settings(candidate)
         try:

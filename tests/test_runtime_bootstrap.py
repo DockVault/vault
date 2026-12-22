@@ -328,6 +328,18 @@ def test_an_allowed_hosts_entry_with_no_host_stops_the_start_and_is_named(tmp_pa
     assert "Traceback" not in output
 
 
+def test_a_start_refused_for_settings_it_cannot_read_names_them_and_not_their_values(tmp_path):
+    """It said only that "one or more" could not be read. Mutations: no name; the value beside it: caught."""
+    env = _runtime_env(tmp_path)
+    env["ADMIN_API_PORT"], env["PROFILE_PHOTOS_ENABLED"] = "eighty-sentinel", "perhaps-sentinel"
+    proc = _run("from app.core.config import bootstrap_entrypoint; bootstrap_entrypoint('api')", tmp_path, env)
+    output = proc.stdout + proc.stderr
+    assert proc.returncode == 1, output
+    assert ("One or more runtime settings have an invalid value: ADMIN_API_PORT, PROFILE_PHOTOS_ENABLED"
+            in proc.stderr), output
+    assert "sentinel" not in output and "Traceback" not in output
+
+
 def test_every_readable_allowed_hosts_form_starts(tmp_path):
     env = _runtime_env(tmp_path)
     env["ALLOWED_HOSTS"] = "https://*.example.com,Vault.Example.COM/,vault.example.com:8443,http://localhost:8200,*"

@@ -60,10 +60,12 @@ def test_the_hold_is_14_days_by_default_and_0_to_14_are_the_only_values():
 def test_a_value_the_server_cannot_use_stops_it_starting(monkeypatch, tmp_path):
     from app.core import config
     monkeypatch.setenv("ZK_ENVELOPE_HOLD_DAYS", "15")
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as refused:
         Settings()
+    said = config.unreadable_settings(refused.value)
+    assert said.endswith(": ZK_ENVELOPE_HOLD_DAYS") and "15" not in said
     source = inspect.getsource(config.initialize_runtime)
-    assert "except ValidationError:" in source and '"settings-invalid"' in source
+    assert '"settings-invalid", unreadable_settings(exc)' in source
 
 
 def test_it_can_be_set_only_in_the_environment():

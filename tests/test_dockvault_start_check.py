@@ -494,8 +494,9 @@ def test_a_source_update_that_is_refused_says_what_it_changed_and_how_to_go_back
 def _start_settings(values):
     """What the start refuses on ``values`` (with good secrets beside them): its first refusal's (code, message), or
     None; and what start_check answers on the same environment."""
+    from pydantic import ValidationError
     from app.core import start_check
-    from app.core.config import RuntimeBootstrapError, Settings, _validate_runtime_settings
+    from app.core.config import RuntimeBootstrapError, Settings, _validate_runtime_settings, unreadable_settings
     secrets = {"DATABASE_URL": "postgresql://u:p@db/x", "ENCRYPTION_KEY": dv.gen_fernet_key(),
                "JWT_SECRET_KEY": dv.gen_hex(32)}
     with _only_environment({**secrets, **values}):
@@ -504,6 +505,8 @@ def _start_settings(values):
             started = None
         except RuntimeBootstrapError as exc:
             started = (exc.code, exc.safe_message)
+        except ValidationError as exc:              # as initialize_runtime says it (test_runtime_bootstrap.py)
+            started = ("settings-invalid", unreadable_settings(exc))
     with _only_environment(values):
         asked = start_check.refusals("API")
     return started, asked
@@ -524,6 +527,7 @@ def _start_settings(values):
     {"ADMIN_ALLOWED_NETWORKS": "not-a-network"},
     {"AUDIT_MAX_IP": "everything"},
     {"ALLOWED_HOSTS": "https://"},
+    {"ADMIN_API_PORT": "eighty", "RUN_SFTP": "perhaps"},
 ])
 def test_start_check_answers_what_the_start_refuses_in_its_words(values):
     started, asked = _start_settings(values)
