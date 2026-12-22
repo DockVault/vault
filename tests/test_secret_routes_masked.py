@@ -5,7 +5,8 @@ the access log, the in-app log sink and the log pull then never hold it, and the
 it out of every Referer. A path parameter is taken to hold a secret when it is named token, code, secret, claim,
 key or version (a profile photo's, which opens the photo), or ends in one of those words after an underscore
 (reset_token, claim_code); a name ending in _id is an identifier. The few named so that hold no secret are listed
-in NOT_SECRET with the reason. This walks the routes the app really serves, so a new route with a secret in its path fails here until it is masked or listed.
+in NOT_SECRET with the reason. This walks the routes the app really serves, so a new route with a secret in its path
+fails here until it is masked or listed.
 An anonymous link route is also recorded under its link's channel, not the web app's.
 """
 import re
