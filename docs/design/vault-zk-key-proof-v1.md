@@ -249,8 +249,8 @@ dek_check = HMAC-SHA256(k_check, "dockvault-zk-dek-check-v1" || 0x00 || kc_ctx) 
 
 A MAC under a 256-bit key over public data: useless offline. A member whose DEK does not reproduce it holds the
 wrong key: a bad share, a wrap substituted by a key-holding manager, or a database edit. 0.33.2 writes the key
-check at create, rotation and setup; the member-side check that reads it comes in a later release, and rows are
-immutable, so a row written by 0.33.2 is complete when that release reads it.
+check at create, rotation and setup; from 0.34.0 the member's browser reads it on the write path (§11.1), and rows
+are immutable, so a row written by 0.33.2 is complete when 0.34.0 reads it.
 
 A hierarchical vault needs no key check: all members read the same team DEK wrap. A member who opens the team
 private key of the current epoch can instead compare its public point with the vault's team public key
@@ -280,7 +280,8 @@ the key check (direct) or their team key against the team public key (hierarchic
 key I now hold was introduced by someone who held the one before". The server cannot forge it, so it can show a
 database writer who rotated a vault by writing new wraps to members' public keys. An absent tag on a row that
 should have one is not a pass. 0.33.2 writes the tag on every proven rotation (the server refuses a proven
-rotation without one, except an owner reset); the member-side verification comes in a later release.
+rotation without one, except an owner reset); from 0.34.0 the member's browser verifies the current epoch's tag
+when a vault is opened (§11.2).
 
 ### 3.7 Creation is covered too
 
@@ -901,8 +902,13 @@ envelope, so a rollback lifts the hold.
 ## 14. Hybrid keys (designed, not yet built)
 
 Status: **design only**, amended on 2026-12-22 for the release that ships post-quantum key wraps
-(`docs/design/vault-zk-hybrid-wrap-v3.md`). Nothing here is in §5.2's table of operations yet; the release
-that builds it adds the operation there, in the code and in the frozen vectors together.
+(`docs/design/vault-zk-hybrid-wrap-v3.md`). Operations `0x07` (14.1), `0x08` (14.3) and `0x09` (14.4) are
+not in §5.2's list of operations yet: the release that builds them adds them there, in the code's list of
+operations and in their frozen vectors together.
+
+Every request this section names refuses a temporary credential before the rate budget is charged, as
+setting up a key check and the owner reset do (§5.1): each one changes which keys others seal to, or what
+counts toward retirement.
 
 ### 14.1 A new operation for registering a hybrid key
 
@@ -931,21 +937,210 @@ h_new  SHA-384 of the component's 1,665-byte public key (48 bytes)
 
 `L`, `cid`, `nonce`, `uid`, `h_id` and `h_body` are as in §5.2. There is no vault, mode or epoch. Roles:
 identity only (`mac_current` and `mac_new` are `-`): the new key's possession is the v3 design's proof,
-and the identity MAC binds that proof's request body through `h_body`. The server checks both in one
-transaction, after the challenge row's own checks and the identity MAC first (v3 design, section 5.4,
-step 4); either failing leaves the component `pending-pop`.
+and the identity MAC binds that proof's request body through `h_body`, the SHA-256 of the stored
+envelope that holds the seed included.
+
+The body of the proof of possession is compact JSON, with these keys in this order and no others, under
+the rules of 14.3 for keys:
+
+```
+{"component_id":<uuid>,"challenge_id":<uuid>,"answer":<base64 of 48 bytes>,
+ "envelope_sha256":<64 lowercase hex>}
+```
+
+The challenge row lives in a table keyed by account, not in `zk_key_proof_challenges`, which is keyed by
+vault. One row holds both challenges, the sealed one and the one-time key, so it is consumed once for
+both: it is captured, deleted and the deletion committed before either proof is checked, as §6.1 rule 3
+consumes a key-proof challenge. A refused request for a component that does not exist, is another
+person's or is not `pending-pop` leaves the row as it was and gets one refusal for all three. Then, in
+one transaction under the account row lock, the server checks the identity MAC first, then the answer and
+the envelope hash (v3 design, section 5.4, step 4); any of them failing leaves the component
+`pending-pop`.
 
 ### 14.2 The lineage tag over an epoch wrapped only in version 3
 
 When a vault's classical wraps are retired (v3 design, section 16), its rotation to the new epoch writes
 no version-2 team data-key wrap. For a hierarchical rotation whose epoch *p* + 1 has no version-2 team
 data-key wrap, the last field of §3.6's `msg` is SHA-256 of the whole `0x0213` wrap of epoch *p* + 1, as
-stored in `key_wraps.blob` (header first), instead of the base64-decoded version-2 wrap. Everything else
-in `msg` is unchanged; the team public key at *p* + 1 stays the classical `wrap` component of that
+stored in `key_wraps.blob` (header first), instead of the base64-decoded version-2 wrap. The bytes hashed
+are the wrap itself: what the API carries as base64, decoded, as §3.6 does for the version-2 wrap.
+Everything else in `msg` is unchanged; the team public key at *p* + 1 stays the classical `wrap` component of that
 generation, the vault's key-proof verifier.
+
+The row is the `0x0213` row of epoch *p* + 1 sealed to the hybrid `wrap` component of the team generation
+that `msg` already names (the team epoch at *p* + 1). That generation and the suite pick exactly one
+row, so the tag needs no row id. The row is deleted only with its epoch.
 
 Which wrap the tag binds is decided by the epoch, never by the request: a verifier reads whether epoch
 *p* + 1 has a version-2 team data-key wrap and, if not, binds the `0x0213` row. A tag computed over a
 version-2 wrap for an epoch that has none does not verify, and is treated as a tag that does not check out
 (§11.2). A direct vault's tag is unchanged: it binds the verifier point and the key check of *p* + 1,
 which a version-3-only rotation writes as before.
+
+The tag is checked only at the vault's current epoch, when a member first loads it (§11.2), as today.
+After retirement no epoch has a version-2 team data-key wrap any more, so the tag of an earlier epoch,
+read later through `/keys?key_version=p`, would be held to a back-filled row it never bound. It is not
+checked there.
+
+### 14.3 Account statements: operation `0x08`
+
+An account statement is scoped to the account, not to a vault. Seven statements change what counts, and
+one of them stores a value:
+
+- the kit acknowledgement: a recovery kit that holds a hybrid seed was saved and read back
+  (`docs/design/vault-private-key-envelope-v2.md`, section 10), which retirement and the creation of a
+  version-3-only vault depend on;
+- the early choice to use only the web app, which moves a person's envelope before the 30 days
+  (`docs/design/vault-pq-rewrap.md`, section 4);
+- a verification report, and a failure report: that version-3 rows sealed to the reporter's own
+  component, or team data-key rows of a generation the reporter holds, did or did not open to the right
+  key (v3 design, section 10.1). The reporter need not manage the vault, so the challenge route of §5.1
+  and a direct epoch's sealed proof key (§5.6) may not be open to them;
+- a manager's close of one reporter's failure report on a `0x0213` team data-key row (`failure-closed`),
+  made on the manager's own passing check of the row (v3 design, section 10.1);
+- a link token's version-3 wrap (`link-wrap`), the one statement that stores a value: the wrap, written
+  by the link's owner and sealed to their own `active` component; nobody else may write it;
+- the report that a link token's wrap opened to the right token (`verified-link`).
+
+A session without the identity key must not be able to make any of them. Each is an account statement and
+carries the identity proof under its own operation:
+
+```
+op     0x08 account_statement
+```
+
+```
+T = SHA-256( L 0x00 op 0x00 cid 0x00 nonce 0x00 uid 0x00 h_id 0x00 h_body )
+```
+
+Every field is as in §5.2, and as wide. The transcript has no vault, mode, epoch, component or new key:
+the statement is the request body, and `h_body` binds it byte for byte. The kit acknowledgement names the
+ids of the components whose secrets the kit holds; the early choice names only itself; a verification
+report names the vault id and, for each row it reports, the row's id, its epoch and the SHA-256 of its
+wrap, so a report cannot be reused after a row is replaced. Roles: identity only. The server accepts a
+verification or failure report under this operation only for rows sealed to the caller's own `active`
+component (for a name-index row, while the caller has an active name-index row), and for `0x0213` team
+data-key rows of a generation at which the caller holds an active team private-key row. A report writes
+no key; it only counts toward verification, under the second-holder rule of v3 design section 10.1. The
+`wrap_sha256` a report gives is of the bytes the reporter read back from the server in a later request,
+never of what their browser still holds from writing the row; the server compares it with the stored row.
+A failure report is bounded, lapses, and is settled or closed as v3 design section 10.1 says. It records the
+reporter's holding of the row's key when it is made, the id of their key row at the row's epoch or
+generation (or name-index version) and the id of their component, and stands only while that same holding
+is active: a report made before a removal stays lapsed once the person is added again. Every row a
+report or a close names must be a row of the vault the statement names; any other row, a row of another
+vault included, is no such row and refuses the whole statement.
+
+The bodies are compact JSON, with the keys in this order and no others; an extra or repeated key, an
+empty list or a repeated id is refused as malformed:
+
+```
+kit acknowledgement  {"statement":"kit-acknowledged","component_ids":[<uuid>, ...]}
+early choice         {"statement":"web-only"}
+verification report  {"statement":"verified","vault_id":<uuid>,
+                      "rows":[{"row_id":<uuid>,"epoch":<int>,"wrap_sha256":<64 lowercase hex>}, ...]}
+failure report       {"statement":"failed","vault_id":<uuid>,
+                      "rows":[{"row_id":<uuid>,"epoch":<int>,"wrap_sha256":<64 lowercase hex>}, ...]}
+failure close        {"statement":"failure-closed","vault_id":<uuid>,"reporter_id":<uuid>,
+                      "rows":[{"row_id":<uuid>,"epoch":<int>,"wrap_sha256":<64 lowercase hex>}, ...]}
+link token wrap      {"statement":"link-wrap","link_id":<uuid>,"link_kind":"share"|"note"|"upload",
+                      "blob":<base64>}
+link token report    {"statement":"verified-link","link_id":<uuid>,"wrap_sha256":<64 lowercase hex>}
+```
+
+A `link-wrap` is accepted only from the link's owner and only sealed to the owner's own `active`
+component; its link and kind must match a link that person owns. A failure report has the row binding and
+the rules for who may report of a verification report.
+
+A close is accepted only from a person who may manage the vault's keys and holds the row's generation,
+only for `0x0213` team data-key rows, and only while the reporter it names has a failure report on each
+row, open or recorded, that has not lapsed, and who does not manage the vault's keys (such a reporter writes
+the row again instead); its `wrap_sha256` is of the bytes the manager read back, as for a report. Whether the
+reporter manages the vault's keys is read when the close is asked for, never from the time of the report: a
+reporter who no longer manages them is closed like any other. A team
+private-key, direct or name-index row is its recipient's alone and takes no close.
+
+The kit acknowledgement names only the caller's own `active` components. A row reported must also be
+served (v3 design, section 3.3); a row with an open failure report is served and may be reported by
+another holder. For a team row, while the reporter's own version-2 row of its generation still
+keeps its version-2 value, the generation's classical component must match the key that row opens to
+(v3 design, section 3.2).
+
+A report or a close that the server takes answers `accepted`; a failure report that is only recorded
+answers why: `row-verified` (the row counts now) or `failure-recorded-no-effect` (the row keeps no
+version-2 form). The refusals of a report or a close, each refusing the whole statement and changing
+nothing:
+
+| Answer | When |
+|---|---|
+| `malformed` | the body is not one of the forms above |
+| `no-such-row` | a row is not a row of the vault the statement names |
+| `row-changed` | a row's epoch or the SHA-256 of its stored wrap differs from the statement's |
+| `not-reportable` | the caller may not report the row (above), or, for a close, does not hold its key |
+| `classical-key-not-confirmed` | a team row's generation has a classical component that is not its key |
+| `failure-report-open-on-row` | a verification report names a row with an open failure report |
+| `failure-report-open` | the caller already has a failure report on the row, open or recorded, not lapsed |
+| `failure-report-closed` | the caller's report on the row was closed, and the row still holds those bytes |
+| `failure-report-limit` | the reports would pass the caller's limit, in the vault or overall |
+| `not-a-manager` | a close from a person who may not manage the vault's keys |
+| `recipient-decides` | a close of a row that is not a `0x0213` team data-key row |
+| `no-open-failure-report` | a close names a reporter with no failure report on the row, or a lapsed one |
+| `reporter-manages` | a close names a reporter who manages the vault's keys |
+
+The challenge is account-scoped, from the same account-keyed table as operation `0x07`, issued for
+operation `0x08`: a server one-time P-384 key and a 32-byte nonce, with no sealed challenge, the same
+lifetime and the same rate budget. It is consumed as in 14.1. The operation is in the transcript and in
+the challenge row, so a proof made for one operation never passes for the other.
+
+### 14.4 Wrap writes: operation `0x09`
+
+Four requests write wraps of a vault, and so change what counts toward its retirement or what a member
+can open (v3 design, sections 3.2 and 10.1). Only a manager who holds the keys concerned makes them:
+
+- a version-3 wrap of an earlier epoch or generation (back-fill);
+- the hybrid components and wraps of an earlier team generation (generation back-fill);
+- a re-grant to a member's new component after the vault is protected;
+- the earlier-files grant made with a share after protection (`docs/design/vault-pq-rewrap.md`, section
+  7.2).
+
+Each carries this protocol's proof under its own operation:
+
+```
+op     0x09 wrap_write
+```
+
+The transcript is §5.2's, field for field, with this operation byte. Roles: those of `share` (§5.4),
+identity and current-key, against the vault's current verifier, with the state pin of §6.1. Its `h_body`
+is the SHA-256 of the exact request body, which holds the rows written, so a proof authorizes exactly
+those rows and no others. It never carries a verification report: a report offered under this operation
+is refused, whoever makes it.
+
+The bodies are compact JSON, with the keys in this order and no others:
+
+```
+back-fill, generation back-fill, re-grant
+  {"vault_id":<uuid>,
+   "components":[{"generation":<int>,"kind":"hybrid"|"classical","public_key":<base64>}, ...],
+   "rows":[{"row_id","kind","epoch","recipient_id","component","blob"}, ...]}
+earlier-files grant (vaults that are not in Team mode)
+  {"vault_id":<uuid>,"grant":{"recipient_id":<uuid>,"epochs":[<int>, ...]},"rows":[...]}
+```
+
+A classical `public_key` is the 97-byte uncompressed P-384 point; `blob` is base64. A row's `kind` is one
+of `direct`, `team`, `teampriv` and `index`. Its `component` is a team generation number for a `team` row
+(the hybrid `wrap` component of that generation) and a component UUID for any other kind. A new generation
+gets exactly one hybrid and one classical component in the same write, or none; for the current generation
+the classical key must equal the vault's team public key. A vault not in Team mode takes no components and
+only `direct` and `index` rows; a vault in Team mode takes `team`, `teampriv` and `index` rows. An `index`
+row is stored only when the writer holds the name-index key (an active name-index row of their own) and
+the recipient has an active name-index row. An earlier-files grant writes one row per epoch when the
+person has an `active` component, and none when they are pending. A `team` row of an epoch that lost its
+version-2 wrap while its generation keeps its version-2 value is refused (`epoch-lost-its-version-2-wrap`, v3
+design, section 10.1); an epoch born version-3 only is not such an epoch.
+
+The challenge is the one of §5.1, requested with the operation `wrap_write`, under the same checks as
+`share`: the caller manages the vault and holds its current key. A challenge is bound to the operation it
+was issued for, so a challenge issued for `share` never serves a wrap write, nor the reverse; a distinct
+operation keeps the two apart even though their roles are the same.
+
+Every verification report, a manager's included, is an account statement (14.3), not a wrap write.

@@ -2553,6 +2553,277 @@
       ],
       "answer": "WRAP_INVALID",
       "step": "plaintext"
+    },
+    {
+      "name": "a back-filled team data-key wrap read with the current generation's team key",
+      "case": "team data key of an older generation, back-filled",
+      "edit": {
+        "key": "team"
+      },
+      "answer": "WRAP_FAILED",
+      "step": "open"
+    },
+    {
+      "name": "a back-filled team data-key wrap read as the current generation's",
+      "case": "team data key of an older generation, back-filled",
+      "edit": {
+        "context": {
+          "recipient_generation": 3
+        },
+        "key": "team"
+      },
+      "answer": "WRAP_FAILED",
+      "step": "open"
+    },
+    {
+      "name": "an older epoch sealed to the current team key",
+      "case": "team data key of an older generation, back-filled",
+      "edit": {
+        "wire": [
+          {
+            "op": "truncate",
+            "to": 0
+          },
+          {
+            "op": "append",
+            "hex": "44565a3203020213a45eefbf207f127bb288e1d77af6ccb9f218345f66e9c2a7"
+          },
+          {
+            "op": "append",
+            "hex": "f17f25bdf1d975c9dc5ecd13d7c9d4538ba068452ed4af5466964968b5446013"
+          },
+          {
+            "op": "append",
+            "hex": "5b7c4ca645729409db32f38da53d3dc9af42ea30ac91194bc8cec58443fc4734"
+          },
+          {
+            "op": "append",
+            "hex": "a96cab7354e0691e4fb8ba3b8c6e47aa3adbecd8f7dfcdbab2a44bda4384732c"
+          },
+          {
+            "op": "append",
+            "hex": "f7e00ee72a8f8325e18f66c55f75a4e5f2cec8fb6333de8e154042aa2359eae6"
+          },
+          {
+            "op": "append",
+            "hex": "786d5ff7e9b8e71bd61ba2f2c5f458f0dedbc7e5ce3021cff273efa9d39c62f7"
+          },
+          {
+            "op": "append",
+            "hex": "e1ea8664f5fdcdad97ab7d1aae14483496e3a1edd132aa7b7c7e605147b827b5"
+          },
+          {
+            "op": "append",
+            "hex": "caf5ca671bbdf1d049dec2a6da136ddc88e688bfd60fbc2d2a288041526a0a1c"
+          },
+          {
+            "op": "append",
+            "hex": "03ab0f4afbfd7c0420020026efe2722d37e2800eb8c1e37dbe0da6793f5069a4"
+          },
+          {
+            "op": "append",
+            "hex": "31b4b58d5842b5a9d05315dd2ad65bdec3e693c88e0b45c78ad90759b91486e3"
+          },
+          {
+            "op": "append",
+            "hex": "81b3d607d539d094e5500f990deffca4d5d65529019dd16fc15fe54457e16ab5"
+          },
+          {
+            "op": "append",
+            "hex": "74cbea168776bc43cd18caa378d3d95129c882448ff50d04827e8d8697dc90c4"
+          },
+          {
+            "op": "append",
+            "hex": "57397d09a7e7a5775edc7e1463c6b8f7df49ee29a7cd2f02093ad603ecd024d3"
+          },
+          {
+            "op": "append",
+            "hex": "c98b018e6da522dcb988dc987f0a926b19c22f4e8ab08ca9949ff22816d883e4"
+          },
+          {
+            "op": "append",
+            "hex": "2b3b92e6c9cb734df2702b7ad35441137c9c813bd194ab87c59233110cc02e08"
+          },
+          {
+            "op": "append",
+            "hex": "01304424f7de391f6e63442f27886019833844d0455910c120e654e903525b86"
+          },
+          {
+            "op": "append",
+            "hex": "e62cd47a9ff1094bd1d8af4f221908d8de55b80a6be7c4029481c9cdf9166ec0"
+          },
+          {
+            "op": "append",
+            "hex": "0500350412e1ea6a1d0daafb7a71f1bc26982bf51c682ce51b0e3520fd45930e"
+          },
+          {
+            "op": "append",
+            "hex": "36600b7792a8a5f6725cfee9ea82dadb3431ea703af4e8f317bd199017a3efad"
+          },
+          {
+            "op": "append",
+            "hex": "c822c0f1259bde81a3fe9e14ce597ab189e67f0da962fe1ae0b96fec8e4878b3"
+          },
+          {
+            "op": "append",
+            "hex": "ec53fad268aa8b5c9cf4556ff1cd4aa3595a2442ffa7bb41e6dfa7428c2e1d95"
+          },
+          {
+            "op": "append",
+            "hex": "b77cde1cbb99e5e506b343c33decba3293ea4af16d24cfe553642b8024f7c1dc"
+          },
+          {
+            "op": "append",
+            "hex": "9b3cc37c71ae1576c941a5b1810704933387315404362d33adb171ae262d1d61"
+          },
+          {
+            "op": "append",
+            "hex": "f14beb84d709655b70d5015986ff2e203f3f4a78180e4a903116f6bcb27c9143"
+          },
+          {
+            "op": "append",
+            "hex": "cbe4cd694a57e7db8c3c9a864ff25d5c13ac1ec1791f69aa868006d302f98990"
+          },
+          {
+            "op": "append",
+            "hex": "da6925ae23c0acac437071d788112de08250ac9e271408f285e13a531c3fc4fa"
+          },
+          {
+            "op": "append",
+            "hex": "0db1f6d99ae26f56648a079acacd34670850532b86eb66a8f9250f0ee62f667e"
+          },
+          {
+            "op": "append",
+            "hex": "05997cf80255e1f68a646b8d487d5fb45648cb65e9d81f5156b68a59b20a07b0"
+          },
+          {
+            "op": "append",
+            "hex": "9e45448da3b446461168c20084456b3d94908483242df37e1afbfdef7050e9d3"
+          },
+          {
+            "op": "append",
+            "hex": "ff66550380ee4d8a90fc9815902da69f66effcb9be1232643befeb78c0c84a07"
+          },
+          {
+            "op": "append",
+            "hex": "ac15aecbe564555cded358c5ec82677ed693721806534022058e057170ff4754"
+          },
+          {
+            "op": "append",
+            "hex": "726cc75b3a2c6f656e352d112e138c549d8b4d01083d0e3643d4e83c0432a16d"
+          },
+          {
+            "op": "append",
+            "hex": "6cbb5ff5f9c1f9252a605b374049b20cb0ec12e4366a9e4207cce20589b7d2ff"
+          },
+          {
+            "op": "append",
+            "hex": "cb4c30506e774b1b485f42a0bd446d862bd8156e6375cf292188d202cdda3583"
+          },
+          {
+            "op": "append",
+            "hex": "c22300d70323b7915b62f3bb05e9ab3b4500f92d86b06fb242a8918c77884f7c"
+          },
+          {
+            "op": "append",
+            "hex": "2633d6f89cd266c45f778f1747971cc9b1f7414fd7ced62ac6e84f878a417962"
+          },
+          {
+            "op": "append",
+            "hex": "8c30f104457d4343f8ac0b7f2f26fd2dbd5dbfdfde1dc51a8e4ee20e63d9ab8d"
+          },
+          {
+            "op": "append",
+            "hex": "d04172f5f547052d31917322765ee0ffab0269a2b2252ef263b4e91afea2e23c"
+          },
+          {
+            "op": "append",
+            "hex": "1ec41a157de4a2dd311ceaab67ea1caae76545ae613e589fbe2da7e2af628742"
+          },
+          {
+            "op": "append",
+            "hex": "4fc20a581ae12fc49fcb252fad77d7797aa07d5f14e33609381a1cebb90362a6"
+          },
+          {
+            "op": "append",
+            "hex": "742332b3b69adeb9fe0a8315f2e8f16b63c2c7dab9dea2092ac53181fe0e4106"
+          },
+          {
+            "op": "append",
+            "hex": "1e4f4e79b52e0b020a418340da4075430610ffeb40c570280519ca67337db9be"
+          },
+          {
+            "op": "append",
+            "hex": "f0a2c572b9773b1e1d7cdbc5a0d64418040551d6a21ecb0338e1f132bd4f0e79"
+          },
+          {
+            "op": "append",
+            "hex": "55d6e421c7eb7ed78a7c2a0c4a7ecb91b97e33c3f0e7afefe390a38f03f1fabc"
+          },
+          {
+            "op": "append",
+            "hex": "a6e512a91b47759364c7d68181c314e6d09028ab31a2abd65a134744d583a09d"
+          },
+          {
+            "op": "append",
+            "hex": "718bc7a85441b51febf4a6e7a5a76b9ebfc1556b3f8f400eaa5db88d8a04d269"
+          },
+          {
+            "op": "append",
+            "hex": "2a48215b02aab5605b58ddc14cfee9de3ac953d4c70ca3390d65812384424c87"
+          },
+          {
+            "op": "append",
+            "hex": "0c759d2fdeb728ee58c7047804a383534f9ba8020d2d34f29881a06e2c576b39"
+          },
+          {
+            "op": "append",
+            "hex": "94fd84f0b4591135611d3f22f91a78fce7e3825c92b2f273d98228dff8561e10"
+          },
+          {
+            "op": "append",
+            "hex": "f37e83ea62c7922e04337b9d05f01c81cebeec4870f6d6076c5770c1c1546bf9"
+          },
+          {
+            "op": "append",
+            "hex": "2234b2507d0874f40a93d5754094f189cd043520116bde56026134cf3098113f"
+          },
+          {
+            "op": "append",
+            "hex": "4eaa0a9ea0074cad44dcee650c8f27bec104b2949353fa73d64267be0451d604"
+          },
+          {
+            "op": "append",
+            "hex": "6000e043cf579decd40e66b9d18dd279d797f6f46c2ebb9bd45b9bb4eda837d0"
+          },
+          {
+            "op": "append",
+            "hex": "40ce5fded7b83a11dd893f2d289c3000b46eb7ecbd43c9eb66"
+          }
+        ]
+      },
+      "answer": "WRAP_FAILED",
+      "step": "open"
+    },
+    {
+      "name": "a back-filled list checked against the current generation's hybrid team key",
+      "case": "team private key of an older generation, back-filled",
+      "edit": {
+        "team_key": "team"
+      },
+      "answer": "WRAP_FAILED",
+      "step": "plaintext"
+    },
+    {
+      "name": "a back-filled list read as the current generation's",
+      "case": "team private key of an older generation, back-filled",
+      "edit": {
+        "context": {
+          "epoch": 3
+        }
+      },
+      "answer": "WRAP_FAILED",
+      "step": "open"
     }
   ]
 }

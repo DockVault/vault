@@ -6,11 +6,11 @@
   "vectors": [
     {
       "path": "hybrid-wrap-v3.json",
-      "sha256": "1b0b4f70f2db447d528a88f17f028bcdc7655c9f37c4d164212f1e579d130ebe"
+      "sha256": "1a5f6f4eb2780ad519fffc83518e65aeb0bf25b1b3d9b9b26e6a1028d054aec4"
     },
     {
       "path": "hybrid-wrap-v3-refusals.json",
-      "sha256": "c2ac437adf3576e49edbbe9cb4188ebf9d124c70418bac11a9e0b091082280fc"
+      "sha256": "b10e0190fff7cf2013e9aace2a8039817193849e3f3021ba084a846eb37910f4"
     }
   ]
 }

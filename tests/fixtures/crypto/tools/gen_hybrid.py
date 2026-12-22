@@ -19,6 +19,14 @@ does not take as an input. So the KEM output of a sealed refusal is made here: t
 case it reads (from that case's committed wrap), and the P-384 point of a one-time key derived from the refusal's
 name. The shared secret, so the AEAD key and nonce, differ from the case's, and the reference derives every
 byte of the wrap from that KEM output, as a writer whose encapsulation gave it would.
+
+The generation back-fill of a hierarchical vault: the vault of the cases is at team generation 3 (the team key),
+and generation 2, which an older epoch belongs to, gets its own hybrid team key later, from its own named seed,
+beside its classical team key. Two cases: the team private-key list of generation 2 sealed to a member who holds
+it, and the team data key of an epoch of generation 2 sealed to generation 2's hybrid team key, which the seed in
+that list opens. Their refusals read them with the other generation's key or context, or read a wrap of the same
+epoch sealed to generation 3's key. Each of these wraps is kept while it is still a seal of its plaintext under its
+context; one that is not is sealed again with the library.
 """
 import base64
 import hashlib
@@ -30,6 +38,21 @@ from cryptography.hazmat.primitives import serialization
 FIXTURE = "hybrid-wrap-v3"
 CASES, REFUSALS = "hybrid-wrap-v3.json", "hybrid-wrap-v3-refusals.json"
 TEAM = "team"
+
+# The generation back-fill: generation 2 of the vault and an epoch of it; generation 3 is the current one.
+OLDER_TEAM, OLDER_CLASSICAL = "team generation 2", "team classical generation 2"
+OLDER_GENERATION, OLDER_EPOCH, CURRENT_GENERATION = 2, 5, 3
+BACKFILL_LIST = "team private key of an older generation, back-filled"
+BACKFILL_TEAM = "team data key of an older generation, back-filled"
+BACKFILL_CASES = (BACKFILL_LIST, BACKFILL_TEAM)
+SEALED_TO_CURRENT = "an older epoch sealed to the current team key"
+BACKFILL_REFUSALS = (
+    "a back-filled team data-key wrap read with the current generation's team key",
+    "a back-filled team data-key wrap read as the current generation's",
+    SEALED_TO_CURRENT,
+    "a back-filled list checked against the current generation's hybrid team key",
+    "a back-filled list read as the current generation's",
+)
 
 DESCRIPTION = [
     "Version-3 hybrid key wraps (body A: HPKE base mode, KEM MLKEM1024-P384, HKDF-SHA384,",
@@ -92,9 +115,114 @@ def fill(case: dict, key: ref.HybridKey, blob: bytes):
     case["wrap"] = io.hexval(blob)
 
 
+def classical_entry(name: str) -> dict:
+    scalar = ref.named_p384_scalar(name)
+    return {"name": name, "p384_scalar": io.hexval(scalar),
+            "public_key": io.hexval(ref.p384_point(ref.p384_private(scalar).public_key()))}
+
+
+def kept_or_sealed(kind: str, key: ref.HybridKey, ctx: ref.Context, plaintext: bytes, old) -> bytes:
+    """A wrap made before (``old``) while it is still the seal of ``plaintext`` to ``key`` under ``ctx``, else a
+    new seal by the library."""
+    if old is not None:
+        enc = old[ref.HEADER_BYTES:ref.HEADER_BYTES + ref.ENC_BYTES]
+        if ref.derive(kind, key, ctx, plaintext, enc)["wrap"] == old:
+            return old
+    return ref.seal(kind, key.public_key, ctx, plaintext)
+
+
+def wire_of(edit: dict) -> bytes:
+    """The wrap that the wire ops of ``io.append_ops`` put in place of a case's."""
+    ops = edit["wire"]
+    assert ops[0] == {"op": "truncate", "to": 0} and all(op["op"] == "append" for op in ops[1:])
+    return b"".join(bytes.fromhex(op["hex"]) for op in ops[1:])
+
+
+def backfill(vec: dict, keys: dict, kept_cases: dict, kept_refusals: dict) -> list:
+    """The generation back-fill: generation 2's keys, its two cases and their refusals. Adds the keys and the cases
+    to ``vec`` and gives the refusals."""
+    by_name = {c["name"]: c for c in vec["cases"]}
+    current_list = by_name["team private key, with the classical key"]
+    vault, member = current_list["context"]["subject_id"], current_list["context"]["recipient_id"]
+    vec["keys"].append(seeded_key(OLDER_TEAM))
+    vec["classical_keys"].append(classical_entry(OLDER_CLASSICAL))
+    older = ref.HybridKey.from_seed(ref.named_hybrid_seed(OLDER_TEAM))
+    keys[OLDER_TEAM] = older
+
+    def make(name, kind, recipient_key, ctx, plaintext, extra):
+        wrap = ref.WRAPS[kind]
+        old = io.hexjoin(kept_cases[name]["wrap"]) if name in kept_cases else None
+        blob = kept_or_sealed(kind, keys[recipient_key], ctx, plaintext, old)
+        case = {"name": name, "kind": kind, "suite": f"0x{wrap.suite_id:04x}", "purpose": wrap.purpose,
+                "label": wrap.label, "recipient_key": recipient_key,
+                "context": {"subject_type": ctx.subject_type, "subject_id": ctx.subject_id,
+                            "recipient_type": ctx.recipient_type, "recipient_id": ctx.recipient_id,
+                            "recipient_key_suite": f"0x{ctx.recipient_key_suite:04x}",
+                            "recipient_generation": ctx.recipient_generation, "epoch": ctx.epoch},
+                **extra, "plaintext": io.hexval(plaintext)}
+        fill(case, keys[recipient_key], blob)
+        vec["cases"].append(case)
+        return case
+
+    records = [ref.KeyRecord(ref.KEY_SUITE_P384, OLDER_GENERATION, ref.p384_pkcs8(ref.named_p384_scalar(
+        OLDER_CLASSICAL))), ref.KeyRecord(ref.KEY_SUITE_HYBRID, OLDER_GENERATION, ref.named_hybrid_seed(OLDER_TEAM))]
+    list_ctx = ref.Context("vault", vault, "user", member, ref.KEY_SUITE_HYBRID,
+                           current_list["context"]["recipient_generation"], OLDER_GENERATION)
+    make(BACKFILL_LIST, "teampriv", "member", list_ctx, ref.encode_records(records), {
+        "records": [{"key_suite_id": f"0x{r.key_suite_id:04x}", "generation": r.generation,
+                     "secret": io.hexval(r.secret)} for r in records],
+        "classical_key": OLDER_CLASSICAL, "team_key": OLDER_TEAM})
+    data_key = hashlib.shake_256(b"dockvault test-only hybrid-wrap-v3 data key of epoch %d" % OLDER_EPOCH).digest(32)
+    team_ctx = ref.Context("vault", vault, "team", vault, ref.KEY_SUITE_HYBRID, OLDER_GENERATION, OLDER_EPOCH)
+    make(BACKFILL_TEAM, "team", OLDER_TEAM, team_ctx, data_key, {})
+
+    # The same epoch's data key sealed to the current generation's team key, under the context a writer that
+    # chose that key would bind: what a reader of generation 2 is handed in place of the back-filled wrap.
+    current_ctx = ref.Context("vault", vault, "team", vault, ref.KEY_SUITE_HYBRID, CURRENT_GENERATION, OLDER_EPOCH)
+    old = wire_of(kept_refusals[SEALED_TO_CURRENT]["edit"]) if SEALED_TO_CURRENT in kept_refusals else None
+    to_current = kept_or_sealed("team", keys[TEAM], current_ctx, data_key, old)
+
+    refusals = [
+        {"name": BACKFILL_REFUSALS[0], "case": BACKFILL_TEAM, "edit": {"key": TEAM},
+         "answer": ref.WRAP_FAILED, "step": "open"},
+        {"name": BACKFILL_REFUSALS[1], "case": BACKFILL_TEAM,
+         "edit": {"context": {"recipient_generation": CURRENT_GENERATION}, "key": TEAM},
+         "answer": ref.WRAP_FAILED, "step": "open"},
+        {"name": SEALED_TO_CURRENT, "case": BACKFILL_TEAM, "edit": {"wire": io.append_ops(to_current)},
+         "answer": ref.WRAP_FAILED, "step": "open"},
+        {"name": BACKFILL_REFUSALS[3], "case": BACKFILL_LIST, "edit": {"team_key": TEAM},
+         "answer": ref.WRAP_FAILED, "step": "plaintext"},
+        {"name": BACKFILL_REFUSALS[4], "case": BACKFILL_LIST, "edit": {"context": {"epoch": CURRENT_GENERATION}},
+         "answer": ref.WRAP_FAILED, "step": "open"},
+    ]
+    # Each answer is the reference's.
+    classical = {k["name"]: io.hexjoin(k["public_key"]) for k in vec["classical_keys"]}
+    for r in refusals:
+        case, edit = {c["name"]: c for c in vec["cases"]}[r["case"]], r["edit"]
+        blob = wire_of(edit) if "wire" in edit else io.hexjoin(case["wrap"])
+        ctx = context_of({"context": {**case["context"], **edit.get("context", {})}})
+        team = edit.get("team_key", case.get("team_key"))
+        try:
+            ref.open_wrap(case["kind"], int(case["suite"], 16), blob, ctx, keys[edit.get("key", case["recipient_key"])],
+                          classical_public_key=classical.get(case.get("classical_key")),
+                          team_public_key=keys[team].public_key if team else None)
+        except ref.Refused as refused:
+            assert (refused.answer, refused.step) == (r["answer"], r["step"]), r["name"]
+        else:
+            raise AssertionError(r["name"])
+    return refusals
+
+
 def generate(target):
     source = io.CRYPTO / FIXTURE
     vec, refu = io.load(source / CASES), io.load(source / REFUSALS)
+    # The generation back-fill is made again at the end, from what a run before made of it.
+    kept_cases = {c["name"]: c for c in vec["cases"] if c["name"] in BACKFILL_CASES}
+    kept_refusals = {r["name"]: r for r in refu["cases"] if r["name"] in BACKFILL_REFUSALS}
+    vec["cases"] = [c for c in vec["cases"] if c["name"] not in BACKFILL_CASES]
+    vec["keys"] = [k for k in vec["keys"] if k["name"] != OLDER_TEAM]
+    vec["classical_keys"] = [k for k in vec["classical_keys"] if k["name"] != OLDER_CLASSICAL]
+    refu["cases"] = [r for r in refu["cases"] if r["name"] not in BACKFILL_REFUSALS]
     by_name = {c["name"]: c for c in vec["cases"]}
     # The team key is made from its seed; the other keys stay as their halves.
     vec["keys"] = [seeded_key(TEAM) if k["name"] == TEAM else k for k in vec["keys"]]
@@ -243,7 +371,7 @@ def generate(target):
         derived = ref.derive(case["kind"], keys[case["recipient_key"]], context_of(case), io.hexjoin(r["plaintext"]),
                              enc)
         r["wrap"] = io.hexval(derived["wrap"])
-    refu["cases"] = out
+    refu["cases"] = out + backfill(vec, keys, kept_cases, kept_refusals)
     refu["description"] = list(REFUSALS_DESCRIPTION)
 
     io.dump(target / CASES, vec)

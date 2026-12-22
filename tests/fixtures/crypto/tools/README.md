@@ -10,9 +10,9 @@ with the committed one, byte for byte.
 - `gen_hybrid.py` makes `hybrid-wrap-v3/`: the team key from its 32-byte seed, the team private-key
   lists that hold that seed, the cases sealed to the team key, and every refusal that carries a wrap
   of its own, sealed to its case's key under its case's context. A case already made for its key is
-  kept. The library's encapsulation takes no randomness from its caller, so a sealed refusal's KEM
-  output is the ML-KEM ciphertext of its case's wrap and the point of a one-time P-384 key derived
-  from the refusal's name.
+  kept, and so are the back-fill cases of an older team generation and their refusals. The library's
+  encapsulation takes no randomness from its caller, so a sealed refusal's KEM output is the ML-KEM
+  ciphertext of its case's wrap and the point of a one-time P-384 key derived from the refusal's name.
 
       python tests/fixtures/crypto/tools/gen_hybrid.py
 
@@ -34,12 +34,25 @@ with the committed one, byte for byte.
 - `gen_pq_registration.py` makes `pq-registration-v1/` whole from fixed inputs: the proof of
   possession of a hybrid key and the identity proof of operation 0x07 for the same challenge, a
   direct wrap of an earlier epoch, the lineage tags over a version-3-only epoch and over one that
-  keeps its version-2 wrap, and the refusals of each check. A KEM output is the ML-KEM-1024
-  ciphertext of a fixed message, encapsulated by the reference as FIPS 203 does, and the point of a
-  fixed one-time P-384 key. It reads only the committed wraps of `hybrid-wrap-v3/`,
-  `direct-wrap-v2/` and `team-wrap-v2/` that the refusals carry.
+  keeps its version-2 wrap, the lineage tag of a version-3-only rotation into a new team generation,
+  the identity proofs of operations 0x08 (account statements) and 0x09 (wrap writes: the
+  generation back-fill with both team components, a re-grant, and the earlier-files grant of a
+  direct vault with its later re-grant), and the refusals of each check, with the store and count
+  decisions of the generation back-fill. Its later cases are a failure report, a report once no
+  version-2 value of the team key is left, a name-index row and its report, and a link token's wrap
+  and its report; its later refusals hold which stored rows count as verified, whether a generation's
+  components are confirmed, retirement's check of the rows, and the body of operation 0x07. A KEM
+  output is the ML-KEM-1024 ciphertext of a fixed message, encapsulated by the reference as FIPS 203
+  does, and the point of a fixed one-time P-384 key. It reads only the committed wraps and keys of
+  `hybrid-wrap-v3/`, `direct-wrap-v2/` and `team-wrap-v2/` that the cases and refusals carry.
 
       python tests/fixtures/crypto/tools/gen_pq_registration.py
+
+- `gen_fingerprint.py` makes `fingerprint-sha384-v1/` whole from the committed keys of
+  `pq-registration-v1/`: the component fingerprint of each hybrid key and of the person's P-384
+  identity key, the person fingerprint over the two, its shown form, and the refusals.
+
+      python tests/fixtures/crypto/tools/gen_fingerprint.py
 
 `fixture_io.py` holds what they share: reading and writing a file in the vectors' layout and pinning
 the manifest. The cases a generator does not make, it copies from the committed file. These are test

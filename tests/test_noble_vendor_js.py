@@ -44,7 +44,8 @@ WEB_BUNDLE = "static/js/vendor/noble/noble-pq.js"
 TEST_BUNDLE = "tests/js/vendor/noble-hybrid-test.js"
 OWN = ROOT / "tests" / "fixtures" / "crypto"
 OWN_SETS = ("hybrid_wrap_v3_keys", "hybrid_wrap_v3", "pq_registration_keys", "pq_registration_pop",
-            "pq_registration_pop_open_refusals")
+            "pq_registration_pop_open_refusals", "hybrid_wrap_v3_refusals", "fingerprint_components",
+            "fingerprint_persons", "fingerprint_refusals")
 ROUNDS = 6
 # What the served bundle must not contain: code built from text, code loaded at run time, or the page's own state.
 # Written in parts so that this file itself holds none of them.
@@ -145,12 +146,23 @@ def test_the_browsers_composition_reproduces_this_repositorys_own_vectors(seen):
     wraps = _own("hybrid-wrap-v3/hybrid-wrap-v3.json")
     registration = _own("pq-registration-v1/pq-registration-v1.json")
     refusals = _own("pq-registration-v1/pq-registration-v1-refusals.json")
+    wrap_refusals = _own("hybrid-wrap-v3/hybrid-wrap-v3-refusals.json")
+    fingerprints = _own("fingerprint-sha384-v1/fingerprint-sha384-v1.json")
+    back_filled = [r for r in wrap_refusals["cases"] if r["case"].endswith("back-filled")]
+    # The refusals made from the back-filled cases: read with another key, another context, other bytes, or checked
+    # against another team key.
+    assert len(back_filled) == 5 and {r["answer"] for r in back_filled} == {"WRAP_FAILED"}
+    assert {k for r in back_filled for k in r["edit"]} == {"key", "context", "wire", "team_key"}
     expected = {
         "hybrid_wrap_v3_keys": len(wraps["keys"]),
         "hybrid_wrap_v3": len(wraps["cases"]),
         "pq_registration_keys": len(registration["keys"]),
         "pq_registration_pop": len([c for c in registration["cases"] if c["kind"] == "pop"]),
         "pq_registration_pop_open_refusals": len([r for r in refusals["cases"] if r["kind"] == "pop-open"]),
+        "hybrid_wrap_v3_refusals": len(back_filled),
+        "fingerprint_components": len(fingerprints["components"]),
+        "fingerprint_persons": len(fingerprints["persons"]),
+        "fingerprint_refusals": len(fingerprints["refusals"]),
     }
     assert set(expected) == set(OWN_SETS)
     sets = seen["sets"]

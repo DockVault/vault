@@ -1,0 +1,1082 @@
+"""A model of the life of version-3 key-wrap rows, walked over every order of events.
+
+The rules about who may write, verify, report, close and retire are in ``tests/pq_registration_reference.py``,
+each a pure function. This module builds small vaults, lists every event that can happen to them, and lets the
+reference decide and apply each one: it never decides a rule itself. A walk then visits every state reachable from
+a starting vault, in every order of events, and checks in each state and on each step:
+
+* a row whose bytes are bad never counts while an honest person holds its key, and bad components are never
+  confirmed while an honest person holds their generation;
+* an open failure report always belongs to someone who still holds the row's key;
+* no step makes an epoch, a generation or a name-index version unreadable for an honest person who holds it before
+  and after the step, and no step by someone who does not manage the vault makes a row unserved;
+* once the vault is protected, a statement changes nothing but its record (a failure report raises the alert);
+* a name-index failure report holds up nobody but its recipient;
+* the vault is never stuck: the honest side can bring it to ``protected`` whatever the other side does, the other
+  side acting at most once between two honest moves (``stuck_states``, the honest side's attractor on the finite
+  graph of a complete walk); and a dishonest holder who does not manage the vault and is never removed holds back
+  only their own rows (``others_ready``), as does one who manages it and stays, once that right is taken away.
+
+The honest side is a managing operator who is honest and the honest holders; they verify what they checked and found
+good, report what they found bad, close only on a passing check, write only good bytes, and may remove a person,
+add them again, or delete a recipient's account; where a world allows it, take the dishonest person's right to manage
+the vault's keys away, or, once nothing uses an epoch that lost its version-2 wrap, retire old epochs (the files of
+that epoch and of every older one uploaded again or deleted, which the model does not hold). The other side is one
+dishonest person, who may make any statement with any answer and, when they manage the vault, write good or bad bytes
+and good or bad components; or, in the name-index worlds, recipients who report their own row and do nothing else.
+
+What it leaves out: the bytes and the cryptography (a wrap or a pair of components is good or bad, and an honest
+person's check tells which; a write's hybrid key is not parsed); proofs and challenges (every statement is made by
+its person, every write by its writer); the kit rule; the earlier-files grant and the re-grant after protection;
+team rotations other than the version-3-only rotation of retirement; switching one key row off and retiring a
+component (removal ends a holding in their place); an older image; the limit of failure reports. Rows are named by
+fixed ids, a write again keeps the row's id and gives new bytes, and a person added again gets new key row ids, so
+two states that differ only in old bytes, old ids or old component versions are the same state (``state_key``).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import time
+from collections import deque
+from dataclasses import dataclass, field, replace
+from typing import Callable, Optional
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+import hybrid_wrap_v3_reference as v3
+import pq_registration_reference as pr
+
+
+def uid(name: str) -> str:
+    """A fixed UUID from a name."""
+    raw = bytearray(hashlib.sha256(b"row life model " + name.encode()).digest()[:16])
+    raw[6] = (raw[6] & 0x0F) | 0x40
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    h = raw.hex()
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+
+
+MANAGER = uid("manager")          # the managing operator, honest
+HOLDER = uid("holder")            # an honest holder who does not manage the vault
+CHEAT = uid("dishonest holder")   # the dishonest person
+SILENT = uid("reporter who never acts again")
+LEAVER = uid("reporter who is removed")
+DELETED = uid("reporter whose account is deleted")
+NAMES = {MANAGER: "the manager", HOLDER: "the holder", CHEAT: "the dishonest holder",
+         SILENT: "the silent reporter", LEAVER: "the reporter who leaves", DELETED: "the deleted reporter"}
+VAULT = uid("vault")
+COMPONENT = {p: uid(f"component of {who}") for p, who in NAMES.items()}
+
+
+def _private(name: str) -> ec.EllipticCurvePrivateKey:
+    scalar = int.from_bytes(hashlib.sha384(name.encode()).digest(), "big") % (2 ** 380) + 1
+    return ec.derive_private_key(scalar, ec.SECP384R1())
+
+
+def _point(name: str) -> bytes:
+    return _private(name).public_key().public_bytes(serialization.Encoding.X962,
+                                                    serialization.PublicFormat.UncompressedPoint)
+
+
+def _pem(name: str) -> str:
+    return _private(name).public_key().public_bytes(serialization.Encoding.PEM,
+                                                    serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def team_point(generation: int) -> bytes:
+    """The classical team key of a generation: the point its version-2 team private-key rows open to."""
+    return _point(f"team key of generation {generation}")
+
+
+def team_pem(generation: int) -> str:
+    return _pem(f"team key of generation {generation}")
+
+
+WRONG_POINT = _point("a key that is no generation's")
+
+
+def _blob(kind: str) -> bytes:
+    """A blob a write carries: the suite's header and its least length. Only the header is read."""
+    wrap = v3.WRAPS[kind]
+    return v3.header(wrap.suite_id, wrap.purpose) + bytes(wrap.min_wrap - v3.HEADER_BYTES)
+
+
+BLOBS = {kind: _blob(kind) for kind in ("direct", "team", "teampriv", "index")}
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# A state: the reference's vault and what the model knows besides
+# ----------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Node:
+    """A state of the walk: the vault as the reference holds it; the phase (``moving``, ``retiring`` after
+    retirement's first transaction, ``protected`` after its second); the SHA-256 of every wrap whose bytes are bad;
+    ``comps``, (generation, version, bad) for the components each generation has now, a new version at each write
+    of them; ``sealed``, (row id, version) for each team or team private-key row, the version of its generation's
+    components it was sealed under; ``away``, (person, manages, name-index versions) for each person removed who may
+    be added again; and a counter for new bytes and ids, which ``state_key`` leaves out."""
+
+    vault: object
+    phase: str = "moving"
+    bad: frozenset = frozenset()
+    comps: tuple = ()
+    sealed: tuple = ()
+    away: frozenset = frozenset()
+    serial: int = 0
+
+
+@dataclass(frozen=True)
+class WorldSpec:
+    """A world: its name, its starting states, the honest people, the dishonest one (who manages the vault or not as
+    the starting vault says), the silent reporters, which people the honest side may remove and add again, or whose
+    account it may delete, and the goal of its game (``protected``, or ``others`` for ``others_ready``); whose right to
+    manage the vault's keys the honest manager may take away (``demotable``); and whether the honest manager may retire
+    old epochs once nothing uses an epoch that lost its version-2 wrap (``retire_version``)."""
+
+    name: str
+    starts: tuple
+    honest: tuple
+    cheat: Optional[str]
+    removable: tuple = ()
+    deletable: tuple = ()
+    silent: tuple = ()
+    goal: str = "protected"
+    demotable: tuple = ()
+    retire_version: bool = False
+
+
+def _fresh(node: Node, what: str) -> tuple:
+    return hashlib.sha256(f"{what} {node.serial}".encode()).digest(), replace(node, serial=node.serial + 1)
+
+
+def _is_team(vault) -> bool:
+    return isinstance(vault, pr.ProofVault)
+
+
+def _generation(vault, kind: str, epoch: int):
+    if not _is_team(vault) or kind not in pr.V3_STORE_PATHS:
+        return None
+    return pr._generation_of(vault.keys, kind, epoch)
+
+
+def _comps(node: Node) -> dict:
+    return {g: (version, bad) for g, version, bad in node.comps}
+
+
+def row_is_bad(node: Node, row: pr.StoredRow) -> bool:
+    """What an honest person's check of a row finds: its bytes are bad, or, for a team or team private-key row, its
+    generation has no components, bad ones, or ones other than those it was sealed under."""
+    if row.wrap_sha256 in node.bad:
+        return True
+    generation = _generation(node.vault, row.kind, row.epoch)
+    if generation is None:
+        return False
+    current = _comps(node).get(generation)
+    return current is None or current[1] or dict(node.sealed).get(row.row_id) != current[0]
+
+
+def _managers(vault) -> frozenset:
+    return vault.keys.managers if _is_team(vault) else vault.managers
+
+
+def _people(vault) -> frozenset:
+    if _is_team(vault):
+        return frozenset(vault.keys.holders) | frozenset(vault.index_holders)
+    return frozenset(vault.members) | frozenset(vault.index_holders)
+
+
+def name(person) -> str:
+    return NAMES.get(person, str(person))
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The canonical key of a state
+# ----------------------------------------------------------------------------------------------------------------
+
+def _row_key(node: Node, row: pr.StoredRow) -> tuple:
+    vault = node.vault
+    reports = tuple(sorted((p, "open" if p in row.failed_by else "recorded", pr.report_held(vault, p, row))
+                           for p in row.failed_by | row.recorded_by))
+    closed = tuple(sorted(p for p, sha in row.closed if sha == row.wrap_sha256))
+    return (row.row_id, row.kind, row.epoch, row.recipient_id, row.component, row_is_bad(node, row),
+            row.created_by, row.verified, row.verified_by, reports, closed)
+
+
+def state_key(node: Node) -> tuple:
+    """Two states with the same key have the same future: old bytes, old ids and old component versions are never
+    seen again, so only whether each row is bad, whether a report still stands and whether a closed report names the
+    bytes the row holds now are kept."""
+    vault = node.vault
+    rows = tuple(_row_key(node, r) for _, r in sorted(vault.rows.items()))
+    index = tuple(sorted((p, tuple(sorted(v))) for p, v in vault.index_holders.items()))
+    if _is_team(vault):
+        keys = vault.keys
+        shape = (tuple(sorted((p, tuple(sorted(g))) for p, g in keys.holders.items())), tuple(sorted(keys.managers)),
+                 tuple(sorted(keys.epoch_generations.items())), tuple(sorted(keys.team_components.items())),
+                 tuple(sorted(keys.person_components.items())), tuple(sorted(vault.classical_components.items())),
+                 tuple(sorted(vault.version_2_team_keys)), tuple(sorted(vault.version_2_team_epochs)),
+                 tuple(sorted(vault.component_writers.items(), key=repr)), vault.dek_epoch,
+                 tuple(sorted(vault.version_2_index)), tuple(sorted((g, b) for g, _, b in node.comps)),
+                 vault.retirement_epoch, vault.v3_only_epoch)
+    else:
+        shape = (tuple(sorted((p, tuple(sorted(e))) for p, e in vault.members.items())), tuple(sorted(vault.managers)),
+                 tuple(sorted(vault.person_components.items())), tuple(sorted(vault.version_2_epochs)),
+                 tuple(sorted(vault.version_2_index)), vault.dek_epoch)
+    return node.phase, shape, index, rows, tuple(sorted(node.away))
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# What a person can read
+# ----------------------------------------------------------------------------------------------------------------
+
+def _own_row(vault, kind: str, number: int, person: str) -> Optional[pr.StoredRow]:
+    component = pr._active_component(vault, person)
+    return None if component is None else pr.stored_at(vault, kind, number, person, component)
+
+
+def _good_served(node: Node, row: Optional[pr.StoredRow]) -> bool:
+    return row is not None and pr.served(node.vault, row) and not row_is_bad(node, row)
+
+
+def readable(node: Node, person: str) -> frozenset:
+    """What ``person`` can open now: each epoch's data key, team generation's private key and name-index version they
+    hold, through its version-2 form while it keeps one, else through a good row that is served."""
+    vault = node.vault
+    out = set()
+    for version in vault.index_holders.get(person, ()):
+        if version in vault.version_2_index or _good_served(node, _own_row(vault, "index", version, person)):
+            out.add(("index", version))
+    if not _is_team(vault):
+        for epoch in vault.members.get(person, ()):
+            if epoch in vault.version_2_epochs or _good_served(node, _own_row(vault, "direct", epoch, person)):
+                out.add(("epoch", epoch))
+        return frozenset(out)
+    keys = vault.keys
+    opened = set()
+    for generation in keys.holders.get(person, frozenset()):
+        if generation in vault.version_2_team_keys or \
+                _good_served(node, _own_row(vault, "teampriv", generation, person)):
+            opened.add(generation)
+            out.add(("generation", generation))
+    for epoch, generation in keys.epoch_generations.items():
+        team = pr.stored_at(vault, "team", epoch, vault.vault_id, generation)
+        if generation in opened and (epoch in vault.version_2_team_epochs or _good_served(node, team)):
+            out.add(("epoch", epoch))
+    return frozenset(out)
+
+
+def has_seed(node: Node, person: str, generation: int) -> bool:
+    """Whether ``person`` has the hybrid seed of the generation's components now: their own team private-key row of it
+    is good and served. Only then can they seal rows to those components."""
+    return _good_served(node, _own_row(node.vault, "teampriv", generation, person))
+
+
+def _holds(node: Node, person: str) -> frozenset:
+    vault = node.vault
+    out = {("index", n) for n in vault.index_holders.get(person, ())}
+    if _is_team(vault):
+        held = vault.keys.holders.get(person, frozenset())
+        out |= {("generation", g) for g in held}
+        out |= {("epoch", e) for e, g in vault.keys.epoch_generations.items() if g in held}
+    else:
+        out |= {("epoch", e) for e in vault.members.get(person, ())}
+    return frozenset(out)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# Events
+# ----------------------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Event:
+    """One thing that can happen: who does it, a label for a trace, whether the honest side makes it, and what it
+    does: a function of the state giving the reference's answer and the state after, or None when it is refused."""
+
+    actor: str
+    label: str
+    honest: bool
+    run: Callable
+    kind: str = "statement"
+
+
+def _account(vault, person: str) -> pr.ProofAccount:
+    owned = {c: status for c, (p, status) in pr._person_components(vault).items() if p == person}
+    return pr.ProofAccount(person, "", owned, pr.report_count(vault, person))
+
+
+def _statement(node: Node, person: str, statement: str, row_id: str, reporter: Optional[str] = None):
+    """A verification, failure report or close of one row, decided and applied by ``pr.apply_statement``."""
+    vault = node.vault
+    row = vault.rows[row_id]
+    values = {"vault_id": vault.vault_id,
+              "rows": [{"row_id": row.row_id, "epoch": row.epoch, "wrap_sha256": row.wrap_sha256.hex()}]}
+    if reporter is not None:
+        values["reporter_id"] = reporter
+    answer, vaults = pr.apply_statement(_account(vault, person), {vault.vault_id: vault},
+                                        pr.statement_body(statement, **values))
+    after = vaults[vault.vault_id]
+    return answer, (None if after is vault else replace(node, vault=after))
+
+
+def _row_slot_id(kind: str, epoch: int, recipient: str, component) -> str:
+    return uid(f"row {kind} {epoch} {recipient} {component}")
+
+
+def _write(node: Node, writer: str, slots: list, components: dict, bad_slots: frozenset = frozenset(),
+           bad_components: frozenset = frozenset()):
+    """A wrap write of the rows ``slots`` names, each (kind, epoch, recipient, component), and of the components of
+    the generations in ``components`` (generation: the classical point), decided by the reference as its vault proof
+    check does once both MACs pass (the writer manages the vault and holds its current key, then what it writes)
+    and, when it is accepted, applied by it (``pr.store_write``)."""
+    vault = node.vault
+    if not pr._manages_with_current_key(vault, writer):
+        return pr.NOT_A_MANAGER, None
+    written, payload = [], []
+    for slot in slots:
+        sha, node = _fresh(node, f"wrap {slot}")
+        if slot in bad_slots:
+            node = replace(node, bad=node.bad | {sha})
+        row = {"row_id": _row_slot_id(*slot), "kind": slot[0], "epoch": slot[1], "recipient_id": slot[2],
+               "component": slot[3]}
+        written.append((row, sha))
+        payload.append(({**row, "blob": base64.b64encode(BLOBS[slot[0]]).decode()}, BLOBS[slot[0]]))
+    if _is_team(vault):
+        answer = pr.PROOF_ACCEPTED
+        for generation, point in components.items():
+            answer = pr.generation_components_decision(vault, writer, generation)
+            if answer == pr.PROOF_ACCEPTED:
+                answer = pr.classical_key_decision(vault, generation, point)
+            if answer != pr.PROOF_ACCEPTED:
+                break
+        if answer == pr.PROOF_ACCEPTED:
+            answer = pr.rows_store_decision(vault, writer, payload, frozenset(components))
+    else:
+        body = pr._compact({"vault_id": vault.vault_id, "components": [], "rows": [r for r, _ in payload]})
+        answer = pr.write_decision(vault, writer, body)
+    if answer != pr.PROOF_ACCEPTED:
+        return answer, None
+    after = pr.store_write(vault, writer, components, written)
+    comps = _comps(node)
+    for generation in components:
+        version = comps.get(generation, (0, False))[0] + 1
+        comps[generation] = (version, generation in bad_components)
+    sealed = dict(node.sealed)
+    for row, _ in written:
+        generation = _generation(vault, row["kind"], row["epoch"])
+        if generation is not None:
+            stored = pr.stored_at(after, row["kind"], row["epoch"], row["recipient_id"], row["component"])
+            sealed[stored.row_id] = comps.get(generation, (0, False))[0]
+    return answer, replace(node, vault=after, comps=tuple(sorted((g, v, b) for g, (v, b) in comps.items())),
+                           sealed=tuple(sorted(sealed.items())))
+
+
+def _epochs_of(vault, generation: int) -> list:
+    return sorted(e for e, g in vault.keys.epoch_generations.items() if g == generation)
+
+
+def generation_slots(vault, generation: int, *, epochs=None) -> list:
+    """The rows a generation back-fill writes (v3, 3.2): a team private-key row to each holder of the generation who
+    has an active component, and a team data-key row of each epoch in ``epochs`` (by default each of its epochs
+    that keeps a version-2 team data-key wrap)."""
+    keys = vault.keys
+    if epochs is None:
+        epochs = [e for e in _epochs_of(vault, generation) if e in vault.version_2_team_epochs]
+    slots = []
+    for person in sorted(keys.holders):
+        component = pr._active_component(vault, person)
+        if generation in keys.holders[person] and component is not None:
+            slots.append(("teampriv", generation, person, component))
+    return slots + [("team", e, vault.vault_id, generation) for e in epochs]
+
+
+def _all_slots(vault) -> list:
+    """Every row a single write may name: each row stored, and each row a holder of a key could have."""
+    slots = {(r.kind, r.epoch, r.recipient_id, r.component) for r in vault.rows.values()}
+    if _is_team(vault):
+        for generation in sorted(set(vault.keys.epoch_generations.values())):
+            slots.update(generation_slots(vault, generation, epochs=_epochs_of(vault, generation)))
+    else:
+        for person, epochs in vault.members.items():
+            component = pr._active_component(vault, person)
+            if component is not None:
+                slots.update(("direct", e, person, component) for e in epochs)
+    for person, versions in vault.index_holders.items():
+        component = pr._active_component(vault, person)
+        if component is not None:
+            slots.update(("index", n, person, component) for n in versions)
+    return sorted(slots, key=repr)
+
+
+def _can_write_good(node: Node, writer: str, slot: tuple) -> bool:
+    """Whether ``writer`` can seal good bytes for ``slot``: they can open its key, and, for a team or team
+    private-key row, they have the seed of its generation's components, which are good."""
+    kind, epoch, _, _ = slot
+    can_open = readable(node, writer)
+    if kind == "index":
+        return ("index", epoch) in can_open
+    if kind == "direct":
+        return ("epoch", epoch) in can_open
+    generation = _generation(node.vault, kind, epoch)
+    current = _comps(node).get(generation)
+    if current is None or current[1] or not has_seed(node, writer, generation):
+        return False
+    return ("epoch", epoch) in can_open if kind == "team" else ("generation", generation) in can_open
+
+
+def _slot_label(vault, slot: tuple) -> str:
+    kind, epoch, recipient, component = slot
+    return label(vault, pr.StoredRow("", "", kind, epoch, recipient, component, b""))
+
+
+def label(vault, row: pr.StoredRow) -> str:
+    return {"team": f"the team data-key row of epoch {row.epoch}",
+            "teampriv": f"{name(row.recipient_id)}'s team private-key row of generation {row.epoch}",
+            "direct": f"{name(row.recipient_id)}'s direct row of epoch {row.epoch}",
+            "index": f"{name(row.recipient_id)}'s name-index row of version {row.epoch}"}[row.kind]
+
+
+def _write_event(writer, text, honest, slots, components=None, bad_slots=frozenset(), bad_components=frozenset()):
+    return Event(writer, text, honest,
+                 lambda n: _write(n, writer, list(slots), dict(components or {}), bad_slots, bad_components), "write")
+
+
+def _component_writes(node: Node, writer: str, honest: bool) -> list:
+    """Writes of a generation's components with rows: the honest manager back-fills a generation that has none, or
+    replaces bad ones, ones whose seed they were never given, or ones with a bad row; the dishonest person may write
+    good, bad hybrid or wrong classical components with every row, with one row bad, or with one row alone."""
+    vault = node.vault
+    who = name(writer)
+    out = []
+    for generation in sorted(set(vault.keys.epoch_generations.values())):
+        current = _comps(node).get(generation)
+        if ("generation", generation) not in readable(node, writer):
+            continue
+        if honest:
+            epochs = [e for e in _epochs_of(vault, generation) if ("epoch", e) in readable(node, writer)]
+            slots = generation_slots(vault, generation, epochs=epochs)
+            if current is None or current[1] or not has_seed(node, writer, generation) or any(
+                    row_is_bad(node, r) for r in node.vault.rows.values()
+                    if r.kind in ("team", "teampriv") and _generation(vault, r.kind, r.epoch) == generation):
+                verb = "back-fills" if current is None else "replaces the components of"
+                out.append(_write_event(writer, f"{who} {verb} generation {generation}", True, slots,
+                                        {generation: team_point(generation)}))
+            continue
+        slots = generation_slots(vault, generation, epochs=_epochs_of(vault, generation))
+        for quality, point, bad in (("good", team_point(generation), False),
+                                    ("a bad hybrid", team_point(generation), True),
+                                    ("a wrong classical", WRONG_POINT, True)):
+            comps = {generation: point}
+            bad_comps = frozenset({generation}) if bad else frozenset()
+            out.append(_write_event(writer, f"{who} writes {quality} components of generation {generation} "
+                                    f"with every row", False, slots, comps, bad_components=bad_comps))
+            for slot in slots:
+                out.append(_write_event(writer, f"{who} writes {quality} components of generation {generation} "
+                                        f"with {_slot_label(vault, slot)} alone", False, [slot], comps,
+                                        bad_components=bad_comps))
+                if not bad:
+                    out.append(_write_event(writer, f"{who} writes good components of generation {generation} "
+                                            f"with every row, {_slot_label(vault, slot)} bad", False, slots, comps,
+                                            bad_slots=frozenset({slot})))
+    return out
+
+
+def _row_writes(node: Node, writer: str, honest: bool) -> list:
+    """Writes of one row: the honest manager writes a row that is missing, bad, or has an open failure report, with
+    good bytes; the dishonest person writes any row, good when they can, or bad."""
+    vault = node.vault
+    who = name(writer)
+    out = []
+    for slot in _all_slots(vault):
+        good = _can_write_good(node, writer, slot)
+        stored = pr.stored_at(vault, *slot)
+        if honest:
+            if good and (stored is None or row_is_bad(node, stored) or pr.open_reporters(vault, stored)):
+                out.append(_write_event(writer, f"{who} writes {_slot_label(vault, slot)}", True, [slot]))
+            continue
+        if good:
+            out.append(_write_event(writer, f"{who} writes {_slot_label(vault, slot)} (good)", False, [slot]))
+        out.append(_write_event(writer, f"{who} writes {_slot_label(vault, slot)} (bad)", False, [slot],
+                                bad_slots=frozenset({slot})))
+    return out
+
+
+def events(node: Node, world: WorldSpec) -> list:
+    """Every event that can happen in ``node``; the reference decides each one, and a refusal is no step."""
+    vault = node.vault
+    out = []
+    people = _people(vault)
+    managers = _managers(vault)
+    rows = sorted(vault.rows.values(), key=lambda r: r.row_id)
+    for person in [p for p in (*world.honest, world.cheat, *world.silent) if p is not None and p in people]:
+        honest = person in world.honest
+        who = name(person)
+        for row in rows:
+            if not pr.holds_row_key(vault, person, row):
+                continue
+            what = label(vault, row)
+            if person in world.silent:
+                if row.recipient_id == person:
+                    out.append(Event(person, f"{who} reports {what} failed", False,
+                                     lambda n, p=person, r=row.row_id: _statement(n, p, "failed", r)))
+                continue
+            bad = row_is_bad(node, row)
+            if honest and row.kind == "team" and not has_seed(node, person, _generation(vault, "team", row.epoch)):
+                continue     # an honest person checks a team data-key row only with the seed of its generation
+            if not honest or not bad:
+                out.append(Event(person, f"{who} verifies {what}", honest,
+                                 lambda n, p=person, r=row.row_id: _statement(n, p, "verified", r)))
+            if not honest or bad:
+                out.append(Event(person, f"{who} reports {what} failed", honest,
+                                 lambda n, p=person, r=row.row_id: _statement(n, p, "failed", r)))
+            if person in managers and (not honest or not bad):
+                for reporter in sorted(row.failed_by | row.recorded_by):
+                    out.append(Event(person, f"{who} closes {name(reporter)}'s report on {what}", honest,
+                                     lambda n, p=person, r=row.row_id, x=reporter: _statement(
+                                         n, p, pr.CLOSE_STATEMENT, r, x)))
+        if person in world.silent or person not in managers:
+            continue
+        if _is_team(vault):
+            out.extend(_component_writes(node, person, honest))
+        out.extend(_row_writes(node, person, honest))
+    return out + _honest_side_events(node, world)
+
+
+def _honest_side_events(node: Node, world: WorldSpec) -> list:
+    """What the honest manager does besides writes and statements: removing a person or adding them again, deleting
+    a recipient's account, making the honest holder a manager when the holder has a generation's seed that the
+    manager has lost, taking a person's right to manage the keys away, retiring old epochs once nothing uses an epoch
+    that lost its version-2 wrap, and the two transactions of retirement."""
+    vault = node.vault
+    out = []
+    for person in world.removable:
+        if person in _people(vault):
+            out.append(Event(MANAGER, f"the manager removes {name(person)}", True,
+                             lambda n, p=person: _remove(n, p), "member"))
+        elif any(entry[0] == person for entry in node.away):
+            out.append(Event(MANAGER, f"the manager adds {name(person)} again", True,
+                             lambda n, p=person: _add_again(n, p), "member"))
+    if _is_team(vault) and HOLDER in world.honest and HOLDER in _people(vault) and HOLDER not in _managers(vault) and \
+            any(not has_seed(node, MANAGER, g) and has_seed(node, HOLDER, g)
+                for g in set(vault.keys.epoch_generations.values())):
+        out.append(Event(MANAGER, "the manager makes the holder a manager", True,
+                         lambda n: (None, replace(n, vault=pr.make_manager(n.vault, HOLDER))), "member"))
+    for person in world.demotable:
+        if person in _managers(vault):
+            out.append(Event(MANAGER, f"the manager stops {name(person)} managing the vault's keys", True,
+                             lambda n, p=person: (None, replace(n, vault=pr.stop_managing(n.vault, p))), "member"))
+    if world.retire_version and lost_epoch_rows(vault):
+        out.append(Event(MANAGER, "nothing uses the lost epoch any more, and the manager retires old epochs", True,
+                         _retire_old_epochs, "retire-version"))
+    for person in world.deletable:
+        if person in _people(vault):
+            out.append(Event(MANAGER, f"{name(person)}'s account is deleted", True,
+                             lambda n, p=person: (None, replace(n, vault=pr.delete_account(n.vault, p))), "member"))
+    if node.phase == "moving":
+        out.append(Event(MANAGER, "the manager begins retirement (the version-3-only rotation)", True, _rotate,
+                         "retirement"))
+    elif node.phase == "retiring":
+        out.append(Event(MANAGER, "the manager runs retirement's second step", True, _retire, "retirement"))
+    return out
+
+
+def _remove(node: Node, person: str):
+    vault = node.vault
+    entry = (person, person in _managers(vault), tuple(sorted(vault.index_holders.get(person, ()))))
+    return None, replace(node, vault=pr.remove_member(vault, person), away=node.away | {entry})
+
+
+def _add_again(node: Node, person: str):
+    """A removed person added again, as a share adds them today: a new key row at the current team generation
+    (hierarchical) or the current epoch (direct), and a new name-index row at each version they held."""
+    vault = node.vault
+    (entry,) = [e for e in node.away if e[0] == person]
+    key_id, node = _fresh(node, f"key row of {person}")
+    number = vault.team_epoch if _is_team(vault) else vault.dek_epoch
+    index = {n: f"{key_id.hex()} index {n}" for n in entry[2]}
+    after = pr.add_member(vault, person, {number: key_id.hex()}, manages=entry[1], index=index or None)
+    return None, replace(node, vault=after, away=node.away - {entry})
+
+
+def lost_epoch_rows(vault) -> list:
+    """The epochs of a hierarchical vault that lost their version-2 team data-key wrap (``pr.epoch_lost_its_wrap``)
+    and still have a ``0x0213`` row."""
+    if not _is_team(vault):
+        return []
+    return sorted(e for e, g in vault.keys.epoch_generations.items()
+                  if pr.epoch_lost_its_wrap(vault, e) and pr.stored_at(vault, "team", e, vault.vault_id, g) is not None)
+
+
+def _retire_old_epochs(node: Node):
+    """A manager's retirement of old epochs (``pr.retire_old_epochs``) once the records of every epoch up to the last
+    one that lost its version-2 wrap were uploaded again or deleted: the lowest epoch in use is the one after it."""
+    lowest = max(lost_epoch_rows(node.vault)) + 1
+    after = pr.retire_old_epochs(node.vault, lowest)
+    sealed = tuple((i, v) for i, v in node.sealed if i in after.rows)
+    return None, replace(node, vault=after, sealed=sealed)
+
+
+def _retirement_answer(vault) -> str:
+    answer = pr.retirement_decision(vault)
+    if answer == pr.RETIREMENT_ALLOWED and not pr.retirement_rows_present(vault):
+        return "rows-missing"
+    return answer
+
+
+def _rotate(node: Node):
+    """Retirement's first transaction (v3, 16.2): the honest manager rotates into an epoch born version-3 only, when
+    retirement's check of the rows and of the rows present both pass."""
+    vault = node.vault
+    answer = _retirement_answer(vault)
+    if answer != pr.RETIREMENT_ALLOWED:
+        return answer, None
+    if _is_team(vault):
+        sha, node = _fresh(node, "rotation row")
+        row_id = _row_slot_id("team", vault.dek_epoch + 1, vault.vault_id, vault.team_epoch)
+        after = pr.rotate_version_3_only(vault, MANAGER, {row_id: sha})
+        sealed = {**dict(node.sealed), row_id: _comps(node)[vault.team_epoch][0]}
+        return answer, replace(node, vault=after, phase="retiring", sealed=tuple(sorted(sealed.items())))
+    written = {}
+    for person in sorted(vault.members):
+        component = pr._active_component(vault, person)
+        if component is not None:
+            sha, node = _fresh(node, f"rotation row {person}")
+            written[person] = (_row_slot_id("direct", vault.dek_epoch + 1, person, component), sha)
+    return answer, replace(node, vault=pr.rotate_version_3_only(vault, MANAGER, written), phase="retiring")
+
+
+def _retire(node: Node):
+    answer = _retirement_answer(node.vault)
+    if answer != pr.RETIREMENT_ALLOWED:
+        return answer, None
+    return answer, replace(node, vault=pr.retire_version_2(node.vault), phase="protected")
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The properties
+# ----------------------------------------------------------------------------------------------------------------
+
+@dataclass
+class Violation:
+    """A property that does not hold, with the shortest trace that reaches it."""
+
+    prop: str
+    detail: str
+    trace: list = field(default_factory=list)
+
+    def __str__(self):
+        steps = "\n".join(f"  {i + 1}. {s}" for i, s in enumerate(self.trace))
+        return f"{self.prop}: {self.detail}\n{steps}"
+
+
+def _readers(world: WorldSpec) -> tuple:
+    return (*world.honest, *world.silent)
+
+
+def check_state(node: Node, world: WorldSpec) -> Optional[tuple]:
+    """The properties of one state."""
+    vault = node.vault
+    honest = [p for p in _readers(world) if p in _people(vault)]
+    for row in vault.rows.values():
+        if row_is_bad(node, row) and pr.counts_as_verified(vault, row) and \
+                any(pr.holds_row_key(vault, p, row) for p in honest):
+            return "bad-row-counts", f"a bad row counts: {label(vault, row)}"
+        for reporter in pr.open_reporters(vault, row):
+            if not pr.holds_row_key(vault, reporter, row):
+                return "report-of-a-non-holder", f"{name(reporter)}'s report on {label(vault, row)} is still open"
+    if _is_team(vault):
+        for generation, _, bad in node.comps:
+            if bad and pr.components_confirmed(vault, generation) and \
+                    any(generation in vault.keys.holders.get(p, ()) for p in honest):
+                return "bad-components-confirmed", f"bad components of generation {generation} are confirmed"
+    found = index_report_holds_up_others(node)
+    return ("index-report", found) if found else None
+
+
+def check_step(before: Node, event: Event, after: Node, world: WorldSpec) -> Optional[tuple]:
+    """The properties of one step."""
+    for person in _readers(world):
+        kept = _holds(before, person) & _holds(after, person)
+        lost = (readable(before, person) & kept) - readable(after, person)
+        if lost:
+            return "unreadable", f"{name(person)} can no longer open {sorted(lost)}"
+    if event.actor not in _managers(before.vault):
+        for row_id, row in before.vault.rows.items():
+            new = after.vault.rows.get(row_id)
+            if pr.served(before.vault, row) and (new is None or not pr.served(after.vault, new)):
+                return "unserved", f"{event.label} made {label(before.vault, row)} unserved"
+    if before.phase == "protected" and event.kind == "statement":
+        for row_id, row in before.vault.rows.items():
+            new = after.vault.rows[row_id]
+            if pr.served(before.vault, row) != pr.served(after.vault, new) or pr.open_reporters(after.vault, new) \
+                    or row.wrap_sha256 != new.wrap_sha256:
+                return "after-protection", f"{event.label} changed {label(before.vault, row)}"
+    return None
+
+
+def index_report_holds_up_others(node: Node) -> Optional[str]:
+    """A name-index failure report holds up nobody but its recipient: with it dropped, retirement's check passes no
+    sooner, and no other row's count, no generation's replacement and no other row's replacement changes."""
+    vault = node.vault
+    for row in vault.rows.values():
+        if row.kind != "index" or not (row.failed_by | row.recorded_by):
+            continue
+        without = replace(vault, rows={**vault.rows, row.row_id: replace(row, failed_by=frozenset(),
+                                                                          recorded_by=frozenset(),
+                                                                          holdings=frozenset())})
+        if pr.retirement_decision(without) == pr.RETIREMENT_ALLOWED != pr.retirement_decision(vault):
+            return f"retirement waits on the report on {label(vault, row)} alone"
+        for other in vault.rows.values():
+            if other.row_id == row.row_id:
+                continue
+            if pr.counts_as_verified(vault, other) != pr.counts_as_verified(without, other):
+                return f"the report on {label(vault, row)} changes whether {label(vault, other)} counts"
+            for writer in _managers(vault):
+                if pr.replacement_decision(vault, other, writer) != pr.replacement_decision(without, other, writer):
+                    return f"the report on {label(vault, row)} changes whether {label(vault, other)} is replaced"
+        if _is_team(vault):
+            for generation in set(vault.keys.epoch_generations.values()):
+                for writer in vault.keys.managers:
+                    if pr.generation_replaceable(vault, generation, writer) != \
+                            pr.generation_replaceable(without, generation, writer):
+                        return f"the report on {label(vault, row)} changes whether generation {generation} " \
+                               f"may be replaced"
+    return None
+
+
+def others_ready(node: Node, cheat: str) -> bool:
+    """Whether everything retirement waits for is done but the dishonest person's own rows: every other row that
+    keeps a version-2 form counts, no other row has an open report, the components of every generation with an
+    epoch among the version-2 entries are confirmed, and every honest holder's rows are present."""
+    vault = node.vault
+    for row in vault.rows.values():
+        if row.recipient_id == cheat:
+            continue
+        if pr.open_reporters(vault, row) or (pr._keeps_version_2(vault, row) and not pr.counts_as_verified(vault, row)):
+            return False
+    if _is_team(vault):
+        keys = vault.keys
+        for epoch in vault.version_2_team_epochs:
+            generation = keys.epoch_generations[epoch]
+            if pr._holders_of(keys, generation) and not pr.components_confirmed(vault, generation):
+                return False
+    return pr.retirement_rows_present(pr.remove_member(vault, cheat))
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The walk and the game
+# ----------------------------------------------------------------------------------------------------------------
+
+@dataclass
+class Walk:
+    """The graph a walk found, kept small: each state by a number (``ids`` gives a state key's digest its number);
+    for each, its successors as ``target << 2 | statement << 1 | honest``, its parent and the event that reached it
+    first (so ``trace`` is a shortest one), its depth, whether it meets the world's goal and whether it is protected.
+    A state at ``max_depth`` is not expanded; the walk is ``complete`` when no state was left unexpanded."""
+
+    world: WorldSpec
+    ids: dict
+    edges: list
+    parent: list
+    depth: list
+    goal: bytearray
+    protected: bytearray
+    expanded: bytearray
+    complete: bool
+    seconds: float
+    violations: list
+    labels: list
+
+    def trace(self, state: int) -> list:
+        out = []
+        while self.parent[state] is not None:
+            state, text = self.parent[state]
+            out.append(self.labels[text])
+        return list(reversed(out))
+
+    @property
+    def size(self) -> int:
+        return len(self.depth)
+
+    @property
+    def steps(self) -> int:
+        return sum(len(out) for out in self.edges if out)
+
+    @property
+    def max_depth(self) -> int:
+        return max(self.depth)
+
+
+def _digest(key: tuple) -> bytes:
+    return hashlib.blake2b(repr(key).encode(), digest_size=16).digest()
+
+
+def walk(world: WorldSpec, *, max_depth: int = 10 ** 9, max_states: int = 3_000_000, stop_at_first: bool = False) \
+        -> Walk:
+    """Every order of events from each starting state, breadth first, each state once by its key, to ``max_depth``
+    events or until no new state is found (then ``complete``). Each state and each step is checked; a violation's
+    trace is a shortest one to the state or step where it is found."""
+    started = time.monotonic()
+    ids, edges, parent, depth, violations, labels, label_ids = {}, [], [], [], [], [], {}
+    goals, protected, expanded = bytearray(), bytearray(), bytearray()
+    queue = deque()
+
+    def add(node: Node, came_from) -> tuple:
+        digest = _digest(state_key(node))
+        if digest in ids:
+            return ids[digest], False
+        if len(depth) >= max_states:
+            raise RuntimeError(f"{world.name}: more than {max_states} states")
+        number = len(depth)
+        ids[digest] = number
+        edges.append(None)
+        parent.append(came_from)
+        depth.append(0 if came_from is None else depth[came_from[0]] + 1)
+        goals.append(goal(node, world))
+        protected.append(node.phase == "protected")
+        expanded.append(0)
+        queue.append((number, node))
+        found = check_state(node, world)
+        if found:
+            result_so_far = Walk(world, ids, edges, parent, depth, goals, protected, expanded, False, 0.0, [], labels)
+            violations.append(Violation(*found, result_so_far.trace(number)))
+        return number, True
+
+    for start in world.starts:
+        add(start, None)
+    while queue and not (violations and stop_at_first):
+        number, node = queue.popleft()
+        if depth[number] >= max_depth:
+            continue
+        out = []
+        for event in events(node, world):
+            _, after = event.run(node)
+            if after is None:
+                continue
+            text = label_ids.setdefault(event.label, len(label_ids))
+            if text == len(labels):
+                labels.append(event.label)
+            found = check_step(node, event, after, world)
+            if found:
+                so_far = Walk(world, ids, edges, parent, depth, goals, protected, expanded, False, 0.0, [], labels)
+                violations.append(Violation(*found, [*so_far.trace(number), event.label]))
+            target, _ = add(after, (number, text))
+            out.append(target << 2 | (event.kind == "statement") << 1 | event.honest)
+        edges[number] = tuple(out)
+        expanded[number] = 1
+    complete = not queue and all(expanded)
+    return Walk(world, ids, edges, parent, depth, goals, protected, expanded, complete, time.monotonic() - started,
+                violations, labels)
+
+
+def replay(result: Walk, state: int) -> Node:
+    """The state numbered ``state``, rebuilt by running the events of its trace from its starting state."""
+    chain = []
+    while result.parent[state] is not None:
+        state, text = result.parent[state]
+        chain.append(result.labels[text])
+    node = result.world.starts[state]
+    for text in reversed(chain):
+        (event,) = [e for e in events(node, result.world) if e.label == text]
+        node = event.run(node)[1]
+    return node
+
+
+def stranded_by_a_lost_epoch(node: Node) -> bool:
+    """Whether a generation that has the stored team data-key row of an epoch without its version-2 wrap (a row no
+    replacement of the generation's components may leave behind) has components the honest manager cannot use: bad
+    ones, or ones whose seed no good team private-key row gives them."""
+    vault = node.vault
+    for epoch, generation in vault.keys.epoch_generations.items():
+        if epoch not in vault.version_2_team_epochs and \
+                pr.stored_at(vault, "team", epoch, vault.vault_id, generation) is not None:
+            current = _comps(node).get(generation)
+            if current is not None and (current[1] or not has_seed(node, MANAGER, generation)):
+                return True
+    return False
+
+
+def goal(node: Node, world: WorldSpec) -> bool:
+    if world.goal == "others":
+        return node.phase != "moving" or others_ready(node, world.cheat)
+    return node.phase == "protected"
+
+
+def stuck_states(result: Walk, *, honest_kinds=None) -> list:
+    """The states from which the honest side cannot force the world's goal, shallowest first: the complement of its
+    attractor. A round is one honest move, then at most one move of the other side (the dishonest person or a silent
+    reporter). A least fixed point over the graph of the walk; a state the walk did not expand counts as won, so a
+    state reported stuck is stuck whatever lies beyond (on a complete walk the answer is exact). With
+    ``honest_kinds`` given (``statement`` or ``other``), the honest side makes only moves of those kinds."""
+    honest_pred, other_pred, waiting = {}, {}, [0] * result.size
+    for number, out in enumerate(result.edges):
+        if out is None:
+            continue
+        others = {code >> 2 for code in out if not code & 1}
+        waiting[number] = len(others)
+        for target in others:
+            other_pred.setdefault(target, []).append(number)
+        for code in out:
+            kind = "statement" if code & 2 else "other"
+            if code & 1 and (honest_kinds is None or kind in honest_kinds):
+                honest_pred.setdefault(code >> 2, set()).add(number)
+    won_honest, won_other = set(), set()     # won with the honest side to move; with the other side to move
+    queue = deque(n for n in range(result.size) if result.goal[n] or not result.expanded[n])
+
+    def other_to_move(number):
+        if number not in won_other and number in won_honest and waiting[number] == 0:
+            won_other.add(number)
+            queue.extend(honest_pred.get(number, ()))
+
+    while queue:
+        number = queue.popleft()
+        if number in won_honest:
+            continue
+        won_honest.add(number)
+        for k in other_pred.get(number, ()):
+            waiting[k] -= 1
+            other_to_move(k)
+        other_to_move(number)
+    return sorted((n for n in range(result.size) if n not in won_honest), key=lambda n: result.depth[n])
+
+
+def summary(result: Walk, stuck: Optional[list] = None) -> str:
+    out = f"{result.world.name}: {result.size} states, {result.steps} steps, depth {result.max_depth}, " \
+          f"{'complete' if result.complete else 'cut off'}, {result.seconds:.1f} s"
+    if stuck is not None:
+        out += f", {len(stuck)} stuck"
+    return out
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The worlds
+# ----------------------------------------------------------------------------------------------------------------
+
+def team_vault(holders: dict, managers, epochs: dict, *, version_2_epochs=None) -> pr.ProofVault:
+    """A hierarchical vault before any version-3 row: ``holders`` gives a person the generations they hold,
+    ``epochs`` gives each data-key epoch its generation (the last generation is the current one, the last epoch the
+    current epoch); every generation keeps its version-2 value and every epoch in ``version_2_epochs`` (by default
+    all) its version-2 team data-key wrap."""
+    generations = sorted(set(epochs.values()))
+    people = {COMPONENT[p]: (p, "active") for p in holders}
+    keys = pr.GenerationVault(VAULT, dict(epochs), {p: frozenset(g) for p, g in holders.items()},
+                              frozenset(managers), {}, people)
+    key_rows = {(p, "member", g): uid(f"key row of {name(p)} at {g}") for p, gs in holders.items() for g in gs}
+    return pr.ProofVault("hierarchical", max(epochs), generations[-1], team_pem(generations[-1]), keys, {},
+                         version_2_team_keys={g: team_point(g) for g in generations},
+                         version_2_team_epochs=frozenset(epochs if version_2_epochs is None else version_2_epochs),
+                         key_rows=key_rows)
+
+
+def direct_vault(members: dict, managers, *, index=()) -> pr.DirectVault:
+    """A direct vault before any version-3 row: ``members`` gives a person the epochs they hold (the last is the
+    current one); ``index`` the people who hold the name-index key at version 1. Every epoch and the name-index
+    version keep their version-2 forms."""
+    epochs = sorted({e for es in members.values() for e in es})
+    people = {COMPONENT[p]: (p, "active") for p in (*members, *index)}
+    key_rows = {(p, "member", e): uid(f"key row of {name(p)} at {e}") for p, es in members.items() for e in es}
+    key_rows.update({(p, "index", 1): uid(f"name-index row of {name(p)}") for p in index})
+    return pr.DirectVault(VAULT, epochs[-1], 0, _pem("direct verifier"), None, None, frozenset(managers),
+                          {p: frozenset(e) for p, e in members.items()}, people, {}, {},
+                          version_2_epochs=frozenset(epochs), version_2_index=frozenset({1} if index else ()),
+                          index_holders={p: frozenset({1}) for p in index}, key_rows=key_rows)
+
+
+def team_world(*, cheat_manages: bool, two_generations: bool = False, cheat_stays: bool = False,
+               holder: bool = True, demote: bool = False) -> WorldSpec:
+    """A hierarchical vault whose current generation 2 (epoch 2) is held by the manager, the dishonest person and,
+    with ``holder``, the honest holder; with two generations, an older generation 1 (epoch 1) is held by the manager
+    and the dishonest person alone. The honest side may remove the dishonest person and the honest holder and add
+    them again, unless the dishonest person stays: then nobody is removed, and the goal is ``others_ready``. With
+    ``demote``, the honest manager may take the dishonest person's right to manage the vault's keys away."""
+    managers = {MANAGER, CHEAT} if cheat_manages else {MANAGER}
+    current = {MANAGER: {2}, CHEAT: {2}, **({HOLDER: {2}} if holder else {})}
+    if two_generations:
+        vault = team_vault({**current, MANAGER: {1, 2}, CHEAT: {1, 2}}, managers, {1: 1, 2: 2})
+    else:
+        vault = team_vault(current, managers, {2: 2})
+    who = "a dishonest managing operator" if cheat_manages else "a dishonest holder"
+    shape = ("two generations" if two_generations else "one generation") + ("" if holder else ", no other holder")
+    honest = (MANAGER, HOLDER) if holder else (MANAGER,)
+    demotable = (CHEAT,) if demote else ()
+    shape += ", whose right to manage may be taken away" if demote else ""
+    if cheat_stays:
+        return WorldSpec(f"team vault, {shape}, {who} who stays", (Node(vault),), honest, CHEAT, goal="others",
+                         demotable=demotable)
+    return WorldSpec(f"team vault, {shape}, {who}", (Node(vault),), honest, CHEAT,
+                     removable=(CHEAT, HOLDER) if holder else (CHEAT,), demotable=demotable)
+
+
+def restored_starts(*, holder: bool = True, cheat_manages: bool = True) -> tuple:
+    """Starting states of a hierarchical vault one of whose epochs has lost its version-2 team data-key wrap, as after
+    a restore from an old backup: generation 1, the current one, has epochs 1 and 2 and is held by the manager, the
+    dishonest person and, with ``holder``, the honest holder; epoch 1 keeps no version-2 team data-key wrap.
+    Generation 1's components: none yet; good, written by the manager with every row; a bad hybrid one, written by
+    the dishonest person with every row; or good, written by the dishonest person with every row and epoch 1's team
+    data-key row bad. The rows were written while epoch 1 still had its version-2 wrap, and while the dishonest
+    person managed the vault; unless ``cheat_manages``, they no longer do."""
+    vault = team_vault({MANAGER: {1}, CHEAT: {1}, **({HOLDER: {1}} if holder else {})}, {MANAGER, CHEAT},
+                       {1: 1, 2: 1})
+    before = Node(vault)
+    slots = generation_slots(vault, 1)
+    first = ("team", 1, VAULT, 1)
+    nodes = [before]
+    for writer, bad_components, bad_slots in ((MANAGER, frozenset(), frozenset()),
+                                              (CHEAT, frozenset({1}), frozenset()),
+                                              (CHEAT, frozenset(), frozenset({first}))):
+        answer, node = _write(before, writer, slots, {1: team_point(1)}, bad_slots, bad_components)
+        assert answer == pr.PROOF_ACCEPTED, answer
+        nodes.append(node)
+    managers = frozenset({MANAGER, CHEAT} if cheat_manages else {MANAGER})
+    return tuple(replace(n, vault=replace(n.vault, version_2_team_epochs=frozenset({2}),
+                                          keys=replace(n.vault.keys, managers=managers))) for n in nodes)
+
+
+def restored_world(*, holder: bool = True, cheat_manages: bool = True, retire_version: bool = False) -> WorldSpec:
+    """The vault of ``restored_starts``; the honest side may remove the dishonest person and add them again, and with
+    ``retire_version`` retire old epochs once nothing uses the epoch that lost its version-2 wrap."""
+    who = "a dishonest managing operator" if cheat_manages else "a dishonest holder"
+    others = "and an honest holder" if holder else "and no other holder"
+    exit_ = ", old epochs retired once nothing uses the lost one" if retire_version else ""
+    return WorldSpec(f"team vault restored with an epoch that lost its version-2 team data-key wrap, {who} "
+                     f"{others}{exit_}", restored_starts(holder=holder, cheat_manages=cheat_manages),
+                     (MANAGER, HOLDER) if holder else (MANAGER,), CHEAT, removable=(CHEAT,),
+                     retire_version=retire_version)
+
+
+def direct_world(*, cheat_manages: bool, cheat_stays: bool = False, two_epochs: bool = False,
+                 index: bool = True) -> WorldSpec:
+    """A direct vault whose current epoch is held by the manager, the honest holder and the dishonest person; with
+    two epochs, an older epoch 1 is held by the manager and the dishonest person alone. With ``index``, the manager
+    and the honest holder hold the name-index key."""
+    managers = {MANAGER, CHEAT} if cheat_manages else {MANAGER}
+    members = {MANAGER: [1, 2], CHEAT: [1, 2], HOLDER: [2]} if two_epochs else {MANAGER: [1], CHEAT: [1], HOLDER: [1]}
+    vault = direct_vault(members, managers, index=(MANAGER, HOLDER) if index else ())
+    who = "a dishonest managing operator" if cheat_manages else "a dishonest holder"
+    shape = ("two epochs" if two_epochs else "one epoch") + (", name index" if index else "")
+    if cheat_stays:
+        return WorldSpec(f"direct vault, {shape}, {who} who stays", (Node(vault),), (MANAGER, HOLDER), CHEAT,
+                         goal="others")
+    return WorldSpec(f"direct vault, {shape}, {who}", (Node(vault),), (MANAGER, HOLDER), CHEAT,
+                     removable=(CHEAT, HOLDER))
+
+
+def index_world(*, team: bool) -> WorldSpec:
+    """Name-index rows of three recipients who each may report their own row failed and do nothing else: one never
+    acts again, one may be removed, one's account may be deleted. The manager holds the name-index key and does the
+    rest."""
+    readers = (SILENT, LEAVER, DELETED)
+    if team:
+        vault = team_vault({MANAGER: {1}, **{p: {1} for p in readers}}, {MANAGER}, {1: 1})
+        key_rows = {**vault.key_rows, **{(p, "index", 1): uid(f"name-index row of {name(p)}")
+                                         for p in (MANAGER, *readers)}}
+        vault = replace(vault, index_holders={p: frozenset({1}) for p in (MANAGER, *readers)},
+                        version_2_index=frozenset({1}), key_rows=key_rows)
+    else:
+        vault = direct_vault({MANAGER: [1], **{p: [1] for p in readers}}, {MANAGER}, index=(MANAGER, *readers))
+    kind = "hierarchical" if team else "direct"
+    return WorldSpec(f"name-index rows in a {kind} vault", (Node(vault),), (MANAGER,), None,
+                     removable=(SILENT, LEAVER), deletable=(DELETED,), silent=readers)

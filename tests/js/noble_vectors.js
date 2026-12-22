@@ -614,8 +614,140 @@ async function registration() {
   return { pq_registration_keys: checked, pq_registration_pop: pop, pq_registration_pop_open_refusals: notOpened };
 }
 
+// The refusals of hybrid-wrap-v3/ made from its back-filled cases: each read as the call site would, with the
+// key, the context and the bytes the refusal names, and each must fail where it says.
+function wrapRefusals() {
+  const doc = readJson('hybrid-wrap-v3.json', WRAPS_V3);
+  const refusals = readJson('hybrid-wrap-v3-refusals.json', WRAPS_V3);
+  const { keys } = ownKeys(doc);
+  const byName = {};
+  for (const c of doc.cases) byName[c.name] = c;
+  const backFilled = refusals.cases.filter((r) => /back-filled$/.test(r.case));
+  const checked = run('wrap refusals', withIds(backFilled), (r) => {
+    if (r.answer !== 'WRAP_FAILED') return `answer ${r.answer}`;
+    const base = byName[r.case];
+    const kind = WRAP_KINDS[base.kind];
+    const key = keys[r.edit.key || base.recipient_key];
+    const ctx = { ...base.context, ...(r.edit.context || {}) };
+    let wire = Buffer.from(bytes(base.wrap));
+    for (const op of r.edit.wire || []) {
+      if (op.op === 'truncate') wire = wire.slice(0, op.to);
+      else if (op.op === 'append') wire = Buffer.concat([wire, Buffer.from(op.hex, 'hex')]);
+      else return `wire op ${op.op}`;
+    }
+    if (!same(wire.slice(0, HEAD), header(kind.purpose, kind.suite))) return 'header on the wire';
+    const info = infoFor(kind.label, wrapContext(kind, ctx, key.publicKey));
+    const sealed = Uint8Array.from(wire.slice(HEAD));
+    if (r.step === 'open') return throws(() => openSealed(key, sealed, info)) ? null : 'opened';
+    if (r.step !== 'plaintext' || !r.edit.team_key) return `step ${r.step}`;
+    const o = openSealed(key, sealed, info);
+    const seeds = teamRecords(o.plaintext, ctx.epoch).filter((x) => x.suite === KEY_SUITE_HYBRID);
+    if (seeds.length !== 1) return 'not one hybrid team seed';
+    return same(keyFromSeed(seeds[0].secret).publicKey, keys[r.edit.team_key].publicKey) ?
+      'the seed gives the team key it is checked against' : null;
+  });
+  return { hybrid_wrap_v3_refusals: checked };
+}
+
+// ------------------------------------------------------------------------------------------- the fingerprints
+
+const FINGERPRINTS = path.join(ROOT, 'tests/fixtures/crypto/fingerprint-sha384-v1');
+const FINGERPRINT_LABEL = 'dv-fingerprint-sha384';
+const PERSON_FINGERPRINT_LABEL = 'dv-fingerprint-sha384-person';
+
+// A P-384 point as the format takes one: 97 bytes, 0x04 first, and on the curve (the import refuses one off it).
+function checkPoint(point) {
+  if (point.length !== POINT || point[0] !== 0x04) throw new Error('a P-384 point here is 97 bytes, uncompressed');
+  const b = Buffer.from(point);
+  nodeCrypto.createPublicKey({ key: { kty: 'EC', crv: 'P-384', x: b.slice(1, 49).toString('base64url'),
+    y: b.slice(49).toString('base64url') }, format: 'jwk' });
+  return point;
+}
+
+// 0x15 || "dv-fingerprint-sha384" || key_suite_id (2) || length of the public key (4) || public key, the key checked
+// as its type is: the uncompressed point for 0x0101; for 0x0102 the 1,665 bytes, whose point is checked and whose
+// ML-KEM half noble's encapsulation takes.
+function componentFingerprintInput(suite, publicKey) {
+  if (suite === KEY_SUITE_P384) {
+    checkPoint(publicKey);
+  } else if (suite === KEY_SUITE_HYBRID) {
+    if (publicKey.length !== EK_PQ + POINT) throw new Error('a hybrid public key is 1,665 bytes');
+    checkPoint(publicKey.slice(EK_PQ));
+    encapsulate(publicKey, Buffer.alloc(32 + 48, 1));
+  } else {
+    throw new Error('no fingerprint for this key type');
+  }
+  const label = Buffer.from(FINGERPRINT_LABEL, 'ascii');
+  return cat([label.length], label, u16(suite), u32(publicKey.length), publicKey);
+}
+
+// 0x1c || "dv-fingerprint-sha384-person" || count (1) || each component's fingerprint in ascending key_suite_id;
+// one component of each key type, the classical key and the hybrid key both.
+function personFingerprintInput(components) {
+  const ordered = [...components].sort((a, b) => a.suite - b.suite);
+  const suites = Array.from(ordered, (c) => c.suite);
+  if (new Set(suites).size !== suites.length) throw new Error('one active component of each key type');
+  if (!suites.includes(KEY_SUITE_P384) || !suites.includes(KEY_SUITE_HYBRID)) {
+    throw new Error('the classical key and the hybrid key together');
+  }
+  const label = Buffer.from(PERSON_FINGERPRINT_LABEL, 'ascii');
+  return cat([label.length], label, [ordered.length],
+    ...Array.from(ordered, (c) => sha384(componentFingerprintInput(c.suite, c.publicKey))));
+}
+
+function shown(fingerprint) {
+  return hex(fingerprint.slice(0, 20)).match(/.{4}/g).join(' ');
+}
+
+function fingerprints() {
+  const doc = readJson('fingerprint-sha384-v1.json', FINGERPRINTS);
+  const registrationDoc = readJson('pq-registration-v1.json', REGISTRATION);
+  const { keys } = ownKeys(registrationDoc);
+  const keyProof = registrationDoc.cases.find((c) => c.name === 'the identity proof of operation 0x07');
+  const sources = {};
+  for (const [name, key] of Object.entries(keys)) {
+    sources[`pq-registration-v1/pq-registration-v1.json, key "${name}"`] = key.publicKey;
+  }
+  sources['pq-registration-v1/pq-registration-v1.json, the identity_public_point of the key-proof case'] =
+    bytes(keyProof.identity_public_point);
+  const parts = {};
+  if (doc.labels.component !== FINGERPRINT_LABEL || doc.labels.person !== PERSON_FINGERPRINT_LABEL) {
+    throw new Error('the labels differ from the document');
+  }
+  const components = run('fingerprint components', withIds(doc.components), (c) => {
+    const publicKey = bytes(c.public_key);
+    if (!(c.from in sources) || !same(sources[c.from], publicKey)) return 'not the public key it is from';
+    if (publicKey.length !== c.public_key_length) return 'public key length';
+    const input = componentFingerprintInput(suiteId(c.key_suite_id), publicKey);
+    if (!same(input.slice(0, bytes(c.input_head).length), bytes(c.input_head))) return 'input head';
+    const fingerprint = sha384(input);
+    if (!same(fingerprint, bytes(c.fingerprint)) || hex(fingerprint) !== c.column) return 'fingerprint';
+    parts[c.name] = { suite: suiteId(c.key_suite_id), publicKey };
+    return null;
+  });
+  const persons = run('fingerprint persons', withIds(doc.persons), (p) => {
+    if (p.count !== p.components.length) return 'count';
+    const input = personFingerprintInput(Array.from(p.components, (n) => parts[n]));
+    if (!same(input, bytes(p.input))) return 'input';
+    const fingerprint = sha384(input);
+    if (!same(fingerprint, bytes(p.fingerprint)) || hex(fingerprint) !== p.column) return 'fingerprint';
+    return shown(fingerprint) === p.shown ? null : 'shown';
+  });
+  const refused = run('fingerprint refusals', withIds(doc.refusals), (r) => {
+    if (r.answer !== 'refused') return `answer ${r.answer}`;
+    if (r.kind === 'person') {
+      const named = Array.from(r.components, (n) => parts[n]);
+      return throws(() => personFingerprintInput(named)) ? null : 'given a fingerprint';
+    }
+    let publicKey = r.public_key ? bytes(r.public_key) : parts[r.key].publicKey;
+    if (r.drop_last) publicKey = publicKey.slice(0, publicKey.length - r.drop_last);
+    return throws(() => componentFingerprintInput(suiteId(r.key_suite_id), publicKey)) ? null : 'given a fingerprint';
+  });
+  return { fingerprint_components: components, fingerprint_persons: persons, fingerprint_refusals: refused };
+}
+
 async function own() {
-  return { ...wrapsV3(), ...(await registration()) };
+  return { ...wrapsV3(), ...(await registration()), ...wrapRefusals(), ...fingerprints() };
 }
 
 // ------------------------------------------------------------------------------------------- operations

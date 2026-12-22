@@ -27,8 +27,8 @@ What "this build implements" means in the reading order (section 11, step 3) and
 team private-key list may carry (section 8) are read from the suite registry's file, ``docs/crypto-suites.json``:
 data, not application code.
 
-The names follow the document's sections: the key (2), the header (4), the info (5), body A (6), the plaintexts
-(8), the sizes (9), the writer (10) and the reading order (11).
+The names follow the document's sections: the key (2), the fingerprint (3.4), the header (4), the info (5), body
+A (6), the plaintexts (8), the sizes (9), the writer (10) and the reading order (11).
 """
 
 from __future__ import annotations
@@ -328,6 +328,77 @@ def check_public_key(public_key: bytes) -> hpke.MLKEM1024P384PublicKey:
     ek_pq = mlkem.MLKEM1024PublicKey.from_public_bytes(public_key[:MLKEM1024_EK_BYTES])
     ek_t = check_point(public_key[MLKEM1024_EK_BYTES:])
     return hpke.MLKEM1024P384PublicKey(ek_pq, ek_t)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# 3.4. The fingerprint: dv-fingerprint-sha384 (0x0723)
+# ----------------------------------------------------------------------------------------------------------------
+
+FINGERPRINT_SUITE = 0x0723
+# The component's label and the person's differ, and neither is the other's prefix: the length byte before each
+# differs (21 and 28), so a component's input and a person's never begin alike.
+COMPONENT_FINGERPRINT_LABEL = b"dv-fingerprint-sha384"
+PERSON_FINGERPRINT_LABEL = b"dv-fingerprint-sha384-person"
+FINGERPRINT_BYTES = 48
+SHOWN_FINGERPRINT_BYTES = 20
+FINGERPRINT_KEY_TYPES = (KEY_SUITE_P384, KEY_SUITE_HYBRID)
+
+
+def _fingerprint_public_key(key_suite_id: int, public_key: bytes) -> bytes:
+    """A component's public key in the encoding its key type stores, checked as that type is: the 97-byte
+    uncompressed P-384 point for 0x0101, the 1,665 bytes of section 2 for 0x0102. Another key type has no
+    fingerprint here."""
+    if key_suite_id == KEY_SUITE_P384:
+        check_point(public_key)
+    elif key_suite_id == KEY_SUITE_HYBRID:
+        check_public_key(public_key)
+    else:
+        raise ValueError("a fingerprint is of a component of dv-key-p384 or of the hybrid key type")
+    return public_key
+
+
+def component_fingerprint_input(key_suite_id: int, public_key: bytes) -> bytes:
+    """What a component's fingerprint hashes: 0x15 || "dv-fingerprint-sha384" || key_suite_id (2, big-endian)
+    || length of the public key (4, big-endian) || public key."""
+    key = _fingerprint_public_key(key_suite_id, public_key)
+    return (bytes([len(COMPONENT_FINGERPRINT_LABEL)]) + COMPONENT_FINGERPRINT_LABEL
+            + struct.pack(">HI", key_suite_id, len(key)) + key)
+
+
+def component_fingerprint(key_suite_id: int, public_key: bytes) -> bytes:
+    """A component's fingerprint, 48 bytes; the column of 3.1 holds it as 96 lowercase hex digits."""
+    return hashlib.sha384(component_fingerprint_input(key_suite_id, public_key)).digest()
+
+
+def person_fingerprint_input(components) -> bytes:
+    """What a person's fingerprint hashes: 0x1c || "dv-fingerprint-sha384-person" || count (1) || each component
+    fingerprint, in ascending order of key_suite_id.
+
+    ``components`` are (key_suite_id, public_key) of the person's active components, in any order. One component
+    per key type, and both the classical key and the hybrid key: a person without a hybrid key keeps the earlier
+    fingerprint, so a list without either is refused rather than given a fingerprint of a shape no page shows."""
+    ordered = sorted(components, key=lambda component: component[0])
+    suites = [suite for suite, _key in ordered]
+    if len(set(suites)) != len(suites):
+        raise ValueError("a person has one active component of each key type")
+    if not set(FINGERPRINT_KEY_TYPES) <= set(suites):
+        raise ValueError("a person's fingerprint covers the classical key and the hybrid key together")
+    fingerprints = [component_fingerprint(suite, key) for suite, key in ordered]
+    return (bytes([len(PERSON_FINGERPRINT_LABEL)]) + PERSON_FINGERPRINT_LABEL + bytes([len(fingerprints)])
+            + b"".join(fingerprints))
+
+
+def person_fingerprint(components) -> bytes:
+    """A person's fingerprint, 48 bytes, over every active component (``person_fingerprint_input``)."""
+    return hashlib.sha384(person_fingerprint_input(components)).digest()
+
+
+def shown_fingerprint(fingerprint: bytes) -> str:
+    """What people compare: the first 20 bytes as 40 lowercase hex digits in groups of four, one space between."""
+    if len(fingerprint) != FINGERPRINT_BYTES:
+        raise ValueError("a fingerprint is 48 bytes")
+    text = fingerprint[:SHOWN_FINGERPRINT_BYTES].hex()
+    return " ".join(text[at:at + 4] for at in range(0, len(text), 4))
 
 
 # ----------------------------------------------------------------------------------------------------------------

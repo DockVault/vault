@@ -1,0 +1,340 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "key fingerprint sha384 v1",
+  "spec": [
+    "docs/design/vault-zk-hybrid-wrap-v3.md"
+  ],
+  "fixture_id": "fingerprint-sha384-v1",
+  "source_paths": [
+    "tests/hybrid_wrap_v3_reference.py"
+  ],
+  "description": [
+    "The fingerprint dv-fingerprint-sha384 (0x0723). A component's is SHA-384 over",
+    "0x15 || \"dv-fingerprint-sha384\" || key_suite_id (2, big-endian) || length of the public key",
+    "(4, big-endian) || public key; the column holds it as 96 lowercase hex digits. A person's is",
+    "SHA-384 over 0x1c || \"dv-fingerprint-sha384-person\" || count (1) || each component fingerprint",
+    "in ascending order of key_suite_id, over the classical key and the hybrid key together; its own",
+    "label keeps a person's input from ever beginning as a component's. People compare the first 20",
+    "bytes, shown as 40 lowercase hex digits in groups of four with one space between. The keys are",
+    "those of pq-registration-v1: three hybrid keys from named seeds (1,665 bytes each) and the",
+    "P-384 identity key of the person of its proof of possession (a 97-byte uncompressed point).",
+    "input_head is what the hash reads before the public key. A refusal names a key or a set of",
+    "components that has no fingerprint."
+  ],
+  "suite": "0x0723",
+  "labels": {
+    "component": "dv-fingerprint-sha384",
+    "person": "dv-fingerprint-sha384-person"
+  },
+  "components": [
+    {
+      "name": "pq person",
+      "key_suite_id": "0x0102",
+      "from": "pq-registration-v1/pq-registration-v1.json, key \"pq person\"",
+      "public_key_length": 1665,
+      "public_key": [
+        "f87b511ff570caaa1ee7662b4b77a780b6c971db1d870c3838f65701650f9441",
+        "9a7b6756c1c066a7d9c6c055118fa075d5a6724c695213eb85af317a20b30f18",
+        "36b1640c332f83111887aeef7a5cb1ba207a570e23c7532147bfa1ea809e2584",
+        "5ca3022c27391af28a5d696b42d9555be526fed35f8e147d26f30ca562ba5a56",
+        "83e40c89cf3c0a76d6c088a9c8fd5502b8d0b22ba4cdebb655341b0f2c893d24",
+        "c5b64bd5314944cb7fb97f4b7082ce69a8e3c6adcdd52445baaf6ee24b5b5596",
+        "dfe87a5a87c89cb53cda3b962e2797b7d03f6b4b93d51314fea791c9f7bd1082",
+        "cdf39a84b4071c08825cb9f95f7429ae121201ced75ba3c15722976fc19860dc",
+        "b9c59c4a9a54d9c1fff505538aa6efbaca93fb80c43abd41b73e444aa72d8c71",
+        "6ba5aba79534ac79c15057cad9e03536c964a51a232f576172f181bc3c36438b",
+        "9aa021287e86a357469f3f5a420ed02431621f35649f1fe353b1a5a2ff331998",
+        "82b5af60c928db3f2dfa1e6e2564de066ab0da975cf216eb030eb6521b7d76c1",
+        "ce4a88df21779f9ab05bd54382452052519845d022268b028ca7110450765829",
+        "2b054082975cceb6d478b99ab401655ba1abc7166672da035bca8571a596009d",
+        "6073251394e621c1ce3c0656337f8dfa0f9683a600355ae80c9193168db3b462",
+        "c1348b5e507d9a354df0992c6ed98d14d5a830851bbf39abecf285939b7e8494",
+        "795185aacc30a0374b4c713131a225214dd7a150671dd0f5a2aa370a96f3860c",
+        "f49a9f393e0035630c1c8411f11f0cb567bbc685a378acc8ba68ac7622c98947",
+        "71b6b5dab88b971c962a55108a545b538334b1b75ff5f5441ae16d694a7694e5",
+        "ac0651306df0cc6832a4111865dc529ca925bec309abd2b11ea3bcadafbcc63c",
+        "29668198c92fc5873940ceab170596f00a0fe0c41cc589b83402769c40ca997e",
+        "b3475431d6ab51002627eb72db871717396d0cc384c10acf8b8c0d4443729259",
+        "a0bf2bb93277420bf3cb61bc8264f225366050308a524e126920387bfecac062",
+        "597bfa172e66f3b67ab881925a86c3db362a8a65fe766dcc66c9d7479fed631f",
+        "67407c4f99cde2f4b05e792d5bd7a7986869c7b0993bd9b702c3896713819acb",
+        "4eebab096563123483165bb7c28a44002fc58b694032a0f63c49cb9b5719a5f1",
+        "f1202a50533e435791b074af8c219cc214b91578d2dc578d2738d45420554516",
+        "13f359f75479f1e0983f4a04365054f46780bdfa1d09c6cf1d58c34861a127a8",
+        "2436ec752b6c30665390997a7fd249711332b422d979dbeac18284a3bfc985db",
+        "8983cae557af6666cb9598ece800fa378544005bab0a7bbfdb38d83331004a6d",
+        "e06b3d1d88a5ac71bedf283bb9e11b11a5bcdc82b0f96b2b3c860e7c847c1fc8",
+        "4026f8ca437263db7a6d2c875d324a9ef5f17918c65fb0267dbb9b3f009777db",
+        "db2cec271fced123213579b2c95c96514787657a3cac99681b9d59d94ee2d8c3",
+        "a4ab58a1087d24a27b49411625bb53f4e35545a39a13ba8798137b896138d59c",
+        "5fd0c0327f7476ec850a4daa1132324c1a7a186ef99019d7a2ebe3c1dfa465c1",
+        "8a5baac42423442b702a1392cb1ecc0b98501894e91837a54a43c5ba22d843b6",
+        "7c670b24444ef55a1f4f7326823287f476b792b6cd41549c6bdcb36509b8fc90",
+        "c571c127224978f3240bbc612cda0cb8e1f04417404b2e1bcb00dba913b22608",
+        "f1ce764c496be0c31351749c74a6d9193e2967469bc2c9acd34b194116709233",
+        "5cf4b8b74118e6739635733f56508c7231877119635e6a89252c0e9ad97b87d8",
+        "56dafa16420b72879671ff3c641ba95a20756913d64fac2904676c9117144cd3",
+        "37547af8017c645bc996a78589827b5b09a7e655469a066d938c0ba75fdc6c7e",
+        "cf4b9591ebb6c2f58cbb70a30bf43e251185bae23d9ed0387d0500b97c5cd40b",
+        "b931192232693578f1b6c3b7abbbcba70073c259c37ef88652ca37a38d514d9a",
+        "d5002a6bc508b20629165be207aaf0691caeb9c80391bfa3bb708d1c606c8578",
+        "3f9456f0963ef6a1c36bcac4c2d3cf2603998e939a90629b03773f4a64408911",
+        "337b2435879c236ad17f2cbc64a0d47bb3769d529a3ce8525f84816c6e281ebd",
+        "d4b67e0808dbfc3e3a4227a2bbac0f2031f43a4d58c2762973b5111763711490",
+        "72fd6aa15d3bd92e7902891f063e989e38d9e5664c54ce2c144a42cc2b01dee6",
+        "0489b65b194deedae2a277a19daf392157f7a3566a9106f6623ac4723571c67c",
+        "529b293c21d75481b22ae1dad3994e0228d7e79213e320f4ead7fc772098bc4e",
+        "e7a205a51a3b7c3454df5b4b121d8f13cc83fd22bfe001efd7d40a82b3a1073b",
+        "32"
+      ],
+      "input_head": "1564762d66696e6765727072696e742d736861333834010200000681",
+      "fingerprint": [
+        "11cdd190ae3253620907f120cbd95af46781336f230c52aad749e5e450a199f5",
+        "e5f6b99c50c9f5b13913ab2d7eba4537"
+      ],
+      "column": "11cdd190ae3253620907f120cbd95af46781336f230c52aad749e5e450a199f5e5f6b99c50c9f5b13913ab2d7eba4537"
+    },
+    {
+      "name": "pq other",
+      "key_suite_id": "0x0102",
+      "from": "pq-registration-v1/pq-registration-v1.json, key \"pq other\"",
+      "public_key_length": 1665,
+      "public_key": [
+        "8f5607a4897ab6bbc573a614fe7a5a5ef769f5ac5ed33b45ce2b852500589422",
+        "4551eb5f50d1249b88727b253fa48396ec561c6a0c46a214a89b9c2f58d45e06",
+        "216d23217a4bc55354ac1797e41638f5acb80915b1a504e00a538d48b114b71b",
+        "2ae3b4fa09aae2f00b31378d039711fd617c202549e371c31e86972f55a7bf1b",
+        "41ea95be7a16a5d0660f4c68a9df6557aae9b351f4191468aada217e6e660825",
+        "912740d961f665a6b2d37e750388b257258a59117b720d48328b4b66babd3c16",
+        "ce074718c824bcd6bc722870da9928da478a1a2c38fc6729cc88088086b4e417",
+        "54cf667029b32fd3570c6efa1be62b7c10a78ae32492d5a4ca60a02cc1335d1c",
+        "b05d7095c885599bbc924dfda5331a5c6c6cf45474e91e823861961137f789b3",
+        "2bfabb14e1ad5d6ac630313af42aabe1ac6b8471b03f3c6064e09fa003712980",
+        "851527783574bd3b9c508348972fa80b8259441c5a44e2113bb7114ceec68169",
+        "e805ad6536dcc351fc14ac4c973e85b31c3a20be3d01578f4cb18c59cc50a846",
+        "c76882f72c9377c9793bf5733bb70a0d56b8c9e35a41a142ffecac46e6c2cb5c",
+        "a30462bdf99445a26a236c15901fe9bcfb52a68c316816d89f1faa05d4582a7f",
+        "d74376f188611ccbfb7a0be0a6a9ac562a8380c2de4a6b39726d3d6b6a5a308c",
+        "8be4b6ed335ac84b119751ca9ff61daf247d690b11786c6e381a4bce2b2514e6",
+        "157935bd44ea0c30c90cb540357a45c1ed49c71e8b8c9cda268432cb20ea2e7f",
+        "8c7efa870b78a802237430ab57af1596a38c02658f0216b84c94eae497056488",
+        "f0b5714df33f58c31292b2a986a316454a5604705a629608aeb2635a424b195b",
+        "b32d6566a9095c67b39ba890b4d36c3016e01bb5c52a2fd54e6f3677c51980de",
+        "c1743ffc4f48f67eefd3c1ac27cd0eb33ab422aacdf45ea0fbc9e0a43c015ab8",
+        "fa03891dfb63c6628e799044be3a6b69c1627b81a7625a40b398617d3a45afc0",
+        "6b4757525979c0e64302e020bd6881abab52b950a8c95d1103c1c8c67c035687",
+        "cc3ac0d990f4a680c672c3567bbc259a4213876bb140312725ac9cb9a3035393",
+        "e4e08a4adc78d160cecbb99c5810a58998709fe3c5d852a5d680aeed66791354",
+        "b3afb8a842b89b8c15ae0664ae25e5553bf450cbe95a4be2cfe4da5904874a60",
+        "2b12df590518812cf956698904bc81400c1920c562c55127ac3fcbdb780793cb",
+        "14323b842b48d2703407ea05b8b7502f24a6a86b6f4c471b409275f0b1683315",
+        "2897a2c3dd6226a97b831b6a77acb09dda383b378455dc8baa5c255287d66794",
+        "70c591733846884fc6b0cfc47c7675258be15a50cb883a3f86420cfc0dbd4902",
+        "e949997dbb0b14d494c5e4c327f01f2b26ccb6d0aa51aa1d9c183d8b399a320b",
+        "7c20f148c25a0b72e6836c10c9c389509a261243c91af64660e191ba94575785",
+        "3c527096765dfc029b6bb7d6bb2a1a5a08025c259ee7ca45ab4e80ec063f3466",
+        "a624246825b6bf1cb17363358db3c9a967a23376961ff77e3951cccef899aca0",
+        "173f88a72c62b7f2141ea2f515ca8222b7403607e77d3e15317b0a61afdb4862",
+        "0533be6468e527559fb9719bc663a4e4659e6a77df94ba0640927427604d9a59",
+        "e72643c9610f11b91af02a5083f59aacba793c0b086bc766074bb968918df622",
+        "a9ce6a87ef55a56471863c80345bb02907a83e3d2455da04cee3d9bee1b42edd",
+        "677fae518064595b2d0b8461360908534e24c924ebe1bf56a616a1646f2c4c12",
+        "a294501b18b5e143525b33678e23070ce6953805590600879c67cea5730b4979",
+        "24d8ec5d55760e41dbc2c83b2db2d52573c59d9b71a0375699486b67b488989e",
+        "23158f99bf230484a2c871fa373dd7ac3b6267694f171a0ef45c3540a8411a3f",
+        "744377737b19b448224bd3570f325a74cb4f82fb800689060b31a1c898afacc0",
+        "c3b8261aaa81cc6702ab3bf1390dcb57bf0292f7725c8cfc2d04808ac75206c7",
+        "622492f66978959181ab5c0061b5bcd79e98a18a508121a61992371447b2e2cf",
+        "464946bdb3b126f465f0a85fe45b692a34b52c78752977c85cf6ac41506ef39c",
+        "8ed84992c6497e98a7a77f091ebe45aea98504793a991b261bf3b36ef2a87ead",
+        "e05f0660b8fe66192546490038328a2a6a07cc8be53c0d080175ee529b36947e",
+        "21ae17291b98963d62f666f15c7e22f4da7b3b39906da8d1901e8deb2b97640d",
+        "046b895bf1cceae62cc35ac492c06bd39dfb3db475c676780d1fed2f9d6e5b8c",
+        "7537d7dce4f2dd8c1bd2703fdc58a57947a62609fe1a2ae8c1e8ac6d49757c65",
+        "2c0e6110a7bf4abc7cb54448674396fdbb4d9ba1325a84e4e40609aff07765c3",
+        "b7"
+      ],
+      "input_head": "1564762d66696e6765727072696e742d736861333834010200000681",
+      "fingerprint": [
+        "138975f4912340d4dcfc5de67cd4da4c50cda32a7d6ff9b7f36f7fd59c486888",
+        "1d2f9d2da198d6586b50c5e8802af215"
+      ],
+      "column": "138975f4912340d4dcfc5de67cd4da4c50cda32a7d6ff9b7f36f7fd59c4868881d2f9d2da198d6586b50c5e8802af215"
+    },
+    {
+      "name": "pq team",
+      "key_suite_id": "0x0102",
+      "from": "pq-registration-v1/pq-registration-v1.json, key \"pq team\"",
+      "public_key_length": 1665,
+      "public_key": [
+        "cf5894a4ca9e4fb538085532a7d06acd853f2c0b0838971cb6e84f562303a979",
+        "4a87e77ba68784a5c99506a92fd69c9716f72e7dc117a0599e048c99359741e3",
+        "fb8ef2926d3a2a7092b6c7bf576bfe00b2b50abcb4e57c29067246b75abb10a4",
+        "fea6c25d0b1dd1f0617511b198cb8363e24f8f93608622248349458c0b798f65",
+        "0643f899baa39766181f41c50eae49aaee6475b15ba479b116d7e457390b7a2c",
+        "da1b37a2bad44c5ae9bb1bcf62b0e517addf698579556debec8ec3b74d19f38b",
+        "2f6971c4c9c5981185a12c00d0f6412f0c5876604390d2925d3492bdbb3d1495",
+        "7c7bf571c51b3455b49f648aae773c73a33674cf56b90fb542061952a25c3a18",
+        "27517b286ac6064eaf8393889591d9f22d5dfb7733c17dd8097923668a4db89e",
+        "042871ff554fbe1a487a214aea4b02a6bc36dc0baaf4dc5532c27adbe4603de3",
+        "2df102c068786668412fed9a8deb127c37c035f7a89b82467377fa1e64d989fd",
+        "a7c7a02925bd4b4e59f460d3a4aee6b372fe128c41687089666345ca4605b365",
+        "c3738eed3a6cb4b2b863b49c00e4a9e1437e866b94a127993b70b8d9156b0c4c",
+        "acdd233b39427abb44bb60c71a27fa68fc2400dd1425669142b5e20df244c47c",
+        "884f7ffa3bf3b92f3b54792da11c4010c3dd8b00e6243619e544d64243c3884c",
+        "cc1545cbb598c3491fefc037ea99ce88414bd38b8c816a58983a39f4d7b23625",
+        "1869ac528c2352a5cc53cf5bccaf7ba2849646d7895b387731eedc1ac6d37742",
+        "e4c0564850e0f331800588fa31513393716b332e4ac993f1ab7792577a3d2b68",
+        "e091a6176abfe459041f291c973cab8c98cdf7d1042aba305b58111d11bc719a",
+        "031b82872b067bbd460974c020cd689f374940991c07ef719aa19328f96a65fd",
+        "f1394a84301e2554b3672e23c034e7327e96159e8ac773a9a8bab9b9255a3679",
+        "95997d00f2bc85b05a3247b4a9eb40ae6c50ce3966ade509f08391cf0812de31",
+        "1439fca67d58acf0c77bf329164ae55409985725108bcb390df9071ce9812cfb",
+        "e965e7536d96f903f3a5506e757ef92403a7373828a31c53c3183cb81552790a",
+        "c00bc259a5cb5a8707b76196a68a52efe315c6d1a9eb49aaf7976b2c4c7db2cb",
+        "149fe79428d654e2d435a167ac15bb2312c9293a691c49f5167081c874b87f24",
+        "6c0e2fe77ff822520062b9a51135371b6c8c030c5f800cf878772c405ebb0766",
+        "004cbe76154cadf78b8f7cc48bd8347d45af15b6a9ca856d17b9cb179574868a",
+        "39eb2852d433be8552778ef9378484b5116049bffa3e5f17af03f3bed554349e",
+        "b6937cd81fe7234503486b6e940d0673bdd5328e5da6a9a25c4f0e150a50e3a4",
+        "b5962e7ee091e065995634a49cd00969167095d9319ff298140496f9da670a51",
+        "59f3d8383a3993c36126ce67bf2668ac1208cc1e57a95a79a3d76a574cf188bb",
+        "d0496f527b0be09bd6718fb04c482741118d192d82173b3db8b2c10429830799",
+        "f1ac51615c0f07d2c2e2d27c9c612deb47210f42a0c7c26838e060d2372d95bb",
+        "224034854729075838374b35438fc8c91f9995579893a3e10c71ca89a077ce4c",
+        "f994a3d006d4e56224a18ecf8678447733fe6000d7e7b2c571705c1421e77805",
+        "87c3abb7c1264ee78cdf3b84d288b8d3a9573e8833094755d848b0468103c0b2",
+        "0435988dff39373583712211bc36d73228f98a90579ce20508accc12c2c9a3c5",
+        "dbac05d33b2ac317830c3d5f9357c748c47db917d2b133b0fc436bea281c7205",
+        "23e7587485974ad4cc7255ac93d7ab693129da2aa1d371641bdc8b6996636a63",
+        "97ed97c5972a84b39b8f880019cada643925c9dbf96377c7a62ec40d9ee18ccf",
+        "555b737072c4392bc5ea78e1e611ea0457c442c21475c4fe206a349011e51486",
+        "e2811f24685b13da82165386cb826382721eb965c364a96ef8d54472574ed72b",
+        "c85d405cf6887a46808ab96131a20884ee163c17512e276952f827338920010a",
+        "aa9ae4997e69a7089eaa17e6936026f445b30ca796e634ebf1125d2ac85fe614",
+        "5e91b11a269868db290c27c2f5b4aa699b8f2e190136f69387f802280b783d36",
+        "44b58785d4258978216333291cc41c313a1b691a831d785a84860452df8babe7",
+        "9542460827e24b817e46c71ba0b729bc24ed68c88570c8b0c6b5f2373b655c49",
+        "69bf9357b60cae74d3d2cc9d2b7cfc0d91b9f73ae44ac4e6be777d3121eb2db5",
+        "04111d1ac3e0216696fbbefe659d6f0f2c82c4ade33c03bfa61328849488bd0f",
+        "0ef014d59e3ae7ac75196ab6fdc1fd51596605d225d4d3d7b9016bddd5a12f5e",
+        "e60db2e5ee3785bc06269b339637af7d8c83d06e70f6cf6fc5eb712add435e36",
+        "cf"
+      ],
+      "input_head": "1564762d66696e6765727072696e742d736861333834010200000681",
+      "fingerprint": [
+        "c9a4bff50eec1a248305a7314f4944f76904f645accda417056a70dc17fc12b9",
+        "8b7f8653841753f4dc95eca24175af42"
+      ],
+      "column": "c9a4bff50eec1a248305a7314f4944f76904f645accda417056a70dc17fc12b98b7f8653841753f4dc95eca24175af42"
+    },
+    {
+      "name": "the identity key of pq person",
+      "key_suite_id": "0x0101",
+      "from": "pq-registration-v1/pq-registration-v1.json, the identity_public_point of the key-proof case",
+      "public_key_length": 97,
+      "public_key": [
+        "044099952208b4889600a5ebbcb13e1a32692befb0733b41e6dcc614e42e5805",
+        "f817012a991af1f486caf3a9add9ffcc035ecf94777833059839474594af6035",
+        "98163ad3f8008ad0cd9b797d277f2388b304da4d2faa9680ecfa650ef5e23b09",
+        "a0"
+      ],
+      "input_head": "1564762d66696e6765727072696e742d736861333834010100000061",
+      "fingerprint": [
+        "1472b634710b4355a2dc7b29864406415113f59e16104a774c1799db733da6be",
+        "286514105010a9d18fce46ed9230905e"
+      ],
+      "column": "1472b634710b4355a2dc7b29864406415113f59e16104a774c1799db733da6be286514105010a9d18fce46ed9230905e"
+    }
+  ],
+  "persons": [
+    {
+      "name": "pq person",
+      "components": [
+        "pq person",
+        "the identity key of pq person"
+      ],
+      "count": 2,
+      "input": [
+        "1c64762d66696e6765727072696e742d7368613338342d706572736f6e021472",
+        "b634710b4355a2dc7b29864406415113f59e16104a774c1799db733da6be2865",
+        "14105010a9d18fce46ed9230905e11cdd190ae3253620907f120cbd95af46781",
+        "336f230c52aad749e5e450a199f5e5f6b99c50c9f5b13913ab2d7eba4537"
+      ],
+      "fingerprint": [
+        "73089bd07d436af5c54ab7dac1dba378a1c26dd7176077b551439a751086e1c3",
+        "82f0c581d72dd692b627e7a6e3bd2c73"
+      ],
+      "column": "73089bd07d436af5c54ab7dac1dba378a1c26dd7176077b551439a751086e1c382f0c581d72dd692b627e7a6e3bd2c73",
+      "shown": "7308 9bd0 7d43 6af5 c54a b7da c1db a378 a1c2 6dd7"
+    }
+  ],
+  "refusals": [
+    {
+      "name": "a hybrid key one byte short",
+      "kind": "component",
+      "key_suite_id": "0x0102",
+      "key": "pq person",
+      "drop_last": 1,
+      "answer": "refused"
+    },
+    {
+      "name": "a P-384 point in compressed form",
+      "kind": "component",
+      "key_suite_id": "0x0101",
+      "public_key": [
+        "024099952208b4889600a5ebbcb13e1a32692befb0733b41e6dcc614e42e5805",
+        "f817012a991af1f486caf3a9add9ffcc03"
+      ],
+      "answer": "refused"
+    },
+    {
+      "name": "the P-384 point given as the hybrid key type",
+      "kind": "component",
+      "key_suite_id": "0x0102",
+      "key": "the identity key of pq person",
+      "answer": "refused"
+    },
+    {
+      "name": "a key type with no fingerprint here",
+      "kind": "component",
+      "key_suite_id": "0x01f0",
+      "key": "pq person",
+      "answer": "refused"
+    },
+    {
+      "name": "a person with two hybrid components",
+      "kind": "person",
+      "components": [
+        "the identity key of pq person",
+        "pq person",
+        "pq other"
+      ],
+      "answer": "refused"
+    },
+    {
+      "name": "a person with the hybrid key alone",
+      "kind": "person",
+      "components": [
+        "pq person"
+      ],
+      "answer": "refused"
+    },
+    {
+      "name": "a person with the classical key alone",
+      "kind": "person",
+      "components": [
+        "the identity key of pq person"
+      ],
+      "answer": "refused"
+    },
+    {
+      "name": "a person with no component",
+      "kind": "person",
+      "components": [],
+      "answer": "refused"
+    }
+  ]
+}

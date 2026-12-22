@@ -49,6 +49,11 @@ CASE_FIELDS = {"name", "kind", "suite", "purpose", "label", "recipient_key", "co
                "context_bytes", "context_sha384", "info", "ss_pq", "ss_t", "shared_secret", "key", "base_nonce",
                "wrap_length", "wrap"}
 SOURCE_FIELDS = {"reference", "url", "revision_sha256", "taken", "checked", "values"}
+# The vault's hybrid team keys, each made from its 32-byte seed: the current generation's, and an older one's that
+# the generation back-fill adds later.
+TEAM_KEYS = ("team", "team generation 2")
+BACKFILL_LIST = "team private key of an older generation, back-filled"
+BACKFILL_TEAM = "team data key of an older generation, back-filled"
 
 
 @functools.cache
@@ -211,7 +216,7 @@ def test_every_key_comes_from_its_name():
     """The keys are public test values made from their names, so no other key can have been put in a vector. The
     team key is a 32-byte seed of the hybrid key type, and its halves are that seed's expansion (section 2)."""
     for key in _load(VECTORS)["keys"]:
-        assert ("seed" in key) == (key["name"] == "team"), key["name"]
+        assert ("seed" in key) == (key["name"] in TEAM_KEYS), key["name"]
         if "seed" in key:
             assert _bytes(key["seed"]) == ref.named_hybrid_seed(key["name"])
             assert len(_bytes(key["seed"])) == ref.HYBRID_SEED_BYTES
@@ -228,7 +233,7 @@ def test_every_key_comes_from_its_name():
         scalar = ref.named_p384_scalar(key["name"])
         assert _bytes(key["p384_scalar"]) == scalar
         assert _bytes(key["public_key"]) == ref.p384_point(ref.p384_private(scalar).public_key())
-    assert len({k["name"] for k in _load(VECTORS)["keys"]}) == len(_keys()) == 4
+    assert len({k["name"] for k in _load(VECTORS)["keys"]}) == len(_keys()) == 5
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -243,7 +248,7 @@ def test_every_case_names_its_wrap_as_the_reference_does(case):
     assert "seed_expansion" not in case
     assert ("classical_key" in case) == (case["kind"] == "teampriv")
     assert ("team_key" in case) == (case["kind"] == "teampriv")
-    assert case.get("team_key", "team") == "team"
+    assert case.get("team_key", "team") in TEAM_KEYS
     wrap = ref.WRAPS[case["kind"]]
     assert (int(case["suite"], 16), case["purpose"], case["label"]) == (wrap.suite_id, wrap.purpose, wrap.label)
     assert case["recipient_key"] in _keys()
@@ -332,9 +337,11 @@ def test_the_vectors_cover_what_the_document_promises():
                 assert len(secret) == ref.CLASSICAL_PKCS8_BYTES and ref.classical_key(secret)
     assert min(len(_bytes(c["plaintext"])) for c in cases if c["kind"] == "teampriv") == ref.MIN_KEY_LIST
     # A team data-key wrap binds both axes: its epoch, and the team generation as its recipient's generation.
-    (team,) = [c for c in cases if c["kind"] == "team"]
-    assert team["context"]["epoch"] != team["context"]["recipient_generation"]
-    assert team["context"]["recipient_id"] == team["context"]["subject_id"]
+    teams = [c for c in cases if c["kind"] == "team"]
+    assert [c["name"] for c in teams] == ["team data key", BACKFILL_TEAM]
+    for team in teams:
+        assert team["context"]["epoch"] != team["context"]["recipient_generation"]
+        assert team["context"]["recipient_id"] == team["context"]["subject_id"]
 
 
 def test_ids_in_another_case_are_lowered_before_they_are_encoded():
@@ -371,7 +378,7 @@ def _team_cases() -> list:
 def test_every_team_private_key_case_holds_the_seed_of_its_hybrid_team_key():
     """Section 8: exactly one record of 0x0102, a 32-byte seed; expanded, it gives the public key of the vault's
     hybrid wrap component of that generation, the key the case names."""
-    assert len(_team_cases()) == 2
+    assert len(_team_cases()) == 3
     for case in _team_cases():
         records = ref.parse_records(_bytes(case["plaintext"]), case["context"]["epoch"])
         (hybrid,) = [r for r in records if r.key_suite_id == ref.KEY_SUITE_HYBRID]
@@ -448,6 +455,78 @@ def test_the_reference_reads_what_this_build_implements_from_the_registry():
     assert ref.implemented_elsewhere(0x0203) and not ref.implemented_elsewhere(0x0204)
     assert not ref.implemented_elsewhere(0x0205) and ref.skippable_key_type(0x01f0)
     assert not ref.skippable_key_type(0x0000) and not ref.skippable_key_type(0xFFFF)
+
+
+# --------------------------------------------------------------------------------------------------------------
+# The generation back-fill of a hierarchical vault
+# --------------------------------------------------------------------------------------------------------------
+
+
+def test_the_back_fill_cases_are_of_an_older_generation_of_the_same_vault():
+    """Generation 2 is older than the current generation 3 of the cases' vault: its team private-key list and the
+    data key of one of its epochs, each bound to generation 2, with generation 2's own classical and hybrid keys."""
+    current_list, current_team = _case("team private key, with the classical key"), _case("team data key")
+    older_list, older_team = _case(BACKFILL_LIST), _case(BACKFILL_TEAM)
+    assert older_list["context"]["epoch"] == older_team["context"]["recipient_generation"] == 2
+    assert current_list["context"]["epoch"] == current_team["context"]["recipient_generation"] == 3
+    assert older_team["context"]["epoch"] < current_team["context"]["epoch"]
+    assert {c["context"]["subject_id"] for c in (current_list, current_team, older_list, older_team)} == \
+        {older_team["context"]["recipient_id"]}
+    assert older_list["context"]["recipient_id"] == current_list["context"]["recipient_id"]
+    assert (older_list["team_key"], older_list["classical_key"]) == ("team generation 2", "team classical generation 2")
+    assert older_team["recipient_key"] == "team generation 2"
+    assert {r["generation"] for r in older_list["records"]} == {2}
+    assert _classical("team classical generation 2") != _classical("team classical")
+    assert _keys()["team generation 2"].public_key != _keys()["team"].public_key
+
+
+@pytest.mark.parametrize("second", [False, True], ids=["library", "second implementation"])
+def test_an_older_epoch_opens_through_the_seed_of_its_own_generation_only(second):
+    """A member who holds generation 2 opens its list, expands the seed in it, and opens the epoch of generation 2
+    with the key it gives; the current generation's team key does not open that epoch, and generation 2's key does
+    not open an epoch of the current generation. Neither generation reaches the other's epochs."""
+    older_list, older_team = _case(BACKFILL_LIST), _case(BACKFILL_TEAM)
+    plaintext = _open(older_list, second=second, stored_public_key=_keys()["member"].public_key)
+    records = ref.parse_records(plaintext, older_list["context"]["epoch"])
+    (seed,) = [r.secret for r in records if r.key_suite_id == ref.KEY_SUITE_HYBRID]
+    from_seed = ref.HybridKey.from_seed(seed)
+    served = _keys()["team generation 2"].public_key
+    assert from_seed.public_key == served
+    assert ref.open_wrap("team", 0x0213, _bytes(older_team["wrap"]), _ctx(older_team), from_seed,
+                         stored_public_key=served, second=second) == _bytes(older_team["plaintext"])
+    current = _keys()["team"]
+    for key, case in ((current, older_team), (from_seed, _case("team data key"))):
+        for ctx in (_ctx(case), _ctx(case, recipient_generation={2: 3, 3: 2}[case["context"]["recipient_generation"]])):
+            with pytest.raises(ref.Refused) as refused:
+                ref.open_wrap("team", 0x0213, _bytes(case["wrap"]), ctx, key, second=second)
+            assert (refused.value.answer, refused.value.step) == (ref.WRAP_FAILED, "open")
+
+
+def test_the_wrap_sealed_to_the_current_generation_is_a_seal_of_the_older_epochs_key():
+    """The refusal's wrap is the back-filled epoch's own data key, sealed to the current generation's team key
+    under the context that key's writer binds: refused only because it is sealed to the wrong generation."""
+    (refusal,) = [r for r in _refusals()
+                  if r["name"] == "an older epoch sealed to the current team key"]
+    case = _case(refusal["case"])
+    assert case["name"] == BACKFILL_TEAM and (refusal["answer"], refusal["step"]) == (ref.WRAP_FAILED, "open")
+    blob = _refusal_call(refusal)[2]
+    as_current = _ctx(case, recipient_generation=3)
+    for second in (False, True):
+        assert ref.open_wrap("team", 0x0213, blob, as_current, _keys()["team"], second=second) == \
+            _bytes(case["plaintext"])
+    assert blob[:ref.HEADER_BYTES] == _bytes(case["header"]) and len(blob) == case["wrap_length"]
+    assert blob != _bytes(case["wrap"])
+
+
+def test_the_back_fill_refusals_read_across_generations():
+    names = {r["name"]: r for r in _refusals() if r["case"] in (BACKFILL_LIST, BACKFILL_TEAM)}
+    assert len(names) == 5
+    assert {(r["answer"], r["step"]) for r in names.values()} == {(ref.WRAP_FAILED, "open"),
+                                                                    (ref.WRAP_FAILED, "plaintext")}
+    for refusal in names.values():
+        edit = refusal["edit"]
+        assert edit.get("key", "team") == "team" and edit.get("team_key", "team") == "team"
+        assert edit.get("context", {}) in ({}, {"recipient_generation": 3}, {"epoch": 3})
 
 
 # --------------------------------------------------------------------------------------------------------------

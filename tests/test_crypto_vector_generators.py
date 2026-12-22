@@ -29,6 +29,7 @@ GENERATORS = {
     "gen_statements.py": "signed-statements-v1",
     "gen_sealed_secret.py": "sealed-secret-v1",
     "gen_pq_registration.py": "pq-registration-v1",
+    "gen_fingerprint.py": "fingerprint-sha384-v1",
 }
 
 
