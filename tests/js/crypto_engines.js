@@ -142,10 +142,13 @@ window.check = async () => {
     key_from_its_seed: toHex(await hybrid.publicOf(await hybrid.keyFromSeed(await hybrid.seedOf(mine))))
       === toHex(recipient),
   };
-  // The reader of version-3 key wraps over the frozen vectors, as Node runs it.
+  // The reader and the writer of version-3 key wraps over the frozen vectors, as Node runs them. The wraps written
+  // are new each time; they go with what is told of the engine, for another implementation to open.
   out.version_3 = await timed('the version-3 vectors', () => hybridWrapV3({
     Library: ECCCryptoLibrary, noble, subtle, vectors: VECTORS.wraps, refusals: VECTORS.refusals,
     fingerprints: VECTORS.fingerprints }));
+  engine.sealed = out.version_3.sealed;
+  delete out.version_3.sealed;
   out.engine = engine;
   return out;
 };

@@ -1,8 +1,9 @@
 # Hybrid key wraps for zero-knowledge vaults, version 3
 
-Status: **the web app reads it; nothing writes it yet.** The browser's reader
-(`openWrapV3` of `static/js/ecc_crypto.js`) ships in 0.41.0, and with it the key type, the five wraps and the
-fingerprint are `allowed` in `docs/crypto-suites.json`, with the fields section 12 gives. The proof of
+Status: **the web app's crypto module reads and writes it; no vault stores one yet.** The browser's reader
+and writer (`openWrapV3`, `sealWrapV3`, `sealAndOpenWrapV3` and `shareTeamKeysV3` of `static/js/ecc_crypto.js`)
+ship in 0.41.0, and with them the key type, the five wraps and the fingerprint are `allowed` in
+`docs/crypto-suites.json`, with the fields section 12 gives. The proof of
 possession (5.4) is still `reserved`. Section 15 says what had to be settled first, and how it was.
 
 **Amended on 2026-12-22** for the release that ships the reader and the writer together: the seed
@@ -758,9 +759,18 @@ The writer:
 1. checks the recipient's public key as section 2 says, and that its component is `active`;
 2. builds the context from values it holds itself (the ids, the epoch it proposes, the component it seals
    to) and never from the bytes of another wrap;
-3. seals, and, where the release that ships the writer requires it, opens what it sealed (its own key)
-   or checks the encapsulation with a second implementation (another person's key) before sending
-   anything. A disagreement sends nothing.
+3. seals, and, for its own key, opens what it sealed and compares it before sending anything. A
+   disagreement sends nothing. What it seals to another person's key it cannot open. There it relies on the
+   checks its library passed against the published vectors before its first use; the page holds no second
+   implementation, and the tests open what it writes with one.
+
+A team private-key list is sealed only when its two private keys are the pairs of the public keys listed for
+that generation. A holder who gives the list to one more person opens their own wrap, checks it as a reader
+does, and seals the two records they know: a record of a key type they do not know is not passed on, because
+they cannot check it.
+
+A writer that fails says so with a code that is never one about a stored wrap, and never writes a version-2
+wrap in its place.
 
 The server, when it stores a version-3 wrap:
 

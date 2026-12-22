@@ -370,14 +370,15 @@ def _read_only(entry) -> bool:
 
 
 def test_nothing_is_written_under_a_suite_this_build_only_reads(seen):
-    """The statuses and the direction are the server's own. A refused write asks the platform for nothing, not even
-    the family's self-test, and every other write of every use is let through.
+    """The statuses are the server's own and `deprecated`, and the direction is the server's. A refused write asks the
+    platform for nothing, not even the family's self-test, and every other write of every use is let through.
 
     (mutation: leave `disabled` out of the statuses, look at the use's suite and not at its key suite, take `wrap`
     out of the writes, or refuse after the self-test -> red.)
     """
     d = seen["direction"]
-    assert set(d["statuses"]) == READ_ONLY_STATUSES
+    # A server setting may still select a deprecated suite; none selects one of the browser's.
+    assert set(d["statuses"]) == READ_ONLY_STATUSES | {"deprecated"}
     assert d["writes"] == {"kem": ["generate", "encapsulate"], "kem-hybrid": ["generate", "encapsulate"],
                            "aead": ["generate", "seal"], "key-wrap": ["wrap"]}
     table = seen["selection"]["table"]
@@ -388,10 +389,13 @@ def test_nothing_is_written_under_a_suite_this_build_only_reads(seen):
     for use, answers in d["shipped"]["uses"].items():
         assert set(answers.values()) == {"refused" if use in read_only else "let through"}, (use, answers)
     assert d["shipped"]["askedByRefused"] == 0
-    for status in ("legacy-read-only", "disabled"):
+    for status in ("legacy-read-only", "disabled", "deprecated"):
         assert set(d[status].values()) == {"refused"}, status
-    for status in ("deprecated", "allowed"):
-        assert set(d[status].values()) == {"let through"}, status
+    assert set(d["allowed"].values()) == {"let through"}
+    # An experimental suite is behind a choice this build does not offer: it is not reached at all, neither to write
+    # nor to read, by its own status or by its key suite's.
+    assert d["experimental"] == {"its own": "CRYPTO_UNAVAILABLE @ provider.experimental",
+                                 "its key suite": "CRYPTO_UNAVAILABLE @ provider.experimental", "allowed": "accepted"}
     assert set(d["key_suite"].values()) == {"refused"}
 
 

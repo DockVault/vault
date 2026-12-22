@@ -327,7 +327,9 @@ stored beside a seed.
   recognised by its name.
 - The library is asked for when the key type is first used (`options.pq`). A library that does not arrive is
   `CRYPTO_UNAVAILABLE @ provider.load` and is asked for again at the next use; one that arrives and answers
-  wrongly is dropped like any other provider.
+  wrongly is dropped like any other provider. In the app its tag waits in a `<template>` of `static/index.html`,
+  integrity value included, and `static/js/app.js` runs a copy of that tag the first time (`pqLoader`): nobody
+  without a hybrid key downloads it.
 
 AES-256-GCM takes a 12-byte nonce, as on the server (`pyca-aesgcm` refuses any other length): `seal` and
 `open` refuse a nonce of any other length, for every use, before the platform is asked. WebCrypto itself takes
@@ -335,14 +337,17 @@ any non-empty IV and hashes one of another length into the counter, so without t
 value under a nonce no format of the vault writes. Every AES-GCM format the vault has written, from the first
 public release on, server and browser, legacy formats included, uses 12 bytes, so no stored value is refused.
 
-**Direction.** The rule of section 4, with the same two statuses. The writes are `generate` and `encapsulate` of the
-KEM, `generate` and `seal` of the AEAD, and `wrap` of the key wrap (`WRITES`); everything else reads. A write through
-a use whose suite, or the key suite that names, is `legacy-read-only` or `disabled` fails closed with
-`CRYPTO_UNAVAILABLE @ provider.readOnly`, before the family checks itself and before the platform is asked for
-anything; reading through the same use goes on. The client has no writer of a first-generation format to refuse: the
-direct and team AES-KW wraps, the team private-key wrap without a header and the whole-file content are read for
-good, and no function, switch or setting writes them. The tests make those inputs with `tests/js/legacy_writers.js`,
-which nothing serves; the frozen file of the client's outputs holds its bytes to those the client wrote.
+**Direction.** The rule of section 4, with its two statuses and a third, `deprecated`: such a suite is written
+only where a setting selects it, and no setting selects a suite of the browser's. The writes are `generate` and
+`encapsulate` of the KEM, `generate` and `seal` of the AEAD, and `wrap` of the key wrap (`WRITES`); everything
+else reads. A write through a use whose suite, or the key suite that names, has one of the three fails closed
+with `CRYPTO_UNAVAILABLE @ provider.readOnly`, before the family checks itself and before the platform is asked
+for anything; reading through the same use goes on. An `experimental` suite is behind a choice, and this build
+offers none: a use of one fails closed with `CRYPTO_UNAVAILABLE @ provider.experimental`, for reading too. The
+client has no writer of a first-generation format to refuse: the direct and team AES-KW wraps, the team
+private-key wrap without a header and the whole-file content are read for good, and no function, switch or
+setting writes them. The tests make those inputs with `tests/js/legacy_writers.js`, which nothing serves; the
+frozen file of the client's outputs holds its bytes to those the client wrote.
 
 Keys cross this interface as the platform's key handles, never as bytes, and every handle keeps the
 extractability and usages its caller asked for. Nothing here is random by choice: the page's one

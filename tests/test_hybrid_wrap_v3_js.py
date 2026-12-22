@@ -1,7 +1,8 @@
-"""The page's reader of version-3 key wraps gives the vectors' answers: static/js/ecc_crypto.js run in Node.
+"""The page's reader and writer of version-3 key wraps give the vectors' answers: static/js/ecc_crypto.js run in Node.
 
 docs/design/vault-zk-hybrid-wrap-v3.md, section 11, gives the order of the reader's steps and the answer of each; the
-vectors were made by the reference beside them, and by none of the page's code. Each error's operation ends in the
+vectors were made by the reference beside them, and by none of the page's code. Section 10 gives the writer's rules;
+what it writes is opened by the page and by the reference. Each error's operation ends in the
 step that gave it, so a check that moved or went away shows even where a later one gives the same code. The same
 file runs in the browser engines in tests/test_ui_crypto_engines.py.
 
@@ -13,7 +14,11 @@ Each of these turns a test here red (mutations of static/js/ecc_crypto.js):
   * leave out the comparison of a team's keys with the ones the server lists, or of the classical key's encoding;
   * answer CRYPTO_UNAVAILABLE with WRAP_FAILED;
   * give the version-3 key where the two wraps of an epoch differ;
-  * take a person's keys in the order given, or a person with one key.
+  * take a person's keys in the order given, or a person with one key;
+  * seal without the recipient's form checks, or send one's own wrap without reading it back;
+  * seal a team's keys that are not the pairs of the public keys listed, or the classical key as the platform wrote it;
+  * leave a secret of the way (the shared secret, a drawn number, a seed, a private key written out) as it was;
+  * pass on a record of a key type this build does not know.
 """
 import json
 import shutil
@@ -22,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from hybrid_wrap_v3_answers import answers
+from hybrid_wrap_v3_answers import answers, not_opened_by_the_reference
 
 pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
 
@@ -36,6 +41,12 @@ def seen() -> dict:
     done = subprocess.run([node, str(HARNESS)], capture_output=True, text=True, timeout=300, encoding="utf-8")
     assert done.returncode == 0, done.stderr[-2000:]
     return json.loads(done.stdout)
+
+
+def _parts(section: dict) -> dict:
+    """The writer's answers one by one, so that a difference shows by its name."""
+    return {f"{part} / {name}": value for part, members in section.items()
+            for name, value in (members.items() if isinstance(members, dict) else [("", members)])}
 
 
 @pytest.fixture(scope="module")
@@ -59,7 +70,22 @@ def test_the_reader_gives_the_answers_of_the_vectors_and_the_document(seen, want
     assert set(seen[section]) == set(wanted[section])
 
 
+def test_the_writer_gives_its_answers_and_leaves_no_secret_behind(seen, wanted):
+    got, want = _parts(seen["written"]), _parts(wanted["written"])
+    assert {name: (got.get(name), value) for name, value in want.items() if got.get(name) != value} == {}
+    assert set(got) == set(want)
+
+
+def test_every_wrap_the_page_writes_is_opened_by_another_implementation(seen):
+    """(mutations: leave the sender's point out of the combiner, change a label of HPKE, or seal with any field of the
+    context left out, in the reader and the writer alike -> red here where the page still reads itself.)"""
+    assert not_opened_by_the_reference(seen["sealed"]) == {}
+    broken = {**seen["sealed"], "direct": seen["sealed"]["name-index key"]}
+    assert set(not_opened_by_the_reference(broken)) == {f"direct, {at}, {second}" for at in (0, 1)
+                                                        for second in (False, True)}
+
+
 def test_without_the_library_the_page_says_it_cannot_read_and_not_that_the_wrap_is_damaged(seen, wanted):
     """The package @dockvault/crypto holds the library, so this is a case of the page alone."""
     assert seen["no_library"] == wanted["no_library"]
-    assert set(seen) == set(wanted)
+    assert set(seen) == {*wanted, "sealed"}

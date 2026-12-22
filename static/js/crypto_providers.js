@@ -66,8 +66,9 @@ const CryptoProviders = (() => {
         aead: Object.freeze(['generate', 'seal']),
         'key-wrap': Object.freeze(['wrap']),
     });
-    // The registry statuses under which this build reads a suite and writes nothing under it.
-    const READ_ONLY_STATUSES = Object.freeze(['legacy-read-only', 'disabled']);
+    // The registry statuses under which this build reads a suite and writes nothing under it. A deprecated suite is
+    // written only where a setting selects it, and no setting selects a suite of the browser's.
+    const READ_ONLY_STATUSES = Object.freeze(['legacy-read-only', 'disabled', 'deprecated']);
 
     // The suite of each place the browser's crypto module uses a provider. A use names its suite
     // here, once; the module names uses, never suites.
@@ -1125,6 +1126,14 @@ const CryptoProviders = (() => {
             return s.promise;
         }
 
+        // A reserved suite has nothing behind it. An experimental one is for a person who chose it, and this build
+        // has nowhere to choose: it neither reads nor writes one.
+        function inUse(suite) {
+            if (!suite.usable) throw unavailable('provider.reserved');
+            if (suite.status === 'experimental') throw unavailable('provider.experimental');
+            return suite;
+        }
+
         function useOf(name) {
             if (!Object.prototype.hasOwnProperty.call(USES, name)) throw unavailable('provider.use');
             const entry = USES[name];
@@ -1134,8 +1143,7 @@ const CryptoProviders = (() => {
             } catch (error) {
                 throw unavailable('provider.suite', error);
             }
-            if (!suite.usable) throw unavailable('provider.reserved');
-            return { entry, suite };
+            return { entry, suite: inUse(suite) };
         }
 
         function algorithmFor(name, role) {
@@ -1159,8 +1167,7 @@ const CryptoProviders = (() => {
                     throw unavailable('provider.keySuite', error);
                 }
             }
-            if (!keySuite.usable) throw unavailable('provider.reserved');
-            return keySuite.name;
+            return inUse(keySuite).name;
         }
 
         // A use is written under when neither its suite nor the key suite it names is one this build

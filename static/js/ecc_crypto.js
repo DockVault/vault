@@ -1434,13 +1434,13 @@ class ECCCryptoLibrary {
      * this wrap is between. The hash of the recipient's key is of the bytes in hand, never one the server sent.
      * @private
      */
-    async _v3Info(wrap, context, recipientPublicKey, where) {
-        const bad = () => this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, where + '.context');
+    async _v3Info(wrap, context, recipientPublicKey, where, code = CRYPTO_ERROR_CODES.WRAP_INVALID) {
+        const bad = () => this._fail(code, where + '.context');
         const c = context || {};
         const { use } = wrap;
         const uuid = (value) => {
             if (typeof value !== 'string') bad();
-            return this._v2Uuid(value, where + '.context');
+            return this._v2Uuid(value, where + '.context', code);
         };
         const whole = (value, least, most) => {
             if (typeof value !== 'number' || !Number.isInteger(value) || value < least || value > most) bad();
@@ -1577,21 +1577,28 @@ class ECCCryptoLibrary {
      */
     async openWrapV3(kind, wrapped, options) {
         const W = 'openWrapV3';
+        const { plain, use } = await this._unsealV3(kind, wrapped, options, W);
+        // 8. The plaintext.
+        try {
+            if (kind === 'teampriv') {
+                return await this._openTeamKeyList(use, plain, options.context.epoch, options.teamKeys, W);
+            }
+            if (kind === 'linktoken') return this._linkTokenText(plain, W + '.plaintext');
+            if (plain.length !== 32) this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.plaintext');
+            return await this._crypto().aead('name').importRaw(plain, true, ['encrypt', 'decrypt']);
+        } finally {
+            plain.fill(0);
+        }
+    }
+
+    /** Steps 0 to 7 of the reader: what a wrap holds, for the caller to judge and to overwrite. @private */
+    async _unsealV3(kind, wrapped, options, W) {
         const E = CRYPTO_ERROR_CODES;
         const { suiteId, context, privateKey, storedPublicKey, teamKeys } = options || {};
         const wrap = this._v3Wrap(kind, W);
         const { use } = wrap;
         const kem = await this._crypto().hybridKem(use).ready();
-        let own;
-        try {
-            own = await kem.publicOf(privateKey);
-        } catch (error) {
-            if (_isUnavailable(error)) throw error;
-            this._fail(E.KEY_UNUSABLE, W + '.own-key', error);
-        }
-        if (storedPublicKey !== undefined && storedPublicKey !== null && !this._sameBytes(own, storedPublicKey)) {
-            this._fail(E.KEY_MISMATCH, W + '.own-key');
-        }
+        const own = await this._v3OwnKey(kem, privateKey, storedPublicKey, W);
         // 1. The family and the version, from the first bytes alone.
         const encoded = typeof wrapped === 'string' ? wrapped : '';
         const head = this._base64Head(encoded);
@@ -1634,31 +1641,244 @@ class ECCCryptoLibrary {
             && teamKeys.hybrid instanceof Uint8Array)) this._fail(E.WRAP_INVALID, W + '.context');
         // 7. Opening. Which half or which byte is at fault does not show, and is not said.
         let shared = null;
-        let plain;
         try {
             shared = await kem.decapsulate(privateKey, kemOutput);
             const { key, nonce } = await this._hpkeSchedule(use, shared, info);
-            plain = new Uint8Array(await this._crypto().aead(use).open(
+            const plain = new Uint8Array(await this._crypto().aead(use).open(
                 key, nonce, bytes.subarray(sealedFrom), new Uint8Array(0)));
+            return { plain, use };
         } catch (error) {
             if (_isUnavailable(error)) throw error;
-            this._fail(E.WRAP_FAILED, W + '.open', error);
+            return this._fail(E.WRAP_FAILED, W + '.open', error);
         } finally {
             if (shared) shared.fill(0);
         }
-        // 8. The plaintext.
+    }
+
+    /** The public key of one's own hybrid key, compared with the one the server holds where that is known. @private */
+    async _v3OwnKey(kem, privateKey, storedPublicKey, where) {
+        let own;
         try {
-            if (kind === 'teampriv') return await this._openTeamKeyList(use, plain, context.epoch, teamKeys, W);
-            if (kind === 'linktoken') return this._linkTokenText(plain, W + '.plaintext');
-            if (plain.length !== 32) this._fail(E.WRAP_INVALID, W + '.plaintext');
-            return await this._crypto().aead('name').importRaw(plain, true, ['encrypt', 'decrypt']);
+            own = await kem.publicOf(privateKey);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, where + '.own-key', error);
+        }
+        if (storedPublicKey !== undefined && storedPublicKey !== null && !this._sameBytes(own, storedPublicKey)) {
+            this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, where + '.own-key');
+        }
+        return own;
+    }
+
+    /**
+     * The seed of a new hybrid key, 32 random bytes, for its owner's private-key envelope. A seed that gives no key
+     * is drawn again. The caller overwrites it once the envelope holds it.
+     */
+    async newHybridSeed() {
+        const kem = this._crypto().hybridKem('key.hybrid');
+        const key = await kem.generate(n => this._randomBytes(n));
+        try {
+            return await kem.seedOf(key);
+        } finally {
+            await kem.forget(key);
+        }
+    }
+
+    /**
+     * A person's or a team's hybrid public key as the server gave it, checked: its length, every number of its
+     * ML-KEM half below the modulus, its P-384 half a point of the curve. Gives a copy; KEY_UNUSABLE otherwise.
+     */
+    async checkHybridPublicKey(publicKey) {
+        return this._v3Recipient('key.hybrid', publicKey, 'checkHybridPublicKey');
+    }
+
+    /** @private */
+    async _v3Recipient(use, publicKey, where) {
+        const kem = await this._crypto().hybridKem(use).ready();
+        try {
+            return await kem.checkPublic(publicKey);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            return this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, where + '.recipient-key', error);
+        }
+    }
+
+    /**
+     * Write a wrap of version 3 for somebody else. docs/design/vault-zk-hybrid-wrap-v3.md, section 10.
+     *
+     *   kind      direct, team, teampriv, index or linktoken
+     *   payload   the vault's key for direct and team, the name-index key for index: an AES-256-GCM key that can be
+     *             read out; the token's text for linktoken; for teampriv { classicalPrivateKey, hybridPrivateKey },
+     *             the first one a key that can be read out
+     *   options   recipientPublicKey  the 1,665 bytes the wrap is sealed to, checked here before anything is sealed
+     *             context             as openWrapV3 takes it, from what the caller knows itself
+     *             teamKeys            for teampriv, the public keys the server lists, or will be sent, for the
+     *                                 vault's team in this generation: the pairs must be theirs
+     *
+     * Gives { suiteId, wrapped }. A failure is an error of its own and never a wrap of an earlier version. What was
+     * sealed to somebody else cannot be opened here; for one's own key there is sealAndOpenWrapV3.
+     */
+    async sealWrapV3(kind, payload, options) {
+        const W = 'sealWrapV3';
+        const { recipientPublicKey, context, teamKeys } = options || {};
+        const wrap = this._v3Wrap(kind, W);
+        const recipient = await this._v3Recipient(wrap.use, recipientPublicKey, W);
+        const plain = await this._v3Plaintext(wrap, payload, context, teamKeys, W);
+        try {
+            return await this._sealV3(wrap, plain, recipient, context, W);
         } finally {
             plain.fill(0);
         }
     }
 
+    /**
+     * Write a wrap of version 3 for one's own key, open it again and compare, before it is sent: a wrap its owner
+     * cannot open would lose what it holds. Takes `privateKey`, and `storedPublicKey` where the caller has it, in
+     * place of `recipientPublicKey`.
+     */
+    async sealAndOpenWrapV3(kind, payload, options) {
+        const W = 'sealAndOpenWrapV3';
+        const E = CRYPTO_ERROR_CODES;
+        const { privateKey, storedPublicKey, context, teamKeys } = options || {};
+        const wrap = this._v3Wrap(kind, W);
+        const kem = await this._crypto().hybridKem(wrap.use).ready();
+        const own = await this._v3OwnKey(kem, privateKey, storedPublicKey, W);
+        const plain = await this._v3Plaintext(wrap, payload, context, teamKeys, W);
+        let opened = null;
+        try {
+            const sealed = await this._sealV3(wrap, plain, own, context, W);
+            try {
+                opened = (await this._unsealV3(kind, sealed.wrapped,
+                    { suiteId: sealed.suiteId, context, privateKey, teamKeys }, W)).plain;
+            } catch (error) {
+                if (_isUnavailable(error)) throw error;
+                this._fail(E.CRYPTO_OPERATION_FAILED, W + '.read-back', error);
+            }
+            if (!this._bytesEqual(opened, plain)) this._fail(E.CRYPTO_OPERATION_FAILED, W + '.read-back');
+            return sealed;
+        } finally {
+            plain.fill(0);
+            if (opened) opened.fill(0);
+        }
+    }
+
+    /**
+     * Give a vault's team keys to one more holder: opens one's own team private-key wrap, checks it as openWrapV3
+     * does, and seals the same two keys to another person. The classical key is never made into one that can be
+     * read out, and a record of a key type this build does not know is not passed on.
+     *
+     *   wrapped, options   one's own wrap, as for openWrapV3
+     *   recipient          { publicKey, id, generation } of the other person's active hybrid key
+     */
+    async shareTeamKeysV3(wrapped, options, recipient) {
+        const W = 'shareTeamKeysV3';
+        const { publicKey, id, generation } = recipient || {};
+        const wrap = this._v3Wrap('teampriv', W);
+        const checked = await this._v3Recipient(wrap.use, publicKey, W);
+        const { plain, use } = await this._unsealV3('teampriv', wrapped, options, W);
+        const { context, teamKeys } = options;
+        let list = null;
+        try {
+            const keys = await this._openTeamKeyList(use, plain, context.epoch, teamKeys, W);
+            await this.forgetHybridKey(keys.hybridPrivateKey);
+            const records = this._teamKeyRecords(plain, context.epoch);
+            list = this._teamKeyList(records.classical, records.hybrid, context.epoch);
+            return await this._sealV3(wrap, list, checked,
+                { ...context, recipientId: id, recipientGeneration: generation }, W);
+        } finally {
+            plain.fill(0);
+            if (list) list.fill(0);
+        }
+    }
+
+    /** One seal, from checked parts. @private */
+    async _sealV3(wrap, plain, recipient, context, where) {
+        const { use } = wrap;
+        const kem = this._crypto().hybridKem(use);
+        const info = await this._v3Info(wrap, context, recipient, where, CRYPTO_ERROR_CODES.INVALID_INPUT);
+        const length = 8 + kem.kemOutputLength() + plain.length + 16;
+        if (length < wrap.least || length > wrap.most) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.length');
+        }
+        const { kemOutput, shared } = await kem.encapsulate(recipient, n => this._randomBytes(n));
+        try {
+            const { key, nonce } = await this._hpkeSchedule(use, shared, info);
+            const sealed = new Uint8Array(await this._crypto().aead(use).seal(key, nonce, plain, new Uint8Array(0)));
+            const bytes = this._concatBytes([wrap.header, kemOutput, sealed]);
+            if (bytes.length !== length) this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, where + '.length');
+            return { suiteId: '0x' + wrap.id.toString(16).padStart(4, '0'),
+                     wrapped: this._arrayBufferToBase64(bytes.buffer) };
+        } finally {
+            shared.fill(0);
+        }
+    }
+
+    /** What a wrap of this kind seals, from what the caller holds. The caller overwrites it. @private */
+    async _v3Plaintext(wrap, payload, context, teamKeys, where) {
+        const bad = cause => this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.payload', cause);
+        if (wrap.kind === 'linktoken') {
+            // The reader takes what is UTF-8 and has no byte-order mark; text that would not come back as it is
+            // (half of a surrogate pair) is refused here rather than changed.
+            const bytes = typeof payload === 'string' ? new TextEncoder().encode(payload) : bad();
+            if (this._linkTokenText(bytes, where + '.payload', CRYPTO_ERROR_CODES.INVALID_INPUT) !== payload) bad();
+            return bytes;
+        }
+        if (wrap.kind === 'teampriv') return this._teamKeysToSeal(wrap, payload, context, teamKeys, where);
+        let raw;
+        try {
+            raw = new Uint8Array(await this._crypto().aead('name').exportRaw(payload));
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            bad(error);
+        }
+        if (raw.length !== 32) bad();
+        return raw;
+    }
+
+    /**
+     * The list of a vault's team keys, from the two private keys. Each must be the pair of the public key the server
+     * lists: a list with another key would open for its reader and then be refused, with the vault's key lost to them.
+     * The classical key's record is encoded here from its scalar, never as the platform wrote it out.
+     * @private
+     */
+    async _teamKeysToSeal(wrap, payload, context, teamKeys, where) {
+        const E = CRYPTO_ERROR_CODES;
+        const { classicalPrivateKey, hybridPrivateKey } = payload || {};
+        const kem = this._crypto().hybridKem(wrap.use);
+        const held = [];
+        try {
+            try {
+                held.push(new Uint8Array(await this._crypto().kem('key').privateToPkcs8(classicalPrivateKey)));
+                held.push(await kem.classicalToPkcs8(held[0]));
+                held.push(await kem.seedOf(hybridPrivateKey));
+            } catch (error) {
+                if (_isUnavailable(error)) throw error;
+                this._fail(E.KEY_UNUSABLE, where + '.payload', error);
+            }
+            const [, classical, seed] = held;
+            const { classical: listed, hybrid } = teamKeys || {};
+            if (!(listed instanceof Uint8Array) || !(hybrid instanceof Uint8Array)) {
+                this._fail(E.INVALID_INPUT, where + '.teamKeys');
+            }
+            if (!this._sameBytes(classical.subarray(classical.length - 97), listed)
+                || !this._sameBytes(await kem.publicOf(hybridPrivateKey), hybrid)) {
+                this._fail(E.KEY_MISMATCH, where + '.teamKeys');
+            }
+            return this._teamKeyList(classical, seed, (context || {}).epoch);
+        } finally {
+            for (const secret of held) secret.fill(0);
+        }
+    }
+
+    /** The two records of a team private-key list. @private */
+    _teamKeyList(classical, seed, generation) {
+        const record = (suite, secret) => [new Uint8Array([suite >> 8, suite & 0xff]), this._u32(generation),
+            this._u32(secret.length), secret];
+        return this._concatBytes([...record(this.V3_CLASSICAL_KEY, classical), ...record(this.V3_HYBRID_KEY, seed)]);
+    }
+
     /** A link token's text: UTF-8, checked, with no byte-order mark before it. @private */
-    _linkTokenText(bytes, where) {
+    _linkTokenText(bytes, where, code = CRYPTO_ERROR_CODES.WRAP_INVALID) {
         let text = '';
         let cause;
         try {
@@ -1666,7 +1886,7 @@ class ECCCryptoLibrary {
         } catch (error) {
             cause = error;      // not UTF-8: no text, as for an empty token
         }
-        if (text === '' || text.charCodeAt(0) === 0xfeff) this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, where, cause);
+        if (text === '' || text.charCodeAt(0) === 0xfeff) this._fail(code, where, cause);
         return text;
     }
 
@@ -4475,7 +4695,13 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     wrapNameIndexKeyV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
     unwrapNameIndexKeyV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
 
-    // The hybrid key type and the wraps of version 3. The reader answers each step itself.
+    // The hybrid key type and the wraps of version 3. The reader answers each step itself. A writer that fails has
+    // made no wrap, so its answer is never one about a wrap.
+    newHybridSeed: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    checkHybridPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
+    sealWrapV3: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    sealAndOpenWrapV3: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    shareTeamKeysV3: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     hybridKeyFromSeed: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     hybridPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     forgetHybridKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,

@@ -151,7 +151,7 @@ are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps th
 | `legacy-read-only` | yes | never by this build. |
 | `deprecated` | yes | only where a setting still selects it; nothing chooses it by default. |
 | `disabled` | yes, for recovery | never. A stored object is never made unreadable by a status (section 9). |
-| `experimental` | behind an opt-in | behind an opt-in. |
+| `experimental` | behind an opt-in | behind an opt-in. The web app offers none, and refuses such a suite. |
 | `reserved` | no | no. |
 
 A reserved suite has no label, no params, no body and no source: nothing implements it, and its design

@@ -1,8 +1,12 @@
-"""What the page's reader of version-3 key wraps and its key fingerprints must answer, in Node and in every engine.
+"""What the page's reader and writer of version-3 key wraps and its key fingerprints must answer, in Node and in every
+engine.
 
-tests/js/hybrid_wrap_v3.js runs the reader over the frozen vectors of tests/fixtures/crypto/hybrid-wrap-v3 and over
-forms they do not hold; answers() gives its whole output, taken from the vectors and not from the page's code.
+tests/js/hybrid_wrap_v3.js runs them over the frozen vectors of tests/fixtures/crypto/hybrid-wrap-v3 and over forms
+they do not hold; answers() gives its whole output but the wraps it wrote, taken from the vectors and not from the
+page's code. Those wraps are new each time: not_opened_by_the_reference() has another implementation read them.
 """
+import base64
+import dataclasses
 import json
 from pathlib import Path
 
@@ -75,6 +79,106 @@ WITHOUT = {
 NO_LIBRARY = "CRYPTO_UNAVAILABLE @ provider.load"
 
 
+# What the writer answers. It made no wrap, so it never says that a wrap is damaged; sharing a team's keys opens
+# one's own wrap first, and that wrap may be.
+_CONTEXT = ("subjectType note-link", "subjectType undefined", "subjectType toString", "subjectId x", "subjectId null",
+            "recipientType team", "recipientType room", "recipientId ", "recipientId 7", "recipientKeySuite 0x0101",
+            "recipientKeySuite undefined", "recipientGeneration 0", "recipientGeneration 1.5",
+            "recipientGeneration 1", "recipientGeneration 2147483648", "epoch 0", "epoch -1", "epoch 2147483648",
+            "epoch undefined", "no context")
+NOT_WRITTEN = {
+    "nothing wrong": "accepted",
+    "no recipient": "KEY_UNUSABLE @ sealWrapV3.recipient-key",
+    "a recipient a byte short": "KEY_UNUSABLE @ sealWrapV3.recipient-key",
+    "a number of the recipient at the modulus": "KEY_UNUSABLE @ sealWrapV3.recipient-key",
+    "a recipient off the curve": "KEY_UNUSABLE @ sealWrapV3.recipient-key",
+    **{name: "INVALID_INPUT @ sealWrapV3.context" for name in _CONTEXT},
+    "a key of 16 bytes": "INVALID_INPUT @ sealWrapV3.payload",
+    "a key that cannot be read out": "INVALID_INPUT @ sealWrapV3.payload",
+    "no key": "INVALID_INPUT @ sealWrapV3.payload",
+    "a kind there is not": "INVALID_INPUT @ sealWrapV3.kind",
+    "a token: empty": "INVALID_INPUT @ sealWrapV3.payload",
+    "a token: no text": "INVALID_INPUT @ sealWrapV3.payload",
+    "a token: half of a pair": "INVALID_INPUT @ sealWrapV3.payload",
+    "a token: a byte-order mark first": "INVALID_INPUT @ sealWrapV3.payload",
+    "a token: the longest": "accepted",
+    "a token: one longer": "INVALID_INPUT @ sealWrapV3.length",
+    "a team's keys: right": "accepted",
+    "a team's keys: no public keys": "INVALID_INPUT @ sealWrapV3.teamKeys",
+    "a team's keys: another classical key listed": "KEY_MISMATCH @ sealWrapV3.teamKeys",
+    "a team's keys: another hybrid key listed": "KEY_MISMATCH @ sealWrapV3.teamKeys",
+    "a team's keys: no classical key": "KEY_UNUSABLE @ sealWrapV3.payload",
+    "a team's keys: no hybrid key": "KEY_UNUSABLE @ sealWrapV3.payload",
+    "a team's keys: a classical key that cannot be read out": "KEY_UNUSABLE @ sealWrapV3.payload",
+    "one's own: right": "accepted",
+    "one's own: another stored key": "KEY_MISMATCH @ sealAndOpenWrapV3.own-key",
+    "one's own: no key": "KEY_UNUSABLE @ sealAndOpenWrapV3.own-key",
+    "shared: right": "accepted",
+    "shared: nobody": "KEY_UNUSABLE @ shareTeamKeysV3.recipient-key",
+    "shared: no generation": "INVALID_INPUT @ shareTeamKeysV3.context",
+    "shared: another person's wrap": "WRAP_FAILED @ shareTeamKeysV3.open",
+    "shared: a wrap with a changed byte": "WRAP_FAILED @ shareTeamKeysV3.open",
+    "shared: another team": "WRAP_FAILED @ shareTeamKeysV3.plaintext",
+    "a library that seals rightly": "accepted",
+    "a library that seals wrongly": "CRYPTO_OPERATION_FAILED @ sealAndOpenWrapV3.read-back",
+}
+
+
+def _written(vectors: dict) -> dict:
+    names = [c["name"] for c in vectors["cases"]]
+    teams = [c["name"] for c in vectors["cases"] if c["kind"] == "teampriv"]
+    nothing_left = [True, 0]                                # secrets were seen, and none of them is left
+    return {
+        "seals": {c["name"]: {"suite": [c["suite"]] * 2, "read": [True, True], "new_each_time": True}
+                  for c in vectors["cases"]},
+        "refused": NOT_WRITTEN,
+        # A list of the two known keys, whatever else the wrap it came from held.
+        "shared": {name: {"length": 1926, "extractable": False, "hybrid": True, "agrees": True} for name in teams},
+        "erased": {**{f"{how}: {name}": nothing_left for how in ("sealed", "sealed and opened") for name in names},
+                   **{f"shared: {name}": nothing_left for name in teams}},
+        "seed": [32, True, "accepted", 1665, "KEY_UNUSABLE @ checkHybridPublicKey.recipient-key"],
+    }
+
+
+def not_opened_by_the_reference(sealed: dict) -> dict:
+    """Which of the wraps the page wrote the Python reference does not open to what was sealed, by pyca's HPKE and by
+    its own second one: {} when all is well. `sealed` is the harness's member of that name."""
+    import hybrid_wrap_v3_reference as ref
+
+    vectors = read(WRAPS)
+    keys = {k["name"]: k for k in vectors["keys"]}
+    points = {k["name"]: bytes.fromhex(_joined(k["public_key"])) for k in vectors["keys"] + vectors["classical_keys"]}
+    out = {}
+    names = [c["name"] for c in vectors["cases"]]
+    want = {*names, *(f"shared: {c['name']}" for c in vectors["cases"] if c["kind"] == "teampriv")}
+    if set(sealed) != want:
+        return {"the wraps themselves": sorted(set(sealed) ^ want)}
+    for name, wraps in sealed.items():
+        case = next(c for c in vectors["cases"] if c["name"] == name.removeprefix("shared: "))
+        reader = keys[case["recipient_key"]]
+        context = ref.Context(**{**case["context"], "recipient_key_suite": 0x0102})
+        if name.startswith("shared: "):
+            reader = keys["other member"]
+            context = dataclasses.replace(context, recipient_id="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+                                          recipient_generation=4)
+        key = ref.HybridKey(*(bytes.fromhex(_joined(reader[half])) for half in ("mlkem1024_seed", "p384_scalar")))
+        plaintext = bytes.fromhex(_joined(case["plaintext"]))
+        if case["kind"] == "teampriv":                      # the page writes the two keys it knows, and no other
+            plaintext = plaintext[:2 * 10 + 185 + 32]
+        for at, wrap in enumerate(wraps):
+            for second in (False, True):
+                try:
+                    got = ref.open_wrap(case["kind"], int(case["suite"], 16), base64.b64decode(wrap), context, key,
+                                        stored_public_key=points[reader["name"]],
+                                        classical_public_key=points.get(case.get("classical_key")),
+                                        team_public_key=points.get(case.get("team_key")), second=second)
+                except ref.Refused as error:
+                    got = error
+                if got != plaintext:
+                    out[f"{name}, {at}, {second}"] = str(got)
+    return out
+
+
 def _fingerprints() -> dict:
     vectors = read(FINGERPRINTS)
     out = {c["name"]: c["column"] for c in vectors["components"]}
@@ -91,5 +195,6 @@ def answers() -> dict:
         "opened": {c["name"]: _opened(vectors, c) for c in vectors["cases"]},
         "refused": {r["name"]: f"{r['answer']} @ openWrapV3.{r['step']}" for r in refusals["cases"]},
         "forms": FORMS, "keys": KEYS, "fingerprints": _fingerprints(), "without": WITHOUT,
+        "written": _written(vectors),
         "no_library": NO_LIBRARY,
     }

@@ -17812,8 +17812,33 @@ function eccLib() {
             throw new Error('Encryption library failed to load — reload the page.');
         }
         _eccLib = new ECCCryptoLibrary();
+        _eccLib.pqLoader = loadPqLibrary;
     }
     return _eccLib;
+}
+
+// The library with ML-KEM and SHA-3 is fetched when a hybrid key is first used, and by nobody who has none. Its tag
+// waits in a <template> of the page, integrity value included. A fetch that failed is tried again the next time.
+let _pqLibrary = null;
+function loadPqLibrary() {
+    if (!_pqLibrary) {
+        _pqLibrary = new Promise((resolve, reject) => {
+            const waiting = document.getElementById('pq-library').content.querySelector('script');
+            const tag = document.createElement('script');
+            const settle = () => {
+                if (typeof DockVaultNoble !== 'undefined') return resolve(DockVaultNoble);
+                tag.remove();
+                return reject(new Error('the post-quantum library did not load'));
+            };
+            tag.onload = settle;
+            tag.onerror = settle;
+            tag.integrity = waiting.integrity;
+            tag.src = waiting.src;
+            document.head.append(tag);
+        });
+        _pqLibrary.catch(() => { _pqLibrary = null; });
+    }
+    return _pqLibrary;
 }
 
 // In-memory only; cleared on logout. privateKey: CryptoKey;

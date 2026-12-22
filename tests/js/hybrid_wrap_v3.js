@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
-// Harness for the page's reader of version-3 key wraps (openWrapV3 of static/js/ecc_crypto.js, with its providers and
-// the vendored library). It prints one JSON object; tests/hybrid_wrap_v3_answers.py says what it must be.
+// Harness for the page's reader and writer of version-3 key wraps (static/js/ecc_crypto.js, with its providers and the
+// vendored library). It prints one JSON object; tests/hybrid_wrap_v3_answers.py says what it must be.
 //
 //   opened    every wrap of tests/fixtures/crypto/hybrid-wrap-v3/, and what the page got from it
 //   refused   every refusal vector: the code, and the step of the design's section 11 that gave it
@@ -10,6 +10,8 @@
 //   keys      one's own key from a seed; the two keys of one epoch; a key the page is done with
 //   fingerprints  a key's fingerprint and a person's (tests/fixtures/crypto/fingerprint-sha384-v1), and what has none
 //   no_library    the reader where the library is not there and cannot be asked for
+//   written   a wrap of every kind written and read again, what the writer refuses, and what it leaves in memory
+//   sealed    the wraps it wrote, for another implementation to open: new ones each time
 //   without   the reader in a page without the platform's crypto, or whose library does not arrive or answers wrongly
 //
 // Most keys of the vectors are given as their two halves, and the page takes a seed only. So the library's SHAKE256
@@ -35,13 +37,34 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         return seed;
     };
     const isMarked = seed => seed.length === 32 && !seed.some((byte, i) => (i < 3 ? byte !== 0xee : i > 3 && byte));
-    const halved = Object.freeze({ ...noble, shake256(seed, options) {
-        const out = noble.shake256(seed, options);
-        if (isMarked(seed)) {
-            out.set(HALVES[seed[3]].subarray(0, options.dkLen));
-        }
-        return out;
-    } });
+    // What the library gave that is secret, while a list is kept here.
+    let secrets = null;
+    const kept = (value) => {
+        if (secrets) secrets.push(value);
+        return value;
+    };
+    const halved = Object.freeze({ ...noble,
+        shake256(seed, options) {
+            const out = noble.shake256(seed, options);
+            if (isMarked(seed)) {
+                out.set(HALVES[seed[3]].subarray(0, options.dkLen));
+            }
+            return kept(out);
+        },
+        sha3_256: input => kept(noble.sha3_256(input)),
+        ml_kem1024: Object.freeze({ ...noble.ml_kem1024,
+            keygen(seed) {
+                const pair = noble.ml_kem1024.keygen(seed);
+                kept(pair.secretKey);
+                return pair;
+            },
+            encapsulate(...args) {
+                const sealed = noble.ml_kem1024.encapsulate(...args);
+                kept(sealed.sharedSecret);
+                return sealed;
+            },
+            decapsulate: (...args) => kept(noble.ml_kem1024.decapsulate(...args)) }),
+    });
 
     const lib = new Library();
     lib.pqLoader = async () => halved;
@@ -206,6 +229,203 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         return out;
     }
 
+    // What the page seals for one of the vectors, from the vector's own keys.
+    async function payloadOf(c) {
+        const plain = hex(c.plaintext);
+        if (c.kind === 'linktoken') return new TextDecoder().decode(plain);
+        if (c.kind !== 'teampriv') return subtle.importKey('raw', plain, 'AES-GCM', true, ['encrypt', 'decrypt']);
+        const secret = suite => hex(c.records.find(r => r.key_suite_id === suite).secret);
+        return {
+            classicalPrivateKey: await subtle.importKey('pkcs8', secret('0x0101'),
+                { name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits']),
+            hybridPrivateKey: await lib.hybridKeyFromSeed(secret('0x0102'), publicKey(c.team_key)),
+        };
+    }
+
+    async function holds(kind, got) {
+        if (kind === 'linktoken') return toHex(new TextEncoder().encode(got));
+        return kind === 'teampriv' ? toHex(await lib.hybridPublicKey(got.hybridPrivateKey)) : exported(got);
+    }
+
+    // Whether everything secret a call made on its way was overwritten by its end: what the library gave, what was
+    // drawn, and what the platform wrote out.
+    async function leavesNothing(fn) {
+        const platform = lib._subtle;
+        const draw = lib._randomBytes;
+        const wrote = [];
+        lib._randomBytes = n => kept(draw.call(lib, n));
+        lib._subtle = () => new Proxy(platform.call(lib), {
+            get(target, name) {
+                const value = target[name];
+                if (typeof value !== 'function') return value;
+                return async (...args) => {
+                    const out = await value.apply(target, args);
+                    if (name === 'exportKey' && args[0] !== 'raw') wrote.push(new Uint8Array(out));
+                    if (name === 'exportKey' && args[0] === 'raw' && args[1].type === 'secret') {
+                        wrote.push(new Uint8Array(out));
+                    }
+                    return out;
+                };
+            },
+        });
+        secrets = [];
+        try {
+            await fn();
+            const all = [...secrets, ...wrote];
+            return [all.length > 0, all.filter(bytes => bytes.some(byte => byte !== 0)).length];
+        } finally {
+            secrets = null;
+            lib._subtle = platform;
+            lib._randomBytes = draw;
+        }
+    }
+
+    const sealed = {};
+    async function written() {
+        const out = { seals: {}, refused: {}, erased: {} };
+        const named = name => VECTORS.cases.find(c => c.name === name);
+        for (const c of VECTORS.cases) {
+            const { kind, options } = await call(c);
+            const payload = await payloadOf(c);
+            const recipientPublicKey = publicKey(c.recipient_key);
+            const first = await lib.sealWrapV3(kind, payload, { ...options, recipientPublicKey });
+            const second = await lib.sealAndOpenWrapV3(kind, payload,
+                { ...options, storedPublicKey: recipientPublicKey });
+            sealed[c.name] = [first.wrapped, second.wrapped];
+            const read = [];
+            for (const one of [first, second]) {
+                const got = await lib.openWrapV3(kind, one.wrapped, { ...options, suiteId: one.suiteId });
+                read.push(await holds(kind, got) === await holds(kind,
+                    kind === 'teampriv' ? { hybridPrivateKey: payload.hybridPrivateKey } : payload));
+            }
+            out.seals[c.name] = { suite: [first.suiteId, second.suiteId], read, new_each_time:
+                first.wrapped !== second.wrapped };
+            out.erased[`sealed: ${c.name}`] = await leavesNothing(
+                () => lib.sealWrapV3(kind, payload, { ...options, recipientPublicKey }));
+            out.erased[`sealed and opened: ${c.name}`] = await leavesNothing(
+                () => lib.sealAndOpenWrapV3(kind, payload, options));
+        }
+
+        // The team's keys given to one more person, from one's own wrap.
+        const to = { publicKey: publicKey('other member'), id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', generation: 4 };
+        out.shared = {};
+        for (const c of VECTORS.cases.filter(v => v.kind === 'teampriv')) {
+            const { options } = await call(c);
+            const wrapped = b64(hex(c.wrap));
+            const given = await lib.shareTeamKeysV3(wrapped, options, to);
+            const context = { ...options.context, recipientId: to.id, recipientGeneration: 4 };
+            const theirs = { ...options, suiteId: given.suiteId, context, privateKey: await own('other member') };
+            const got = await lib.openWrapV3('teampriv', given.wrapped, theirs);
+            sealed[`shared: ${c.name}`] = [given.wrapped];
+            out.shared[c.name] = {
+                length: atob(given.wrapped).length, extractable: got.classicalPrivateKey.extractable,
+                hybrid: toHex(await lib.hybridPublicKey(got.hybridPrivateKey)) === toHex(publicKey(c.team_key)),
+                agrees: await agrees(got.classicalPrivateKey, classicalKey(c.classical_key)),
+            };
+            out.erased[`shared: ${c.name}`] = await leavesNothing(() => lib.shareTeamKeysV3(wrapped, options, to));
+        }
+
+        // What the writer refuses. Nothing is sealed, and the answer is about what it was given.
+        const direct = named('direct');
+        const { options: right } = await call(direct);
+        const key = await payloadOf(direct);
+        const recipientPublicKey = publicKey('member');
+        const refuse = async (name, change, payload = key, kind = 'direct') => {
+            out.refused[name] = await settle(() => lib.sealWrapV3(kind, payload,
+                { ...right, recipientPublicKey, ...change }));
+        };
+        const recipient = (at, value) => {
+            const bytes = recipientPublicKey.slice();
+            bytes.set(value, at);
+            return bytes;
+        };
+        await refuse('nothing wrong', {});
+        await refuse('no recipient', { recipientPublicKey: undefined });
+        await refuse('a recipient a byte short', { recipientPublicKey: recipientPublicKey.subarray(1) });
+        await refuse('a number of the recipient at the modulus', { recipientPublicKey: recipient(0, [0x01, 0x0d]) });
+        await refuse('a recipient off the curve', {
+            recipientPublicKey: recipient(1664, [recipientPublicKey[1664] ^ 1]) });
+        const changes = {
+            subjectType: ['note-link', undefined, 'toString'], subjectId: ['x', null], recipientType: ['team', 'room'],
+            recipientId: ['', 7], recipientKeySuite: ['0x0101', undefined], recipientGeneration: [0, 1.5, '1', 2 ** 31],
+            epoch: [0, -1, 2 ** 31, undefined],
+        };
+        for (const [field, values] of Object.entries(changes)) {
+            for (const value of values) {
+                await refuse(`${field} ${value}`, { context: { ...right.context, [field]: value } });
+            }
+        }
+        await refuse('no context', { context: undefined });
+        const aes = (length, readable) => subtle.importKey(
+            'raw', new Uint8Array(length), 'AES-GCM', readable, ['encrypt']);
+        await refuse('a key of 16 bytes', {}, await aes(16, true));
+        await refuse('a key that cannot be read out', {}, await aes(32, false));
+        await refuse('no key', {}, null);
+        await refuse('a kind there is not', {}, key, 'wrap-direct');
+        const link = await call(named('note link token'));
+        const token = async (name, text) => refuse(`a token: ${name}`, link.options, text, 'linktoken');
+        await token('empty', '');
+        await token('no text', 7);
+        await token('half of a pair', 'a\ud800b');
+        await token('a byte-order mark first', '\ufeffabc');
+        await token('the longest', 'a'.repeat(6503));
+        await token('one longer', 'a'.repeat(6504));
+        const team = named('team private key, with the classical key');
+        const { options: teams } = await call(team);
+        const pair = await payloadOf(team);
+        const list = async (name, change, payload = {}) => refuse(`a team's keys: ${name}`,
+            { ...teams, ...change }, { ...pair, ...payload }, 'teampriv');
+        await list('right', {});
+        await list('no public keys', { teamKeys: undefined });
+        await list('another classical key listed', {
+            teamKeys: { ...teams.teamKeys, classical: classicalKey('not the team') } });
+        await list('another hybrid key listed', { teamKeys: { ...teams.teamKeys, hybrid: publicKey('owner') } });
+        await list('no classical key', {}, { classicalPrivateKey: undefined });
+        await list('no hybrid key', {}, { hybridPrivateKey: {} });
+        await list('a classical key that cannot be read out', {}, { classicalPrivateKey: (await lib.openWrapV3(
+            'teampriv', b64(hex(team.wrap)), teams)).classicalPrivateKey });
+
+        const mine = async (name, change) => {
+            out.refused[`one's own: ${name}`] = await settle(
+                () => lib.sealAndOpenWrapV3('direct', key, { ...right, ...change }));
+        };
+        await mine('right', { storedPublicKey: recipientPublicKey });
+        await mine('another stored key', { storedPublicKey: publicKey('owner') });
+        await mine('no key', { privateKey: undefined });
+        const share = async (name, wrapped, change, who) => {
+            out.refused[`shared: ${name}`] = await settle(
+                () => lib.shareTeamKeysV3(wrapped, { ...teams, ...change }, who));
+        };
+        const good = b64(hex(team.wrap));
+        await share('right', good, {}, to);
+        await share('nobody', good, {}, undefined);
+        await share('no generation', good, {}, { ...to, generation: undefined });
+        await share('another person\'s wrap', good, { privateKey: await own('other member') }, to);
+        await share('a wrap with a changed byte', b64(edited(team, [{ op: 'flip', at: -1 }])), {}, to);
+        await share('another team', good, { teamKeys: { ...teams.teamKeys, hybrid: publicKey('owner') } }, to);
+
+        // A library that seals wrongly once its checks have passed: the wrap for one's own key does not leave.
+        let wrong = false;
+        const failing = new Library();
+        failing.pqLoader = async () => ({ ...halved, ml_kem1024: { ...halved.ml_kem1024, encapsulate(...args) {
+            const got = noble.ml_kem1024.encapsulate(...args);
+            if (wrong) got.sharedSecret[0] ^= 1;
+            return got;
+        } } });
+        const self = await failing.hybridKeyFromSeed(marked(indexOf('member')), recipientPublicKey);
+        const attempt = () => settle(() => failing.sealAndOpenWrapV3('direct', key, { ...right, privateKey: self }));
+        out.refused['a library that seals rightly'] = await attempt();
+        wrong = true;
+        out.refused['a library that seals wrongly'] = await attempt();
+
+        const seed = await lib.newHybridSeed();
+        const again = await lib.newHybridSeed();
+        out.seed = [seed.length, toHex(seed) !== toHex(again), await settle(() => lib.hybridKeyFromSeed(seed, null)),
+            (await lib.checkHybridPublicKey(recipientPublicKey)).length,
+            await settle(() => lib.checkHybridPublicKey(recipientPublicKey.subarray(1)))];
+        return out;
+    }
+
     async function fingerprints() {
         const component = (name, drop = 0) => {
             const { key_suite_id: keySuiteId, public_key: key } = PRINTS.components.find(c => c.name === name);
@@ -260,7 +480,7 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
     }
 
     return { opened: await opened(), refused: await refused(), forms: await forms(), keys: await keys(),
-        fingerprints: await fingerprints(),        without: await without(),
+        fingerprints: await fingerprints(), written: await written(), sealed, without: await without(),
         no_library: await without(true) };
 };
 

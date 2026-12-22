@@ -772,6 +772,13 @@ async function direction() {
     for (const value of ['legacy-read-only', 'disabled', 'deprecated', 'allowed']) {
         out[value] = (await writesOf(status(direct, value))).uses['wrap.direct'];
     }
+    const reach = (name, value) => settle(async () => {
+        const set = status(name, value).createSet({ subtle: () => real });
+        return [set.kem('wrap.direct'), set.aead('wrap.direct')];
+    });
+    out.experimental = { 'its own': await reach(direct, 'experimental'),
+        'its key suite': await reach(CryptoProviders.USES.key.suite, 'experimental'),
+        allowed: await reach(direct, 'allowed') };
     // The key suite alone: the wrap's KEM and AEAD both write under it.
     out.key_suite = (await writesOf(status(CryptoProviders.USES.key.suite, 'legacy-read-only'))).uses['wrap.direct'];
     return out;

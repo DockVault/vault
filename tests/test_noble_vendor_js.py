@@ -315,8 +315,17 @@ def test_the_librarys_own_random_source_is_the_platforms_or_none():
     assert out["none"] == out["throws"] == ["refused", "refused"]
 
 
-def test_no_page_loads_the_library_yet():
-    """It comes with the change that lets the page ask for it."""
-    pages = [*(ROOT / "static").rglob("*.html"), ROOT / "static" / "js" / "app.js"]
-    assert len(pages) > 3
-    assert [p.name for p in pages if "vendor/noble" in p.read_text(encoding="utf-8")] == []
+def test_the_app_fetches_the_library_only_when_it_is_asked_for():
+    """The one tag that names it stands in a <template>, which a browser parses and does not run; no other page and no
+    script names the file. tests/test_ui_pq_library.py runs it in a browser. (mutation: take the tag out of the
+    <template>, or leave its integrity value out -> red.)"""
+    pages = sorted((ROOT / "static").rglob("*.html"))
+    named = {p.name: p.read_text(encoding="utf-8").count("vendor/noble") for p in pages}
+    assert len(pages) > 3 and {name: n for name, n in named.items() if n} == {"index.html": 1}
+    index = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    digest = base64.b64encode(hashlib.sha384((ROOT / WEB_BUNDLE).read_bytes()).digest()).decode()
+    waiting = re.findall(r'<template id="pq-library"><script src="([^"?]*)[^"]*" integrity="([^"]*)"></script>'
+                         r"</template>", index)
+    assert waiting == [("/static/js/vendor/noble/noble-pq.js", f"sha384-{digest}")]
+    scripts = [p for p in (ROOT / "static" / "js").glob("*.js") if "noble-pq" in p.read_text(encoding="utf-8")]
+    assert scripts == []

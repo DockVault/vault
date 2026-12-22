@@ -63,6 +63,22 @@ export interface OpenWrapV3Options {
     /** For teampriv: the team's public keys of this generation, as the vault lists them. */
     teamKeys?: { classical: Uint8Array; hybrid: Uint8Array };
 }
+/** A vault's team keys of one generation. The classical one must be a key that can be read out. */
+export interface TeamPrivateKeys { classicalPrivateKey: CryptoKey; hybridPrivateKey: HybridPrivateKey; }
+export interface SealWrapV3Options {
+    /** The 1,665 bytes the wrap is sealed to. */
+    recipientPublicKey: Uint8Array;
+    /** From what the caller knows itself, never from another wrap. */
+    context: WrapV3Context;
+    /** For 'teampriv': the public keys listed for the vault's team in this generation. */
+    teamKeys?: { classical: Uint8Array; hybrid: Uint8Array };
+}
+export interface SealOwnWrapV3Options extends Omit<SealWrapV3Options, 'recipientPublicKey'> {
+    privateKey: HybridPrivateKey;
+    /** The public key the server holds for it, where it is known. */
+    storedPublicKey?: Uint8Array;
+}
+export interface SealedWrapV3 { suiteId: string; wrapped: Base64; }
 export interface PublicKeyComponent { keySuiteId: string; publicKey: Uint8Array; }
 
 export interface WrappedDek { wrappedDEK: Base64; ephemeralPublicKey: Base64; }
@@ -161,6 +177,24 @@ export class ECCCryptoLibrary {
     openWrapV3(kind: 'linktoken', wrapped: Base64, options: OpenWrapV3Options): Promise<string>;
     openWrapV3(kind: 'teampriv', wrapped: Base64, options: OpenWrapV3Options):
         Promise<{ classicalPrivateKey: CryptoKey; hybridPrivateKey: HybridPrivateKey }>;
+    /** The 32-byte seed of a new hybrid key, for its owner's private-key envelope. Overwrite it once it is stored. */
+    newHybridSeed(): Promise<Uint8Array>;
+    /** A copy of a hybrid public key that has the form of one. Rejects with KEY_UNUSABLE otherwise. */
+    checkHybridPublicKey(publicKey: Uint8Array): Promise<Uint8Array>;
+    /** Writes a wrap for somebody else. It cannot be opened here; for one's own key use sealAndOpenWrapV3. */
+    sealWrapV3(kind: 'direct' | 'team' | 'index', payload: CryptoKey, options: SealWrapV3Options):
+        Promise<SealedWrapV3>;
+    sealWrapV3(kind: 'linktoken', payload: string, options: SealWrapV3Options): Promise<SealedWrapV3>;
+    sealWrapV3(kind: 'teampriv', payload: TeamPrivateKeys, options: SealWrapV3Options): Promise<SealedWrapV3>;
+    /** Writes a wrap for one's own key, opens it again and compares, before it is given back. */
+    sealAndOpenWrapV3(kind: 'direct' | 'team' | 'index', payload: CryptoKey, options: SealOwnWrapV3Options):
+        Promise<SealedWrapV3>;
+    sealAndOpenWrapV3(kind: 'linktoken', payload: string, options: SealOwnWrapV3Options): Promise<SealedWrapV3>;
+    sealAndOpenWrapV3(kind: 'teampriv', payload: TeamPrivateKeys, options: SealOwnWrapV3Options):
+        Promise<SealedWrapV3>;
+    /** Gives a vault's team keys to one more person: opens and checks one's own wrap, and seals the same keys. */
+    shareTeamKeysV3(wrapped: Base64, options: OpenWrapV3Options,
+        recipient: { publicKey: Uint8Array; id: string; generation: number }): Promise<SealedWrapV3>;
     /** The vault key that both wraps of one epoch gave. Rejects where they differ: use no key of that epoch then. */
     sameVaultKey(keyOfVersion3: CryptoKey, keyOfVersion2: CryptoKey): Promise<CryptoKey>;
 

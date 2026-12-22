@@ -1,5 +1,5 @@
 """UI: the page's key operations in each browser engine: make an account key, lock and unlock it, share a vault's key,
-and read the version-3 key wraps with the hybrid key type.
+and read and write the version-3 key wraps with the hybrid key type.
 
 The page is a folder of static files (tests/crypto_engine_page.py): it loads the three crypto files as
 static/index.html does, integrity values included, and tests/js/crypto_engines.js, whose window.check() gives the
@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 import crypto_engine_page
+from hybrid_wrap_v3_answers import not_opened_by_the_reference
 
 pytestmark = pytest.mark.ui
 
@@ -58,3 +59,4 @@ def test_keys_are_made_unlocked_and_shared_in_every_engine(playwright, address, 
     engine_says = out.pop("engine")
     assert engine_says["imports"] and engine_says["ms"]
     assert crypto_engine_page.differences(out) == {}
+    assert not_opened_by_the_reference(engine_says["sealed"]) == {}
