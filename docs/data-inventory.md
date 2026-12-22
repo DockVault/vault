@@ -1404,10 +1404,11 @@ Full name and phone number:
   recorded with its value before and after. A field that is off is in no answer. A person's own choice of who may find
   them wins over all four. With `DEPLOYMENT_PROFILE=personal` the last three are held off, and a full name is shown to
   an accepted contact only.
-- With `people_see_email` off, only administrators are shown addresses anywhere: a vault's members and a secure room's
-  people are listed without them (each person still sees their own), and the search for a person matches an address only
-  when all of it is typed, never by its beginning. The address of a room's guest stays visible to that room's admins and
-  managers, who invited it.
+- With `people_see_email` off, administrators see addresses, and auditors see those the activity log holds. To anybody
+  else a vault's members and a secure room's people are listed without them (each person still sees their own), and the
+  search for a person matches an address only when all of it is typed, never by its beginning. A temporary credential
+  counts as anybody else, also one an administrator made. The address of a room's guest stays visible to that room's
+  admins and managers, who invited it.
 
 Notices, and a session ended elsewhere:
 

@@ -123,3 +123,50 @@ def test_no_list_carries_a_full_name_or_a_number(admin, people):
         assert NAME in admin.get(f"/users/{bob['id']}").text
     finally:
         ada.delete_vault(vault["id"])
+
+
+def test_a_credential_an_administrator_made_sees_no_address_while_they_are_hidden(admin, people):
+    """An administrator's vault with two members, and a credential for it handed to somebody else. While addresses are
+    shown it reads and finds what its maker does; with "Email address" off it reads none and spells none out."""
+    from test_ui_person_card_places import SEES, set_what_people_see
+    boss, boss_c = people("boss", role="admin")
+    tag = unique("mark")
+    made = [admin.create_user(username=unique("m"), email=f"{tag}-{i}@example.com") for i in (1, 2)]
+    vault = boss_c.create_vault()
+    every = {f"{tag}-{i}@example.com" for i in (1, 2)}
+
+    def members(client):
+        r = client.get(f"/vaults/{vault['id']}/permissions")
+        assert r.status_code == 200, r.text
+        return {row["email"] for row in r.json() if row["user_id"] in {u["id"] for u in made}}
+
+    def found(client, typed):
+        r = client.get("/users/search", params={"q": typed})
+        assert r.status_code == 200, r.text
+        return {row["username"] for row in r.json()} & {u["_username"] for u in made}
+    try:
+        for user in made:
+            given = boss_c.post(f"/vaults/{vault['id']}/permissions", json={"user_id": user["id"], "level": "read"})
+            assert given.status_code in (200, 201), given.text
+        minted = boss_c.post("/auth/temp-credentials", json={
+            "validity_minutes": 30, "scope": {"v": 1, "pages": ["vaults"], "caps": [], "vault_caps_default": []},
+            "vault_access_mode": "selected", "selected_vaults": [{"vault_id": vault["id"], "caps": [
+                "vault.see_files", "vault.see_permissions", "vault.change_permissions"]}]})
+        assert minted.status_code in (200, 201), minted.text
+        temp = ApiClient(BASE_URL)
+        temp.login(minted.json()["temp_username"], minted.json()["credential"])
+        first = {made[0]["_username"]}
+        both = first | {made[1]["_username"]}
+        for client in (boss_c, temp):
+            assert members(client) == every and found(client, tag) == both
+        set_what_people_see(admin, people_see_email=False)
+        try:
+            assert members(boss_c) == every and found(boss_c, tag) == both
+            assert members(temp) == {None} and found(temp, tag) == set()
+            assert found(temp, f"{tag}-1@example.com") == first
+        finally:
+            set_what_people_see(admin, **{key: None for key in SEES})
+    finally:
+        boss_c.delete_vault(vault["id"])
+        for user in made:
+            admin.delete_user(user["id"])

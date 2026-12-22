@@ -3,9 +3,10 @@ on a real PostgreSQL in a throwaway container (docker).
 
 The tests of tests/test_person_card.py named below, run here unchanged on a database of their own each, as the vault
 runs them: every way to be shown a name and what only comes near one, each kind of viewer against each field, switch
-and choice, people from outside, the one refusal with its statements, and the sweep of every other answer. With them
-what only two sessions can show: a provider's sign-in that brings a new name while something else changes the account
-waits for nothing and writes nothing, and two first changes at once keep one row with both. Run:
+and choice, people from outside, the one refusal with its statements, and the sweep of every other answer. Two of
+tests/test_addresses_off.py are run with them, since PostgreSQL tells capitals apart in a search where SQLite does not.
+With them what only two sessions can show: a provider's sign-in that brings a new name while something else changes the
+account waits for nothing and writes nothing, and two first changes at once keep one row with both. Run:
 `pytest tests/test_person_card_pg.py`.
 """
 import contextlib
@@ -26,6 +27,10 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
+from test_addresses_off import (  # noqa: E402,F401
+    test_a_search_finds_an_address_only_when_all_of_it_is_typed,
+    test_an_administrators_temporary_credential_reads_and_finds_as_anybody_does,
+)
 from test_contacts import town  # noqa: E402,F401
 from test_host_accounts import PEPPER, _person  # noqa: E402
 from test_person_card import guest, square  # noqa: E402,F401

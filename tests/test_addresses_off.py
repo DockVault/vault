@@ -6,7 +6,9 @@ vault's members, a secure room's people and every search, whatever a person or t
     admins and managers, who invited it;
   * the three searches (people to share with, to message, to add to a room) find somebody by an address only when all
     of it is typed, in any case, and never by its beginning; a name still finds by its beginning;
-  * an administrator reads and searches as before; so does everybody while the switch is on.
+  * an administrator reads and searches as before; so does everybody while the switch is on;
+  * a temporary credential an administrator made is no administrator here, since it is made to be handed to somebody
+    else. While the switch is on it reads and searches as it always did.
 """
 import json
 
@@ -17,7 +19,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_contacts import _befriend, _raw, _req, town  # noqa: E402,F401
+from test_contacts import _befriend, _policy, _raw, _req, town  # noqa: E402,F401
 from test_host_accounts import _vault, world  # noqa: E402,F401
 from test_person_card import _change, _member, _room, _root, square  # noqa: E402,F401
 from test_profile_photos import _as, _json  # noqa: E402
@@ -46,10 +48,12 @@ def _get(w, viewer, path, **kw):
     return body
 
 
-def _members(w, viewer, vault):
+def _members(w, viewer, vault, *, temp=False):
     with w.factory() as db:
-        answer = run_coroutine(_raw(api.list_vault_permissions)(request=_req(), vault_id=vault,
-                                                                current_user=db.get(m.User, viewer), db=db))
+        user = db.get(m.User, viewer)
+        user._is_temp_session = temp
+        answer = run_coroutine(_raw(api.list_vault_permissions)(request=_req(), vault_id=vault, current_user=user,
+                                                                db=db))
     return {row["username"]: row["email"] for row in json.loads(answer.body)}
 
 
@@ -81,8 +85,8 @@ def test_a_rooms_people_are_listed_without_their_addresses_but_a_guests_is_with_
     assert _people(w, w.ada, room) == {"ada": ADA, "bob": BOB, "eve": EVE}
 
 
-def _to_share_with(w, viewer, text):
-    return [p["username"] for p in _get(w, viewer, f"/users/search?q={text}")]
+def _to_share_with(w, viewer, text, **kw):
+    return [p["username"] for p in _get(w, viewer, f"/users/search?q={text}", **kw)]
 
 
 def _to_message(w, viewer, text):
@@ -118,6 +122,34 @@ def test_a_search_finds_an_address_only_when_all_of_it_is_typed(square, search):
     assert search(w, w.ada, "bo") == ["bob"], "a name is found by its beginning"
 
 
+@pytest.mark.parametrize("discovery", ["prefix", "exact_username"])
+def test_an_administrators_temporary_credential_reads_and_finds_as_anybody_does(square, discovery):
+    """Whoever it was handed to sees no address and spells none out. With the switch on nothing is taken from it: it
+    acts with its maker's power, as in every release before. Mutation: either rule asking whether the account acts as
+    an administrator, whoever holds the session."""
+    w = square
+    _policy(w, directory_discovery=discovery)
+    root = _root(w)
+    vault = _vault(w, root, "root's")
+    for who in (w.ada, w.bob):
+        _member(w, vault, who)
+    _change(w, "users", {"id": w.bob}, email="somebody.else@example.com")
+    everybodys = {"ada": ADA, "bob": "somebody.else@example.com"}
+    for temp in (False, True):
+        assert _members(w, root, vault, temp=temp) == everybodys, (temp, "while the switch is on")
+    w.show(email=False)
+    assert _members(w, root, vault) == everybodys, "the administrator in person"
+    assert _members(w, root, vault, temp=True) == {"ada": None, "bob": None}
+    if discovery == "exact_username":
+        return                                  # an address finds nobody there
+    for text in ("so", "somebody.else@example.co"):
+        assert _to_share_with(w, root, text) == ["bob"], text
+        assert _to_share_with(w, root, text, temp=True) == [], text
+    assert _to_share_with(w, root, "somebody.else@example.com", temp=True) == ["bob"]
+    w.show(email=True)
+    assert _to_share_with(w, root, "so", temp=True) == ["bob"]
+
+
 def test_a_person_who_lets_only_contacts_find_them_is_not_found_by_a_whole_address_either(off):
     w = off
     _vault(w, w.ada, "ada's")
@@ -141,5 +173,6 @@ def test_a_switch_that_cannot_be_read_counts_as_off(square, monkeypatch):
 
 def test_the_settings_help_says_what_off_does():
     said = reg.spec_for(pcs.EMAIL).help
-    assert "Off: only administrators see addresses, and a search needs the whole address." in said
+    assert ("Off: administrators see addresses, auditors those in the activity log, and other people none, "
+            "and a search needs the whole address.") in said
     assert "stay as they are" not in said

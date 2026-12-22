@@ -463,6 +463,11 @@ def _acts_as_admin(actor) -> bool:
     return acts_as_admin(actor)
 
 
+def _acts_as_interactive_admin(actor) -> bool:
+    from app.core.admin_power import acts_as_interactive_admin
+    return acts_as_interactive_admin(actor)
+
+
 def _is_temporary(actor) -> bool:
     return bool(getattr(actor, "_is_temp_session", False))
 
@@ -619,16 +624,18 @@ def address_matches(viewer, text: str):
     """The condition that an account's email address is what ``viewer`` typed: its beginning, or, while the deployment
     shows addresses to administrators only (addresses_shown), all of it, in any case. Else a search would spell a
     hidden address out, a letter at a time. An administrator acting with administrator power searches by the beginning
-    always. Which accounts are searched is the caller's."""
+    always; a temporary credential they made does not, since whoever it was handed to is no administrator. Which
+    accounts are searched is the caller's."""
     from app.core.models import User
-    whole = not _acts_as_admin(viewer) and not addresses_shown()
+    whole = not _acts_as_interactive_admin(viewer) and not addresses_shown()
     return User.email.ilike(escape_like(text) + ("" if whole else "%"), escape="\\")
 
 
 def emails_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = None):
     """Whose email addresses a vault's member list shows ``viewer`` (ids as strings), or None for everyone's: to an
     administrator acting with administrator power. While the deployment shows addresses to administrators only
-    (addresses_shown), ``viewer``'s own. Else ``viewer``'s own and their contacts' (a temporary credential
+    (addresses_shown), ``viewer``'s own, and a temporary credential an administrator made counts as anybody's: whoever
+    it was handed to is no administrator. Else ``viewer``'s own and their contacts' (a temporary credential
     has no contacts), and, under prefix with share_with_contacts_only off, every member whom anyone may find
     (findable_by in force anyone) and, under the directory_search_scope ``scope`` same_department, who shares a
     department with ``viewer``, as the search finds them: the others' are not found by an email address, under
@@ -637,7 +644,7 @@ def emails_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = 
     but their contacts. With nothing set, as always, everyone's."""
     from sqlalchemy import and_, func, or_
     from app.core.models import Contact, User
-    if _acts_as_admin(viewer):
+    if _acts_as_interactive_admin(viewer) or (_acts_as_admin(viewer) and addresses_shown()):
         return None
     shown = {str(viewer.id)}
     ids = _read_ids(member_ids)

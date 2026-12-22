@@ -7,7 +7,8 @@ that reads them is app/core/person_card.py.
   people. Off: the field is in no answer to them. Administrators see every field, on the Users page and on the card.
   With the email address off, no list shows one to anybody else either (contacts.emails_shown: a vault's members, a
   secure room's people), but a guest's to the admins and managers of their room, who invited that address, and a search
-  matches an address only when it is typed whole (contacts.address_matches).
+  matches an address only when it is typed whole (contacts.address_matches). A temporary credential an administrator
+  made counts as anybody else there. An auditor still reads the addresses the activity log holds.
 - ``people_outside_see_details`` (PEOPLE_OUTSIDE_SEE_DETAILS, off): whether people from outside get the card at all,
   and then only of the people they share a secure room or a share with. Off: they see names and photos, as before.
 
@@ -44,9 +45,9 @@ _spec(FULL_NAME, True, "Full name",
       "may hide it from others under Who can find me.")
 _spec(EMAIL, True, "Email address",
       "Shown on the card and in the member lists of vaults and rooms, to a person's contacts, and to others only where "
-      "people are found by the start of a name or address and that person lets anyone find them. Off: only "
-      "administrators see addresses, and a search needs the whole address. A room's admins and managers still see the "
-      "addresses of its guests.")
+      "people are found by the start of a name or address and that person lets anyone find them. Off: administrators "
+      "see addresses, auditors those in the activity log, and other people none, and a search needs the whole address. "
+      "A room's admins and managers still see the addresses of its guests.")
 _spec(PHONE, False, "Phone number",
       "Shown on the card to the same people as the email address. Tell people before you turn this on: they may have "
       "written their number down for administrators only.")
