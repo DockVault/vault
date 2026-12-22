@@ -4373,7 +4373,7 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     monkeypatch.setattr(R, "HAND_OVER_SCANNED", 30)
     with w.factory() as db:
         answer = routes.hand_over_people(str(w.rid), "zz", current_user=_me(db, sam), db=db)
-    assert answer["who"] == R.HAND_OVER_WHO == "Only people you could not sign in as are listed."
+    assert answer["who"] == R.HAND_OVER_WHO == "People whose account you could get into yourself are left out."
     assert answer["missing"] == list(R.HAND_OVER_MISSING) and len(answer["people"]) == 2
     assert answer["narrow"] == R.HAND_OVER_NARROW and answer["cut_short"] is False
     assert "type more of a name" in R.HAND_OVER_NARROW

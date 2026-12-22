@@ -7,6 +7,7 @@
   * a new name, another channel, other people and another role are drawn where they stand, and what was being written
     stays: a page being filled in is not drawn again, and says that something changed;
   * a slow answer about a room does not come over what was opened since;
+  * a click with no answer leaves the page on what it shows, and what could not be read is asked for again;
   * a closed room says so in place of the message box, and is gone for people from outside;
   * a new admin is told in the bell, whose row opens Rooms and names no room;
   * a group chat says who it added and whom it took out.
@@ -242,6 +243,131 @@ def test_a_room_that_closes_says_so_where_the_message_box_was(page: Page, people
         expect(page.locator("#rooms-section .chat-composer")).to_be_hidden()
         expect(page.locator(".rooms-room-head .rooms-chip", has_text="Closed")).to_be_visible()
     assert [e for e in errors if "404" not in e] == []
+
+
+def _again(page: Page):
+    """The live connection was gone: the page looks at everything again."""
+    with page.expect_response(re.compile(r"/rooms/unread$")):
+        page.evaluate("() => window.dispatchEvent(new Event('dockvault:catch-up'))")
+    page.wait_for_timeout(1500)
+
+
+def _ours(errors):
+    return [e for e in errors if "503" not in e and "404" not in e]
+
+
+def test_a_closed_room_looked_at_again_offers_no_new_channel(page: Page, people, errors):  # noqa: F811
+    ada, _bob, bob_u, room = _pair(people, "Gadwall deal")
+    _ok(ada.patch(f"/rooms/{room['id']}/members/{bob_u['id']}", json={"role": "admin"}))
+    _ok(ada.post(f"/rooms/{room['id']}/close", json={}))
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Gadwall deal")
+    expect(page.locator(".rooms-channel-item")).to_have_count(1)
+    _again(page)
+    assert page.locator(".rooms-new-channel").count() == 0
+    assert errors == []
+
+
+@pytest.mark.parametrize("what", ["channel", "tab"])
+def test_a_click_that_failed_leaves_the_page_and_what_follows_on_what_it_shows(page: Page, people, errors, what):  # noqa: F811,E501
+    ada, _bob, bob_u, room = _pair(people, "Pintail deal")
+    _channel(ada, room["id"], "Plans", [bob_u["id"]])
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Pintail deal")
+    box = page.locator("#rooms-section .chat-input")
+    expect(box).to_be_visible()
+    its = re.compile(rf"/rooms/{room['id']}$")
+    page.route(its, lambda route: route.fulfill(status=503, json={"detail": "Try again."}))
+    with page.expect_response(its):
+        if what == "channel":
+            page.locator(".rooms-channel-item", has_text="Plans").click()
+        else:
+            page.locator(".rooms-tabs .tab-btn", has_text="People").click()
+    page.wait_for_timeout(300)
+    page.unroute(its)
+    _again(page)
+    expect(page.locator(".rooms-channel-title")).to_have_text("General")
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("General")
+    expect(page.locator(".rooms-tabs .tab-btn.active")).to_have_text("Channels")
+    assert page.locator(".rooms-people").count() == 0
+    box.fill("for General")
+    box.press("Enter")
+    page.wait_for_timeout(1000)
+    kept = _ok(ada.get(f"/chat/conversations/{room['general_id']}/messages"))["messages"]
+    assert [m["text"] for m in kept if m.get("text") == "for General"] == ["for General"]
+    page.locator(".rooms-tabs .tab-btn", has_text="People").click()
+    expect(page.locator(".rooms-people tbody tr")).to_have_count(2)
+    assert _ours(errors) == []
+
+
+def test_only_a_change_of_what_is_on_the_page_is_told_to_someone_filling_it_in(page: Page, people, errors):  # noqa: F811,E501
+    ada, _bob, bob_u, room = _pair(people, "Wigeon deal")
+    _ok(ada.patch(f"/rooms/{room['id']}/members/{bob_u['id']}", json={"role": "admin"}))
+    _signed_in_and_listening(page, bob_u)
+    # The room's answer once this page itself has turned the rule on (a session without a second factor may not).
+    on = []
+    page.route(re.compile(rf"/rooms/{room['id']}$"), lambda route: (lambda got: route.fulfill(
+        response=got, json={**got.json(), "require_second_factor": bool(on)}))(route.fetch()))
+    page.route("**/second-factor", lambda route: (on.append(1), route.fulfill(
+        json={"required": True, "without_factor": 0})))
+    _open(page, "Wigeon deal")
+    page.locator(".rooms-tabs .tab-btn", has_text="Settings").click()
+    let_in = page.get_by_label("Domain or address to let in")
+    let_in.fill("company.exam")
+    _channel(ada, room["id"], "Tides", [bob_u["id"]])                       # nothing that Settings shows
+    page.wait_for_timeout(4000)
+    assert page.locator(SAID).count() == 0
+    page.get_by_label("Ask for a sign-in with a second factor").click()     # their own change
+    expect(page.locator(".rooms-room-head .rooms-chip", has_text="Second factor")).to_be_visible()
+    _again(page)
+    assert page.locator(SAID).count() == 0 and let_in.input_value() == "company.exam"
+    _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Teal deal"}))
+    expect(page.locator(SAID)).to_contain_text("This room changed", timeout=5000)
+    assert let_in.input_value() == "company.exam"
+    assert errors == []
+
+
+@pytest.mark.parametrize("what", ["removed", "a lesser role"])
+def test_what_could_not_be_read_once_is_asked_again(page: Page, people, errors, what):  # noqa: F811
+    ada, _bob, bob_u, room = _pair(people, "Garganey deal")
+    _ok(ada.patch(f"/rooms/{room['id']}/members/{bob_u['id']}", json={"role": "manager"}))
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Garganey deal")
+    expect(page.locator(".rooms-new-channel")).to_be_visible()
+    page.wait_for_timeout(2500)
+    failed = []
+
+    def once(route):
+        if failed:
+            return route.continue_()
+        failed.append(route.request.url)
+        return route.fulfill(status=503, json={"detail": "Try again."})
+    page.route(re.compile(rf"/rooms/{room['id']}" + ("$" if what == "removed" else "/channels$")), once)
+    if what == "removed":
+        _ok(ada.delete(f"/rooms/{room['id']}/members/{bob_u['id']}"))
+        expect(page.locator(SAID)).to_have_text(GONE, timeout=9000)
+    else:
+        _ok(ada.patch(f"/rooms/{room['id']}/members/{bob_u['id']}", json={"role": "member"}))
+        expect(page.locator(".rooms-new-channel")).to_have_count(0, timeout=9000)
+    assert len(failed) == 1
+    assert _ours(errors) == []
+
+
+def test_a_slow_room_does_not_come_over_the_list_of_every_room(page: Page, people, errors):  # noqa: F811
+    boss, boss_u = people("boss", role="admin")
+    room = _ok(boss.post("/rooms", json={"name": "Shoveler deal"}))
+    _signed_in_and_listening(page, boss_u)
+    _open_rooms(page)
+    held = []
+    page.route(re.compile(rf"/rooms/{room['id']}$"), lambda route: held.append(route))
+    _card(page, "Shoveler deal").click()
+    page.get_by_role("button", name="Every room").click()
+    expect(page.locator(".rooms-table")).to_be_visible()
+    held[0].continue_()
+    page.wait_for_timeout(1500)
+    expect(page.locator(".rooms-table")).to_be_visible()
+    assert page.locator(".rooms-room-name").count() == 0
+    assert errors == []
 
 
 def test_a_new_admin_is_told_in_the_bell_which_opens_rooms(page: Page, people, errors):  # noqa: F811

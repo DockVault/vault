@@ -31,6 +31,10 @@
         changed: new Set(),  // rooms something changed in (its people, its name, its state) since the last answer
         byMe: new Set(),     // of those, the ones this account changed itself, here or in another tab
         turn: 0,             // counts what was asked to be shown (the list, a room): an answer to an earlier one is dropped
+        asked: null,         // the opening on its way: {id, to}, the room and what of it was asked for
+        ruled: false,        // what this person may do in the open room changed, and its page does not show it yet
+        tries: 0,            // how often what changed in the open room could not be read, one after another
+        laterTimer: null,
         view: null,          // the open channel's messages (static/js/chat.js), for its search
     };
 
@@ -255,6 +259,7 @@
     // question, and a steady stream at most once every COUNT_EVERY_MS.
     const COUNT_FIRST_MS = 400;
     const COUNT_EVERY_MS = 2000;
+    const FOLLOW_AT_MOST_MS = 60000;
     const READ_SETTLES_MS = 1000;    // a reading here may still be on its way to the server for this long
 
     function countSoon(first) {
@@ -418,16 +423,22 @@
         const here = () => turn === R.turn && !!R.room && R.room.id === id;
         let room;
         try { room = await api(`/rooms/${enc(id)}`); } catch (e) {
-            if (!here() || !e || (e.status !== 403 && e.status !== 404)) return;
-            await showList({ note: 'This room is no longer available to you.' });
+            if (!here()) return;
+            if (e && (e.status === 403 || e.status === 404)) {
+                await showList({ note: 'This room is no longer available to you.' });
+            } else followLater(id);
             return;
         }
         if (!here()) return;
         const was = R.room;
         R.room = room;
         const rules = (r) => JSON.stringify([r.role, !!r.overseer, !!r.require_second_factor]);
-        const ruled = rules(room) !== rules(was);
-        if (room.state !== was.state || !tabNames().some(([key]) => key === R.tab)) { await openRoom(id); return; }
+        const ruled = R.ruled || rules(room) !== rules(was);
+        if (room.state !== was.state || !tabNames().some(([key]) => key === R.tab)) {
+            R.room = was;                                    // what the page shows, until it is drawn again
+            if (!(await openRoom(id, { quiet: true }))) followLater(id);
+            return;
+        }
         const name = page().querySelector('.rooms-room-name');
         if (!name) return;                                   // its first drawing is still on its way
         if (name.textContent !== room.name) name.textContent = room.name;
@@ -435,31 +446,47 @@
             swap(page().querySelector('.rooms-room-head'), roomHead(room));
             swap(page().querySelector('.rooms-tabs'), roomTabs());
         }
-        if (R.tab === 'channels') await followChannels(id, here, ruled);
-        else await followTab(here);
+        R.ruled = ruled;
+        const followed = R.tab === 'channels' ? await followChannels(id, here, ruled)
+            : await followTab(here, told(room) !== told(was));
+        if (!followed) followLater(id);
+        else if (here()) { R.ruled = false; R.tries = 0; }
     }
 
+    // Something of the open room could not be read: what changed in it is told only once, so it is asked again, after
+    // a longer wait each time.
+    function followLater(id) {
+        R.changed.add(String(id));
+        clearTimeout(R.laterTimer);
+        R.laterTimer = setTimeout(() => countSoon(), Math.min(COUNT_EVERY_MS * 2 ** R.tries, FOLLOW_AT_MOST_MS));
+        R.tries += 1;
+    }
+
+    // What a room's answer says, without the numbers that move by themselves.
+    function told(room) {
+        return JSON.stringify({ ...room, unread: 0, storage_used: 0, members: 0 });
+    }
+    const drawn = new WeakMap();         // each tab's page, with its words as they were drawn
+
     // The channels of the open room and, where one is open, its name, people and buttons. ``ruled``: what this person
-    // may do in the room changed.
+    // may do in the room changed. Returns false when it could not be read.
     async function followChannels(id, here, ruled) {
         let channels;
-        try { channels = (await api(`/rooms/${enc(id)}/channels`)).channels || []; } catch (_) { return; }
-        if (!here() || R.tab !== 'channels') return;
+        try { channels = (await api(`/rooms/${enc(id)}/channels`)).channels || []; } catch (_) { return false; }
+        if (!here() || R.tab !== 'channels') return true;
         const old = page().querySelector('.rooms-channels');
-        if (!old) return;                                    // its first drawing is still on its way
+        if (!old) return true;                                  // its first drawing is still on its way
         const were = new Map(R.channels.map((c) => [c.id, !!c.internal_only]));
         // The same object for a channel that stays: the buttons over the conversation hold it.
         R.channels = channels.map((c) => Object.assign(R.channels.find((x) => x.id === c.id) || {}, c));
         const open = page().querySelector('.rooms-channel-title') ? R.channelId : null;
         const shown = R.channels.find((c) => c.id === open);
         if (open && !shown) {
-            R.channelId = null;
-            R.picked = false;
-            await openRoom(id);
+            if (!(await openRoom(id, { quiet: true, to: { channel: null, picked: false } }))) return false;
             if (R.room && R.room.id === id && R.tab === 'channels') {
                 say(page().querySelector('.rooms-tabs'), 'That channel is no longer available to you.');
             }
-            return;
+            return true;
         }
         const focus = old.contains(document.activeElement) ? document.activeElement.dataset.channel : null;
         const list = channelList(shown);
@@ -467,8 +494,9 @@
         const same = focus && list.querySelector(`[data-channel="${focus}"]`);
         if (same) same.focus();
         const make = page().querySelector('.rooms-rail > .rooms-new-channel');
-        if (make && !manages()) make.remove();
-        if (!make && manages()) list.before(newChannelButton());
+        const may = manages() && R.room.state !== 'closed';
+        if (make && !may) make.remove();
+        if (!make && may) list.before(newChannelButton());
         if (shown && (ruled || were.get(shown.id) !== !!shown.internal_only)) {
             swap(page().querySelector('.rooms-channel-bar'), channelBar(shown));
         } else if (shown) {
@@ -476,20 +504,28 @@
             page().querySelector('.rooms-channel-count').textContent = `${(shown.members || []).length} people`;
         }
         drawCounts();
+        return true;
     }
 
-    // People, Files, Invitations or Settings, read again, unless something is being filled in there: then a line says
-    // that the room changed, and shows it when asked.
-    async function followTab(here) {
+    // People, Files, Invitations or Settings, read again. A page being filled in stays as it is: a line says that the
+    // room changed, if anything on that page did (``differs``: what the room itself says), and shows it when asked.
+    // Returns false when it could not be read.
+    async function followTab(here, differs) {
         const tab = R.tab;
         const body = page().querySelector('.rooms-body');
         const fresh = roomBody();
-        if (!filling(body)) await SHOW[tab](fresh);
-        if (!here() || R.tab !== tab || !body.isConnected) return;
-        if (filling(body)) {
+        await SHOW[tab](fresh);
+        if (!here() || R.tab !== tab || !body.isConnected) return true;
+        if (!fresh.childNodes.length) return false;
+        if (!filling(body)) {
+            unsay();
+            swap(body, fresh);
+            drawn.set(fresh, fresh.textContent);
+        } else if (differs || (drawn.has(body) && drawn.get(body) !== fresh.textContent)) {
             say(body, 'This room changed while you were filling this in.',
                 btn('btn btn-ghost btn-sm', 'Show the changes', () => openRoom(R.room.id)));
-        } else if (fresh.childNodes.length) swap(body, fresh);
+        }
+        return true;
     }
 
     function filling(body) {
@@ -507,14 +543,16 @@
     }
 
     // The room read again after a change made here, if it is still the one on the page.
-    async function again(id) {
-        if (R.room && R.room.id === id) await openRoom(id);
+    async function again(id, to) {
+        if (R.room && R.room.id === id) await openRoom(id, { to });
     }
+
+    function unsay() { page().querySelectorAll('.rooms-said').forEach((x) => x.remove()); }
 
     // A sentence on the page about what happened to a room, above ``node``.
     function say(node, text, button) {
         if (!node) return;
-        page().querySelectorAll('.rooms-said').forEach((x) => x.remove());
+        unsay();
         const line = el('p', 'rooms-said', text);
         line.setAttribute('role', 'status');
         if (button) line.append(' ', button);
@@ -572,7 +610,11 @@
 
     function forgetCounts() {
         clearTimeout(R.countTimer);
+        clearTimeout(R.laterTimer);
         R.countTimer = null;
+        R.tries = 0;
+        R.ruled = false;
+        R.asked = null;
         R.counts = null;
         R.counting = false;
         R.countAgain = false;
@@ -629,6 +671,7 @@
     async function showList(opts) {
         if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
         const turn = ++R.turn;
+        R.asked = null;
         R.room = null;
         R.channelId = null;
         if (!(opts && opts.keep)) forget();
@@ -701,17 +744,23 @@
     // Only the server's own word (it is not there, or not this account's) takes a room away. A request with no
     // answer, which is also what a refresh makes of one under way, or an answer about something else (too many
     // requests) leaves it: the room on the page stays there, and the one kept for a refresh stays kept.
+    // ``opts.to``: the tab, the channel and whether one is picked, as asked for. They count once the answer is drawn:
+    // until then, and when none comes, the page and what this file knows of it stay the same thing. The room read
+    // again meanwhile keeps what was asked for. ``opts.quiet``: nobody pressed anything, so no answer is not told.
     async function openRoom(id, opts) {
         const kept = opts && opts.kept;
         const root = page();
         if (!root) return false;
         const turn = ++R.turn;
+        const to = (opts && opts.to) || (R.asked && R.asked.id === id && R.asked.to) || {};
+        R.asked = { id, to };
         let room;
         try { room = await api(`/rooms/${enc(id)}`); } catch (e) {
             if (turn !== R.turn) return true;
+            R.asked = null;
             const gone = !!e && (e.status === 403 || e.status === 404);
             if (kept) { if (gone) forget(); return false; }
-            fail(e, 'The room could not be opened');
+            if (gone || !(opts && opts.quiet)) fail(e, 'The room could not be opened');
             // A room asked for from elsewhere (want) has only its id yet: there is no page of it to stay on.
             if (R.room && (gone || R.room.name === undefined)) { R.room = null; await showList(); }
             return false;
@@ -719,6 +768,11 @@
         if (turn !== R.turn) return true;
         if (kept) { R.tab = kept.tab || 'channels'; R.channelId = kept.channel || null; R.picked = !!kept.picked; }
         else if (!R.room || R.room.id !== room.id) { R.tab = 'channels'; R.channelId = null; R.picked = false; }
+        if (to.tab) R.tab = to.tab;
+        if (to.channel !== undefined) R.channelId = to.channel;
+        if (to.picked !== undefined) R.picked = to.picked;
+        R.asked = null;
+        R.ruled = false;
         R.room = room;
         if (!tabNames().some(([key]) => key === R.tab)) R.tab = 'channels';
         const body = roomBody();
@@ -726,6 +780,7 @@
         if (R.tab !== 'channels' && window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
         remember();
         await SHOW[R.tab](body);
+        drawn.set(body, body.textContent);
         return true;
     }
 
@@ -755,7 +810,7 @@
         tabs.setAttribute('role', 'group');
         tabs.setAttribute('aria-label', 'Room pages');
         tabNames().forEach(([key, label]) => {
-            const b = btn('tab-btn' + (R.tab === key ? ' active' : ''), label, () => { R.tab = key; openRoom(R.room.id); });
+            const b = btn('tab-btn' + (R.tab === key ? ' active' : ''), label, () => openRoom(R.room.id, { to: { tab: key } }));
             if (R.tab === key) b.setAttribute('aria-current', 'page');
             tabs.appendChild(b);
         });
@@ -827,15 +882,12 @@
     }
 
     async function openChannel(id) {
-        R.channelId = id;
-        R.picked = true;
-        await openRoom(R.room.id);
+        await openRoom(R.room.id, { to: { channel: id, picked: true } });
     }
 
     // Back from a channel to the list of channels, on a phone.
     async function backToChannels() {
-        R.picked = false;
-        await openRoom(R.room.id);
+        await openRoom(R.room.id, { to: { picked: false } });
     }
 
     async function showChannel(main, channel) {
@@ -940,8 +992,7 @@
                 { name: asked.name, people: [], internal_only: asked.internalOnly });
             // The server names the channel it made: the list this page drew may be out of date (another manager's
             // channel made since), and the name typed is kept as the server cleans it (spaces run together).
-            if (out.made) { R.channelId = out.made; R.picked = true; }
-            await again(roomId);
+            await again(roomId, out.made ? { channel: out.made, picked: true } : undefined);
         } catch (e) { fail(e, 'The channel could not be made'); }
     }
 
@@ -975,23 +1026,24 @@
 
     // Internal-only is never lifted (the server refuses), so it is asked first, with why.
     async function makeInternal(channel) {
+        const roomId = R.room.id;
         const ok = await showConfirm(`Make "${channel.title || 'this channel'}" internal-only? This cannot be undone: `
             + 'people from outside this vault will never be in this channel or see its files, because what is said and '
             + 'kept in it is then for this vault\'s people only. For people from outside, make a new channel. The '
             + 'room\'s overseers are then in it only if someone adds them; its admins stay.',
         'Make the channel internal-only', null, 'Make internal-only');
         if (!ok) return;
-        await changeChannel(channel, { internal_only: true });
+        await changeChannel(roomId, channel, { internal_only: true });
     }
 
     async function renameChannel(channel) {
+        const roomId = R.room.id;
         const name = await showPrompt('A new name for the channel', 'Rename channel', { defaultValue: channel.title || '' });
         if (!name || !name.trim()) return;
-        await changeChannel(channel, { name: name.trim() });
+        await changeChannel(roomId, channel, { name: name.trim() });
     }
 
-    async function changeChannel(channel, change) {
-        const roomId = R.room.id;
+    async function changeChannel(roomId, channel, change) {
         try {
             await post(`/rooms/${enc(roomId)}/channels/${enc(channel.id)}`, change, 'PATCH');
             await again(roomId);
@@ -1005,9 +1057,7 @@
         if (!ok) return;
         try {
             await api(`/rooms/${enc(roomId)}/channels/${enc(channel.id)}`, { method: 'DELETE' });
-            R.channelId = null;
-            R.picked = false;
-            await again(roomId);
+            await again(roomId, { channel: null, picked: false });
         } catch (e) { fail(e, 'The channel could not be deleted'); }
     }
 
@@ -1017,9 +1067,7 @@
         if (!me) return;
         try {
             await api(`/rooms/${enc(roomId)}/channels/${enc(channel.id)}/members/${enc(me)}`, { method: 'DELETE' });
-            R.channelId = null;
-            R.picked = false;
-            await again(roomId);
+            await again(roomId, { channel: null, picked: false });
         } catch (e) { fail(e, 'You could not leave the channel'); }
     }
 
@@ -1104,7 +1152,7 @@
     async function showPeople(body) {
         let people;
         try { people = (await api(`/rooms/${enc(R.room.id)}/members`)).members || []; } catch (e) {
-            fail(e, 'The people could not be read');
+            if (body.isConnected) fail(e, 'The people could not be read');
             return;
         }
         R.members = people;
@@ -1113,7 +1161,7 @@
             acts.appendChild(btn('btn btn-secondary btn-sm', 'Add someone from this vault', addInternal));
         }
         if (manages() && R.room.state !== 'closed') {
-            acts.appendChild(btn('btn btn-secondary btn-sm', 'Invite by email', () => { R.tab = 'invitations'; openRoom(R.room.id); }));
+            acts.appendChild(btn('btn btn-secondary btn-sm', 'Invite by email', () => openRoom(R.room.id, { to: { tab: 'invitations' } })));
         }
         acts.appendChild(btn('btn btn-ghost btn-sm', 'Leave the room', leaveRoom));
         const table = el('table', 'table rooms-people');
@@ -1236,8 +1284,7 @@
         if (!ok) return;
         try {
             await api(`/rooms/${enc(roomId)}/members/${enc(me)}`, { method: 'DELETE' });
-            R.room = null;
-            await showList();
+            if (R.room && R.room.id === roomId) await showList();
         } catch (e) { fail(e, 'You could not leave the room'); }
     }
 
@@ -1333,7 +1380,7 @@
     async function showFiles(body) {
         let vaults;
         try { vaults = (await api(`/rooms/${enc(R.room.id)}/vaults`)).vaults || []; } catch (e) {
-            fail(e, 'The files could not be read');
+            if (body.isConnected) fail(e, 'The files could not be read');
             return;
         }
         const acts = el('div', 'rooms-actions');
@@ -1357,7 +1404,7 @@
         if (!vaults.length) {
             groups.push(emptyState('folder', 'No files yet',
                 'Each channel keeps its own files: open them, or add some, from the channel.',
-                [btn('btn btn-secondary btn-sm', 'Go to the channels', () => { R.tab = 'channels'; openRoom(R.room.id); })]));
+                [btn('btn btn-secondary btn-sm', 'Go to the channels', () => openRoom(R.room.id, { to: { tab: 'channels' } }))]));
         }
         body.replaceChildren(acts, held, ...groups);
     }
@@ -1430,7 +1477,7 @@
     async function showInvitations(body) {
         let invitations;
         try { invitations = (await api(`/rooms/${enc(R.room.id)}/invitations`)).invitations || []; } catch (e) {
-            fail(e, 'The invitations could not be read');
+            if (body.isConnected) fail(e, 'The invitations could not be read');
             return;
         }
         const form = el('form', 'rooms-form');
@@ -1545,7 +1592,10 @@
 
     async function showSettings(body) {
         let room;
-        try { room = await api(`/rooms/${enc(R.room.id)}`); } catch (e) { fail(e, 'The room could not be read'); return; }
+        try { room = await api(`/rooms/${enc(R.room.id)}`); } catch (e) {
+            if (body.isConnected) fail(e, 'The room could not be read');
+            return;
+        }
         const closed = room.state === 'closed';
 
         const name = section('Name');
@@ -1595,6 +1645,9 @@
                 done(out.required && out.without_factor
                     ? `On. ${out.without_factor} of the room's people hold no second factor yet.`
                     : (out.required ? 'On.' : 'Off.'));
+                if (!R.room || R.room.id !== room.id) return;
+                R.room = { ...R.room, require_second_factor: !!out.required };       // their own change, known here
+                swap(page().querySelector('.rooms-room-head'), roomHead(R.room));
             } catch (e) { cb.checked = !cb.checked; fail(e, 'The rule could not be changed'); }
         });
         label.append(cb, el('span', null, 'Ask for a sign-in with a second factor'));
@@ -1686,8 +1739,7 @@
         try {
             await api(`/rooms/${enc(roomId)}`, { method: 'DELETE' });
             done('The room is erased.');
-            R.room = null;
-            await showList();
+            if (R.room && R.room.id === roomId) await showList();
         } catch (e) { fail(e, 'The room could not be erased'); }
     }
 
@@ -1695,6 +1747,8 @@
 
     async function showAdministration() {
         if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+        R.turn += 1;
+        R.asked = null;
         R.room = null;
         const root = page();
         if (!root) return;
@@ -1815,7 +1869,7 @@
                 radio.value = String(p.id);
                 radio.addEventListener('change', () => { choose.disabled = false; });
                 row.append(radio, face(p), el('span', null, p.username));
-                if (p.email) row.appendChild(el('span', 'text-secondary text-sm', p.email));
+                if (p.email) row.appendChild(el('span', 'text-secondary text-sm rooms-pick-address', p.email));
                 list.appendChild(row);
             });
             if (narrow) list.appendChild(narrow);
@@ -2003,6 +2057,7 @@
         const id = /^[0-9a-f-]{36}$/i;
         if (!id.test(String(roomId || ''))) return;
         R.turn += 1;
+        R.asked = null;
         R.room = { id: String(roomId).toLowerCase() };
         R.tab = 'channels';
         R.channelId = id.test(String(channelId || '')) ? String(channelId).toLowerCase() : null;

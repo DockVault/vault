@@ -141,6 +141,9 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 
 /* A phone: the channel list and a channel in turns, with Back to the list (static/js/rooms.js), as in Chats. */
 @media (max-width: 760px) {
+    .rooms-pick-row:has(> .rooms-pick-address) { flex-wrap: wrap; row-gap: 0; }      /* the address under the name */
+    .rooms-pick-row:has(> .rooms-pick-address) > input + span { flex: 1 1 0; }
+    .rooms-pick-address { flex: 1 0 100%; padding-left: 21px; }
     .rooms-body.rooms-split { grid-template-columns: minmax(0, 1fr); --rooms-frame-bottom: 1.25rem; min-height: 360px; }
     .rooms-rail { border-right: 0; }
     .rooms-split:not(.is-picked) .rooms-channel { display: none; }

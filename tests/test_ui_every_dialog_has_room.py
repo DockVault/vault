@@ -45,6 +45,14 @@ CLOSE = """() => {
     return near;
 }"""
 
+# Where the name and the address of someone to choose stand.
+PLACES = """() => [...document.querySelectorAll('.rooms-pick-row > span')].map((n) => {
+    const range = document.createRange();
+    range.selectNodeContents(n);
+    const r = range.getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, lines: range.getClientRects().length };
+})"""
+
 
 @pytest.fixture
 def room(page: Page, people):  # noqa: F811
@@ -133,6 +141,15 @@ def test_nothing_in_a_dialog_touches_its_edge(page: Page, room, errors, skin):  
         expect(dialog).to_be_visible(timeout=10000)
         if "Hand" in what:
             expect(dialog.locator(".rooms-pick-who")).not_to_be_empty(timeout=10000)
+        if "Hand" in what:
+            expect(dialog.locator(".rooms-pick-address")).to_have_text(someone["email"])
+            name, address = page.evaluate(PLACES)
+            if width < 760:                                             # under the name, each in one line
+                assert address["top"] >= name["bottom"] - 1, (name, address)
+                assert abs(address["left"] - name["left"]) <= 1, (name, address)
+                assert address["lines"] == name["lines"] == 1
+            else:
+                assert address["left"] >= name["right"]
         expect(dialog).to_have_css("opacity", "1")                      # drawn, not only there
         for theme in ("light", "dark"):
             page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
@@ -185,8 +202,8 @@ def test_a_rooms_dialog_closes_answers_and_opens_again(page: Page, room, errors,
         page.keyboard.press("Enter")
         expect(page.locator(".rooms-channel-title")).to_have_text("Tides", timeout=10000)
     elif what.startswith("Hand"):
-        expect(dialog.locator(".rooms-pick-who")).to_have_text("Only people you could not sign in as are listed.",
-                                                               timeout=10000)
+        expect(dialog.locator(".rooms-pick-who")).to_have_text(
+            "People whose account you could get into yourself are left out.", timeout=10000)
         why = dialog.locator("details.rooms-pick-why")
         assert why.get_attribute("open") is None
         why.locator("summary").click()

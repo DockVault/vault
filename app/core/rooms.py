@@ -2757,7 +2757,7 @@ HAND_OVER_NARROW = ("Only the first accounts in name order were read, and there 
                     "address to narrow the search.")
 # What the picker says under the people it lists, always: whom it lists, and why someone may be missing. General
 # reasons, beside the rules they stand for (_not_independent, hand_over_people); never which holds for a person.
-HAND_OVER_WHO = "Only people you could not sign in as are listed."
+HAND_OVER_WHO = "People whose account you could get into yourself are left out."
 HAND_OVER_MISSING = (
     f"At most {HAND_OVER_LISTED} people are listed. Type more of a name or address to find the others.",
     "Their account is less than 14 days old, or when it was made is not recorded.",
