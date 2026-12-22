@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="/static/assets/logo-small.png?v=1">
   <script src="/static/js/public-theme.js?v=20261125a" integrity="sha384-4yP98F1FZAVrfplkyYsECh9Nl7p4RsJzOFDGYvSrE9iQzthb5Wt67MvKaqQMbZh7"></script>
   <link rel="stylesheet" href="/static/css/tokens.css?v=20261125a" integrity="sha384-L3WGI/UfzwtRFo6ZbdgZH6gjuE6cHpnrkjqp2kp5nPjdYrouytLaPNanC1QS+U6x">
-  <link rel="stylesheet" href="/static/css/public-page.css?v=20261126d" integrity="sha384-XH4GUssUtRohr+T3pnrExv2P130369hzwBwaBuGtKHcNExqtnO3s60NerwvhiXFZ">
+  <link rel="stylesheet" href="/static/css/public-page.css?v=20261126d" integrity="sha384-7YLXLxUAk5y3p1LbZQ3eotBajsdoUPdiWhtFmWq/HlmBbfSiF7Se2X+bYLyokw8A">
   <script src="/static/js/brand.js?v=20261126a" integrity="sha384-4TYtY2lZ2IV/HNw4Bnr1qn9Oxzgeu2BXhYVcGYE00RsKD9JZp5FQkd++bur6zWow"></script>
 </head>
 <body class="pp-card-page">
@@ -36,6 +36,22 @@
         <button id="upload-btn" type="button" disabled>Upload</button>
         <div id="msg" class="msg hidden"></div>
         <div class="meta">Your files are sent directly to the owner of this link. Do not upload anything you were not asked to.</div>
+        <!-- The commands for curl: written and shown by link-terminal.js when the vault takes them. -->
+        <details id="terminal" class="terminal hidden">
+          <summary>From a terminal</summary>
+          <p>Send a file. Write its name in place of FILE:</p>
+          <div class="cmd" data-command="file"><code tabindex="0"></code><button type="button" class="quiet" aria-label="Copy the command that sends a file">Copy</button></div>
+          <p>Send text:</p>
+          <div class="cmd" data-command="text"><code tabindex="0"></code><button type="button" class="quiet" aria-label="Copy the command that sends text">Copy</button></div>
+          <p>Paste the text, press Enter, then Ctrl+D (on Windows Ctrl+Z and Enter).</p>
+          <p data-with-password>curl asks for a host password. That is the password or PIN of this link.</p>
+          <p>One file for each command, up to 1 GB. Nothing is shown while it sends. <strong>It worked only if you see &ldquo;Received&rdquo;.</strong> In Windows PowerShell write <code>curl.exe</code>.</p>
+          <div data-without-password>
+            <p>Do other people use this computer? They can see the link while the command runs. In bash or zsh, use these instead:</p>
+            <div class="cmd" data-command="private-file"><code tabindex="0"></code><button type="button" class="quiet" aria-label="Copy the private command that sends a file">Copy</button></div>
+            <div class="cmd" data-command="private-text"><code tabindex="0"></code><button type="button" class="quiet" aria-label="Copy the private command that sends text">Copy</button></div>
+          </div>
+        </details>
       </div>
 
       <!-- The receipt, once everything chosen has been sent. -->
@@ -60,6 +76,7 @@
       <p id="powered-by" class="pp-powered">powered by <a data-powered-by-link href="https://dockvault.io" target="_blank" rel="noopener noreferrer"><span data-powered-by-name>DockVault</span></a></p>
     </div>
   </div>
-  <script src="/static/js/upload-link.js?v=20261125a" integrity="sha384-BqYe98xqVpQ9E1fwJaw75qP/RizlgGnmiq9eBzsWo7eYkfFGgUIiTN43tzC5iv6D" defer></script>
+  <script src="/static/js/link-terminal.js?v=20261222a" integrity="sha384-EXQytnI0AZC0+LLCB18FheRK33UI96NRTgi2n8nOZS4vpOj8cbBpAYN3Exbv5a9k" defer></script>
+  <script src="/static/js/upload-link.js?v=20261125a" integrity="sha384-sLK9DD18UkYJuN1TAry8K08cat/RcuITIeJGZgOjuapmkoCgJ4jGoh9ru7onxcEq" defer></script>
 </body>
 </html>

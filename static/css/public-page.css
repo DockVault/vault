@@ -203,10 +203,37 @@ button.quiet:hover:not(:disabled), .files .remove:hover:not(:disabled), .row but
 }
 
 /* ----------------------------------------------------------------------------
-   9. A phone's width
+   9. Upload link and public link: the commands for a terminal
+   ---------------------------------------------------------------------------- */
+.terminal {
+    margin-top: 1rem; padding: .7rem .9rem;
+    font-size: var(--text-sm); color: var(--text-secondary);
+    border: 1px solid var(--line); border-radius: var(--radius-lg);
+}
+.terminal summary { font-weight: 600; color: var(--text-primary); cursor: pointer; }
+.terminal summary:focus-visible { outline: none; border-radius: var(--radius-sm); box-shadow: var(--focus-ring); }
+.terminal p { margin: .8rem 0 .35rem; }
+.terminal strong { color: var(--text-primary); }
+.terminal code { font-family: var(--font-mono); color: var(--text-primary); }
+/* A command stays on one line, as it is typed: a long one scrolls sideways in its own box, never the page. */
+.cmd { display: flex; align-items: stretch; gap: .4rem; margin: 0 0 .4rem; }
+.cmd code {
+    flex: 1 1 auto; min-width: 0; padding: .45rem .6rem;
+    overflow-x: auto; white-space: pre;
+    background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md);
+}
+.cmd code:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.cmd button { flex: 0 0 auto; width: auto; min-height: 32px; padding: .3rem .7rem; font-size: var(--text-sm); }
+/* Under a row of a folder it belongs to that row. */
+#listing .terminal { margin: 0 0 .7rem; }
+.row-actions { flex: 0 0 auto; display: flex; gap: .4rem; }
+
+/* ----------------------------------------------------------------------------
+   10. A phone's width
    ---------------------------------------------------------------------------- */
 @media (max-width: 540px) {
     body.pp-card-page { padding: 1rem .75rem; }
     .pp-card-page .card { padding: 1.5rem 1.1rem 1.25rem; }
     .receipt-actions { flex-direction: column; }
+    .row-actions { flex-direction: column; }
 }

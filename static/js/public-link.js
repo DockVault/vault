@@ -139,7 +139,27 @@
     });
   }
 
-  function fileRow(entry) {
+  // ---- the commands for a terminal (link-terminal.js) --------------------------------------------------------
+  // The page has one box: under a file link's one file, or in a folder under the row whose button was pressed.
+  function commandButton(entry, row) {
+    var box = $("terminal");
+    var btn = document.createElement("button");
+    btn.type = "button"; btn.className = "command"; btn.textContent = "Command";
+    btn.setAttribute("aria-label", "Command for " + (entry.name || "(unnamed)"));
+    btn.setAttribute("aria-expanded", "false");
+    btn.addEventListener("click", function () {
+      var open = btn.getAttribute("aria-expanded") === "true";
+      document.querySelectorAll("button.command").forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
+      box.classList.add("hidden");
+      if (open || !LinkTerminal.download(box, token, secret != null, entry.id, entry.name)) { return; }
+      row.parentNode.insertBefore(box, row.nextSibling);
+      box.open = true;
+      btn.setAttribute("aria-expanded", "true");
+    });
+    return btn;
+  }
+
+  function fileRow(entry, withCommand) {
     var row = document.createElement("div");
     row.className = "row";
     var left = document.createElement("div");
@@ -160,7 +180,15 @@
       var btn = document.createElement("button");
       btn.type = "button"; btn.textContent = "Download";
       btn.addEventListener("click", function () { download(entry.id, btn); });
-      row.appendChild(btn);
+      if (withCommand) {
+        var both = document.createElement("div");
+        both.className = "row-actions";
+        both.appendChild(commandButton(entry, row));
+        both.appendChild(btn);
+        row.appendChild(both);
+      } else {
+        row.appendChild(btn);
+      }
     }
     return row;
   }
@@ -182,9 +210,11 @@
     pageIdentity(data);
     var listing = $("listing");
     listing.textContent = "";
+    var commands = data.terminal === true && LinkTerminal.canDownload(token);
     if (data.kind === "file") {
       $("title").textContent = data.name || "Shared file";
       listing.appendChild(fileRow({ id: data.file_id, name: data.name, size: data.size, is_folder: false }));
+      if (commands) { LinkTerminal.download($("terminal"), token, secret != null, null, data.name); }
     } else {
       $("title").textContent = data.name ? ("Folder: " + data.name) : "Shared folder";
       var entries = data.entries || [];
@@ -193,7 +223,7 @@
         empty.className = "center"; empty.textContent = "This folder is empty.";
         listing.appendChild(empty);
       } else {
-        entries.forEach(function (e) { listing.appendChild(fileRow(e)); });
+        entries.forEach(function (e) { listing.appendChild(fileRow(e, commands)); });
       }
     }
     show("content");

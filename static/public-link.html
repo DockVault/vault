@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="/static/assets/logo-small.png?v=1">
   <script src="/static/js/public-theme.js?v=20261125a" integrity="sha384-4yP98F1FZAVrfplkyYsECh9Nl7p4RsJzOFDGYvSrE9iQzthb5Wt67MvKaqQMbZh7"></script>
   <link rel="stylesheet" href="/static/css/tokens.css?v=20261125a" integrity="sha384-L3WGI/UfzwtRFo6ZbdgZH6gjuE6cHpnrkjqp2kp5nPjdYrouytLaPNanC1QS+U6x">
-  <link rel="stylesheet" href="/static/css/public-page.css?v=20261126d" integrity="sha384-XH4GUssUtRohr+T3pnrExv2P130369hzwBwaBuGtKHcNExqtnO3s60NerwvhiXFZ">
+  <link rel="stylesheet" href="/static/css/public-page.css?v=20261126d" integrity="sha384-7YLXLxUAk5y3p1LbZQ3eotBajsdoUPdiWhtFmWq/HlmBbfSiF7Se2X+bYLyokw8A">
   <script src="/static/js/brand.js?v=20261126a" integrity="sha384-4TYtY2lZ2IV/HNw4Bnr1qn9Oxzgeu2BXhYVcGYE00RsKD9JZp5FQkd++bur6zWow"></script>
 </head>
 <body class="pp-card-page">
@@ -37,6 +37,23 @@
         <h1 id="title"></h1>
         <p id="owner-message" class="owner-message hidden"></p>
         <div id="listing"></div>
+        <!-- The commands for curl and wget: written and shown by link-terminal.js when the vault takes them, under the
+             file of a file link, or in a folder under the row whose Command button was pressed. -->
+        <details id="terminal" class="terminal hidden">
+          <summary>From a terminal, on Linux</summary>
+          <p>With curl:</p>
+          <div class="cmd" data-command="curl"><code tabindex="0"></code><button type="button" class="quiet" aria-label="Copy the command for curl">Copy</button></div>
+          <p>With wget:</p>
+          <div class="cmd" data-command="wget"><code tabindex="0"></code><button type="button" class="quiet" aria-label="Copy the command for wget">Copy</button></div>
+          <p data-with-password>Each asks for a password. That is the password or PIN of this link.</p>
+          <p>Each command counts as one download. Error 401: wrong password. 404: the link has ended. 429: too many tries, wait 15 minutes.</p>
+          <p>On Windows and macOS use the Download button. It keeps the warning for files from the internet.</p>
+          <div data-without-password>
+            <p>Do other people use this computer? They can see the link while the command runs. In bash or zsh, use one of these instead:</p>
+            <div class="cmd" data-command="private-curl"><code tabindex="0"></code><button type="button" class="quiet" aria-label="Copy the private command for curl">Copy</button></div>
+            <div class="cmd" data-command="private-wget"><code tabindex="0"></code><button type="button" class="quiet" aria-label="Copy the private command for wget">Copy</button></div>
+          </div>
+        </details>
         <div id="dl-error" class="msg error hidden"></div>
         <div class="meta">A read-only link shared with you. It may expire or stop working later.</div>
       </div>
@@ -48,6 +65,7 @@
       <p id="powered-by" class="pp-powered">powered by <a data-powered-by-link href="https://dockvault.io" target="_blank" rel="noopener noreferrer"><span data-powered-by-name>DockVault</span></a></p>
     </div>
   </div>
-  <script src="/static/js/public-link.js?v=20261217a" integrity="sha384-thMffkCUotzI2KdGSVMbv5U0nWnmNpd0nbeJePqe7TmFW9BIcdD8VZAFvv2ukysu" defer></script>
+  <script src="/static/js/link-terminal.js?v=20261222a" integrity="sha384-EXQytnI0AZC0+LLCB18FheRK33UI96NRTgi2n8nOZS4vpOj8cbBpAYN3Exbv5a9k" defer></script>
+  <script src="/static/js/public-link.js?v=20261217a" integrity="sha384-5hQnyZMaC2sS0X8JgJjIBgOznInjo7MTsYrhMYCRQjlG49VEGvAqVz3VFJNh7PMA" defer></script>
 </body>
 </html>

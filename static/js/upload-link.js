@@ -76,6 +76,9 @@
     // The deployment's name in the header (the page kind stands under it), and in the tab's title.
     if (info && info.brand) { $("brand").textContent = info.brand; document.title = info.brand + " · Upload files"; }
     showOwnerMessage(info && info.message);
+    if (info && info.terminal === true) {
+      LinkTerminal.upload($("terminal"), token, !!info.secret_kind && info.secret_kind !== "none");
+    }
     if (info && info.secret_kind && info.secret_kind !== "none") { promptSecret(info.secret_kind, null); }
   }
 
