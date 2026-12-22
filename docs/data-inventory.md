@@ -329,8 +329,10 @@ In memory only with the shipped compose files. Every key below expires on its ow
 | `sso:logged-out:<hash>` | When a provider logged out a session or a person: a time, under a hash of the provider and the session id or subject. A sign-in under way that began before that time is refused. | 20 minutes. |
 | `sso:logged-out-since` | From when the notes above are whole: one time, written when the cache is first used for single sign-on after it was emptied. Nothing about a person. | No expiry. It goes when the cache is emptied (a restart of the Redis container). |
 | `tripwire:heartbeat:<role>:<process>` **New in 0.38.1** | That a server process of the vault (role `web` or `sftp`) still runs its detection: the time of its last heartbeat, under a random id of the process or of its container's start, or under the fixed name `split` for an SFTP server in its own container (from 0.39.1). Nothing about a person. | 70 minutes after its last write; each process writes it every hour. |
-| `push:here:<account>` **New in 0.40.0** | That a page of the vault is open in front of the person (visible, with the focus): a random name for each such browser tab, with when the mark ends. Never shown to anyone. While a page is there, messages and calls are not pushed to the person's devices. | 70 seconds after the page last said so; the person's own page says when it stops. |
-| `push:rate:<account>:<conversation>`, `push:group:<account>:<conversation>`, `push:once:<kind>:<call>:<account>`, `push:rang:<call>:<device>` **New in 0.40.0** | That a notice of a message in that conversation was due to go to the person (one a minute at most), that a group call's start there was due to be told to them (one in 5 minutes at most), that a notice of that kind for that call was due to go to them (one each), or that an incoming call's notice reached that device (the id of its row in `push_subscriptions`), so that its answer or decline on another device replaces it there. The first two are taken as the notice is planned and given back when no device of the person was sent it; the third stays even when a send failed. Ids only. | `push:rate`: a minute. `push:group`: 5 minutes. `push:once`: a minute for an incoming call, 2 minutes for a missed call, a missed group call, an answer or a decline elsewhere. `push:rang`: a minute. |
+| `push:here:<account>` **New in 0.40.0** | That a page of the vault is open in front of the person (visible, with the focus; **from 0.41.0** also used in the last three minutes, or in a call): a random name for each such browser tab, with when the mark ends. Never shown to anyone. While a page is there, messages and calls are not pushed to the person's devices. | 70 seconds after the page last said so; the person's own page says when it stops. |
+| `push:rate:<account>:<conversation>`, `push:group:<account>:<conversation>`, `push:once:<kind>:<call>:<account>`, `push:rang:<call>:<device>` **New in 0.40.0** | That a notice of a message in that conversation was due to go to the person (one a minute at most), that a group call's start there was due to be told to them (one in 5 minutes at most), that a notice of that kind for that call was due to go to them (one each), or that an incoming call's notice reached that device (the id of its row in `push_subscriptions`), so that its answer or decline on another device replaces it there. The first two are taken as the notice is planned and given back when no device of the person was sent it; the third stays even when a send failed. **From 0.41.0** `push:rang` is also kept for a group call's start, so that joining on another device replaces its notice, and `push:rate` is given back once the notice was closed because the conversation was read. Ids only. | `push:rate`: a minute. `push:group`: 5 minutes. `push:once`: a minute for an incoming call, 2 minutes for a missed call, a missed group call, an answer or a decline elsewhere. `push:rang`: a minute; for a group call's start 4 hours. |
+| `push:told:<device>`, `push:closes:<device>`, `push:read:<device>:<n>` **New in 0.41.0** | What takes a notice from a device once its conversation was read on another. `push:told`: of which conversations the device was sent a notice that may still be on its screen, with the number of the last message there then; ids and numbers only, and only for a device whose browser lets a site close notices unseen. `push:closes`: that the browser said its worker can do that. `push:read`: that one of the device's three such pushes of the day was used. The device is the id of its row in `push_subscriptions`. | `push:told`: 24 hours after the last notice; each conversation goes from it when it was read. `push:closes`: as long as the device gets notices, set anew at each sign-in there. `push:read`: 24 hours. |
+| `session:ended:<account>` **New in 0.41.0** | Why the account's sessions were ended (its password was changed, its way to sign in was changed, or an administrator ended all its sessions), when, and a hash of the one session that was kept, so that a page open elsewhere can say it on the sign-in screen. Read only by a request that carries a token of a session ended then. | 24 hours. |
 | `share:opened:<digest>:<vault>` **New in 0.41.0** | That a sign-in's opening of a vault it reaches through a share is written to the audit log, so that the open page's own check for access, every 20 seconds, does not write it again. The digest is one of the session's hash and the address together, and gives back neither. | An hour. |
 
 Messages published between processes (the Activity page's live signal, which carries only an event's
@@ -543,6 +545,11 @@ account signs in, a shared computer shows none of the last person's notices. A s
 person's next sign-in on that browser; the server keeps the device until the sign-in's renewal limit, its notices
 naming nobody. Otherwise the
 notices are shown by the browser and stay in its notification list until the person dismisses them.
+**Changed in 0.41.0:** a notice also goes once the conversation it is about was read, on this device or on another: at
+once where a page of the vault is open in the browser, and where none is, a few times a day in browsers whose push
+service allows it (Google's and Microsoft's). On an iPhone or iPad, in Safari and in Firefox it stays until the vault
+is opened there. When the person last used an open page (a key, the pointer, a touch) is kept in that page's memory
+alone, to tell whether anyone is there: it is not stored and not sent.
 
 **New in 0.41.0:** the browser keeps the profile photos the person was shown in its cache for up to a day without
 asking the vault again, and after that asks before it uses one. It keeps them after a sign-out, and after a photo is
@@ -1240,10 +1247,13 @@ Chats and each person's main vault:
   carries the ids of the conversation and of the call it is about (to replace an earlier notice and open the
   conversation), and never what was written; a secure room's notice names nothing and carries no id
   ("New message in a secure room"). Messages and calls are not pushed while a page of the vault is open in front of
-  the person (`push:here:` in the cache); a missed call always is. A device's notices end at once with a sign-out
-  the person asked for or any revocation of the sign-in, and otherwise at the sign-in's renewal limit (24 hours by
-  default), without names once the sign-in has ended; and everything ends while an administrator keeps "Notices through browser push services" (Settings, Chats and rooms)
-  off: then the deployment contacts no push service. The audit log records a device turned on and off for notices
+  the person (`push:here:` in the cache; from 0.41.0 a page nobody has used for three minutes does not count, unless
+  it is in a call); a missed call always is. From 0.41.0 a device can also be sent, up to three times a day, which
+  conversations were read elsewhere (their ids, encrypted like every notice), so that it closes their notices. Only
+  devices on Google's and Microsoft's push services are, and those see one more push of the same size. A device's
+  notices end at once with a sign-out the person asked for or any revocation of the sign-in, and otherwise at the
+  sign-in's renewal limit (24 hours by default), without names once the sign-in has ended; and everything ends while an
+  administrator keeps "Notices through browser push services" (Settings, Chats and rooms) off: then the deployment contacts no push service. The audit log records a device turned on and off for notices
   (`push_device_added`, `push_device_removed`: no address); a notice sent is not recorded, and the log of a failed
   one holds its kind and a count only.
 
@@ -1389,3 +1399,11 @@ Full name and phone number:
   people are listed without them (each person still sees their own), and the search for a person matches an address only
   when all of it is typed, never by its beginning. The address of a room's guest stays visible to that room's admins and
   managers, who invited it.
+
+Notices, and a session ended elsewhere:
+
+- The cache: `push:told:`, `push:closes:` and `push:read:` for each device with notices, and `session:ended:` for an
+  account whose sessions were ended (see [Cache](#cache-redis)). Nothing new is kept in the database.
+- When the person last used an open page stays in that page and is neither stored nor sent. The vault is told only, as
+  before, that a page is in front of them or no longer; from 0.41.0 the page says "no longer" also three minutes after
+  nobody used it. Nobody is shown it, and it changes nothing about who shows as online.
