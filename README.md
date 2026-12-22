@@ -630,6 +630,7 @@ docker exec vault python -m app.core.host_operator status
 docker exec vault python -m app.core.host_operator invite --email ada@example.com --ttl-hours 72
 docker exec vault python -m app.core.host_operator lookup --invitation <the id invite printed>
 docker exec vault python -m app.core.host_operator revoke-invite --invitation <the id invite printed>
+docker exec vault python -m app.core.host_operator lookup --username ada
 docker exec vault python -m app.core.host_operator suspend --username ada --confirm-username ada
 docker exec vault python -m app.core.host_operator reactivate --username ada --confirm-username ada
 docker exec vault python -m app.core.host_operator delete-person --with-data --username ada --confirm-username ada
@@ -663,6 +664,12 @@ docker exec vault python -m app.core.host_operator limits --username ada
   secret on standard input (`printf %s "$TOKEN" | docker exec -i vault python -m app.core.host_operator
   revoke-invite --token-stdin`): given with `--token` it can be read by others on the host while the command
   runs.
+- `lookup` prints an account's `id`, which stays its own when its username changes. Every command on one
+  account takes `--account-id ID` instead of the two names, or beside `--username`: then nothing happens
+  unless both name one account. It also prints `manager`: whether the account manages people or audits (an
+  administrator, someone with a permission to view or to manage users, or an auditor, from the proposal on).
+  `suspend`, `delete-person`, `set-limits` and `set-entitlements` refuse such an account when you add
+  `--not-a-manager`, also when it became one since you looked.
 - `suspend` turns an account off exactly as an administrator does: every session ends at once, nothing signs
   in as it, its links stop working, and the person is told. `reactivate` turns it back on, when there is a
   place for it: it is refused, as `invite` is, when the active accounts and the invitations not yet used

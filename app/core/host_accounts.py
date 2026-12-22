@@ -33,6 +33,10 @@ counts of status). app/core/host_operator.py parses the command and answers; the
   covers them or a vault of theirs, while they are a case's auditor, and for the last administrator who can act.
 
 Every change is recorded as the server's operator's (``operator@host``) and told as an administrator's would be.
+
+``suspend``, ``delete-person``, ``set-limits`` and ``set-entitlements`` take ``--not-a-manager``: refused when the
+account manages people or audits (app/core/run_admins.py reaches_a_manager), judged under the account's own lock
+(refuse_a_manager), so a tool that looked an account up first never acts on one that became a manager meanwhile.
 """
 from __future__ import annotations
 
@@ -80,6 +84,8 @@ NO_SUCH_INVITATION_ID = NO_SUCH_INVITATION.replace("has that token", "has that i
 NO_INVITATION_TO = "No invitation waiting to be used goes to that address." + NOTHING_CHANGED
 WHICH_INVITATION = ("Name the invitation with --token-stdin (its token, on standard input), --token, --invitation (the "
                     "id its invite answered) or --email (every invitation to that address still waiting)")
+A_MANAGER = ("{name} manages people or audits here, and --not-a-manager asks to leave such an account alone."
+             + NOTHING_CHANGED)
 FULL_PLACES = ("This deployment is full: PLAN_MAX_USERS allows {cap} account(s), and {accounts} active account(s) "
                "and {pending} invitation(s) not yet used take them.")
 FULL = FULL_PLACES + NOTHING_MADE
@@ -133,6 +139,26 @@ def as_id(text) -> Optional[uuid.UUID]:
         return uuid.UUID(str(text or "").strip())
     except ValueError:
         return None
+
+
+def refuse_a_manager(db, user, *, locked: bool = True) -> None:
+    """``--not-a-manager``: refuse, with ``db`` rolled back, when ``user`` manages people or audits
+    (run_admins.reaches_a_manager). Asked twice: once before anything (not ``locked``), and again under the account's
+    row lock, taken here at its place in the order of the locks (app/services/sign_in.py) and held until the change is
+    committed. A change of role, a grant to manage people and an auditor right's proposal each take that lock before
+    they write, so one of them under way is waited for and seen, and one that comes later finds the change done. As
+    app/core/credential_changes.py _lock_account it leaves the row's key free, so a row that names the account waits
+    for nothing here."""
+    from app.core.models import User
+    from app.core.run_admins import reaches_a_manager
+    name = user.username
+    if locked and db.query(User).filter(User.id == user.id).populate_existing().with_for_update(
+            key_share=True).first() is None:
+        db.rollback()
+        raise Refused(GONE_MEANWHILE.format(name=name).replace(NOTHING_DELETED, NOTHING_CHANGED), why=GONE)
+    if reaches_a_manager(db, user):
+        db.rollback()
+        raise Refused(A_MANAGER.format(name=name), manager=True)
 
 
 # --------------------------------------------------------------------------- the places
@@ -530,7 +556,7 @@ def _http_refusal(exc, tail: str) -> str:
     return str(detail or "The change was refused.") + tail
 
 
-def set_active(db, api, user, active: bool) -> bool:
+def set_active(db, api, user, active: bool, *, not_a_manager: bool = False) -> bool:
     """``suspend`` (``active`` False) and ``reactivate``: the account turned off or on by the code an administrator's
     toggle runs (app/api/user_management_api.py set_account_active): off, its zero-knowledge keys to other people's
     vaults are switched off, every session ends at once and for good (web, SFTP, a sign-in on its way), and it loses
@@ -542,14 +568,18 @@ def set_active(db, api, user, active: bool) -> bool:
     connection's lock timeout lets it (app/core/database.py), not a web route's short wait: the command runs off the
     server's loop. Held longer even so, nothing changes and the answer is busy (exit 2). Recorded and told as the
     server's operator's. Returns whether it changed: an account that already is so is left alone, with no record and
-    no notice."""
+    no notice. ``not_a_manager``: refused when the account manages people or audits, judged again in the account's
+    turn (refuse_a_manager)."""
     from fastapi import HTTPException
     from app.api import user_management_api as um
     from app.services.audit_logger import AuditLogger
+    if not_a_manager:
+        refuse_a_manager(db, user, locked=False)
     if bool(user.is_active) == bool(active):
         return False
     try:
-        um.set_account_active(db, user, bool(active), actor=HOST, short_wait=False)
+        um.set_account_active(db, user, bool(active), actor=HOST, short_wait=False,
+                              in_turn=(lambda: refuse_a_manager(db, user)) if not_a_manager else None)
     except HTTPException as exc:
         db.rollback()
         full = exc.__cause__
@@ -587,13 +617,16 @@ def limits_of(db, user) -> dict:
     return account_limits.plan_of(db, user)
 
 
-def _write_own(db, user, wanted: dict, also=None) -> list:
+def _write_own(db, user, wanted: dict, also=None, *, not_a_manager: bool = False) -> list:
     """Write the person's own values ``wanted`` ({column: value}) that move, with one ``user_updated`` record, its
     ``changes`` saying what each was and is, as the server's operator's, and commit; none moving writes no record.
     ``also``: called with the columns that moved, before the commit, to write what follows them in the same
-    transaction. Returns the answer's names of the values that moved."""
+    transaction. ``not_a_manager``: refused when the account manages people or audits, judged under the account's lock
+    (refuse_a_manager). Returns the answer's names of the values that moved."""
     from datetime import timezone
     from app.services.audit_logger import AuditLogger
+    if not_a_manager:
+        refuse_a_manager(db, user)
     changes = {}
     for column, value in wanted.items():
         old = getattr(user, column)
@@ -611,7 +644,7 @@ def _write_own(db, user, wanted: dict, also=None) -> list:
     return [_answer_key(column) for column in changes]
 
 
-def set_limits(db, user, *, storage_gb=None, vaults=None, file_size_mb=None) -> dict:
+def set_limits(db, user, *, storage_gb=None, vaults=None, file_size_mb=None, not_a_manager: bool = False) -> dict:
     """``set-limits``: the person's own storage limit, vault count and file size, each as its option gives it (``N``
     or ``default``, which sets it back to the deployment's), each one not given left as it is. Every value is read
     before anything is written: one that does not read, is out of range or is above the deployment's ceiling
@@ -642,11 +675,11 @@ def set_limits(db, user, *, storage_gb=None, vaults=None, file_size_mb=None) -> 
             from app.core import default_vault
             db.flush()
             default_vault.follow_storage_limit(db, user)
-    changed = _write_own(db, user, wanted, also=_main_vault)
+    changed = _write_own(db, user, wanted, also=_main_vault, not_a_manager=not_a_manager)
     return {**limits_of(db, user), "changed": changed}
 
 
-def set_entitlements(db, user, *, zero_knowledge=None, public_links=None) -> dict:
+def set_entitlements(db, user, *, zero_knowledge=None, public_links=None, not_a_manager: bool = False) -> dict:
     """``set-entitlements``: the person's own extras, whether they may make zero-knowledge vaults and publish public
     links (note, file and upload links), each as its option gives it (``on``, ``off``, or ``default``, which sets it
     back to the deployment's per-person default), each one not given left as it is. Both are read before anything is
@@ -667,7 +700,7 @@ def set_entitlements(db, user, *, zero_knowledge=None, public_links=None) -> dic
     # The person's turn at the vaults they own, held until the commit: a zero-knowledge create already under way reads
     # the answer again under it (api_server._create_in_turn), so none is made once this one is answered.
     account_limits.take_vault_turn(db, user.id)
-    changed = _write_own(db, user, wanted)
+    changed = _write_own(db, user, wanted, not_a_manager=not_a_manager)
     return {**limits_of(db, user), "changed": changed}
 
 
@@ -797,7 +830,7 @@ def suspend_instead(db, user) -> dict:
     return {"instead": SUSPEND}
 
 
-def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True) -> dict:
+def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a_manager: bool = False) -> dict:
     """``delete-person --with-data``: see the module's text. The refusals come first, each before anything is
     changed and in the order of the locks an administrator's deletion takes (the turn of holds and deletions, then
     the vault rows, then the account's turn at its sessions, then the administrators' rows: app/services/sign_in.py,
@@ -812,7 +845,8 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True) -> di
     disk (a removal that failed; the pruner removes them later, app/core/deleted_vault_dirs.py).
 
     ``by`` is who deletes: the server's operator on the host (HOST, the default), whose rows say so, or the server
-    itself (SYSTEM)."""
+    itself (SYSTEM). ``not_a_manager``: refused when the account manages people or audits, judged first of all, and
+    again in the account's turn (refuse_a_manager)."""
     from sqlalchemy import func
     from app.api.ecc_router import record_rotations_owed_by
     from app.core import account_limits, hold_refusals
@@ -822,6 +856,8 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True) -> di
     from app.core.models import File, User, Vault
     from app.services.audit_logger import AuditLogger
     from app.services.vault_service import VaultService
+    if not_a_manager:
+        refuse_a_manager(db, user, locked=False)
     name, user_id = user.username, user.id
     signed = {"by": BY} if by is HOST else {}
 
@@ -860,6 +896,8 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True) -> di
     if db.query(User.id).filter(User.id == user_id).first() is None:
         db.rollback()
         raise Refused(GONE_MEANWHILE.format(name=name), why=GONE)
+    if not_a_manager:
+        refuse_a_manager(db, user)
     if holds_admin_role(user) and removes_last_admin(db, user):
         db.rollback()
         raise Refused(LAST_ADMIN_DETAIL + NOTHING_DELETED, why=LAST_ADMINISTRATOR)

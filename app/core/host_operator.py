@@ -4,6 +4,7 @@ Run inside the web container by ``dockvault.py accounts`` (docker compose exec),
 network::
 
     python -m app.core.host_operator lookup --username alice
+    python -m app.core.host_operator lookup --account-id <the id lookup answered>
     python -m app.core.host_operator lookup --invitation <the id invite answered>
     python -m app.core.host_operator reset-password --username alice --confirm-username alice
     python -m app.core.host_operator reset-second-factor --username alice --confirm-username alice
@@ -34,15 +35,20 @@ network::
     python -m app.core.host_operator revoke-invite --token <the token invite answered>
     python -m app.core.host_operator revoke-invite --invitation <the id invite answered>
     python -m app.core.host_operator revoke-invite --email ada@example.com
-    python -m app.core.host_operator suspend --username alice --confirm-username alice
+    python -m app.core.host_operator suspend --username alice --confirm-username alice [--not-a-manager]
     python -m app.core.host_operator reactivate --username alice --confirm-username alice
     python -m app.core.host_operator delete-person --with-data --username alice --confirm-username alice
-    python -m app.core.host_operator set-limits --username alice --confirm-username alice
+                                                [--not-a-manager]
+    python -m app.core.host_operator set-limits --username alice --confirm-username alice [--not-a-manager]
                                                 [--storage-gb N|default] [--vaults N|default] [--file-size-mb N|default]
-    python -m app.core.host_operator set-entitlements --username alice --confirm-username alice
+    python -m app.core.host_operator set-entitlements --username alice --confirm-username alice [--not-a-manager]
                                                 [--zero-knowledge on|off|default] [--public-links on|off|default]
     python -m app.core.host_operator limits --username alice
     python -m app.core.host_operator crypto-inventory
+
+Every action on one account takes ``--account-id ID`` in place of the names, or beside ``--username``. ``ID`` is the
+``id`` that ``lookup`` answers: it stays the account's own when its username changes, and no later account gets it. With
+both, the two must name one account, so a name that changed hands is never acted on.
 
 It is the way round the rule that a second change to someone's sign-in details within 14 days needs a
 second administrator (app/core/credential_changes.py): on a deployment with one administrator, or
@@ -128,6 +134,12 @@ Such a refusal says ``instead``: ``suspend`` when ``suspend`` would turn the acc
 last administrator who can act), as the web app offers to disable the account instead; the account then signs in no
 more and stays for the case.
 
+``--not-a-manager``, with ``suspend``, ``delete-person``, ``set-limits`` and ``set-entitlements``, leaves alone an
+account that manages people or audits: the change is refused, with ``manager`` true in the answer, when the account is
+an administrator, holds a permission to view or to manage users, or holds an auditor right (proposed, active or
+suspended). It is judged under the account's own lock, so a right given a moment before is seen. ``lookup`` answers the
+same as ``manager``.
+
 ``set-limits`` sets a person's own limits (app/core/account_limits.py): ``--storage-gb`` (what they may allocate to
 vaults, and, with the setting storage_counts_stored_bytes on, what the vaults they own may store), ``--vaults`` (how
 many vaults they may own) and ``--file-size-mb``
@@ -167,10 +179,10 @@ administrator is told that the server's operator changed it. The web processes t
 restart.
 
 Safety:
-  * every change names the account twice (``--username`` or the request's account, and
-    ``--confirm-username``), and nothing happens unless the two match; ``clear-admin-access``, which names no
-    account, asks for ``--confirm clear-admin-access`` instead; ``invite`` and ``revoke-invite`` change no
-    account (an invitation is made, or revoked by its token, its id or its address);
+  * every change names the account twice (``--username`` or the request's account, and ``--confirm-username``),
+    and nothing happens unless the two match, or by its id (``--account-id``), which no other account ever has;
+    ``clear-admin-access``, which names no account, asks for ``--confirm clear-admin-access`` instead; ``invite`` and
+    ``revoke-invite`` change no account (an invitation is made, or revoked by its token, its id or its address);
   * the secrets it can produce (a password reset link, or a temporary password when reset links are
     not configured, and an invitation's token) are written only into the JSON answer on this process's
     standard output, which dockvault.py reads through the exec pipe and shows on the operator's terminal
@@ -201,11 +213,19 @@ ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve",
            "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits",
            "set-entitlements", "crypto-inventory")
 
+# The actions on one account, which name it by its username or by its id (--account-id).
+ACCOUNT_ACTIONS = ("lookup", "limits", "reset-password", "reset-second-factor", "unlock", "release-key-hold",
+                   "clear-passkey-requirement", "restore-passkey-requirement", "suspend", "reactivate",
+                   "delete-person", "set-limits", "set-entitlements")
+
 # The options that go with some actions only: (the option, its argparse name, the actions).
 SOME_ACTIONS_OPTIONS = (("--email", "email", ("invite", "revoke-invite")), ("--ttl-hours", "ttl_hours", ("invite",)),
                         ("--entitlements", "entitlements", ("invite",)), ("--token", "token", ("revoke-invite",)),
                         ("--token-stdin", "token_stdin", ("revoke-invite",)),
                         ("--invitation", "invitation", ("lookup", "revoke-invite")),
+                        ("--account-id", "account_id", ACCOUNT_ACTIONS),
+                        ("--not-a-manager", "not_a_manager",
+                         ("suspend", "delete-person", "set-limits", "set-entitlements")),
                         ("--with-data", "with_data", ("delete-person",)),
                         ("--storage-gb", "storage_gb", ("set-limits",)), ("--vaults", "vaults", ("set-limits",)),
                         ("--file-size-mb", "file_size_mb", ("set-limits",)),
@@ -300,6 +320,13 @@ def build_parser():
     p.add_argument("--username", help="the account to act on")
     p.add_argument("--confirm-username", dest="confirm_username",
                    help="the same username again; nothing changes unless it matches")
+    p.add_argument("--account-id", dest="account_id",
+                   help="the account to act on, by the id lookup answers, which stays the account's own when its "
+                        "username changes: in place of the two names, or beside --username (nothing happens unless "
+                        "both name one account)")
+    p.add_argument("--not-a-manager", dest="not_a_manager", action="store_true",
+                   help="suspend, delete-person, set-limits, set-entitlements: refuse when the account manages people "
+                        "or audits (lookup answers it as manager)")
     p.add_argument("--request-id", dest="request_id", help="approve: the held request")
     p.add_argument("--temporary-password", dest="temporary_password", action="store_true",
                    help="reset-password: set a temporary password instead of creating a reset link")
@@ -351,6 +378,7 @@ def confirmation_problem(username, confirm_username):
 
 
 def _describe(db, user):
+    from app.core import run_admins
     from app.core.models import SecondFactorEnrollment
     has_authenticator = db.query(SecondFactorEnrollment.id).filter(
         SecondFactorEnrollment.user_id == user.id, SecondFactorEnrollment.status == "active").first() is not None
@@ -359,9 +387,14 @@ def _describe(db, user):
     passkeys = db.query(WebAuthnCredential.id).filter(WebAuthnCredential.user_id == user.id,
                                                       WebAuthnCredential.retired_at.is_(None)).count()
     return {
+        # The account's own for good, whatever its username becomes: what --account-id takes.
+        "id": str(user.id),
         "username": user.username,
         "email": user.email,
         "role": user.role.value if user.role is not None else None,
+        # Whether it manages people or audits, which --not-a-manager refuses: the administrator role, a permission to
+        # view or to manage users, or an auditor right (run_admins.reaches_a_manager).
+        "manager": run_admins.reaches_a_manager(db, user),
         "active": bool(user.is_active),
         "locked_by_administrator": bool(user.is_locked) and user.locked_until is None,
         "last_login": user.last_login.isoformat() + "Z" if user.last_login else None,
@@ -622,6 +655,43 @@ def clear_admin_access(db) -> dict:
 def _find(db, username):
     from app.core.models import User
     return db.query(User).filter(User.username == username).first()
+
+
+# The username and the id a command gave name two accounts: the username changed hands since the account was looked up,
+# or the id is another's.
+NOT_ONE_ACCOUNT = "The username {name!r} and that account id do not name one account. Nothing was done."
+
+
+def _account_named(db, args):
+    """The account an action on one names, by --username, by --account-id, or by both, which must then be the same
+    account. Refused in words when there is none."""
+    from app.core import host_accounts
+    from app.core.models import User
+    if not args.username and args.account_id is None:
+        return _refuse("Name the account with --username or --account-id.")
+    if args.account_id is None:
+        user = _find(db, args.username)
+        return user if user is not None else _refuse(f"There is no account named {args.username!r}.")
+    account_id = host_accounts.as_id(args.account_id)
+    if account_id is None:
+        return _refuse("That is not an account id (lookup answers one, as id).")
+    user = db.query(User).filter(User.id == account_id).first()
+    if user is None:
+        return _refuse("There is no account with that id.")
+    if args.username is not None and user.username != args.username:
+        return _refuse(NOT_ONE_ACCOUNT.format(name=args.username))
+    return user
+
+
+def _confirmed(user, args):
+    """Why a change to ``user``, found by what ``args`` name, must not go ahead, or None: the username typed twice
+    (confirmation_problem), or the account's id, which names it for certain. A username typed again beside the id must
+    be the account's all the same."""
+    if args.account_id is None:
+        return confirmation_problem(args.username, args.confirm_username)
+    if args.confirm_username is not None and args.confirm_username != user.username:
+        return "The username typed again does not match. Nothing was changed."
+    return None
 
 
 # The most of standard input read for an invitation's token, which is far shorter.
@@ -1114,14 +1184,11 @@ def _run(args, api) -> int:
 
         if args.action == "lookup" and args.invitation is not None:
             from app.core import host_accounts
-            if args.username:
+            if args.username or args.account_id:
                 return _refuse("Look up an account or an invitation, one at a time.")
             return _answer({"ok": True, **host_accounts.invitation_state(db, args.invitation)})
 
-        user = _find(db, args.username) if args.username else None
-        if user is None:
-            return _refuse(f"There is no account named {args.username!r}." if args.username
-                           else "Name the account with --username.")
+        user = _account_named(db, args)
         if args.action == "lookup":
             return _answer({"ok": True, "account": _describe(db, user)})
         if args.action == "limits":
@@ -1129,7 +1196,7 @@ def _run(args, api) -> int:
             from app.core import host_accounts
             return _answer({"ok": True, **host_accounts.limits_of(db, user)})
 
-        problem = confirmation_problem(args.username, args.confirm_username)
+        problem = _confirmed(user, args)
         if problem:
             return _refuse(problem)
 
@@ -1137,7 +1204,8 @@ def _run(args, api) -> int:
             from app.core import host_accounts
             try:
                 return _answer({"ok": True, **host_accounts.set_limits(
-                    db, user, storage_gb=args.storage_gb, vaults=args.vaults, file_size_mb=args.file_size_mb)})
+                    db, user, storage_gb=args.storage_gb, vaults=args.vaults, file_size_mb=args.file_size_mb,
+                    not_a_manager=args.not_a_manager)})
             except host_accounts.Refused as refused:
                 return _answer(refused.answer, 2)
 
@@ -1145,7 +1213,8 @@ def _run(args, api) -> int:
             from app.core import host_accounts
             try:
                 return _answer({"ok": True, **host_accounts.set_entitlements(
-                    db, user, zero_knowledge=args.zero_knowledge, public_links=args.public_links)})
+                    db, user, zero_knowledge=args.zero_knowledge, public_links=args.public_links,
+                    not_a_manager=args.not_a_manager)})
             except host_accounts.Refused as refused:
                 return _answer(refused.answer, 2)
 
@@ -1157,9 +1226,11 @@ def _run(args, api) -> int:
                 if args.action == "delete-person":
                     if not args.with_data:
                         return _refuse(host_accounts.WITH_DATA)
-                    gone = host_accounts.delete_person(db, api, user)
-                    return _answer({"ok": True, "account": args.username, "deleted": True, **gone})
-                changed = host_accounts.set_active(db, api, user, args.action == "reactivate")
+                    name = user.username
+                    gone = host_accounts.delete_person(db, api, user, not_a_manager=args.not_a_manager)
+                    return _answer({"ok": True, "account": name, "deleted": True, **gone})
+                changed = host_accounts.set_active(db, api, user, args.action == "reactivate",
+                                                   not_a_manager=args.not_a_manager)
                 return _answer({"ok": True, "account": _describe(db, user), "changed": changed})
             except host_accounts.Refused as refused:
                 return _answer(refused.answer, 2)

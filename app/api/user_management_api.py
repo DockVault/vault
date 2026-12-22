@@ -563,7 +563,7 @@ def _blacklist_user_vault_keys(db: Session, user_id, revoked_by) -> int:
 
 
 def set_account_active(db: Session, user: User, active: bool, *, actor, request: Request = None,
-                       short_wait: bool = True) -> None:
+                       short_wait: bool = True, in_turn=None) -> None:
     """Turn ``user``'s account off (``active`` False) or on, and commit: everything deactivating or reactivating an
     account does, for whoever asks. An administrator's toggle below calls it, and so does the server's operator on
     the host (app/core/host_accounts.py), with ``actor`` standing for them (an ``id`` of None and the username
@@ -572,7 +572,9 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
     account limit (turning on), and 503 when the places' turn was held longer than it waits (turning on), with
     nothing changed (what the caller wrote before in the same transaction neither). A web route waits for that turn
     for a short time (app/services/sign_in.py WRITE_WAIT_MS); the host, off the server's loop, passes ``short_wait``
-    False and waits the connection's own lock timeout. What losing its standing did is told after the commit, here
+    False and waits the connection's own lock timeout. ``in_turn``, when given, is called once the account's turn at its
+    sessions is held and before the account is changed: a caller's last condition, which raises to refuse, with the
+    transaction rolled back (the host's --not-a-manager). What losing its standing did is told after the commit, here
     (_announce_lost_standing); the caller records the change and tells the person
     (_notify_account_status_changes)."""
     turning_off = bool(user.is_active) and not active
@@ -596,6 +598,8 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
     # After the vault rows above, which are always locked first.
     from app.api.api_server import _sessions_turn
     _sessions_turn(db, user.id)
+    if in_turn is not None:
+        in_turn()
 
     # Never deactivate the last administrator who can act (see app/core/last_admin.py).
     if turning_off and holds_admin_role(user) and removes_last_admin(db, user):

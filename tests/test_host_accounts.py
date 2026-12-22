@@ -516,7 +516,7 @@ def test_the_host_and_the_toggle_share_the_one_deactivation():
         um.toggle_user_active)
     # The host, off the server's loop, waits for the places' turn as long as its connection lets it; the web route
     # takes the short wait, the default.
-    assert ("um.set_account_active(db, user, bool(active), actor=HOST, short_wait=False)"
+    assert ("um.set_account_active(db, user, bool(active), actor=HOST, short_wait=False,"
             in inspect.getsource(host_accounts.set_active))
 
 

@@ -33292,6 +33292,10 @@ async def grant_user_permission(
     if refused:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=refused)
 
+    # Under the account's own lock, as a change of its role is: the host's --not-a-manager judges what the account may
+    # do under it (app/core/host_accounts.py refuse_a_manager), so of the two one comes wholly before the other.
+    from app.core.credential_changes import _lock_account
+    _lock_account(db, user_id)
     try:
         granted_groups = grant_endpoint_permission(
             user_id=str(user_id),
