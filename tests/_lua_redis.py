@@ -124,6 +124,13 @@ class LuaRedis:
         self.values[key] = int(self.values.get(key, 0)) + 1
         return self.values[key]
 
+    def _hget(self, key, field):
+        value = self.values.get(key, {}).get(field)
+        return False if value is None else str(value)
+
+    def _hdel(self, key, field):
+        return int(self.values.get(key, {}).pop(field, None) is not None)
+
     def _hincrby(self, key, field, by):
         fields = self.values.setdefault(key, {})
         fields[field] = fields.get(field, 0) + int(by)

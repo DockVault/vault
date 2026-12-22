@@ -50,12 +50,16 @@ read, nobody counts as in front of a page, and the notice is sent. A missed call
 
 Read on one device, gone from the others (after_read). A browser must show something for each push, or it shows a
 notice of its own or takes the permission back. Google's and Microsoft's push services serve browsers that let a site
-be told something a few times a day without showing it (QUIET_HOSTS), so only those are told, only while the
+be told something now and then without showing it (QUIET_HOSTS), so only those are told, only while the
 device's sign-in lives, and only once its worker has said that it closes notices (closes_quietly; an earlier release's
-worker would show "New notice"): what the person read in READ_WAIT_SECONDS goes in one push, READ_A_DAY a day for each
-device. Everywhere else (an iPhone or iPad, Safari, Firefox, a device whose sign-in has ended) the notice goes when
-the vault is opened on that device (static/js/push.js). For this the cache keeps, for TOLD_SECONDS, of which
-conversations a device was sent a notice that may still be on its screen.
+worker would show "New notice"): what the person read in READ_WAIT_SECONDS goes in one push, one a day for each device,
+as such a browser counts them against how much the site is used there. Only the notices of messages go so (READ_KINDS):
+a missed call stays until somebody looks at it on that device, and an answer or a decline elsewhere, which asks nothing
+of anybody, is not worth the day's push. A conversation counts as read once the person has read the message the device
+was told of and nothing of others in it is left unread, so a notice never goes while there is still something new.
+Everywhere else (an iPhone or iPad, Safari, Firefox, a device whose sign-in has ended) the notice goes when the vault
+is opened on that device (static/js/push.js). For this the cache keeps, for TOLD_SECONDS, of which conversations a
+device was sent a notice that may still be on its screen.
 
 No audit row per notice; nothing about a notice is logged but a count of failures by kind.
 """
@@ -100,12 +104,11 @@ RANG_KEY = "push:rang:"
 GROUP_RANG_SECONDS = 4 * 3600
 # What was read goes from the person's other devices (the module's text above). TOLD_KEY of a device: a conversation
 # ("chat:" or, a secure room's channel, "room:", and its id) -> the number of its last message when the device was sent
-# a notice of it. CLOSES_KEY of a device: its worker closes notices. READ_KEY of a device: one of its pushes of the day.
+# a notice of it. CLOSES_KEY of a device: its worker closes notices. READ_KEY of a device: its push of the day was sent.
 TOLD_KEY = "push:told:"
 TOLD_SECONDS = 24 * 3600
 CLOSES_KEY = "push:closes:"
 READ_KEY = "push:read:"
-READ_A_DAY = 3
 READ_DAY_SECONDS = 24 * 3600
 READ_WAIT_SECONDS = 20
 READ_MOST = 15               # conversations in one push: what its size holds
@@ -139,8 +142,8 @@ DECLINED = "declined"
 KINDS = (MESSAGE, RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED)
 # Read on another device: shows nothing, and closes what was read (static/js/download-sw.js).
 READ = "read"
-# The notices that go once their conversation is read: not a call that still rings or goes on.
-READ_KINDS = frozenset({MESSAGE, MISSED, GROUP_MISSED, ANSWERED, DECLINED})
+# The notices such a push closes: messages alone (the module's text above).
+READ_KINDS = frozenset({MESSAGE})
 # The notices of a call (a missed call's, an answer's elsewhere, replace its ring under the call's tag).
 CALL_NOTICE_KINDS = frozenset({RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWERED, DECLINED})
 # The tags of the notices a device whose sign-in has ended is sent (notice): for a call's, ENDED_CALL_PREFIX and 16
@@ -148,6 +151,8 @@ CALL_NOTICE_KINDS = frozenset({RING, MISSED, GROUP_STARTED, GROUP_MISSED, ANSWER
 # other there and never another call's; for every message's, one tag.
 ENDED_CALL_PREFIX = "ended-call-"
 ENDED_CHAT_TAG = "ended-chat"
+# The one tag of every message's notice of a secure room's channels.
+ROOM_MESSAGE_TAG = "room-message"
 # What a device whose sign-in has ended is told: no name, no group, no room, no kind of call, whatever the person chose.
 ENDED_WORDS = {MESSAGE: "New message", RING: "Incoming call", MISSED: "Missed call", GROUP_MISSED: "Missed group call",
                GROUP_STARTED: "Group call started", ANSWERED: "Answered on another device",
@@ -248,10 +253,26 @@ def subscribe(db, user, session_row, *, endpoint: str, p256dh: str, auth: str, s
     row.kept_until = kept_until
     row.ended_unasked = False
     db.flush()
-    keep = (db.query(PS.id).filter(PS.user_id == user.id)
-            .order_by(PS.created_at.desc(), PS.id.desc()).limit(MOST_PER_PERSON).subquery())
-    db.query(PS).filter(PS.user_id == user.id, ~PS.id.in_(db.query(keep.c.id))).delete(synchronize_session=False)
+    mine = (db.query(PS.id).filter(PS.user_id == user.id).order_by(PS.created_at.desc(), PS.id.desc()).all())
+    _delete(db, [r[0] for r in mine[MOST_PER_PERSON:]])
     return row
+
+
+def _delete(db, ids) -> int:
+    """The devices ``ids``, deleted, and with them what the cache keeps of their notices (_forget_marks). Does not
+    commit: should the deletion be taken back, the device is only not told what is read elsewhere until its next
+    sign-in."""
+    ids = list(ids)
+    if not ids:
+        return 0
+    PS = _model()
+    n = db.query(PS).filter(PS.id.in_(ids)).delete(synchronize_session=False)
+    _forget_marks(ids)
+    return n
+
+
+def _ids_of(query) -> list:
+    return [r[0] for r in query.with_entities(_model().id).all()]
 
 
 def forget_endpoint(db, user, endpoint) -> int:
@@ -259,15 +280,14 @@ def forget_endpoint(db, user, endpoint) -> int:
     if not isinstance(endpoint, str) or not endpoint:
         return 0
     PS = _model()
-    return db.query(PS).filter(PS.user_id == user.id, PS.endpoint == endpoint).delete(synchronize_session=False)
+    return _delete(db, _ids_of(db.query(PS).filter(PS.user_id == user.id, PS.endpoint == endpoint)))
 
 
 def forget_session(db, session_id) -> int:
     """The permissions given in one sign-in, deleted (a sign-out the person asked for). Does not commit."""
     if session_id is None or not _present(db):
         return 0
-    PS = _model()
-    return db.query(PS).filter(PS.session_id == session_id).delete(synchronize_session=False)
+    return _delete(db, _ids_of(db.query(_model()).filter(_model().session_id == session_id)))
 
 
 def end_unasked(db, session_id, now: Optional[datetime] = None) -> int:
@@ -310,10 +330,7 @@ def forget_revoked(db, *, user_id=None, session_ids=None, ended=()) -> int:
     if ask:
         over |= {str(r[0]) for r in db.query(ActiveSession.id).filter(ActiveSession.id.in_(ask),
                                                                      ActiveSession.revoked.is_(True)).all()}
-    gone = list({r.id for r in found if str(r.session_id) in over})
-    if not gone:
-        return 0
-    return db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
+    return _delete(db, {r.id for r in found if str(r.session_id) in over})
 
 
 def forget_ended(db, user_id, now: Optional[datetime] = None) -> int:
@@ -338,16 +355,17 @@ def forget_ended(db, user_id, now: Optional[datetime] = None) -> int:
                                                                          ActiveSession.revoked.is_(False)).all()}
     gone = [r.id for r in found if str(r.session_id) not in standing or r.ended_unasked
             or r.until is None or r.until <= now]
-    if not gone:
-        return 0
-    return db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
+    return _delete(db, gone)
 
 
 def forget_all(db) -> int:
     """Every device's permission, deleted (the administrator's switch is off). Does not commit."""
     if not _present(db):
         return 0
-    return db.query(_model()).delete(synchronize_session=False)
+    ids = _ids_of(db.query(_model()))
+    n = db.query(_model()).delete(synchronize_session=False)
+    _forget_marks(ids)
+    return n
 
 
 def _naive(when: datetime) -> datetime:
@@ -542,31 +560,54 @@ def _told(device_id) -> dict:
     return {str(field): int(seq) for field, seq in found.items()}
 
 
-def _untell(device_id, fields) -> None:
-    fields, r = list(fields), _redis()
-    if fields:
-        redis_guard.best_effort("push_notices.untell", lambda: r.hdel(TOLD_KEY + str(device_id), *fields))
+# Takes from a device's list (KEYS[1]) each conversation whose number is still the one given with it (ARGV: a
+# conversation, its number, the next one): what the device was told since, of a newer message, stays known.
+_UNTELL = """
+for i = 1, #ARGV, 2 do
+    if redis.call('HGET', KEYS[1], ARGV[i]) == ARGV[i + 1] then
+        redis.call('HDEL', KEYS[1], ARGV[i])
+    end
+end
+return 1
+"""
 
 
-def _read_slot(device_id) -> Optional[str]:
-    """The mark of one of the device's READ_A_DAY pushes a day that show nothing, taken; None when they are used up."""
-    for n in range(READ_A_DAY):
-        key = f"{READ_KEY}{device_id}:{n}"
-        if _first_in(key, READ_DAY_SECONDS):
-            return key
-    return None
+def _untell(device_id, seen: dict) -> None:
+    """The notices of the conversations ``seen`` (as _told: each with the number of the message it was of) are gone
+    from the device."""
+    pairs, r = [str(part) for pair in seen.items() for part in pair], _redis()
+    if pairs:
+        redis_guard.best_effort("push_notices.untell",
+                                lambda: r.eval(_UNTELL, 1, TOLD_KEY + str(device_id), *pairs))
+
+
+def _forget_marks(device_ids) -> None:
+    """What the cache keeps of devices that are gone."""
+    keys, r = [key + str(i) for i in device_ids for key in (CLOSES_KEY, TOLD_KEY)], _redis()
+    for n in range(0, len(keys), 1000):
+        part = keys[n:n + 1000]
+        redis_guard.best_effort("push_notices.forget_marks", lambda part=part: r.delete(*part))
+    with _local_lock:
+        for key in keys:
+            _local_until.pop(key, None)
 
 
 def _read_since(db, uid: str, told: dict) -> list:
-    """Which of the conversations ``told`` (_told) the person has read up to the message the device was told of, or is
+    """Which of the conversations ``told`` (_told) the person has read: up to the message the device was told of, and
+    with nothing of others left unread (a line of the vault's own, somebody joined or left, is nothing to read); or is
     no longer in."""
+    from types import SimpleNamespace
+    from app.core import chat
     from app.core.models import ChatMember
     ids = {field: _uuid(field.partition(":")[2]) for field in told}
-    rows = (db.query(ChatMember.conversation_id, ChatMember.last_read_seq, ChatMember.cleared_seq)
+    rows = (db.query(ChatMember.conversation_id, ChatMember.last_read_seq)
             .filter(ChatMember.user_id == _uuid(uid),
                     ChatMember.conversation_id.in_([i for i in ids.values() if i is not None])).all())
-    upto = {str(conv): max(int(read or 0), int(cleared or 0)) for conv, read, cleared in rows}
-    return [field for field, seq in told.items() if upto.get(str(ids[field]), seq) >= seq]
+    upto = {str(conv): int(read or 0) for conv, read in rows}      # clearing a chat reads it too (chat.clear_for_me)
+    left = chat._unread_counts(db, SimpleNamespace(id=_uuid(uid)), [conv for conv, _read in rows])
+    new = {str(conv) for conv, n in left.items() if n}
+    return [field for field, seq in told.items()
+            if upto.get(str(ids[field]), seq) >= seq and str(ids[field]) not in new]
 
 
 def _plan_read(db, job: Job, now: datetime) -> Optional[_Plan]:
@@ -582,20 +623,20 @@ def _plan_read(db, job: Job, now: datetime) -> Optional[_Plan]:
             continue
         read = _read_since(db, uid, told)
         if job.skip_session and str(d.session_id) == job.skip_session:
-            _untell(d.id, read)
+            _untell(d.id, {field: told[field] for field in read})
             continue
         if not alive or not _quiet_host(_host(d.endpoint)) or not _marked(CLOSES_KEY + str(d.id)):
             continue
         closed = [field for field in read if field.startswith("chat:")][:READ_MOST]
-        urls = ["/#chat=" + field[len("chat:"):] for field in closed]
+        tags = ["chat-" + field[len("chat:"):] for field in closed]
         rooms = [field for field in told if field.startswith("room:")]
         if rooms and set(rooms) <= set(read):
-            closed, urls = closed + rooms, urls + ["/#rooms"]
-        if not urls:
+            closed, tags = closed + rooms, tags + [ROOM_MESSAGE_TAG]
+        if not tags:
             continue
-        body = web_push.notice_bytes({"v": 1, "kind": READ, "read": urls, "at": _millis(now)})
+        body = web_push.notice_bytes({"v": 1, "kind": READ, "read": tags, "at": _millis(now)})
         sends.append(_Send(uid, d.id, _host(d.endpoint), web_push.Subscription(d.endpoint, d.p256dh, d.auth),
-                           body, None, closes=tuple(closed)))
+                           body, None, closes={field: told[field] for field in closed}))
     ttl, urgency = _ttl_and_urgency(READ)
     return _Plan(sends, ttl, urgency) if sends else None
 
@@ -617,7 +658,7 @@ class Job(NamedTuple):
     queued: float = 0.0          # when it was handed over (time.monotonic()); 0: now
     skip_session: Optional[str] = None   # the sign-in that answered, declined, joined or read: its devices know it
     counted: bool = False        # an incoming call's notice counted as on its way when it was handed over
-    wait_until: float = 0.0      # put aside for its incoming call's notice until then (time.monotonic()); 0: never
+    wait_until: float = 0.0      # put aside until then (_hold, _read_aside; time.monotonic()); 0: never
 
 
 def _brand_name(db) -> str:
@@ -713,7 +754,7 @@ def notice(kind: str, *, conversation_id: str, call_id: Optional[str], room: boo
             tag = ENDED_CHAT_TAG
         url = "/"
     elif room:
-        tag = "room-call" if kind in (MISSED, GROUP_MISSED) else "room-message"
+        tag = "room-call" if kind in (MISSED, GROUP_MISSED) else ROOM_MESSAGE_TAG
         url = "/#rooms"
     else:
         tag = f"call-{call_id}" if kind in CALL_NOTICE_KINDS and call_id else f"chat-{conversation_id}"
@@ -856,7 +897,7 @@ class _Send(NamedTuple):
     body: bytes
     ended_body: Optional[bytes]  # sent instead when the device's sign-in has ended since the plan was read; or nothing
     tells: Optional[tuple] = None    # (conversation, its last message's number): what the notice is of (_tell)
-    closes: tuple = ()               # the conversations whose notices it closes (_plan_read)
+    closes: Optional[dict] = None    # the conversations whose notices it closes, as _told has them (_plan_read)
 
 
 class _Plan(NamedTuple):
@@ -925,9 +966,15 @@ def _planned(db, job: Job, conv, room: bool, devices: list, allowances: dict, no
     group = getattr(conv, "kind", None) == chat.GROUP
     name = None if room or not any(alive for _d, alive in devices) else _username(db, job.actor_id)
 
-    def shown(**how):
+    last = int(conv.last_seq or 0)
+
+    def shown(ended=False, **how):
         said = notice(job.kind, conversation_id=str(conv.id), call_id=job.call_id, room=room, group=group,
-                      brand=brand, video=job.video, **how)
+                      brand=brand, video=job.video, ended=ended, **how)
+        if job.kind == MESSAGE and not room and not ended:
+            # Which message it is of: a page open on the device closes it only once that one was read. Not on a
+            # notice that names no conversation, where it would only tell how much is written.
+            said["seq"] = last
         return web_push.notice_bytes({**said, "at": _millis(now)})
 
     # A device whose sign-in has ended gets the fewest words whatever the person chose (wording), a call's under a
@@ -935,7 +982,7 @@ def _planned(db, job: Job, conv, room: bool, devices: list, allowances: dict, no
     bodies = {"named": shown(name=name), "hidden": shown(name=None)}
     every_ended = None if job.kind in CALL_NOTICE_KINDS else shown(name=None, ended=True)
     ttl, urgency = _ttl_and_urgency(job.kind)
-    tells = (("room:" if room else "chat:") + str(conv.id), int(conv.last_seq or 0)) if job.kind in READ_KINDS else None
+    tells = (("room:" if room else "chat:") + str(conv.id), last) if job.kind in READ_KINDS else None
     sends = []
     for d, alive in devices:
         ended = every_ended if every_ended is not None else shown(name=None, ended=True, device_id=d.id)
@@ -974,6 +1021,19 @@ def _call_going(job: Job) -> bool:
             return state == group_calls.ACTIVE
     except Exception:  # noqa: BLE001 -- a call that cannot be read is not rung
         return False
+
+
+def _in_the_call(job: Job, uid: str) -> bool:
+    """Whether ``uid`` joined the group call while the notices of its start were being sent: their devices are not told
+    of it any more. Read in a short session of its own."""
+    if job.kind != GROUP_STARTED:
+        return False
+    from app.core import database
+    try:
+        with database.get_db_context() as db:
+            return uid in _joined(db, job.call_id)
+    except Exception:  # noqa: BLE001 -- as a call that cannot be read: nobody is rung for it
+        return True
 
 
 def _still_worth_sending(job: Job) -> bool:
@@ -1059,16 +1119,19 @@ def _taken(host: str, endpoint: Optional[str] = None) -> None:
                     _busy_seen.pop(host, None)
 
 
-# An incoming call's notice on its way (handed over, or being sent): the notices that replace it under the same tag
-# (an answer or a decline elsewhere, a missed call) wait for it, at most RING_WAIT_SECONDS, so they never reach a
-# device before it, and an answer or a decline finds the mark a ring that reached a device leaves. Per process; the
+# An incoming call's notice, or a group call's start, on its way (handed over, or being sent): the notices that replace
+# it under the same tag (WAITS_FOR_RING: an answer, a join or a decline elsewhere, a missed call) wait for it, at most
+# RING_WAIT_SECONDS, so they never reach a device before it, and an answer finds the mark a ring that reached a device
+# leaves. Per process; the
 # web server is one. A lane's thread does not wait: it puts the notice aside (_hold) and takes the lane's next job;
 # the notice goes back on its lane once the ring has been sent, or at RING_WAIT_SECONDS, whichever comes first.
 RING_WAIT_SECONDS = web_push.SEND_TIMEOUT_SECONDS + 2
+RINGS = frozenset({RING, GROUP_STARTED})
+WAITS_FOR_RING = frozenset({ANSWERED, DECLINED, MISSED, GROUP_MISSED})
 _rings_lock = threading.Condition()
 _rings_on_way: dict = {}         # call id -> how many of its incoming call's notices are on their way
-_held: dict = {}                 # call id -> [(lane, job)] put aside until its ring has been sent, and what a person
-#                                  read in one sign-in, until its wait ends (_hold)
+_held: dict = {}                 # call id -> [(lane, job)] put aside until its ring has been sent (_hold), and what a
+#                                  person read in one sign-in, until its wait ends (_read_aside)
 _held_thread: Optional[threading.Thread] = None
 _stopping = False                # stop() under way: nothing more is put aside, and the push-held thread ends
 
@@ -1090,20 +1153,9 @@ def _ring_on_way(call_id: Optional[str], by: int) -> None:
 
 
 def _hold(lane: queue.Queue, job: Job) -> bool:
-    """Whether ``job`` was put aside. An answer or a decline elsewhere, a missed call: because its incoming call's
-    notice is still on its way; it goes back on ``lane`` once that has been sent, or at its wait's end. What was read:
-    for READ_WAIT_SECONDS, so what the person reads in a row goes in one push; while one waits for a sign-in, the next
-    has nothing to add (_plan_read looks at every conversation) and goes."""
-    global _held_thread
-    if job.kind == READ:
-        with _rings_lock:
-            key = f"read:{job.recipients[0]}:{job.skip_session}"
-            if job.wait_until or _stopping:
-                return False
-            if key not in _held:
-                _put_aside(key, lane, job._replace(wait_until=time.monotonic() + READ_WAIT_SECONDS))
-        return True
-    if job.kind not in (ANSWERED, DECLINED, MISSED) or not job.call_id:
+    """Whether ``job`` (WAITS_FOR_RING) was put aside because its incoming call's notice is still on its way: it goes
+    back on ``lane`` once that has been sent, or at its wait's end."""
+    if job.kind not in WAITS_FOR_RING or not job.call_id:
         return False
     with _rings_lock:
         if _stopping:
@@ -1113,6 +1165,20 @@ def _hold(lane: queue.Queue, job: Job) -> bool:
         if not _rings_on_way.get(job.call_id) or until <= now:
             return False
         _put_aside(job.call_id, lane, job._replace(wait_until=until))
+    return True
+
+
+def _read_aside(lane: queue.Queue, job: Job) -> bool:
+    """What was read waits aside for READ_WAIT_SECONDS before it goes on ``lane``, so what the person reads in a row
+    goes in one push; while one waits for a sign-in, the next has nothing to add (_plan_read looks at every
+    conversation) and goes. Never on the lane meanwhile: a busy group read by many people takes no message's place
+    there. False while the lanes stop: it goes on the lane now."""
+    key = f"read:{job.recipients[0]}:{job.skip_session}"
+    with _rings_lock:
+        if _stopping:
+            return False
+        if key not in _held:
+            _put_aside(key, lane, job._replace(wait_until=time.monotonic() + READ_WAIT_SECONDS))
     return True
 
 
@@ -1175,14 +1241,14 @@ def _after_rings(call_id: Optional[str], seconds: Optional[float] = None) -> boo
 
 def deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     """Send ``job``'s notices now: returns counts by outcome (see _deliver)."""
-    if job.kind == RING:
+    if job.kind in RINGS:
         if not job.counted:
             _ring_on_way(job.call_id, 1)
         try:
             return _deliver(job, now=now, send=send)
         finally:
             _ring_on_way(job.call_id, -1)
-    if job.kind in (ANSWERED, DECLINED, MISSED):
+    if job.kind in WAITS_FOR_RING:
         _after_rings(job.call_id, max(0.0, job.wait_until - time.monotonic()) if job.wait_until else None)
     return _deliver(job, now=now, send=send)
 
@@ -1219,9 +1285,8 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
             if uid not in reached:
                 _give_back(allowance)
     if gone:
-        PS = _model()
         with database.get_db_context() as db:
-            db.query(PS).filter(PS.id.in_(gone)).delete(synchronize_session=False)
+            _delete(db, gone)
     return counts
 
 
@@ -1260,9 +1325,11 @@ def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reache
         if _waiting_on(item.host, item.subscription.endpoint):
             counts[web_push.BUSY] += 1
             continue
-        slot = _read_slot(item.device_id) if item.closes else None
-        if item.closes and slot is None:
+        if _in_the_call(job, item.user_id):
             continue
+        slot = READ_KEY + str(item.device_id) if item.closes else None
+        if slot is not None and not _first_in(slot, READ_DAY_SECONDS):
+            continue                      # told once today already
         since_check += 1
         answer: dict = {}
         outcome = send(item.subscription, body, ttl=plan.ttl, urgency=plan.urgency, private_key=key,
@@ -1293,9 +1360,6 @@ def _sent(job: Job, item: _Send) -> None:
         _tell(item.device_id, *item.tells)
     if item.closes:
         _untell(item.device_id, item.closes)
-        for field in item.closes:
-            # Its notice is gone: the next message there is told at once, not held back for the one just closed.
-            _give_back(f"{RATE_KEY}{item.user_id}:{field.partition(':')[2]}")
 
 
 # Three lanes, each a bounded queue with its own threads, and a lane that is full drops its own new jobs: an incoming
@@ -1373,11 +1437,14 @@ def later(job: Job) -> None:
     try:
         if not job.recipients or not push_settings.enabled():
             return
-        counted = job.kind == RING and bool(job.call_id)
+        lane = _lane(_lane_of(job.kind))
+        if job.kind == READ and _read_aside(lane, job):
+            return
+        counted = job.kind in RINGS and bool(job.call_id)
         if counted:
             _ring_on_way(job.call_id, 1)
         try:
-            _lane(_lane_of(job.kind)).put_nowait(job._replace(queued=_monotonic(), counted=counted))
+            lane.put_nowait(job._replace(queued=_monotonic(), counted=counted))
         except BaseException:
             if counted:
                 _ring_on_way(job.call_id, -1)
@@ -1430,7 +1497,10 @@ def _ids(values: Iterable) -> tuple:
 
 
 def after_read(conversation_id, user_id, session_id=None) -> None:
-    """``user_id`` read ``conversation_id`` in the sign-in ``session_id``: its notices go from their other devices."""
+    """``user_id`` read ``conversation_id`` in the sign-in ``session_id``: its notices go from their other devices. Its
+    next message is told at once, not held back by the once-a-minute mark of one that was read: the notice of that one
+    may be gone already, closed by the page of the device it stands on."""
+    _give_back(f"{RATE_KEY}{user_id}:{conversation_id}")
     later(Job(READ, str(conversation_id), None, _ids([user_id]), skip_session=str(session_id) if session_id else None))
 
 

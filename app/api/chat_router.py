@@ -483,6 +483,7 @@ def clear_conversation(conversation_id: uuid.UUID, current_user: User = Depends(
     except chat.ChatError as exc:
         _raise(exc)
     chat.nudge([current_user.id], conversation_id, "members", actor=current_user.id, db=db)
+    push_notices.after_read(conversation_id, current_user.id, push_notices.session_of(db, current_user))
     return {"status": "cleared"}
 
 
@@ -642,6 +643,8 @@ def send_message(conversation_id: uuid.UUID, body: NewMessage, request: Request,
         chat.nudge(members, conv.id, "message", seq=msg.seq, actor=current_user.id,
                    message_id=msg.id, db=db)
         push_notices.after_message(conv.id, current_user.id, members)
+        # Whoever answers has read what is there (chat.post): its notices go from their other devices too.
+        push_notices.after_read(conv.id, current_user.id, push_notices.session_of(db, current_user))
         if posted.pending:
             chat.deliver_later(posted.pending, _delivered, sender=current_user.id)
     return {"message": chat.messages_out(db, current_user, [msg])[0], "made": posted.made}
