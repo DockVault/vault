@@ -662,7 +662,7 @@ def test_a_directory_another_user_could_write_is_not_used(tmp_path, monkeypatch)
 # functions taken one by one, a second hasher's class) fails here and is looked at, rather than passing unseen.
 _ARGON2_IMPORTS = {
     ("app/core/security.py", "argon2", ("PasswordHasher", "extract_parameters")),
-    ("app/core/security.py", "argon2.exceptions", ("InvalidHash", "VerificationError", "VerifyMismatchError")),
+    ("app/core/security.py", "argon2.exceptions", ("InvalidHash", "VerifyMismatchError")),
     ("app/core/stand_in_hashes.py", "argon2", ("Type", "low_level")),
 }
 # Calls on the hasher that hash nothing.

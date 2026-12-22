@@ -241,7 +241,7 @@ _IDENTIFIER_KEYS = (
     "file_size", "file_type", "size", "size_limit", "granted_bytes", "previous_bytes", "max_total_bytes",
     "served_bytes", "total_bytes", "range_start", "range_end", "limit", "max_uses", "slot", "token_len",
     "ttl_minutes", "interval_minutes", "window_minutes", "window_seconds", "retention_days",
-    "previous_retention_days", "attempts", "failed_attempts", "files_deleted", "files_left", "deleted",
+    "previous_retention_days", "attempts", "times", "failed_attempts", "files_deleted", "files_left", "deleted",
     "deletions", "rows_deleted", "revoked_count", "terminated_count", "sessions_closed", "keys_deactivated",
     "deactivated_creds", "revoked_credentials", "deadlines_removed", "children_moved_up", "sso_group_mappings",
     "unclassified_rows",
