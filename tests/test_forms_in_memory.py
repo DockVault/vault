@@ -421,7 +421,7 @@ def test_what_came_of_a_file_is_gone_from_tmp_when_its_place_is_given_back(clock
         if ends == "the client goes away":
             return {"type": "http.disconnect"}
         forms._line.append(fm._Waiting("b"))
-        clock[0] += fm.SLOW_AFTER_SECONDS
+        clock[0] += max(fm.SLOW_AFTER_SECONDS, 4 * MiB / fm.SLOW_BYTES_A_SECOND)
         return None
     gc.collect()
     gc.disable()

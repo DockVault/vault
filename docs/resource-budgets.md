@@ -614,8 +614,14 @@ six times in a minute, and none was stored. Now each takes a place before its bo
   more in one request." That limit is below the cap on a small server alone: 22 MiB in 448 MiB with the SFTP server, 24
   MiB in 336 MiB without it. It is never below 8 MiB.
 - A request that declares no length counts as the largest it may be, and is cut there.
-- While somebody else waits, a body that comes slower than 256 KiB a second over its last ten seconds, once it has had
-  30 seconds, is answered `408` and makes room. With nobody else waiting it may take its time.
+- While somebody else waits, a body that comes slower than 64 KiB a second over its last ten seconds, once it has had
+  30 seconds, is answered `408` and makes room. With nobody else waiting it may take its time. The figure is low on
+  purpose: a home line often sends 1 Mbit/s, about 120 KiB a second, and such a person must not lose their upload
+  because somebody else came. The price: where there is room for one such file at a time, a slow sender can hold that
+  room for up to 17 minutes, and others who send whole files are told meanwhile that the server is busy. The web page,
+  resumable uploads and upload links are not affected. Give the vault more memory if you see this often.
+- Files that come over SFTP with streaming turned off (`SFTP_STREAMING_UPLOAD=false`, not the default) are not counted
+  here: they take up to `SFTP_STAGING_TMPFS_MB` of the same memory.
 
 Where `/tmp` is not in memory, or the memory cannot be read, nothing is held back. The files are never written to the
 server's disk to save memory: they come unencrypted.

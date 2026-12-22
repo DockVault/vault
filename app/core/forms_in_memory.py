@@ -44,7 +44,7 @@ WAIT_SECONDS = 20.0
 MOST_WAITING = 64
 MOST_WAITING_OF_ONE = 16
 RETRY_AFTER_SECONDS = 5
-SLOW_BYTES_A_SECOND = 256 * 1024
+SLOW_BYTES_A_SECOND = 64 * 1024
 SLOW_AFTER_SECONDS = 30.0
 SLOW_WINDOW_SECONDS = 10.0
 # How many accounts are remembered as served, the latest: more than can wait at once.
