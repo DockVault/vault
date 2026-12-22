@@ -18,8 +18,9 @@ What each side is told:
 
 An invitation is one row, there while it waits for an answer: accepted, declined or withdrawn it is deleted, and it
 goes with the group, with either account, and when who sent it leaves the group. While that person's account is
-deactivated, or they are not in the group (0.40.0 lets them leave and keeps the row), it is neither shown nor accepted
-and counts nowhere. Otherwise it takes a place in the group (``chat_max_group_members``), so a group never invites more
+deactivated, or they are not in the group (0.40.0 lets them leave and keeps the row), or the person invited is in the
+group already (0.40.0 adds them and keeps the row; the next start deletes it), it is neither shown nor accepted and
+counts nowhere. Otherwise it takes a place in the group (``chat_max_group_members``), so a group never invites more
 people than it can hold. A secure room's people are its own (app/core/rooms.py): none of this applies to its channels.
 """
 from __future__ import annotations
@@ -74,14 +75,33 @@ def waiting(db, conversation_id) -> dict:
 
 def _answerable():
     """The condition of an invitation the invited person is shown (_open): whoever sent it holds an active account and
-    is in the group. Any other waits for that to be so again, or for another invitation in its place (invite), and
-    until then counts nowhere."""
+    is in the group, and the person is not (_in_the_group). Any other waits for that to be so again, or for another
+    invitation in its place (invite), and until then counts nowhere."""
     from sqlalchemy import exists
     from sqlalchemy.orm import aliased
     from app.core.models import ChatGroupInvite, ChatMember, User
     sender, place = aliased(User), aliased(ChatMember)
     return exists().where(sender.id == ChatGroupInvite.invited_by, sender.is_active.is_(True),
-                          place.conversation_id == ChatGroupInvite.conversation_id, place.user_id == sender.id)
+                          place.conversation_id == ChatGroupInvite.conversation_id,
+                          place.user_id == sender.id) & ~_in_the_group()
+
+
+def _in_the_group():
+    """The condition of an invitation whose person is in the group: an earlier release, which knows no invitations,
+    added them."""
+    from sqlalchemy import exists
+    from sqlalchemy.orm import aliased
+    from app.core.models import ChatGroupInvite, ChatMember
+    own = aliased(ChatMember)
+    return exists().where(own.conversation_id == ChatGroupInvite.conversation_id,
+                          own.user_id == ChatGroupInvite.user_id)
+
+
+def clear_answered_by_an_earlier_release(db) -> int:
+    """Delete the invitations of people who are in the group already (the caller commits); returns how many. Left, one
+    would come up again the day its person leaves the group."""
+    from app.core.models import ChatGroupInvite
+    return db.query(ChatGroupInvite).filter(_in_the_group()).delete(synchronize_session=False)
 
 
 def invite(db, me, conversation_id, ids) -> None:
@@ -121,7 +141,7 @@ def _open(db, me):
             .join(User, User.id == ChatGroupInvite.invited_by)
             .join(ChatMember, and_(ChatMember.conversation_id == ChatGroupInvite.conversation_id,
                                    ChatMember.user_id == ChatGroupInvite.invited_by))
-            .filter(ChatGroupInvite.user_id == me.id, User.is_active.is_(True)))
+            .filter(ChatGroupInvite.user_id == me.id, User.is_active.is_(True), ~_in_the_group()))
 
 
 def waiting_for(db, me) -> list:

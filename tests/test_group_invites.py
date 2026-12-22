@@ -438,3 +438,24 @@ def test_the_notice_ends_with_the_invitation_when_its_sender_goes(asked, how):
         else:
             routes.remove_person(uuid.UUID(cid), w.ada, None, current_user=_me(db, w.cy), db=db)
     assert _invites(w) == set() and w.forgotten == [(str(w.bob), f"{G.NOTICE}:{cid}:{w.bob}")]
+
+
+def test_somebody_an_earlier_release_added_has_no_invitation_any_more(asked):
+    """0.40.0 knows no invitations: it adds the person and leaves the row, which then said they were invited and in the
+    group at once. Mutations: the condition left out of the list, or of the group's own; the start's deletion taking an
+    invitation that waits: caught."""
+    w = asked
+    _set(w, w.cy, group_addable_by="nobody")
+    cid = str(_start(w, w.ada, "Plans", w.bob, w.cy)["conversation"]["id"])
+    assert _invites(w) == {(cid, str(w.bob)), (cid, str(w.cy))}
+    with _db(w) as db:
+        db.add(m.ChatMember(conversation_id=uuid.UUID(cid), user_id=w.bob, place="member", joined_seq=0))
+        db.commit()
+    assert _listing(w, w.bob)["invitations"] == [], "they are in the group"
+    with _db(w) as db:
+        assert set(map(str, G.waiting(db, uuid.UUID(cid)))) == {str(w.cy)}
+        assert G.clear_answered_by_an_earlier_release(db) == 1
+        db.commit()
+        assert G.clear_answered_by_an_earlier_release(db) == 0
+    assert _invites(w) == {(cid, str(w.cy))}
+    assert [i["title"] for i in _listing(w, w.cy)["invitations"]] == ["Plans"], "the other still waits"

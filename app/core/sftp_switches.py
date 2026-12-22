@@ -7,7 +7,8 @@ off is kept in a column beside it (HELD). A provider whose people hold no passwo
 server's operator, who makes a temporary administrator without SFTP (app/core/run_admins.py), count as somebody else.
 
 - What a person turns off themselves stays theirs to turn on, an administrator's own account included.
-- The column counts only while its switch is off: an earlier release turns a switch on and leaves the column.
+- The column counts only while its switch is off: an earlier release turns a switch on and leaves the column. The next
+  start clears it (clear_while_on), so that what the person then turns off themselves is theirs again.
 - A switch that was off when the columns came is the person's to turn on: nobody knows who turned it off.
 
 Nothing here commits, or asks who may change an account.
@@ -33,6 +34,13 @@ def turn(user, switch: str, on: bool, *, by_themselves: bool) -> None:
         user.sftp_enabled, user.sftp_off_by_admin = on, held
     else:
         user.sftp_password_auth, user.sftp_password_off_by_admin = on, held
+
+
+def clear_while_on(db) -> int:
+    """Clear who turned a switch off on every account where it is on; returns how many were cleared."""
+    from app.core.models import User
+    return sum(db.query(User).filter(getattr(User, switch).is_(True), getattr(User, held).is_(True))
+               .update({held: False}, synchronize_session=False) for switch, held in HELD.items())
 
 
 def named(body) -> dict:

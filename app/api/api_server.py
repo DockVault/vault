@@ -35524,6 +35524,20 @@ def _settle_privileged_provider_only_accounts():
         print(f"⚠ settling privileged provider-only accounts skipped: {e}")
 
 
+def _settle_what_an_earlier_release_left():
+    """At start: what an earlier release, run for a while after going back to it, left in columns and tables it does
+    not know (app/core/earlier_release.py). Says what it put right, and nothing when there was nothing. Best-effort:
+    never blocks boot."""
+    try:
+        from app.core import earlier_release
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            for line in earlier_release.settle(db):
+                print(f"[OK] {line}")
+    except Exception as e:  # noqa: BLE001 -- best-effort, never block boot
+        print(f"⚠ settling what an earlier release left skipped: {type(e).__name__}")
+
+
 def _purge_audit_log_names():
     """Strip residual plaintext names (file/folder/old/new/vault_name) from legacy audit-log rows
     written before the AuditLogger began redacting them (idempotent; a marker makes it a no-op after
@@ -35982,6 +35996,7 @@ async def lifespan(app: FastAPI):
             _cover_cases_without_chat_records()   # a case approved where chats were unknown: its chats covered
             _confirm_invited_addresses()        # once: addresses an invitation carried are confirmed for their accounts
             _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
+            _settle_what_an_earlier_release_left()   # invitations, SFTP switches: what one did not know to clear
             _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
             _keep_this_versions_first_start()   # before the first administrator: an account made now is a new one
             _admin_bootstrap_status = _seed_admin_user()
