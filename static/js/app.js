@@ -17827,7 +17827,7 @@ function loadPqLibrary() {
     if (!_pqLibrary) {
         _pqLibrary = new Promise((resolve, reject) => {
             const waiting = document.getElementById('pq-library').content.querySelector('script');
-            const tag = document.createElement('script');
+            const tag = document.importNode(waiting, true);
             const failed = () => {
                 tag.remove();
                 reject(new Error('the post-quantum library did not load'));
@@ -17837,8 +17837,6 @@ function loadPqLibrary() {
                 else failed();
             };
             tag.onerror = failed;
-            tag.integrity = waiting.getAttribute('integrity');
-            tag.src = waiting.getAttribute('src');
             document.head.append(tag);
         });
         _pqLibrary.catch(() => { _pqLibrary = null; });

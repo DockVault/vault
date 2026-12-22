@@ -200,9 +200,9 @@ def test_the_panel_cannot_go_below_the_env_value_and_says_which_line_sets_it(pan
     assert (row["floor"], row["floor_env"], row["clamped"]) == (990000, "CRYPTO_ENVELOPE_KDF_COST", True)
 
 
-def test_a_switch_set_on_in_env_cannot_be_turned_off_and_on_is_refused_by_the_policy(panel):
-    refused = _refused(panel, PQ, True, receipt=_receipt(panel))
-    assert refused.status_code == 400 and "no post-quantum wrap level is usable" in refused.detail
+def test_the_post_quantum_switch_is_turned_on_in_the_panel_and_one_set_on_in_env_cannot_be_turned_off(panel):
+    assert _put(panel, PQ, True, receipt=_receipt(panel))["status"] == "applied"
+    assert reg.resolve(PQ) is True
     assert reg.check_bounds(reg.spec_for(PQ), False, SimpleNamespace(crypto_require_pq_for_new_vaults=True)) == (
         "crypto_require_pq_for_new_vaults cannot be off: the deployment keeps it on "
         "(CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS in .env)")
