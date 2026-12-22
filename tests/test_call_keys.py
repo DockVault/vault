@@ -1065,6 +1065,72 @@ def test_the_same_person_with_another_key_has_not_been_heard(page):
     assert stands(ada, ben) == ["not checked", "not checked"], "and what was heard before does not come back"
 
 
+def test_a_right_number_does_not_pass_to_another_person_with_the_key(page):
+    """In one change the vault says that Ben left and that Maria came, with the key Ben had. Nobody heard Maria."""
+    ada, ben = page.join("ada"), page.join("ben")
+    members = shown(ada, ben)
+    check([ada, ben], 1)
+    ada.do("heard", name=ben.name, fits=True)
+    others = {"person": "person-3", "shown": "Maria"}, {"shown": "Maria"}, {"person": "person-3"}
+    for number, other in enumerate(others, 2):
+        ada.do("listed", people=[members[0], {**members[1], **other}])
+        assert stands(ada, ben) == ["not checked", "not checked"], other
+        ada.do("listed", people=members)
+        assert stands(ada, ben) == ["not checked", "not checked"], "and it does not come back"
+        check([ada, ben], number)
+        ada.do("heard", name=ben.name, fits=True)
+        assert stands(ada, ben) == ["checked", "right"], "the control"
+
+
+def test_two_people_who_change_places_have_not_been_heard(page):
+    ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
+    members = shown(ada, ben, cam)
+    for number, what in enumerate(("name", "shown", "person"), 1):
+        check([ada, ben, cam], number, members)
+        for other in (ben, cam):
+            ada.do("heard", name=other.name, fits=True)
+        assert stands(ada, ben, cam) == ["checked", "right", "right"]
+        ada.do("listed", people=[members[0], {**members[1], what: members[2][what]},
+                                 {**members[2], what: members[1][what]}])
+        assert stands(ada, ben, cam) == ["not checked"] * 3, what
+
+
+@pytest.mark.parametrize("other", [{"person": "person-3"}, {"shown": "Maria"},
+                                   {"person": "person-3", "shown": "Maria"}], ids=["person", "shown", "both"])
+def test_a_wrong_number_stays_on_a_key_shown_as_somebody_else(page, other):
+    """The number was right once and then another one. The vault says that the key is somebody else's: the red must not
+    go, and the green from before must not come out from under it."""
+    ada, ben = page.join("ada"), page.join("ben")
+    members = shown(ada, ben)
+    for number, fits in ((1, True), (2, False)):
+        check([ada, ben], number)
+        ada.do("heard", name=ben.name, fits=fits)
+    assert stands(ada, ben) == ["wrong", "wrong"]
+    ada.do("listed", people=[members[0], {**members[1], **other}])
+    assert stands(ada, ben) == ["wrong", "wrong"]
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_who_comes_back_with_the_same_key_begins_anew(page, fits):
+    ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
+    check([ada, ben], 1)
+    ada.do("heard", name=ben.name, fits=fits)
+    assert stands(ada, ben)[0] == ("checked" if fits else "wrong")
+    ada.do("listed", people=shown(ada))
+    assert stands(ada) == ["not checked"]
+    ada.do("listed", people=shown(ada, ben))
+    assert stands(ada, ben) == ["not checked", "not checked"]
+
+
+def test_what_a_check_says_is_what_was_heard_in_any_order(page):
+    """3,000 calls of 40 steps: people come, go, come back, change places, and get another key, id or name; lists that
+    are none; rounds that finish and rounds that do not; presses at any time. After each step the module must say what
+    follows from everything that happened."""
+    played = page.do("orders", runs=3000, seed=1)
+    assert played["wrong"] == 0, json.dumps(played["first"], indent=1)
+    assert all(played["seen"][value] > 5000 for value in ("checked", "wrong", "right", "not checked")), played["seen"]
+
+
 def test_what_was_read_counts_only_while_the_list_is_the_one_it_was_read_for(page):
     """The numbers are on the screen, somebody joins, and only then people press."""
     ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))

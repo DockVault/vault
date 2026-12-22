@@ -26,6 +26,8 @@
 //   {"do": "openedZeroed"}                            the same of the halves of others that it opened
 //   {"do": "keysLeft"}                                how many keys it sealed or opened with and did not wipe
 //   {"do": "holds", "tab", "to", "kind"}              whether the pair keeps a secret
+//   {"do": "orders", "runs", "seed"}                  plays so many random orders of lists, rounds and presses, and
+//                                                     holds what the module says to what was really heard
 // "to" is the public key of the other tab as text.
 
 const fs = require('fs');
@@ -114,6 +116,154 @@ const primitives = {
     },
 };
 
+// ---- Random orders of what happens to a check --------------------------------------------------------------------
+
+/** What is true of a check, worked out each time from everything that happened: the lists as they came (null for one
+ *  that was refused), and each press with who it was for. The module instead changes a few values as it goes. */
+class Truth {
+    constructor() {
+        this.lists = [];
+        this.pressed = [];
+    }
+
+    others() {
+        return (this.lists[this.lists.length - 1] || []).slice(1);
+    }
+
+    press(one, fits) {
+        this.pressed.push({ one, fits, at: this.lists.length - 1 });
+    }
+
+    stands(one) {
+        const since = at => this.lists.slice(at);
+        const wrong = this.pressed.some(({ one: was, fits, at }) => !fits
+            && (was.person === one.person || was.name === one.name) && this.stays(was, since(at)));
+        if (wrong) return 'wrong';
+        const same = other => ['person', 'shown', 'name'].every(what => other[what] === one[what]);
+        return this.pressed.some(({ one: was, fits, at }) => fits && same(was)
+            && since(at).every(list => list && list.some(same))) ? 'right' : 'not checked';
+    }
+
+    /** Whether the one who read a wrong number has been there ever since, with that key or another. */
+    stays(was, lists) {
+        return lists.every(list => !list || list.some(one => one.person === was.person || one.name === was.name));
+    }
+
+    call() {
+        const last = this.lists[this.lists.length - 1];
+        if (this.pressed.some(({ one, fits, at }) => !fits && this.stays(one, this.lists.slice(at)))) return 'wrong';
+        const others = last ? this.others() : [];
+        return others.length && others.every(one => this.stands(one) === 'right') ? 'checked' : 'not checked';
+    }
+}
+
+/** Numbers that look random and are the same for the same seed. */
+function chances(seed) {
+    let state = seed >>> 0;
+    return below => {
+        state = state + 0x6d2b79f5 >>> 0;
+        let mixed = Math.imul(state ^ state >>> 15, state | 1);
+        mixed ^= mixed + Math.imul(mixed ^ mixed >>> 7, mixed | 61);
+        return ((mixed ^ mixed >>> 14) >>> 0) % below;
+    };
+}
+
+/** A list after some change the vault may tell: people come, go, come back, and get another key, id or name. */
+function changedList(others, before, make, chance) {
+    const list = others.map(one => ({ ...one }));
+    const pick = from => from[chance(from.length)];
+    const free = (what, all) => all.filter(value => !list.some(one => one[what] === value));
+    const what = chance(8);
+    if (what === 0 || !list.length) return make();
+    if (what === 1) return pick(before);
+    const one = pick(list);
+    if (what === 2) list.splice(list.indexOf(one), 1);
+    if (what === 3) one.name = pick(free('name', make.names));
+    if (what === 4) one.person = pick([...free('person', make.persons), one.person]);
+    if (what === 5) one.shown = pick(make.shown);
+    if (what > 5) {
+        // Two change places: their keys, or the names they are shown under.
+        const other = pick(list), swapped = what === 6 ? 'name' : 'shown';
+        [one[swapped], other[swapped]] = [other[swapped], one[swapped]];
+    }
+    return list;
+}
+
+async function playOrders({ runs, seed }) {
+    const sha384 = bytes => Uint8Array.from(nodeCrypto.createHash('sha384').update(bytes).digest());
+    const random = length => Uint8Array.from(nodeCrypto.randomBytes(length));
+    // No half is sealed here, so any bytes will do for a key.
+    const quick = { sha384, random, newKeyPair: () => ({ publicKey: random(1665), privateKey: null }) };
+    const url = bytes => Buffer.from(bytes).toString('base64url');
+    const seen = {}, wrong = [];
+    for (let run = 0; run < runs; run++) {
+        const chance = chances(seed + run), happened = [];
+        const { name, checks } = await CallKeys.join(quick, '3f2b8c1e-5d47-4a90-8e6b-0c9d1a2b3c4d');
+        const self = { person: '1', shown: 'Ada', name };
+        const shuffled = all => all.map(one => ({ one, at: chance(2 ** 30) }))
+            .sort((a, b) => a.at - b.at).map(({ one }) => one);
+        const make = () => {
+            const names = shuffled(make.names), persons = shuffled(make.persons);
+            return persons.slice(0, 1 + chance(3)).map((person, i) => (
+                { person, shown: make.shown[chance(make.shown.length)], name: names[i] }));
+        };
+        Object.assign(make, {
+            names: [1, 2, 3, 4, 5].map(i => url(sha384(Buffer.from(`${seed} ${run} ${i}`)))),
+            persons: ['2', '3', '4', '5'], shown: ['Ben', 'Maria', 'Tom'],
+        });
+        const truth = new Truth(), before = [];
+        let round = 0, shows = false;
+        const list = async others => {
+            const last = truth.lists[truth.lists.length - 1];
+            const text = people => JSON.stringify(people && people.map(one => JSON.stringify(one)).sort());
+            const now = others && [self, ...others];
+            if (!last || text(last) !== text(now)) shows = false;
+            truth.lists.push(now);
+            if (others) before.push(others);
+            await checks.listed(now && shuffled(now));
+            happened.push(others ? others.map(one => `${one.person} ${one.shown} ${make.names.indexOf(one.name)}`)
+                : 'no list');
+        };
+        const play = async finishes => {
+            const check = await checks.begin(round + 1);
+            if (!check) return;
+            round += 1;
+            shows = false;
+            const values = truth.others().map(one => [one.name, random(32)]);
+            for (const [other, value] of values) await check.promised(other, await check.promiseOf(other, value));
+            if (!finishes) values.pop();
+            for (const [other, value] of values) shows = 'codes' in await check.showed(other, url(value));
+            happened.push(`round ${round}${shows ? '' : ', not finished'}`);
+        };
+        const press = async () => {
+            const one = truth.others()[chance(truth.others().length)], fits = chance(4) > 0;
+            const { result } = await checks.heard(one.name, fits);
+            if (shows) truth.press(one, fits);
+            happened.push(`${fits ? 'same' : 'different'} for ${one.person}, ${result}`);
+            return result === (shows ? 'new' : 'refused');
+        };
+        await list(make());
+        for (let step = 0; step < 40; step++) {
+            const what = chance(20), there = truth.others().length;
+            let good = true;
+            if (what < 5 || !there) await list(changedList(truth.others(), before, make, chance));
+            else if (what === 5) await list(null);
+            else if (what < 10) await play(what < 9);
+            else good = await press();
+            const state = checks.state();
+            const says = [state.call, ...truth.others().map(one => (
+                (state.people.find(other => other.name === one.name) || {}).is))];
+            const is = [truth.call(), ...truth.others().map(one => truth.stands(one))];
+            for (const value of new Set(is)) seen[value] = (seen[value] || 0) + 1;
+            if (!good || String(says) !== String(is)) {
+                wrong.push({ run, says, is, happened: happened.slice(-8) });
+                break;
+            }
+        }
+    }
+    return { seen, wrong: wrong.length, first: wrong.slice(0, 3) };
+}
+
 // ---- The steps ---------------------------------------------------------------------------------------------------
 
 const tabs = new Map();
@@ -181,6 +331,7 @@ const steps = {
     together: step => Promise.all(step.steps.map(one => steps[one.do](one))),
     zeroed: () => zeroed(drawn),
     openedZeroed: () => zeroed(openedHalves),
+    orders: playOrders,
     hash: async step => CallKeys[step.which](primitives, step.people, step.keeper),
 };
 

@@ -557,6 +557,9 @@ const CallKeys = (() => {
 
     // ---- The check ---------------------------------------------------------------------------------------------
 
+    /** Whether this is who read a wrong number: the person or the key is the same. */
+    const isThem = (one, was) => one.person === was.person || one.name === was.name;
+
     /** The rounds of the check in one call, and what this person said they heard. */
     class Checks {
         constructor(tab) {
@@ -569,16 +572,18 @@ const CallKeys = (() => {
             // The round there is now, and the last one that gave numbers, for as long as nobody came or went.
             this.now = null;
             this.done = null;
-            // The names of the tabs whose person read the right number, and the people who read another one.
-            this.right = new Set();
-            this.wrong = new Set();
+            // Who read the right number, by the name of their tab, and who read another one: each as this page showed
+            // them then, { person, shown, name }. The key alone would not do: the vault may show it as somebody else.
+            this.right = new Map();
+            this.wrong = [];
             this.turns = new Turns();
         }
 
         /** Who is in the call, at every change: [{ person, shown, name }]. The names on the tiles stay what they were
-         *  when each person came. Somebody new has not been heard. Who left takes what was heard of them along; who
-         *  only moved to another window is the same person with another key, so has not been heard, but a wrong number
-         *  stays on them. */
+         *  when each person came. Somebody new has not been heard. Who left takes what was heard of them along, and
+         *  does not bring it back, also not with the same key. A right number stays with one key, shown as one person
+         *  under one name: when one of the three is another, nobody heard them. A wrong number stays for as long as
+         *  the person or the key is there, so neither another window nor another name takes it away. */
         listed(people) {
             return this.turns.take(async () => {
                 const list = await peopleHash(this.tab.primitives, people);
@@ -594,9 +599,11 @@ const CallKeys = (() => {
                     this.right.clear();
                     return refused('list');
                 }
-                for (const [had, what] of [[this.right, 'name'], [this.wrong, 'person']]) {
-                    for (const one of [...had]) if (!people.some(there => there[what] === one)) had.delete(one);
+                for (const [name, was] of [...this.right]) {
+                    const still = one => one.name === name && one.person === was.person && one.shown === was.shown;
+                    if (!people.some(still)) this.right.delete(name);
                 }
+                this.wrong = this.wrong.filter(was => people.some(one => isThem(one, was)));
                 return { result: 'new' };
             });
         }
@@ -608,8 +615,8 @@ const CallKeys = (() => {
                 if (!this.done) return refused('over');
                 const one = this.here.people.find(there => there.name === name);
                 if (!one || name === this.tab.name || typeof fits !== 'boolean') return refused('malformed');
-                if (fits) this.right.add(name);
-                else this.wrong.add(one.person);
+                if (fits) this.right.set(name, one);
+                else this.wrong.push(one);
                 return { result: 'new' };
             });
         }
@@ -618,11 +625,11 @@ const CallKeys = (() => {
          *  one of them is, 'checked' when all are right, 'not checked' otherwise. A wrong number stays until that
          *  person leaves the call, whatever is read later. */
         state() {
-            const stands = ({ person, name }) => (this.wrong.has(person) ? 'wrong'
-                : this.right.has(name) ? 'right' : 'not checked');
+            const stands = one => (this.wrong.some(was => isThem(one, was)) ? 'wrong'
+                : this.right.has(one.name) ? 'right' : 'not checked');
             const others = this.here ? this.here.people.filter(one => one.name !== this.tab.name) : [];
             const people = others.map(one => ({ person: one.person, name: one.name, is: stands(one) }));
-            const call = this.wrong.size ? 'wrong'
+            const call = this.wrong.length ? 'wrong'
                 : people.length && people.every(one => one.is === 'right') ? 'checked' : 'not checked';
             return { call, people, roundsLeft: ROUNDS_AT_MOST - this.rounds };
         }
