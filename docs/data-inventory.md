@@ -534,9 +534,9 @@ person's next sign-in on that browser; the server keeps the device until the sig
 naming nobody. Otherwise the
 notices are shown by the browser and stay in its notification list until the person dismisses them.
 
-**New in 0.41.0:** the browser may keep the profile photos the person was shown in its cache, so each is fetched once.
-It keeps them after a sign-out, and after a photo is removed or photos are turned off, until it drops them or its
-cached files are cleared; the page asks for them no more. A photo chosen under "My photo" is cut to its
+**New in 0.41.0:** the browser may keep the profile photos the person was shown in its cache, and asks the vault before
+it uses one, so none is shown after a sign-out, after the photo is removed or while photos are turned off. The cached
+files themselves stay until the browser drops them or they are cleared. A photo chosen under "My photo" is cut to its
 square in the browser: only the finished 256 by 256 picture is sent, never the file chosen.
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
