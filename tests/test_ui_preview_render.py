@@ -55,7 +55,8 @@ def _open_text_preview(page: Page, vault_id: str, name: str, content: bytes):
     page.set_input_files("#file-upload-input",
                          files=[{"name": name, "mimeType": "text/markdown", "buffer": content}])
     page.click('[data-files-view="grid"]')
-    tile = page.locator("#vault-files-grid .file-tile").first
+    # A file's tile: a person's first vault is their main vault, whose Shared folder stands before the files.
+    tile = page.locator("#vault-files-grid .file-tile:has(.file-name[data-file-id])").first
     expect(tile).to_be_visible(timeout=15000)
     tile.locator(".tile-icon").first.click()
     expect(page.locator("#file-preview-modal")).to_be_visible(timeout=8000)

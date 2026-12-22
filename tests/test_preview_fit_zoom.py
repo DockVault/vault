@@ -96,7 +96,8 @@ def _open_image_preview(page: Page, vault_id: str):
         files=[{"name": "big.png", "mimeType": "image/png", "buffer": _png(1800, 1400)}],
     )
     page.click('[data-files-view="grid"]')
-    tile = page.locator("#vault-files-grid .file-tile").first
+    # A file's tile: a person's first vault is their main vault, whose Shared folder stands before the files.
+    tile = page.locator("#vault-files-grid .file-tile:has(.file-name[data-file-id])").first
     expect(tile).to_be_visible(timeout=15000)
     tile.locator(".tile-icon").first.click()
     expect(page.locator("#file-preview-modal")).to_be_visible(timeout=8000)

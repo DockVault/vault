@@ -55,7 +55,8 @@ def _preview(page: Page, vault_id: str, name: str, mime: str, content: bytes) ->
     expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
     page.set_input_files("#file-upload-input", files=[{"name": name, "mimeType": mime, "buffer": content}])
     page.click('[data-files-view="grid"]')
-    tile = page.locator("#vault-files-grid .file-tile").first
+    # A file's tile: a person's first vault is their main vault, whose Shared folder stands before the files.
+    tile = page.locator("#vault-files-grid .file-tile:has(.file-name[data-file-id])").first
     expect(tile).to_be_visible(timeout=15000)
     tile.locator(".tile-icon").first.click()
     media = page.locator(MEDIA)
