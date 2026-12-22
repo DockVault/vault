@@ -126,13 +126,18 @@ def _worker_registered(page):
                                    await navigator.serviceWorker.ready; }""")
 
 
-def _until(check, what, seconds=15):
+def _until(check, what, seconds=15, page=None):
+    """Waits for ``check``. What it reads from Python alone (requests a listener collected) needs a ``page`` to wait
+    on: the browser's events reach the test only while it waits for the browser."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         got = check()
         if got:
             return got
-        time.sleep(0.2)
+        if page is None:
+            time.sleep(0.2)
+        else:
+            page.wait_for_timeout(200)
     raise AssertionError(what)
 
 

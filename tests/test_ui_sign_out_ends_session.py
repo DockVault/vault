@@ -140,6 +140,21 @@ def test_a_refusal_of_the_session_signs_out_and_ends_it_on_the_server(page: Page
     expect_reason_once(page, SESSION_ENDED)
 
 
+def test_every_tab_says_why_the_session_ended_and_not_only_the_one_that_heard_of_it(page: Page, ana):
+    sign_in_on_the_tab(page, ana)
+    second = page.context.new_page()
+    second.goto("/")
+    expect(second.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    for tab in (page, second):
+        mark_old(tab)
+    page.route("**/sign-out-probe", lambda route: route.fulfill(
+        status=403, content_type="application/json", body='{"detail": "User account is locked"}'))
+    page.evaluate("() => { apiRequest('/sign-out-probe').catch(() => {}); }")
+    for tab in (page, second):
+        wait_replaced(tab)
+        expect_reason_once(tab, "User account is locked")
+
+
 def test_a_session_that_has_run_out_is_ended_at_its_sign_out(page: Page, ana):
     sign_in_on_the_tab(page, ana)
     token = tab_session(page)

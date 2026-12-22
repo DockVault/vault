@@ -1,13 +1,15 @@
 """UI: one person with the vault open in two tabs and on two devices, in real browsers.
 
   * a call rings in one tab of each browser, and stops in all of them, on every device, the moment it is answered,
-    declined or given up; the tab that rang closed, the next one rings on;
+    declined or given up; the tab that rang closed, the next one rings on; an Accept that does not reach the vault
+    puts the call back in front of the person;
   * a page left open on an empty desk says after three minutes that it is in front of nobody, so the phone gets its
-    notice, and says otherwise again at the first key;
+    notice, and says otherwise again at the first key; what came to an open conversation meanwhile is unread until
+    then, and so is a call that nobody answered, however short the time;
   * a conversation read on one device takes its notice from the other, where the vault is open there or the push that
-    closes it arrives; another conversation's notice stays;
+    closes it arrives; the notice of a newer message, of a missed call and of another conversation stays;
   * a password changed on one device ends the page open on the other within seconds, with the reason on its sign-in
-    screen.
+    screen, and with a word about a message half written, of which nothing stays in the browser.
 """
 import json
 import time
@@ -182,7 +184,99 @@ def test_the_ring_goes_on_in_the_next_tab_when_the_ringing_one_is_closed(devices
     assert _ring_state([one]) == [(False, 1)]
 
 
+@pytest.mark.parametrize("fails", ["config*", "*/answer"])
+def test_an_accept_that_does_not_reach_the_vault_puts_the_call_back_in_every_tab(devices, person, ada,  # noqa: F811
+                                                                                 calls_on, fails):  # noqa: F811
+    """One request lost, the live line unharmed: the call must not vanish while the caller still hears it ring."""
+    laptop = devices(RINGS)
+    laptop.grant_permissions(["notifications", "microphone"], origin=BASE_URL)
+    one = laptop.new_page()
+    _sign_in(one, person)
+    two = laptop.new_page()
+    two.goto("/")
+    _listens(two)
+    tabs = (one, two)
+    for page in tabs:
+        _hears(page)
+        page.evaluate("""() => { navigator.mediaDevices.getUserMedia = async () => {
+            const c = new AudioContext(); return c.createMediaStreamDestination().stream; }; }""")
+    call = _call(ada, _conversation(ada, person))
+    for page in tabs:
+        expect(page.locator(".call-incoming")).to_have_count(1, timeout=10000)
+    two.route(f"**/chat/calls/{fails}", lambda route: route.abort())
+    two.locator(".call-incoming").get_by_role("button", name="Accept").first.click()
+    said = two.locator(".toast", has_text="The vault could not be reached, so the call was not answered.")
+    expect(said).to_be_visible(timeout=10000)
+    for page in tabs:
+        expect(page.locator(".call-incoming")).to_have_count(1, timeout=10000)
+    _until(lambda: _in_one_tab_each([tabs]), "the call shows again and rings nowhere")
+    assert [c["state"] for c in ada.get("/chat/calls/live").json()["calls"]] == ["ringing"]
+    ada.post(f"/chat/calls/{call}/end", json={"device": TAB_A})
+    for page in tabs:
+        expect(page.locator(".call-incoming")).to_have_count(0, timeout=10000)
+
+
 # --------------------------------------------------------------------------- an empty desk
+
+def _unread(laptop, cid):
+    return next(c["unread"] for c in laptop.get("/chat/conversations").json()["conversations"] if c["id"] == cid)
+
+
+def _another_device(person):  # noqa: F811
+    client = ApiClient(BASE_URL)
+    client.login(person["_username"], person["_password"])
+    return client
+
+
+def _open_conversation(page: Page, cid):
+    page.locator('.sidebar-item[data-section="chats"]').click()
+    page.locator(f'#chat-list [data-conversation-id="{cid}"]').click()
+    expect(page.locator(".chat-main .chat-input")).to_be_visible(timeout=10000)
+    assert page.evaluate("(cid) => window.Chat.visibleIn(cid)", cid) is True
+
+
+def test_what_comes_to_a_conversation_left_open_is_unread_until_somebody_moves_the_mouse(devices, person,  # noqa: F811
+                                                                                         ada):
+    page = devices().new_page()
+    page.clock.install()
+    _sign_in(page, person)
+    server, cid = _another_device(person), _conversation(ada, person)
+    ada.post(f"/chat/conversations/{cid}/messages", json={"text": "hello"})
+    page.wait_for_timeout(1000)
+    _open_conversation(page, cid)
+    _until(lambda: _unread(server, cid) == 0, "the message in front of the person is not read", page=page)
+    page.mouse.move(300, 300)
+    page.clock.fast_forward("03:10")
+    ada.post(f"/chat/conversations/{cid}/messages", json={"text": "are you there?"})
+    expect(page.locator(".chat-main")).to_contain_text("are you there?", timeout=10000)
+    page.wait_for_timeout(1500)
+    assert _unread(server, cid) == 1, "a page nobody is at read the message"
+    page.mouse.move(340, 320)
+    page.mouse.move(360, 340)
+    _until(lambda: _unread(server, cid) == 0, "somebody is back, and the message in front of them stays unread",
+           page=page)
+
+
+def test_a_call_nobody_answered_is_not_read_by_the_conversation_left_open(devices, person, ada, calls_on):  # noqa: F811
+    """Used a moment before: the three minutes are not over, and nobody was there to answer."""
+    page = devices().new_page()
+    _sign_in(page, person)
+    server, cid = _another_device(person), _conversation(ada, person)
+    ada.post(f"/chat/conversations/{cid}/messages", json={"text": "hello"})
+    page.wait_for_timeout(1000)
+    _open_conversation(page, cid)
+    _until(lambda: _unread(server, cid) == 0, "the message in front of the person is not read", page=page)
+    call = _call(ada, cid)
+    expect(page.locator(".call-incoming")).to_have_count(1, timeout=10000)
+    page.wait_for_timeout(1000)
+    ada.post(f"/chat/calls/{call}/end", json={"device": TAB_A})
+    expect(page.locator(".call-incoming")).to_have_count(0, timeout=10000)
+    expect(page.locator(".chat-main")).to_contain_text("Missed", timeout=10000)
+    page.wait_for_timeout(2500)
+    assert _unread(server, cid) == 1, "the page read the missed call by itself"
+    page.keyboard.press("Shift")
+    _until(lambda: _unread(server, cid) == 0, "somebody is back, and the missed call stays unread", page=page)
+
 
 def test_a_page_nobody_uses_for_three_minutes_says_so_and_a_key_brings_it_back(devices, person):  # noqa: F811
     page = devices(FAKE_PUSH).new_page()
@@ -192,19 +286,19 @@ def test_a_page_nobody_uses_for_three_minutes_says_so_and_a_key_brings_it_back(d
     _sign_in(page, person)
     _turn_on(page)
     page.locator("#push-notices-modal .modal-close").click()
-    _until(lambda: said and said[-1] is True, "the page never said that somebody is at it")
+    _until(lambda: said and said[-1] is True, "the page never said that somebody is at it", page=page)
     page.clock.fast_forward("02:50")
     page.wait_for_timeout(1500)
     assert False not in said, said
     page.clock.fast_forward("00:20")
     page.clock.fast_forward("00:05")                        # changes are said at most every few seconds
-    _until(lambda: said[-1] is False, "the page still says that somebody is at it")
+    _until(lambda: said[-1] is False, "the page still says that somebody is at it", page=page)
     page.clock.fast_forward("05:00")
     page.wait_for_timeout(1500)
     assert said[-1] is False, "nobody came back, and the page says somebody did"
     page.keyboard.press("Shift")
     page.clock.fast_forward("00:05")
-    _until(lambda: said[-1] is True, "a key pressed did not bring the page back")
+    _until(lambda: said[-1] is True, "a key pressed did not bring the page back", page=page)
     assert set(said) == {True, False} and "minute" not in json.dumps(said)
 
 
@@ -256,11 +350,29 @@ def test_a_conversation_read_on_the_laptop_takes_its_notice_from_the_phone(devic
     assert laptop.post(f"/chat/conversations/{cid}/read", json={"seq": seq}).status_code == 200
     _until(lambda: _shown(phone) == [f"chat-{other}"], "the notice of the conversation read is still shown")
 
+    # The next message's notice, which the page hears of later than the phone, and a missed call: both stay while the
+    # page there only learns, again and again, what was read elsewhere.
+    call = f"call-{uuid.uuid4()}"
+    deliver(_notice(cid, seq=seq + 1))
+    deliver(_notice(cid, kind="missed", body="Missed call", tag=call))
+    news = sorted([f"chat-{cid}", f"chat-{other}", call])
+    _until(lambda: _shown(phone) == news, "the notices are not shown")
+    phone.evaluate("() => window.dispatchEvent(new CustomEvent('dockvault:catch-up'))")
+    phone.wait_for_timeout(1500)
+    assert _shown(phone) == news, "a notice of something newer went with what was read"
+    # The person looks at the conversation on the phone: the missed call is no news any more.
+    phone.evaluate(BEHIND, False)
+    _open_conversation(phone, cid)
+    _until(lambda: _shown(phone) == sorted([f"chat-{cid}", f"chat-{other}"]),
+           "the missed call looked at is still shown")
+
     # And with no page of the vault there: the push that says what was read.
     phone.goto("about:blank")
     phone.goto("/static/assets/logo-small.png")
-    deliver(_notice(other, v=1, kind="read", read=[f"/#chat={other}"]))
-    _until(lambda: _shown(phone) == [], "the push that says what was read left the notice")
+    deliver(_notice(other, kind="missed", body="Missed call", tag=call))
+    deliver(_notice(other, kind="read", read=[f"chat-{other}", f"chat-{cid}"]))
+    _until(lambda: _shown(phone) == [call],
+           "the push that says what was read left a message's notice, or took a call's")
 
 
 # --------------------------------------------------------------------------- the session ended on another device
@@ -282,3 +394,45 @@ def test_a_password_changed_on_the_laptop_ends_the_page_on_the_phone_with_the_re
     note = phone.locator("#login-error")
     expect(note).to_have_text("Your password was changed. Sign in again.", timeout=10000)
     assert sockets == [], "the page opened its line again with a session that has ended"
+
+
+WORDS = "Half a sentence nobody else may read 7041"
+
+
+@pytest.mark.parametrize("who", ["the vault", "the person"])
+def test_a_message_half_written_when_the_session_ends_is_named_and_kept_nowhere(devices, person,  # noqa: F811
+                                                                                ada, who):
+    browser = devices()
+    page = browser.new_page()
+    _sign_in(page, person)
+    cid = _conversation(ada, person)
+    ada.post(f"/chat/conversations/{cid}/messages", json={"text": "hello"})
+    page.wait_for_timeout(1000)
+    _open_conversation(page, cid)
+    other = browser.new_page()                              # a second tab, in which nothing is being written
+    other.goto("/")
+    _listens(other)
+    page.locator(".chat-main .chat-input").fill(WORDS)
+    changed = "Your password was changed. Sign in again."
+    lost = "The message you were writing was not sent."
+    if who == "the vault":
+        r = _another_device(person).patch("/users/me", json={"current_password": person["_password"],
+                                                             "new_password": "Another-Phrase-4417!x"})
+        assert r.status_code == 200, r.text
+        says = {page: f"{changed} {lost}", other: changed}
+    else:
+        other.click("#profile-btn")
+        other.click("#dropdown-logout-btn")
+        says = {page: f"Signed out in another tab. {lost}", other: ""}
+    for tab, reason in says.items():
+        expect(tab.locator("#login-screen")).to_be_visible(timeout=12000)
+        # The page put in the place of the one that showed the app: that one is gone from the document.
+        tab.wait_for_function("() => document.readyState === 'complete' && !window.Chat._state.me")
+        expect(tab.locator("#login-error")).to_have_text(reason, timeout=10000)
+        tab.wait_for_timeout(2500)
+        expect(tab.locator("#login-error")).to_have_text(reason)
+        kept = tab.evaluate("""async () => JSON.stringify([window.name, Object.entries(localStorage),
+            Object.entries(sessionStorage), document.documentElement.outerHTML,
+            Array.from(document.querySelectorAll('input, textarea'), (f) => f.value),
+            history.state, (await indexedDB.databases()).map((d) => d.name)])""")
+        assert WORDS not in kept and "7041" not in kept, "the half-written message is still in the browser"
