@@ -319,7 +319,8 @@ def test_the_row_is_read_in_one_module_and_its_readers_are_these():
     assert {r for r in readers if r[2] in ("of", "one", "onto", "name_contains")} == {
         (server, "list_users", "of"), (server, "_users_narrowed", "name_contains"), (server, "create_user", "onto"),
         (server, "get_current_user_info", "onto"), (server, "update_own_account", "onto"), (server, "_change", "onto"),
-        (server, "confirm_email_change", "onto"), (server, "get_user", "onto"), (server, "update_user", "onto")}
+        (server, "confirm_email_change", "onto"), (server, "get_user", "onto"), (server, "update_user", "onto"),
+        ("app/core/person_card.py", "card", "one"), ("app/core/person_card.py", "_fields", "one")}
 
 
 def test_a_rooms_people_are_named_by_their_username():

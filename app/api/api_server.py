@@ -1122,6 +1122,8 @@ from app.api.push_router import router as push_router  # noqa: E402
 app.include_router(push_router)
 from app.api.profile_photos_router import router as profile_photos_router  # noqa: E402
 app.include_router(profile_photos_router)
+from app.api.person_card_router import router as person_card_router  # noqa: E402
+app.include_router(person_card_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():

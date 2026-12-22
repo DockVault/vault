@@ -97,6 +97,7 @@ ROUTES = {
     "PUT /account/photo": BOTH,
     "DELETE /account/photo": BOTH,
     "GET /people/{user_id}/photo/{version}": BOTH,
+    "GET /people/{user_id}/card": BOTH,         # what the caller may see about a person (app/core/person_card.py)
     # For machines: the health check and the log pull by its own token.
     "GET /health": MACHINE,
     "GET /logs": MACHINE,
