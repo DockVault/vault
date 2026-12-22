@@ -2378,3 +2378,17 @@ details summary:hover {
 /* The providers in Settings and the accounts linked to one: a name with no space in it (an account can be named by the
    provider's subject for the person) breaks instead of widening the card or the dialog on a phone. */
 .sso-provider-row > .flex-1, .sso-identity-row > .flex-1 { min-width: 0; overflow-wrap: anywhere; }
+
+/* How much is new, beside an item of the side menu (static/js/live.js). */
+.sidebar-count {
+    margin-left: auto;
+    min-width: 1.4em;
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    background: var(--warning);
+    color: var(--text-inverse);
+    font-size: var(--text-xs);
+    line-height: 1.6;
+    text-align: center;
+}
+.sidebar-count[hidden] { display: none; }

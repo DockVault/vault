@@ -169,6 +169,7 @@ ROUTES = {
     # Secure rooms (app/core/rooms.py).
     "GET /rooms/config": USER,
     "GET /rooms": USER,
+    "GET /rooms/unread": USER,
     "POST /rooms": USER,
     "GET /rooms/{room_id}": USER,
     "PATCH /rooms/{room_id}": USER,

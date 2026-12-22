@@ -730,6 +730,7 @@ def test_add_files_is_not_offered_in_a_closed_room(page: Page, people, errors):
     # No vault was made, or listed: the closed room's state alone hid it.
     assert asked and all(vaults == [] for vaults in asked)
     assert _ok(ada.get(f"/rooms/{rid}/vaults"))["vaults"] == []
+    page.unroute_all(behavior="ignoreErrors")           # the list may be asked for once more as the page closes
     assert errors == []
 
 
@@ -1048,3 +1049,180 @@ def test_crossing_the_phone_width_keeps_the_open_channel_and_what_is_written(pag
     assert page.evaluate(kept)
     expect(box).to_have_value("one more")
     assert errors == []
+
+
+# --------------------------------------------------------------------------- how much is new, on every page
+
+# Keeps the page's live connections where a test reaches them, and closes each new one while ``__held``.
+SOCKETS = """(() => {
+    const Real = window.WebSocket;
+    window.__socks = [];
+    window.__held = false;
+    const Kept = function (url, protocols) {
+        const s = protocols === undefined ? new Real(url) : new Real(url, protocols);
+        window.__socks.push(s);
+        if (window.__held) setTimeout(() => s.close(), 0);
+        return s;
+    };
+    Kept.prototype = Real.prototype;
+    ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach((k) => { Kept[k] = Real[k]; });
+    window.WebSocket = Kept;
+})()"""
+NUMBER = "#nav-rooms-count"
+
+
+def _pair(people, name, *, role="user", domain="example.com"):
+    """(ada, bob, bob's account, the room): bob is in a room of ada's, and has read nothing of it."""
+    ada, _ = people("ada")
+    bob, bob_u = people("bob", role=role, domain=domain)
+    room = _ok(ada.post("/rooms", json={"name": name}))
+    if role == "external":
+        _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": domain}))
+    _ok(ada.post(f"/rooms/{room['id']}/members", json={"user_id": bob_u["id"], "role": "member"}))
+    return ada, bob, bob_u, room
+
+
+def _write(who, conversation, text="hello"):
+    return _ok(who.post(f"/chat/conversations/{conversation}/messages", json={"text": text}))
+
+
+def _signed_in_and_listening(page: Page, user, asked=None):
+    """``user`` signed in, their live connection open and their rooms counted once."""
+    page.add_init_script(SOCKETS)
+    if asked is not None:
+        page.on("request", lambda r: asked.append(urlparse(r.url).path))
+    with page.expect_response(lambda r: urlparse(r.url).path == "/rooms/unread", timeout=20000):
+        _login(page, user["_username"], user["_password"])
+    page.wait_for_function("() => window.__socks.some((s) => s.readyState === 1)", timeout=15000)
+    page.wait_for_timeout(2500)         # the connection's subscription, and the count asked again once it stands
+
+
+def _toasts(page: Page):
+    return page.locator("#toast-container .toast", has_text="new message").or_(
+        page.locator("#toast-container .toast", has_text="New message"))
+
+
+def test_a_message_in_a_room_shows_its_number_in_the_menu_on_any_page(page: Page, people, errors):
+    ada, _bob, bob_u, room = _pair(people, "Heron deal")
+    _signed_in_and_listening(page, bob_u)
+    expect(page.locator(NUMBER)).to_be_hidden()
+    _write(ada, room["general_id"])
+    expect(page.locator(NUMBER)).to_have_text("1", timeout=5000)
+    _write(ada, room["general_id"], "again")
+    expect(page.locator(NUMBER)).to_have_text("2", timeout=5000)
+    assert errors == []
+
+
+def test_someone_from_outside_sees_the_number_and_asks_for_no_chat_list(page: Page, people, errors, only_rooms):
+    ada, _eve, eve_u, room = _pair(people, "Egret deal", role="external", domain=_domain())
+    asked, refused = [], []
+    page.on("response", lambda r: refused.append(r.url) if r.status == 403 else None)
+    _signed_in_and_listening(page, eve_u, asked)
+    page.evaluate("() => navigateToSection('settings')")        # away from their rooms, on their own account
+    _write(ada, room["general_id"])
+    expect(page.locator(NUMBER)).to_have_text("1", timeout=5000)
+    assert "/chat/conversations" not in asked and refused == [] and errors == []
+
+
+def test_the_open_list_and_the_open_room_follow_without_being_drawn_again(page: Page, people, errors):
+    ada, _bob, bob_u, room = _pair(people, "Ibis deal")
+    plans = _channel(ada, room["id"], "Plans", [bob_u["id"]])
+    _signed_in_and_listening(page, bob_u)
+    _open_rooms(page)
+    card = page.locator(".rooms-card", has_text="Ibis deal")
+    expect(card).to_be_visible()
+    _write(ada, plans)
+    expect(card.locator(".rooms-badge")).to_have_text("1", timeout=5000)
+    card.click()
+    expect(page.locator(".rooms-channel-item.active")).to_contain_text("General")
+    row = page.locator(f'.rooms-channel-item[data-channel="{plans}"]')
+    expect(row.locator(".rooms-badge")).to_have_text("1")
+    box = page.locator("#rooms-section .chat-input")
+    box.fill("half a sentence")
+    box.evaluate("(e) => { e.dataset.mark = 'same'; }")
+    _write(ada, plans, "again")
+    expect(row.locator(".rooms-badge")).to_have_text("2", timeout=5000)
+    expect(box).to_have_value("half a sentence")
+    expect(box).to_have_attribute("data-mark", "same")
+    assert errors == []
+
+
+def test_reading_a_channel_takes_its_number_away_everywhere(page: Page, people, errors):
+    """The channel's row, the card and the menu, here and in the person's other tab."""
+    ada, _bob, bob_u, room = _pair(people, "Crane deal")
+    plans = _channel(ada, room["id"], "Plans", [bob_u["id"]])
+    _write(ada, plans)
+    _signed_in_and_listening(page, bob_u)
+    expect(page.locator(NUMBER)).to_have_text("1")
+    other = page.context.new_page()
+    other.goto("/")
+    expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    expect(other.locator(NUMBER)).to_have_text("1", timeout=10000)
+    other.wait_for_timeout(2500)
+    page.bring_to_front()
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Crane deal").click()
+    row = page.locator(f'.rooms-channel-item[data-channel="{plans}"]')
+    row.click()
+    expect(page.locator("#rooms-section .chat-text", has_text="hello")).to_be_visible(timeout=10000)
+    expect(row.locator(".rooms-badge")).to_have_count(0, timeout=5000)
+    expect(page.locator(NUMBER)).to_be_hidden(timeout=5000)
+    expect(other.locator(NUMBER)).to_be_hidden(timeout=5000)
+    page.get_by_role("button", name="Back to the rooms").click()
+    expect(page.locator(".rooms-card", has_text="Crane deal").locator(".rooms-badge")).to_have_count(0)
+    other.close()
+    assert errors == []
+
+
+def test_what_came_while_the_connection_was_gone_is_counted_and_told_once(page: Page, people):
+    ada, _bob, bob_u, room = _pair(people, "Stork deal")
+    _signed_in_and_listening(page, bob_u)
+    page.evaluate("() => { window.__held = true; window.__socks.forEach((s) => s.close()); }")
+    page.wait_for_function("() => window.__socks.every((s) => s.readyState === 3)", timeout=10000)
+    _write(ada, room["general_id"])
+    _write(ada, room["general_id"], "again")
+    page.wait_for_timeout(1500)
+    expect(page.locator(NUMBER)).to_be_hidden()
+    page.evaluate("() => { window.__seen = 0; new MutationObserver((l) => l.forEach((m) => { window.__seen += "
+                  "[...m.addedNodes].filter((n) => /new message/i.test(n.textContent || '')).length; }))"
+                  ".observe(document.getElementById('toast-container'), { childList: true }); window.__held = false; }")
+    expect(page.locator(NUMBER)).to_have_text("2", timeout=60000)
+    expect(_toasts(page)).to_have_text(re.compile("2 new messages while you were away"))
+    page.wait_for_timeout(4000)
+    assert page.evaluate("() => window.__seen") == 1
+
+
+def test_a_rooms_channel_never_appears_among_the_chats(page: Page, people, errors):
+    """Someone else read a channel: the page read the channel again and listed it in Chats, until its next refresh."""
+    ada, _bob, bob_u, room = _pair(people, "Rail deal")
+    dan, dan_u = people("dan")
+    _ok(ada.post(f"/rooms/{room['id']}/members", json={"user_id": dan_u["id"], "role": "member"}))
+    plans = _channel(ada, room["id"], "Plans", [bob_u["id"], dan_u["id"]])
+    seq = _write(ada, plans)["message"]["seq"]
+    _signed_in_and_listening(page, bob_u)
+    page.click("#nav-chats")
+    expect(page.locator("#chats-section")).to_be_visible()
+    page.evaluate("() => { window.__listed = 0; new MutationObserver(() => { window.__listed += "
+                  "document.querySelectorAll('.chat-item').length; }).observe(document.getElementById('chat-list'), "
+                  "{ childList: true, subtree: true }); }")
+    _ok(dan.post(f"/chat/conversations/{plans}/read", json={"seq": seq}))
+    page.wait_for_timeout(2500)
+    expect(page.locator(".chat-item", has_text="Plans")).to_have_count(0)
+    assert page.evaluate("() => window.__listed") == 0 and errors == []
+
+
+def test_a_busy_room_is_asked_about_a_few_times_only(page: Page, people, errors):
+    ada, _bob, bob_u, room = _pair(people, "Swift deal")
+    asked, refused = [], []
+    page.on("response", lambda r: refused.append(r.url) if r.status == 429 else None)
+    _signed_in_and_listening(page, bob_u, asked)
+    asked.clear()
+    start = time.monotonic()
+    for i in range(30):
+        _write(ada, room["general_id"], f"message {i}")
+        page.wait_for_timeout(max(0, int((start + (i + 1) / 3 - time.monotonic()) * 1000)))
+    took = time.monotonic() - start
+    expect(page.locator(NUMBER)).to_have_text("30", timeout=5000)
+    numbers = [p for p in asked if p == "/rooms/unread"]
+    assert 1 <= len(numbers) <= max(6, int(took / 2) + 2), (len(numbers), took)
+    assert refused == [] and errors == []

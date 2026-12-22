@@ -125,6 +125,17 @@ def list_rooms(current_user: User = Depends(get_current_user), db: Session = Dep
     return {"rooms": [rooms.listed(db, room, mine, current_user) for room, mine in found]}
 
 
+@router.get("/rooms/unread")
+def unread_in_rooms(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """How many messages the caller has not read, in all their rooms, each room and each channel, by id and without a
+    name: what the page asks when it is told that something changed (rooms.unread)."""
+    _ready(current_user)
+    try:
+        return rooms.unread(db, current_user)
+    except rooms.RoomError as exc:
+        _raise(exc)
+
+
 class NewRoom(BaseModel):
     name: str = Field(..., max_length=2000)
 
@@ -617,7 +628,7 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
     _charge(current_user, rooms.CHANGE_LIMIT)
     try:
         _room, _mine, conv = rooms.find_channel(db, current_user, room_id, channel_id)
-        conv_id = conv.id
+        conv_id, its_room = conv.id, _room.id
         # The room's rule, the channel's people and its group call, as they stood under the room's turn and the
         # channel's lock, never as read before the wait for them: a rule turned on meanwhile holds the frames below
         # from sessions without one, and someone added or a call started meanwhile is told too.
@@ -628,7 +639,7 @@ def delete_channel(room_id: str, channel_id: str, request: Request, current_user
            details={"conversation_id": str(conv_id)})
     from app.core import chat
     chat.nudge([str(p) for p in gone.people], conv_id, "members", actor=current_user.id,
-               second_factor=gone.second_factor)
+               second_factor=gone.second_factor, room_id=its_room)
     from app.api import chat_router
     chat_router.group_call_deleted(db, gone.call, request=request, second_factor=gone.second_factor)
     return {"deleted": True}

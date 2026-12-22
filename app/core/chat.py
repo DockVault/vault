@@ -1041,20 +1041,45 @@ def _names_for(db, rows) -> dict:
     return _usernames(db, list(ids))
 
 
+def _in_a_list(me) -> tuple:
+    """What a row (conversation, ``me``'s membership) must meet to be in one of ``me``'s lists."""
+    from sqlalchemy import or_
+    from app.core.models import ChatConversation, ChatMember
+    return (ChatMember.user_id == me.id,
+            # The gate's internal-only rule, in the list too: a seat someone from outside still has in an
+            # internal-only channel (left by a change the room has not caught up with) lists nothing.
+            ChatConversation.internal_only.isnot(True) if _from_outside(me) else ChatConversation.id.isnot(None),
+            or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
+
+
 def _listed(db, me, *, room_id=None) -> list:
     """The (conversation, ``me``'s membership) rows list_for lists, newest first, at most 500."""
-    from sqlalchemy import func, or_
+    from sqlalchemy import func
     from app.core.models import ChatConversation, ChatMember
     return (db.query(ChatConversation, ChatMember)
             .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
-            .filter(ChatMember.user_id == me.id)
             .filter(ChatConversation.room_id.is_(None) if room_id is None else ChatConversation.room_id == room_id)
-            # The gate's internal-only rule, in the list too: a seat someone from outside still has in an
-            # internal-only channel (left by a change the room has not caught up with) lists nothing.
-            .filter(ChatConversation.internal_only.isnot(True) if _from_outside(me) else ChatConversation.id.isnot(None))
-            .filter(or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
+            .filter(*_in_a_list(me))
             .order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc())
             .limit(500).all())
+
+
+def unread_in_rooms(db, me, room_ids) -> dict:
+    """How many messages ``me`` has not read in each channel they are in of the rooms ``room_ids`` (the caller has
+    checked that they reach them): {room: [(channel, count, muted)]}, the channels each room's list shows, in two
+    statements however many rooms there are."""
+    from app.core.models import ChatConversation, ChatMember
+    out: dict = {r: [] for r in room_ids}
+    if not out:
+        return out
+    rows = (db.query(ChatConversation.id, ChatConversation.room_id, ChatMember.muted)
+            .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
+            .filter(ChatConversation.room_id.in_(list(out)), *_in_a_list(me))
+            .order_by(ChatConversation.created_at, ChatConversation.id).all())
+    counts = _unread_counts(db, me, [r[0] for r in rows])
+    for channel, room, muted in rows:
+        out[room].append((channel, counts.get(channel, 0), bool(muted)))
+    return out
 
 
 def _unread_counts(db, me, ids) -> dict:
@@ -2255,9 +2280,10 @@ def _open_reference(db, me, row) -> dict:
 
 def _facts(db, conversation_id) -> tuple:
     """What a nudge about ``conversation_id`` must know of its room, in one statement: (whether its frames may reach
-    only sessions that signed in with a second factor, whether it is the channel of a secure room that is not open).
-    A conversation outside rooms: (False, False). A room that cannot be found: (True, True). No such conversation,
-    or nothing that can be read: (True, None), the second factor asked and whether the room is open not known."""
+    only sessions that signed in with a second factor, whether it is the channel of a secure room that is not open,
+    the room's id). A conversation outside rooms: (False, False, None). A room that cannot be found: (True, True, its
+    id). No such conversation, or nothing that can be read: (True, None, None), the second factor asked, and whether
+    the room is open and which it is not known."""
     from app.core.models import ChatConversation, Room
     try:
         cid = conversation_id if isinstance(conversation_id, uuid.UUID) else uuid.UUID(str(conversation_id))
@@ -2265,15 +2291,15 @@ def _facts(db, conversation_id) -> tuple:
                .outerjoin(Room, Room.id == ChatConversation.room_id)
                .filter(ChatConversation.id == cid).first())
     except Exception:  # noqa: BLE001 -- not known: held from sessions without the second factor
-        return True, None
+        return True, None, None
     if row is None:
-        return True, None
+        return True, None, None
     room_id, found, required, state = row
     if room_id is None:
-        return False, False
+        return False, False, None
     if found is None:
-        return True, True
-    return bool(required), state != "active"
+        return True, True, room_id
+    return bool(required), state != "active", room_id
 
 
 def asks_second_factor(db, conversation_id) -> bool:
@@ -2310,24 +2336,27 @@ def _from_this_vault(db, user_ids) -> list:
 
 
 def _audience(db, user_ids, conversation_id, second_factor, tell_outside=False):
-    """Whom a nudge about ``conversation_id`` goes to, and whether it asks for a second factor (``second_factor``
-    when the caller read it, else read now). Nobody from outside the vault hears of a secure room that is not open:
-    it is closed to them (its channels, its files, and what goes on in them). ``tell_outside``: they are told even
-    so (the room's closing itself, once, so that their open pages read it again and let it go)."""
-    asks, not_open = _facts(db, conversation_id)
+    """Whom a nudge about ``conversation_id`` goes to, whether it asks for a second factor (``second_factor`` when
+    the caller read it, else read now), and the id of the secure room it is a channel of (or None). Nobody from outside
+    the vault hears of a secure room that is not open: it is closed to them (its channels, its files, and what goes on
+    in them). ``tell_outside``: they are told even so (the room's closing itself, once, so that their open pages read
+    it again and let it go)."""
+    asks, not_open, room_id = _facts(db, conversation_id)
     if not_open and not tell_outside:
         user_ids = _from_this_vault(db, user_ids)
-    return user_ids, asks if second_factor is None else second_factor
+    return user_ids, asks if second_factor is None else second_factor, room_id
 
 
 def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, actor=None,
-          message_id=None, db=None, second_factor: Optional[bool] = None, tell_outside: bool = False) -> None:
+          message_id=None, db=None, second_factor: Optional[bool] = None, tell_outside: bool = False,
+          room_id=None) -> None:
     """A chat nudge to each of ``user_ids``' own sessions: the conversation, the kind of change (``message``,
     ``update``, ``read``, ``typing``, ``members``), a sequence number, the acting account and a message id. No
     text. Each also says whether the conversation asks for a second factor (``second_factor``, read before the
     conversation was deleted; else read now with ``db``, or a session of its own), which the socket reads and does
-    not pass on. People from outside the vault are left out of a nudge about a secure room that is not open, unless
-    ``tell_outside`` (_audience). Best-effort: never raises."""
+    not pass on. About a channel of a secure room it carries the room's id, so that the page knows which list to read
+    again (``room_id`` when the channel was deleted, else read now). People from outside the vault are left out of a
+    nudge about a secure room that is not open, unless ``tell_outside`` (_audience). Best-effort: never raises."""
     from app.core import socket_frames
     try:
         from app.api.api_server import _guarded_publish_many
@@ -2335,14 +2364,16 @@ def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, ac
         if not user_ids:
             return
         if db is not None:
-            user_ids, second_factor = _audience(db, user_ids, conversation_id, second_factor, tell_outside)
+            user_ids, second_factor, found = _audience(db, user_ids, conversation_id, second_factor, tell_outside)
         else:
             from app.core import database
             try:
                 with database.get_db_context() as own:
-                    user_ids, second_factor = _audience(own, user_ids, conversation_id, second_factor, tell_outside)
+                    user_ids, second_factor, found = _audience(own, user_ids, conversation_id, second_factor,
+                                                               tell_outside)
             except Exception:  # noqa: BLE001 -- not known: held from sessions without the second factor
-                second_factor = True if second_factor is None else second_factor
+                second_factor, found = True if second_factor is None else second_factor, None
+        room_id = found or room_id
         frames = []
         for uid in user_ids:
             data = {"event": {"type": "chat", "chat_event": kind, "conversation_id": str(conversation_id),
@@ -2353,6 +2384,8 @@ def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, ac
                 data["event"]["actor_id"] = str(actor)
             if message_id is not None:
                 data["event"]["message_id"] = str(message_id)
+            if room_id is not None:
+                data["event"]["room_id"] = str(room_id)
             if socket_frames.worth_publishing(data):
                 frames.append(json.dumps(data))
         if frames:

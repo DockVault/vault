@@ -18,6 +18,14 @@
         channelId: null,
         picked: false,       // on a phone: a channel was picked from the list, so the channel shows, not the list
         members: [],
+        // The new messages in one's rooms, as the server last counted them (GET /rooms/unread): by channel,
+        // {room, unread, muted}; null until the first answer after a sign-in, which is where counting starts.
+        counts: null,
+        countTimer: null,
+        counting: false,
+        countAgain: false,
+        countedAt: 0,        // when it was last asked
+        away: false,         // the live connection was gone: what grew meanwhile is told in one line
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -207,6 +215,7 @@
             guestShell(!!(R.config && R.config.guest_shell));
             if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
             if (typeof navDecided === 'function') { try { navDecided('rooms'); } catch (_) {} }
+            if (ok) countSoon(0);
             if (ok && R.config.guest_shell && typeof navigateToSection === 'function') navigateToSection('rooms');
         })().finally(() => { if (generation === R.generation) R.loading = null; });
         return R.loading;
@@ -223,6 +232,7 @@
         R.picked = false;
         R.members = [];
         R.tab = 'channels';
+        forgetCounts();
         forget();
         guestShell(false);
         const root = page();
@@ -230,6 +240,121 @@
         const nav = document.getElementById('nav-rooms');
         if (nav) nav.style.display = 'none';
     }
+
+    // ------------------------------------------------------------------ how much is new, on every page
+
+    // A frame says only that something changed. The first is asked about after COUNT_FIRST_MS, so a few at once are one
+    // question, and a steady stream at most once every COUNT_EVERY_MS.
+    const COUNT_FIRST_MS = 400;
+    const COUNT_EVERY_MS = 2000;
+
+    function countSoon(first) {
+        if (!R.config || !R.config.available) return;
+        if (R.counting) { R.countAgain = true; return; }
+        if (R.countTimer) return;
+        const wait = Math.max(first === undefined ? COUNT_FIRST_MS : first, R.countedAt + COUNT_EVERY_MS - Date.now());
+        R.countTimer = setTimeout(() => { R.countTimer = null; readCounts(); }, wait);
+    }
+
+    async function readCounts() {
+        const generation = R.generation;
+        R.counting = true;
+        R.countedAt = Date.now();
+        let out = null;
+        try { out = await api('/rooms/unread'); } catch (_) { out = null; /* the next change asks again */ }
+        if (generation !== R.generation) return;         // signed out meanwhile: the answer was another account's
+        R.counting = false;
+        if (out) takeCounts(out);
+        if (R.countAgain) { R.countAgain = false; countSoon(); }
+    }
+
+    // The server's answer, against the one before: the numbers follow it up and down, and what grew where nobody is
+    // looking is told once. The first answer is where counting starts, and tells nothing.
+    function takeCounts(out) {
+        const before = R.counts;
+        const now = new Map();
+        (out.rooms || []).forEach((room) => (room.channels || []).forEach((c) => {
+            // The channel being read shows nothing new while its reading is on its way to the server.
+            const unread = inView(c.id) ? 0 : c.unread;
+            now.set(String(c.id), { room: String(room.id), unread, muted: !!c.muted });
+        }));
+        R.counts = now;
+        drawCounts();
+        const away = R.away;
+        R.away = false;
+        if (!before) return;
+        let grown = 0;
+        now.forEach((c, id) => {
+            const was = before.get(id);
+            if (was && !c.muted) grown += Math.max(0, c.unread - was.unread);
+        });
+        if (!grown || !window.Live) return;
+        if (away) window.Live.news(grown === 1 ? '1 new message while you were away' : `${grown} new messages while you were away`);
+        else window.Live.news('New message in a secure room');
+    }
+
+    function inView(channelId) {
+        return !!(window.Chat && window.Chat.visibleIn && window.Chat.visibleIn(String(channelId)));
+    }
+
+    // The numbers in the side menu, on the rooms' cards and on the open room's channels, each changed where it
+    // stands: nothing else of the page is drawn again, so what is being written stays.
+    function drawCounts() {
+        if (!window.Live) return;
+        const rooms = new Map();
+        let total = 0;
+        (R.counts || new Map()).forEach((c) => {
+            const n = c.muted ? 0 : c.unread;
+            total += n;
+            rooms.set(c.room, (rooms.get(c.room) || 0) + n);
+        });
+        window.Live.setCount('rooms', total);
+        const root = page();
+        if (!root || !R.counts) return;
+        root.querySelectorAll('.rooms-card[data-room]').forEach((card) => {
+            window.Live.badge(card.querySelector('.rooms-card-top'), rooms.get(card.dataset.room) || 0, 'rooms-badge');
+        });
+        root.querySelectorAll('.rooms-channel-item[data-channel]').forEach((row) => {
+            const c = R.counts.get(row.dataset.channel);
+            window.Live.badge(row, c && !c.muted ? c.unread : 0, 'rooms-badge');
+        });
+    }
+
+    // A channel was read here (static/js/chat.js): its number, the card's and the menu's go down at once.
+    function channelRead(channelId) {
+        const c = R.counts && R.counts.get(String(channelId));
+        if (!c || !c.unread) return;
+        c.unread = 0;
+        drawCounts();
+    }
+
+    function forgetCounts() {
+        clearTimeout(R.countTimer);
+        R.countTimer = null;
+        R.counts = null;
+        R.counting = false;
+        R.countAgain = false;
+        R.countedAt = 0;
+        R.away = false;
+        drawCounts();
+    }
+
+    window.addEventListener('dockvault:chat', (e) => {
+        const ev = e.detail;
+        if (!ev || !ev.room_id) return;
+        const kind = ev.chat_event;
+        const mine = myId() !== null && String(ev.actor_id) === myId();
+        if (kind === 'message' || kind === 'update' || kind === 'members' || (kind === 'read' && mine)) countSoon();
+    });
+    // What came while the live connection was gone was told to no one. Once it opens it needs a moment to subscribe.
+    function countAfterAGap() {
+        if (R.counts) R.away = true;
+        countSoon();
+    }
+    window.addEventListener('dockvault:catch-up', countAfterAGap);
+    window.addEventListener('dockvault:socket', (e) => {
+        if (e.detail && e.detail.state === 'open') setTimeout(countAfterAGap, 1500);
+    });
 
     // ------------------------------------------------------------------ the list of rooms
 
@@ -273,14 +398,16 @@
             return;
         }
         rooms.forEach((room) => list.appendChild(roomCard(room)));
+        countSoon();         // the menu's number with the cards'
     }
 
     function roomCard(room) {
         const card = el('button', 'card rooms-card');
         card.type = 'button';
+        card.dataset.room = String(room.id);
         const top = el('div', 'rooms-card-top');
         top.appendChild(el('span', 'rooms-card-name', room.name));
-        if (room.unread) top.appendChild(el('span', 'rooms-badge', String(room.unread)));
+        if (room.unread) window.Live.badge(top, room.unread, 'rooms-badge');
         card.appendChild(top);
         const meta = el('div', 'rooms-card-meta text-secondary text-sm');
         const bits = [roleName(room.role)];
@@ -387,7 +514,7 @@
             if (shown && c.id === shown.id) b.setAttribute('aria-current', 'true');
             b.appendChild(el('span', 'rooms-channel-name', (c.channel === 'general' ? '# ' : '') + (c.title || 'Channel')));
             if (c.internal_only) b.appendChild(el('span', 'rooms-chip', 'Internal'));
-            if (c.unread && !c.muted) b.appendChild(el('span', 'rooms-badge', String(c.unread)));
+            if (c.unread && !c.muted) window.Live.badge(b, c.unread, 'rooms-badge');
             li.appendChild(b);
             list.appendChild(li);
         });
@@ -1539,7 +1666,7 @@
     }
 
     window.addEventListener('dockvault:signed-in', () => { start(); });
-    window.Rooms = { start, openPage, reset, initInviteFlow, titleRestored };
+    window.Rooms = { start, openPage, reset, initInviteFlow, titleRestored, channelRead };
 
     // A room asked for from outside its page (the search box, static/js/search.js): the Rooms page, opened next, opens
     // it on that channel. Whether the room is one of the person's is the server's to say, as for any room opened: one

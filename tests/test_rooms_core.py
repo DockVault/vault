@@ -2759,9 +2759,108 @@ def test_people_from_outside_hear_nothing_of_a_room_that_is_not_open(deal, monke
         def query(self, *a, **k):
             raise RuntimeError("the database does not answer")
     with w.factory() as db:
-        assert chat._facts(db, direct) == (False, False) and chat._facts(db, cid) == (False, True)
-        assert chat._facts(db, uuid.uuid4()) == (True, None) and chat._facts(Down(), cid) == (True, None)
+        assert chat._facts(db, direct) == (False, False, None) and chat._facts(db, cid) == (False, True, w.rid)
+        assert chat._facts(db, uuid.uuid4()) == (True, None, None) and chat._facts(Down(), cid) == (True, None, None)
     assert chat._from_this_vault(Down(), [w.ada, w.eve]) == []
+
+
+def test_a_frame_about_a_rooms_channel_says_which_room_and_nothing_more(deal, monkeypatch):
+    """With the caller's database or a session of its own, and for a channel already deleted, whose row says nothing
+    any more. A frame about a chat outside rooms names no room. Mutations: the id not read, not passed by the
+    deletion, or not let through to the socket: caught."""
+    from types import SimpleNamespace
+    from app.api import rooms_router
+    w = deal
+    sent = _frames(monkeypatch)
+    monkeypatch.setattr(rooms_router, "_charge", lambda *a, **k: None)
+    monkeypatch.setattr(rooms_router, "_audit", lambda *a, **k: None)
+    cid = _channel(w, w.rid, w.ada, "Plans", people=[w.bob])
+    with w.factory() as db:
+        direct = chat.open_direct(db, _me(db, w.ada), w.bob)[0].id
+        db.commit()
+    for conv, room in ((cid, str(w.rid)), (direct, None)):
+        del sent[:]
+        with w.factory() as db:
+            chat.nudge([w.bob], conv, "message", seq=3, actor=w.ada, message_id="m1", db=db)
+        chat.nudge([w.bob], conv, "message", seq=3, actor=w.ada, message_id="m1")
+        plain, _strong = _reach(sent, w.bob)
+        want = {"type": "chat", "chat_event": "message", "conversation_id": str(conv), "seq": 3,
+                "actor_id": str(w.ada), "message_id": "m1", "owner_user_id": str(w.bob)}
+        assert plain == [{"event": {**want, "room_id": room} if room else want}] * 2
+    del sent[:]
+    request = SimpleNamespace(headers={}, state=SimpleNamespace(), cookies={}, client=None)
+    with w.factory() as db:
+        rooms_router.delete_channel(str(w.rid).upper(), str(cid), request, current_user=_signed(db, w.ada), db=db)
+    plain, _strong = _reach([f for f in sent if f["event"]["owner_user_id"] == str(w.bob)], w.bob)
+    assert [f["event"]["room_id"] for f in plain] == [str(w.rid)]
+
+
+def _unread(w, who, *, strong=False):
+    with w.factory() as db:
+        got = R.unread(db, _signed(db, who) if strong else _me(db, who))
+    return got["total"], {r["id"]: (r["unread"], {c["id"]: (c["unread"], c["muted"]) for c in r["channels"]})
+                          for r in got["rooms"]}
+
+
+def test_unread_counts_each_channel_of_each_room_by_id(deal):
+    """The same numbers as the rooms' cards and channels, in the rooms and channels one is in, with nothing but ids;
+    one's own messages are none; a muted channel keeps its number and is in no sum; a channel read goes to nothing;
+    an internal-only channel is not there for someone from outside, even with a seat left in it. Mutations: a muted
+    channel summed; the internal-only rule dropped; another room's channel counted: caught."""
+    w = deal
+    plans, tally = (_channel(w, w.rid, w.ada, n, people=[w.bob, w.eve]) for n in ("Plans", "Tally"))
+    alone = _channel(w, w.rid, w.ada, "Alone")
+    second = _room(w, name="Second")
+    _add(w, second, w.ada, w.bob)
+    other = _general(w, second)
+    for conv, times in ((w.general, 1), (plans, 2), (tally, 4), (alone, 1), (other, 3)):
+        last = [_say(w, conv, w.ada) for _ in range(times)][-1]
+    assert last and _unread(w, w.ada)[0] == 0
+    rid, sid, gid, pid, tid, oid = (str(x) for x in (w.rid, second, w.general, plans, tally, other))
+    assert _unread(w, w.bob) == (10, {rid: (7, {gid: (1, False), pid: (2, False), tid: (4, False)}),
+                                      sid: (3, {oid: (3, False)})})
+    with w.factory() as db:
+        for c in db.query(m.ChatMember).filter_by(user_id=w.bob, conversation_id=tally):
+            c.muted = True
+        db.get(m.ChatConversation, plans).internal_only = True      # eve's seat in it stays, as after a missed change
+        db.commit()
+        cards = {r["id"]: r["unread"] for r in (R.listed(db, room, mine, _me(db, w.bob))
+                                               for room, mine in R.my_rooms(db, _me(db, w.bob)))}
+    total, rooms = _unread(w, w.bob)
+    assert total == 6 and rooms[rid] == (3, {gid: (1, False), pid: (2, False), tid: (4, True)})
+    assert {r: n for r, (n, _) in rooms.items()} == cards
+    assert _unread(w, w.eve) == (5, {rid: (5, {gid: (1, False), tid: (4, False)})})
+    with w.factory() as db:
+        chat.mark_read(db, _me(db, w.bob), w.general, 10 ** 6)
+        db.commit()
+    assert _unread(w, w.bob)[1][rid][1][gid] == (0, False)
+
+
+def test_unread_leaves_out_a_room_whose_second_factor_the_sign_in_lacks_and_refuses_a_temporary_credential(deal):
+    """Mutations: the second factor not asked; a temporary credential let in: caught."""
+    w = deal
+    second = _room(w, name="Second")
+    _add(w, second, w.ada, w.bob)
+    _say(w, w.general, w.ada)
+    _say(w, _general(w, second), w.ada)
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
+    total, rooms = _unread(w, w.bob)
+    assert total == 1 and set(rooms) == {str(second)}
+    assert _unread(w, w.bob, strong=True)[0] == 2
+    with w.factory() as db:
+        assert _status(R.unread, db, _me(db, w.bob, temp=True))[0] == 403
+
+
+def test_the_unread_question_is_a_route_of_its_own_with_the_polling_allowance(deal):
+    """Asked before a room's own route, which would take "unread" for a room's id. Mutations: declared after it; left
+    in the default allowance: caught."""
+    from app.api import rooms_router
+    from app.core import rate_limiter
+    paths = [r.path for r in rooms_router.router.routes if "GET" in r.methods]
+    assert paths.index("/rooms/unread") < paths.index("/rooms/{room_id}")
+    kind = rate_limiter.classify_api_rate_limit
+    assert kind("GET", "/rooms/unread") == kind("GET", "/notifications/unread-count") != kind("GET", "/rooms")
 
 
 def test_a_deleted_channel_of_such_a_room_is_told_only_to_sessions_with_the_second_factor(deal, monkeypatch):

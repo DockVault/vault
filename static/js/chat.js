@@ -208,6 +208,8 @@
     // (the others send null and 0), so those are kept from the list until it is read again.
     function putConversation(c) {
         if (!c) return;
+        // A secure room's channel is on the Rooms page only, and there only while it is the one open.
+        if (c.room_id && !S.channels.has(String(c.id))) return;
         if (S.channels.has(String(c.id))) {
             const was = S.channels.get(String(c.id));
             const now = Object.assign({}, was, c, { last_message: c.last_message || was.last_message || null,
@@ -256,11 +258,7 @@
 
     function updateBadge() {
         const n = S.conversations.reduce((sum, c) => sum + (c.muted ? 0 : (c.unread || 0)), 0) + S.invitations.length;
-        const badge = document.getElementById('nav-chats-count');
-        if (badge) {
-            badge.hidden = !n;
-            badge.textContent = n > 99 ? '99+' : String(n);
-        }
+        if (window.Live) window.Live.setCount('chats', n);
         if (S.floatView) S.floatView.changed('conversation', S.floatView.id);
     }
 
@@ -349,6 +347,7 @@
     async function markRead(id) {
         const c = conv(id);
         if (!c) return;
+        if (S.channels.has(String(id)) && window.Rooms && window.Rooms.channelRead) window.Rooms.channelRead(id);
         const seq = lastSeq(id);
         if (!seq || seq <= (c.last_read_seq || 0)) {
             if (c.unread) { c.unread = 0; updateBadge(); renderList(); }
@@ -371,6 +370,10 @@
         if (!id) return;
         const mine = S.me && String(ev.actor_id) === String(S.me);
         const kind = ev.chat_event;
+        // A channel of a secure room: what this page holds of it follows, if it is open here; the Chats list has none
+        // of it, and the Rooms page keeps its numbers (static/js/rooms.js).
+        const inRoom = !!ev.room_id;
+        if (inRoom && !S.channels.has(id)) return;
         if (kind === 'typing') {
             if (!mine) showTyping(id, String(ev.actor_id));
             return;
@@ -379,6 +382,7 @@
             clearTyping(id, String(ev.actor_id));
             const t = S.threads.get(id);
             if (t && t.loaded) await loadThread(id, { after: lastSeq(id) }).catch(() => {});
+            if (inRoom) return;
             refreshListSoon();
             if (!mine) notifyNew(id);
             return;
@@ -400,11 +404,11 @@
                     await loadThread(id).catch(() => {});
                 }
             }
-            refreshListSoon();
+            if (!inRoom) refreshListSoon();
             return;
         }
         if (kind === 'read') {
-            if (mine) { refreshListSoon(); return; }
+            if (mine) { if (!inRoom) refreshListSoon(); return; }
             try {
                 const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
                 putConversation(out.conversation);
@@ -420,7 +424,7 @@
             } catch (e) {
                 if (e && e.status === 404) forget(id);
             }
-            refreshListSoon();
+            if (!inRoom) refreshListSoon();
         }
     }
 
@@ -3710,7 +3714,8 @@
         forgetChannelPanel();
     }
 
-    window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel, _state: S };
+    window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel, visibleIn,
+        _state: S };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

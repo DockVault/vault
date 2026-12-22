@@ -9,8 +9,8 @@ The socket carries these frames, and nothing else:
 - "your temporary credential signed in", to the account that created it, carrying the credential's name
   and address;
 - a chat nudge, to each member of a conversation (app/core/chat.py), carrying the conversation's id, the kind of
-  change, a sequence number, the acting account's id and a message's id, never any text: the page fetches the
-  messages itself;
+  change, a sequence number, the acting account's id, a message's id and, about a channel of a secure room, the
+  room's id, never any text or name: the page fetches the messages itself;
 - a call frame, to each of the two people of a call (app/core/calls.py): the call, what happened (rung, answered,
   declined or ended, or a setup message), the acting account, the browser tab it came from or is for, and for a
   setup message that message as the server rebuilt it (a session description or a network candidate);
@@ -59,7 +59,8 @@ SECOND_FACTOR_KEY = "second_factor"
 _KEYS = {
     "notification": ("type", "notification_type", "target", "owner_user_id"),
     "login": ("type", "is_temporary", "temp_username", "ip", "owner_user_id", "timestamp"),
-    "chat": ("type", "chat_event", "conversation_id", "seq", "actor_id", "message_id", "owner_user_id"),
+    "chat": ("type", "chat_event", "conversation_id", "seq", "actor_id", "message_id", "room_id",
+             "owner_user_id"),
     "call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "outcome", "actor_id", "device",
              "to_device", "signal", "answered_at", "now", "owner_user_id"),
     "group_call": ("type", "call_event", "call_id", "conversation_id", "kind", "state", "actor_id", "device",

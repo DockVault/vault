@@ -12,7 +12,7 @@
     <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-tMTyToQgc3elES0PNSRWlD6M+kIBwQH2qej3dJ85WtYBPcKlGEk6htVcxEekNqV2">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261221a" integrity="sha384-ffBKV3cokxOBtgjKlKIddTW4s1hL0SSjXTSsaiyN5m1zBkYf9net85tKn78lnVra">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261221a" integrity="sha384-0qY1nExt2Vfq2Ah6aIzrFGp1SsYpvoFdyub/yQ7k0OQ6qZnKkRATLQKXBzam4fM4">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -27,7 +27,7 @@
     <link rel="stylesheet" href="/static/css/redesign.css?v=20261213a" integrity="sha384-rVoSYwWrYxrfP0Cxgzav+B4AJZ/qts9+5EyK6iHP496MAppYw1NKhYRNlpcX2Nua" id="skin-v1" disabled>
     <link rel="stylesheet" href="/static/css/ui-v2.css?v=20261213a" integrity="sha384-mbFe6bQV2ibw7zPbySz/OvYUbpQTZ1OQFaatgIG9xX/kmvPlxb7l8VTi+VMU4yeV" id="skin-v2">
     <link rel="stylesheet" href="/static/css/activity.css?v=20261217a" integrity="sha384-A9xIGgo7xdwSrQ5/wP73oefcBCS8iSthO9obhFItwL4bNWmnlyV2V0miKx5QD5A3">
-    <link rel="stylesheet" href="/static/css/compliance.css?v=20261221a" integrity="sha384-iMeg7/PCHe13/vpGeStH6KsAByStwBc/+F794clay35J4wAdjNC2s5+Z+oqeq8Xe">
+    <link rel="stylesheet" href="/static/css/compliance.css?v=20261221a" integrity="sha384-bflN0qNOEPVPPDq3SuPk+FGH9XkANGx0bcgUk4PoxUH8QaPDb3um5vyZeowTwRzT">
     <link rel="stylesheet" href="/static/css/settings-levels.css?v=20261126e" integrity="sha384-oDFnzZcC99JTUb7F9XBog27Hk8jf4Xx57fUxY+awYGzRStgg4elbTVLyRBU5cL3Q">
     <link rel="stylesheet" href="/static/css/people.css?v=20261222a" integrity="sha384-YPe5LO52VV5ueDYGqq/LuuOu5rXGVnHQ8aFpNBkKzvxuSarvL26ASK8nUTSU+Qus">
     <link rel="stylesheet" href="/static/css/tables.css?v=20261117a" integrity="sha384-1Hnj4gDBGohuPYyPQnJ1X3PJ0Zo1GFn8yX16FZokUwUdvz1VB+dRWX4uShyxvGxW">
@@ -486,6 +486,7 @@
                     <a href="#" class="sidebar-item" data-section="rooms" id="nav-rooms" style="display:none;">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-shield"/></svg></span>
                         <span class="sidebar-text">Rooms</span>
+                        <span class="sidebar-count" id="nav-rooms-count" hidden></span>
                     </a>
                     <a href="#" class="sidebar-item" data-section="temp-creds">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-clock"/></svg></span>
@@ -4726,13 +4727,15 @@
     <script src="/static/js/notice-banner.js?v=20261125a" integrity="sha384-Gwrp+h6U6MW6v1xH2Sv7QZRgVw93vTyahL2vae3U0S2uvqrM8Qlv+IOrJ13gCqxg"></script>
     <script src="/static/js/welcome-tour.js?v=20261213a" integrity="sha384-pCeOE8Dg3byUnzBunRLWt67Zz1G5CCH95B/xVt4vYG9ZG5H69VfrVfgeO7Sqt+nz"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-5iqgK5v6GUji8AkQNwPfRQLtvcfFO0DXavsd/D/Cb5wbJK8DEQpY0johdkj2ofXQ"></script>
-    <script src="/static/js/compliance.js?v=20261222a" integrity="sha384-Nt13bDim/RBrUL/+DrJhT9hSoy0YkLa8FCc4sUPGYAzLMW4TFO7XyNH6Lz1+fltK"></script>
+    <script src="/static/js/compliance.js?v=20261222a" integrity="sha384-mfKS9RcuV0ayMaWk1SH4Uyi88SIu3ySBW1tXkyS8wz3t07zPLm18y8qjLBrbg1zO"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-n+5oC6OIcsmybs2PsBN6jXJpUags+SCuB8dTlH+IW7xveMjl6SCXOUOfzCGs1GRe"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-qnGmb14h1WHzpisWE5E6+XTqLlA6U07T5/9Y8udNyHkAape5DNmqmuHUkQx8Y8zV"></script>
+    <!-- The numbers of the side menu and the line for something new, for the pages below. -->
+    <script src="/static/js/live.js?v=20261221a" integrity="sha384-2oG5J9D4XOcHayzMe8Cao+tQ/03lzVVa5c/PiD66K7XIHhXyzpKuPzKlbuhm5H/Q"></script>
     <script src="/static/js/chat-picker.js?v=20261221a" integrity="sha384-y+308zSPaT/CCitkFNheH8mXP3xmmKaPU3DneRY+guzw4EfKpS/1mvPUlEEldAQQ"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
-    <script src="/static/js/chat.js?v=20261222a" integrity="sha384-yeaxdSyaYz/B1kQeCeo8f9sCPCoFZL1IlOONfOgOVrX0VEU++x+bsq0whIczCNJ9"></script>
-    <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-HOCZZucBWOjc3DBRdcVzb9RxrwBrn0rTlrF3o6vEfOXDG1OepQMNcUsUdRhgdcOy"></script>
+    <script src="/static/js/chat.js?v=20261222a" integrity="sha384-HpKLuvSL5umoPr5hrNJKDUQQc2mi+L+oB+XL+qmgj37YYMNjV09nFUaiF1WWnCpL"></script>
+    <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-QxTvWJMzHMaFrqFm3IsNTv5BGeCM3Be94wem1GZbtvoWjm3wKoHyZp0daBwF4YW3"></script>
     <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
     <script src="/static/js/calls.js?v=20261222a" integrity="sha384-xW2fSuaZvAdvucwSRkAF/PfY5g01l2iz+Qqylw/dMUdIRLxlRl72JZxViA/2bIy+"></script>
     <script src="/static/js/group_calls.js?v=20261222a" integrity="sha384-EcY0pONFI9r4voJC10V4zskMWv/OlfQDUbfYx7fUCDUxXXHlJVNfYvvUzvk2qzzV"></script>

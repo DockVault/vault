@@ -1,19 +1,6 @@
 /* The Compliance page (static/js/compliance.js): cases, legal holds, the auditor right and a case's workspace,
  * in both skins (theme variables only), on a desk and on a phone. Dense, with small headings. */
 
-.sidebar-count {
-    margin-left: auto;
-    min-width: 1.4em;
-    padding: 0 6px;
-    border-radius: var(--radius-full);
-    background: var(--warning);
-    color: var(--text-inverse);
-    font-size: var(--text-xs);
-    line-height: 1.6;
-    text-align: center;
-}
-.sidebar-count[hidden] { display: none; }
-
 .auditor-badge {
     margin-right: var(--space-sm);
     cursor: pointer;

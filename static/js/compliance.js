@@ -819,11 +819,7 @@
     }
 
     function setCount(n) {
-        const c = document.getElementById('nav-compliance-count');
-        if (!c) return;
-        c.textContent = n ? String(n) : '';
-        c.hidden = !n;
-        c.title = n ? plural(n, 'step waits', 'steps wait') + ' for your approval' : '';
+        window.Live.setCount('compliance', n, plural(n, 'step waits', 'steps wait') + ' for your approval');
     }
 
     async function refreshCount() {
