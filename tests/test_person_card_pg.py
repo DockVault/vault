@@ -3,9 +3,10 @@ on a real PostgreSQL in a throwaway container (docker).
 
 The tests of tests/test_person_card.py named below, run here unchanged on a database of their own each, as the vault
 runs them: every way to be shown a name and what only comes near one, each kind of viewer against each field, switch
-and choice, people from outside, and the one refusal with its statements. With them what only two sessions can show: a
-provider's sign-in that brings a new name while something else changes the account waits for nothing and writes
-nothing, and two first changes at once keep one row with both. Run: `pytest tests/test_person_card_pg.py`.
+and choice, people from outside, the one refusal with its statements, and the sweep of every other answer. With them
+what only two sessions can show: a provider's sign-in that brings a new name while something else changes the account
+waits for nothing and writes nothing, and two first changes at once keep one row with both. Run:
+`pytest tests/test_person_card_pg.py`.
 """
 import contextlib
 import secrets
@@ -37,6 +38,7 @@ from test_person_card import (  # noqa: E402,F401
     test_among_strangers_only_an_accepted_contact_sees_a_name_and_nobody_an_address_or_a_number,
     test_an_id_given_a_place_in_her_vault_does_not_become_a_name,
     test_each_viewer_sees_exactly_the_fields_the_switches_and_he_allow,
+    test_no_other_answer_of_the_app_carries_a_full_name_or_a_number,
     test_not_allowed_and_not_there_are_one_answer_in_words_work_and_time,
     test_somebody_from_outside_sees_only_who_is_in_an_open_room_or_a_live_share_with_them,
     test_the_search_scope_of_departments_is_the_cards_too,

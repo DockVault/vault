@@ -460,6 +460,35 @@ def test_somebody_from_outside_sees_only_who_is_in_an_open_room_or_a_live_share_
     assert _card(w, w.eve, w.bob) == REFUSED
 
 
+def test_a_contact_from_before_somebody_became_one_from_outside_counts_for_nothing(square):
+    """Contacts are among the vault's own people. A row left from when Eve was one of them opens nothing."""
+    w = square
+    w.show(outside=True)
+    _policy(w, directory_discovery="exact_username")
+    _befriend(w, w.eve, w.bob)
+    _room(w, w.eve, w.bob)
+    assert _shown(_card(w, w.eve, w.bob)) == {"full_name"}
+    _change(w, "users", {"id": w.bob}, findable_by="contacts")
+    assert _shown(_card(w, w.eve, w.bob)) == set()
+
+
+@pytest.mark.parametrize("role", ["admin", "manager"])
+def test_an_own_persons_address_does_not_go_to_a_rooms_admin_as_a_guests_does(square, role):
+    w = square
+    _policy(w, directory_discovery="exact_username")
+    _room(w, w.ada, w.bob, roles=(role,))
+    assert _shown(_card(w, w.ada, w.bob)) == {"full_name"}
+
+
+def test_where_people_deal_with_their_contacts_only_an_address_goes_to_them_alone(square):
+    w = square
+    _policy(w, directory_discovery="prefix", share_with_contacts_only=True)
+    _chat(w, w.ada, w.bob)
+    assert _shown(_card(w, w.ada, w.bob)) == {"full_name"}
+    _befriend(w, w.ada, w.bob)
+    assert _shown(_card(w, w.ada, w.bob)) == set(VALUES)
+
+
 @pytest.fixture
 def guest(square):
     """Bob is from outside: a guest whose address the room's own people let in."""
@@ -499,6 +528,15 @@ def test_a_guests_address_goes_to_who_manages_a_vault_they_are_in_as_its_member_
     assert _shown(_card(w, w.ada, w.bob)) == set(VALUES)
     _policy(w, directory_discovery="exact_username")
     assert _shown(_card(w, w.ada, w.bob)) == {"full_name"}
+
+
+def test_somebody_from_outside_who_manages_a_vault_reads_no_guests_address_by_it(guest):
+    w = guest
+    vault = _vault(w, w.cy, "cy's")
+    _member(w, vault, w.eve, manage=True)
+    _member(w, vault, w.bob)
+    _room(w, w.eve, w.bob, sides=("acme.test", "other.test"))
+    assert _shown(_card(w, w.eve, w.bob)) == {"full_name"}
 
 
 # --------------------------------------------------------------------------- one refusal
@@ -673,6 +711,31 @@ def test_asking_is_counted_for_the_account_and_refused_past_it_or_while_nothing_
     w.down.add(person_card.LIMIT[2])
     for person in (w.bob, uuid.uuid4()):
         assert _card(w, w.ada, person)[0] == 503
+
+
+def test_the_count_is_asked_to_refuse_when_it_cannot_be_kept(square, monkeypatch):
+    from app.core import rate_limiter as limiter
+    asked, real = [], limiter.rate_limiter.check_rate_limit
+
+    def check(*args, **kw):
+        asked.append(kw)
+        return real(*args, **kw)
+    monkeypatch.setattr(limiter.rate_limiter, "check_rate_limit", check)
+    _card(square, square.ada, square.bob)
+    mine = [kw for kw in asked if kw.get("prefix") == person_card.LIMIT[2]]
+    assert len(mine) == 1 and mine[0]["fail_open"] is False
+
+
+def test_no_browser_or_proxy_keeps_a_card_or_a_refusal(square):
+    w = square
+    _policy(w, directory_discovery="off")
+    _befriend(w, w.ada, w.bob)
+    for person, status in ((w.bob, 200), (w.cy, 404)):
+        with _as(w, w.ada):
+            answer = _send("GET", f"/people/{person}/card")
+        assert answer[0] == status
+        kept = answer[1]["cache-control"]
+        assert "no-store" in kept and "private" in kept, (status, kept)
 
 
 def test_nothing_is_written_down_about_who_looked_at_whom(square):

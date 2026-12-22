@@ -6,13 +6,13 @@
   route comes no sooner than the lookup's least time (contacts.MIN_ANSWER_SECONDS), so that the time does not tell
   them apart either.
   Charged per account, before anything is read; refused (503) while the count cannot be kept. Nothing is written to
-  the audit log.
+  the audit log. No answer is kept by a browser or a proxy: the app says so on every route but the pictures'.
 """
 from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user
@@ -37,7 +37,7 @@ def _charge(user) -> None:
 
 
 @router.get("/people/{user_id}/card")
-def person_card_of(user_id: uuid.UUID, response: Response, current_user: User = Depends(get_current_user),
+def person_card_of(user_id: uuid.UUID, current_user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)):
     """What the caller may see about the person: only the fields allowed, one refusal for everything else."""
     started = contacts.clock()
@@ -46,7 +46,6 @@ def person_card_of(user_id: uuid.UUID, response: Response, current_user: User = 
         answer = person_card.card(db, current_user, user_id)
         if answer is None:
             raise HTTPException(status_code=404, detail=person_card.NOT_FOUND)
-        response.headers["Cache-Control"] = "private, no-store"
         return answer
     finally:
         contacts.held_no_sooner(started)
