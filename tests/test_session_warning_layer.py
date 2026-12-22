@@ -64,9 +64,9 @@ def test_the_warning_is_above_every_other_layer_and_below_the_toasts_only():
     warning = _z_of(components, "#session-expiry-modal.modal")
     toasts = _z_of(components, ".toast-container")
     others = _every_other_z()
-    # The scan reads what it should: the dialog layer, the step-up's lift, the panels, the reset-link overlay.
+    # The scan reads what it should: the dialog layer, the step-up's lift and the panels.
     values = {v for _, v in others}
-    assert {1000, 1100, 1200, 1500, 9999, 10000} <= values, sorted(values)
+    assert {1000, 1100, 1200, 1500, 9999} <= values, sorted(values)
     above = [(where, v) for where, v in others if v >= warning]
     assert not above, f"painted at or above the stay-or-sign-out warning ({warning}): {above}"
     assert toasts > warning

@@ -7665,53 +7665,47 @@ function showTempCredsModal(creds) {
           }).join('')
         : '';
 
-    const modalHTML = `
-        <div id="temp-creds-modal" class="modal active">
-            <div class="modal-content" style="max-width: 560px;">
-                <div class="modal-header">
-                    <h3>${iconSvg('key')} Temporary credentials</h3>
-                    <button class="close-modal-btn modal-close" id="close-temp-creds-x" aria-label="Close">&times;</button>
-                </div>
-                <div class="modal-body">
-                    <div class="alert alert-warning mb-md">
-                        ${iconSvg('alert-triangle', 'icon-sm')}<div class="alert-content"><strong>Copy these now.</strong> The password${hasPasscodes ? ' and vault passcode(s)' : ''} ${hasPasscodes ? 'are' : 'is'} shown once and can't be retrieved later.</div>
-                    </div>
-                    ${field('Username', creds.temp_username || 'N/A')}
-                    ${field('Password', creds.credential || 'N/A')}
-                    ${passcodesHtml}
-                    <div class="cred-field">
-                        <span class="cred-field-label">SFTP command</span>
-                        <div class="cred-field-row">
-                            <code class="cred-code mono">${escapeHtml(sftpCmd)}</code>
-                            <button class="btn btn-sm btn-secondary cred-copy-btn" type="button" data-copy="${escapeHtml(sftpCmd)}">${iconSvg('copy', 'icon-sm')} Copy</button>
-                        </div>
-                    </div>
-                    <div class="cred-field">
-                        <span class="cred-field-label">SFTP host key fingerprint</span>
-                        <div class="cred-field-row">
-                            <code id="tc-hostkey-fp" class="cred-code mono">loading…</code>
-                        </div>
-                        <small class="text-tertiary text-sm">Verify this matches the fingerprint your SFTP client shows on first connect.</small>
-                    </div>
-                    ${noteHtml}
-                    ${canCreateHtml}
-                    <div class="cred-expiry text-secondary text-sm mt-sm">
-                        ${iconSvg('clock', 'icon-sm')} Expires ${expires}${validity ? ` &middot; ${validity}` : ''}
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button class="btn btn-primary btn-block" id="close-temp-creds-modal">I've saved the credentials</button>
-                </div>
+    const inside = document.createElement('div');
+    inside.innerHTML = `
+        <div class="alert alert-warning mb-md">
+            ${iconSvg('alert-triangle', 'icon-sm')}<div class="alert-content"><strong>Copy these now.</strong> The password${hasPasscodes ? ' and vault passcode(s)' : ''} ${hasPasscodes ? 'are' : 'is'} shown once and can't be retrieved later.</div>
+        </div>
+        ${field('Username', creds.temp_username || 'N/A')}
+        ${field('Password', creds.credential || 'N/A')}
+        ${passcodesHtml}
+        <div class="cred-field">
+            <span class="cred-field-label">SFTP command</span>
+            <div class="cred-field-row">
+                <code class="cred-code mono">${escapeHtml(sftpCmd)}</code>
+                <button class="btn btn-sm btn-secondary cred-copy-btn" type="button" data-copy="${escapeHtml(sftpCmd)}">${iconSvg('copy', 'icon-sm')} Copy</button>
             </div>
-        </div>`;
-    document.body.insertAdjacentHTML('beforeend', modalHTML);
-
-    const modal = document.getElementById('temp-creds-modal');
+        </div>
+        <div class="cred-field">
+            <span class="cred-field-label">SFTP host key fingerprint</span>
+            <div class="cred-field-row">
+                <code id="tc-hostkey-fp" class="cred-code mono">loading…</code>
+            </div>
+            <small class="text-tertiary text-sm">Verify this matches the fingerprint your SFTP client shows on first connect.</small>
+        </div>
+        ${noteHtml}
+        ${canCreateHtml}
+        <div class="cred-expiry text-secondary text-sm mt-sm">
+            ${iconSvg('clock', 'icon-sm')} Expires ${expires}${validity ? ` &middot; ${validity}` : ''}
+        </div>
+    `;
+    const title = document.createElement('span');
+    title.innerHTML = `${iconSvg('key')} Temporary credentials`;
+    closeTempCredsModal();          // an earlier one, whose password would stay in the page
+    const dialog = Dialogs.build({ id: 'temp-creds-modal', title, body: inside, once: true,
+        actions: [{ id: 'close-temp-creds-modal', label: "I've saved the credentials", primary: true }] });
+    dialog.buttons[0].classList.add('btn-block');
+    const modal = dialog.modal;
     // Self-contained copy — does not rely on the global copyToClipboard.
     const wireCopy = btn => {
         btn.addEventListener('click', () => {
             const text = btn.getAttribute('data-copy');
             navigator.clipboard.writeText(text).then(() => {
+                dialog.saved();
                 const orig = btn.innerHTML;
                 btn.innerHTML = `${iconSvg('check', 'icon-sm')} Copied`;
                 btn.classList.add('is-copied');
@@ -7727,8 +7721,6 @@ function showTempCredsModal(creds) {
         inp.addEventListener('click', sel);
     };
     modal.querySelectorAll('.cred-field-input').forEach(wireSelect);
-    modal.querySelector('#close-temp-creds-modal').addEventListener('click', closeTempCredsModal);
-    modal.querySelector('#close-temp-creds-x').addEventListener('click', closeTempCredsModal);
 
     // Where the deployment runs SFTP, and while that cannot be asked, the dialog stays as it always was. Where it
     // runs none, the SFTP lines (which could not connect) go, and the web address is given as the way in, except on
@@ -9230,46 +9222,27 @@ function _linkFromThisPage(link) {
 function _showResetLinkModal(link, username, ttlMinutes) {
     link = _linkFromThisPage(link);
     document.querySelectorAll('.reset-link-overlay').forEach(o => o.remove());
-    const overlay = _el('div', 'reset-link-overlay');
-    overlay.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.5); display:flex; align-items:center; justify-content:center; z-index:10000; padding:16px;';
-    overlay.setAttribute('role', 'dialog'); overlay.setAttribute('aria-modal', 'true'); overlay.setAttribute('aria-label', 'Password reset link');
-
-    // The theme's own surface and text colours, in both skins and every theme: `--surface` and `--text`
-    // do not exist, so the card was always white and, in a dark theme, its title white on white.
-    const card = _el('div');
-    card.style.cssText = 'background:var(--surface-0); color:var(--text-primary); border:1px solid var(--surface-3); border-radius:12px; max-width:560px; width:100%; padding:20px; box-shadow:var(--shadow-lg);';
-    card.addEventListener('click', e => e.stopPropagation());
-
-    card.appendChild(_el('h3', null, 'Password reset link for ' + username));
-    const warn = _el('p', 'text-sm');
-    warn.style.cssText = 'margin:8px 0; color:var(--text-secondary);';
+    const warn = _el('p', 'text-secondary text-sm');
+    warn.style.margin = '0';
     warn.textContent = 'Copy this link and give it to ' + username + ' over a trusted channel. It is shown only once, '
         + (ttlMinutes ? ('expires in about ' + ttlMinutes + ' minutes, ') : '') + 'can be used only once, and signs the account out everywhere when used.';
-    card.appendChild(warn);
-
     const input = _el('input', 'form-control'); input.type = 'text'; input.readOnly = true; input.value = link;
-    input.style.cssText = 'width:100%; font-family:monospace; margin:8px 0;';
+    input.setAttribute('aria-label', 'Password reset link');
+    input.style.cssText = 'font-family:monospace; margin-top:12px;';
     input.addEventListener('focus', () => input.select());
-    card.appendChild(input);
-
-    const actions = _el('div'); actions.style.cssText = 'display:flex; gap:8px; justify-content:flex-end; margin-top:12px;';
-    const copyBtn = _el('button', 'btn btn-primary', 'Copy link'); copyBtn.type = 'button';
-    copyBtn.addEventListener('click', () => {
-        const done = () => { copyBtn.textContent = '✓ Copied'; setTimeout(() => { copyBtn.textContent = 'Copy link'; }, 2000); };
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(link).then(done).catch(() => { input.focus(); input.select(); });
-        } else { input.focus(); input.select(); }
-    });
-    const closeBtn = _el('button', 'btn btn-secondary', 'Close'); closeBtn.type = 'button';
-    closeBtn.addEventListener('click', () => overlay.remove());
-    actions.appendChild(copyBtn); actions.appendChild(closeBtn);
-    card.appendChild(actions);
-
-    overlay.appendChild(card);
-    overlay.addEventListener('click', () => overlay.remove());   // click backdrop to dismiss
-    document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { overlay.remove(); document.removeEventListener('keydown', esc); } });
-    document.body.appendChild(overlay);
-    input.focus(); input.select();
+    const copy = (dialog) => {
+        const btn = dialog.buttons[1];
+        const done = () => {
+            dialog.saved();
+            btn.textContent = 'Copied';
+            setTimeout(() => { btn.textContent = 'Copy link'; }, 2000);
+        };
+        const byHand = () => { input.focus(); input.select(); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(link).then(done).catch(byHand);
+        else byHand();
+    };
+    Dialogs.build({ title: 'Password reset link for ' + username, body: [warn, input], once: true, focus: input,
+        cls: 'reset-link-overlay', actions: [{ label: "I've saved it" }, { label: 'Copy link', primary: true, run: copy }] });
 }
 
 function renderUserRow(u) {

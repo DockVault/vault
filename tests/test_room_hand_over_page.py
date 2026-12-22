@@ -66,14 +66,12 @@ def test_the_list_of_every_room_hands_a_room_over_to_a_person_found_on_the_serve
     assert "in_room" not in pick and "in the room" not in pick
     # An answer to an older search, or one that comes after the dialog closed, is dropped.
     assert "if (mine !== asked) return;" in pick and "asked += 1" in pick
-    # Whom the server left out, and why, is said whenever it left someone out or found nobody: the line the server
-    # gives, under the people listed or under "Nobody found.", never a bare "Nobody found.".
-    assert "const why = (answer.left_out || !people.length) && answer.why" in pick
-    assert "el('p', 'text-secondary text-sm rooms-pick-why', answer.why)" in pick
-    nobody = pick.index("'Nobody found.'")
-    assert pick.index("if (why) list.appendChild(why);", nobody) < pick.index("return;", nobody)
-    assert pick.count("if (why) list.appendChild(why);") == 2
-    assert pick.rindex("if (why) list.appendChild(why);") > pick.index("people.forEach(")
+    # Whom the list leaves out is always said under it, in the server's words, and why behind a closed question:
+    # whoever is listed, and also when nobody is.
+    assert "body: [el('p'," in pick and "), search, list, who, why]," in pick
+    assert pick.index("who.textContent = answer.who") < pick.index("if (!people.length) {")
+    assert pick.index("answer.missing.forEach(") < pick.index("if (!people.length) {")
+    assert "el('summary', null, 'Why is someone missing?')" in pick and "why.open" not in pick
     # When the server stopped reading before the end, the page says so (the line the server gives) in place of
     # "Nobody found.", and under the people it did list.
     assert "const narrow = answer.cut_short && answer.narrow" in pick

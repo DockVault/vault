@@ -2755,12 +2755,17 @@ HAND_OVER_TENURE = timedelta(days=14)
 # only the first it could list, and finding nobody there does not mean nobody may be chosen.
 HAND_OVER_NARROW = ("Only the first accounts in name order were read, and there are more: type more of a name or "
                     "address to narrow the search.")
-# What the picker says when it leaves people out (or finds nobody): never a bare "Nobody found".
-HAND_OVER_WHO = ("Only people you could not sign in as are listed: accounts at least 14 days old, with a password of "
-                 "their own for at least 14 days or signing in only through a provider, whose sign-in nobody else "
-                 "changed or linked to a provider in the last 14 days, with no reset link someone else made still open "
-                 "and no change to their sign-in waiting for approval; and not administrators, auditors, locked "
-                 "accounts or the room's admins already.")
+# What the picker says under the people it lists, always: whom it lists, and why someone may be missing. General
+# reasons, beside the rules they stand for (_not_independent, hand_over_people); never which holds for a person.
+HAND_OVER_WHO = "Only people you could not sign in as are listed."
+HAND_OVER_MISSING = (
+    "Their account is less than 14 days old.",
+    "Someone else set their password, or they replaced such a password less than 14 days ago.",
+    "Someone else changed their sign-in, or linked it to a provider, in the last 14 days.",
+    "A reset link someone else made is still open, or a change to their sign-in waits for approval.",
+    "They are an administrator, an auditor, locked, inactive, from outside this vault, or already an admin of this "
+    "room.",
+)
 
 
 def _not_independent(db, me, target, now=None):
@@ -2897,8 +2902,9 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
     """The people a vault administrator may hand ``room_id`` over to, by the start of their username or address (the
     first few without one): the vault's own active people, not the administrator, not a temporary administrator, not
     already its admins, and only those the administrator could not sign in as (_not_independent). ``left_out``: some
-    who matched were not listed by that rule (the page then says why: HAND_OVER_WHO). ``cut_short``: reading stopped
-    at HAND_OVER_SCANNED with accounts still unread (the page then says to narrow the search: HAND_OVER_NARROW).
+    who matched were not listed by that rule (the page always says why someone may be: HAND_OVER_MISSING).
+    ``cut_short``: reading stopped at HAND_OVER_SCANNED with accounts still unread (the page then says to narrow the
+    search: HAND_OVER_NARROW).
     Nothing of the room: not whether a person is in it (the administrators see how many are, never who), nor what it
     holds."""
     from app.core import contacts

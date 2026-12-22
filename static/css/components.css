@@ -391,6 +391,14 @@
     animation: slideUp var(--transition-slow) cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+/* A dialog a script makes (Dialogs.build): the header's X stands beside its title, whatever the look. */
+.modal-content.modal-built { max-width: 560px; }
+.modal-content.modal-built.modal-sm { max-width: 440px; }
+.modal-built > .modal-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.modal-built > .modal-header h3 { min-width: 0; overflow-wrap: anywhere; }
+.modal-built > .modal-header .modal-close { position: static; flex: none; }
+.modal-built > .modal-footer { flex-wrap: wrap; }
+
 /* Large modal for multi-section surfaces (e.g. the self-service account modal). Higher
    specificity than either skin's .modal-content so the 500px cap is overridden in both. */
 .modal-content.modal-lg { max-width: min(1000px, 95vw); width: 95%; }

@@ -4345,16 +4345,20 @@ def test_the_hand_over_picker_reads_on_past_people_it_leaves_out_and_says_why(de
     monkeypatch.setattr(R, "HAND_OVER_SCANNED", 30)
     with w.factory() as db:
         answer = routes.hand_over_people(str(w.rid), "zz", current_user=_me(db, sam), db=db)
-    assert answer["why"] == R.HAND_OVER_WHO and answer["left_out"] is False and len(answer["people"]) == 2
+    assert answer["who"] == R.HAND_OVER_WHO == "Only people you could not sign in as are listed."
+    assert answer["missing"] == list(R.HAND_OVER_MISSING) and answer["left_out"] is False and len(answer["people"]) == 2
     assert answer["narrow"] == R.HAND_OVER_NARROW and answer["cut_short"] is False
     assert "type more of a name" in R.HAND_OVER_NARROW
     assert charged == [(sam, R.CHANGE_LIMIT)]
-    assert "could not sign in as" in R.HAND_OVER_WHO and "14 days" in R.HAND_OVER_WHO
-    # Its reasons are the rule's: changes by anyone else (not only an administrator), a provider only when the
-    # account signs in only through one, and the room's own admins, whom the picker leaves out too.
-    assert "nobody else changed" in R.HAND_OVER_WHO and "no administrator" not in R.HAND_OVER_WHO
-    assert "only through a provider" in R.HAND_OVER_WHO and "the room's admins" in R.HAND_OVER_WHO
-    assert "a password of their own for at least 14 days" in R.HAND_OVER_WHO
+    # Its reasons are the rule's: changes by anyone else (not only an administrator), and those the picker never reads:
+    # administrators, inactive accounts, accounts from outside and the room's own admins. None names a person.
+    age, password, sign_in, waiting, others = R.HAND_OVER_MISSING
+    assert "less than 14 days old" in age and "less than 14 days ago" in password
+    assert "Someone else set their password" in password and "Someone else changed their sign-in" in sign_in
+    assert "linked it to a provider" in sign_in and "reset link someone else made" in waiting
+    assert "waits for approval" in waiting
+    for kind in ("administrator", "auditor", "locked", "inactive", "from outside", "already an admin of this room"):
+        assert kind in others, kind
     assert "Until less than 14 days ago" in R.HAND_OVER_PASSWORD_LATELY_OWN
     # A password nobody knew (an account a provider made) ends the same way: the text does not say someone set it.
     assert "one someone else set or one nobody knew" in R.HAND_OVER_PASSWORD_LATELY_OWN

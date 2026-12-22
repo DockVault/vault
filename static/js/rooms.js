@@ -846,46 +846,29 @@
     // The new channel's name and, for the vault's own managers and admins (the only ones who may), whether it is
     // internal-only from the start: { name, internalOnly }, or null.
     function channelDialog() {
-        return new Promise((resolve) => {
-            const back = el('div', 'modal active rooms-modal');
-            back.setAttribute('role', 'dialog');
-            back.setAttribute('aria-modal', 'true');
-            back.setAttribute('aria-label', 'New channel');
-            const box = el('form', 'modal-content rooms-dialog');
-            box.appendChild(el('h3', 'modal-title', 'New channel'));
-            const name = el('input', 'form-control');
-            name.placeholder = 'Name';
-            name.required = true;
-            name.maxLength = 80;       // a channel's name, as a group's (the server says so too)
-            name.setAttribute('aria-label', 'Name of the channel');
-            box.appendChild(name);
-            let internal = null;
-            if (!R.config.external) {
-                const row = el('label', 'rooms-pick-row');
-                internal = el('input');
-                internal.type = 'checkbox';
-                row.append(internal, el('span', null, 'Internal-only'));
-                box.append(row, el('p', 'text-secondary text-sm', 'Only people of this vault, now and later: nobody '
-                    + 'from outside is ever in it or sees its files. This cannot be undone.'));
-            }
-            const close = (value) => { back.remove(); resolve(value); };
-            const acts = el('div', 'rooms-actions');
-            acts.appendChild(btn('btn btn-secondary', 'Cancel', () => close(null)));
-            const make = el('button', 'btn btn-primary', 'Make the channel');
-            make.type = 'submit';
-            acts.appendChild(make);
-            box.appendChild(acts);
-            box.addEventListener('submit', (e) => {
-                e.preventDefault();
+        const name = el('input', 'form-control');
+        name.placeholder = 'Name';
+        name.required = true;
+        name.maxLength = 80;       // a channel's name, as a group's (the server says so too)
+        name.setAttribute('aria-label', 'Name of the channel');
+        const body = [name];
+        let internal = null;
+        if (!R.config.external) {
+            const row = el('label', 'rooms-pick-row');
+            internal = el('input');
+            internal.type = 'checkbox';
+            row.append(internal, el('span', null, 'Internal-only'));
+            body.push(row, el('p', 'text-secondary text-sm', 'Only people of this vault, now and later: nobody '
+                + 'from outside is ever in it or sees its files. This cannot be undone.'));
+        }
+        return Dialogs.build({
+            title: 'New channel', body, size: 'sm', cls: 'rooms-modal', form: true, focus: name,
+            actions: [{ label: 'Cancel' }, { label: 'Make the channel', primary: true, run: () => {
                 const title = name.value.trim();
-                if (!title) { name.focus(); return; }
-                close({ name: title, internalOnly: !!(internal && internal.checked) });
-            });
-            back.appendChild(box);
-            back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
-            document.body.appendChild(back);
-            name.focus();
-        });
+                if (!title) { name.focus(); return undefined; }
+                return { name: title, internalOnly: !!(internal && internal.checked) };
+            } }],
+        }).result;
     }
 
     // Internal-only is never lifted (the server refuses), so it is asked first, with why.
@@ -984,41 +967,28 @@
 
     // A dialog of check boxes: the ids picked, or null.
     function pickPeople(title, people) {
-        return new Promise((resolve) => {
-            if (!people.length) {
-                if (typeof showToast === 'function') showToast('Everyone who may join is in already.', 'info');
-                resolve(null);
-                return;
-            }
-            const back = el('div', 'modal active rooms-modal');
-            back.setAttribute('role', 'dialog');
-            back.setAttribute('aria-modal', 'true');
-            const box = el('div', 'modal-content');
-            box.appendChild(el('h3', 'modal-title', title));
-            const list = el('div', 'rooms-pick');
-            const boxes = people.map((p) => {
-                const row = el('label', 'rooms-pick-row');
-                const cb = el('input');
-                cb.type = 'checkbox';
-                cb.value = String(p.id);
-                row.appendChild(cb);
-                row.appendChild(face(p));
-                row.appendChild(el('span', null, p.name || p.username));
-                if (p.external) row.appendChild(el('span', 'text-secondary text-sm', p.side ? `from ${p.side}` : 'from outside'));
-                list.appendChild(row);
-                return cb;
-            });
-            box.appendChild(list);
-            const close = (value) => { back.remove(); resolve(value); };
-            const acts = el('div', 'rooms-actions');
-            acts.appendChild(btn('btn btn-secondary', 'Cancel', () => close(null)));
-            acts.appendChild(btn('btn btn-primary', 'Add', () => close(boxes.filter((b) => b.checked).map((b) => b.value))));
-            box.appendChild(acts);
-            back.appendChild(box);
-            back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
-            document.body.appendChild(back);
-            if (boxes[0]) boxes[0].focus();
+        if (!people.length) {
+            if (typeof showToast === 'function') showToast('Everyone who may join is in already.', 'info');
+            return Promise.resolve(null);
+        }
+        const list = el('div', 'rooms-pick');
+        const boxes = people.map((p) => {
+            const row = el('label', 'rooms-pick-row');
+            const cb = el('input');
+            cb.type = 'checkbox';
+            cb.value = String(p.id);
+            row.appendChild(cb);
+            row.appendChild(face(p));
+            row.appendChild(el('span', null, p.name || p.username));
+            if (p.external) row.appendChild(el('span', 'text-secondary text-sm', p.side ? `from ${p.side}` : 'from outside'));
+            list.appendChild(row);
+            return cb;
         });
+        return Dialogs.build({
+            title, body: list, size: 'sm', cls: 'rooms-modal', focus: boxes[0],
+            actions: [{ label: 'Cancel' },
+                { label: 'Add', primary: true, run: () => boxes.filter((b) => b.checked).map((b) => b.value) }],
+        }).result;
     }
 
     // ------------------------------------------------------------------ people
@@ -1664,80 +1634,77 @@
     // A dialog to find and choose one of the vault's own people, as the server lists them for the room: the one
     // chosen, or null.
     function pickHandOver(room) {
-        return new Promise((resolve) => {
-            const back = el('div', 'modal active rooms-modal');
-            back.setAttribute('role', 'dialog');
-            back.setAttribute('aria-modal', 'true');
-            const box = el('div', 'modal-content');
-            box.appendChild(el('h3', 'modal-title', `Hand "${room.name}" over`));
-            box.appendChild(el('p', 'text-secondary text-sm', 'Choose one of this vault\'s own people. They become an '
-                + 'admin of the room; you do not join it.'));
-            const search = el('input', 'form-control');
-            search.type = 'search';
-            search.placeholder = 'The start of a username or address';
-            search.setAttribute('aria-label', 'Find a person');
-            const list = el('div', 'rooms-pick');
-            list.setAttribute('role', 'radiogroup');
-            list.setAttribute('aria-label', 'People');
-            let found = [];
-            let asked = 0;
-            let timer = null;
-            const close = (value) => { clearTimeout(timer); asked += 1; back.remove(); resolve(value); };
-            const choose = btn('btn btn-primary', 'Hand over', () => {
+        const search = el('input', 'form-control');
+        search.type = 'search';
+        search.placeholder = 'The start of a username or address';
+        search.setAttribute('aria-label', 'Find a person');
+        const list = el('div', 'rooms-pick');
+        list.setAttribute('role', 'radiogroup');
+        list.setAttribute('aria-label', 'People');
+        // Whom the list leaves out, always said, as the server words it: never about one person by name.
+        const who = el('p', 'text-secondary text-sm rooms-pick-who');
+        const why = el('details', 'help-more rooms-pick-why');
+        why.hidden = true;
+        let found = [];
+        let asked = 0;
+        let timer = null;
+        const dialog = Dialogs.build({
+            title: `Hand "${room.name}" over`, size: 'sm', cls: 'rooms-modal', focus: search,
+            body: [el('p', 'text-secondary text-sm', 'Choose one of this vault\'s own people. They become an '
+                + 'admin of the room; you do not join it.'), search, list, who, why],
+            onClose: () => { clearTimeout(timer); asked += 1; },
+            actions: [{ label: 'Cancel' }, { label: 'Hand over', primary: true, run: () => {
                 const picked = list.querySelector('input[type="radio"]:checked');
-                close(picked ? (found.find((p) => String(p.id) === picked.value) || null) : null);
-            });
-            choose.disabled = true;
-            const look = async () => {
-                const mine = ++asked;
-                let answer;
-                try {
-                    answer = await api(`/admin/rooms/${enc(room.id)}/hand-over?q=${encodeURIComponent(search.value.trim())}`);
-                } catch (e) {
-                    if (mine === asked) fail(e, 'Nobody could be looked up');
-                    return;
-                }
-                if (mine !== asked) return;         // a newer search, or the dialog closed meanwhile
-                const people = (answer && answer.people) || [];
-                found = people;
-                choose.disabled = true;
-                list.replaceChildren();
-                // Whom the server leaves out, and why, whenever it left someone out or found nobody: never a bare
-                // "Nobody found". When it stopped reading before the end, it says so instead of "Nobody found", and
-                // under the people it did list: a search narrows it.
-                const why = (answer.left_out || !people.length) && answer.why
-                    ? el('p', 'text-secondary text-sm rooms-pick-why', answer.why) : null;
-                const narrow = answer.cut_short && answer.narrow
-                    ? el('p', 'text-secondary text-sm rooms-pick-narrow', answer.narrow) : null;
-                if (!people.length) {
-                    list.appendChild(narrow || el('p', 'text-secondary text-sm', 'Nobody found.'));
-                    if (why) list.appendChild(why);
-                    return;
-                }
-                people.forEach((p) => {
-                    const row = el('label', 'rooms-pick-row');
-                    const radio = el('input');
-                    radio.type = 'radio';
-                    radio.name = 'rooms-hand-over';
-                    radio.value = String(p.id);
-                    radio.addEventListener('change', () => { choose.disabled = false; });
-                    row.append(radio, face(p), el('span', null, p.username));
-                    if (p.email) row.appendChild(el('span', 'text-secondary text-sm', p.email));
-                    list.appendChild(row);
-                });
-                if (narrow) list.appendChild(narrow);
-                if (why) list.appendChild(why);
-            };
-            search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, 250); });
-            const acts = el('div', 'rooms-actions');
-            acts.append(btn('btn btn-secondary', 'Cancel', () => close(null)), choose);
-            box.append(search, list, acts);
-            back.appendChild(box);
-            back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
-            document.body.appendChild(back);
-            search.focus();
-            look();
+                return picked ? (found.find((p) => String(p.id) === picked.value) || null) : null;
+            } }],
         });
+        const choose = dialog.buttons[1];
+        choose.disabled = true;
+        const look = async () => {
+            const mine = ++asked;
+            let answer;
+            try {
+                answer = await api(`/admin/rooms/${enc(room.id)}/hand-over?q=${encodeURIComponent(search.value.trim())}`);
+            } catch (e) {
+                if (mine === asked) fail(e, 'Nobody could be looked up');
+                return;
+            }
+            if (mine !== asked) return;         // a newer search, or the dialog closed meanwhile
+            const people = (answer && answer.people) || [];
+            found = people;
+            choose.disabled = true;
+            list.replaceChildren();
+            who.textContent = answer.who || '';
+            if (why.hidden && answer.missing && answer.missing.length) {
+                const reasons = el('ul', 'rooms-pick-list');
+                answer.missing.forEach((line) => reasons.appendChild(el('li', null, line)));
+                why.replaceChildren(el('summary', null, 'Why is someone missing?'), reasons);
+                why.hidden = false;
+            }
+            // When the server stopped reading before the end, it says so instead of "Nobody found", and under the
+            // people it did list: a search narrows it.
+            const narrow = answer.cut_short && answer.narrow
+                ? el('p', 'text-secondary text-sm rooms-pick-narrow', answer.narrow) : null;
+            if (!people.length) {
+                list.appendChild(narrow || el('p', 'text-secondary text-sm', 'Nobody found.'));
+                return;
+            }
+            people.forEach((p) => {
+                const row = el('label', 'rooms-pick-row');
+                const radio = el('input');
+                radio.type = 'radio';
+                radio.name = 'rooms-hand-over';
+                radio.value = String(p.id);
+                radio.addEventListener('change', () => { choose.disabled = false; });
+                row.append(radio, face(p), el('span', null, p.username));
+                if (p.email) row.appendChild(el('span', 'text-secondary text-sm', p.email));
+                list.appendChild(row);
+            });
+            if (narrow) list.appendChild(narrow);
+        };
+        search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, 250); });
+        look();
+        return dialog.result;
     }
 
     // A field and the button that saves it, on one line as the rest of Settings has them: the button keeps its own

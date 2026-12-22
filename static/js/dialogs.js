@@ -21,12 +21,16 @@
 //
 // The dialogs are found by class and watched for their 'active' class, so one added later, or built by a
 // script, behaves the same without registering. Nothing here reads a dialog's text.
+//
+// A script makes its dialog with Dialogs.build: always a header with a named X, a body and a footer, so its text and
+// controls never touch the box's edge, and one way out of it for every way of closing.
 (function () {
     'use strict';
 
     const snapshots = new WeakMap();  // dialog -> its fields' values when it opened
     const openers = new WeakMap();    // dialog -> the element that had focus when it opened
     const lifted = new WeakMap();     // dialog -> its own inline z-index, while it is lifted over others
+    const built = new WeakMap();      // dialog -> what build() answered for it
     const LIFT_CEILING = 10000;       // a lift stays under this, so the session warning (10500) stays on top
     let labelCounter = 0;
 
@@ -134,6 +138,7 @@
     function closeLifted() {
         const dialog = top();
         if (!dialog || !lifted.has(dialog)) return false;
+        if (built.has(dialog)) { built.get(dialog).close(null); return true; }
         dialog.classList.remove('active');
         settle(dialog);
         if (typeof clearCredentialInputsOnClose === 'function') clearCredentialInputsOnClose();
@@ -149,7 +154,9 @@
         // Focus: remembered from where it was, moved in. A dialog that opens its own field (the shared
         // prompt focuses its input a moment later) keeps that; this only fills in when nothing did.
         const active = document.activeElement;
-        if (active && active !== document.body && !dialog.contains(active)) openers.set(dialog, active);
+        if (active && active !== document.body && !dialog.contains(active) && !openers.has(dialog)) {
+            openers.set(dialog, active);
+        }
         if (!dialog.contains(document.activeElement)) {
             // A dialog that must not take a choice by accident (data-no-autofocus) gets focus on its box,
             // not on a button: Tab still stays inside it, Enter and Space choose nothing.
@@ -163,7 +170,79 @@
 
     function closed(dialog) {
         settle(dialog);
+        const made = built.get(dialog);
+        if (made) made.close(null);         // closed by its class alone: answered and taken off the page too
         focusBack(dialog);
+    }
+
+    // A dialog made by a script. ``title`` is a text or a node, ``body`` a node or several, ``size`` 'sm' (440px) or
+    // the usual 560px. ``actions`` are the footer's buttons, first to last: {label, value, run, primary, danger, id}. A
+    // press closes the dialog with ``value``, or with what ``run`` returns (undefined: it stays open); ``form`` makes
+    // Enter press the primary one. ``once``: it shows something that is not shown again, so a click beside it does
+    // nothing, and Escape nothing until ``saved()`` was called (it was copied) or a button pressed; its X closes it.
+    // Every way out ends in close(value): it answers ``result`` (null when dismissed), takes the dialog off the page
+    // and gives the focus back to what opened it.
+    function build({ title, body, actions = [], size, once, onClose, form, id, cls, focus }) {
+        const node = (tag, name, text) => {
+            const n = document.createElement(tag);
+            if (name) n.className = name;
+            if (text !== undefined) n.textContent = text;
+            return n;
+        };
+        const modal = node('div', 'modal' + (cls ? ` ${cls}` : ''));
+        if (id) modal.id = id;
+        const box = node(form ? 'form' : 'div', 'modal-content modal-built' + (size === 'sm' ? ' modal-sm' : ''));
+        const head = node('div', 'modal-header');
+        const heading = node('h3');
+        heading.append(title);
+        const x = node('button', 'modal-close', '\u00d7');
+        x.type = 'button';
+        x.setAttribute('aria-label', 'Close');
+        head.append(heading, x);
+        const inside = node('div', 'modal-body');
+        inside.append(...[].concat(body || []));
+        const foot = node('div', 'modal-footer');
+        let answer;
+        let isClosed = false;
+        const result = new Promise((resolve) => { answer = resolve; });
+        const made = { modal, body: inside, foot, buttons: [], result, once: !!once, kept: false,
+                       saved() { made.kept = true; },
+                       close(value) {
+                           if (isClosed) return;
+                           isClosed = true;
+                           settle(modal);
+                           seen.set(modal, false);
+                           modal.remove();
+                           answer(value === undefined ? null : value);
+                           if (onClose) onClose(value);
+                           focusBack(modal);
+                       } };
+        actions.forEach((a) => {
+            const b = node('button', `btn ${a.danger ? 'btn-danger' : a.primary ? 'btn-primary' : 'btn-secondary'}`,
+                a.label);
+            b.type = form && a.primary ? 'submit' : 'button';
+            if (a.id) b.id = a.id;
+            const press = () => {
+                const value = a.run ? a.run(made) : (a.value === undefined ? null : a.value);
+                if (value !== undefined) made.close(value);
+            };
+            if (b.type === 'submit') box.addEventListener('submit', (e) => { e.preventDefault(); press(); });
+            else b.addEventListener('click', press);
+            made.buttons.push(b);
+            foot.appendChild(b);
+        });
+        x.addEventListener('click', () => made.close(null));
+        box.append(head, inside, foot);
+        modal.appendChild(box);
+        built.set(modal, made);
+        const from = document.activeElement;
+        if (from && from !== document.body) openers.set(modal, from);
+        label(modal);
+        document.body.appendChild(modal);
+        modal.classList.add('active');
+        if (focus) focus.focus({ preventScroll: true });
+        look(modal);
+        return made;
     }
 
     // Tab and Shift+Tab stay inside the top dialog.
@@ -209,6 +288,11 @@
     function closeTop() {
         const dialog = top();
         if (!dialog) return false;
+        const made = built.get(dialog);
+        if (made) {
+            if (!made.once || made.kept) made.close(null);
+            return true;
+        }
         const others = open().filter((d) => d !== dialog);
         if (dialog.id === 'confirm-modal' && typeof settleConfirmModal === 'function') {
             // The confirm or prompt is answered as cancelled; its own cleanup closes it.
@@ -233,6 +317,7 @@
         if (!event || event.target !== dialog) return false;
         if (pressedOn !== dialog) return false;
         if (top() !== dialog) return false;
+        if (built.has(dialog) && built.get(dialog).once) return false;
         return !hasEdits(dialog);
     }
 
@@ -266,6 +351,15 @@
             records.forEach((r) => {
                 if (r.type === 'attributes' && isDialog(r.target)) look(r.target);
                 if (r.type === 'childList') {
+                    // One taken off the page while it was open closes as any other does.
+                    r.removedNodes.forEach((n) => {
+                        if (n.nodeType !== 1 || document.contains(n)) return;
+                        (isDialog(n) ? [n] : Array.from(n.querySelectorAll('.modal'))).forEach((d) => {
+                            if (!seen.get(d)) return;
+                            seen.set(d, false);
+                            closed(d);
+                        });
+                    });
                     r.addedNodes.forEach((n) => {
                         if (isDialog(n)) { label(n); look(n); }
                         if (n.querySelectorAll) n.querySelectorAll('.modal').forEach((d) => { label(d); look(d); });
@@ -279,6 +373,6 @@
 
     // `retake`: a dialog that builds its fields again while it is open (a page of several, a form drawn again after a
     // save) calls it once they are built, so that what is typed in the new fields counts as typed.
-    window.Dialogs = { top, closeTop, closeLifted, backdropClick, backdropRelease, hasEdits, focusables, label,
+    window.Dialogs = { build, top, closeTop, closeLifted, backdropClick, backdropRelease, hasEdits, focusables, label,
                        retake: snapshot };
 })();

@@ -395,8 +395,12 @@ const modal = {
            { closest: (s) => (s === '.cred-field' ? keyField : null) }] : []),
     querySelector: (sel) => (sel === '#tc-web-sign-in' ? (commandField.put.length ? web : null) : part(sel)),
 };
+const Dialogs = { build: ({ body }) => {
+    markup = body.innerHTML;
+    return { modal, buttons: [{ classList: { add() {} } }], saved() {} };
+} };
 global.document = {
-    body: { insertAdjacentHTML: (where, html) => { markup = html; } },
+    createElement: () => ({ innerHTML: '' }),
     getElementById: (id) => (id === 'temp-creds-modal' ? modal : null),
 };
 """.replace("__HEALTH__", json.dumps(health)).replace("__SURFACE__", json.dumps(surface)) \
