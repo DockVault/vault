@@ -33,6 +33,9 @@ A temporary credential's username, which the routes that read, turn off and dele
 an action was on. So is the name of the group of permissions taken from an account
 (``/permissions/users/{user_id}/revoke/{group_name}``), which the audit log says too.
 
+Each of these is masked in the forms no route answers as well: a slash written twice, other letter case, a part too few
+or too many, the wrong method. A link sent with a typing mistake in it still holds the link's token.
+
 Under ``/compliance/`` every id is masked: the case's, and those of the vaults, the files and the chats read in it. A
 case may concern the very administrator who reads the log, to whom the pages say nothing of it
 (app/core/cases.py: hidden_from), and beside the lines of a vault's own routes the ids would tell which vault it is
@@ -64,58 +67,61 @@ SECRET_PATH_ROUTES = [
     ("/receivers/", "/page"),                   # GET /receivers/{token}/page (what the upload page shows)
 ]
 
-_SEGMENT = r"[^/\s?#\"']+"
+# A row's id (never without a digit) where a token, or a person's id, may stand, and the words of the routes there
+# (tests/test_secret_routes_masked.py finds a new one). Whatever else stands there is masked, with or without a route's
+# words after it.
+_ID = "(?=[A-Fa-f-]*[0-9])[0-9A-Fa-f-]{1,36}"
+ROUTE_WORDS = ("claim", "shared-with-me", "revoke-all")
+_MAY_HOLD_AN_ID = (*dict.fromkeys(prefix for prefix, follow in SECRET_PATH_ROUTES if follow), "/people/")
 
-# A profile photo's address: the person and the version, both masked (see above). Not in the list, whose entries each
-# mask one part of a link somebody can be sent.
-_PHOTO_ADDRESS = "(/people/)" + _SEGMENT + "(/photo/)" + _SEGMENT
-_PHOTO_MASKED = r"\1<redacted>\2<redacted>"
-
-# A temporary credential's username, before the slash of the action asked for (/temp-creds/list names none). Not in
-# the list either: no link, and it opens nothing by itself.
-_TEMP_CREDENTIAL = "(/temp-creds/)%s(/)"
-_TEMP_CREDENTIAL_MASKED = r"\1<redacted>\2"
-
-# The name of a group of permissions, the last part of the address that takes it from an account.
-_PERMISSION_GROUP = "(/permissions/users/%s/revoke/)%s"
-_PERMISSION_GROUP_MASKED = r"\1<redacted>"
+# The words an address of a temporary credential may hold: every other part of it is the credential's username
+# (/temp-creds/list names none). Not in the list above: no link, and it opens nothing by itself.
+_TEMP_CREDENTIAL_WORDS = re.compile("(?i)|temp-creds|list|password|deactivate|delete|terminate-sessions")
 
 # An address of compliance access: only the words of its route are written, none of them with a digit in it, so an id
 # of any kind is masked wherever it stands, that of a route added later too.
-_COMPLIANCE = "/compliance/"
-_ROUTE_WORD_RE = re.compile(r"[a-z-]*")
+_COMPLIANCE_WORDS = re.compile(r"[a-z-]*")
 
 
-def _compliance_masked(found) -> str:
-    return "/".join(part if _ROUTE_WORD_RE.fullmatch(part) else "<redacted>" for part in found.group(0).split("/"))
+def _all_but(words):
+    """What masks every part of an address that is none of ``words``."""
+    def masked(found) -> str:
+        return "/".join(part if words.fullmatch(part) else "<redacted>" for part in found.group(0).split("/"))
+    return masked
 
 
-def _anchored(prefix, follow):
-    tail = "(" + re.escape(follow) + ")" if follow else "()"
-    return re.compile("^(" + re.escape(prefix) + ")" + _SEGMENT + tail)
+def _written(address: str) -> str:
+    """The pattern of ``address`` with each of its slashes once or more."""
+    return re.escape(address).replace("/", "/+")
 
 
-def _anywhere(prefix, follow):
-    tail = "(" + re.escape(follow) + ")" if follow else "()"
-    # No boundary check before the prefix, on purpose: a full URL ("https://host/p/<token>") must be
-    # caught too. The cost is that an unrelated path containing, say, "/p/" loses one segment, which
-    # only ever hides text, never reveals it.
-    return re.compile("(" + re.escape(prefix) + ")" + _SEGMENT + tail)
+def _subs(start: str, part: str, rest: str, end: str) -> list:
+    """Every address above and what it is written as, in the order they are looked for. ``start``: where an address may
+    begin; ``part``: one part of it; ``rest``: all that is left of it; ``end``: where a part ends."""
+    kept = f"(?!(?:{_ID}|{'|'.join(map(re.escape, ROUTE_WORDS))}|<redacted>){end})"
+    found = [
+        *((f"({_written(prefix)}){part}({_written(follow or '')})", r"\1<redacted>\2")
+          for prefix, follow in SECRET_PATH_ROUTES),
+        # A profile photo's address: the person and the version, both masked (see above). Not in the list, whose
+        # entries each mask one part of a link somebody can be sent.
+        (f"({_written('/people/')}){part}({_written('/photo/')}){part}", r"\1<redacted>\2<redacted>"),
+        *((f"({_written(prefix)}){kept}{part}", r"\1<redacted>") for prefix in _MAY_HOLD_AN_ID),
+        (_written("/temp-creds/") + rest, _all_but(_TEMP_CREDENTIAL_WORDS)),
+        # The name of a group of permissions, the last part of the address that takes it from an account.
+        (f"({_written('/permissions/users/')}{part}{_written('/revoke/')}){rest}", r"\1<redacted>"),
+        (_written("/compliance/") + rest, _all_but(_COMPLIANCE_WORDS)),
+    ]
+    return [(re.compile("(?is)" + start + pattern), masked) for pattern, masked in found]
 
 
-# Secrets that ride the URL PATH. Anchored at the start so only the leading segment is masked.
-LOG_PATH_SECRET_SUBS = [(_anchored(p, f), r"\1<redacted>\2") for p, f in SECRET_PATH_ROUTES]
-LOG_PATH_SECRET_SUBS.append((re.compile("^" + _PHOTO_ADDRESS), _PHOTO_MASKED))
-LOG_PATH_SECRET_SUBS.append((re.compile("^" + _TEMP_CREDENTIAL % "[^/]+"), _TEMP_CREDENTIAL_MASKED))
-LOG_PATH_SECRET_SUBS.append((re.compile("^" + _PERMISSION_GROUP % ("[^/]+", "[^/]+")), _PERMISSION_GROUP_MASKED))
-LOG_PATH_SECRET_SUBS.append((re.compile("(?s)^" + _COMPLIANCE + ".*"), _compliance_masked))
+# In the path of a request. Anchored at the start, so only the leading part of a link's address is masked.
+LOG_PATH_SECRET_SUBS = _subs("^", "[^/]+", ".+", r"(?:/|\Z)")
 
-# The same routes found anywhere inside a formatted log line ("GET /p/<token> HTTP/1.1", "-> ...").
-_TEXT_SECRET_SUBS = [(_anywhere(p, f), r"\1<redacted>\2") for p, f in SECRET_PATH_ROUTES]
-_TEXT_SECRET_SUBS.append((re.compile(_PHOTO_ADDRESS), _PHOTO_MASKED))
-_TEXT_SECRET_SUBS.append((re.compile(_TEMP_CREDENTIAL % _SEGMENT), _TEMP_CREDENTIAL_MASKED))
-_TEXT_SECRET_SUBS.append((re.compile(_PERMISSION_GROUP % (_SEGMENT, _SEGMENT)), _PERMISSION_GROUP_MASKED))
-_TEXT_SECRET_SUBS.append((re.compile(_COMPLIANCE + r"[^\s?#\"]*"), _compliance_masked))
+# The same addresses found anywhere inside a formatted log line ("GET /p/<token> HTTP/1.1", "-> ..."), where a space or
+# a quote ends one too. No boundary check before the prefix, on purpose: a full URL ("https://host/p/<token>") must be
+# caught too. The cost is that an unrelated path containing, say, "/p/" loses one segment, which only ever hides text,
+# never reveals it. Begun at the first slash of a run alone, so a line of nothing but slashes is read once.
+_TEXT_SECRET_SUBS = _subs("(?<!/)", r"[^/\s?#\"']+", r"[^\s?#\"]+", r"(?:[/\s?#\"']|\Z)")
 
 # Secrets that ride the QUERY: the /?invite=<token> and /?reset=<token> landing links (the token rides
 # the query on the initial page load, before the client strips it from the address bar), and any

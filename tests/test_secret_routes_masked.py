@@ -268,6 +268,73 @@ def test_the_list_of_ones_own_temporary_credentials_is_written_whole():
         assert redact_access_path(path) == path and path in redact_secret_urls_in_text(f'"GET {path} HTTP/1.1" 200')
 
 
+ODD_FORMS = (
+    "//invites/{}", "/Invites/{}", "/invites//{}/accept", "//l/{}", "/P/{}", "/l/a%20{}",
+    "/note-links/{}", "/note-links/{}/", "/note-links/{}/Redeem", "/note-links//{}/redeem", "/public-links/{}",
+    "/public-links/{}/downloads/x", "/receivers/{}", "/receivers/{}/upload", "/shares/{}", "/Shares/{}/claim",
+    "/people/{}", "/people/{}/card", "//people/x1//photo//{}", "/temp-creds/{}", "/temp-creds/{}/",
+    "/Temp-Creds/{}/password", "/temp-creds/a%2F{}/password", "/temp-creds/x1/{}/y",
+    "//permissions/users/x1/revoke/{}", "/Permissions/users/x1/revoke/{}", "/permissions/users/x1/revoke//{}",
+    "/permissions/users/x1/revoke/a%2F{}", "//compliance/cases/{}", "/Compliance/cases//{}/tree",
+)
+
+
+@pytest.mark.parametrize("form", ODD_FORMS)
+def test_an_address_in_a_form_no_route_answers_is_masked_too(form):
+    """A link pasted with a second slash, or opened by the wrong method, still holds its token: these went into the
+    lines as they were sent. Mutations: one slash alone looked for; the letter case kept; what stands where a token may
+    masked only with the route's words after it; the first part alone of a username or a group's name: caught."""
+    import logging
+    from urllib.parse import unquote
+
+    from app.core.log_redaction import AccessLogRedactFilter, access_target
+    sent = form.format(TOKEN)
+    lines = [access_target(unquote(sent)), redact_secret_urls_in_text(f'"GET {sent} HTTP/1.1" 404 Not Found'),
+             redact_secret_urls_in_text(f"GET {sent} -> 404 (3 ms)")]
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("10.0.0.9:5", "GET", sent, "1.1", 404), None)
+    assert AccessLogRedactFilter().filter(record) is True
+    for line in (*lines, record.getMessage()):
+        assert TOKEN not in line and "<redacted>" in line, line
+    assert access_target(lines[0]) == lines[0], "a masked address stays as it is"
+
+
+def test_the_words_of_every_route_and_the_ids_beside_a_link_stay_in_the_line():
+    """An operator still reads which route was asked, and of which link. A new route whose own word stands where a token
+    may is found here: it goes into ROUTE_WORDS (app/core/log_redaction.py). Under the prefixes that are a link's
+    alone, whatever stands there is masked, a word too."""
+    from app.core.log_redaction import _MAY_HOLD_AN_ID, ROUTE_WORDS, SECRET_PATH_ROUTES
+    row = "6f1c2f0e-8a53-4f0e-9a51-0c1d2e3f4a5b"
+    links_alone = tuple(prefix for prefix, follow in SECRET_PATH_ROUTES if not follow)
+    served = set(_served_paths(api.app.routes))
+    for path in sorted(p for p in served if not p.startswith(links_alone)):
+        sample = re.sub(r"\{[^}]+\}", row, path)
+        for line in (redact_log_path(sample), redact_secret_urls_in_text(sample)):
+            left = line.split("/")
+            assert [w for w in path.split("/") if "{" not in w] == [
+                w for w, was in zip(left, path.split("/")) if "{" not in was], (path, line)
+    for path in ("/public-links/{}/revoke", "/note-links/{}/token-copy", "/receivers/{}/pause", "/shares/{}/extend",
+                 "/people/{}/card"):
+        assert redact_access_path(path.format(row)) == path.format(row), path
+    for word in ROUTE_WORDS:
+        assert any(prefix + word in path for prefix in _MAY_HOLD_AN_ID for path in served), f"no route has {word}"
+    # The words beside a credential's username stay in whatever letter case they were sent.
+    assert redact_access_path("/Temp-Creds/ada/Password") == "/Temp-Creds/<redacted>/Password"
+    # A name made of an id's letters alone is no id. Mutation: an id without a digit in it: caught.
+    assert redact_access_path("/people/ada") == "/people/<redacted>"
+
+
+def test_a_long_line_of_slashes_costs_no_more_than_its_length():
+    """A client chooses the address, and a log read back is masked line by line. Mutation: a run of slashes looked at
+    from each of its slashes on (minutes): caught."""
+    import time
+    began = time.process_time()
+    for sent in ("/" * 60_000, "/shares/a" * 6_000, "/temp-creds" * 5_000):
+        redact_log_path(sent)
+        redact_secret_urls_in_text(f'"GET {sent} HTTP/1.1" 404')
+    assert time.process_time() - began < 5
+
+
 def test_the_upload_pages_own_request_is_an_upload_link_request():
     assert channel_for_path(f"/receivers/{TOKEN}/page") == "upload_link"
     assert channel_for_path("/receivers/7d1e2a/token-copy") == "web"
