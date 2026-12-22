@@ -683,7 +683,8 @@ docker exec vault python -m app.core.host_operator limits --username ada
   vaults and files went, their size, and how many of the vaults' directories could not be removed from the
   disk (`dirs_left`; the vault removes them at a later pass of its timed deletions, an hour after the deletion,
   unless a legal hold keeps them). It is refused while a legal hold or an open compliance case covers the person
-  or one of their vaults, and for the last administrator.
+  or one of their vaults, and for the last administrator. A refusal for a legal hold names each of their vaults
+  it keeps (by its id when it has no name), the cases, and until when.
 - `set-limits` gives one person limits of their own: `--storage-gb` (how much they may allocate to vaults;
   with the setting `storage_counts_stored_bytes` on, also how much the vaults they own may store, so a limit
   lowered below what they allocated stops new uploads into them, and their main vault and their upload links'

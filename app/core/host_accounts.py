@@ -876,12 +876,13 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
     # The person's turn at the vaults they own, as the administrators' deletion takes it: none is made meanwhile.
     account_limits.take_vault_turn(db, user_id)
     owned = [vid for (vid,) in db.query(Vault.id).filter(Vault.owner_id == user.id).order_by(Vault.id).all()]
-    for vault_id in owned:
-        keeping = hold_refusals.vault_keeping(db, vault_id)
-        if keeping is not None:
+    # Every vault of theirs a hold keeps, not the first alone: the answer names each, and each is recorded.
+    held = hold_refusals.owned_vaults_keeping(db, owned)
+    if held:
+        for vault_id, _label, keeping in held:
             refused_under_a_hold(hold_refusals.VAULT, keeping, vault_id=vault_id)
-            raise Refused(hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
-                          + NOTHING_DELETED, why=HELD, **suspend_instead(db, user))
+        raise Refused(hold_refusals.owned_vaults_text(held, name) + NOTHING_DELETED, why=HELD,
+                      **suspend_instead(db, user))
     in_the_way = case_refusal(db, user, owned)
     if in_the_way is not None:
         db.rollback()
@@ -922,7 +923,7 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
     except Exception as exc:
         db.rollback()
         if hold_refusals.is_trigger_refusal(exc):
-            raise Refused(_held_meanwhile(db, owned, by, record=record_refusals) + NOTHING_DELETED, why=HELD,
+            raise Refused(_held_meanwhile(db, name, owned, by, record=record_refusals) + NOTHING_DELETED, why=HELD,
                           **suspend_instead(db, user))
         raise
     # The directories once the rows are gone, never before (as a vault's own deletion removes it). What could not be
@@ -944,26 +945,20 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
 HELD_MEANWHILE = "A legal hold was placed on a vault of this person's while it was being deleted."
 
 
-def _held_meanwhile(db, owned, by=HOST, *, record: bool = True) -> str:
-    """The database refused to delete a vault (the vaults trigger: a hold placed after the checks above): the
-    refusal recorded under the case that holds the vault as ``by``'s (unless ``record`` is false), as a vault's own
-    deletion records it (app/api/api_server.py delete_vault), and its sentence. Never raises."""
+def _held_meanwhile(db, name, owned, by=HOST, *, record: bool = True) -> str:
+    """The database refused to delete a vault of ``name``'s (the vaults trigger: a hold placed after the checks above):
+    the refusal recorded under each case that holds one as ``by``'s (unless ``record`` is false), as a vault's own
+    deletion records it (app/api/api_server.py delete_vault), and the sentence the checks above give. Never raises."""
     from app.core import hold_refusals
-    held, keeping = None, None
     try:
-        for vault_id in owned:
-            keeping = hold_refusals.vault_keeping(db, vault_id)
-            if keeping is not None:
-                held = vault_id
-                break
+        held = hold_refusals.owned_vaults_keeping(db, owned)
     except Exception:  # noqa: BLE001 -- the refusal stands without naming its case
         db.rollback()
-        keeping = None
+        held = []
     if record:
-        hold_refusals.record(db, by, hold_refusals.VAULT, keeping or hold_refusals.Keeping(), vault_id=held)
-    if keeping is None:
-        return HELD_MEANWHILE
-    return hold_refusals.vault_text(keeping).replace(" Your administrator can tell you more.", "")
+        for vault_id, _label, keeping in held or [(None, None, hold_refusals.Keeping())]:
+            hold_refusals.record(db, by, hold_refusals.VAULT, keeping, vault_id=vault_id)
+    return hold_refusals.owned_vaults_text(held, name) if held else HELD_MEANWHILE
 
 
 # --------------------------------------------------------------------------- the counts of status

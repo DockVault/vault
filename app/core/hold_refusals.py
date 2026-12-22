@@ -195,6 +195,17 @@ def owned_vault_keeping(db, vault_ids, now: Optional[datetime] = None) -> Option
     return None
 
 
+def owned_vaults_keeping(db, vault_ids, now: Optional[datetime] = None) -> list:
+    """Every one of ``vault_ids`` (a person's vaults, in their order) that something keeps, as (its id, its name, what
+    keeps it): the name as the database holds it, a zero-knowledge vault's label, None when it has none (its real name
+    is sealed in the browser)."""
+    from app.core.models import Vault
+    kept = [(vault_id, vault_keeping(db, vault_id, now)) for vault_id in vault_ids]
+    kept = [(vault_id, keeping) for vault_id, keeping in kept if keeping is not None]
+    names = dict(db.query(Vault.id, Vault.name).filter(Vault.id.in_([v for v, _k in kept])).all()) if kept else {}
+    return [(vault_id, names.get(vault_id) or None, keeping) for vault_id, keeping in kept]
+
+
 def custodian_keeping(db, user_id, now: Optional[datetime] = None) -> Optional[Keeping]:
     """What keeps the account ``user_id``, or None: a case about the person (its custodian) with a hold that stands,
     or a released hold whose purge time has not come on a vault whose kept rows still wait for their purge (with
@@ -273,6 +284,10 @@ def _cases_text(cases) -> str:
     return "cases " + ", ".join(numbers[:-1]) + " and " + numbers[-1]
 
 
+def _cases_end(cases) -> str:
+    return _cases_text(cases) + (" end" if len([n for _cid, n in cases if n]) > 1 else " ends")
+
+
 def _until(keeping: Keeping, *, dated: bool = True) -> str:
     """Until when what a released hold kept waits: until its purge, after the purge's date when it is known and
     ``dated``."""
@@ -286,7 +301,7 @@ MESSAGES_POINT = ("Messages under a legal hold point at files in this vault: it 
 
 def vault_text(keeping: Keeping) -> str:
     if keeping.standing:
-        return (f"This vault is under a legal hold until {_cases_text(keeping.standing)} ends: it cannot be deleted "
+        return (f"This vault is under a legal hold until {_cases_end(keeping.standing)}: it cannot be deleted "
                 "while it is. Your administrator can tell you more.")
     if keeping.messages_point:
         return MESSAGES_POINT
@@ -298,7 +313,7 @@ def key_versions_text(keeping: Keeping, *, name_cases: bool = True) -> str:
     """``name_cases`` False for a manager who is neither the vault's owner nor an administrator: a vault's members
     are told that it is held, never by which case (app/core/owner_access.py)."""
     if keeping.standing:
-        hold = f"a legal hold until {_cases_text(keeping.standing)} ends" if name_cases else "a legal hold"
+        hold = f"a legal hold until {_cases_end(keeping.standing)}" if name_cases else "a legal hold"
         return (f"This vault is under {hold}: its older key versions are kept while it is, so what the hold keeps "
                 "can still be opened.")
     if keeping.messages_point:
@@ -322,19 +337,38 @@ def account_text(keeping: Keeping, *, named: bool = True) -> str:
             f"or names that wait for their purge: the account cannot be deleted {_until(keeping, dated=named)}.")
 
 
-def owned_vault_text(keeping: Keeping, name: str, *, named: bool = True) -> str:
+def owned_vault_text(keeping: Keeping, name: str, *, named: bool = True, vault: Optional[str] = None) -> str:
     """Why the account of ``name`` cannot be deleted when ``keeping`` keeps a vault they own: neither can the vault.
-    The cases and the date of a released hold's purge as account_text says them (``named``)."""
+    The cases and the date of a released hold's purge as account_text says them (``named``). ``vault`` says which of
+    their vaults it is, for the server's operator (owned_vaults_text), who is told all that keeps it, one sentence
+    each, the cases whose messages point at its files among them; without it, the first reason alone."""
     standing = keeping.standing if named else []
     waiting = keeping.waiting if named else []
+    pointing = [c for c in keeping.by_messages if c not in keeping.standing]
+    owned = f"vault {name} owns" + (f" ({vault})" if vault is not None else "")
+    said = []
     if keeping.standing:
-        return (f"A vault {name} owns is under a legal hold until {_cases_text(standing)} ends: neither the vault "
-                "nor the account can be deleted while it is.")
-    if keeping.messages_point:
-        return (f"Messages under a legal hold point at files in a vault {name} owns: neither the vault nor the account "
-                "can be deleted while the hold keeps them.")
-    return (f"A vault {name} owns keeps files, folders or names a legal hold of {_cases_text(waiting)} kept, "
-            f"{_until(keeping, dated=named)}: neither the vault nor the account can be deleted until then.")
+        said.append(f"A {owned} is under a legal hold until {_cases_end(standing)}: neither the vault nor the "
+                    "account can be deleted while it is.")
+    if keeping.messages_point and (pointing or not said):
+        of_case = f" of {_cases_text(pointing)}" if vault is not None else ""
+        said.append(f"Messages under a legal hold{of_case} point at files in a {owned}: neither the vault nor the "
+                    "account can be deleted while the hold keeps them.")
+    if keeping.waiting or not said:
+        said.append(f"A {owned} keeps files, folders or names a legal hold of {_cases_text(waiting)} kept, "
+                    f"{_until(keeping, dated=named)}: neither the vault nor the account can be deleted until then.")
+    return " ".join(said) if vault is not None else said[0]
+
+
+def owned_vaults_text(held, name: str) -> str:
+    """Why the account of ``name`` cannot be deleted, for the server's operator on the host: what keeps each vault of
+    ``held`` (owned_vaults_keeping), the vault named, or its id given when it has no name, with every case and until
+    when. The cases are named: ``named`` is for an administrator, who may be one a case concerns (cases.may_see). The
+    operator has no account here a case could concern, and reads the numbers from the host's own list of the cases
+    (app/core/host_compliance.py)."""
+    return " ".join(
+        owned_vault_text(keeping, name, vault=f'"{label}"' if label else f"without a name, its id is {vault_id}")
+        for vault_id, label, keeping in held)
 
 
 # --------------------------------------------------------------------------- recording it
