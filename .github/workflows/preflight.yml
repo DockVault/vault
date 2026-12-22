@@ -81,8 +81,9 @@ jobs:
         # exactly that way, and it blocked the dependency PRs that would have refreshed the lock.
         #
         # Freshness is covered where it belongs and can actually fail closed: pip-audit below fails
-        # the build on a vulnerable pin, Dependabot proposes the direct upgrades, and the advisory
-        # step after this one reports drift without blocking anyone.
+        # the build on a vulnerable pin and, with --strict, on one it could not look up, Dependabot
+        # proposes the direct upgrades, and the advisory step after this one reports drift without
+        # blocking anyone.
         run: |
           set -euo pipefail
           cp requirements.lock "$RUNNER_TEMP/requirements.lock.checked"
@@ -96,6 +97,7 @@ jobs:
           python -m pip install --force-reinstall --require-hashes -r requirements.lock
           python -m pip check
           python -m pip_audit \
+            --strict \
             --require-hashes \
             --disable-pip \
             -r requirements.lock

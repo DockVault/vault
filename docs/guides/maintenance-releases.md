@@ -233,10 +233,12 @@ it logs in to the registry, and refuses to publish unless:
 - the upgrade matrix declares this release and every release tagged before it;
 - the release's `requirements.lock` passed a dependency audit in the last 24 hours. Before you tag, make one in
   the checkout the gate runs in: `python .github/scripts/dependency_audit.py`, with `tests/requirements-test.lock`
-  installed. It runs pip-audit and writes the lock file's hash and the time to `.dependency-audit.json`, which the gate
-  reads. The release run makes its own in its first job, before any test starts. An advisory the audit reports is
-  fixed by moving the pin before anything is tagged: a tag that is pushed cannot be moved, and its run fails. When
-  this gate is run again more than 24 hours later, it needs a new audit
+  installed. It runs pip-audit and writes what it asked, when, the lock file's hash and the result to
+  `.dependency-audit.json`, which the gate reads. It passes only when every pinned package was looked up and has no
+  advisory, and when the same question about an old release of Jinja2 does find that one's advisories: a database that
+  answers nothing is no pass. The release run makes its own in its first job, before any test starts. An advisory the
+  audit reports is fixed by moving the pin before anything is tagged: a tag that is pushed cannot be moved, and its
+  run fails. When this gate is run again more than 24 hours later, it needs a new audit
   ([When a release run fails](#when-a-release-run-fails));
 - no GitHub Release exists yet for the tag (see [When a release run fails](#when-a-release-run-fails)).
 
