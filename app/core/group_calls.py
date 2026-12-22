@@ -49,13 +49,15 @@ from app.core import call_list
 from app.core import calls
 from app.core import chat
 from app.core import chat_settings as cs
+from app.core import media_server
 
 AUDIO = calls.AUDIO
 VIDEO = calls.VIDEO
 ACTIVE = "active"
 ENDED = "ended"
 
-# The most people in one group call: each browser sends its sound and picture once per other person.
+# The most people in one group call between the browsers: each sends its sound and picture once per other person. One
+# that goes through a media server holds more (most).
 MAX_PEOPLE = 6
 # A tab says it is there every ALIVE_SECONDS; silent this long, its place has left. As long as in a call between two: a
 # tab that lost its connection tries as long to come back.
@@ -123,11 +125,13 @@ def _since():
 
 GROUP_CALLS_OFF = "Group calls are turned off on this vault."
 NOT_HERE = "Group calls are not offered on this deployment."
-FULL = f"This call is full: at most {MAX_PEOPLE} people can be in it at once."
+FULL_AT = "This call is full: at most {} people can be in it at once."
+FULL = FULL_AT.format(MAX_PEOPLE)
 NOT_FOUND = calls.NOT_FOUND
 BUSY_TWO = "You are in a call already, maybe in another window. Hang up there first."
 BUSY_GROUP = "You are in another group call. Leave it first."
 ENDED_TEXT = "This call has ended."
+NOT_THROUGH_SERVER = "This call goes between the browsers."
 # The event of the line an ended call leaves in its conversation (chat._system).
 LINE_EVENT = "group_call"
 NOT_IN_CALL = "You are not in this call."
@@ -396,7 +400,7 @@ def going_on(db, conversation_id):
         return None
     places = [(r[0], r[1]) for r in db.query(P.user_id, P.device).filter(P.call_id == call.id, P.left_at.is_(None))]
     copy = SimpleNamespace(id=call.id, conversation_id=call.conversation_id, kind=call.kind, state=ENDED,
-                           created_at=call.created_at, ended_at=None)
+                           created_at=call.created_at, ended_at=None, room=call.room)
     return copy, places, told(db, conversation_id)
 
 
@@ -465,8 +469,15 @@ def _current(db, conversation_id):
 
 
 def _path_of_new_call() -> str:
-    """Which way a call that starts now goes: between the browsers (a mesh). There is no media server yet."""
-    return call_list.MESH
+    """Which way a call that starts now goes: through the media server when this deployment runs one and it answers,
+    else between the browsers (a mesh). Asked before any lock is taken: the answer may take a second."""
+    at = media_server.server()
+    return call_list.SERVER if at is not None and media_server.healthy_now(at) else call_list.MESH
+
+
+def most(call) -> int:
+    """The most people in ``call`` at once."""
+    return cs.value(cs.CALL_SERVER_PEOPLE) if call.path == call_list.SERVER else MAX_PEOPLE
 
 
 def _take_place(db, me, call, device, now, key=None) -> tuple:
@@ -494,8 +505,8 @@ def _take_place(db, me, call, device, now, key=None) -> tuple:
         if place.key_name != name:              # the same key again: a join whose answer was lost, and no change
             call_list.place_key(place, key, name, now)
         return (old if old != device else None), gone
-    if len(places) >= MAX_PEOPLE:
-        raise chat.ChatError(409, FULL)
+    if len(places) >= most(call):
+        raise chat.ChatError(409, FULL_AT.format(most(call)))
     place = P(id=uuid.uuid4(), call_id=call.id, user_id=me.id, device=device, joined_at=now, seen_at=now)
     if name is not None:
         place.shown = me.username[:call_list.SHOWN]
@@ -518,6 +529,7 @@ def start(db, me, conversation_id, kind: str, device: str, media=None, key=None)
     if kind == VIDEO and not cs.value(cs.CALL_VIDEO):
         raise chat.ChatError(403, "Video calls are turned off on this vault. You can make an audio call.")
     conv = _conversation(db, me, conversation_id)
+    path = _path_of_new_call() if version is not None else None
     calls._my_turn(db, me.id)
     chat._lock(db, conv.id)
     _conversation(db, me, conv.id)          # again, under the lock a removal takes too
@@ -545,8 +557,9 @@ def start(db, me, conversation_id, kind: str, device: str, media=None, key=None)
     if call is None:
         call = ChatGroupCall(id=uuid.uuid4(), conversation_id=conv.id, started_by=me.id, kind=kind, state=ACTIVE,
                              created_at=now, media=version)
-        if version is not None:
-            call.path = _path_of_new_call()
+        call.path = path
+        if path == call_list.SERVER:
+            call.room = media_server.new_room()
         db.add(call)
         db.flush()
         created = True
@@ -903,7 +916,7 @@ def carry(db, me, call_id, device: str, data) -> Carried:
         return (_begin_check(db, call, mine, present, now, message.get("after")) if begin
                 else _check(call, mine, present, message))
     if call.path != call_list.SERVER:
-        raise chat.ChatError(409, "This call goes between the browsers.")
+        raise chat.ChatError(409, NOT_THROUGH_SERVER)
     if kind == "pair":
         return _pair(db, call, mine, present, message, now)
     if kind == "secrets":
@@ -986,6 +999,63 @@ def fall_back(db, call_id, now=None) -> Optional[Carried]:
                                              since=_since()))
 
 
+# --------------------------------------------------------------------------- through the media server
+
+class Passage(NamedTuple):
+    """What the media server is told of one place in a call: never who it is."""
+    room: str                        # the room's name there, random
+    name: str                        # the name of the tab's key
+    sources: list                    # what it may send
+    people: int                      # the most in the room
+
+
+def passage(db, me, call_id, device: str) -> Passage:
+    """The place of ``me``'s tab in a call that goes through the media server, else ChatError. Read only."""
+    require(me)
+    device = calls._device(device)
+    call = _encrypted(db, me, call_id)
+    mine = _from(_keyed(_present(db, call, datetime.utcnow())), me, device)
+    if call.path != call_list.SERVER or not call.room:
+        raise chat.ChatError(409, NOT_THROUGH_SERVER)
+    # One more than the call holds: a person who moves to another window is there twice for a moment.
+    return Passage(call.room, mine.key_name, media_server.sources_allowed(
+        camera=bool(cs.value(cs.CALL_VIDEO)), screen=bool(cs.value(cs.CALL_SCREEN))), most(call) + 1)
+
+
+def path_of(db, call_id) -> Optional[str]:
+    """Which way the call goes now."""
+    from app.core.models import ChatGroupCall
+    return db.query(ChatGroupCall.path).filter(ChatGroupCall.id == calls._uuid(call_id)).scalar()
+
+
+def rooms_there(db) -> list:
+    """The calls that may have a room at the media server: going on, or over and not yet closed there."""
+    from app.core.models import ChatGroupCall
+    return [str(r[0]) for r in db.query(ChatGroupCall.id).filter(ChatGroupCall.room.isnot(None)).all()]
+
+
+def room_of(db, call_id) -> Optional[str]:
+    """The name of the call's room at the media server, or None."""
+    from app.core.models import ChatGroupCall
+    return db.query(ChatGroupCall.room).filter(ChatGroupCall.id == calls._uuid(call_id)).scalar()
+
+
+def names_there(db, call_id) -> Optional[set]:
+    """The names that belong in the call's room at the media server now; None when the room is to be closed: the call
+    is over or gone, or goes between the browsers."""
+    from app.core.models import ChatGroupCall
+    call = db.get(ChatGroupCall, calls._uuid(call_id))
+    if call is None or call.state != ACTIVE or call.path != call_list.SERVER:
+        return None
+    return {p.key_name for p in _keyed(_present(db, call, datetime.utcnow()))}
+
+
+def room_closed(db, call_id, room: str) -> None:
+    """The room is closed at the media server: its name is not kept."""
+    from app.core.models import ChatGroupCall as C
+    db.query(C).filter(C.id == calls._uuid(call_id), C.room == room).update({C.room: None}, synchronize_session=False)
+
+
 def _sharer(places):
     """The place showing its screen among ``places`` (those that count now), or None; none while showing a screen is
     turned off."""
@@ -1065,7 +1135,7 @@ def call_dict(db, call, me_id=None, now=None) -> dict:
         "created_at": chat._iso(call.created_at),
         "ended_at": chat._iso(call.ended_at),
         "people": people,
-        "max_people": MAX_PEOPLE,
+        "max_people": most(call),
         "you_in": inside,
         "sharing": str(shown.user_id) if shown is not None else NOBODY,
         "alive_seconds": ALIVE_SECONDS,

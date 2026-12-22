@@ -1,0 +1,191 @@
+"""What passes between a browser and the media server's signalling, which goes through this server.
+
+A browser in a group call never talks to the media server's control port itself, and never holds a ticket for it: this
+server checks its session and its place in the call, opens the connection for it (app/core/media_server.py) and passes
+the messages on. Only sound and pictures go straight to the media server, encrypted by the browsers.
+
+It is not a pipe. LiveKit's messages are protobuf envelopes with exactly one field, whose number says what the message
+is. That number is read here, never the content (but for one mark, below), and only what the page needs goes through:
+
+- Towards the media server (``UP``): the two descriptions of a connection, addresses, a new track, mute, which tracks to
+  receive and how large, leave, the state after a reconnect, and the pulse. Not: names and metadata, who may receive
+  this person, data tracks and stored data, track details, and "simulate", with which a page could make the server drop
+  or slow it.
+- A new track must carry the mark that its frames are encrypted, or the passage closes: a page that would send plain
+  sound is wrong, whatever made it so.
+- Back to the page (``DOWN``): all it sends but a renewed ticket and a move to another room, which holds one.
+- A kind that is not known, either way, is dropped and counted by its number. The media server and the page's library
+  are pinned together, so that happens only with a media server elsewhere of another version.
+
+Each message has a largest size (``largest``) and the browser a pace (``Pace``). Nothing is kept: a message is passed on
+before the next is read, so a side that does not take its messages stops the other.
+"""
+from __future__ import annotations
+
+from typing import Iterator, NamedTuple, Optional, Tuple
+
+KiB = 1024
+
+# The largest message on the passage. A call of 50 describes every voice and picture in one message.
+LARGE = 256 * KiB
+SMALL = 16 * KiB
+
+OFFER, ANSWER, TRICKLE, ADD_TRACK, MUTE, SUBSCRIPTION, TRACK_SETTING, LEAVE = 1, 2, 3, 4, 5, 6, 7, 8
+SYNC_STATE, PING, PING_REQ = 12, 14, 16
+# Towards the media server: LiveKit's SignalRequest.
+UP = frozenset({OFFER, ANSWER, TRICKLE, ADD_TRACK, MUTE, SUBSCRIPTION, TRACK_SETTING, LEAVE, SYNC_STATE, PING,
+                PING_REQ})
+_LARGE_UP = frozenset({OFFER, ANSWER, SYNC_STATE})
+# Known and not passed on: old picture layers, who may receive this person, simulate, name and metadata, details of a
+# sound and of a picture track, a data track and its end, subscriptions to data tracks, storing and reading data.
+UP_DROPPED = frozenset({10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23})
+
+# Back to the page: LiveKit's SignalResponse, but a renewed ticket and a move to another room.
+DOWN_DROPPED = frozenset({16, 24})
+DOWN = frozenset(range(1, 33)) - {7} - DOWN_DROPPED
+
+# AddTrackRequest.encryption: its number, and the values that say the frames are encrypted (GCM, CUSTOM).
+_ENCRYPTION = 14
+_ENCRYPTED = frozenset({1, 2})
+
+# What a browser may send: so many messages at once, then so many a second.
+BURST = 100
+PER_SECOND = 20
+
+PASS, DROP, CLOSE = "pass", "drop", "close"
+
+
+class Verdict(NamedTuple):
+    what: str                    # PASS, DROP or CLOSE
+    kind: Optional[int] = None   # the message's number, for the count of what was dropped
+
+
+class Unreadable(ValueError):
+    """The bytes are not the fields of one protobuf message."""
+
+
+def _varint(data: bytes, at: int) -> Tuple[int, int]:
+    value = shift = 0
+    while at < len(data) and shift < 70:
+        byte = data[at]
+        value |= (byte & 0x7F) << shift
+        at, shift = at + 1, shift + 7
+        if byte < 0x80:
+            return value, at
+    raise Unreadable("varint")
+
+
+def fields(data: bytes) -> Iterator[Tuple[int, object]]:
+    """The fields at the top of a protobuf message, as (number, value): a whole number, or a view of the bytes."""
+    view, at = memoryview(data), 0
+    while at < len(data):
+        tag, at = _varint(data, at)
+        number, wire = tag >> 3, tag & 7
+        if number < 1:
+            raise Unreadable("field number")
+        if wire == 0:
+            value, at = _varint(data, at)
+        elif wire == 2:
+            size, at = _varint(data, at)
+            if size > len(data) - at:
+                raise Unreadable("length")
+            value, at = view[at:at + size], at + size
+        elif wire in (1, 5):
+            size = 8 if wire == 1 else 4
+            if size > len(data) - at:
+                raise Unreadable("length")
+            value, at = view[at:at + size], at + size
+        else:
+            raise Unreadable("wire type")
+        yield number, value
+
+
+def _one(data) -> Optional[Tuple[int, object]]:
+    """The one field of an envelope, or None when there is none, more than one, or it cannot be read."""
+    if not data:
+        return None
+    try:
+        found = list(fields(data))
+    except Unreadable:
+        return None
+    return found[0] if len(found) == 1 else None
+
+
+def largest(kind: int) -> int:
+    """The largest message of this kind a browser may send."""
+    return LARGE if kind in _LARGE_UP else SMALL
+
+
+def _marked_encrypted(track) -> bool:
+    try:
+        marks = [value for number, value in fields(bytes(track)) if number == _ENCRYPTION]
+    except (Unreadable, TypeError):
+        return False
+    # The last one counts, as every protobuf reader takes it.
+    return bool(marks) and marks[-1] in _ENCRYPTED
+
+
+def up(data: Optional[bytes]) -> Verdict:
+    """What to do with a message from the browser (None: it was text)."""
+    one = _one(data) if data is not None and len(data) <= LARGE else None
+    if one is None:
+        return Verdict(CLOSE)
+    kind, value = one
+    if kind not in UP:
+        return Verdict(DROP, kind)
+    if len(data) > largest(kind) or (kind == ADD_TRACK and not _marked_encrypted(value)):
+        return Verdict(CLOSE, kind)
+    return Verdict(PASS, kind)
+
+
+def down(data) -> Verdict:
+    """What to do with a message from the media server. Never CLOSE: one it cannot read is dropped, for the call goes
+    on without it."""
+    one = _one(data) if isinstance(data, (bytes, bytearray)) else None
+    if one is None:
+        return Verdict(DROP)
+    return Verdict(PASS if one[0] in DOWN else DROP, one[0])
+
+
+class Pace:
+    """Whether a browser keeps to its pace: ``BURST`` messages at once, ``PER_SECOND`` more each second. Every message
+    counts, dropped ones too."""
+
+    def __init__(self, now: float, burst: int = BURST, per_second: float = PER_SECOND):
+        self.left, self.at, self.burst, self.per_second = float(burst), now, burst, per_second
+
+    def take(self, now: float) -> bool:
+        self.left = min(self.burst, self.left + max(0.0, now - self.at) * self.per_second)
+        self.at = now
+        if self.left < 1:
+            return False
+        self.left -= 1
+        return True
+
+
+# What a page's address may say to the media server: how it reconnects, and what its library can do. All else in it goes
+# nowhere; the name, the room and the ticket are this server's.
+_ASKED = {
+    "protocol": 4, "client_protocol": 4, "sdk": 16, "version": 16, "auto_subscribe": 5, "adaptive_stream": 5,
+    "reconnect": 5, "reconnect_reason": 4, "sid": 64, "capabilities": 64, "last_pong_timestamp": 20,
+}
+# The browsers LiveKit has special cases for: it is told the family and nothing else of the device.
+_FAMILIES = (("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
+
+
+def asked(query) -> dict:
+    """The part of a page's query that goes on to the media server."""
+    out = {}
+    for name, most in _ASKED.items():
+        value = query.get(name)
+        if value and len(value) <= most and all(c.isalnum() or c in "_-.,:" for c in value) and value.isascii():
+            out[name] = value
+    return out
+
+
+def browser_family(user_agent: Optional[str]) -> str:
+    """The family of a browser from its User-Agent, one of three words, or "Browser"."""
+    for mark, family in _FAMILIES:
+        if mark in (user_agent or ""):
+            return family
+    return "Browser"

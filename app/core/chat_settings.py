@@ -54,6 +54,7 @@ CALLS = "chat_calls_enabled"
 CALL_VIDEO = "chat_call_video"
 CALL_SCREEN = "chat_call_screen_share"
 CALL_RELAY_ONLY = "chat_call_relay_only"
+CALL_SERVER_PEOPLE = "chat_call_server_people"
 GROUP_CALLS = "chat_group_calls_enabled"
 
 REACH_DIRECTORY = "directory"
@@ -67,7 +68,7 @@ SOUND_SETS = ("motif", "chime", "bells", "piano")
 
 KEYS = (ENABLED, REACH, GROUPS, MAX_GROUP, ALLOW_EDIT, EDIT_WINDOW, ALLOW_DELETE_ALL, DELETE_WINDOW, TYPING,
         RECEIPTS, PRESENCE, MAX_LENGTH, ATTACHMENTS, MAX_FILES, RETENTION_DAYS, CALLS, CALL_VIDEO, CALL_SCREEN, CALL_RELAY_ONLY,
-        GROUP_CALLS, CALL_SOUNDS)
+        GROUP_CALLS, CALL_SERVER_PEOPLE, CALL_SOUNDS)
 
 
 def _spec(key, kind, default, label, help_, *, level=registry.ESSENTIAL, since=SINCE, **extra):
@@ -114,6 +115,10 @@ _spec(GROUP_CALLS, "bool", False, "Group calls (preview)",
       "once. Needs calls turned on. There is no media server: each person sends their sound and picture to every "
       "other person in the call, so a phone on mobile data, or any slow connection, may struggle as the call grows. "
       "Off until an administrator turns it on.")
+_spec(CALL_SERVER_PEOPLE, "int", 10, "Most people in a group call through the media server",
+      "Applies while the deployment runs a media server (CALL_MEDIA in .env). Every person more costs its host "
+      "network traffic and memory, so raise it with care when it runs beside the vault. Without a media server a "
+      "group call holds 6.", minimum=2, maximum=50, unit="people", level=registry.ADVANCED, since="0.42.0")
 _spec(CALL_SOUNDS, "enum", SOUND_SETS[0], "Sounds of calls",
       "What a call sounds like when it rings, loses its connection and has it back. Each person may pick another "
       "set, and hear them, under Your account.", choices=SOUND_SETS, level=registry.ADVANCED,

@@ -1,0 +1,345 @@
+"""The way from a page to the media server's signalling, over real sockets (app/api/media_passage_router.py): a server
+that answers as LiveKit does stands in for it. What the vault's list says is each test's own."""
+import asyncio
+import json
+import socket
+from contextlib import asynccontextmanager
+
+import jwt
+import pytest
+import uvicorn
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from app.api import media_passage_router as r
+from app.core import group_calls
+from app.core import media_server as ms
+from app.core import websocket_guard as guard
+from test_media_passage import SECRET, field
+
+pytestmark = pytest.mark.unit
+
+CALL = "11111111-2222-3333-4444-555555555555"
+OFFER = field(1, field(1, b"offer") + field(2, b"v=0"))
+CHROME = "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/151.0.0.0 Safari/537.36"
+
+
+class Media:
+    """The stand-in: who came with which ticket, what they sent, and what the vault asked."""
+
+    def __init__(self):
+        self.came, self.got, self.asked, self.sockets = [], [], [], {}
+        self.redirect = False
+        self.app = FastAPI()
+
+        @self.app.websocket("/rtc")
+        async def rtc(ws: WebSocket):
+            claims = jwt.decode(ws.headers["authorization"][7:], SECRET, algorithms=["HS256"])
+            self.came.append((claims, dict(ws.query_params), ws.headers.get("user-agent"), dict(ws.headers)))
+            await ws.accept()
+            self.sockets[claims["sub"]] = ws
+            try:
+                while True:
+                    self.got.append(await ws.receive_bytes())
+            except (WebSocketDisconnect, RuntimeError):
+                self.got.append("gone")
+
+        @self.app.post("/twirp/livekit.RoomService/{name}")
+        async def room(name: str, request: Request):
+            self.asked.append((name, await request.json()))
+            if self.redirect:
+                return RedirectResponse("http://127.0.0.1:9/", 302)
+            return JSONResponse({"participants": [{"identity": n} for n in self.sockets]} if "List" in name else {})
+
+        @self.app.get("/")
+        async def health():
+            return PlainTextResponse("OK")
+
+
+@asynccontextmanager
+async def serving(app, **options):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="critical", lifespan="off", **options))
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        while not server.started:
+            await asyncio.sleep(0.01)
+        try:
+            yield sock.getsockname()[1]
+        finally:
+            server.should_exit = True
+            await task
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """``run(test)``: runs ``await test(media, open_passage, state)`` with both servers up. ``state`` answers for the
+    vault: ``place(times asked)`` a Passage or a Refused to raise, ``names`` who is on the list."""
+    class State:
+        names = {"nameA", "nameB"}
+        counted = 0
+
+        def place(self, asked):
+            return None
+
+    state, watch = State(), r.Watch()
+    monkeypatch.setattr(r, "WATCH", watch)
+    monkeypatch.setattr(r, "_claims", lambda conn, token: {"sub": "u", "session_token": token, "exp": None})
+    asked = []
+
+    def place(claims, call_id, device, *, count):
+        asked.append(device)
+        state.counted += count
+        refused = state.place(len(asked))
+        if refused is not None:
+            raise refused
+        return group_calls.Passage("room1", device, ["microphone"], 7)
+    monkeypatch.setattr(r, "_place", place)
+    monkeypatch.setattr(r, "follow", lambda call_id, room=None: state.names)
+
+    def run(test):
+        async def main():
+            media = Media()
+            app = FastAPI()
+            app.include_router(r.router)
+            guarded = guard.WebSocketGuardMiddleware(app, allow_connect=lambda source: True, source=lambda scope: "x")
+            async with serving(media.app) as at, serving(guarded, **guard.server_options()) as port:
+                monkeypatch.setattr(ms, "server", lambda settings=None: ms.Server("127.0.0.1", at, "vault", SECRET))
+                watch.loop = asyncio.get_running_loop()
+
+                def open_passage(name="nameA", more=""):
+                    return connect(f"ws://127.0.0.1:{port}/chat/group-calls/{CALL}/media/rtc"
+                                   f"?access_token=sid.{name}&protocol=17&auto_subscribe=0{more}", proxy=None,
+                                   user_agent_header=CHROME, max_size=None)
+                async with asyncio.timeout(20):
+                    await test(media, open_passage, state)
+        asyncio.run(main())
+    run.watch = watch
+    return run
+
+
+async def until(true):
+    async with asyncio.timeout(5):
+        while not true():
+            await asyncio.sleep(0.01)
+
+
+async def closed_with(ws):
+    with pytest.raises(ConnectionClosed) as why:
+        async with asyncio.timeout(5):
+            while True:
+                await ws.recv()
+    return why.value.rcvd.code
+
+
+def test_messages_pass_both_ways_and_the_ticket_stays_here(world):
+    async def test(media, open_passage, state):
+        async with open_passage(more="&os=Windows&browser=Chrome&attributes=x&participant_sid=PA_1") as ws:
+            await ws.send(OFFER)
+            await ws.send(field(13, b"\x08\x01"))                                  # "simulate": dropped, and counted
+            large = field(1, b"x" * 100_000)
+            await ws.send(large)
+            await until(lambda: len(media.got) == 2)
+            assert media.got == [OFFER, large]
+            there = media.sockets["nameA"]
+            await there.send_bytes(field(16, b"a renewed ticket"))
+            await there.send_bytes(field(33, b"a kind of a later version"))
+            await there.send_bytes(field(2, b"answer"))
+            assert await ws.recv() == field(2, b"answer")
+        [(claims, query, agent, headers)] = media.came
+        assert claims["sub"] == "nameA" and claims["video"]["room"] == "room1"
+        assert query == {"protocol": "17", "auto_subscribe": "0"} and agent == "Chrome"
+        assert "sid." not in json.dumps(headers) and "cookie" not in headers and "Windows" not in json.dumps(headers)
+        assert media.asked == [("CreateRoom", media.asked[0][1])] and media.asked[0][1]["max_participants"] == 7
+        assert world.watch.dropped == {"up 13": 1, "down 16": 1, "down 33": 1}
+        await until(lambda: not world.watch.open)
+        await until(lambda: media.got[-1] == "gone")
+        assert state.counted == 1
+    world(test)
+
+
+@pytest.mark.parametrize("bad", ["text", field(4, field(1, b"cid")), field(1, b"x") + field(3, b"y"), b"\xff"])
+def test_what_no_page_of_ours_sends_ends_the_passage(world, bad):
+    async def test(media, open_passage, state):
+        async with open_passage() as ws:
+            await ws.send(bad)
+            assert await closed_with(ws) == r.CLOSE_REFUSED
+        await until(lambda: media.got == ["gone"])
+    world(test)
+
+
+def test_a_flood_ends_the_passage(world):
+    async def test(media, open_passage, state):
+        async with open_passage() as ws:
+            for _ in range(130):
+                await ws.send(field(14, 1))
+            assert await closed_with(ws) == r.CLOSE_REFUSED
+        await until(lambda: media.got and media.got[-1] == "gone")
+        assert 100 <= len(media.got) - 1 <= 125
+    world(test)
+
+
+@pytest.mark.parametrize("at_time", [1, 2])
+def test_nobody_without_a_place_gets_through(world, at_time):
+    """Refused before the media server hears of it; and by the second look, when the place went while it connected."""
+    async def test(media, open_passage, state):
+        state.place = lambda asked: r.Refused(409, "x") if asked >= at_time else None
+        with pytest.raises(InvalidStatus) as why:
+            async with open_passage():
+                pass
+        assert why.value.response.status_code == 403
+        assert len(media.came) == at_time - 1 and not world.watch.open
+        if at_time == 2:
+            await until(lambda: media.got == ["gone"])
+    world(test)
+
+
+def test_a_media_server_that_sends_elsewhere_or_is_gone_opens_nothing(world, monkeypatch):
+    async def test(media, open_passage, state):
+        media.redirect = True
+        with pytest.raises(InvalidStatus):
+            async with open_passage():
+                pass
+        assert media.came == []
+        monkeypatch.setattr(ms, "server", lambda settings=None: None)
+        with pytest.raises(InvalidStatus):
+            async with open_passage():
+                pass
+    world(test)
+
+
+def test_a_connection_that_is_sent_elsewhere_takes_no_ticket_there(world, monkeypatch):
+    """The signalling address answers with a redirect: the library would follow it, with the ticket in its headers."""
+    async def test(media, open_passage, state):
+        seen = []
+
+        async def elsewhere(reader, writer):
+            seen.append(await reader.readuntil(b"\r\n\r\n"))
+            writer.write(b"HTTP/1.1 302 Found\r\nLocation: " + target + b"\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+        server = await asyncio.start_server(elsewhere, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        target = b"ws://127.0.0.1:%d/taken" % port
+        monkeypatch.setattr(ms.Server, "signalling", property(lambda self: f"ws://127.0.0.1:{port}/rtc"))
+        with pytest.raises(InvalidStatus):
+            async with open_passage():
+                pass
+        assert len(seen) == 1 and seen[0].startswith(b"GET /rtc?")
+        server.close()
+    world(test)
+
+
+def test_a_tab_has_one_passage_and_whoever_leaves_the_list_has_none(world):
+    async def test(media, open_passage, state):
+        async with open_passage("nameA") as first, open_passage("nameB") as other:
+            async with open_passage("nameA") as second:
+                assert await closed_with(first) == r.CLOSE_REFUSED
+                state.names = {"nameA"}
+                world.watch.changed(CALL)
+                assert await closed_with(other) == r.CLOSE_REFUSED
+                await second.send(OFFER)
+                await until(lambda: OFFER in media.got)
+                await world.watch.stop()                                    # the vault goes: come back in a moment
+                assert await closed_with(second) == r.CLOSE_AWAY
+        await until(lambda: not world.watch.open)
+    world(test)
+
+
+def test_when_the_media_server_breaks_off_the_page_is_told(world):
+    async def test(media, open_passage, state):
+        async with open_passage() as ws:
+            await until(lambda: "nameA" in media.sockets)
+            await media.sockets["nameA"].close()
+            assert await closed_with(ws) in (1000, r.CLOSE_AWAY)
+        await until(lambda: not world.watch.open)
+    world(test)
+
+
+def test_a_session_that_ended_ends_its_passages(world, monkeypatch):
+    from app.api import api_server
+    monkeypatch.setattr(api_server, "_ws_sessions_ended", lambda claims: [c["session_token"].endswith("B")
+                                                                          for c in claims])
+
+    async def test(media, open_passage, state):
+        async with open_passage("nameA") as stays, open_passage("nameB") as goes:
+            await world.watch._look_once()
+            assert await closed_with(goes) == r.CLOSE_REFUSED
+            [passage] = world.watch.open.values()
+            passage.ends_at = 1                                              # its session's last moment is over
+            await world.watch._look_once()
+            assert await closed_with(stays) == r.CLOSE_REFUSED
+    world(test)
+
+
+def test_many_at_once_are_let_in_one_after_another(world):
+    async def test(media, open_passage, state):
+        began = asyncio.get_running_loop().time()
+
+        async def one(n):
+            async with open_passage(f"name{n}"):
+                return asyncio.get_running_loop().time() - began
+        state.names = {f"name{n}" for n in range(12)}
+        took = sorted(await asyncio.gather(*(one(n) for n in range(12))))
+        assert took[-1] >= 11 / r.OPENED_PER_SECOND
+        world.watch.next_open += r.STUCK_SECONDS + 5                          # a queue nobody should wait in
+        with pytest.raises(InvalidStatus):
+            async with open_passage():
+                pass
+    world(test)
+
+
+# --------------------------------------------------------------------------- following the list
+
+class _Room:
+    """What ``follow`` asks and tells, kept."""
+
+    def __init__(self, monkeypatch, there, names, room="room1", away=()):
+        self.did = []
+
+        def asked(what, answer=None):
+            def ask(at, *rest):
+                self.did.append((what, *rest))
+                if what in away:
+                    raise ms.Unreachable("Timeout")
+                return answer
+            return ask
+        monkeypatch.setattr(ms, "server", lambda settings=None: ms.Server("x", 1, "vault", SECRET))
+        monkeypatch.setattr(ms, "there", asked("there", there))
+        monkeypatch.setattr(ms, "take_out", asked("out"))
+        monkeypatch.setattr(ms, "close_room", asked("close"))
+        monkeypatch.setattr(group_calls, "room_of", lambda db, call: room)
+        monkeypatch.setattr(group_calls, "names_there", lambda db, call: names)
+        monkeypatch.setattr(group_calls, "room_closed", lambda db, call, r: self.did.append(("closed", r)))
+        from app.core import database
+        monkeypatch.setattr(database, "SessionLocal", lambda: type("Db", (), {
+            m: (lambda self: None) for m in ("rollback", "commit", "close")})())
+        monkeypatch.setitem(r._SAID, "at", None)
+
+
+def test_the_media_server_follows_the_list(monkeypatch):
+    room = _Room(monkeypatch, ["a", "b", "c"], {"a", "d"})
+    assert r.follow(CALL) == {"a", "d"}
+    assert room.did == [("there", "room1"), ("out", "room1", "b"), ("out", "room1", "c")]
+
+
+def test_the_room_of_a_call_that_is_over_is_closed_also_when_its_row_is_gone(monkeypatch):
+    room = _Room(monkeypatch, ["a"], None)
+    assert r.follow(CALL) == set()
+    assert room.did == [("there", "room1"), ("close", "room1"), ("closed", "room1")]
+    room = _Room(monkeypatch, [], None, room=None)
+    assert r.follow(CALL, "room2") == set() and ("close", "room2") in room.did
+    room = _Room(monkeypatch, [], None, room=None)
+    assert r.follow(CALL) == set() and room.did == []
+
+
+def test_while_the_media_server_is_away_the_list_still_counts_and_the_room_is_kept_for_later(monkeypatch, caplog):
+    room = _Room(monkeypatch, [], {"a"}, away=("there",))
+    assert r.follow(CALL) == {"a"} and r.follow(CALL) == {"a"}
+    assert len([line for line in caplog.records if "does not answer" in line.getMessage()]) == 1
+    room = _Room(monkeypatch, ["a"], None, away=("close",))
+    assert r.follow(CALL) == set()
+    assert ("closed", "room1") not in room.did

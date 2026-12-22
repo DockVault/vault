@@ -8,7 +8,8 @@ which it then parses. Three bounds keep that cheap, for every WebSocket route:
   compressed bytes on the wire became a 16 MiB message that was parsed on the event loop before the
   caller was checked (about a second of event loop and 400 MiB, for one message).
 - WebSocketGuardMiddleware closes the socket with 1009 (message too big) on any message over
-  WS_MESSAGE_LIMIT, before the application reads it. The page sends one message, its sign-in
+  WS_MESSAGE_LIMIT, before the application reads it. A route that has checked who is there may raise both
+  for its one connection (larger_messages; the media server's passage does). The page sends one message, its sign-in
   {"type": "auth", "token": ...} with a token well under 1 KiB, and the server answers a ping; nothing
   a client legitimately sends comes near the limit.
 - What one socket may make the server keep or do (GuardedSocket, uvicorn's own protocol with these bounds): the
@@ -25,11 +26,17 @@ which it then parses. Three bounds keep that cheap, for every WebSocket route:
 Kept free of the application's imports at module level (the rate limiter and the client address are
 imported only when first needed) so it is unit-testable offline.
 """
+import re
 from typing import Callable, Optional
 
 from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol
 
 KiB = 1024
+# Where the guard keeps, in a connection's scope, what it allows; larger_messages changes it.
+_LIMITS = "vault.message_limits"
+# The one route that counts its connects itself, once it knows the session (app/api/media_passage_router.py): an
+# office behind one address comes back to a call together. Without a session's cookie it is counted as any other.
+_COUNTS_ITSELF = re.compile(r"/chat/group-calls/[0-9a-fA-F-]{36}/media/rtc")
 
 # The largest message the server accepts on any WebSocket. The application's own limit below is
 # smaller; this is the backstop the server applies before a message reaches the application at all.
@@ -71,6 +78,17 @@ class GuardedSocket(WebSocketsSansIOProtocol):
     def connection_made(self, transport) -> None:
         super().connection_made(transport)
         transport.set_write_buffer_limits(high=WS_WRITE_BUFFER)
+
+    def handle_connect(self, event) -> None:
+        super().handle_connect(event)
+        scope = getattr(self, "scope", None)
+        if scope is not None:
+            scope[_LIMITS] = {"server": self._take_larger}
+
+    def _take_larger(self, limit: int) -> None:
+        """One route takes larger messages on its one connection, once it knows who is there (larger_messages). Every
+        other connection keeps WS_MAX_SIZE, before its sign-in and after."""
+        self.conn.max_message_size = limit
 
     def data_received(self, data) -> None:
         self._rest = self._rest[self._at:] + data if self._rest else data
@@ -144,6 +162,15 @@ class GuardedSocket(WebSocketsSansIOProtocol):
         super().connection_lost(exc)
 
 
+def larger_messages(scope, limit: int) -> None:
+    """From now this one connection takes messages of up to ``limit`` bytes. For a route that has checked who is
+    there."""
+    limits = scope.get(_LIMITS) or {}
+    limits["app"] = limit
+    if "server" in limits:
+        limits["server"](limit)
+
+
 def over_limit(message: dict, limit: int) -> bool:
     """Whether a websocket.receive message carries more than `limit` bytes, measured without
     copying a message that is plainly too long or plainly short enough."""
@@ -204,13 +231,14 @@ class WebSocketGuardMiddleware:
             return
 
         closed = False
-        limit = self.message_limit
+        limits = scope.setdefault(_LIMITS, {})
 
         async def guarded_receive():
             nonlocal closed
             if closed:
                 return {"type": "websocket.disconnect", "code": CLOSE_TOO_BIG}
             message = await receive()
+            limit = limits.get("app", self.message_limit)
             if message.get("type") == "websocket.receive" and over_limit(message, limit):
                 closed = True
                 await send({"type": "websocket.close", "code": CLOSE_TOO_BIG, "reason": "Message too big"})
@@ -227,7 +255,18 @@ class WebSocketGuardMiddleware:
     async def _admitted(self, scope) -> bool:
         from starlette.concurrency import run_in_threadpool
         try:
+            if _COUNTS_ITSELF.fullmatch(scope.get("path") or "") and _has_a_session(scope):
+                return True
             source = self.source(scope)
             return bool(await run_in_threadpool(self.allow_connect or connect_allowed, source))
         except Exception:  # noqa: BLE001 -- fail open, as connect_allowed does on a Redis error
             return True
+
+
+def _has_a_session(scope) -> bool:
+    """Whether the connection came with the cookie of a session this server signed. Whether that session still
+    stands, the route asks."""
+    from starlette.requests import HTTPConnection
+    from app.core.session_cookie import _sid_of_token, cookie_token
+    token = cookie_token(HTTPConnection(scope))
+    return bool(token and _sid_of_token(token))

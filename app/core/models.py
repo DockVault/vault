@@ -2400,7 +2400,8 @@ class ChatGroupCall(Base):
     group_calls.MAX_PEOPLE at once, each browser connected to each other one (a mesh). The server keeps only that the
     call goes on, its kind, who started it, and when it started and ended; who is in it is in
     ChatGroupCallParticipant. ``media``: the version of the calls' encryption its pages speak (none: pages from before
-    it). The rest is the numbered list of an encrypted call (app/core/call_list.py): its number, which way the call
+    it). ``room``: the name of its room at the media server, random, kept until that room is closed. The rest is the
+    numbered list of an encrypted call (app/core/call_list.py): its number, which way the call
     goes, and only while it goes on the names of the keys last told, the keeper and the next in line (names of keys),
     what the keeper sent and owes, and when and how often it was last changed for an ask. Never a secret. Deleted with
     the conversation and by the chat's retention job."""
@@ -2417,6 +2418,7 @@ class ChatGroupCall(Base):
     media = Column(Integer, nullable=True)
     number = Column(Integer, nullable=True)
     path = Column(String(8), nullable=True)
+    room = Column(String(32), nullable=True)
     told_names = Column(Text, nullable=True)
     keeper = Column(String(64), nullable=True)
     next_keeper = Column(String(64), nullable=True)

@@ -1186,6 +1186,7 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, o
     numbered list, told to the people in it. A call that ended gets its audit row: by ``user``,
     whose request ended it, or by the server (``user`` None: ``outcome`` says how)."""
     from app.core.models import ChatGroupCallParticipant as P
+    _media_follows(call)
     members = group_calls.told(db, call.conversation_id)
     inside = {str(r[0]) for r in db.query(P.user_id).filter(P.call_id == call.id, P.left_at.is_(None)).all()}
     count = len(inside)
@@ -1211,6 +1212,13 @@ def _group_told(db, request, user, call, *, joined=None, left=(), ended=False, o
         group_calls.nudge(members, call, "ended", actor=getattr(user, "id", None), count=0, second_factor=guarded)
         chat.nudge(members, call.conversation_id, "message", db=db, second_factor=guarded)    # its line
         push_notices.after_group_end(db, call, members)
+
+
+def _media_follows(call) -> None:
+    """The media server, where the call has a room there, takes out who is no longer on the list. Nobody waits."""
+    if getattr(call, "room", None):
+        from app.api.media_passage_router import WATCH
+        WATCH.changed(call.id, call.room)
 
 
 def group_calls_lost_standing(db, user_id, places, *, request=None) -> None:
@@ -1272,6 +1280,7 @@ def group_call_deleted(db, gone, request=None, *, second_factor=True) -> None:
         return
     from datetime import datetime
     call, places, members = gone
+    _media_follows(call)
     try:
         call.ended_at = datetime.utcnow()
         group_calls.audit_gone(db, call, places)

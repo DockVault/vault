@@ -61,6 +61,9 @@ NOT_RECORDED = {
     ("app/api/chat_router.py", "POST /chat/group-calls/{call_id}/keys"):
         "messages about the keys of an encrypted group call, passed from tab to tab many times a minute; what is kept "
         "of them goes with the call, and each join, leave and end of the call is recorded",
+    ("app/api/media_passage_router.py", "POST /chat/group-calls/{call_id}/media/silent"):
+        "a tab's word that it hears nothing from the media server; when that server does not answer this one, the call "
+        "goes on between the browsers with the same people, and each join, leave and end of it is recorded",
     ("app/api/activity_search_router.py", "POST /activity/events/search"):
         "a read of the Events list, posted so what was typed stays out of the request line",
     ("app/api/activity_search_router.py", "POST /activity/summary/search"):

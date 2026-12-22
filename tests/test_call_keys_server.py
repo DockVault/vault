@@ -918,7 +918,9 @@ def test_the_fields_that_are_cleared_are_all_the_fields_there_are():
     before = {"id", "call_id", "user_id", "device", "joined_at", "seen_at", "sharing_at", "left_at"}
     assert {c.name for c in m.ChatGroupCallParticipant.__table__.columns} == before | set(PLACE_FIELDS)
     stay = {"id", "conversation_id", "started_by", "kind", "state", "created_at", "ended_at", "media", "number", "path",
-            "round"}
+            "round",
+            # The media server's room: cleared once that server has closed it (group_calls.room_closed).
+            "room"}
     assert {c.name for c in m.ChatGroupCall.__table__.columns} == stay | set(cl._CALL)
 
 
@@ -926,7 +928,7 @@ def test_every_new_column_is_added_to_a_database_an_earlier_release_made():
     """The columns of the three tables that 0.40.0 did not make are each added by a statement of their own."""
     source = (ROOT / "app/api/api_server.py").read_text(encoding="utf-8")
     made = {"chat_calls": ("media", "callee_key", "round", "round_at"),
-            "chat_group_calls": ("media", "number", "path", "round") + cl._CALL,
+            "chat_group_calls": ("media", "number", "path", "round", "room") + cl._CALL,
             "chat_group_call_participants": PLACE_FIELDS}
     kinds = {"INTEGER": "INTEGER", "TEXT": "TEXT", "BOOLEAN": "BOOLEAN", "DATETIME": "TIMESTAMP"}
     for table, columns in made.items():

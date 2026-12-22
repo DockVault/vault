@@ -1425,6 +1425,8 @@ app.include_router(client_task_admin_router)
 # The chat: conversations, messages and the files sent with them (app/api/chat_router.py).
 from app.api.chat_router import router as chat_router  # noqa: E402
 app.include_router(chat_router)
+from app.api.media_passage_router import router as media_passage_router  # noqa: E402
+app.include_router(media_passage_router)
 # Secure rooms: their people, roles and allow list (app/api/rooms_router.py).
 from app.api.rooms_router import router as rooms_router  # noqa: E402
 app.include_router(rooms_router)
@@ -38897,6 +38899,7 @@ END $$;""",
             "ALTER TABLE chat_group_calls ADD COLUMN IF NOT EXISTS media INTEGER",
             "ALTER TABLE chat_group_calls ADD COLUMN IF NOT EXISTS number INTEGER",
             "ALTER TABLE chat_group_calls ADD COLUMN IF NOT EXISTS path VARCHAR(8)",
+            "ALTER TABLE chat_group_calls ADD COLUMN IF NOT EXISTS room VARCHAR(32)",
             "ALTER TABLE chat_group_calls ADD COLUMN IF NOT EXISTS told_names TEXT",
             "ALTER TABLE chat_group_calls ADD COLUMN IF NOT EXISTS keeper VARCHAR(64)",
             "ALTER TABLE chat_group_calls ADD COLUMN IF NOT EXISTS next_keeper VARCHAR(64)",
@@ -40348,6 +40351,10 @@ async def lifespan(app: FastAPI):
     # nothing.
     hash_slots.serving()
 
+    # The media server's rooms follow the group calls while this process serves (nothing runs without a media server).
+    from app.api.media_passage_router import WATCH as _media_watch
+    _media_watch.start()
+
     # Group calls count their silent places from now, not from when the code was loaded: the start above (the
     # database's checks, migrations and backfills) can take a while, and the tabs could not be heard meanwhile. Only
     # the maintenance below comes after, and it starts its steps without waiting for them.
@@ -40386,7 +40393,7 @@ async def lifespan(app: FastAPI):
         pass
     heartbeat_beater.stop()
     tripwire_decoys.stop_refresh()
-    await asyncio.gather(_stop_live_sockets(), _stop_push_workers())
+    await asyncio.gather(_stop_live_sockets(), _stop_push_workers(), _media_watch.stop())
     settings_registry.stop()
     audit_privacy.stop()
 
