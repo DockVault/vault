@@ -361,6 +361,7 @@ def test_the_zero_knowledge_vaults_a_person_has_stay_usable_without_the_extra(pe
 _ZK_EXTRA_ASKED = {("app/api/api_server.py", "_zk_entitled"),
                    ("app/api/api_server.py", "_resolve_vault_type_for_create"),
                    ("app/api/api_server.py", "get_zk_enabled"),
+                   ("app/api/api_server.py", "notifications_unread_count"),
                    ("app/api/api_server.py", "_create_in_turn.recheck"),
                    ("app/api/api_server.py", "update_user"),
                    ("app/core/host_accounts.py", "set_entitlements"),
@@ -399,9 +400,10 @@ def _zk_extra_uses(source, rel):
 
 def test_only_a_create_and_what_changes_or_reports_it_ask_the_zero_knowledge_extra():
     """The guard behind the behaviour above: across the app (the module that defines the extra and the model aside),
-    the zero-knowledge extra is named only by the create gate, its recheck, /zk-enabled, the two that change it and
-    the warning that reports its default, in any spelling: _zk_entitled, account_limits.entitled(...,
-    ZERO_KNOWLEDGE), the column or the default by name."""
+    the zero-knowledge extra is named only by the create gate, its recheck, /zk-enabled, the bell's count (which says
+    whether an encryption key is still to be set up), the two that change it and the warning that reports its
+    default, in any spelling: _zk_entitled, account_limits.entitled(..., ZERO_KNOWLEDGE), the column or the default
+    by name."""
     found = set()
     for path in (ROOT / "app").rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()

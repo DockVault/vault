@@ -1,0 +1,44 @@
+/* "Your encryption key is not set up yet" (static/js/key-reminder.js): the marks in the account menu and the line
+   under the top bar, over both skins. */
+
+/* The mark: a small red dot. On the account button it sits on the avatar's corner, with the bar's own colour around
+   it so that it stays apart from the avatar. */
+.key-mark { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--error); }
+.key-mark[hidden] { display: none; }
+.profile-dropdown-item .key-mark { margin-left: auto; }
+#profile-btn { position: relative; }
+.key-mark-avatar {
+    position: absolute; top: 0; right: 0; width: 10px; height: 10px;
+    box-shadow: 0 0 0 2px var(--surface-0); pointer-events: none;
+}
+
+/* The line stands in the page's own flow under the top bar and scrolls away with the page: it lies over nothing, and
+   what hangs from the bar (the phone's menu, the account menu) keeps its place. */
+.key-line {
+    display: flex; align-items: center; gap: .15rem .6rem; padding: .3rem 1rem;
+    background: color-mix(in srgb, var(--error) 9%, var(--surface-0));
+    border-bottom: 1px solid color-mix(in srgb, var(--error) 28%, transparent);
+    color: color-mix(in srgb, var(--error) 60%, var(--text-primary));
+    font-size: var(--text-sm); line-height: 1.4;
+}
+.key-line[hidden] { display: none; }
+/* One line at a time: a notice the person has to read comes first. */
+.notice-banners:not(:empty) ~ .key-line { display: none; }
+.key-line-icon { flex: 0 0 auto; width: 15px; height: 15px; }
+.key-line-text { margin: 0; min-width: 0; }
+.key-line-actions { display: flex; gap: .25rem; margin-left: auto; flex: 0 0 auto; }
+.key-line-action {
+    background: transparent; border: 0; border-radius: var(--radius-sm); cursor: pointer;
+    padding: .2rem .5rem; font: inherit; font-weight: 600; color: inherit;
+}
+.key-line-action:hover { background: color-mix(in srgb, var(--error) 14%, transparent); }
+.key-line-action:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+#key-line-not-now { font-weight: 500; }
+
+@media (max-width: 640px) {
+    .key-line { flex-wrap: wrap; padding: .4rem .75rem; }
+    .key-line-text { flex: 1 1 0; }
+    /* Under the words, in line with them. */
+    .key-line-actions { flex-basis: 100%; margin-left: 0; padding-left: calc(15px + .6rem - .5rem); }
+    .key-line-action { padding: .35rem .5rem; }
+}

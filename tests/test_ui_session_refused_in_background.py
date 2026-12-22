@@ -238,7 +238,7 @@ def test_a_session_ended_elsewhere_signs_out_saying_it_ended_not_that_it_ran_out
 def test_a_refusal_for_the_account_signs_out_with_the_servers_sentence(page: Page, person):
     token = _login(page, person)
     sent = _Sent(page)
-    page.route("**/notifications/unread-count", lambda route: route.fulfill(
+    page.route("**/notifications/unread-count*", lambda route: route.fulfill(
         status=403, content_type="application/json", body='{"detail": "User account is locked"}'))
     signing_out = HeldSignOut(page)
     _poll(page, token)

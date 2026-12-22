@@ -65,6 +65,7 @@ from app.core import upload_link_deadlines
 from app.core import emptied_link_vaults
 from app.core import storage_quota
 from app.core import account_limits
+from app.core import key_notice
 from app.core import settings_store
 from app.core import rooms as rooms_core
 from app.core import contacts
@@ -9791,18 +9792,23 @@ async def get_zk_enabled(
           reads only whether it may make one. zero_knowledge_enabled and must_use_zk are
           this caller's (folded with it); the plan_* fields, max_zk_vaults and
           zk_vault_count stay the deployment's, as the Settings page and the host's
-          zk-status read them."""
+          zk-status read them.
+      - encryption_key: whether the caller has their encryption key, still has to set it
+          up, or is offered none (app/core/key_notice.py); left out for a temporary
+          credential."""
     allowed = _allowed_vault_types()
     zk_allowed = "zero_knowledge" in allowed
     entitled = _zk_entitled(db, current_user)
+    offered = _zk_enabled(db) and zk_allowed and entitled
     return {
         # Effective creatable state: ZK is offered only when both the plan/toggle enable
         # it AND the allowlist permits it, and to a caller whose account includes it.
-        "zero_knowledge_enabled": _zk_enabled(db) and zk_allowed and entitled,
+        "zero_knowledge_enabled": offered,
         "must_use_zk": zk_allowed and entitled and _user_must_use_zk(db, current_user),
         # The account's own extra: never to a temporary credential, which reads only whether it may make one
         # (zero_knowledge_enabled), not what its owner's account includes.
-        **({} if account_limits.temporary(current_user) else {"entitled": entitled}),
+        **({} if account_limits.temporary(current_user) else {
+            "entitled": entitled, "encryption_key": key_notice.state(db, current_user, offered)}),
         "plan_zero_knowledge": bool(settings.plan_zero_knowledge),
         # Whether the PLAN itself mandates zero-knowledge (Enterprise tier) — distinct from
         # the local admin 'force_zero_knowledge' toggle. Lets the Settings page show that the
@@ -23215,16 +23221,23 @@ async def list_notifications(
 
 @app.get("/notifications/unread-count")
 async def notifications_unread_count(
+    encryption_key: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    """How many notifications the caller has not read: what an open page asks once a minute. A page whose person has
+    no encryption key yet asks with ``encryption_key`` too, so that one request also says when zero-knowledge vaults
+    become available to them, or when they set the key up somewhere else (app/core/key_notice.py)."""
     from app.core.models import Notification
     if _notifications_denied_for_temp(current_user):
         return {"count": 0}
     count = (db.query(Notification)
              .filter(Notification.user_id == current_user.id, Notification.is_read.is_(False))
              .count())
-    return {"count": count}
+    if not encryption_key:
+        return {"count": count}
+    offered = _zk_enabled(db) and "zero_knowledge" in _allowed_vault_types() and _zk_entitled(db, current_user)
+    return {"count": count, "encryption_key": key_notice.state(db, current_user, offered)}
 
 
 @app.post("/notifications/{notification_id}/read")

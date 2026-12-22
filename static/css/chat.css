@@ -47,7 +47,7 @@
 .chat-shell {
     display: grid; position: relative;
     grid-template-columns: minmax(264px, 316px) minmax(0, 1fr) minmax(248px, 288px);
-    height: calc(100vh - var(--navbar-height, 3rem) - 2.5rem);
+    height: calc(100vh - var(--navbar-height, 3rem) - var(--key-line-height, 0px) - 2.5rem);
     min-height: 480px;
     border: 1px solid var(--chat-line);
     border-radius: var(--chat-r);
@@ -752,7 +752,8 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
 }
 @media (max-width: 760px) {
     .chat-shell, .chat-shell.detail-closed, .chat-shell.rail-collapsed, .chat-shell.rail-collapsed.detail-closed {
-        grid-template-columns: 1fr; height: calc(100vh - var(--navbar-height, 3rem) - 1.5rem); border-radius: var(--chat-r-sm);
+        grid-template-columns: 1fr; border-radius: var(--chat-r-sm);
+        height: calc(100vh - var(--navbar-height, 3rem) - var(--key-line-height, 0px) - 1.5rem);
     }
     .chat-shell:has(.chat-item.is-active) .chat-rail { display: none; }
     .chat-shell:not(:has(.chat-item.is-active)) .chat-main { display: none; }

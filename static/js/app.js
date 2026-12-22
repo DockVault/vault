@@ -4748,6 +4748,7 @@ function logout(how, reason) {
     // Wipe the notification bell so a prior user's notifications never show to the next user on this
     // same tab, and stop the unread-count poll.
     resetNotifications();
+    window.KeyReminder?.reset();
 
     // Tear down any open vault session + its watchers.
     if (state.accessCheckInterval) { clearInterval(state.accessCheckInterval); state.accessCheckInterval = null; }
@@ -6753,6 +6754,7 @@ async function showCreateVault() {
         try {
             const f = await apiRequest('/zk-enabled', { silent: true });
             setZkIdleLockMinutes(f && f.zk_idle_lock_minutes);  // keep the idle-lock policy fresh
+            window.KeyReminder?.update(f && f.encryption_key);
             const on = !!(f && f.zero_knowledge_enabled);
             const must = !!(f && f.must_use_zk);
             const planHasZk = !!(f && f.plan_zero_knowledge);
@@ -11827,7 +11829,12 @@ async function loadNotifications() {
 async function refreshNotifUnread() {
     if (!authToken) return;
     try {
-        const data = await apiRequest('/notifications/unread-count', { silent: true });
+        // Until the page knows of an encryption key, the same request says whether one is still to be set up
+        // (static/js/key-reminder.js).
+        const asksKey = !!window.KeyReminder && KeyReminder.asks();
+        const data = await apiRequest('/notifications/unread-count' + (asksKey ? '?encryption_key=true' : ''),
+            { silent: true });
+        if (asksKey && data && data.encryption_key) KeyReminder.update(data.encryption_key);
         const n = (data && data.count) || 0;
         const panelOpen = !!document.querySelector('.notif-menu.active');
         if (n !== notifUnread || panelOpen) { await loadNotifications(); }  // count moved (or panel open) -> refresh
@@ -13608,6 +13615,7 @@ async function loadSettings() {
         // if the plan state can't be read, leave the local toggles as-is.
         try {
             const zk = await apiRequest('/zk-enabled', { silent: true });
+            window.KeyReminder?.update(zk && zk.encryption_key);
             const planForced = !!(zk && zk.plan_force_zero_knowledge);
             const zkAllowEl = document.getElementById('setting-zero-knowledge-enabled');
             const note = document.getElementById('force-zk-plan-note');
@@ -18241,6 +18249,7 @@ async function refreshEncryptionKeyStatus() {
         if (hintEl) hintEl.style.display = 'none';
         if (setupBtn) { setupBtn.style.display = 'none'; setupBtn.disabled = true; }
     } else if (pub && pub.has_keypair) {
+        window.KeyReminder?.update('set');
         // Already set up — show status + fingerprint. We deliberately do NOT offer
         // re-setup here: a new keypair would orphan every wrapped DEK and lock the
         // user out of their existing zero-knowledge vaults.
@@ -28612,6 +28621,7 @@ async function applyServerPreferences() {
     try {
         const zk = await apiRequest('/zk-enabled', { silent: true });
         setZkIdleLockMinutes(zk && zk.zk_idle_lock_minutes);
+        window.KeyReminder?.update(zk && zk.encryption_key);
         // Where this account's decrypted downloads go, already resolved server-side: the
         // organisation's policy, this user's preference when the organisation delegates, and
         // whether the browser can register a worker here at all. Absent or unreadable means the

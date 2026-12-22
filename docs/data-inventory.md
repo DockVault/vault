@@ -545,6 +545,10 @@ removed or photos are turned off, and the page then asks for them no more. The c
 browser drops them or they are cleared. A photo chosen under "My photo" is cut to its
 square in the browser: only the finished 256 by 256 picture is sent, never the file chosen.
 
+**New in 0.41.0:** a person who can use zero-knowledge vaults and has no encryption key sees a line that says so.
+"Not now" keeps `dv_key_line_hidden` in local storage, the id of that sign-in, which hides the line until the next
+one. Signing out removes it.
+
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is
 sent again while the page stays open: when the browser is back online, after the wait the server asks
 for, or after a wait that grows from 15 seconds to 5 minutes, until the server answers it or the token

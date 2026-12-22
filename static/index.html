@@ -37,11 +37,13 @@
     <link rel="stylesheet" href="/static/css/account-pages.css?v=20261222a" integrity="sha384-Z2Fyuvzuk/94D4dB9dI5Gp62WVHCTvkPi4Xys3lHj0nTBHFZLFmspyfUd60F8Aci">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
-    <link rel="stylesheet" href="/static/css/chat.css?v=20261222a" integrity="sha384-8W0fccA27aOQoLyE4ugWQ8WZ59JkaKkWj7y5yVOSqCtar5s0oBlQReB0+2Ztnxbu">
+    <link rel="stylesheet" href="/static/css/chat.css?v=20261222a" integrity="sha384-9ivIYwo+J++59cVoQmD4nF4dEwMPY1zCN2oAoJdvrr32V+fWuSKGmk3IThPtSg1J">
     <link rel="stylesheet" href="/static/css/rooms.css?v=20261222a" integrity="sha384-w6fPJ7il60/hTOFjPw0w26xPpuJ+huhMcrAUHF5LVfdfG8Q7dABE0C2KjQJocmYM">
     <link rel="stylesheet" href="/static/css/calls.css?v=20261221a" integrity="sha384-5IAf7Fvu984EJqjchy2mKVCmFq+lYsXzakvyu+7lQET8V6sbThIael6/syuWuh9i">
     <link rel="stylesheet" href="/static/css/group_calls.css?v=20261221a" integrity="sha384-wltYUQht652i+Fr18SMZbljVo4O7n7oN01QhrEXSlWj1x7xb3TItp2bcs9S0B1/M">
     <link rel="stylesheet" href="/static/css/search.css?v=20261221a" integrity="sha384-rw4K87Qg1W8pOBOkdjS72E1naWdxjH+XyBlY8HrBMZY5CPqCmqv3vJZy/3/XecJH">
+    <!-- "Your encryption key is not set up yet" (static/js/key-reminder.js). -->
+    <link rel="stylesheet" href="/static/css/key-reminder.css?v=20261222a" integrity="sha384-p0Om8hbgyc4Huzs3GFuDffugQbb4sbvId8++dX225ZrE5iOlro1ZmWyQfBeWueXV">
     <!-- The account menu (static/js/account-menu.js). -->
     <link rel="stylesheet" href="/static/css/account-menu.css?v=20261222a" integrity="sha384-mdf1UBsi6N1hlGrZJhxciQQaRLfou1sNt9ILR3OHyW6dVp1v08uvDfGek/zwDDPR">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
@@ -346,9 +348,11 @@
                 </div>
 
                 <div class="profile-menu">
-                    <button id="profile-btn" class="profile-btn" type="button" aria-label="Account menu"
-                            aria-expanded="false" aria-controls="profile-dropdown">
+                    <button id="profile-btn" class="profile-btn" type="button" aria-expanded="false"
+                            aria-controls="profile-dropdown">
                         <div class="profile-avatar" id="profile-avatar">AD</div>
+                        <span class="sr-only" id="profile-btn-words">Account menu</span>
+                        <span class="key-mark key-mark-avatar" id="profile-key-mark" aria-hidden="true" hidden></span>
                     </button>
                     <div id="profile-dropdown" class="profile-dropdown">
                         <div class="profile-dropdown-header">
@@ -413,6 +417,7 @@
                         <button class="profile-dropdown-item" id="encryption-key-btn">
                             <svg class="icon"><use href="#i-key"/></svg>
                             <span>Encryption key</span>
+                            <span class="key-mark" id="encryption-key-mark" hidden><span class="sr-only">not set up yet</span></span>
                         </button>
                         <button class="profile-dropdown-item" id="settings-btn">
                             <svg class="icon"><use href="#i-settings"/></svg>
@@ -467,6 +472,17 @@
                 </div>
             </div>
         </nav>
+
+        <!-- "Your encryption key is not set up yet" (static/js/key-reminder.js). Under the top bar, so nothing that
+             hangs from the bar moves; hidden while a notice to read stands above the bar (notice-banner.js). -->
+        <div id="key-line" class="key-line" role="region" aria-label="Encryption key" hidden>
+            <svg class="icon key-line-icon" aria-hidden="true"><use href="#i-key"/></svg>
+            <p class="key-line-text">Your encryption key is not set up yet. You need it for zero-knowledge vaults.</p>
+            <div class="key-line-actions">
+                <button type="button" class="key-line-action" id="key-line-set-up">Set it up</button>
+                <button type="button" class="key-line-action" id="key-line-not-now">Not now</button>
+            </div>
+        </div>
 
         <!-- Main Layout with Sidebar -->
         <div class="app-layout">
@@ -4735,7 +4751,8 @@
     <script src="/static/js/client_tasks.js?v=20261222a" integrity="sha384-Y0umSD6OIGBMish9mTEg9IrfPW7R4bfkgaxpTPjf+3ATdmymob9C2VdFG3FaO+xa"></script>
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-BaYwgjvPp3905OuXBAemxPfjbcXOYndRkedN/jY/XoT40MduhZeyb4WPYBktl877"></script>
+    <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-/KPsPEFRylP72JWG3DKQUZxW57HdZVOr9nfJX4cT5VSswu5aXSBnuCFHdvCEQm+H"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-vq2xWGDlC3SlTI5DXzssTO6Gj/GEMuSym8DQoSdvps/1dht3lv2hDCYlWZ7IILxS"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-r4KGwl6/mc14e6OSkVdVeD6HpjxHGqn7SrcLjUUfrYi+k6nAzuX+CZnjGkt14KZ0"></script>
