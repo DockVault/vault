@@ -323,3 +323,15 @@ t.Live.ring(false);
 out({ rings, after: !!t.ringing });
 """)
     assert out == {"rings": [["ring"], True], "after": False}
+
+
+# --------------------------------------------------------------------------- read
+
+def test_what_was_read_goes_from_the_devices_notices_too():
+    out = _node("""
+const t = tab('one', { at: true });
+t.Live.seen('chat:1');
+t.Live.seen('bell');
+out(t.read);
+""")
+    assert out == ["chat:1", "bell"]

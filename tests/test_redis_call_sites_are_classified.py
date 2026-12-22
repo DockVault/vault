@@ -121,7 +121,9 @@ _REGISTRY = {
         "someone_here": ("D", 1),                # the loop (sync routes, the push workers), each behind the
         "_first_in": ("D", 1), "_marked": ("D", 1),  # guard: skipped while open (the notice is sent, or the
         "_give_back": ("D", 1),                  # process's own memory holds a burst); a key given back after
-    },                                           # nothing was sent, behind the guard too
+        "_tell": ("D", 2), "_told": ("D", 1),    # nothing was sent, behind the guard too; and of what a device was
+        "_untell": ("D", 1),                     # told, to close it once it is read (skipped while open: it stays)
+    },
     "core/session_end.py": {                     # why an account's sessions ended, for the sign-in page: each behind
         "_write": ("D", 1), "_marked": ("D", 1),     # the guard, skipped while open (the page says that it ended)
     },

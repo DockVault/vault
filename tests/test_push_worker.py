@@ -12,7 +12,9 @@ and what it showed, focused, told or opened is recorded. So:
   * no control or direction characters, nothing longer than its bounds, only a tag and an address of the shapes the
     server sends (an address of this origin);
   * a click focuses a tab of the vault and tells it which conversation to open, or opens the vault there; a tab of
-    another origin is never told, and an address that is not one of the vault's opens the front page.
+    another origin is never told, and an address that is not one of the vault's opens the front page;
+  * what was read on another device shows nothing: its notices are closed, and only those (not a call that rings, not a
+    notice made after the reading, not another conversation's); the worker says that it can when the page asks.
 """
 import json
 import os
@@ -35,13 +37,15 @@ const listeners = {};
 const shown = [];
 const said = [];
 let windows = [];
+let screen = [];
 const opened = [];
 const worker = {
     self: {
         addEventListener: (type, fn) => { listeners[type] = fn; },
         skipWaiting: () => {},
         location: { origin: 'https://vault.example' },
-        registration: { showNotification: async (title, options) => { shown.push({ title, options }); } },
+        registration: { showNotification: async (title, options) => { shown.push({ title, options }); },
+                        getNotifications: async () => screen },
         clients: {
             claim: async () => {},
             matchAll: async (q) => { said.push({ matchAll: q }); return windows; },
@@ -119,6 +123,38 @@ const out = {};
     await click('/#chat=' + CID, []);
     await click('javascript:alert(1)', []);
     out.opened = opened;
+
+    // What the vault's notices on the screen are, and which of them each push of what was read closes.
+    const OTHER = CID.replace('1b4e', '2b4e');
+    const chat = (id) => '/#chat=' + id;
+    const read = async (data) => {
+        const closed = [];
+        const on = (name, about) => ({ data: about, close: () => { closed.push(name); } });
+        screen = [on('message', { url: chat(CID), ring: false, at: 1000 }),
+                  on('missed call', { url: chat(CID), ring: false, at: 900 }),
+                  on('ringing', { url: chat(CID), ring: true, at: 900 }),
+                  on('newer', { url: chat(CID), ring: false, at: 1001 }),
+                  on('older release', { url: chat(CID), ring: false }),
+                  on('other chat', { url: chat(OTHER), ring: false, at: 900 }),
+                  on('room', { url: '/#rooms', ring: false, at: 900 }),
+                  on('front page', { url: '/', ring: false, at: 900 }),
+                  on('nothing said', undefined)];
+        const before = shown.length;
+        await push(Object.assign({ v: 1, kind: 'read' }, data));
+        return { closed, shown: shown.length - before };
+    };
+    out.read = await read({ read: [chat(CID)], at: 1000 });
+    out.read_rooms = await read({ read: ['/#rooms'], at: 1000 });
+    out.read_front_page = await read({ read: ['/', 7, 'https://evil.example/'], at: 1000 });
+    out.read_nothing = await read({ at: 1000 });
+    out.read_no_time = await read({ read: [chat(CID)] });
+    out.at = (await push({ v: 1, kind: 'message', title: 'ada', body: 'New message', tag: 'chat-' + CID,
+                           url: chat(CID), ring: false, at: 1234 })).options.data;
+
+    const answers = [];
+    listeners.message({ data: { type: 'dv-notices-close' }, ports: [{ postMessage: (m) => answers.push(m) }] });
+    listeners.message({ data: { type: 'dv-notices-close' }, ports: [] });
+    out.can_close = answers;
     process.stdout.write(JSON.stringify(out));
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 """
@@ -209,6 +245,19 @@ def test_a_click_focuses_a_tab_of_the_vault_and_tells_it_which_conversation(seen
 
 def test_with_no_tab_open_a_click_opens_the_vault_there_and_never_elsewhere(seen):
     assert seen["opened"] == [f"/#chat={CID}", "/"]
+
+
+def test_what_was_read_on_another_device_closes_its_notices_and_shows_nothing(seen):
+    assert seen["read"] == {"closed": ["message", "missed call", "older release"], "shown": 0}
+    assert seen["read_rooms"] == {"closed": ["room"], "shown": 0}
+    assert seen["read_front_page"] == {"closed": [], "shown": 0}
+    assert seen["read_nothing"] == {"closed": [], "shown": 0}
+    assert seen["read_no_time"] == {"closed": ["older release"], "shown": 0}
+    assert seen["at"] == {"url": f"/#chat={CID}", "ring": False, "at": 1234}
+
+
+def test_the_worker_says_that_it_closes_notices_when_the_page_asks(seen):
+    assert seen["can_close"] == [{"closes": True}]
 
 
 def test_the_notices_live_in_the_one_worker_and_push_js_registers_no_other():

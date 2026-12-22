@@ -11,7 +11,10 @@
   * turning notices on asks the browser's permission, registers the vault's one worker (/download-sw.js, scope "/"),
     subscribes with the vault's key and visible notices only, and gives the server the address; turning them off
     turns the subscription off and tells the server;
-  * a click on a notice opens only a conversation address of the vault's shape.
+  * a click on a notice opens only a conversation address of the vault's shape;
+  * the notice of what the person has read is closed on this device, and nothing else is; the server is told whether
+    the browser's worker closes notices, so it never tells one that would show something instead;
+  * the page says "in front of the person" as static/js/live.js judges it, and at once when that changes.
 """
 import html
 import json
@@ -50,7 +53,7 @@ const tick = () => new Promise((r) => setTimeout(r, 20));
 // the sign-in that ended; the answer to the subscribe gives it). subscribed: a promise the answer to the subscribe
 // waits for (a slow answer).
 function page({ owner = null, sub = null, user = 'u1', permission = 'granted', hang = false,
-                configKey = CALL_TAG_KEY, subscribed = null } = {}) {
+                configKey = CALL_TAG_KEY, subscribed = null, worker = null, screen = null, live = null } = {}) {
     const log = [];
     const store = new Map(owner ? [['dockvault.push.owner', owner]] : []);
     const state = { sub: null, registered: false };
@@ -66,13 +69,22 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
         },
     });
     if (sub) { state.sub = subscription(sub.endpoint, sub.key); state.registered = true; }
-    const shown = [1, 2].map((n) => ({ close: () => { log.push(['close', n]); } }));
+    // ``screen``: [tag, address, ring] of each notice shown, closed under its tag; else two nobody looks into.
+    const shown = screen
+        ? screen.map(([tag, url, ring]) => ({ tag, data: { url, ring }, close: () => { log.push(['close', tag]); } }))
+        : [1, 2].map((n) => ({ close: () => { log.push(['close', n]); } }));
+    const heard = {};
     const calling = [['call-c1', true, 'ring'], ['call-c1', false, 'missed'], ['call-c2', true, 'other ring'],
                      ['chat-c1', false, 'message'], [C1_TAG, true, 'nameless ring'],
                      [C1_TAG, false, 'nameless missed'], [C2_TAG, true, 'other nameless ring'],
                      ['ended-chat', false, 'nameless message']]
         .map(([tag, ring, what]) => ({ tag, data: { url: '/', ring }, close: () => { log.push(['close', what]); } }));
     const reg = {
+        // ``worker``: 'closes' answers that it closes notices, 'earlier' says nothing.
+        active: worker ? { postMessage: (m, [port]) => {
+            log.push(['worker', m]);
+            if (worker === 'closes') port.postMessage({ closes: true });
+        } } : null,
         getNotifications: async (o) => {
             log.push(['getNotifications']);
             return o && o.tag ? calling.filter((n) => n.tag === o.tag) : shown;
@@ -102,7 +114,9 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
         PushManager: function PushManager() {},
         Notification: { permission: 'default', requestPermission: async () => { log.push(['permission']); return permission; } },
         matchMedia: () => ({ matches: false }),
-        addEventListener: () => {},
+        addEventListener: (type, fn) => { heard[type] = fn; },
+        MessageChannel,
+        Live: live,
         navigator: {
             userAgent: 'Mozilla/5.0 (X11; Linux x86_64)',
             serviceWorker: {
@@ -135,7 +149,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
     vm.createContext(ctx);
     new vm.Script(SOURCE, { filename: 'push.js' }).runInContext(ctx);
     const owned = () => (store.has('dockvault.push.owner') ? store.get('dockvault.push.owner') : null);
-    return { Push: ctx.Push, log, owned, state };
+    return { Push: ctx.Push, log, owned, state, heard, ctx };
 }
 
 const calls = (log, kind) => log.filter((e) => e[0] === kind);
@@ -234,6 +248,62 @@ const out = {};
     await p.Push.turnOff();
     out.turn_off = { unsubscribed: calls(p.log, 'unsubscribe').length, posts: posts(p.log), owner: p.owned() };
 
+    for (const worker of ['closes', 'earlier']) {
+        const q = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY }, worker });
+        await q.Push.start();
+        out['worker_' + worker] = { asked: calls(q.log, 'worker').map((e) => e[1]), said: posts(q.log)[0][1].closes };
+    }
+
+    const OTHER = CID.replace('1b4e', '2b4e');
+    const chat = (id) => '/#chat=' + id;
+    const screen = [['chat-' + CID, chat(CID), false], ['call-missed', chat(CID), false],
+                    ['call-rings', chat(CID), true], ['chat-' + OTHER, chat(OTHER), false],
+                    ['room-message', '/#rooms', false], ['room-call', '/#rooms', false], ['ended-chat', '/', false],
+                    ['ended-call-x', '/', false]];
+    out.read = {};
+    for (const [name, doing] of Object.entries({
+        seen: (P) => P.seen('chat:' + CID),
+        not_a_chat: (P) => { P.seen('bell'); P.seen('room:' + CID); P.seen('chat:' + CID + '0'); },
+        listed_read: (P) => P.listed([{ id: CID, unread: 0, last_read_seq: 7, last_seq: 7 }]),
+        listed_missed_call_not_read: (P) => P.listed([{ id: CID, unread: 0, last_read_seq: 6, last_seq: 7 }]),
+        listed_unread: (P) => P.listed([{ id: CID, unread: 2, last_read_seq: 5, last_seq: 7 }]),
+        rooms_read: (P) => P.counted('rooms', 0),
+        rooms_unread: (P) => P.counted('rooms', 3),
+        all_read: (P) => { P.counted('rooms', 0); P.counted('chats', 0); },
+        chats_read_rooms_not: (P) => { P.counted('rooms', 1); P.counted('chats', 0); },
+        another_number: (P) => P.counted('compliance', 0),
+        signed_out_meanwhile: (P) => { P.seen('chat:' + CID); P.counted('rooms', 0); P.reset('end', false); },
+    })) {
+        const q = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY }, screen });
+        await q.Push.start();
+        q.log.length = 0;
+        doing(q.Push);
+        await new Promise((r) => setTimeout(r, 400));
+        out.read[name] = calls(q.log, 'close').map((e) => e[1]);
+    }
+
+    {
+        // The page is shown and has the focus throughout; whether somebody uses it is live.js's to say.
+        const live = { there: () => live.now, now: true };
+        const q = page({ owner: 'u1', sub: { endpoint: OLD, key: KEY }, live });
+        q.ctx.document.visibilityState = 'visible';
+        q.ctx.document.hasFocus = () => true;
+        const wait = q.ctx.setTimeout;
+        q.ctx.setTimeout = (fn, ms) => wait(fn, Math.min(ms, 5));
+        await q.Push.start();
+        for (let i = 0; i < 3; i += 1) await tick();
+        const said = () => posts(q.log).filter(([path]) => path === '/push/here').map(([, body]) => body.here);
+        const first = said();
+        live.now = false;
+        q.heard['dockvault:front']();
+        for (let i = 0; i < 3; i += 1) await tick();
+        const left = said();
+        live.now = true;
+        q.heard['dockvault:front']();
+        for (let i = 0; i < 3; i += 1) await tick();
+        out.front = { first, left, back: said() };
+    }
+
     p = page({});
     for (const url of ['/#chat=' + CID, '/#chat=../../x', 'https://evil.example/#chat=' + CID, '/']) p.Push.opened(url);
     out.opened = p.log.filter((e) => e[0] === 'want' || e[0] === 'section');
@@ -264,7 +334,7 @@ def test_the_same_persons_subscription_is_given_again_for_this_sign_in(seen):
     assert seen["start_same"] == {
         "unsubscribed": 0, "owner": "u1", "closed": 0,
         "posts": [["/push/subscriptions", {"endpoint": "https://fcm.googleapis.com/fcm/send/old",
-                                           "keys": {"p256dh": "P256", "auth": "AUTH"}}]]}
+                                           "keys": {"p256dh": "P256", "auth": "AUTH"}, "closes": False}]]}
 
 
 def test_a_subscription_made_for_another_key_of_the_vault_is_turned_off(seen):
@@ -281,6 +351,34 @@ def test_the_notices_shown_are_closed_at_once_even_while_the_push_service_has_no
     answer the turning off (Firefox waits for its reply) never keeps them for the next person, and the promise the
     page waits on settles only once both are done."""
     assert seen["reset_end_mine_slow"] == {"unsubscribed": 1, "owner": None, "closed": 2, "settled": False}
+
+
+def test_the_server_is_told_whether_the_browsers_worker_closes_notices(seen):
+    """A worker of an earlier release says nothing: the vault then never tells it what was read, which it would show
+    as a notice."""
+    assert seen["worker_closes"] == {"asked": [{"type": "dv-notices-close"}], "said": True}
+    assert seen["worker_earlier"] == {"asked": [{"type": "dv-notices-close"}], "said": False}
+
+
+def test_a_notice_goes_once_what_it_tells_of_is_read_and_no_other_does(seen):
+    chat = f"chat-{CID}"
+    assert seen["read"] == {
+        "seen": [chat],
+        "not_a_chat": [],
+        "listed_read": [chat, "call-missed"],
+        "listed_missed_call_not_read": [chat],
+        "listed_unread": [],
+        "rooms_read": ["room-message"],
+        "rooms_unread": [],
+        "all_read": ["room-message", "ended-chat"],
+        "chats_read_rooms_not": [],
+        "another_number": [],
+        "signed_out_meanwhile": [],
+    }
+
+
+def test_the_page_says_it_is_in_front_only_while_somebody_uses_it(seen):
+    assert seen["front"] == {"first": [True], "left": [True, False], "back": [True, False, True]}
 
 
 @pytest.mark.parametrize("case", ["ran_out", "refused", "another_tab", "another_tab_asked"])
@@ -536,7 +634,7 @@ def test_turning_notices_on_asks_the_browser_registers_the_one_worker_and_subscr
     assert on["register"] == [["register", "/download-sw.js", {"scope": "/"}]]
     assert on["subscribe"] == [["subscribe", True, on["key"]]]
     assert on["posts"] == [["/push/subscriptions", {"endpoint": "https://fcm.googleapis.com/fcm/send/new",
-                                                    "keys": {"p256dh": "P256", "auth": "AUTH"}}]]
+                                                    "keys": {"p256dh": "P256", "auth": "AUTH"}, "closes": False}]]
     assert on["owner"] == "u1"
 
 
@@ -565,7 +663,7 @@ def test_a_page_that_takes_a_call_closes_only_that_calls_ringing_notice(seen):
         source = (ROOT / "static" / "js" / name).read_text(encoding="utf-8")
         assert "window.Push.closeCall(id)" in source, name
     calls_js = (ROOT / "static" / "js" / "calls.js").read_text(encoding="utf-8")
-    assert re.search(r"function dropIncoming\(id\) \{\s*closeNotice\(id\);", calls_js)
+    assert re.search(r"function dropIncoming\(id\) \{[^}]*\n        closeNotice\(id\);", calls_js)
     group_js = (ROOT / "static" / "js" / "group_calls.js").read_text(encoding="utf-8")
     assert re.search(r"function onEnded\(ev\) \{\s*closeNotice\(ev\.call_id\);", group_js)
     assert re.search(r"async function joinCall\([^)]*\) \{\s*closeNotice\(card\.id\);", group_js)

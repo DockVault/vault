@@ -219,6 +219,7 @@
         S.channels.forEach((c, id) => S.byId.set(id, c));
         updateBadge();
         emit('list');
+        if (window.Push && typeof window.Push.listed === 'function') window.Push.listed(S.conversations);
         if (before) tellNew(before);
     }
 

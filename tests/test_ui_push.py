@@ -247,14 +247,14 @@ def test_a_push_to_the_vaults_worker_shows_the_notice_the_server_sent(tab, perso
     (reg,) = {r["registrationId"]: r for r in found if r["scopeURL"] == BASE_URL + "/"}.values()
     cid = str(uuid.uuid4())
     sent = {"v": 1, "kind": "missed", "title": "ada", "body": "Missed call", "tag": f"call-{cid}",
-            "url": f"/#chat={cid}", "ring": False}
+            "url": f"/#chat={cid}", "ring": False, "at": 1790000000000}
     cdp.send("ServiceWorker.deliverPushMessage", {"origin": BASE_URL, "registrationId": reg["registrationId"],
                                                    "data": json.dumps(sent)})
     shown = _until(lambda: page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
         .map((n) => ({ title: n.title, body: n.body, tag: n.tag, data: n.data }))"""),
         "the worker showed no notice")
     assert shown == [{"title": "ada", "body": "Missed call", "tag": f"call-{cid}",
-                      "data": {"url": f"/#chat={cid}", "ring": False}}]
+                      "data": {"url": f"/#chat={cid}", "ring": False, "at": 1790000000000}}]
     # A ring answered on another device: the notice under the call's tag is replaced, without a sound.
     cdp.send("ServiceWorker.deliverPushMessage", {"origin": BASE_URL, "registrationId": reg["registrationId"],
                                                    "data": json.dumps(dict(sent, kind="answered",

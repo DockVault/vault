@@ -48,6 +48,12 @@ self.addEventListener('activate', event => event.waitUntil(self.clients.claim())
 
 self.addEventListener('message', event => {
     const data = event.data || {};
+    if (data.type === 'dv-notices-close') {
+        // The page asks whether this worker closes notices when told to (closeRead, below). An earlier one says
+        // nothing.
+        if (event.ports && event.ports[0]) event.ports[0].postMessage({ closes: true });
+        return;
+    }
     if (data.type !== 'dv-sink-open') return;
 
     const id = data.id;
@@ -168,6 +174,10 @@ self.addEventListener('fetch', event => {
  * whose sign-in has ended, ended-call- and 16 hex characters for each call, which name none, and ended-chat for
  * every message), and the address it opens, a path of this origin. Anything else in it is ignored; a notice that cannot be read is shown
  * in general words, as a browser requires every push to show one.
+ *
+ * One push shows nothing: what the person read on another device ("read"), whose notices it closes here. Browsers let
+ * a site do that a few times a day; the vault sends it seldom, only to such browsers and only once this worker has
+ * said that it can (the page asks: dv-notices-close; app/core/push_notices.py after_read).
  */
 const NOTICE_ICON = '/static/assets/logo-small.png';
 const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined']);
@@ -191,15 +201,33 @@ function readNotice(data) {
     shown.body = body;
     if (typeof data.tag === 'string' && NOTICE_TAG.test(data.tag)) shown.tag = data.tag;
     if (typeof data.url === 'string' && NOTICE_URL.test(data.url)) shown.url = data.url;
+    if (Number.isFinite(data.at)) shown.at = data.at;
     shown.ring = data.kind === 'ring' || data.kind === 'group_started';
     // A ring answered or declined on another device: its notice is replaced without a sound.
     shown.quiet = data.kind === 'answered' || data.kind === 'declined';
     return shown;
 }
 
+// The notices of what was read elsewhere, by the address they open, closed: not a call that still rings, and not one
+// made after the reading (it tells of something newer; the vault's own clock wrote both times).
+async function closeRead(data) {
+    const read = new Set((Array.isArray(data.read) ? data.read : [])
+        .filter(url => typeof url === 'string' && url !== '/' && NOTICE_URL.test(url)));
+    const at = Number.isFinite(data.at) ? data.at : 0;
+    const shown = await self.registration.getNotifications();
+    for (const notice of shown) {
+        const about = notice.data || {};
+        if (read.has(about.url) && !about.ring && !(about.at > at)) notice.close();
+    }
+}
+
 self.addEventListener('push', event => {
     let data = null;
     try { data = event.data ? event.data.json() : null; } catch (_) { data = null; }
+    if (data && data.v === 1 && data.kind === 'read') {
+        event.waitUntil(closeRead(data));
+        return;
+    }
     const notice = readNotice(data);
     const options = {
         body: notice.body,
@@ -208,7 +236,8 @@ self.addEventListener('push', event => {
         badge: NOTICE_ICON,
         // Whether it rings (an incoming call, a group call's start): a page that takes the call closes it
         // (static/js/push.js closeCall), and leaves a missed call's notice under the same tag.
-        data: { url: notice.url, ring: notice.ring },
+        // ``at``: when the vault made it, for closeRead.
+        data: { url: notice.url, ring: notice.ring, at: notice.at },
         // A call rings again under the same tag; a message replaces the one before it quietly.
         renotify: notice.ring,
         requireInteraction: notice.ring,

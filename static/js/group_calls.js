@@ -520,8 +520,8 @@
             { kind, device: DEVICE }), known);
     }
 
-    // A group call's start rang as a notice on this device (static/js/push.js): joining it, or learning that it has
-    // ended, closes that notice.
+    // A group call's start rang as a notice on this device (static/js/push.js): joining it, on this device or another
+    // of the person's, or learning that it has ended, closes that notice.
     function closeNotice(id) {
         if (id && window.Push && typeof window.Push.closeCall === 'function') {
             try { window.Push.closeCall(id); } catch (_) { /* nothing shown */ }
@@ -1258,6 +1258,7 @@
     }
 
     function onJoined(ev) {
+        if (String(ev.actor_id) === me()) closeNotice(ev.call_id);
         const call = G.call;
         if (call && ev.call_id === call.id && String(ev.actor_id) !== me() && ev.device) {
             // The newcomer offers; this side waits for that offer. A reload moved their place: the old connection goes.

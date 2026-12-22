@@ -511,6 +511,7 @@ def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depen
             except chat.ChatError:
                 pass
         chat.nudge(told, conversation_id, "read", seq=seq, actor=current_user.id, db=db)
+        push_notices.after_read(conversation_id, current_user.id, push_notices.session_of(db, current_user))
     return {"last_read_seq": seq}
 
 
@@ -1195,6 +1196,8 @@ def start_group_call(conversation_id: uuid.UUID, body: CallStart, request: Reque
         group_calls.nudge([m for m in members if str(m) != str(current_user.id)], call, "started",
                           actor=current_user.id, count=1, db=db)
         push_notices.after_group_start(call, members)
+    else:
+        push_notices.after_group_join(call, current_user.id, push_notices.session_of(db, current_user))
     left = list(out.ended)
     if out.replaced:
         left.append((current_user.id, out.replaced))
@@ -1232,6 +1235,7 @@ def join_group_call(call_id: uuid.UUID, body: CallDevice, request: Request,
     group_calls.audit(db, group_calls.JOINED_ACTION, out.call, user=current_user, ip=_ip(request),
                       outcome="moved" if out.replaced else "joined")
     group_calls.audit_gone(db, out.call, out.ended)
+    push_notices.after_group_join(out.call, current_user.id, push_notices.session_of(db, current_user))
     left = list(out.ended)
     if out.replaced:
         left.append((current_user.id, out.replaced))

@@ -25,6 +25,7 @@
             at.title = count && title ? title : '';
         }
         drawTotal();
+        if (window.Push && typeof window.Push.counted === 'function') window.Push.counted(section, count);
     }
 
     function total() { return Object.values(counts).reduce((sum, n) => sum + n, 0); }
@@ -47,7 +48,7 @@
     // Signed out: nothing is new to nobody.
     function reset() {
         Object.keys(counts).forEach((section) => setCount(section, 0));
-        Array.from(lines.keys()).forEach(seen);
+        Array.from(lines.keys()).forEach(drop);
         flash(null);
         ring(false);
         someone = false;
@@ -181,7 +182,7 @@
             line = make(key);
             lines.set(key, line);
             box.appendChild(line.node);
-            if (lines.size > NEWS_MOST) seen(lines.keys().next().value);
+            if (lines.size > NEWS_MOST) drop(lines.keys().next().value);
         }
         line.title.textContent = title;
         line.text.textContent = text;
@@ -203,13 +204,13 @@
         line.text = document.createElement('span');
         line.text.className = 'toast-message';
         go.append(line.title, line.text);
-        go.addEventListener('click', () => { const open = line.open; seen(key); if (open) open(); });
+        go.addEventListener('click', () => { const open = line.open; drop(key); if (open) open(); });
         const close = document.createElement('button');
         close.type = 'button';
         close.className = 'toast-close';
         close.setAttribute('aria-label', 'Close');
         close.textContent = '×';
-        close.addEventListener('click', () => seen(key));
+        close.addEventListener('click', () => drop(key));
         node.append(go, close);
         line.node = node;
         return line;
@@ -221,12 +222,19 @@
         lines.forEach((line, key) => {
             if (line.node.matches(':hover') || line.node.contains(document.activeElement)) return;
             line.left -= NEWS_TICK_MS;
-            if (line.left <= 0) seen(key);
+            if (line.left <= 0) drop(key);
         });
     }
 
-    // Read, opened or closed: the line about it goes.
+    // Read, here or on another of the person's devices: the line about it goes, and so do this device's notices of it
+    // (static/js/push.js).
     function seen(key) {
+        drop(key);
+        if (window.Push && typeof window.Push.seen === 'function') window.Push.seen(key);
+    }
+
+    // The line goes: read, opened, closed, or there long enough.
+    function drop(key) {
         const line = lines.get(key);
         if (!line) return;
         lines.delete(key);

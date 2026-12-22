@@ -20,6 +20,11 @@
  * to the person's devices while they are at it; a missed call always is. A page left open on an empty desk says that it
  * stopped.
  *
+ * What the person has read goes from the screen: this device's notices when they read here or this page learns that
+ * they read elsewhere (seen, listed, counted), and the other devices' through the server, where their browsers allow
+ * it (app/core/push_notices.py after_read). An iPhone or iPad, Safari and Firefox do not: there it goes when the vault
+ * is opened on that device.
+ *
  * Built with createElement and textContent only. Uses app.js's apiRequest, showToast and currentUser.
  */
 (function () {
@@ -31,6 +36,8 @@
     // The start of the tag of a call's notices to a device whose sign-in had ended (app/core/push_notices.py
     // ended_call_tag); 16 hex characters of a keyed hash of this device and that call follow it.
     const ENDED_CALL_PREFIX = 'ended-call-';
+    const CLOSE_READ_MS = 300;          // what is read in a moment is closed in one go
+    const WORKER_ANSWERS_MS = 2000;
 
     const P = {
         config: null,        // GET /push/config for this sign-in
@@ -41,6 +48,8 @@
         hereTimer: null,
         sayTimer: null,
         lastSaid: 0,
+        closing: null,       // what has been read and is closed in a moment: {tags, urls}
+        counts: {},          // the numbers in the side menu, as last answered
     };
 
     function el(tag, cls, text) {
@@ -185,6 +194,83 @@
         });
     }
 
+    // ------------------------------------------------------------------ read: its notice goes
+
+    // Notices with one of ``tags`` or, but for a call that rings, one of the addresses ``urls`` they open.
+    function closeSoon(tags, urls) {
+        if (typeof navigator === 'undefined' || !('serviceWorker' in navigator) || !me()) return;
+        if (!P.closing) {
+            const turn = P.turn;
+            P.closing = { tags: new Set(), urls: new Set() };
+            setTimeout(() => {
+                const read = P.closing;
+                P.closing = null;
+                // Signed out meanwhile: the sign-out decided what becomes of the notices (reset).
+                if (turn === P.turn) closeRead(read);
+            }, CLOSE_READ_MS);
+        }
+        tags.forEach((tag) => P.closing.tags.add(tag));
+        urls.forEach((url) => P.closing.urls.add(url));
+    }
+
+    async function closeRead(read) {
+        try {
+            const reg = await navigator.serviceWorker.getRegistration('/');
+            const shown = reg && typeof reg.getNotifications === 'function' ? await reg.getNotifications() : [];
+            (shown || []).forEach((n) => {
+                const about = n.data || {};
+                if (read.tags.has(n.tag) || (read.urls.has(about.url) && !about.ring)) {
+                    try { n.close(); } catch (_) { /* gone already */ }
+                }
+            });
+        } catch (_) { /* nothing shown, or nothing that can be closed */ }
+    }
+
+    // A conversation read or muted, as the page shows it (static/js/live.js seen): "chat:" and its id.
+    function seen(key) {
+        const m = /^chat:([0-9a-f-]{36})$/i.exec(String(key));
+        if (m) closeSoon(['chat-' + m[1]], []);
+    }
+
+    // The Chats list as the server answered it (static/js/chat.js): each conversation with no new message, and where
+    // the person has read to the end, its missed calls too, which the number of new messages leaves out.
+    function listed(conversations) {
+        const tags = [], urls = [];
+        (conversations || []).forEach((c) => {
+            if (!c.unread) tags.push('chat-' + c.id);
+            if (!c.unread && (c.last_read_seq || 0) >= (c.last_seq || 0)) urls.push('/#chat=' + c.id);
+        });
+        if (tags.length) closeSoon(tags, urls);
+    }
+
+    // The numbers in the side menu as the server answered them (static/js/live.js setCount): every channel read, the
+    // one notice of all channels goes; everything read, so does the one a device whose sign-in had ended was sent.
+    function counted(section, n) {
+        if (!me()) return;
+        P.counts[section] = n;
+        if (n || (section !== 'rooms' && section !== 'chats')) return;
+        const tags = section === 'rooms' ? ['room-message'] : [];
+        if (P.counts.chats === 0 && !P.counts.rooms) tags.push('ended-chat');
+        if (tags.length) closeSoon(tags, []);
+    }
+
+    // Whether the worker in charge closes notices when the vault tells it to: one of an earlier release says nothing,
+    // and would show a notice instead.
+    async function workerCloses() {
+        try {
+            const reg = await navigator.serviceWorker.ready;
+            const worker = reg && reg.active;
+            if (!worker || typeof MessageChannel !== 'function') return false;
+            return await new Promise((resolve) => {
+                const line = new MessageChannel();
+                const end = (does) => { clearTimeout(timer); line.port1.close(); resolve(does); };
+                const timer = setTimeout(() => end(false), WORKER_ANSWERS_MS);
+                line.port1.onmessage = (event) => end(!!(event.data && event.data.closes));
+                worker.postMessage({ type: 'dv-notices-close' }, [line.port2]);
+            });
+        } catch (_) { return false; }
+    }
+
     // ------------------------------------------------------------------ the sign-in
 
     async function loadConfig() {
@@ -198,9 +284,12 @@
 
     async function send(sub, turn) {
         const json = sub.toJSON();
+        const closes = await workerCloses();
+        if (turn !== P.turn) throw new Error('You signed out.');
         const out = await request('/push/subscriptions', {
             method: 'POST',
-            body: JSON.stringify({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth } }),
+            body: JSON.stringify({ endpoint: json.endpoint, keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+                                   closes }),
         });
         if (turn === P.turn && P.config) Object.assign(P.config, out || {});
         return out;
@@ -550,6 +639,7 @@
     function reset(mode, asked) {
         const leaving = me();
         P.turn += 1;
+        P.counts = {};
         stopHere(true);
         const item = document.getElementById('push-notices-btn');
         if (item) item.hidden = true;
@@ -586,7 +676,8 @@
     }
 
     window.addEventListener('dockvault:signed-in', () => { start().catch(() => {}); });
-    window.Push = { start, reset, open, turnOn, turnOff, setHideNames, opened, closeCall, on, config: () => P.config };
+    window.Push = { start, reset, open, turnOn, turnOff, setHideNames, opened, closeCall, seen, listed, counted, on,
+                    config: () => P.config };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
     else wire();

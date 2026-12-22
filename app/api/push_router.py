@@ -36,6 +36,9 @@ class Keys(BaseModel):
 class SubscriptionIn(BaseModel):
     endpoint: str = Field(..., max_length=web_push.MAX_ENDPOINT_LENGTH)
     keys: Keys
+    # The browser's worker closes notices when told to (push_notices.closes_quietly). A page of an earlier release
+    # does not say, and is not told.
+    closes: bool = False
 
 
 class EndpointIn(BaseModel):
@@ -166,6 +169,7 @@ def push_subscribe(body: SubscriptionIn, request: Request, current_user: User = 
         raise HTTPException(status_code=exc.status, detail=exc.detail)
     device_id = device.id
     db.commit()
+    push_notices.closes_quietly(device_id, body.closes, kept_until)
     if known is None:
         _audit(db, request, current_user, ADDED_ACTION)
     out = push_notices.state(db, current_user, body.endpoint)

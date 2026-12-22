@@ -67,6 +67,7 @@ class FakeRedis:
         self.now = time.time()
         self.sets = {}
         self.keys = {}
+        self.hashes = {}
 
     def zadd(self, key, mapping):
         self.sets.setdefault(key, {}).update(mapping)
@@ -101,6 +102,16 @@ class FakeRedis:
 
     def exists(self, key):
         return int(self.keys.get(key, 0) > self.now)
+
+    def hset(self, key, field, value):
+        self.hashes.setdefault(key, {})[field] = str(value)
+
+    def hgetall(self, key):
+        return dict(self.hashes.get(key, {}))
+
+    def hdel(self, key, *fields):
+        for field in fields:
+            self.hashes.get(key, {}).pop(field, None)
 
 
 @pytest.fixture
@@ -210,6 +221,12 @@ def _to(w, browser):
     return [n for e, n, _t, _u in w.sent if e == browser.endpoint]
 
 
+def _but_when(notices):
+    """The notices without the time each was made, which is now."""
+    assert all(abs(n["at"] / 1000 - time.time()) < 60 for n in notices)
+    return [{k: v for k, v in n.items() if k != "at"} for n in notices]
+
+
 # --------------------------------------------------------------------------- who gets a notice, and what it says
 
 def test_a_message_notifies_the_other_members_never_the_writer_nor_who_muted_it_and_never_says_the_text(push):
@@ -222,8 +239,9 @@ def test_a_message_notifies_the_other_members_never_the_writer_nor_who_muted_it_
     _deliver(w)
     assert _to(w, devices[w.ada]) == [] and _to(w, devices[w.cy]) == []
     for who in (w.bob, w.dee):
-        assert _to(w, devices[who]) == [{"v": 1, "kind": "message", "title": "ada", "body": "New message in a group",
-                                         "tag": f"chat-{w.gid}", "url": f"/#chat={w.gid}", "ring": False}]
+        assert _but_when(_to(w, devices[who])) == [
+            {"v": 1, "kind": "message", "title": "ada", "body": "New message in a group", "tag": f"chat-{w.gid}",
+             "url": f"/#chat={w.gid}", "ring": False}]
     assert "secret" not in _said(w) and "Team" not in _said(w)
     assert {(t, u) for _e, _n, t, u in w.sent} == {(pn.TTL_MESSAGE, "normal")}
 
@@ -333,7 +351,7 @@ def test_a_secure_rooms_notice_names_nothing_and_its_calls_ring_nobody(push):
     _deliver(w, pn.Job(pn.GROUP_STARTED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
     _deliver(w, pn.Job(pn.RING, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
     _deliver(w, pn.Job(pn.GROUP_MISSED, str(w.gid), str(w.ada), (str(w.bob),), call_id=str(uuid.uuid4())))
-    assert _to(w, bob) == [
+    assert _but_when(_to(w, bob)) == [
         {"v": 1, "kind": "message", "title": BRAND, "body": "New message in a secure room", "tag": "room-message",
          "url": "/#rooms", "ring": False},
         {"v": 1, "kind": "group_missed", "title": BRAND, "body": "Missed call in a secure room", "tag": "room-call",
@@ -1442,15 +1460,17 @@ def test_a_group_call_is_missed_only_by_the_members_who_never_joined_it(push, mo
     w = push
     monkeypatch.setattr(pn, "_call_going", w.real_call_going)
     bob, _, _ = _device(w, w.bob)
-    dee, _, _ = _device(w, w.dee)
+    session = _sign_in(w, w.dee)
+    dee, _, _ = _device(w, w.dee, session=session)
     with _db(w) as db:
         started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
                                                current_user=_me(db, w.ada), db=db)
         group_id = uuid.UUID(json.loads(started.body)["call"]["id"])
     _deliver(w)                                    # the members are told it started
     with _db(w) as db:
-        chat_router.join_group_call(group_id, chat_router.CallDevice(device=TAB_B), None,
-                                    current_user=_me(db, w.dee), db=db)
+        me = _me(db, w.dee)
+        me._session_token = session[1]                         # joined on the device that was told
+        chat_router.join_group_call(group_id, chat_router.CallDevice(device=TAB_B), None, current_user=me, db=db)
     for who, tab in ((w.ada, TAB_A), (w.dee, TAB_B)):              # the last one out ends it
         with _db(w) as db:
             chat_router.leave_group_call(group_id, chat_router.CallDevice(device=tab), None,
@@ -1458,6 +1478,252 @@ def test_a_group_call_is_missed_only_by_the_members_who_never_joined_it(push, mo
     _deliver(w)
     assert [n["kind"] for n in _to(w, bob)] == ["group_started", "group_missed"]
     assert [n["kind"] for n in _to(w, dee)] == ["group_started"]
+
+
+def test_a_group_call_joined_on_one_device_replaces_its_notice_on_the_others_and_never_reaches_who_is_in_it(push):
+    from app.api import chat_router
+    w = push
+    session = _sign_in(w, w.dee)
+    laptop, _, _ = _device(w, w.dee, session=session)
+    phone, _, _ = _device(w, w.dee)
+    bob, _, _ = _device(w, w.bob)
+    with _db(w) as db:
+        started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+                                               current_user=_me(db, w.ada), db=db)
+        group_id = uuid.UUID(json.loads(started.body)["call"]["id"])
+    start = list(w.jobs)
+    _deliver(w)
+    for _ in range(2):                                        # joined, left and joined again: said once
+        with _db(w) as db:
+            me = _me(db, w.dee)
+            me._session_token = session[1]
+            chat_router.join_group_call(group_id, chat_router.CallDevice(device=TAB_B), None, current_user=me, db=db)
+        _deliver(w)
+        w.redis.now += pn.ONCE_END_SECONDS + 1
+    assert [n["kind"] for n in _to(w, laptop)] == ["group_started"]
+    began, joined = _to(w, phone)
+    assert (joined["kind"], joined["body"], joined["ring"]) == ("answered", "Joined on another device", False)
+    assert joined["tag"] == began["tag"] and joined["title"] == began["title"]
+    assert [n["kind"] for n in _to(w, bob)] == ["group_started"]
+    # A start still on its way when somebody has joined: they are not told of it any more.
+    w.sent.clear()
+    w.redis.now += pn.GROUP_START_EVERY + 1
+    _deliver(w, start[0])
+    assert _to(w, phone) == [] == _to(w, laptop) and [n["kind"] for n in _to(w, bob)] == ["group_started"]
+
+
+# --------------------------------------------------------------------------- read on one device, gone from the others
+
+@pytest.fixture
+def quiet(push, monkeypatch):
+    """The push service of the tests' browsers serves browsers that let a site close a notice without showing one."""
+    monkeypatch.setattr(pn, "QUIET_HOSTS", (HOST,))
+    return push
+
+
+def _closing(w, who, *, closes=True, **kw):
+    """A device whose worker closes notices (as its page told the server): (its browser, its session)."""
+    session = _sign_in(w, who)
+    browser, _, _ = _device(w, who, session=session, **kw)
+    [row] = [r for r in _rows(w, "push_subscriptions", user_id=who) if r["endpoint"] == browser.endpoint]
+    pn.closes_quietly(row["id"], closes, datetime.utcnow() + timedelta(days=5))
+    return browser, session
+
+
+def _read(w, who, cid, session=None):
+    """``who`` reads ``cid`` to its end, in ``session``, and what follows from it is delivered."""
+    from app.api import chat_router
+    with _db(w) as db:
+        me = _me(db, who)
+        me._session_token = session[1] if session else None
+        chat_router.mark_read(cid, {"seq": 10 ** 6}, current_user=me, db=db)
+    jobs = list(w.jobs)
+    _deliver(w)
+    return [j for j in jobs if j.kind == pn.READ]
+
+
+def test_a_conversation_read_on_one_device_closes_its_notice_on_the_others(quiet):
+    w = quiet
+    phone, _ = _closing(w, w.bob)
+    laptop, at_laptop = _closing(w, w.bob)
+    ada, _ = _closing(w, w.ada)
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    said = _to(w, phone)[0]
+    w.sent.clear()
+    _read(w, w.bob, w.cid, at_laptop)
+    assert _to(w, laptop) == [] == _to(w, ada)                # the page there closes its own; nobody else's
+    [closing] = _to(w, phone)
+    assert closing == {"v": 1, "kind": "read", "read": [f"/#chat={w.cid}"], "at": closing["at"]}
+    assert closing["at"] >= said["at"] > 0
+    assert [(t, u) for _e, _n, t, u in w.sent] == [(pn.TTL_MESSAGE, "normal")]
+    # Read again, with no notice since: nothing is sent.
+    w.sent.clear()
+    _post(w, w.bob, w.cid, "back")
+    _read(w, w.ada, w.cid)
+    w.sent.clear()
+    _read(w, w.bob, w.cid, at_laptop)
+    assert _to(w, phone) == []
+
+
+def test_the_next_message_after_the_notice_was_closed_is_told_at_once(quiet):
+    w = quiet
+    phone, _ = _closing(w, w.bob)
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    assert [n["kind"] for n in _to(w, phone)] == ["message"]              # one a minute
+    _read(w, w.bob, w.cid)
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    assert [n["kind"] for n in _to(w, phone)] == ["message", "read", "message"]
+
+
+def test_what_is_not_read_to_its_notice_keeps_it(quiet):
+    """The reading reached the server before the message the notice tells of: the notice stays."""
+    from app.api import chat_router
+    w = quiet
+    phone, _ = _closing(w, w.bob)
+    _post(w, w.ada, w.cid)
+    with _db(w) as db:
+        chat_router.mark_read(w.cid, {"seq": 10 ** 6}, current_user=_me(db, w.bob), db=db)
+    [message, read] = w.jobs
+    _post(w, w.ada, w.cid)                                    # one more, before either is sent
+    w.jobs[:] = [message, read]
+    _deliver(w)
+    assert [n["kind"] for n in _to(w, phone)] == ["message"]
+
+
+def test_a_missed_calls_notice_goes_once_its_conversation_is_read_and_a_ring_stays(quiet):
+    w = quiet
+    phone, _ = _closing(w, w.bob)
+    call = str(uuid.uuid4())
+    _deliver(w, pn.Job(pn.RING, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+    _deliver(w, pn.Job(pn.READ, str(w.cid), None, (str(w.bob),)))
+    assert [n["kind"] for n in _to(w, phone)] == ["ring"]
+    _post(w, w.ada, w.cid)                                    # stands for the call's line in the conversation
+    w.jobs.clear()
+    _deliver(w, pn.Job(pn.MISSED, str(w.cid), str(w.ada), (str(w.bob),), call_id=call))
+    _read(w, w.bob, w.cid)
+    assert [n["kind"] for n in _to(w, phone)] == ["ring", "missed", "read"]
+
+
+def test_the_rooms_notice_goes_once_every_channel_it_stands_for_is_read(quiet):
+    w = quiet
+    phone, _ = _closing(w, w.bob)
+    _make_room(w, w.gid, second_factor=False)
+    _make_room(w, w.cid, second_factor=False)
+    with _db(w) as db:
+        db.query(m.ChatConversation).update({"last_seq": 5})
+        db.commit()
+    for cid in (w.gid, w.cid):
+        _deliver(w, pn.Job(pn.MESSAGE, str(cid), str(w.ada), (str(w.bob),)))
+    w.sent.clear()
+    with _db(w) as db:
+        db.query(m.ChatMember).filter(m.ChatMember.user_id == w.bob, m.ChatMember.conversation_id == w.gid).update(
+            {"last_read_seq": 5})
+        db.commit()
+    _deliver(w, pn.Job(pn.READ, str(w.gid), None, (str(w.bob),)))
+    assert _to(w, phone) == []                                # the other channel is still unread
+    with _db(w) as db:
+        db.query(m.ChatMember).filter(m.ChatMember.user_id == w.bob).update({"last_read_seq": 5})
+        db.commit()
+    _deliver(w, pn.Job(pn.READ, str(w.cid), None, (str(w.bob),)))
+    [closing] = _to(w, phone)
+    assert closing["read"] == ["/#rooms"] and str(w.gid) not in _said(w) and str(w.cid) not in _said(w)
+
+
+@pytest.mark.parametrize("why", ["another push service", "another push service since", "an earlier worker",
+                                 "an earlier worker since", "its sign-in ended", "notices off"])
+def test_a_device_that_would_show_something_instead_is_not_told_what_was_read(quiet, monkeypatch, why):
+    """... however it was when the notice was shown ("since": it is so only by the time the conversation is read)."""
+    w = quiet
+    elsewhere = ("fcm.googleapis.com", ".notify.windows.com")
+    phone, session = _closing(w, w.bob, closes=why != "an earlier worker")
+    if why == "another push service":
+        monkeypatch.setattr(pn, "QUIET_HOSTS", elsewhere)
+    _post(w, w.ada, w.cid)
+    _deliver(w)
+    if why == "another push service since":
+        monkeypatch.setattr(pn, "QUIET_HOSTS", elsewhere)
+    if why == "an earlier worker since":
+        [row] = _rows(w, "push_subscriptions", user_id=w.bob)
+        pn.closes_quietly(row["id"], False, datetime.utcnow() + timedelta(days=5))
+    if why == "its sign-in ended":
+        with _db(w) as db:
+            pn.end_unasked(db, session[0])
+            db.commit()
+    w.on = why != "notices off"
+    _read(w, w.bob, w.cid)
+    assert [n["kind"] for n in _to(w, phone)] == ["message"]
+
+
+def test_only_the_push_services_of_browsers_that_allow_it_are_told_what_was_read():
+    allowed = {h: pn._quiet_host(h) for h in (
+        "fcm.googleapis.com", "wns2-am3p.notify.windows.com", "updates.push.services.mozilla.com", "web.push.apple.com",
+        "x.push.apple.com", "notify.windows.com.evil.example", "evilnotify.windows.com", "")}
+    assert [h for h, does in allowed.items() if does] == ["fcm.googleapis.com", "wns2-am3p.notify.windows.com"]
+
+
+def test_a_device_is_told_what_was_read_a_few_times_a_day_and_one_not_taken_is_not_counted(quiet):
+    w = quiet
+    phone, _ = _closing(w, w.bob)
+
+    def message_and_read(answer=wp.SENT):
+        _post(w, w.ada, w.cid)
+        _deliver(w)
+        w.sent.clear()
+        w.answer[phone.endpoint] = answer
+        _read(w, w.bob, w.cid)
+        w.answer.clear()
+        w.redis.now += pn.RATE_SECONDS + 1
+        return [n["kind"] for n in _to(w, phone)]
+
+    assert message_and_read(wp.FAILED) == ["read"]
+    assert [message_and_read() for _ in range(pn.READ_A_DAY + 2)] == [["read"]] * pn.READ_A_DAY + [[]] * 2
+    w.redis.now += pn.READ_DAY_SECONDS
+    assert message_and_read() == ["read"]
+
+
+def test_what_is_read_in_a_row_goes_in_one_push(quiet, monkeypatch):
+    """The first reading waits a little for the next ones, which add nothing of their own: one push closes them all."""
+    import queue as queues
+    w = quiet
+    phone, _ = _closing(w, w.bob)
+    for cid in (w.cid, w.gid):
+        _post(w, w.ada, cid)
+    _deliver(w)
+    w.sent.clear()
+    monkeypatch.setattr(pn, "READ_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(pn, "_held", {})
+    monkeypatch.setattr(pn, "_stopping", False)
+    lane = queues.Queue()
+    for cid in (w.cid, w.gid):
+        with _db(w) as db:
+            from app.api import chat_router
+            chat_router.mark_read(cid, {"seq": 10 ** 6}, current_user=_me(db, w.bob), db=db)
+    waited = [pn._hold(lane, job) for job in w.jobs]
+    w.jobs.clear()
+    assert waited == [True, True] and lane.empty()
+    job = lane.get(timeout=5)
+    assert pn._hold(lane, job) is False                       # its wait is over: sent now
+    _deliver(w, job)
+    assert lane.empty()
+    [closing] = _to(w, phone)
+    assert sorted(closing["read"]) == sorted([f"/#chat={w.cid}", f"/#chat={w.gid}"])
+
+
+def test_a_sign_in_of_an_earlier_page_takes_back_that_the_worker_closes_notices(quiet, monkeypatch):
+    """The route keeps what the page said of its worker, and a page that says nothing is one of an earlier release."""
+    from app.api import push_router
+    assert push_router.SubscriptionIn(endpoint="https://x.example/", keys={"p256dh": "a", "auth": "b"}).closes is False
+    device = uuid.uuid4()
+    until = datetime.utcnow() + timedelta(hours=1)
+    pn.closes_quietly(device, True, until)
+    assert pn._marked(pn.CLOSES_KEY + str(device))
+    pn.closes_quietly(device, False, until)
+    assert not pn._marked(pn.CLOSES_KEY + str(device))
 
 
 # --------------------------------------------------------------------------- how the notices are sent
@@ -2006,6 +2272,8 @@ def test_a_groups_call_starting_again_and_again_tells_each_member_once_in_a_few_
 
 
 def test_the_marks_of_a_calls_notices_last_only_as_long_as_the_call(push):
+    """... but where a group call's start was shown: that stays on the screen, and joining the call on another device
+    hours later still replaces it."""
     w = push
     _device(w, w.bob)
     call, group = str(uuid.uuid4()), str(uuid.uuid4())
@@ -2016,7 +2284,9 @@ def test_the_marks_of_a_calls_notices_last_only_as_long_as_the_call(push):
     lives = {}
     for k, t in w.redis.keys.items():
         part = k.split(":")
-        lives[part[1] + (":" + part[2] if part[1] == "once" else "")] = round(t - w.redis.now)
+        about = ":" + part[2] if part[1] == "once" else ":group" if part[1:3] == ["rang", group] else ""
+        lives[part[1] + about] = round(t - w.redis.now)
+    assert lives.pop("rang:group") == pn.GROUP_RANG_SECONDS
     assert lives == {"once:ring": pn.ONCE_RING_SECONDS, "once:missed": pn.ONCE_END_SECONDS,
                      "rang": pn.ONCE_RING_SECONDS, "group": pn.GROUP_START_EVERY,
                      "once:group_missed": pn.ONCE_END_SECONDS}
