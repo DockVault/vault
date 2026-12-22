@@ -709,16 +709,19 @@ def test_add_files_is_not_offered_in_a_closed_room(page: Page, people, errors):
         body["may_make_channel_vault"] = True
         asked.append(body["vaults"])
         route.fulfill(response=answer, json=body)
-    page.route(re.compile(r".*/rooms/[^/?]+/vaults(\?.*)?$"), as_if_it_could_be_made)
+    vaults_of_the_room = re.compile(r".*/rooms/[^/?]+/vaults(\?.*)?$")
+    page.route(vaults_of_the_room, as_if_it_could_be_made)
     _login(page, ada_u["_username"], ada_u["_password"])
     _open_rooms(page)
-    page.locator(".rooms-card", has_text="Shut room").click()
+    # The page may hide the button by the room's state before the list is there: the test goes on once it is.
+    with page.expect_response(vaults_of_the_room):
+        page.locator(".rooms-card", has_text="Shut room").click()
     expect(page.locator(".rooms-channel-item.active")).to_contain_text("General")
     add = page.locator(".rooms-channel-bar .rooms-add-files")
     expect(add).to_have_attribute("data-decided", "hidden", timeout=10000)
     expect(add).to_be_hidden()
     # No vault was made, or listed: the closed room's state alone hid it.
-    assert all(vaults == [] for vaults in asked)
+    assert asked and all(vaults == [] for vaults in asked)
     assert _ok(ada.get(f"/rooms/{rid}/vaults"))["vaults"] == []
     assert errors == []
 
