@@ -1,15 +1,17 @@
 """Every route that carries a secret in its path is masked wherever its address is written down.
 
-A route whose path holds a secret must be in the masked list (app/core/log_redaction.py SECRET_PATH_ROUTES):
-the access log, the in-app log sink and the log pull then never hold it, and the answer's Referrer-Policy keeps
-it out of every Referer. The username a temporary credential's routes carry is no secret but a name, and no line holds
-it either. A path parameter is taken to hold a secret when it is named token, code, secret, claim,
-key or version (a profile photo's, which opens the photo), or ends in one of those words after an underscore
-(reset_token, claim_code); a name ending in _id is an identifier. The few named so that hold no secret are listed
-in NOT_SECRET with the reason. This walks the routes the app really serves, so a new route with a secret in its path
-fails here until it is masked or listed.
+A route whose path holds a secret must be in the masked list (app/core/log_redaction.py SECRET_PATH_ROUTES): the
+access log, the in-app log sink and the log pull then never hold it, and the answer's Referrer-Policy keeps it out
+of every Referer. The username a temporary credential's routes carry is no secret but a name, and no line holds it
+either, nor the name of a group of permissions. A path parameter is taken to hold a secret when it is named token,
+code, secret, claim, key or version (a profile photo's, which opens the photo), or ends in one of those words
+after an underscore (reset_token, claim_code); a name ending in _id is an identifier. The few named so that hold
+no secret are listed in NOT_SECRET with the reason. This walks the routes the app really serves, so a new route
+with a secret in its path fails here until it is masked or listed. Any other text in a path, which could be a name
+somebody chose, is masked or listed in NOT_CHOSEN likewise.
 An anonymous link route is also recorded under its link's channel, not the web app's.
 """
+import inspect
 import re
 
 import pytest
@@ -32,6 +34,13 @@ NOT_SECRET = {
     ("/email/actions/{key}", "key"): "the catalog name of an email action, such as receiver_upload_received",
     ("/email/actions/{key}/test", "key"): "the catalog name of an email action, such as receiver_upload_received",
     ("/settings/managed/{key}", "key"): "the name of a setting in the settings registry",
+}
+
+NOT_CHOSEN = {
+    ("/settings/admin-access/{setting}", "setting"): "the name of a setting, out of a list in the code",
+    ("/settings/sign-in/{setting}", "setting"): "the name of a setting, out of a list in the code",
+    ("/settings/brand/asset/{slot}", "slot"): "logo or favicon",
+    ("/brand-assets/{name}", "name"): "a file the server named: the slot and the hash of what it holds",
 }
 
 
@@ -159,6 +168,48 @@ def test_no_line_holds_the_username_a_routes_path_carries(path, sample):
         assert USERNAME not in line and masked in line, line
     # What a client itself puts there, spaces and all, is masked too.
     assert redact_log_path("/temp-creds/ann lee/password") == "/temp-creds/<redacted>/password"
+
+
+def test_no_line_holds_the_name_of_a_group_of_permissions():
+    """Taking a group from an account carries the group's name in the address, whatever the client put there. The
+    account's id stays, as on every other route. Mutation: the masking taken out of the lines written, or out of the
+    lines read back: caught."""
+    import logging
+
+    from app.core.log_redaction import AccessLogRedactFilter, access_target
+    who, group = "6f1c2f0e-8a53-4f0e-9a51-0c1d2e3f4a5b", "USER_MANAGE_BASIC"
+    path, masked = f"/permissions/users/{who}/revoke/{group}", f"/permissions/users/{who}/revoke/<redacted>"
+    assert "/permissions/users/{user_id}/revoke/{group_name}" in _served_paths(api.app.routes)
+    assert access_target(path) == redact_access_path(path) == redact_access_path(masked) == masked
+    assert redact_log_path(f"/permissions/users/{who}/revoke/Night shift") == masked
+    lines = [redact_secret_urls_in_text(f'"DELETE {path} HTTP/1.1" 200 OK'),
+             redact_secret_urls_in_text(f"DELETE {path} -> 200 (3 ms)")]
+    for sent in (path, path.replace("/revoke/", "/%72evoke/"), path + "?a=b"):
+        for status in (200, 400, 403, 404):
+            record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                                       ("10.0.0.9:5", "DELETE", sent, "1.1", status), None)
+            assert AccessLogRedactFilter().filter(record) is True
+            lines.append(record.getMessage())
+    for line in lines:
+        assert group not in line and masked in line, line
+    for other in ("/permissions/grant", f"/permissions/users/{who}"):
+        assert redact_access_path(other) == other
+
+
+def test_no_other_address_carries_text_somebody_may_have_chosen():
+    """Every part of an address that is text and no id (a name ending in _id) is masked, or listed with what it is. A
+    query's values are in no line at all (tests/test_access_line_query_names.py). A new route with a name, an e-mail
+    address or a file's name in its path is found here."""
+    word, left = "Quarterly-review", set()
+    for path, route in served_routes(api.app.routes):
+        for name in re.findall(r"\{([^}:]+)", path):
+            given = inspect.signature(route.endpoint).parameters[name].annotation
+            if name.endswith("_id") or given not in (str, "str", inspect.Parameter.empty):
+                continue
+            sample = re.sub(r"\{[^}]+\}", "x1", re.sub(r"\{" + name + r"(:[^}]*)?\}", word, path))
+            if word in redact_log_path(sample) or word in redact_secret_urls_in_text(f'"GET {sample} HTTP/1.1" 200'):
+                left.add((path, name))
+    assert left == set(NOT_SECRET) | set(NOT_CHOSEN)
 
 
 def test_the_list_of_ones_own_temporary_credentials_is_written_whole():
