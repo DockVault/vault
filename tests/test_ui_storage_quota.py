@@ -7,6 +7,7 @@ per-account field says what it inherits, and a vault says who paid for its size.
 import pytest
 from playwright.sync_api import Page, expect
 
+from _users_ui import search_users
 from conftest import ApiClient, unique
 
 pytestmark = pytest.mark.ui
@@ -124,7 +125,7 @@ def test_editing_a_user_quota_writes_the_override(page: Page, admin, admin_creds
     try:
         _login(page, admin_creds["username"], admin_creds["password"])
         page.click('.sidebar-item[data-section="users"]')
-        page.fill("#users-search", user["username"])
+        search_users(page, user["username"])
         _open_user_editor(page, user["id"])
         expect(page.locator("#edit-user-modal")).to_be_visible()
 
@@ -150,7 +151,7 @@ def test_unlimited_is_a_distinct_choice_from_inherit(page: Page, admin, admin_cr
         admin.patch(f"/users/{user['id']}", json={"storage_quota_gb": "unlimited"})
         _login(page, admin_creds["username"], admin_creds["password"])
         page.click('.sidebar-item[data-section="users"]')
-        page.fill("#users-search", user["username"])
+        search_users(page, user["username"])
         _open_user_editor(page, user["id"])
 
         # A stored exemption comes back as "unlimited", not as a blank that would read as inherit.

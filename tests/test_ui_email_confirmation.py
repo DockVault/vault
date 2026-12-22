@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
+from _users_ui import search_users
 from conftest import ApiClient, personal, unique
 
 pytestmark = pytest.mark.ui
@@ -160,7 +161,7 @@ def test_an_administrator_confirms_on_the_users_page_an_address_a_person_typed(p
         _login(page, driver["_username"], driver["_password"])
         page.evaluate("document.querySelector('.sidebar-item[data-section=\"users\"]').click()")
         expect(page.locator("#users-section")).to_be_visible(timeout=10000)
-        page.fill("#users-search", made["_username"])
+        search_users(page, made["_username"])
         row = page.locator(f'.exp-row[data-id="{made["id"]}"]')
         expect(row).to_have_count(1, timeout=10000)
         row.click()

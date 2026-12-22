@@ -14,6 +14,7 @@ applies. test_smart_lockout_live.py covers the pause itself.
 import pytest
 from playwright.sync_api import Page, expect
 
+from _users_ui import search_users
 from _account_change_helpers import arm_lock, lock_rows, signed_in
 
 pytestmark = pytest.mark.ui
@@ -43,7 +44,7 @@ def _login(page: Page, user, skin: str):
 def _open_account(page: Page, user):
     page.evaluate("document.querySelector('.sidebar-item[data-section=\"users\"]').click()")
     expect(page.locator(".exp-row").first).to_be_visible(timeout=15000)
-    page.fill("#users-search", user["_username"])
+    search_users(page, user["_username"])
     row = page.locator(f'.exp-row[data-id="{user["id"]}"]')
     expect(row).to_have_count(1, timeout=10000)
     return row

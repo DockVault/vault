@@ -23,6 +23,7 @@ from playwright.sync_api import Error as PlaywrightError, Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
 from _account_change_helpers import make_independent, psql
+from _users_ui import search_users
 
 pytestmark = pytest.mark.ui
 
@@ -135,7 +136,7 @@ def test_a_held_change_made_on_a_phone_shows_as_waiting_and_can_be_withdrawn(pag
 
     _login(page, page_admin, skin, PHONE)
     _open_users(page)
-    page.fill("#users-search", name)
+    search_users(page, name)
     user_row = page.locator(f'.exp-row[data-id="{uid}"]')
     expect(user_row).to_have_count(1, timeout=10000)
     user_row.click()

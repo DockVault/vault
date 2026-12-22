@@ -5,6 +5,7 @@ test_password_origin_live.py covers the API; this checks the page."""
 import pytest
 from playwright.sync_api import Page, expect
 
+from _users_ui import search_users
 from conftest import chosen_by_its_maker
 from _account_change_helpers import psql
 
@@ -23,7 +24,7 @@ def _login(page: Page, username, password):
 def _edit(page: Page, user):
     page.evaluate("document.querySelector('.sidebar-item[data-section=\"users\"]').click()")
     expect(page.locator(".exp-row").first).to_be_visible(timeout=15000)
-    page.fill("#users-search", user["_username"])
+    search_users(page, user["_username"])
     row = page.locator(f'.exp-row[data-id="{user["id"]}"]')
     expect(row).to_have_count(1, timeout=10000)
     row.scroll_into_view_if_needed()

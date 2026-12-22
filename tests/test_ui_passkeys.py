@@ -10,6 +10,7 @@ import requests
 from playwright.sync_api import Page, expect
 
 from _sf_helpers import confirm_with_the_password
+from _users_ui import search_users
 from conftest import ADMIN_SURFACE_URL, as_one_that_never_set_one_up, personal
 from _ui_hand_over import expect_reason, mark_old, replaced, still_old, wait_new_page
 
@@ -371,7 +372,7 @@ def test_the_users_page_lists_how_each_account_signs_in(page: Page, no_offer, au
     expect(table).to_be_visible(timeout=10000)
     titles = [t.strip() for t in table.locator("thead th").all_text_contents()]
     assert titles[titles.index("Role") + 1] == "Sign-in methods" and titles[titles.index("Role") + 2] == "Departments"
-    page.fill("#users-search", fresh_user["_username"])
+    search_users(page, fresh_user["_username"])
     row = table.locator("tbody tr", has_text=fresh_user["_username"]).first
     methods = row.locator("td.col-methods .badge")
     expect(methods).to_have_text(["Password", "Passkey"])
@@ -394,7 +395,7 @@ def test_an_administrator_removes_someones_passkey_from_the_users_page(page: Pag
     page.evaluate("() => document.querySelector('.sidebar-item[data-section=\"users\"]').click()")
     table = page.locator("#users-list table")
     expect(table).to_be_visible(timeout=10000)
-    page.fill("#users-search", fresh_user["_username"])
+    search_users(page, fresh_user["_username"])
     row = table.locator("tbody tr", has_text=fresh_user["_username"]).first
     row.locator(".exp-toggle").click()
     passkeys = table.locator(".user-passkeys-list .user-passkey-item")
