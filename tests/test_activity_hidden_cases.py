@@ -4,7 +4,9 @@ routes in app/api/api_server.py, app/api/dashboard_api.py and app/api/user_manag
 
 Each row written under such a case says "Compliance event" and its time, and nothing else: in the Events list, one
 event, the export, the dashboard's feeds and the audit search; no filter and no search finds more in it than that; a
-person's own list leaves it out. The number of rows stays what another administrator counts. An auditor the case
+person's own list leaves it out. So does a row that has no case and is about a vault or a conversation of one: what a
+hold kept and its purge, and a name revealed (app/core/case_rows.py). The number of rows stays what another
+administrator counts. An auditor the case
 concerns read all of it until 0.41.0, in the list and the export they reach. An administrator the case does not
 concern, its auditor and an auditor it does not concern read what they always did. The look-up is one for a page of
 rows, however many it has. test_activity_hidden_cases_pg.py counts the summary band on PostgreSQL.
@@ -32,7 +34,7 @@ from _case_access_helpers import vault as _vault  # noqa: E402
 from _case_access_helpers import vaults as _vaults  # noqa: E402
 from app.api import api_server as api  # noqa: E402
 from app.api import dashboard_api, user_management_api  # noqa: E402
-from app.core import audit_catalog, case_eligibility, cases  # noqa: E402
+from app.core import audit_catalog, case_eligibility, case_rows, cases  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.services import activity_events as ev  # noqa: E402
 from app.services import activity_summary as summary  # noqa: E402
@@ -86,7 +88,7 @@ def log(db, people):
     details = {"case_number": case.number, "vault_id": str(vault.id), "purpose": "internal_investigation"}
     rows = [row("case_file_viewed", people.uma, resource_type="file", resource_id=str(uuid.uuid4()), details=details),
             row("case_search", people.uma, resource_type="case", resource_id=str(case.id), details=details),
-            row("case_access_refused", people.uma, status="denied", resource_type="case", resource_id=str(case.id),
+            row("case_access_refused", people.uma, status="failure", resource_type="case", resource_id=str(case.id),
                 details=details, error_message="the vault is outside the case"),
             row("hold_placed", people.bob, resource_type="vault", resource_id=str(vault.id), details=details)]
     others = [row("login_success", people.bob, of=None, ip="198.51.100.4"),
@@ -94,7 +96,7 @@ def log(db, people):
     return SimpleNamespace(case=case, vault=vault, olga2=olga2, rows=rows, others=others,
                            ids={str(r.id) for r in rows}, hidden_words=(
                                case.number, str(case.id), "uma", "bob", "203.0.113", str(vault.id), "case_",
-                               "hold_placed", "internal_investigation", "denied", "outside the case"))
+                               "hold_placed", "internal_investigation", "failure", "outside the case"))
 
 
 @pytest.fixture(params=["administrator", "auditor"])
@@ -158,7 +160,7 @@ def test_nobody_elses_reading_changes(db, people, log):
 def test_the_cases_own_auditor_reads_its_rows_though_it_concerns_them(db, log, reader):
     log.case.auditor_id = reader.id
     db.commit()
-    assert cases.hidden_from(db, reader) == ()
+    assert not cases.hidden_from(db, reader)
     assert not any(e.get("withheld") for e in events(db, reader)["events"])
 
 
@@ -186,7 +188,7 @@ def test_an_auditor_reads_no_more_of_it_by_asking_for_an_events_names(db, people
 FILTERS = [dict(q="uma"), dict(q="203.0.113"), dict(q="case_search"), dict(q="Case refused"), dict(q="hold"),
            dict(q="internal_investigation"), dict(q="outside the case"), dict(user="uma"),
            dict(user="bob", user_match="exact"), dict(ip="203.0.113.7"), dict(action=["case_file_viewed"]),
-           dict(status=["denied"]), dict(status=["success"]), dict(category=["compliance"], status=["success"])]
+           dict(status=["failed"]), dict(status=["success"]), dict(category=["compliance"], status=["success"])]
 
 
 @pytest.mark.parametrize("filters", FILTERS, ids=lambda f: json.dumps(f)[1:-1])
@@ -264,7 +266,7 @@ def test_the_export_says_no_more_than_the_list(db, people, log, reader, monkeypa
 def test_an_export_keeps_hidden_what_was_hidden_when_it_was_asked_for(db, people, log):
     """The export streams after the request has ended: what says that a request is an administrator's may be gone."""
     views = [ev.row_view(r) for r in log.rows]
-    for view in ev.withhold(db, None, log.rows, views, known=(log.case.id,)):
+    for view in ev.withhold(db, None, log.rows, views, known=case_rows.Hidden(cases=(log.case.id,))):
         _says_nothing(view, log)
 
 
@@ -320,8 +322,8 @@ def test_one_look_up_answers_for_a_page_however_many_rows_it_has(db, people, log
             assert sum(1 for v in views if v.get("withheld")) == sum(1 for r in rows if r.case_id)
             return len(asked)
         one, many = reads(log.rows[:1]), reads(log.rows * 25)
-        assert one == many <= 6
-        assert reads(log.others) == 0, "none when no row is of a case"
+        assert one == many <= 8
+        assert reads(log.others) == 0, "none when no row can be about a case"
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", count)
 
@@ -330,6 +332,183 @@ def test_a_case_begun_while_the_page_was_read_is_hidden_too(db, people, log):
     """The filters were made before the case; the rows are looked at again as they are."""
     views = ev.withhold(db, log.olga2, log.rows, [ev.row_view(r) for r in log.rows])
     assert all(v["withheld"] for v in views)
+
+
+# --------------------------------------------------------------------------- rows about a case that have none
+
+def _loose(db, action, *, by=None, details=None, **kw):
+    """A row of no case, as its writer leaves it."""
+    entry = AuditLogger(db).build_row(action=action, user=by, details=details, **{"status": "success", **kw})
+    db.add(entry)
+    db.commit()
+    assert entry.case_id is None
+    return entry
+
+
+@pytest.fixture
+def about(db, people, log):
+    """Beside ``log``: what a hold of the case kept in its vault and in those of two rooms (one it reads a channel of,
+    one tied to it), what its purge deleted, and a name uma revealed there with the word of it to the owner; and the
+    same about a vault of another case, which does not concern whoever reads."""
+    room, tied = _room(db, [_user(db, "rita")]), _room(db, [_user(db, "rolf")])
+    chat, no_chat_of_it, plain = uuid.uuid4(), uuid.uuid4(), _vault(db, people.otto)
+    db.add(m.ComplianceCaseRoom(case_id=log.case.id, room_id=tied.id))
+    db.add(m.ChatConversation(id=chat, kind="group", room_id=room.id, channel="general"))
+    db.add(m.ComplianceCaseChat(case_id=log.case.id, conversation_id=chat, through="person", through_id=people.otto.id,
+                                from_seq=0))
+    held = _vault(db, people.olga)                                  # held under the case, and in no other table of it
+    db.add(m.LegalHoldVault(case_id=log.case.id, vault_id=held.id, placed_by_username="bob",
+                            placed_at=log.rows[0].timestamp))
+    given = _vault(db, people.olga)                                 # given to the case, and never held
+    db.add(m.ComplianceCaseVault(case_id=log.case.id, vault_id=given.id, vault_type_at_approval="standard"))
+    db.commit()
+
+    def of(vault, auditor):
+        named = {"vault_id": str(vault.id)}
+        return [_loose(db, "held_file_kept", by=people.olga, details=named, ip_address="203.0.113.9",
+                       resource_type="file", resource_id=str(uuid.uuid4())),
+                _loose(db, "held_file_purged", details={**named, "kept_reason": "deleted"}, resource_type="file",
+                       resource_id=str(uuid.uuid4())),
+                _loose(db, "hold_blocked_delete", by=people.olga, status="failure",
+                       details={**named, "kind": "vault"}),
+                _loose(db, "audit_name_revealed", by=auditor, details={**named, "reason_category": "other"}),
+                _loose(db, "owner_notice_written", details={**named, "kind": "reveal",
+                                                            "auditor_id": str(auditor.id)})]
+    rows = [r for vault in (log.vault, room.vault, tied.vault, held, given) for r in of(vault, people.uma)]
+    rows.append(_loose(db, "held_chat_purged", resource_type="chat", resource_id=str(chat),
+                       details={"messages": 3, "texts": 0}))
+    others = of(plain, people.uma) + [
+        _loose(db, "held_chat_purged", resource_type="chat", resource_id=str(no_chat_of_it), details={"messages": 1}),
+        _loose(db, "second_factor_failed", by=people.uma, status="failure"),
+        _loose(db, "case_access_refused", by=people.uma, status="failure", details=None),
+        _loose(db, "held_file_purged", details=None), _loose(db, "file_deleted", by=people.olga,
+                                                             details={"vault_id": str(log.vault.id)})]
+    # A row of that other case is shown, whatever it names.
+    elsewhere = _loose(db, "hold_blocked_delete", by=people.olga, status="failure",
+                       details={"vault_id": str(log.vault.id), "kind": "vault"})
+    elsewhere.case_id = _case(db, people, _vaults(plain)).id
+    db.commit()
+    others.append(elsewhere)
+    return SimpleNamespace(rows=rows, others=others, ids={str(r.id) for r in rows}, room=room, chat=chat)
+
+
+def test_a_row_without_a_case_is_withheld_by_the_vault_or_the_chat_it_names(db, people, log, reader, about):
+    """What a hold kept and its purge, and a name revealed outside a case. Mutations: each kind taken out of the list,
+    the vaults given or held left out, those of a room tied to the case or read by a channel, the conversations:
+    caught."""
+    whole = {e["id"]: e for e in events(db, people.bob, limit=200)["events"]}
+    shown = {e["id"]: e for e in events(db, reader, limit=200)["events"]}
+    assert set(shown) == set(whole), "the same number as everybody's"
+    assert {i for i, e in shown.items() if e.get("withheld")} == about.ids | log.ids
+    for i in about.ids:
+        _says_nothing(shown[i], log)
+        assert not whole[i].get("withheld") and whole[i]["action"] in case_rows.OF_A_VAULT + (case_rows.OF_A_CHAT,)
+    for row in about.others:
+        mine, everybodys = shown[str(row.id)], whole[str(row.id)]
+        assert not mine.get("withheld") and {k: v for k, v in mine.items() if k != "names"} == {
+            k: v for k, v in everybodys.items() if k != "names"}, "but for the names of vaults a reader is no member of"
+    one = call(api.activity_event, event_id=str(about.rows[0].id), current_user=reader, db=db)
+    _says_nothing(one, log)
+
+
+@pytest.mark.parametrize("filters", [
+    dict(action=["held_file_purged"]), dict(action=["audit_name_revealed"]), dict(action=["held_chat_purged"]),
+    dict(user="olga"), dict(q="kept"), dict(q="revealed"), dict(status=["failed"]), dict(ip="203.0.113.9")],
+    ids=lambda f: json.dumps(f)[1:-1])
+def test_no_filter_finds_them_either(db, people, log, reader, about, filters):
+    hidden = about.ids | log.ids
+    everybodys = {e["id"] for e in events(db, people.bob, limit=200, **filters)["events"]}
+    assert everybodys & about.ids
+    found = events(db, reader, limit=200, **filters)
+    assert {e["id"] for e in found["events"]} == everybodys - hidden and found["total"] == len(everybodys - hidden)
+
+
+def test_a_vault_or_a_chat_picked_as_a_filter_finds_none_of_them(db, people, log, reader, about):
+    for vault in (log.vault.id, about.room.vault.id):
+        assert events(db, people.bob, vault_id=str(vault), limit=200)["total"]
+        assert {e["id"] for e in events(db, reader, vault_id=str(vault), limit=200)["events"]} <= {
+            str(r.id) for r in about.others}
+    assert events(db, people.bob, q=str(about.chat))["total"] == 1 and events(db, reader, q=str(about.chat))[
+        "total"] == 0
+
+
+def test_they_can_be_found_as_what_they_are_shown_as(db, people, log, reader, about):
+    assert events(db, reader, q="Compliance event", limit=200)["total"] == len(about.ids | log.ids)
+    assert events(db, reader, category=["compliance"], limit=200)["total"] == events(
+        db, people.bob, category=["compliance"], limit=200)["total"]
+
+
+def test_the_question_to_the_database_and_the_one_of_a_row_answer_alike(db, people, log, reader, about):
+    hidden = cases.hidden_from(db, reader)
+    rows = db.query(m.AuditLog).all()
+    asked = {r.id for r in db.query(m.AuditLog).filter(hidden.rows(m.AuditLog))}
+    assert asked == {r.id for r in rows if hidden.holds(r)} == {uuid.UUID(i) for i in about.ids | log.ids}
+    rest = {r.id for r in db.query(m.AuditLog).filter(ev.shown_rows(m.AuditLog, hidden))}
+    assert rest == {r.id for r in rows} - asked, "never neither: a row without a person or without details is shown"
+
+
+def test_an_auditor_still_reads_what_they_revealed_themselves(db, people, log, about):
+    """Hidden, their own reveal would tell them that the vault is in a case about them. Mutation: the exception taken
+    out, for the reveal or for the word of it: caught."""
+    db.add(m.ComplianceCasePerson(case_id=log.case.id, user_id=people.mallory.id, why="named"))
+    db.commit()
+    named = {"vault_id": str(log.vault.id)}
+    mine = [_loose(db, "audit_name_revealed", by=people.mallory, details=named),
+            _loose(db, "owner_notice_written", details={**named, "auditor_id": str(people.mallory.id)})]
+    kept = _loose(db, "held_file_kept", by=people.mallory, details=named)
+    shown = {e["id"]: e for e in events(db, people.mallory, limit=200)["events"]}
+    assert {r.action for r in mine} == {shown[str(r.id)]["action"] for r in mine}
+    assert shown[str(kept.id)]["withheld"], "only a reveal: who deletes a file is not told that a hold kept it"
+    assert all(shown[i]["withheld"] for i in about.ids)
+    theirs = {e["id"]: e for e in events(db, log.olga2, limit=200)["events"]}
+    assert all(theirs[str(r.id)]["withheld"] for r in mine), "to an administrator the case concerns it is as any other"
+    hidden = cases.hidden_from(db, people.mallory)
+    assert {r.id for r in db.query(m.AuditLog).filter(hidden.rows(m.AuditLog))} == {
+        r.id for r in db.query(m.AuditLog) if hidden.holds(r)}
+
+
+def test_a_reveal_and_the_word_of_it_name_the_vault_and_who_asked(db, people, log):
+    """As the reveal writes them: the rows are found by what is in them."""
+    from app.core import name_reveal
+    at = _loose(db, "file_uploaded", by=people.olga, details={"vault_id": str(people.v1.id)}, resource_type="file",
+                resource_id=str(uuid.uuid4()))
+    name_reveal.reveal(db, people.mallory, at.id, reason_category="other", reason_text="A look.")
+    for action in case_rows.REVEALS:
+        (row,) = db.query(m.AuditLog).filter_by(action=action, case_id=None).all()
+        assert row.details["vault_id"] == str(people.v1.id)
+        assert str(people.mallory.id) in (str(row.user_id), row.details.get("auditor_id")), action
+        hidden = case_rows.Hidden(viewer=str(log.olga2.id), cases=(log.case.id,), vaults=(str(people.v1.id),))
+        assert hidden.holds(row)
+
+
+def test_an_event_that_is_withheld_is_no_event_to_a_reveal(db, people, log, about):
+    from app.core import name_reveal
+    db.add(m.ComplianceCasePerson(case_id=log.case.id, user_id=people.mallory.id, why="named"))
+    db.commit()
+    for row in about.rows:
+        with pytest.raises(name_reveal.RevealRefused) as refused:
+            name_reveal.reveal(db, people.mallory, row.id, reason_category="other", reason_text="A look.")
+        assert refused.value.reason == "no_such_event", row.action
+
+
+def test_the_other_lists_say_no_more_of_them(db, people, log, about, monkeypatch):
+    loose = len(about.ids)
+    feed = call(api.recent_audit_events, response=Response(), limit=100, current_user=log.olga2, db=db)
+    assert sum(1 for e in feed if e["description"] == "Compliance event") == loose + 4
+    found = call(api.search_audit_log, response=Response(), current_user=log.olga2, db=db)
+    assert sum(1 for e in found if e["action"] == "Compliance event") == loose + 4
+    for action in ("held_file_purged", "audit_name_revealed", "held_chat_purged"):
+        told = call(api.search_audit_log, response=Response(), action=action, current_user=log.olga2, db=db)
+        assert len(told) == sum(1 for r in about.others if r.action == action), "those that are about no case"
+    text, answer = _exported(db, monkeypatch, log.olga2, "ndjson")
+    lines = [json.loads(line) for line in text.splitlines()]
+    assert {line["id"] for line in lines if line["label"] == "Compliance event"} == about.ids | log.ids
+    body = _answer(call(dashboard_api.get_recent_events, request=_request(), limit=100, current_user=log.olga2,
+                        db=db))
+    assert body.count("Compliance event") == loose + 4
+    mine = _answer(call(user_management_api.get_user_activity, user_id=people.olga.id, request=_request(),
+                        current_user=log.olga2, db=db))
+    assert mine.count("held_file_kept") == 1 and "file_deleted" in mine, "the one that is about no case"
 
 
 # --------------------------------------------------------------------------- whom a case concerns, asked both ways
@@ -383,7 +562,7 @@ def test_the_cases_that_concern_a_person_are_those_that_say_they_do(db, people):
         assert case_eligibility.concerning(db, who.id) == want, who.username
         seen += len(want)
         own = {c.id for c in made if cases.is_auditor_of(c, who)}
-        assert set(cases.hidden_from(db, who)) == want - own, "of an administrator, an auditor and anybody else alike"
+        assert set(cases.hidden_from(db, who).cases) == want - own, "an administrator, an auditor, anybody else alike"
         if who.role == m.RoleEnum.ADMIN:
             assert want - own == {c.id for c in made if not cases.may_see(db, c, who)}
     assert [len(case_eligibility.concerning(db, a.id)) for a in admins] == [1, 1, 1, 1, 2, 1]
@@ -391,18 +570,19 @@ def test_the_cases_that_concern_a_person_are_those_that_say_they_do(db, people):
 
 
 def test_who_no_case_concerns_and_a_vault_without_a_case_ask_nothing_more(db, people):
-    assert cases.hidden_from(db, people.bob) == () and cases.hidden_from(db, None) == ()
+    assert cases.hidden_from(db, people.bob) == cases.hidden_from(db, None) == case_rows.Hidden()
+    assert not case_rows.Hidden()
     assert case_eligibility.concerning(db, None) == set()
 
 
 # --------------------------------------------------------------------------- the counts
 
 def test_every_row_written_under_a_case_is_a_compliance_event():
-    """The hidden rows' category is said: each action the code writes under a case is of it."""
+    """The hidden rows' category is said: each action the code writes under a case, or about one, is of it."""
     for action in ("case_file_viewed", "case_search", "case_access_refused", "case_names_viewed", "case_requested",
                    "case_approved", "case_closed", "case_chat_viewed", "case_export_started", "hold_placed",
                    "hold_released", "hold_blocked_delete", "held_file_kept", "owner_notice_written",
-                   "owner_notice_seen", "owner_notice_email_sent", "audit_name_revealed"):
+                   "owner_notice_seen", "owner_notice_email_sent", *case_rows.OF_A_VAULT, case_rows.OF_A_CHAT):
         assert audit_catalog.lookup(action).category == ev.HIDDEN_CATEGORY, action
 
 
@@ -411,7 +591,7 @@ def test_the_archives_counts_answer_only_what_every_administrator_may_count():
     its rows out needs the rows, and an unfiltered count is the one everybody gets."""
     hidden = {"hidden_cases": (uuid.uuid4(),)}
     assert ev.aggregate_countable({**hidden}) and ev.aggregate_countable({**hidden, "categories": ["compliance"]})
-    for filters in (dict(statuses=["denied"]), dict(channels=["web"]), dict(actions=["case_search"])):
+    for filters in (dict(statuses=["failed"]), dict(channels=["web"]), dict(actions=["case_search"])):
         assert ev.aggregate_countable(filters) and not ev.aggregate_countable({**hidden, **filters})
 
 

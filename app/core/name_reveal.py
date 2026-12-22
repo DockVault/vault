@@ -160,11 +160,11 @@ def _reveal_row(db, auditor, row, reason_category: str, text: str, now: datetime
     from app.core import owner_notices
     from app.core.audit_privacy import open_name
     from app.core.case_eligibility import owners_of
-    from app.core.cases import hidden_from
     from app.core.models import ComplianceReveal, Vault
     from app.core.security import seal_case_field
+    from app.services.activity_events import hidden_among
     from app.services.activity_names import _recorded_names, readable_vault_ids
-    if row.case_id is not None and row.case_id in hidden_from(db, auditor):
+    if hidden_among(db, auditor, [row]).holds(row):
         raise RevealRefused(NO_SUCH_EVENT)
     vault_id = _event_vault(row)
     if vault_id is None:

@@ -171,8 +171,9 @@ _IDENTIFIER_KEYS = (
     # a zero-knowledge key change: the operation, and how it was proved ("key" or "absent"), never the proof;
     # and what a member's browser found when it checked the vault key it holds (one of KEY_CHECK_FINDINGS)
     "op", "proof", "finding",
-    # the auditor right: the grant, and who proposed it (a username)
-    "grant_id", "proposed_by",
+    # the auditor right: the grant, and who proposed it (a username); and in the record of an owner told of a name
+    # revealed, the auditor who asked for it (the id of the account)
+    "grant_id", "proposed_by", "auditor_id",
     # a passkey: its row id, and whether it was registered soon after an administrator changed the account
     "passkey_id", "provisional",
     # single sign-on: the provider and identity rows, what the sign-in was for, how an identity was linked

@@ -30,6 +30,7 @@ from app.core import audit_archive_format as af
 from app.core import audit_chain_format as fmt
 from app.core import audit_integrity as ai
 from app.core import retention
+from app.core.case_rows import Hidden
 from app.core.models import AuditArchiveBlock, AuditLog, User, RoleEnum
 from app.services import activity_archive as archive
 from app.services import activity_events as ev
@@ -40,6 +41,7 @@ pytestmark = pytest.mark.unit
 ARCHIVED = [(T0 - timedelta(days=d)).date() for d in (100, 99, 98, 97)]
 HOT = [(T0 - timedelta(days=d)).date() for d in (3, 2)]
 V1 = "5f0c8a1e-2b3d-4c6f-9a7b-1d2e3f4a5b6c"
+V2 = "7e1d9b2f-3c4e-4d70-8b8c-2e3f4a5b6c7d"
 TC1 = uuid.UUID("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d")
 
 
@@ -219,6 +221,35 @@ def test_random_filters_return_the_same_rows_from_rows_and_from_the_archive(env)
                     continue
                 assert _ids(s.db, s.entity, f) == want, f
                 assert ev.build_events_query(s.db.query(s.entity), s.entity, **f).order_by(None).count() == len(want)
+
+
+def test_a_row_about_a_case_its_viewer_may_not_see_stays_hidden_once_its_day_is_archived(env):
+    """A name revealed in a vault of the case, and a purge of what its hold kept, are of no case: a day that holds
+    them is archived as any other. They are found there by the vault, as in the rows."""
+    viewer, other = _user(env, "olga"), _user(env, "uma")
+    when = at(ARCHIVED[1], 9)
+    hidden = Hidden(viewer=str(viewer), cases=(uuid.uuid4(),), vaults=(V1,), chats=(V2,))
+    about = [_put(env, when, action="held_file_purged", details={"vault_id": V1}),
+             _put(env, when, action="audit_name_revealed", details={"vault_id": V1}, user_id=other,
+                  username="uma"),
+             _put(env, when, action="held_chat_purged", resource_id=V2, details=None)]
+    shown = [_put(env, when, action="held_file_purged", details={"vault_id": V2}),
+             _put(env, when, action="audit_name_revealed", details={"vault_id": V1}, user_id=viewer,
+                  username="olga"),
+             _put(env, when, action="file_uploaded", details={"vault_id": V1})]
+    for day in ARCHIVED + HOT[:1]:
+        _put(env, at(day, 5))
+    _archive_all(env)
+    with _search(env, at(ARCHIVED[0], 0)) as s:
+        def found(**filters):
+            return set(_ids(s.db, s.entity, filters))
+        everything = found()
+        assert set(about + shown) <= everything
+        for filters in (dict(vault_id=V1), dict(text="purge"), dict(actions=["audit_name_revealed"])):
+            assert found(**filters) & set(about) and found(**filters, hidden_cases=hidden) == found(
+                **filters) - set(about), filters
+        assert found(text="Compliance event", hidden_cases=hidden) == set(about)
+        assert {r.id for r in s.db.query(s.entity) if hidden.holds(r)} == set(about)
 
 
 def test_pages_and_cursors_cross_the_boundary(env):
@@ -623,6 +654,29 @@ def test_the_band_counts_archived_hours_per_bucket_as_the_rows_did(env, offset):
             assert note["rows_only"] == ["people", "addresses"]
             assert note["oldest_day"] == ARCHIVED[0].isoformat() and note["unreadable"] == []
     assert any(wants)
+
+
+def test_the_archived_hours_tell_a_viewer_with_a_hidden_case_of_no_failed_compliance_event(env):
+    """Aggregates do not say which rows are about the case: that any of them failed is told of none of them. The
+    others' failures are, and so is how many there were. Mutation: counted as failed as before: caught."""
+    when = at(ARCHIVED[1], 9)
+    for action, status in (("hold_blocked_delete", "failure"), ("audit_name_revealed", "success"),
+                           ("login_failure", "failure")):
+        _put(env, when, action=action, status=status)
+    for day in ARCHIVED:
+        _put(env, at(day, 5), action="vault_created")
+    _archive_all(env)
+    win = summary.custom_window(at(ARCHIVED[0], 0), T0)
+
+    def counted(**filters):
+        with env.session() as db:
+            got, note = archive.band_archive(db, win, summary.block_filters(filters), at(ARCHIVED[0], 0), None, T0,
+                                             env.st)
+        assert note["counted"] == ["events", "categories", "sign_ins"]
+        return {action: (n, failed) for _b, action, n, failed, _u, _uf in got["events"] if action != "vault_created"}
+    assert counted() == {"hold_blocked_delete": (1, 1), "audit_name_revealed": (1, 0), "login_failure": (1, 1)}
+    assert counted(hidden_cases=Hidden(cases=(uuid.uuid4(),))) == {
+        "hold_blocked_delete": (1, 0), "audit_name_revealed": (1, 0), "login_failure": (1, 1)}
 
 
 def test_in_a_half_hour_zone_an_hour_counts_in_the_bucket_that_holds_its_start(env):

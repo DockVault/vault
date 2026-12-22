@@ -607,7 +607,9 @@ def band_archive(db, win, per_block: Dict[str, dict], since: Optional[datetime],
     BAND_BLOCKS whose filters aggregates answer, and the note for the page (None when the range reaches no archived
     hour): where the archive is, the blocks counted from it, those counting rows only, and the days whose
     aggregates could not be read. The events block's rows carry their bucket (the one holding the hour's start);
-    the other blocks' carry none, and count the hours inside their own time filter. Raises Unread while the chain is
+    the other blocks' carry none, and count the hours inside their own time filter. For a viewer from whom rows about a
+    compliance case are hidden (``hidden_cases``), no compliance event is counted as failed: aggregates do not say which
+    are the hidden ones, whose failure they are not told. Raises Unread while the chain is
     not read through and the range could reach an archived hour (``since`` None, all time, always could)."""
     from app.core.models import AuditArchiveBlock as B
     from app.services import activity_events as ev
@@ -635,6 +637,7 @@ def band_archive(db, win, per_block: Dict[str, dict], since: Optional[datetime],
     stored = {(arc._as_date(d), int(n)): agg for d, n, agg in
               db.query(B.day, B.part, B.aggregates).filter(B.day.in_(days)).all()}
     matches = {b: ev.aggregate_match(**per_block[b]) for b in counted}
+    hidden = bool(per_block["events"].get("hidden_cases"))
     out: Dict[str, list] = {b: [] for b in counted}
     unreadable = set()
     for day, part in parts:
@@ -648,7 +651,8 @@ def band_archive(db, win, per_block: Dict[str, dict], since: Optional[datetime],
         for hour, action, status, channel, n in rows:
             if hour < lo or hour >= hi:
                 continue
-            failed = n if status in summary.FAILED_STATUSES else 0
+            told = not hidden or summary.category_of(action) != ev.HIDDEN_CATEGORY
+            failed = n if told and status in summary.FAILED_STATUSES else 0
             for block in counted:
                 if not matches[block](action, status, channel):
                     continue

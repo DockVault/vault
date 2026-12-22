@@ -30,8 +30,9 @@ row the filters match, so on a large log with no filter it takes seconds.
 The page refreshes the band as events arrive, so the counts are kept for a few seconds (CACHE_SECONDS)
 and shared by everyone who asks for the same range and filters: they are the same for every
 administrator, since they name nothing that depends on who is looking. The one exception is an administrator
-or an auditor whom a compliance case concerns (`hidden_cases`, a filter like the others): the case's rows count in
-their totals as in everyone's, but name nobody and no address among the most active. The "now" figures are never
+or an auditor whom a compliance case concerns (`hidden_cases`, a filter like the others): the rows about the case count
+in their total, their categories and their chart as in everyone's, and in nothing else. Whether one of them failed or
+had no account is not said, and they name nobody and no address among the most active. The "now" figures are never
 kept.
 """
 import bisect
@@ -325,11 +326,15 @@ def summarize(db, AuditLog, win: Window, filters: dict, since: Optional[datetime
             q = q.filter(AuditLog.timestamp < until)
         return q
 
-    is_failed = AuditLog.status.in_(FAILED_STATUSES)
+    # A row about a case the viewer may not see says that there was a compliance event, and when, so that is all it is
+    # counted for: not whether it failed, nor who, nor from where.
+    hidden = filters.get("hidden_cases")
+    shown = [shown_rows(AuditLog, hidden)] if hidden else []
+    is_failed = and_(AuditLog.status.in_(FAILED_STATUSES), *shown)
     # The rows the Events page's "no account" filter finds (activity_events.build_events_query): a typed name
     # recorded as its fingerprint is one too.
-    unowned = or_(and_(AuditLog.user_id.is_(None), AuditLog.username.isnot(None)),
-                  AuditLog.recorded["signin_name"].as_string().isnot(None))
+    unowned = and_(or_(and_(AuditLog.user_id.is_(None), AuditLog.username.isnot(None)),
+                       AuditLog.recorded["signin_name"].as_string().isnot(None)), *shown)
     counts = (func.count(), func.count().filter(is_failed), func.count().filter(unowned),
               func.count().filter(and_(unowned, is_failed)))
     # The bucket a row falls in, counted from 1 (width_bucket over the window's bounds; 0 is before the
@@ -354,10 +359,6 @@ def summarize(db, AuditLog, win: Window, filters: dict, since: Optional[datetime
         apart[block] = passes[keys[block]]
     count = func.count()
     failures = func.count().filter(is_failed)
-
-    # A row of a case the viewer may not see says neither who nor from where, so it is counted for neither.
-    hidden = filters.get("hidden_cases")
-    shown = [shown_rows(AuditLog, hidden)] if hidden else []
 
     def top(block, col, *conds):
         conds = [*conds, *shown]

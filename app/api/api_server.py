@@ -3196,13 +3196,12 @@ async def recent_audit_events(
     from app.services import activity_archive
     response.headers.update(activity_archive.headers_for(db=db))
     limit = max(1, min(limit, 50))
-    from app.core.cases import hidden_from
-    from app.services.activity_events import HIDDEN_LABEL
+    from app.services.activity_events import HIDDEN_LABEL, hidden_among
     rows = db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(limit).all()
-    hidden = hidden_from(db, current_user) if any(r.case_id is not None for r in rows) else ()
+    hidden = hidden_among(db, current_user, rows)
     out = []
     for r in rows:
-        if r.case_id in hidden:             # a case this administrator may not see: that it was, and when
+        if hidden.holds(r):                 # about a case this administrator may not see: that it was, and when
             out.append({'action': None, 'username': None, 'user_id': None, 'description': HIDDEN_LABEL,
                         'level': 'info', 'timestamp': r.timestamp.isoformat() if r.timestamp else None,
                         'details': None, 'withheld': True})
@@ -3311,7 +3310,7 @@ async def search_audit_log(
     if hidden and (user_id or action):
         q = q.filter(shown_rows(AuditLog, hidden))
     rows = q.order_by(AuditLog.timestamp.desc()).limit(limit).all()
-    return [_audit_row_to_dict(r) if r.case_id not in hidden else
+    return [_audit_row_to_dict(r) if not hidden.holds(r) else
             {**dict.fromkeys(_audit_row_to_dict(r)), "action": HIDDEN_LABEL,
              "timestamp": r.timestamp.isoformat() if r.timestamp else None} for r in rows]
 
@@ -3611,7 +3610,7 @@ def _case_filters(selection) -> dict:
 
 
 def _hidden_cases(db, viewer) -> dict:
-    """The Events filter that keeps ``viewer``'s filters from reading rows of a case that concerns them, though an
+    """The Events filter that keeps ``viewer``'s filters from reading rows about a case that concerns them, though an
     administrator or an auditor (cases.hidden_from): empty for nearly everybody."""
     from app.core.cases import hidden_from
     hidden = hidden_from(db, viewer)
@@ -4081,7 +4080,7 @@ def activity_export(
         for view, recorded in zip(views, recorded_names_for(s, viewer, got, unlocked) if viewer
                                   else [None] * len(views)):
             view["recorded_names"] = recorded
-        return ev.withhold(s, viewer, got, views, known=filters.get("hidden_cases", ()))
+        return ev.withhold(s, viewer, got, views, known=filters.get("hidden_cases"))
 
     def from_search(after):
         got = ev.export_page(src.db.query(src.entity), src.entity, filters, after).all()

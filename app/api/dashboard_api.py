@@ -181,16 +181,15 @@ async def get_recent_events(
 
     # A case this administrator may not see: its rows say that there was a compliance event, and when
     # (activity_events.hidden_view).
-    from app.core.cases import hidden_from
-    from app.services.activity_events import HIDDEN_LABEL
-    hidden = hidden_from(db, current_user) if any(e.case_id is not None for e in events) else ()
+    from app.services.activity_events import HIDDEN_LABEL, hidden_among
+    hidden = hidden_among(db, current_user, events)
 
     events_data = [
         {
             "id": str(event.id), "action": HIDDEN_LABEL, "username": None,
             "timestamp": event.timestamp.isoformat() if event.timestamp else None,
             "status": None, "details": None, "ip_address": None,
-        } if event.case_id in hidden else {
+        } if hidden.holds(event) else {
             "id": str(event.id),
             "action": event.action,
             "username": event.username,

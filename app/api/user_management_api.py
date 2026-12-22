@@ -1230,7 +1230,7 @@ async def get_user_activity(
         from app.core.hold_refusals import hidden_from_their_own
         query = hidden_from_their_own(query)
     else:
-        # The rows are asked for by person, which a row of a case this administrator may not see does not say
+        # The rows are asked for by person, which a row about a case this administrator may not see does not say
         # (app/services/activity_events.py: hidden_view), so none of those is among them.
         from app.core.cases import hidden_from
         from app.services.activity_events import shown_rows

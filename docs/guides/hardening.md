@@ -444,12 +444,22 @@ hold also tells the owner). The purpose "Regulator or authority request" does no
 - **An administrator or another auditor whom a case concerns cannot see it on the Compliance page, and can learn
   little of it from the Activity page.** There, and in the export and the dashboard's list of recent events, each
   event of that case says only "Compliance event" and its time: no case number, person, details or address, and no
-  filter or search finds more (0.41.0; before, they read these rows whole). The number of events is the same for
-  everyone who reads the page, so a person who counts them can tell that some case about them exists, even one not
-  yet approved. The screen of an administrator or an auditor the case does not concern shows the rows whole, and so
-  does the database. Two kinds of event belong to no case and stay as they are: an auditor's look at the vault
-  picker (with the id of the account whose vaults were listed), and a right given to or taken from an auditor. Weigh
-  this before you open a case about an administrator or an auditor.
+  filter or search finds more (0.41.0; before, they read these rows whole). The same goes for the events about a
+  vault or a chat of the case that are recorded without its number: what its hold kept and what was deleted when the
+  hold had ended, and a name an auditor revealed there. An auditor still reads what they revealed themselves. The
+  summary above the list counts all of these in the total, the category and the chart only, and says of none whether
+  it failed. The number of events is the same for everyone who reads the page, so a person who counts them can tell
+  that some case about them exists, even one not yet approved. The screen of an administrator or an auditor the case
+  does not concern shows the rows whole, and so does the database. These kinds of event belong to no case and stay as
+  they are, for every reader of the page:
+  - an auditor's look at the vault picker, with the id of the account whose vaults were listed;
+  - a right given to or taken from an auditor;
+  - a step that was refused before there was a case, such as a request for a case, for a hold or for a revealed name;
+  - a wrong code or password at one of these steps, with who entered it;
+  - that a vault's owner read a notice about it or unlocked their vault on Access to my vaults, and that an email
+    about a revealed name was sent to them or could not be sent.
+
+  Weigh this before you open a case about an administrator or an auditor.
 - **A revealed name follows the vault's password as it is now**, as the names on the Activity page do: names
   recorded while a vault had a password can be revealed once its owner removes the password, and a vault given a
   password later no longer has any of its recorded names revealed, including those recorded before.

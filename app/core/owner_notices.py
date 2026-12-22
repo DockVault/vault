@@ -455,7 +455,7 @@ def tell_owner_of_reveal(db, owner_id, *, auditor, vault_id, reason_category: st
                                 if previous else None)
     db.add(row)
     _audit(db, "owner_notice_written", None, actor_name=SYSTEM, user_id=owner.id,
-           details={"kind": REVEAL, "vaults": 1, "vault_id": str(vault_id),
+           details={"kind": REVEAL, "vaults": 1, "vault_id": str(vault_id), "auditor_id": str(auditor.id),
                     "email_status": row.status if row.status == NO_ADDRESS else CASE_QUEUED,
                     "copy_to_previous": previous is not None})
     db.flush()
