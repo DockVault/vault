@@ -1,0 +1,93 @@
+name: Browser engines
+
+# Asks every browser engine whether the vault's encryption works in it. Browsers do not treat a
+# private key alike: Playwright's WebKit refused every zero-knowledge vault from 0.38.1 on, and
+# nobody saw it, because the suite's browser tests run in Chromium alone. The page under test needs
+# no vault: it is an empty one that loads the web app's own key files.
+#
+# The Tests workflow calls it on every run: a pull request, a push to main or a release line, a
+# release candidate, and inside a release. An engine that is missing, or a test that was skipped,
+# fails here.
+
+on:
+  workflow_dispatch: {}
+  workflow_call:
+    inputs:
+      expected_sha:
+        description: Commit the engines must be asked about
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  playwright:
+    name: Chromium, Firefox and WebKit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.expected_sha || github.sha }}
+          persist-credentials: false
+          # With the tags, as in every workflow that runs pytest (tests/test_upgrade_matrix.py says why).
+          fetch-depth: 0
+
+      - name: Verify requested commit
+        if: ${{ inputs.expected_sha != '' }}
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: tests/requirements-test.lock
+
+      # Playwright's version is in the lock, and it names the build of each engine it installs.
+      - name: Install the test dependencies and the three engines
+        timeout-minutes: 6
+        run: |
+          python -m pip install -r tests/requirements-test.lock
+          python -m playwright install --dry-run chromium firefox webkit
+          python -m playwright install chromium firefox webkit
+
+      # The runner has what Chromium and Firefox need, and not what WebKit needs. apt has hung on a mirror
+      # before (see tests.yml), so each try has two minutes, and there are three.
+      - name: Install the system libraries WebKit needs
+        timeout-minutes: 7
+        run: |
+          for try in 1 2 3; do
+            if sudo timeout --kill-after=10 120 "$(command -v python)" -m playwright install-deps webkit; then
+              exit 0
+            fi
+          done
+          echo "::error::The system libraries WebKit needs could not be installed, so it was not asked."
+          exit 1
+
+      # --noconftest: the suite's conftest.py skips every test without the `unit` marker where no vault
+      # runs, and none runs here.
+      - name: Ask the three engines
+        timeout-minutes: 4
+        run: >-
+          python -m pytest tests/test_ui_crypto_engines.py --noconftest
+          --junitxml=browser-engines.xml
+
+      # Three tests, one for each engine, and none of them skipped.
+      - name: Refuse an engine that was not asked
+        run: >-
+          python .github/scripts/pytest_result_audit.py browser-engines.xml
+          --expected-total 3 --max-skip-ratio 0
+
+      - name: Keep the engines' report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-engines-report
+          path: browser-engines.xml
+          if-no-files-found: warn
+          retention-days: 14

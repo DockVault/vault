@@ -61,6 +61,7 @@ MEANT = [
      "it runs no program, and a mistake in the file is thrown, which ends the step"),
     ("proxy-matrix.yml", "Keep the results", "always()", _REPORT),
     ("proxy-matrix.yml", "Remove anything the matrix left behind", "always()", _CLEANS),
+    ("browser-engines.yml", "Keep the engines' report", "always()", _REPORT),
 
     (SETUP, "Scenario A2 ", 'banner="$(timeout 5', _GREETING),
     (SETUP, "combined to split", 'banner="$(timeout 5', _GREETING),
@@ -332,7 +333,7 @@ def test_every_place_that_passes_a_failure_over_is_meant_and_says_why():
 def test_the_way_is_followed_into_every_workflow_a_release_calls():
     assert set(_way(ROOT)) == {
         "release.yml", "tests.yml", "setup-matrix.yml", "preflight.yml", "fast-tests.yml", "proxy-matrix.yml",
-        "image-scan-pr.yml", "pinned-images-scan.yml"}
+        "browser-engines.yml", "image-scan-pr.yml", "pinned-images-scan.yml"}
 
 
 _AUDIT = 'python .github/scripts/dependency_audit.py --record "$RUNNER_TEMP/dependency-audit.json"'

@@ -329,7 +329,8 @@ curve. The point at infinity, a compressed point and any other length are refuse
 encoding every client writes: the named curve and an uncompressed point. The platform is given a copy of the bytes
 that were checked. The arithmetic is BigInt, and works on public values only. Tests give a platform that accepts
 any point each of these forms and hold that it is asked to import none (`tests/test_crypto_providers_js.py`), and
-run the page's files in Chromium, Firefox and WebKit (`tests/test_ui_crypto_engines.py`).
+run the page's files in Chromium, Firefox and WebKit (`tests/test_ui_crypto_engines.py`), before every release and on
+every change (`.github/workflows/browser-engines.yml`).
 
 **Self-tests.** A family checks itself the first time it is used, against published answers:
 NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, the PKCS#8 and SPKI round

@@ -164,6 +164,12 @@ process says at start what to change. An IPv6 check is reported as skipped where
 relays no IPv6 loopback. Run it locally with `python3 .github/scripts/proxy_matrix.py --image <image>`; it removes
 everything it created when it ends.
 
+Every run of the Tests workflow also asks the other browser engines whether the vault's encryption works in them
+(`.github/workflows/browser-engines.yml`): the page's key files make an account key, lock and unlock it, and share a
+vault's key, in Chromium, Firefox and WebKit, in the builds the pinned Playwright names. The suite's other browser
+tests run in Chromium alone, and browsers do not treat a private key alike: releases 0.38.1 to 0.40.0 refused every
+zero-knowledge vault in WebKit on Linux, and no run said so. An engine that is missing or was skipped fails the run.
+
 The image runs the base image's standard library unmodified, but for one module it removes
 (`sqlite3`'s `_sqlite3`, below): nothing in it is replaced or added. Releases up to 0.33.3 copied
 `Lib/tarfile.py` and `Lib/html/parser.py` over it from a reviewed CPython 3.14 snapshot, checked by

@@ -231,6 +231,15 @@ So a test that cannot run on one system is skipped there with a reason
 Leaving it out of a parametrization on that system fails the check, because the names are the
 ones collected on Linux.
 
+**The other browser engines.** The shards install Chromium alone. `browser-engines.yml` installs Firefox and
+WebKit as well and runs `test_ui_crypto_engines.py` in the three, on every run of the Tests workflow; an engine that
+was skipped fails it. That test needs no vault, so without a stack run it as that job does:
+
+```powershell
+python -m playwright install chromium firefox webkit
+python -m pytest tests/test_ui_crypto_engines.py --noconftest
+```
+
 ## Config (env vars, all optional)
 
 | Var | Default |
