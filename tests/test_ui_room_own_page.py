@@ -180,6 +180,48 @@ def test_what_is_pressed_goes_to_the_room_on_the_page_while_another_is_on_its_wa
     assert _ours(errors) == []
 
 
+@pytest.mark.parametrize("act", ["rename", "message", "delete"])
+def test_what_is_pressed_on_a_channel_goes_to_it_while_another_is_on_its_way(page: Page, people, errors, act):  # noqa: F811,E501
+    """Berths is picked in the list, and something is done on Quay's page before Berths is there. Mutation: the channel
+    asked for taken as the one of the page (renameChannel, deleteChannel): caught in both."""
+    ada, bob_u, room = _admin_of(people, "Pintail deal")
+    quay, berths = (_channel(ada, room["id"], name, [bob_u["id"]]) for name in ("Quay", "Berths"))
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Pintail deal")
+    title = page.locator(".rooms-channel-title")
+    page.locator(".rooms-channel-item", has_text="Quay").click()
+    expect(title).to_have_text("Quay")
+    held = _held(page, rf"/rooms/{room['id']}$")
+    page.locator(".rooms-channel-item", has_text="Berths").click()
+    _wait_for(page, lambda: held)
+    expect(title).to_have_text("Quay")
+    sent = []
+    page.on("request", lambda r: sent.append((r.method, urlparse(r.url).path)) if r.method != "GET" else None)
+    if act == "rename":
+        _channel_bar_button(page, "Rename").click()
+        expect(page.locator(".modal.active input")).to_have_value("Quay")
+        page.locator(".modal.active input").fill("Quayside")
+        page.keyboard.press("Enter")
+    elif act == "delete":
+        _channel_bar_button(page, "Delete").click()
+        expect(page.locator("#confirm-modal")).to_contain_text("Quay")
+        page.click("#confirm-modal-confirm-btn")
+    else:
+        page.locator("#rooms-section .chat-input").fill("for Quay")
+        page.keyboard.press("Enter")
+    _wait_for(page, lambda: any(quay in path for _method, path in sent))
+    for route in held:
+        route.continue_()
+    expect(title).to_have_text("Berths", timeout=8000)
+    assert [path for _method, path in sent if berths in path and not path.endswith("/read")] == []
+    names = {"rename": ["Berths", "General", "Quayside"], "delete": ["Berths", "General"]}.get(
+        act, ["Berths", "General", "Quay"])
+    now = _ok(ada.get(f"/rooms/{room['id']}/channels"))["channels"]
+    assert sorted(c["title"] or "General" for c in now) == names
+    expect(page.locator(".rooms-channel-item")).to_have_count(len(names), timeout=6000)
+    assert _ours(errors) == []
+
+
 def test_a_late_answer_about_the_room_before_does_not_become_the_room_of_the_page(page: Page, people, errors):  # noqa: F811,E501
     """The page reads the open room again as something in it changes; another room is opened before that answer. The
     page, its next request and its own button stay the second room's. Mutation: the check after the room's answer
