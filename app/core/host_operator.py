@@ -52,6 +52,8 @@ network::
     python -m app.core.host_operator password-reset on
     python -m app.core.host_operator password-reset off
     python -m app.core.host_operator password-reset status
+    python -m app.core.host_operator settings show
+    python -m app.core.host_operator settings set                     (one JSON object, on standard input)
 
 Every action on one account takes ``--account-id ID`` in place of the names, or beside ``--username``. ``ID`` is the
 ``id`` that ``lookup`` answers: it stays the account's own when its username changes, and no later account gets it. With
@@ -255,7 +257,7 @@ ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve",
            "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
            "admin-access", "clear-admin-access", "admin-surface", "admin-account", "status",
            "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits",
-           "set-entitlements", "mail-server", "password-reset", "crypto-inventory")
+           "set-entitlements", "mail-server", "password-reset", "settings", "crypto-inventory")
 
 # The actions on one account, which name it by its username or by its id (--account-id).
 ACCOUNT_ACTIONS = ("lookup", "limits", "reset-password", "reset-second-factor", "unlock", "release-key-hold",
@@ -287,9 +289,12 @@ ADMIN_ACCOUNT_ACTIONS = ("make", "remove", "list")
 # What mail-server and password-reset do (app/core/host_mail.py).
 MAIL_SERVER_ACTIONS = ("set", "show", "clear", "test")
 PASSWORD_RESET_ACTIONS = ("on", "off", "status")
+# What settings does (app/core/host_settings.py).
+SETTINGS_ACTIONS = ("show", "set")
 # Every action that takes a second word, with its words.
 SECOND_WORDS = {"admin-surface": ADMIN_SURFACE_ACTIONS, "admin-account": ADMIN_ACCOUNT_ACTIONS,
-                "mail-server": MAIL_SERVER_ACTIONS, "password-reset": PASSWORD_RESET_ACTIONS}
+                "mail-server": MAIL_SERVER_ACTIONS, "password-reset": PASSWORD_RESET_ACTIONS,
+                "settings": SETTINGS_ACTIONS}
 # admin-account's options, each with its own word: (the option, its argparse name, the word). --username and
 # --confirm-username go with many actions, so admin-account checks them here.
 ADMIN_ACCOUNT_OPTIONS = (("--operator", "operator", "make"), ("--username", "username", "remove"),
@@ -297,9 +302,10 @@ ADMIN_ACCOUNT_OPTIONS = (("--operator", "operator", "make"), ("--username", "use
 ADMIN_ACCOUNT_WHAT = "Name what to do: admin-account make, remove or list. Nothing was done."
 MAIL_SERVER_WHAT = "Name what to do: mail-server set, show, clear or test. Nothing was done."
 PASSWORD_RESET_WHAT = "Name what to do: password-reset on, off or status. Nothing was done."
+SETTINGS_WHAT = "Name what to do: settings show or set. Nothing was done."
 # What an action that needs its second word says without it. admin-surface answers its own (WHAT_TO_DO).
 WITHOUT_ITS_WORD = {"admin-account": ADMIN_ACCOUNT_WHAT, "mail-server": MAIL_SERVER_WHAT,
-                    "password-reset": PASSWORD_RESET_WHAT}
+                    "password-reset": PASSWORD_RESET_WHAT, "settings": SETTINGS_WHAT}
 # The actions answered before the web app is loaded (app/core/admin_on_demand.py): they must answer within a short
 # alarm, and loading the web app alone takes seconds.
 BEFORE_THE_APP = ("admin-surface", "status", "crypto-inventory")
@@ -312,8 +318,8 @@ BEFORE_THE_APP = ("admin-surface", "status", "crypto-inventory")
 WRITING_ACTIONS = ("reset-password", "reset-second-factor", "approve", "unlock", "release-key-hold",
                    "clear-passkey-requirement", "restore-passkey-requirement", "clear-admin-access",
                    "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits",
-                   "set-entitlements", "admin-account", "mail-server", "password-reset")
-READING_WORDS = (("admin-account", "list"), ("mail-server", "show"), ("password-reset", "status"))
+                   "set-entitlements", "admin-account", "mail-server", "password-reset", "settings")
+READING_WORDS = (("admin-account", "list"), ("mail-server", "show"), ("password-reset", "status"), ("settings", "show"))
 READING_ACTIONS = ("lookup", "list", "user-managers", "regranted-defaults", "zk-status", "downgrade-blockers",
                    "passkey-addresses", "admin-access", "limits")
 STILL_STARTING = "The vault is still starting, so nothing was changed: run it again once the vault answers."
@@ -413,7 +419,7 @@ def build_parser():
     p.add_argument("action", choices=ACTIONS)
     p.add_argument("what", nargs="?", choices=tuple(dict.fromkeys(w for words in SECOND_WORDS.values() for w in words)),
                    help="admin-surface: start, stop or status; admin-account: make, remove or list; mail-server: set, "
-                        "show, clear or test; password-reset: on, off or status")
+                        "show, clear or test; password-reset: on, off or status; settings: show or set")
     p.add_argument("--minutes", type=int, help="admin-surface start: for how long, in minutes")
     p.add_argument("--username", help="the account to act on")
     p.add_argument("--confirm-username", dest="confirm_username",
@@ -1273,6 +1279,8 @@ def _run(args, api) -> int:
             return _mail_server(db, args)
         if args.action == "password-reset":
             return _password_reset(db, api, args)
+        if args.action == "settings":
+            return _settings(db, api, args)
 
         if args.action == "list":
             rows = cc.open_requests(db)

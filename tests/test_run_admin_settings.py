@@ -365,6 +365,7 @@ def test_every_place_that_stores_a_setting_asks_the_rule():
         "_set_logs_settings": "the log's switches, on the open list (PUT /settings/logs)",
         "_update_brand_row": "the logo and the favicon, on the open list (the two routes of a brand asset)",
         "_record_test_email_sent": "a mark that a test left", "_seed_default_settings": "the vault's start",
+        "store_settings": "what update_settings, which asks, and the host's command save with",
     }
     writes = {"write", "remove", "request", "set_brand_overrides"}
     holders = {"settings_store", "setting_changes"}
@@ -375,7 +376,7 @@ def test_every_place_that_stores_a_setting_asks_the_rule():
                 continue
             calls = [c.func for c in ast.walk(node) if isinstance(c, ast.Call)]
             if any((isinstance(f, ast.Attribute) and f.attr in writes and getattr(f.value, "id", "") in holders)
-                   or getattr(f, "id", "") == "set_brand_overrides" for f in calls):
+                   or getattr(f, "id", "") in ("set_brand_overrides", "store_settings") for f in calls):
                 found.add(node.name)
             if any(getattr(f, "attr", "") == "refuse_settings" for f in calls):
                 asks.add(node.name)

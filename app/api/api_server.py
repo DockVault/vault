@@ -4856,8 +4856,12 @@ def _active_admin_with_email_exists(db: Session) -> bool:
 def _email_login_would_lock_out_all_admins(db: Session) -> bool:
     """True only if email-only login would strand EVERY admin: no active ADMIN has an email, so no
     administrator could present a valid identifier and there would be no way back in. (A partial
-    lockout — some admins lack email but at least one has one — is allowed and only warned about.)"""
-    return not _active_admin_with_email_exists(db)
+    lockout — some admins lack email but at least one has one — is allowed and only warned about.)
+    A deployment without an administrator of its own, run from the host, strands none: a temporary one signs in at
+    the administration by its name whatever the method (_admins_without_email)."""
+    from app.core import run_admins
+    return (any(not run_admins.is_one(admin) for admin in _active_admins(db))
+            and not _active_admin_with_email_exists(db))
 
 
 def _clearing_email_locks_out_all_admins(db: Session, target_user) -> bool:
@@ -4892,7 +4896,7 @@ def _login_identifier_readiness(db: Session, current_user) -> dict:
     admins_no_email = _admins_without_email(db)
     cur = getattr(current_user, "username", None)
     return {
-        "blocks": not _active_admin_with_email_exists(db),
+        "blocks": _email_login_would_lock_out_all_admins(db),
         "admins_without_email": admins_no_email,
         "current_user_without_email": cur in admins_no_email,
         "users_without_email_count": _users_without_email_count(db),
@@ -5785,6 +5789,66 @@ def _refuse_mail_relay_change(db: Session, user, request: Request, surface: str,
                                                  "message": _mail_relay.REENTER_PASSWORD})
 
 
+def store_settings(db: Session, payload: dict, existing: dict, *, user, ip_address=None, by=None) -> None:
+    """Write a checked save (_validate_settings_payload) into the settings it merges into and commit it with its audit
+    row, for ``user``. ``existing``: the settings read under their lock, in this transaction. Used by PUT /settings
+    and by the host command (app/core/host_settings.py, which says who asked with ``by``)."""
+    if payload.get(_mail_relay.PASSWORD):
+        from app.core import email_send as _email_send
+        payload = {**payload, _mail_relay.PASSWORD: _email_send.seal_relay_password(payload[_mail_relay.PASSWORD])}
+    merged = {**existing, **(payload or {})}
+    settings_store.write(db, _SETTINGS_KEY, merged)
+    # Mirror the BRAND fields into the effective-branding override row
+    # SystemSetting('brand') (distinct from the 'global' settings row that
+    # get_effective_branding merges over the env defaults) so the admin Settings
+    # page drives /branding and the rendered shell <title>/header/theme colours live,
+    # no restart. Each field is validated above; an empty/
+    # whitespace value drops that override -> back to the env default.
+    brand_keys = _BRAND_FIELDS & set((payload or {}).keys())
+    if brand_keys:
+        # Shared writer (also used by asset uploads): non-empty sets, empty
+        # clears -> env default. Values were validated by _validate_brand_overrides above.
+        brand_updates = {key: payload[key] for key in brand_keys}
+        # A switch set to the deployment's own value keeps no override, so a later BRAND_* change in
+        # .env still reaches a vault whose admin never changed the switch.
+        from app.config.branding import get_branding as _env_branding
+        for key in _BRAND_BOOL_FIELDS & brand_keys:
+            if brand_updates[key] == bool(getattr(_env_branding(), key)):
+                brand_updates[key] = None
+        set_brand_overrides(db, updates=brand_updates)
+    # The audit row, with each changed key's values before and after, commits with the change or neither
+    # does: a save whose record cannot be written is not made.
+    try:
+        db.add(AuditLogger(db).build_row(
+            action="settings_updated",
+            status="success",
+            user=user,
+            ip_address=ip_address,
+            details={"keys": sorted((payload or {}).keys()),
+                     "changes": _settings_changes_for_audit(existing, merged),
+                     **({"by": by} if by else {})},
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="The settings were not saved: their audit record could not "
+                                                    "be written. Nothing was changed.")
+    if (
+        _api_rate_limit_policy_cache is not None
+        and any(key in (payload or {}) for key in _RATE_LIMIT_API_SETTING_KEYS)
+    ):
+        _api_rate_limit_policy_cache.replace(_rate_limit_overrides_in_force(merged))
+    # Drop the login/vault/SFTP throttle-override cache so a just-saved change takes effect immediately
+    # (the general-API buckets have their own cache, replaced just above).
+    from app.core import rate_limit_settings as _rl_settings_write
+    if any(key in (payload or {}) for key in _rl_settings_write.OVERRIDE_KEYS):
+        _rl_settings_write.invalidate_cache()
+    # And the largest file the multipart upload's body limit allows (app/core/body_limit.py).
+    if "max_file_size" in (payload or {}):
+        from app.core import body_limit as _body_limit
+        _body_limit.forget_largest_file()
+
+
 @app.put("/settings")
 async def update_settings(
     payload: dict,
@@ -5875,59 +5939,7 @@ async def update_settings(
         payload = zk_rules.settle_switches(payload, existing, _allowed_vault_types())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    if payload.get(_mail_relay.PASSWORD):
-        from app.core import email_send as _email_send
-        payload = {**payload, _mail_relay.PASSWORD: _email_send.seal_relay_password(payload[_mail_relay.PASSWORD])}
-    merged = {**existing, **(payload or {})}
-    settings_store.write(db, _SETTINGS_KEY, merged)
-    # Mirror the BRAND fields into the effective-branding override row
-    # SystemSetting('brand') (distinct from the 'global' settings row that
-    # get_effective_branding merges over the env defaults) so the admin Settings
-    # page drives /branding and the rendered shell <title>/header/theme colours live,
-    # no restart. Each field is validated above; an empty/
-    # whitespace value drops that override -> back to the env default.
-    brand_keys = _BRAND_FIELDS & set((payload or {}).keys())
-    if brand_keys:
-        # Shared writer (also used by asset uploads): non-empty sets, empty
-        # clears -> env default. Values were validated by _validate_brand_overrides above.
-        brand_updates = {key: payload[key] for key in brand_keys}
-        # A switch set to the deployment's own value keeps no override, so a later BRAND_* change in
-        # .env still reaches a vault whose admin never changed the switch.
-        from app.config.branding import get_branding as _env_branding
-        for key in _BRAND_BOOL_FIELDS & brand_keys:
-            if brand_updates[key] == bool(getattr(_env_branding(), key)):
-                brand_updates[key] = None
-        set_brand_overrides(db, updates=brand_updates)
-    # The audit row, with each changed key's values before and after, commits with the change or neither
-    # does: a save whose record cannot be written is not made.
-    try:
-        db.add(AuditLogger(db).build_row(
-            action="settings_updated",
-            status="success",
-            user=current_user,
-            ip_address=get_client_ip(request),
-            details={"keys": sorted((payload or {}).keys()),
-                     "changes": _settings_changes_for_audit(existing, merged)},
-        ))
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise HTTPException(status_code=503, detail="The settings were not saved: their audit record could not "
-                                                    "be written. Nothing was changed.")
-    if (
-        _api_rate_limit_policy_cache is not None
-        and any(key in (payload or {}) for key in _RATE_LIMIT_API_SETTING_KEYS)
-    ):
-        _api_rate_limit_policy_cache.replace(_rate_limit_overrides_in_force(merged))
-    # Drop the login/vault/SFTP throttle-override cache so a just-saved change takes effect immediately
-    # (the general-API buckets have their own cache, replaced just above).
-    from app.core import rate_limit_settings as _rl_settings_write
-    if any(key in (payload or {}) for key in _rl_settings_write.OVERRIDE_KEYS):
-        _rl_settings_write.invalidate_cache()
-    # And the largest file the multipart upload's body limit allows (app/core/body_limit.py).
-    if "max_file_size" in (payload or {}):
-        from app.core import body_limit as _body_limit
-        _body_limit.forget_largest_file()
+    store_settings(db, payload, existing, user=current_user, ip_address=get_client_ip(request))
     return {"status": "ok"}
 
 
@@ -15784,14 +15796,10 @@ async def list_second_factor_actions(
     code default. ``fixed`` lists the step-ups no toggle changes (app/core/fixed_step_up.py), shown read-only
     with what they always ask for."""
     from app.core import fixed_step_up
-    from app.core.second_factor_actions import SECOND_FACTOR_ACTIONS
-    rows = {r.key: r for r in db.query(SecondFactorAction).all()}
-    return {"actions": [
-        {"key": key, "name": name,
-         "require_otp": bool(rows[key].require_otp) if key in rows else bool(default_otp),
-         "require_password": bool(rows[key].require_password) if key in rows else False}
-        for key, name, default_otp in SECOND_FACTOR_ACTIONS
-    ], "fixed": fixed_step_up.describe()}
+    from app.core.second_factor_actions import ACTION_META
+    return {"actions": [{"key": key, "name": ACTION_META[key]["name"], **rule}
+                        for key, rule in step_up_rules_in_force(db).items()],
+            "fixed": fixed_step_up.describe()}
 
 
 def _step_up_rules_may_change(current_user: User = Depends(require_interactive_admin),
@@ -15852,19 +15860,18 @@ class SecondFactorActionsBulk(BaseModel):
     actions: list = Field(default_factory=list)
 
 
-@app.put("/second-factor/actions", dependencies=[Depends(_step_up_rules_may_change)])
-@require_step_up("account.second_factor")
-async def update_second_factor_actions_bulk(
-    body: SecondFactorActionsBulk,
-    request: Request,
-    current_user: User = Depends(require_interactive_admin),
-    db: Session = Depends(get_db),
-):
-    """Apply several step-up action toggles at once, under a SINGLE account.second_factor step-up — so
-    an admin can edit the whole matrix and confirm their second factor ONCE instead of once per toggle.
-    Validated all-or-nothing (an unknown key rejects the whole batch before anything is written)."""
-    from app.core.second_factor_actions import ACTION_KEYS, ACTION_META
-    items = body.actions or []
+def step_up_rules_in_force(db: Session) -> dict:
+    """``{action: {"require_otp": bool, "require_password": bool}}`` for every action of the matrix, in its order."""
+    from app.core.second_factor_actions import SECOND_FACTOR_ACTIONS
+    rows = {r.key: r for r in db.query(SecondFactorAction).all()}
+    return {key: {"require_otp": bool(rows[key].require_otp) if key in rows else bool(default_otp),
+                  "require_password": bool(rows[key].require_password) if key in rows else False}
+            for key, _name, default_otp in SECOND_FACTOR_ACTIONS}
+
+
+def check_step_up_rules(items) -> None:
+    """Refuse a change of the matrix that does not read (400), before anything of it is written."""
+    from app.core.second_factor_actions import ACTION_KEYS
     if not isinstance(items, list):
         raise HTTPException(status_code=400, detail="actions must be a list.")
     for it in items:
@@ -15879,6 +15886,12 @@ async def update_second_factor_actions_bulk(
             raise HTTPException(status_code=400,
                                 detail="account.second_factor must keep OTP required — it is the gate "
                                        "that protects the two-factor policy itself.")
+
+
+def write_step_up_rules(db: Session, items) -> list:
+    """Write a checked change of the matrix (check_step_up_rules) into the session; the caller commits. The actions
+    it names."""
+    from app.core.second_factor_actions import ACTION_META
     changed = []
     for it in items:
         k = it["key"]
@@ -15896,6 +15909,24 @@ async def update_second_factor_actions_bulk(
             # field, or a fresh-row column default) -- defence in depth behind the guard above.
             row.require_otp = True
         changed.append(k)
+    return changed
+
+
+@app.put("/second-factor/actions", dependencies=[Depends(_step_up_rules_may_change)])
+@require_step_up("account.second_factor")
+async def update_second_factor_actions_bulk(
+    body: SecondFactorActionsBulk,
+    request: Request,
+    current_user: User = Depends(require_interactive_admin),
+    db: Session = Depends(get_db),
+):
+    """Apply several step-up action toggles at once, under a SINGLE account.second_factor step-up — so
+    an admin can edit the whole matrix and confirm their second factor ONCE instead of once per toggle.
+    Validated all-or-nothing (an unknown key rejects the whole batch before anything is written)."""
+    from app.core.second_factor_actions import ACTION_META
+    items = body.actions or []
+    check_step_up_rules(items)
+    changed = write_step_up_rules(db, items)
     db.commit()
     try:
         AuditLogger(db).log_action(action="second_factor_actions_bulk_updated", status="success",
@@ -15903,12 +15934,8 @@ async def update_second_factor_actions_bulk(
                                    details={"keys": changed})
     except Exception:  # noqa: BLE001
         pass
-    rows = {r.key: r for r in db.query(SecondFactorAction).all()}
-    return {"actions": [
-        {"key": k, "name": ACTION_META[k]["name"],
-         "require_otp": bool(rows[k].require_otp) if k in rows else bool(ACTION_META[k]["default_require_otp"]),
-         "require_password": bool(rows[k].require_password) if k in rows else False}
-        for k in ACTION_KEYS if k != "login"]}
+    return {"actions": [{"key": k, "name": ACTION_META[k]["name"], **rule}
+                        for k, rule in step_up_rules_in_force(db).items() if k != "login"]}
 
 
 @app.get("/users/me/preferences")
