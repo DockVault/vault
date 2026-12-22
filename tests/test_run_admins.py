@@ -225,7 +225,7 @@ NAME = "run-admin-0123456789abcdef0123"
 PAIRS = [
     (["admin-account"], "Name what to do: admin-account make, remove or list. Nothing was done."),
     (["admin-account", "start"], "start goes with admin-surface only. Nothing was done."),
-    (["admin-account", "status"], "status goes with admin-surface only. Nothing was done."),
+    (["admin-account", "status"], "status goes with admin-surface or password-reset only. Nothing was done."),
     (["admin-surface", "make"], "make goes with admin-account only. Nothing was done."),
     (["lookup", "list", "--username", "ann"], "list goes with admin-account only. Nothing was done."),
     (["invite", "--operator", "op-1"], "--operator goes with admin-account only. Nothing was done."),
