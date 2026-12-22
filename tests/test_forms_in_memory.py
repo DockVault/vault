@@ -195,6 +195,39 @@ def test_the_line_is_not_endless_nor_one_accounts(clock, monkeypatch, most, of_o
     assert not forms._line, "one that went away leaves the line"
 
 
+def test_a_few_accounts_do_not_keep_a_full_line_to_themselves(clock, monkeypatch):
+    """Four accounts with sixteen each in the line had everybody else refused at once, for as long as they went on.
+    Mutations: the newcomer refused; the first of that account put out; somebody put out for one who has as many there;
+    one that was put out not told: caught."""
+    monkeypatch.setattr(fm, "MOST_WAITING", 6)
+    forms = _small(free=194 * MiB)
+
+    async def go():
+        held = await forms.take(60 * MiB)
+        waiting = [asyncio.ensure_future(forms.take(60 * MiB, a)) for a in "aabbbc"]
+        await asyncio.sleep(0)
+        new = asyncio.ensure_future(forms.take(60 * MiB, "new"))
+        while not waiting[4].done():
+            await asyncio.sleep(0)
+        assert type(waiting[4].exception()) is fm.NoRoom and clock[0] < 1001, "told at once"
+        assert [w.account for w in forms._line] == list("aabbc") + ["new"]
+        for account, more in (("a", False), ("new", False), ("d", True)):
+            if more:
+                waiting.append(asyncio.ensure_future(forms.take(60 * MiB, account)))
+                await asyncio.sleep(0)
+                await asyncio.sleep(0)
+                assert [w.account for w in forms._line] == list("abbc") + ["new", "d"]
+            else:
+                with pytest.raises(fm.NoRoom):
+                    await forms.take(60 * MiB, account)
+        for one in (*waiting, new):
+            one.cancel()
+        await asyncio.gather(*waiting, new, return_exceptions=True)
+        held.let_go()
+    run_coroutine(go())
+    assert not forms._line and not forms._held
+
+
 def test_other_work_that_took_the_memory_is_waited_for_a_hash_to_spare(clock):
     """The sum says it fits, but the memory is in use now. Mutations: what is free not asked; no hash to spare:
     caught."""

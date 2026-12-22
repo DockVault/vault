@@ -26,8 +26,9 @@ So each of them takes a place here before its body is read. It counts as its bod
     help it;
   * the next is the one whose account holds no place, or held one the longest ago; among equals, the first to come.
     So nobody keeps the others out by sending one file after the other, and one account has at most
-    MOST_WAITING_OF_ONE in a line. One that would not fit with every place given back stands behind the others: it is
-    never served, so it would stand first for good;
+    MOST_WAITING_OF_ONE in a line. Into a full line comes one more in the stead of the last of the account that has
+    the most in it, which is answered 503: a few accounts would keep it full otherwise. One that would not fit with
+    every place given back stands behind the others: it is never served, so it would stand first for good;
   * smaller ones go in beside larger ones, but not for ever before them: once a larger one has waited
     LARGER_FIRST_SECONDS, an account whose last turn was after that one's holds its next smaller ones back, until the
     end of their own wait, which is 503 then. Not for one that waits for others of its own line, or for its own
@@ -132,7 +133,7 @@ TRY_AGAIN = "Try again."
 
 
 class NoRoom(Exception):
-    """No place came within the wait, or too many wait already."""
+    """No place came within the wait, or too many wait."""
 
 
 class TooMuch(NoRoom):
@@ -146,7 +147,7 @@ class TooMuch(NoRoom):
 class _Waiting:
     """One request that waits, in the ``line`` of its size. ``could``: whether it would fit with every place given back,
     as it was when it last looked; ``could_once``: at any of its looks, since a password check or a preview takes memory
-    for a moment only."""
+    for a moment only. ``put_out``: another account's took its stead in a full line."""
 
     def __init__(self, account: str, line: str = LARGE_ONES, size: int = 0):
         self.account = account
@@ -155,6 +156,7 @@ class _Waiting:
         self.since = _clock()
         self.could = True
         self.could_once = False
+        self.put_out = False
         self.woken = asyncio.Event()
 
 
@@ -325,15 +327,15 @@ class FormsInMemory:
         line = LARGE_ONES if body > SMALLEST_CAP else SMALL_ONES if size > TINY else TINY_ONES
         if self.budget is None and kind is FILE:
             return self._give(size - body, account, body, line)       # its body goes to the disk
-        waiting = [w.account for w in self._line if w.line == line]
-        if len(waiting) >= MOST_WAITING or waiting.count(account) >= MOST_WAITING_OF_ONE:
-            raise NoRoom()
+        self._make_room_in_the_line(line, account)
         me = _Waiting(account, line, size)
         self._look(me)
         self._line.append(me)
         try:
             while True:
                 me.woken.clear()
+                if me.put_out:
+                    raise NoRoom()
                 mine = self._next(line) is me
                 mine = mine and not self._lets_a_larger_one_go_first(me)
                 if mine and self._fits(me):
@@ -346,8 +348,24 @@ class FormsInMemory:
                     return self._at_the_end(me, body, kind, declared)
                 await _wait_for(me.woken, min(_LOOK_AGAIN_SECONDS, left))
         finally:
-            self._line.remove(me)
+            if not me.put_out:
+                self._line.remove(me)
             self._wake_the_next()
+
+    def _make_room_in_the_line(self, line: str, account: str) -> None:
+        """Room for one more of ``account`` in ``line``; NoRoom where there is none for it."""
+        waiting = [w for w in self._line if w.line == line]
+        many = collections.Counter(w.account for w in waiting)
+        if many[account] >= MOST_WAITING_OF_ONE:
+            raise NoRoom()
+        if len(waiting) >= MOST_WAITING:
+            account_with_most, most = many.most_common(1)[0]
+            if most <= many[account] + 1:
+                raise NoRoom()
+            last = [w for w in waiting if w.account == account_with_most][-1]
+            last.put_out = True
+            self._line.remove(last)
+            last.woken.set()
 
     def _at_the_end(self, me: _Waiting, body: int, kind: Kind, declared: bool) -> Place:
         """What the next in its line gets that does not fit at the end of its wait."""
