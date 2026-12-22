@@ -244,8 +244,9 @@ Safety:
     server's password comes no other way, is stored encrypted, and is never shown again.
 
 Answers are one JSON object on standard output; the exit status is 0 when it succeeded, 2 when it was
-refused (3 when there is too little memory to start the administration; the answer's ``error`` says why; ``busy`` is true when another change held what it needed for
-longer than it waits, which the web app answers busy too, and the operator tries again in a moment;
+refused (3 when there is too little memory to start the administration; the answer's ``error`` says why; ``busy`` is
+true when another change held what it needed for longer than it waits, which the web app answers busy too, and the
+operator tries again in a moment;
 ``starting`` is true when an action that changes something was asked before the vault's start was done for
 this version, and nothing was changed: the operator runs it again once the vault answers), and
 1 when something unexpected stopped it (the answer says it stopped; what happened is on standard error). The
