@@ -3,9 +3,11 @@
 The SHIPPED file is run under Node, once for each tab of a browser. The tabs share the browser's locks (Web Locks: a
 stand-in that grants them as the standard says) and one clock the test moves. So:
 
-  * a page left open on an empty desk is in front of nobody once nobody has used it for three minutes; a key, a press or
-    the pointer brings it back at once, and the rest of the page is told each time (dockvault:front); the page moving
-    under a pointer that lies still is no use of it; a call counts as use, a call that only rings does not;
+  * a page left open on an empty desk is in front of nobody once nobody has used it for three minutes; a key, a press,
+    dictated text or the pointer brings it back at once, and the rest of the page is told each time (dockvault:front),
+    also after the computer slept; the page moving under a pointer that lies still is no use of it, nor is what a script
+    does; a preview's frame that has the keys counts for five minutes; a call counts as use, a call that only rings
+    does not, and one that rang here and that nobody answered says that nobody is there;
   * a call rings in one tab: the one in front, else one of those that can make a sound; when that tab goes, the next
     one rings on; none does while a tab is in a call between two people; all stop with the call;
   * what was read goes from the page's lines and from the device's notices.
@@ -86,7 +88,8 @@ const lockManager = (tab) => ({
 function tab(name, { at = false, sound = true, withLocks = true } = {}) {
     const heard = { window: {}, document: {} };
     const listen = (where) => (type, fn) => { (heard[where][type] = heard[where][type] || []).push(fn); };
-    const t = { name, at, shown: at, cues: [], said: [], read: [], heard };
+    const t = { name, at, shown: at, cues: [], said: [], read: [], heard,
+        locks: withLocks ? lockManager(name) : undefined };
     const element = () => ({ hidden: false, textContent: '', title: '' });
     const ctx = {
         console, Promise, Math, JSON, Map, Set, Object, Array, Number, String, Error,
@@ -96,10 +99,11 @@ function tab(name, { at = false, sound = true, withLocks = true } = {}) {
         MutationObserver: class { observe() {} },
         CustomEvent: class { constructor(type, o) { this.type = type; this.detail = o && o.detail; } },
         localStorage: { getItem: () => null, setItem: () => {} },
-        navigator: { locks: withLocks ? lockManager(name) : undefined, userActivation: { hasBeenActive: sound } },
+        navigator: { locks: t.locks, userActivation: { hasBeenActive: sound } },
         document: {
             title: 'Vault', getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
             createElement: element, hasFocus: () => t.at, addEventListener: listen('document'),
+            get activeElement() { return t.frame ? { tagName: 'IFRAME' } : null; },
             get visibilityState() { return t.shown ? 'visible' : 'hidden'; },
         },
         addEventListener: listen('window'),
@@ -110,13 +114,16 @@ function tab(name, { at = false, sound = true, withLocks = true } = {}) {
         Sounds: { context: () => ({ state: sound ? 'running' : 'suspended' }),
                   cue: (what) => { t.cues.push(what); t.ringing = what === 'ring' || t.ringing; },
                   quiet: () => { t.ringing = false; } },
-        Push: { seen: (key) => { t.read.push(key); }, on: () => false },
+        Push: { seen: (...what) => { t.read.push(what); }, on: () => false },
     };
     ctx.window = ctx;
     vm.createContext(ctx);
     new vm.Script(SOURCE, { filename: 'live.js' }).runInContext(ctx);
     t.Live = ctx.Live;
-    t.on = (where, type, event) => (heard[where][type] || []).forEach((fn) => fn(event || {}));
+    // What a person does, unless the test says otherwise.
+    t.on = (where, type, event) => {
+        (heard[where][type] || []).forEach((fn) => fn(Object.assign({ isTrusted: true }, event)));
+    };
     t.on('window', 'dockvault:signed-in');
     t.said.length = 0;
     // Closed or crashed: its locks go, and its timers.
@@ -153,7 +160,7 @@ r.almost = t.Live.inFront();
 await pass(2000);
 r.empty_desk = [t.Live.inFront(), t.Live.there()];
 r.told = t.said.slice();
-for (const type of ['keydown', 'pointerdown', 'wheel']) {
+for (const type of ['keydown', 'pointerdown', 'wheel', 'click', 'input']) {
     t.on('window', type);
     r[type] = t.Live.inFront();
     await pass(3 * MIN + 1000);
@@ -165,9 +172,10 @@ out(r);
     assert out["opened"] is True and out["almost"] is True
     assert out["empty_desk"] == [False, False]
     assert out["told"] == [False], "the page is told when the three minutes are over, not when something asks"
-    assert [out[k] for k in ("keydown", "pointerdown", "wheel")] == [True] * 3
-    assert [out[k + "_over"] for k in ("keydown", "pointerdown", "wheel")] == [False] * 3
-    assert out["said"] == [False] + [True, False] * 3
+    kinds = ("keydown", "pointerdown", "wheel", "click", "input")
+    assert [out[k] for k in kinds] == [True] * 5
+    assert [out[k + "_over"] for k in kinds] == [False] * 5
+    assert out["said"] == [False] + [True, False] * 5
 
 
 def test_each_use_starts_the_three_minutes_again():
@@ -186,14 +194,128 @@ def test_the_pointer_counts_only_when_it_moved_itself():
     out = _node("""
 const t = tab('one', { at: true });
 const move = (x, y) => t.on('window', 'pointermove', { screenX: x, screenY: y });
-move(10, 10);
 await pass(3 * MIN + 1000);
+move(10, 10);                                  // where it is, which the page did not know before
+const first = t.Live.inFront();
 move(10, 10);
 const still = t.Live.inFront();
 move(11, 10);
-out({ still, moved: t.Live.inFront() });
+out({ first, still, moved: t.Live.inFront() });
 """)
-    assert out == {"still": False, "moved": True}
+    assert out == {"first": False, "still": False, "moved": True}
+
+
+def test_a_clock_set_back_does_not_keep_a_page_in_front_for_as_long_as_it_was_set_back():
+    out = _node("""
+const t = tab('one', { at: true });
+clock -= 3600 * 1000;
+const back = t.Live.inFront();
+t.on('window', 'keydown');
+out({ back, used: t.Live.inFront() });
+""")
+    assert out == {"back": False, "used": True}
+
+
+def test_a_page_that_goes_away_leaves_the_front_to_the_others():
+    out = _node("""
+const t = tab('one', { at: true });
+await settled();
+const held = () => locks.held.some((h) => h.name === 'dockvault.front');
+const r = { before: held() };
+t.on('window', 'pagehide');
+await settled();
+out(Object.assign(r, { after: held() }));
+""")
+    assert out == {"before": True, "after": False}
+
+
+def test_what_a_script_does_or_a_focus_that_moves_is_no_use_of_the_page():
+    """The page moves the focus by itself, for one when a message is drawn while a button of a message has it: an empty
+    desk would count as used at each message."""
+    out = _node("""
+const t = tab('one', { at: true });
+t.on('window', 'pointermove', { screenX: 1, screenY: 1 });
+await pass(3 * MIN + 1000);
+t.said.length = 0;
+for (const type of ['keydown', 'pointerdown', 'wheel', 'click', 'input']) t.on('window', type, { isTrusted: false });
+t.on('window', 'pointermove', { isTrusted: false, screenX: 9, screenY: 9 });
+t.on('window', 'focusin');
+t.on('document', 'focusin');
+out({ there: t.Live.inFront(), said: t.said });
+""")
+    assert out == {"there": False, "said": []}
+
+
+def test_the_first_use_after_the_computer_slept_is_said_too():
+    """Asleep, the page's timers stand still and nothing says that the three minutes are over; the clock has jumped
+    when it wakes. A conversation that was open is read again only if the page hears that somebody is there."""
+    out = _node("""
+const t = tab('one', { at: true });
+await pass(MIN);
+clock += 60 * MIN;                          // no timer runs
+const slept = [t.Live.inFront(), t.said.length];
+t.on('window', 'pointerdown');
+const first = t.said.slice();
+t.on('window', 'pointerdown');
+out({ slept, first, again: t.said.length });
+""")
+    assert out == {"slept": [False, 0], "first": [True], "again": 1}
+
+
+def test_the_first_use_of_a_page_behind_another_window_says_nothing():
+    out = _node("""
+const t = tab('one', { at: true });
+t.at = false; t.on('window', 'blur');
+await pass(10 * MIN);
+t.said.length = 0;
+t.on('window', 'wheel');                    // a window can be scrolled without having the keys
+out({ there: t.Live.inFront(), said: t.said });
+""")
+    assert out == {"there": False, "said": []}
+
+
+def test_a_preview_that_has_the_keys_counts_for_five_minutes_as_nothing_done_in_it_reaches_the_page():
+    out = _node("""
+const t = tab('one', { at: true });
+const r = {};
+t.on('window', 'pointerdown');
+t.frame = true;
+await pass(5 * MIN - 1000);
+r.reads = t.Live.inFront();
+await pass(2000);
+r.over = [t.Live.inFront(), t.said.slice()];
+t.on('window', 'pointermove', { screenX: 1, screenY: 1 });
+t.on('window', 'pointermove', { screenX: 2, screenY: 1 });
+r.pointer = t.Live.inFront();
+t.frame = false;                            // the preview is closed
+await pass(4 * MIN);
+r.closed = t.Live.inFront();
+out(r);
+""")
+    assert out == {"reads": True, "over": [False, [False]], "pointer": True, "closed": False}
+
+
+def test_a_call_that_nobody_answered_says_that_nobody_is_there_until_the_page_is_used_again():
+    out = _node("""
+const t = tab('one', { at: true });
+const r = {};
+await pass(MIN);
+t.Live.nobody();
+r.missed = [t.Live.inFront(), t.Live.there(), t.said.slice()];
+t.on('window', 'pointerdown');
+r.used = [t.Live.inFront(), t.said.slice()];
+await pass(2 * MIN);
+r.later = t.Live.inFront();
+await pass(MIN + 1000);
+r.over = t.Live.inFront();
+// In a call of one's own: whoever talks is there, though another call rang in vain.
+t.Live.inCall('two', true, true);
+t.Live.nobody();
+r.talks = t.Live.there();
+out(r);
+""")
+    assert out == {"missed": [False, False, [False]], "used": [True, [False, True]], "later": True, "over": False,
+                   "talks": True}
 
 
 def test_coming_back_to_the_tab_or_the_window_is_use():
@@ -208,6 +330,18 @@ r.back = t.Live.inFront();
 out(r);
 """)
     assert out == {"empty": False, "away": False, "back": True}
+
+
+@pytest.mark.parametrize("where,event", [("window", "focus"), ("document", "visibilitychange")])
+def test_each_of_the_two_ways_back_is_use_by_itself(where, event):
+    out = _node("""
+const t = tab('one', { at: true });
+await pass(10 * MIN);
+const empty = t.Live.inFront();
+t.on('%s', '%s');
+out({ empty, back: t.Live.inFront() });
+""" % (where, event))
+    assert out == {"empty": False, "back": True}
 
 
 def test_a_call_counts_as_use_also_in_a_window_beside_the_one_worked_in_and_one_that_rings_does_not():
@@ -234,6 +368,24 @@ out(r);
 """)
     assert out == {"rings": [False, False], "talks": [True, True], "beside": [False, True],
                    "behind": [False, False], "hung_up": [True, True], "later": [False, False]}
+
+
+def test_a_group_call_counts_as_use_and_one_that_ended_does_not():
+    """What the group call's page says of itself (static/js/group_calls.js tellLive), heard by the page's front."""
+    out = _node("""
+const says = /    function tellLive\\(\\) \\{.*\\}\\n/.exec(fs.readFileSync('static/js/group_calls.js', 'utf8'))[0];
+const t = tab('one', { at: true });
+const G = { call: {} };
+const tellLive = new Function('window', 'G', says + 'tellLive();').bind(null, { Live: t.Live }, G);
+tellLive();
+await pass(10 * MIN);
+const r = { during: t.Live.there() };
+G.call = null;
+tellLive();
+await pass(4 * MIN);
+out(Object.assign(r, { after: t.Live.there() }));
+""")
+    assert out == {"during": True, "after": False}
 
 
 # --------------------------------------------------------------------------- one ring in the browser
@@ -325,13 +477,39 @@ out({ rings, after: !!t.ringing });
     assert out == {"rings": [["ring"], True], "after": False}
 
 
+def test_a_tab_whose_browser_refuses_the_lock_rings_all_the_same():
+    out = _node("""
+const t = tab('one', { at: true });
+const asked = [];
+t.locks.request = (name) => { asked.push(name); return Promise.reject(new Error('refused')); };
+t.Live.ring(true);
+await pass(1000);
+out({ asked: asked.includes('dockvault.ring'), cues: t.cues });
+""")
+    assert out == {"asked": True, "cues": ["ring"]}
+
+
+def test_a_tab_in_which_no_call_rang_leaves_its_other_sounds_alone_when_the_ringing_is_over():
+    """The tone of a call out goes on in the tab that makes it."""
+    out = _node("""
+const a = tab('a', { at: true }), b = tab('b');
+[a, b].forEach((t) => t.Live.ring(true));
+await pass(2000);
+b.ringing = true;                              // its own tone, not the ring
+[a, b].forEach((t) => t.Live.ring(false));
+await pass(1000);
+out({ a: !!a.ringing, b: !!b.ringing, rang: b.cues });
+""")
+    assert out == {"a": False, "b": True, "rang": []}
+
+
 # --------------------------------------------------------------------------- read
 
 def test_what_was_read_goes_from_the_devices_notices_too():
     out = _node("""
 const t = tab('one', { at: true });
-t.Live.seen('chat:1');
+t.Live.seen('chat:1', 7, true);
 t.Live.seen('bell');
 out(t.read);
 """)
-    assert out == ["chat:1", "bell"]
+    assert out == [["chat:1", 7, True], ["bell", None, None]], "with how far it was read, and by whom"

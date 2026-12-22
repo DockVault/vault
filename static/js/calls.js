@@ -38,6 +38,7 @@
         call: null,            // the call this tab is in (or placing)
         incoming: new Map(),   // call id -> {info, node}
         over: new Set(),       // the ids of the last calls that ring no more, here or anywhere
+        rang: new Set(),       // the ids of the last calls that rang here and that nobody has taken or declined here
         early: [],             // call frames that came before this tab learnt its new call's id
         root: null,
         gen: 0,                // counts sign-outs: work begun for one person is dropped for the next
@@ -612,17 +613,54 @@
 
     // ---- taking a call
 
-    // The other tabs of this browser hear at once that a call was taken or declined here: the server's word for it
-    // comes over each tab's own line, a moment later, or not at all while that is down.
+    // The other tabs of this browser hear at once that a call was taken or declined here, or that it rings no more by
+    // the server's word: that word comes over each tab's own line, a moment later, or not at all while that is down.
+    // ``missed``: nobody answered it. And they hear that a call taken here rings on after all (ringAgain).
     const tabs = typeof BroadcastChannel === 'function' ? new BroadcastChannel('dockvault.calls') : null;
     if (tabs) {
         tabs.addEventListener('message', (event) => {
-            const over = event.data && event.data.over;
-            if (typeof over === 'string') dropIncoming(over);
+            const { over, back, missed } = event.data || {};
+            if (typeof over === 'string') {
+                if (missed === true) unanswered(over);
+                dropIncoming(over);
+            } else if (typeof back === 'string') {
+                comeBack(back);
+            }
         });
     }
-    function tellTabs(id) {
-        try { if (tabs) tabs.postMessage({ over: String(id) }); } catch (_) { /* the server tells them */ }
+    function tell(word) {
+        try { if (tabs) tabs.postMessage(word); } catch (_) { /* the server tells them */ }
+    }
+    function tellTabs(id, missed) { tell({ over: String(id), missed: missed === true }); }
+
+    // A call that rang here ended and nobody had answered it: nobody is at this page (static/js/live.js), so the line
+    // the call leaves in its conversation is not taken for read, and the phone keeps its notice of it. Said before that
+    // line is drawn, by whichever comes first: the call's end, or the line itself (static/js/chat.js).
+    function unanswered(id) {
+        if (C.rang.delete(String(id)) && window.Live) window.Live.nobody();
+    }
+
+    // Accept was pressed and did not reach the vault, where the call rings on: its card comes back, here and in the
+    // other tabs, for as long as the vault says that it rings. A network that is gone is asked again, each time a
+    // little later.
+    const BACK_FIRST_MS = 1000;
+    const BACK_MOST_MS = 16000;
+    function ringAgain(id) {
+        tell({ back: String(id) });
+        comeBack(String(id));
+    }
+    async function comeBack(id) {
+        const gen = C.gen;
+        C.over.delete(id);
+        for (let wait = BACK_FIRST_MS; !(await catchUp()) && wait <= BACK_MOST_MS; wait *= 2) {
+            await new Promise((done) => { setTimeout(done, wait); });
+            if (gen !== C.gen || C.over.has(id)) return;
+        }
+    }
+    // What to say when Accept failed: the vault's own words, where it answered at all.
+    function whyNotTaken(e, words) {
+        if (!e || !e.status) return 'The vault could not be reached, so the call was not answered.';
+        return e.message || words;
     }
 
     async function showIncoming(info) {
@@ -657,10 +695,15 @@
         stack().appendChild(card);
         requestAnimationFrame(() => card.classList.add('is-in'));
         C.incoming.set(info.id, { info: Object.assign({}, info, { peer }), node: card });
+        C.rang.add(String(info.id));
+        if (C.rang.size > 50) C.rang.delete(C.rang.values().next().value);
         tellLive();
         flashTitle(`Call from ${peer.username}`);
         // It rings no longer than the server lets it.
-        setTimeout(() => dropIncoming(info.id), ((C.config && C.config.ring_seconds) || 45) * 1000 + 2000);
+        setTimeout(() => {
+            if (C.incoming.has(info.id)) unanswered(info.id);
+            dropIncoming(info.id);
+        }, ((C.config && C.config.ring_seconds) || 45) * 1000 + 2000);
         // Focus is never moved to the card: a key pressed while typing must not answer a call (with the camera on).
         // The card is announced (alertdialog) and reached with the keyboard like any other part of the page.
     }
@@ -698,6 +741,7 @@
     function flashTitle(text) { if (window.Live) window.Live.flash(text); }
 
     async function decline(id) {
+        C.rang.delete(String(id));
         dropIncoming(id);
         tellTabs(id);
         try { await post(`/chat/calls/${encodeURIComponent(id)}/decline`); } catch (_) { /* it ends by itself */ }
@@ -708,6 +752,7 @@
         if (!r) return;
         // The card goes first: a second press on it while the call below is hung up (a double click, or Accept with
         // video then Accept) finds none.
+        C.rang.delete(String(id));
         dropIncoming(id);
         tellTabs(id);
         if (C.call) {
@@ -716,7 +761,13 @@
         }
         window.Sounds.quiet();
         let cfg;
-        try { cfg = await loadConfig(true); } catch (e) { toast((e && e.message) || 'Calls are not available.', 'error'); return; }
+        try {
+            cfg = await loadConfig(true);
+        } catch (e) {
+            toast(whyNotTaken(e, 'Calls are not available.'), 'error');
+            ringAgain(id);
+            return;
+        }
         // A call placed meanwhile, while the settings were read: that one goes on, and this one is declined rather
         // than left ringing (taken too, the connection of the one replaced would be left open). Never the call this
         // press answers, taken by another press of its own.
@@ -758,7 +809,8 @@
             noteVault(call, ((await post(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE })) || {}).call);
         } catch (e) {
             dropFailed(call);
-            toast((e && e.message) || 'The call has ended.', 'info');
+            toast(whyNotTaken(e, 'The call has ended.'), 'info');
+            ringAgain(id);
             return;
         }
         keepAlive(call);
@@ -914,7 +966,10 @@
     }
 
     function onEnded(ev) {
+        const missed = ev.outcome === 'missed' || ev.outcome === 'cancelled';
+        if (missed) unanswered(ev.call_id);
         dropIncoming(ev.call_id);
+        tellTabs(ev.call_id, missed);
         const call = C.call;
         if (!call || call.id !== ev.call_id) return;
         const by = String(ev.actor_id || '') !== me();
@@ -1528,6 +1583,7 @@
             showIncoming({ id: ev.call_id, conversation_id: ev.conversation_id, kind: ev.kind });
         } else if (ev.call_event === 'answered') {
             dropIncoming(ev.call_id);
+            tellTabs(ev.call_id);
             onAnswered(ev);
         } else if (ev.call_event === 'ended') {
             onEnded(ev);
@@ -1536,21 +1592,26 @@
         }
     }
 
+    // True once the vault has answered; false when it could not be reached.
     async function catchUp() {
         try {
             await loadConfig(true);
-            if (!C.config.available) return;
+            if (!C.config.available) return true;
             const shown = Array.from(C.incoming.keys());
             const out = await api('/chat/calls/live');
             // A card whose call rings no more: its end came while the page was away. Not one that came since the
             // question was sent.
             const rings = new Set((out.calls || []).filter((c) => c.state === 'ringing').map((c) => String(c.id)));
-            shown.filter((id) => !rings.has(String(id))).forEach(dropIncoming);
-            (out.calls || []).forEach((c) => {
-                if (c.state === 'ringing' && c.you === 'callee') showIncoming({ id: c.id, conversation_id: c.conversation_id, kind: c.kind });
+            shown.filter((id) => !rings.has(String(id))).forEach((id) => { dropIncoming(id); tellTabs(id); });
+            await Promise.all((out.calls || []).map((c) => {
                 if (C.call && C.call.id === c.id) answeredMeanwhile(C.call, c);
-            });
-        } catch (_) { /* calls are not offered */ }
+                return c.state === 'ringing' && c.you === 'callee'
+                    ? showIncoming({ id: c.id, conversation_id: c.conversation_id, kind: c.kind }) : null;
+            }));
+            return true;
+        } catch (e) {
+            return !!(e && e.status >= 400 && e.status < 500 && e.status !== 429);      // calls are not offered
+        }
     }
 
     window.addEventListener('dockvault:signed-in', () => { catchUp(); });
@@ -1569,6 +1630,7 @@
         const ending = C.call ? hangUp('ended') : null;
         Array.from(C.incoming.keys()).forEach(dropIncoming);
         C.over.clear();            // whoever signs in next is rung for a call that still rings
+        C.rang.clear();
         C.config = null;
         C.focusBefore = null;
         C.lastOutside = null;
@@ -1585,6 +1647,7 @@
         config: () => C.config,
         loadConfig,
         inCall: () => !!C.call,
+        unanswered,
         // In a call answered and connected (not while it rings, or before it first connects); read by
         // static/js/session-watch.js, which keeps the person signed in meanwhile.
         connected: () => !!(C.call && C.call.startedAt),

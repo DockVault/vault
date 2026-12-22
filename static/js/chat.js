@@ -279,6 +279,13 @@
     }
 
     function mergeMessages(id, incoming, where) {
+        incoming.forEach((m) => {
+            // The line of a call that nobody answered, before it is drawn and could be taken for read.
+            const call = m.kind === 'system' && m.system && m.system.event === 'call' ? m.system.call : null;
+            if (call && (call.outcome === 'missed' || call.outcome === 'cancelled') && window.Calls) {
+                window.Calls.unanswered(call.id);
+            }
+        });
         const t = thread(id);
         const byKey = new Map(t.messages.map((m) => [m.id || m.client_id, m]));
         incoming.forEach((m) => {

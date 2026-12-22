@@ -112,19 +112,28 @@
     // ------------------------------------------------------------------ in front of a person
 
     // A vault left open on an empty desk is in front of nobody: a page counts only for USED_MS after somebody last used
-    // it (a key, a press, the pointer moved, the wheel), and while it has a call, in which people sit still. Opening
-    // the page, coming back to its tab or window, is use too. When that was stays in this page: it is not stored, not
-    // sent and not shown to anybody, and whether the person shows as online does not hang on it.
+    // it (a key, a press, the pointer moved, the wheel, text that came in without a key, as dictated), and while it has
+    // a call, in which people sit still. Opening the page, coming back to its tab or window, is use too. What happens
+    // in a preview's frame never reaches the page, so with the keys in one it counts for FRAME_MS. When that was stays
+    // in this page: it is not stored, not sent and not shown to anybody, and whether the person shows as online does
+    // not hang on it.
     const USED_MS = 3 * 60 * 1000;
+    const FRAME_MS = 5 * 60 * 1000;
     const talking = new Set();      // the kinds of call this page has, a ringing one not among them
     let usedAt = Date.now();
     let resting = null;             // the look at whether the page is still used
     let pointer = null;             // where the pointer was: the page moving under a still one is no use of it
+    const NOBODY = 'false false';   // as turned() writes it: neither in front of the person nor with them in a call
     let wasThere = null;
+
+    function lasts() {
+        const at = document.activeElement;
+        return at && at.tagName === 'IFRAME' ? FRAME_MS : USED_MS;
+    }
 
     function usedLately() {
         const since = Date.now() - usedAt;
-        return talking.size > 0 || (since >= 0 && since < USED_MS);
+        return talking.size > 0 || (since >= 0 && since < lasts());
     }
 
     // In front of the person: this tab shows, has the keys and is used. A conversation counts as read, and a line of
@@ -139,13 +148,24 @@
         const lately = usedLately();
         usedAt = Date.now();
         if (resting === null) resting = setTimeout(rest, USED_MS + 100);
-        if (!lately) turned();
+        if (lately) return;
+        // Nobody was here until now, whatever was last said: a computer that slept stops the timer that would have.
+        wasThere = NOBODY;
+        turned();
     }
 
     function rest() {
         resting = null;
-        const left = usedAt + USED_MS - Date.now();
-        if (left > 0 && left <= USED_MS) resting = setTimeout(rest, left + 100);
+        const most = lasts();
+        const left = usedAt + most - Date.now();
+        if (left > 0 && left <= most) resting = setTimeout(rest, left + 100);
+        turned();
+    }
+
+    // A call rang on this page and nobody answered it (static/js/calls.js): nobody is there, from now until the page
+    // is used again, so what the call leaves in an open conversation is not taken for read.
+    function nobody() {
+        usedAt = 0;
         turned();
     }
 
@@ -158,10 +178,13 @@
         window.dispatchEvent(new CustomEvent('dockvault:front'));
     }
 
-    ['keydown', 'pointerdown', 'wheel'].forEach((type) => {
-        window.addEventListener(type, used, { capture: true, passive: true });
+    // Only what a person did (isTrusted): a click or a text put in by a script is none. The focus says nothing, as the
+    // page moves it by itself, for one when a conversation is drawn anew.
+    ['keydown', 'pointerdown', 'wheel', 'click', 'input'].forEach((type) => {
+        window.addEventListener(type, (event) => { if (event.isTrusted) used(); }, { capture: true, passive: true });
     });
     window.addEventListener('pointermove', (event) => {
+        if (!event.isTrusted) return;
         const at = `${event.screenX},${event.screenY}`;
         if (pointer !== null && pointer !== at) used();
         pointer = at;
@@ -407,7 +430,7 @@
     window.addEventListener('pagehide', () => { hold(FRONT, false); });
 
     window.Live = {
-        setCount, mark, named, badge, inFront, there, news, seen, away, flash, reset, chime, inCall, ring,
+        setCount, mark, named, badge, inFront, there, nobody, news, seen, away, flash, reset, chime, inCall, ring,
         soundOn, setSound,
     };
 })();

@@ -6,7 +6,9 @@ handed to a tab as its own line would. So:
 
   * a call taken or declined in one tab goes from the others before the vault says a word;
   * a call that ended while its card was being made never shows, and one whose end came while the page was away goes
-    when the page has asked again;
+    when the page has asked again, and from the other tabs with it;
+  * a call taken where the vault could not be reached is shown again in every tab, for as long as it rings there;
+  * a call that nobody answered says that nobody is at the page, one that was taken or declined does not;
   * the tab says that it rings for as long as a card is there and it has no call of its own, and that somebody is there
     only once it has a call.
 """
@@ -51,6 +53,8 @@ function element(tag) {
         remove() { if (e.parent) e.parent.children = e.parent.children.filter((c) => c !== e); },
         setAttribute(k, v) { e.attributes[k] = v; }, removeAttribute(k) { delete e.attributes[k]; },
         getAttribute: (k) => (k in e.attributes ? e.attributes[k] : null),
+        toggleAttribute(k, on) { if (on) e.attributes[k] = ''; else delete e.attributes[k]; },
+        play: () => Promise.resolve(), pause() {}, load() {},
         addEventListener(type, fn) { e.on[type] = fn; }, removeEventListener() {},
         querySelector: () => null, querySelectorAll: () => [], contains: () => false, focus() {},
     };
@@ -59,7 +63,7 @@ function element(tag) {
 
 function tab(name, vault, { slow = null } = {}) {
     const heard = {};
-    const t = { name, asked: [], rings: [], calls: [], closed: [] };
+    const t = { name, asked: [], rings: [], calls: [], closed: [], nobody: [], said: [], broken: null };
     const body = element('body');
     const byId = (node, id) => (node.id === id ? node : node.children.reduce((f, c) => f || byId(c, id), null));
     const listen = (type, fn) => { (heard[type] = heard[type] || []).push(fn); };
@@ -81,10 +85,11 @@ function tab(name, vault, { slow = null } = {}) {
             addEventListener: listen, removeEventListener() {}, visibilityState: 'visible', hasFocus: () => true,
         },
         addEventListener: listen, removeEventListener() {}, dispatchEvent() {},
-        currentUser: { id: 'me' }, showToast() {},
+        currentUser: { id: 'me' }, showToast: (text) => { t.said.push(text); },
         apiRequest: async (path, o) => {
             t.asked.push(path);
             if (t.unanswered) return new Promise(() => {});
+            if (t.broken && t.broken(path)) throw t.broken(path);
             if (path === '/chat/calls/config') return { available: true, video: true, ring_seconds: 45 };
             if (path === '/chat/calls/live') {
                 const now = vault.live.slice();
@@ -92,7 +97,7 @@ function tab(name, vault, { slow = null } = {}) {
                 return { calls: now };
             }
             if (path.startsWith('/chat/conversations/')) {
-                if (slow) await slow;
+                if (slow && !t.quick) await slow;
                 const members = [{ id: 'me', username: 'me' }, { id: 'ada', username: 'ada' }];
                 return { conversation: { id: CID, members } };
             }
@@ -100,10 +105,25 @@ function tab(name, vault, { slow = null } = {}) {
         },
         Sounds: { cue() {}, quiet() {}, context: () => null, vaultDefault() {} },
         Live: { inCall: (kind, on, has) => { t.calls.push([on, has]); }, ring: (on) => { t.rings.push(on); },
-            flash() {} },
+            nobody: () => { t.nobody.push(t.cards().length); }, flash() {} },
         Push: { closeCall: (id) => { t.closed.push(id); } },
-        CallConnection: { line: () => ({}) },
+        CallConnection: {
+            line: () => ({}),
+            lostPanel: () => ({ node: element('div'), time: () => '', show: () => {}, hide: () => {},
+                remove: () => {} }),
+        },
+        // A call is taken as far as the vault's answer: a microphone, and a connection that goes nowhere.
+        RTCPeerConnection: class {
+            constructor() { this.localDescription = null; }
+            addTrack() { return {}; } addTransceiver() { return { sender: {}, setDirection() {} }; }
+            getSenders() { return []; } getTransceivers() { return []; } addEventListener() {} close() {}
+            createDataChannel() { return { close() {}, addEventListener() {} }; }
+        },
+        MediaStream: class {
+            getTracks() { return []; } getAudioTracks() { return []; } getVideoTracks() { return []; }
+        },
     };
+    ctx.navigator.mediaDevices.getUserMedia = async () => new ctx.MediaStream();
     ctx.window = ctx;
     vm.createContext(ctx);
     new vm.Script(SOURCE, { filename: 'calls.js' }).runInContext(ctx);
@@ -188,14 +208,64 @@ const gone = [a.cards(), a.ringing()];
 
 let go;
 const b = tab('b', vault, { slow: new Promise((r) => { go = r; }) });
+b.quick = true;                                // only the question is slow
 b.on('dockvault:catch-up');
 await settle();
 b.live({ call_event: 'ring', kind: 'audio' }, 'c2');
+await settle();
+const shown = b.cards();
 go();
 await settle();
-out({ before, gone, came: b.cards() });
+out({ before, gone, shown, came: b.cards() });
 """ % RINGING)
-    assert out == {"before": ["c1"], "gone": [[], False], "came": ["c2"]}
+    assert out == {"before": ["c1"], "gone": [[], False], "shown": ["c2"], "came": ["c2"]}
+
+
+def test_a_call_taken_on_another_device_while_the_page_was_away_shows_no_card_any_more():
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+vault.live = [Object.assign({}, vault.live[0], { state: 'active' })];
+a.on('dockvault:catch-up');
+await settle();
+out({ cards: a.cards(), ringing: a.ringing() });
+""" % RINGING)
+    assert out == {"cards": [], "ringing": False}
+
+
+def test_a_tab_with_a_call_of_its_own_does_not_ring_for_another():
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+const before = a.ringing();
+a.press('Accept');                             // taken as far as the vault's answer
+await settle();
+a.live({ call_event: 'ring', kind: 'audio' }, 'c2');
+await settle();
+out({ before, during: [!!a.Calls._state.call, a.cards(), a.ringing()] });
+""" % RINGING)
+    assert out == {"before": True, "during": [True, ["c2"], False]}
+
+
+def test_whoever_signs_in_next_is_rung_for_a_call_that_ended_for_the_last_one():
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+a.press('Decline');
+await settle();
+const declined = a.cards();
+a.Calls.reset();
+a.on('dockvault:signed-in');
+await settle();
+out({ declined, next: a.cards() });
+""" % RINGING)
+    assert out == {"declined": [], "next": ["c1"]}
 
 
 def test_a_ringing_call_says_nothing_of_a_person_at_the_page():
@@ -206,3 +276,153 @@ await settle();
 out({ last: a.calls[a.calls.length - 1], ringing: a.ringing() });
 """ % RINGING)
     assert out == {"last": [True, False], "ringing": True}
+
+
+# --------------------------------------------------------------------------- Accept that did not reach the vault
+
+GONE = "() => new TypeError('Failed to fetch')"
+
+
+@pytest.mark.parametrize("fails", ["/chat/calls/config", "/chat/calls/c1/answer"])
+def test_a_call_whose_accept_did_not_reach_the_vault_is_shown_again_in_every_tab_while_it_rings(fails):
+    """The network drops as Accept is pressed. The vault has heard nothing and the call rings on there."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', vault);
+a.on('dockvault:signed-in'); b.on('dockvault:signed-in');
+await settle();
+const gone = %s;
+let times = 0;
+a.broken = (path) => (path === '%s' && (times += 1) <= 1 ? gone() : null);
+a.press('Accept');
+await settle();
+const pressed = a.cards().length;
+await new Promise((r) => setTimeout(r, 60));
+const back = [a.cards(), b.cards(), a.ringing(), b.ringing()];
+a.broken = null;
+a.press('Accept');
+await settle();
+out({ times, pressed, back, said: a.said, after: [a.cards(), b.cards(), b.ringing()], call: !!a.Calls._state.call,
+      answered: a.asked.filter((p) => p.endsWith('/answer')).length });
+""" % (RINGING, GONE, fails))
+    assert out["times"] >= 1, "the request that fails was never sent: the test shows nothing"
+    assert out["back"] == [["c1"], ["c1"], True, True]
+    assert out["said"] == ["The vault could not be reached, so the call was not answered."]
+    assert out["after"] == [[], [], False] and out["call"] is True, "the second press takes the call as ever"
+
+
+def test_a_network_that_stays_away_is_asked_again_and_the_card_comes_with_it():
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+let away = 4;                                   // the next four requests go nowhere
+a.broken = () => (away > 0 ? (away -= 1, new TypeError('Failed to fetch')) : null);
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 120));
+out({ away, cards: a.cards(), ringing: a.ringing() });
+""" % RINGING)
+    assert out == {"away": 0, "cards": ["c1"], "ringing": True}
+
+
+def test_a_call_that_rings_no_more_is_not_shown_again():
+    """The caller gave up, or the answer arrived and only its reply was lost: the vault no longer says that it rings."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', vault);
+a.on('dockvault:signed-in'); b.on('dockvault:signed-in');
+await settle();
+a.broken = (path) => { if (!path.endsWith('/answer')) return null; vault.live = []; return new TypeError('gone'); };
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 60));
+const asked = b.asked.filter((p) => p === '/chat/calls/live').length;
+out({ asked, cards: [a.cards(), b.cards()], ringing: [a.ringing(), b.ringing()] });
+""" % RINGING)
+    assert out == {"asked": 2, "cards": [[], []], "ringing": [False, False]}
+
+
+# --------------------------------------------------------------------------- the end of a call, in every tab
+
+@pytest.mark.parametrize("event", ["{ call_event: 'answered', device: 'phone' }",
+                                   "{ call_event: 'ended', outcome: 'cancelled' }"])
+def test_a_tab_whose_own_line_is_dead_hears_from_the_others_that_a_call_rings_no_more(event):
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', vault);
+a.on('dockvault:signed-in'); b.on('dockvault:signed-in');
+await settle();
+const before = [b.cards(), b.ringing()];
+a.live(%s, 'c1');
+await settle();
+out({ before, after: [a.cards(), b.cards(), b.ringing()] });
+""" % (RINGING, event))
+    assert out == {"before": [["c1"], True], "after": [[], [], False]}
+
+
+def test_a_tab_that_asked_the_vault_tells_the_others_which_calls_ring_no_more():
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', vault);
+a.on('dockvault:signed-in'); b.on('dockvault:signed-in');
+await settle();
+vault.live = [];
+a.on('dockvault:catch-up');
+await settle();
+out({ after: [a.cards(), b.cards(), b.ringing()] });
+""" % RINGING)
+    assert out == {"after": [[], [], False]}
+
+
+# --------------------------------------------------------------------------- nobody answered
+
+@pytest.mark.parametrize("event,told", [
+    ("{ call_event: 'ended', outcome: 'missed' }", 1),
+    ("{ call_event: 'ended', outcome: 'cancelled' }", 1),
+    ("{ call_event: 'ended', outcome: 'declined' }", 0),        # on another device: the person is somewhere
+    ("{ call_event: 'answered', device: 'phone' }", 0),
+])
+def test_a_call_that_rang_here_and_that_nobody_answered_says_that_nobody_is_there(event, told):
+    """In every tab in which it rang, also in one whose own line is dead, and once for each call."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', vault);
+a.on('dockvault:signed-in'); b.on('dockvault:signed-in');
+await settle();
+a.live(%s, 'c1');
+await settle();
+out({ a: a.nobody.length, b: b.nobody.length });
+""" % (RINGING, event))
+    assert out == {"a": told, "b": told}
+
+
+def test_the_line_a_missed_call_leaves_can_say_it_before_the_calls_end_does():
+    out = _node("""
+const a = tab('a', { live: [%s] });
+a.on('dockvault:signed-in');
+await settle();
+a.Calls.unanswered('some-older-call');
+const other = a.nobody.length;
+a.Calls.unanswered('c1');
+const line = a.nobody.length;
+a.live({ call_event: 'ended', outcome: 'missed' }, 'c1');
+await settle();
+a.Calls.unanswered('c1');
+out({ other, line, end: a.nobody.length });
+""" % RINGING)
+    assert out == {"other": 0, "line": 1, "end": 1}
+
+
+def test_whoever_pressed_a_button_of_the_call_is_there_also_when_it_is_missed_after_all():
+    out = _node("""
+const a = tab('a', { live: [%s] });
+a.on('dockvault:signed-in');
+await settle();
+a.unanswered = true;
+a.press('Accept');
+await settle();
+a.live({ call_event: 'ended', outcome: 'missed' }, 'c1');
+await settle();
+out({ nobody: a.nobody.length });
+""" % RINGING)
+    assert out == {"nobody": 0}
