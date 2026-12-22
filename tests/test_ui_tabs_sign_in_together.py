@@ -11,7 +11,7 @@ from _sf_helpers import enroll_totp
 from conftest import page_sign_in, personal, unique
 from test_ui_passkeys import NO_OFFER, _add_first_passkey, _close_account, authenticator  # noqa: F401 -- a fixture
 from test_ui_second_factor import _totp_next
-from test_ui_sso_sign_in import Stand
+from test_ui_sso_sign_in import Stand, kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -37,8 +37,8 @@ def ana(admin):
 @pytest.fixture
 def errors(page: Page):
     seen = []
-    page.context.on("page", lambda p: p.on("pageerror", lambda e: seen.append(str(e))))
-    page.on("pageerror", lambda e: seen.append(str(e)))
+    page.context.on("page", lambda p: p.on("pageerror", kept_in(seen)))
+    page.on("pageerror", kept_in(seen))
     return seen
 
 

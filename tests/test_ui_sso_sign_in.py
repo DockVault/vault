@@ -38,6 +38,18 @@ def fresh_user(admin):
     admin.delete_user(u["id"])
 
 
+def kept_in(errors):
+    """Keeps a page's errors in ``errors``. WebKit reports a measuring that goes on in the next frame as one, which it
+    is not."""
+    return lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc))
+
+
+def needs_passkeys(page: Page):
+    page.goto("/")
+    if not page.evaluate("() => Passkeys.supported()"):
+        pytest.skip("this browser has no passkeys")
+
+
 class Stand:
     """The server's single sign-on answers and the provider, stood in for on one page; what the page sent is kept."""
 
@@ -102,7 +114,7 @@ def test_a_vault_without_providers_shows_no_button(page: Page):
 
 def test_a_sign_in_through_a_provider_leaves_the_page_and_comes_back_into_the_app(page: Page, base_url, fresh_user):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     stand = Stand(page, base_url)
     stand.finish_answer = lambda: (200, page_sign_in(page, fresh_user))   # the session the page is given
     _sign_in_screen(page)
@@ -283,6 +295,7 @@ def test_a_provider_only_account_is_told_what_a_passkey_is_for_and_confirms_at_i
                                                                                                fresh_user):
     sentence = ("Your organisation signs you in through Company sign-in; this passkey confirms it's you after that, it "
                 "does not replace it.")
+    needs_passkeys(page)
     stand = Stand(page, base_url, providers=[])
     stand.finish_answer = (200, {"staged": True, "action": "account.second_factor", "expires_in": 120})
     asked = []
@@ -544,7 +557,7 @@ def test_a_second_factor_is_set_up_after_a_provider_with_no_password_asked_and_e
     password (the server takes that sign-in as the proof for an account that has no password to type), the code
     and the recovery codes follow, and the last answer is the session."""
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     stand = Stand(page, base_url)
     stand.finish_answer = _held_for_a_set_up(["totp"])
     wizard = Wizard(page, session=lambda: page_sign_in(page, fresh_user))
@@ -570,6 +583,7 @@ def test_a_passkey_offered_beside_the_authenticator_is_said_to_be_a_choice(page:
     """Where the server offers a passkey as one way to set the second factor up (no role must hold one), the page
     says a second factor is required and that a passkey is one, with the authenticator one click away. Where the
     role must hold a passkey, it says that."""
+    needs_passkeys(page)
     stand = Stand(page, base_url)
     wizard = Wizard(page)
     stand.finish_answer = _held_for_a_set_up(["totp", "passkey"], passkey_required=False)
@@ -596,7 +610,7 @@ def test_an_enrollment_that_cannot_start_says_why_and_leads_back_to_the_sign_in_
     """The start of the authenticator is refused (here: the server's own words). The page shows them, and its way
     back works: the sign-in form is there again, and the held sign-in is given up at the server."""
     errors, cancelled = [], []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     stand = Stand(page, base_url)
     stand.finish_answer = _held_for_a_set_up(["totp"])
     Wizard(page, refuse=(400, "Your current password is required and must be correct."))
@@ -617,7 +631,7 @@ def test_a_set_up_whose_start_never_reached_the_server_leads_back_to_the_sign_in
     dropped). The page says so, and the step has its way back as every other one: without it an account that
     signs in only through its provider would be left on a step that can only be reloaded."""
     errors, cancelled = [], []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     stand = Stand(page, base_url)
     stand.finish_answer = _held_for_a_set_up(["totp"])
     page.route("**/users/me/second-factor/totp/enroll", lambda route: route.abort())
@@ -639,7 +653,7 @@ def test_a_set_up_whose_hold_ran_out_leads_back_to_the_sign_in_form_from_the_cod
     is then refused ("this login attempt has expired"), and would be at every try. Each step of the set-up at a
     sign-in has a way back to the sign-in form, which also gives the held sign-in up at the server."""
     errors, cancelled = [], []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     stand = Stand(page, base_url)
     stand.finish_answer = _held_for_a_set_up(["totp"])
     Wizard(page, expired_at_the_code=True)
