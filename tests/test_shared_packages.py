@@ -142,7 +142,7 @@ def test_the_crypto_package_is_the_served_scripts_word_for_word(crypto):
     ("ecc_crypto.js", "require('./crypto_suites.js')", "require('./other.js')"),
     ("zk_passphrase.js", "'use strict';\n", "'use strict';\nconst other = require('./other.js');\n"),
 ])
-def test_a_script_that_loads_in_another_way_stops_thebuild(node, tmp_path, name, old, new):
+def test_a_script_that_loads_in_another_way_stops_the_build(node, tmp_path, name, old, new):
     """Rather than a package that finds half of its code missing at its first use."""
     for part in ("static/js", "packages/crypto"):
         (tmp_path / part).mkdir(parents=True)
@@ -547,7 +547,7 @@ def test_a_schema_the_build_cannot_write_stops_it(node, tmp_path, schema, word):
     assert done.returncode != 0 and word in done.stderr
 
 
-def test_a_document_of_another_version_stops_thebuild(node, tmp_path):
+def test_a_document_of_another_version_stops_the_build(node, tmp_path):
     (tmp_path / "in.json").write_text(json.dumps({"info": {"version": "0.0.1"}, "paths": {}}), encoding="utf-8")
     done = build(node, "api", tmp_path, str(tmp_path / "in.json"))
     assert done.returncode != 0 and "0.0.1" in done.stderr
