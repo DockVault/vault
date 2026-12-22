@@ -14,7 +14,14 @@ A client that signed in itself and sends its token in an Authorization header is
 already. A temporary credential's session is not asked either: it cannot give the account's password, and its own
 scope decides whether it may make another.
 
-tests/test_fixed_step_up.py holds what a fixed step-up asks for and how its receipt is checked."""
+Nobody is shut out: each account is asked for what it can give (the last part of this file, one test for each kind
+of account, on a real database). An account with a password gives it, however it signed in. One with no password it
+could type gives a fresh sign-in at its provider in its place. One whose provider cannot confirm it afresh gives its
+second factor alone, a passkey included, or nothing when it has none. A receipt is spent by the one request it was
+earned for: there is no time in which a second request passes without asking.
+
+tests/test_fixed_step_up.py holds what a fixed step-up asks for and how its receipt is checked;
+tests/test_sso_reauth.py holds when a provider can confirm an account afresh."""
 import uuid
 from types import SimpleNamespace
 
@@ -34,6 +41,7 @@ from app.core import second_factor_actions as acts  # noqa: E402
 from app.core import second_factor_policy as pol  # noqa: E402
 from app.core import session_cookie as sc  # noqa: E402
 from app.core.security import create_access_token  # noqa: E402
+from test_fixed_step_up import PASSWORD, _enroll_totp, _step_up, _totp_now, db  # noqa: E402,F401 - db: a fixture
 
 pytestmark = pytest.mark.unit
 
@@ -155,18 +163,45 @@ def test_the_matrix_is_not_read_for_a_script(monkeypatch, asked):
                                            (CREDENTIAL, "_page_temp_credential_step_up")])
 def test_each_is_a_fixed_step_up_that_asks_for_the_password_every_time(action, guard):
     """No toggle of the matrix switches either off, and a route guards each (the boot contract's check)."""
-    assert acts.fixed_policy(action) == pol.POLICY_PASSWORD_ALWAYS
+    assert acts.fixed_policy(action) == pol.POLICY_PASSWORD_WHERE_POSSIBLE
     assert action not in acts.ACTION_KEYS
     assert action in fixed_step_up.GUARDED
     assert getattr(api, guard).action == action
     assert {acts.PAGE_DEVICE_REGISTER, acts.PAGE_TEMP_CREDENTIAL} == {DEVICE, CREDENTIAL}
 
 
-@pytest.mark.parametrize("enrolled, wants", [(None, {"password": True, "otp": False, "must_enroll": False}),
-                                             ("totp", {"password": True, "otp": True, "must_enroll": False})])
-def test_each_asks_for_the_second_factor_only_of_an_account_that_has_one(enrolled, wants):
+@pytest.mark.parametrize("enrolled, passkey, possible, wants", [
+    (None, False, True, {"password": True, "otp": False, "must_enroll": False}),
+    ("totp", False, True, {"password": True, "otp": True, "must_enroll": False}),
+    ("email", False, True, {"password": True, "otp": True, "must_enroll": False}),
+    (None, True, True, {"password": True, "otp": True, "must_enroll": False}),
+    (None, False, False, {"password": False, "otp": False, "must_enroll": False}),
+    ("totp", False, False, {"password": False, "otp": True, "must_enroll": False}),
+    (None, True, False, {"password": False, "otp": True, "must_enroll": False}),
+])
+def test_the_policy_asks_for_the_password_part_where_the_account_can_meet_it(enrolled, passkey, possible, wants):
+    """The password part for every account that can meet it, the factor part for every account that has a factor,
+    and never a demand to enroll first."""
     for action in (DEVICE, CREDENTIAL):
-        assert pol.resolve_fixed_requirement(acts.fixed_policy(action), active_method=enrolled) == wants
+        assert pol.resolve_fixed_requirement(acts.fixed_policy(action), active_method=enrolled, has_passkey=passkey,
+                                             password_possible=possible) == wants
+
+
+def test_the_policy_is_one_of_the_fixed_ones_and_says_what_it_asks_for():
+    assert pol.POLICY_PASSWORD_WHERE_POSSIBLE in pol.FIXED_POLICIES
+    said = {row["key"]: row["requires"] for row in fixed_step_up.describe()}
+    assert said[DEVICE] == said[CREDENTIAL] == fixed_step_up.REQUIRES[pol.POLICY_PASSWORD_WHERE_POSSIBLE]
+    assert said[DEVICE].startswith("Always: your password, or a sign-in at your organisation")
+    assert fixed_step_up.contract_problems() == []
+
+
+def test_the_other_fixed_policies_never_read_whether_the_password_part_is_possible():
+    """Only this policy lets go of the password part: the compliance steps and the administrator's settings ask
+    for the account's own password whatever the account is."""
+    for policy in (pol.POLICY_COMPLIANCE, pol.POLICY_PASSWORD_ALWAYS):
+        assert pol.resolve_fixed_requirement(policy, active_method="totp", password_possible=False)["password"] is True
+    assert pol.resolve_fixed_requirement(pol.POLICY_FACTOR_WHEN_ENROLLED, active_method="totp",
+                                         password_possible=True)["password"] is False
 
 
 # --------------------------------------------------------------------------- the routes
@@ -295,3 +330,161 @@ def test_a_temporary_credentials_session_creates_by_its_scope_and_is_not_asked(c
     with pytest.raises(_Made):
         create(_from_the_page(), _is_temp_session=True, _temp_scope=None, _temp_can_create=True, _temp_cred_id=None)
     assert seen == []
+
+
+# --------------------------------------------------------------------------- what each kind of account is asked
+
+@pytest.fixture
+def accounts(db, monkeypatch):  # noqa: F811 - the fixture imported above
+    """Accounts on a real database, the step-up route's surroundings stilled, and a switch for whether a provider
+    the account is linked to can confirm it afresh (tests/test_sso_reauth.py holds when one can)."""
+    from app.core import otp_service, password_origin, rate_limiter
+    from app.core.models import RoleEnum, User
+    from app.core.security import hash_password
+    from app.services import sso_sign_in
+
+    monkeypatch.setattr(otp_service, "_resolve_redis", lambda redis: None)
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", lambda **kw: (True, 0, 0))
+    monkeypatch.setattr(api, "_current_session_hash", lambda request: "session-1")
+    provider = {"confirms": False}
+    monkeypatch.setattr(sso_sign_in, "reauth_available", lambda db_, user: provider["confirms"])
+
+    def make(name, *, role=RoleEnum.USER, password=True, sso_only=False):
+        user = User(username=name, email=f"{name}@example.com", role=role, is_active=True, is_locked=False,
+                    password_hash=hash_password(PASSWORD if password else uuid.uuid4().hex), sso_only=sso_only)
+        if not password:
+            password_origin.mark_nobody_knows(user)     # a hash of bytes thrown away: nobody can type it
+        db.add(user)
+        db.commit()
+        return user
+
+    return SimpleNamespace(db=db, make=make, provider=provider)
+
+
+def _asked(db, user, action=CREDENTIAL):  # noqa: F811
+    """What the page's step-up asks ``user`` for: (the requirement, the methods offered), or None when the request
+    goes through unasked."""
+    guard = {DEVICE: api._page_device_step_up, CREDENTIAL: api._page_temp_credential_step_up}[action]
+    try:
+        api._page_step_up(guard, db, user, _from_the_page())
+    except HTTPException as refused:
+        assert refused.status_code == 403 and refused.detail["action"] == action
+        assert refused.detail["reason"] == "step_up_required"
+        return fixed_step_up.requirement(db, user, action)[0], refused.detail["methods"]
+    return None
+
+
+def _holds_a_passkey(monkeypatch):
+    from app.core import active_factors as af
+    monkeypatch.setattr(af, "active_factors", lambda db_, user_id: af.ActiveFactors(code_method=None, passkeys=1))
+
+
+@pytest.mark.parametrize("action", [DEVICE, CREDENTIAL])
+def test_an_account_with_a_password_gives_it_and_the_receipt_is_spent_by_one_request(accounts, action):
+    ann = accounts.make("ann")
+    requirement, methods = _asked(accounts.db, ann, action)
+    assert requirement == {"password": True, "otp": False, "must_enroll": False} and methods == ["password"]
+    receipt = _step_up(accounts.db, ann, action, method="password", password=PASSWORD)["receipt"]
+    guard = {DEVICE: api._page_device_step_up, CREDENTIAL: api._page_temp_credential_step_up}[action]
+    with_it = _request({"X-DV-Client": "page", "X-Second-Factor": receipt}, cookies=dict(_from_the_page().cookies))
+    api._page_step_up(guard, accounts.db, ann, with_it)                 # passes once
+    with pytest.raises(HTTPException) as again:
+        api._page_step_up(guard, accounts.db, ann, with_it)             # and is asked again the next time
+    assert again.value.status_code == 403 and again.value.detail["reason"] == "step_up_required"
+
+
+def test_a_wrong_password_earns_no_receipt(accounts):
+    ann = accounts.make("ann")
+    with pytest.raises(HTTPException) as refused:
+        _step_up(accounts.db, ann, CREDENTIAL, method="password", password="not-the-password")
+    assert refused.value.status_code == 403
+
+
+def test_an_account_with_a_password_and_an_authenticator_gives_both(accounts):
+    ann = accounts.make("ann")
+    seed = _enroll_totp(accounts.db, ann)
+    requirement, methods = _asked(accounts.db, ann)
+    assert requirement == {"password": True, "otp": True, "must_enroll": False}
+    assert methods == ["totp", "recovery", "password"]
+    with pytest.raises(HTTPException):
+        _step_up(accounts.db, ann, CREDENTIAL, method="password", password=PASSWORD)       # the password alone
+    assert _step_up(accounts.db, ann, CREDENTIAL, method="totp", code=_totp_now(seed), password=PASSWORD)["receipt"]
+
+
+def test_an_account_with_a_password_that_signed_in_at_its_provider_gives_the_password(accounts):
+    """The step-up means the password the account has: a provider that could confirm the account is not offered
+    in its place, however the session began."""
+    accounts.provider["confirms"] = True
+    ann = accounts.make("ann")
+    requirement, methods = _asked(accounts.db, ann)
+    assert requirement["password"] is True and methods == ["password"]
+
+
+def test_an_account_with_a_password_and_a_passkey_gives_the_password_and_the_passkey(accounts, monkeypatch):
+    ann = accounts.make("ann")
+    _holds_a_passkey(monkeypatch)
+    requirement, methods = _asked(accounts.db, ann)
+    assert requirement == {"password": True, "otp": True, "must_enroll": False}
+    assert methods == ["passkey", "password"]
+
+
+def test_an_account_that_signs_in_only_at_its_provider_gives_a_fresh_sign_in_there(accounts):
+    accounts.provider["confirms"] = True
+    sam = accounts.make("sam", password=False, sso_only=True)
+    requirement, methods = _asked(accounts.db, sam)
+    assert requirement == {"password": True, "otp": False, "must_enroll": False}
+    assert methods == ["idp_reauth", "password"]        # the page shows the provider and no password field
+
+
+def test_such_an_account_with_a_passkey_gives_the_sign_in_and_the_passkey(accounts, monkeypatch):
+    accounts.provider["confirms"] = True
+    sam = accounts.make("sam", password=False, sso_only=True)
+    _holds_a_passkey(monkeypatch)
+    requirement, methods = _asked(accounts.db, sam)
+    assert requirement == {"password": True, "otp": True, "must_enroll": False}
+    assert methods == ["passkey", "idp_reauth", "password"]
+
+
+def test_an_account_no_provider_can_confirm_gives_its_passkey_alone(accounts, monkeypatch):
+    """No password it could type and no provider that can confirm it now: the password part is not asked, since
+    nobody at the account could ever meet it. What it has is asked."""
+    sam = accounts.make("sam", password=False, sso_only=True)
+    _holds_a_passkey(monkeypatch)
+    requirement, methods = _asked(accounts.db, sam)
+    assert requirement == {"password": False, "otp": True, "must_enroll": False}
+    assert methods == ["passkey"]
+
+
+def test_an_account_with_a_passkey_and_a_password_nobody_knows_gives_the_passkey(accounts, monkeypatch):
+    """Not held to a provider any more, its password still one nobody can type: the key is what it has."""
+    kit = accounts.make("kit", password=False)
+    _holds_a_passkey(monkeypatch)
+    requirement, methods = _asked(accounts.db, kit)
+    assert requirement == {"password": False, "otp": True, "must_enroll": False} and methods == ["passkey"]
+
+
+def test_such_an_account_with_an_authenticator_gives_its_code_alone(accounts):
+    sam = accounts.make("sam", password=False, sso_only=True)
+    seed = _enroll_totp(accounts.db, sam)
+    requirement, methods = _asked(accounts.db, sam)
+    assert requirement == {"password": False, "otp": True, "must_enroll": False}
+    assert methods == ["totp", "recovery"]
+    assert _step_up(accounts.db, sam, CREDENTIAL, method="totp", code=_totp_now(seed))["receipt"]
+
+
+@pytest.mark.parametrize("action", [DEVICE, CREDENTIAL])
+def test_an_account_that_can_give_nothing_is_not_shut_out(accounts, action):
+    """No password it could type, no provider that can confirm it, no second factor: there is nothing to ask for,
+    and the person still makes what every person may make."""
+    sam = accounts.make("sam", password=False, sso_only=True)
+    assert _asked(accounts.db, sam, action) is None
+
+
+def test_an_administrator_is_asked_for_the_password_whatever_the_account_holds(accounts):
+    """An administrator keeps a password of its own for its step-ups: one whose password nobody knows yet chooses
+    one by the link it was sent, and is asked until then. A provider never stands in for it."""
+    from app.core.models import RoleEnum
+    accounts.provider["confirms"] = True
+    ada = accounts.make("ada", role=RoleEnum.ADMIN, password=False)
+    requirement, methods = _asked(accounts.db, ada)
+    assert requirement["password"] is True and methods == ["password"]

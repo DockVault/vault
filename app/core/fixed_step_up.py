@@ -9,6 +9,9 @@ second_factor_actions.FIXED_STEP_UP_ACTIONS instead has a policy fixed in code
                       account with no active TOTP enrollment;
     password_always   the password every time, plus any second factor the account has enrolled, email codes
                       included; an account without one gives the password alone.
+    password_where_possible
+                      as password_always, but an account that has no password it could type and no provider
+                      that can confirm it afresh is asked for its second factor alone, or for nothing.
 
 A route guards such an action by calling the function guard() returns, inside its body, before it changes
 anything: guard() is not a decorator, so it serves a plain-``def`` route as well as an ``async`` one. The
@@ -38,7 +41,12 @@ def requirement(db, user, action):
     if policy is None:
         raise LookupError(f"{action} is not a fixed step-up")
     factors = active_factors(db, user.id)
-    return (pol.resolve_fixed_requirement(policy, active_method=factors.code_method, has_passkey=factors.passkeys > 0),
+    possible = True
+    if policy == pol.POLICY_PASSWORD_WHERE_POSSIBLE:
+        from app.services import sso_sign_in
+        possible = sso_sign_in.password_part_possible(db, user, action)
+    return (pol.resolve_fixed_requirement(policy, active_method=factors.code_method, has_passkey=factors.passkeys > 0,
+                                          password_possible=possible),
             factors.any)
 
 
@@ -92,6 +100,8 @@ REQUIRES = {
     pol.POLICY_COMPLIANCE: "Always: your password and an authenticator or recovery code (never an email code)",
     pol.POLICY_PASSWORD_ALWAYS: "Always: your password, and your second factor when you have one",
     pol.POLICY_FACTOR_WHEN_ENROLLED: "Your second factor, when you have one",
+    pol.POLICY_PASSWORD_WHERE_POSSIBLE: ("Always: your password, or a sign-in at your organisation for an account "
+                                         "without one, and your second factor when you have one"),
 }
 
 

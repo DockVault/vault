@@ -1531,6 +1531,16 @@ def reauth_permitted(db, user, action: Optional[str] = None) -> bool:
     return True
 
 
+def password_part_possible(db, user, action: Optional[str] = None) -> bool:
+    """Whether ``user`` can meet the password part of a step-up for ``action`` at all: with a password it can type,
+    or, for an account that has none, with a fresh sign-in at a provider that can confirm it now. An account that
+    keeps a local password for its standing (:func:`reauth_permitted` says no for an administrator or an auditor
+    right) counts as able, whatever its password is now: it chooses one by its link, and is asked until then."""
+    if not reauth_permitted(db, user, action):
+        return True
+    return reauth_available(db, user)
+
+
 def reauth_allowed(db, user, action: Optional[str] = None) -> bool:
     """Whether a provider sign-in may be offered to and taken from ``user`` for ``action`` now: the account and the
     action permit it (:func:`reauth_permitted`), and a provider the account is linked to can confirm it afresh."""

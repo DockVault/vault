@@ -134,9 +134,11 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # keeps a script on the page from taking the session away; this keeps it from making something to take away
     # in its place: the session that makes one gives the password again, plus any second factor the account has
     # enrolled. A client that signed in itself and sends its token in a header is not asked: it holds what signs
-    # in already.
-    PAGE_DEVICE_REGISTER: ("Register a device from the web app", "password_always"),
-    PAGE_TEMP_CREDENTIAL: ("Create a temporary credential in the web app", "password_always"),
+    # in already. An account with no password it could type gives a fresh sign-in at its provider in its place;
+    # one whose provider cannot confirm it afresh gives its second factor alone, or nothing, and is not shut out
+    # of what every person may do (second_factor_policy.POLICY_PASSWORD_WHERE_POSSIBLE).
+    PAGE_DEVICE_REGISTER: ("Register a device from the web app", "password_where_possible"),
+    PAGE_TEMP_CREDENTIAL: ("Create a temporary credential in the web app", "password_where_possible"),
 }
 
 # The steps of compliance access (app/api/compliance_router.py), each under the compliance policy: the password
