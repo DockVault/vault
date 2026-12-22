@@ -1,0 +1,120 @@
+"""The card with a person's details over HTTP, on the running vault: what a stranger, a contact, a temporary credential,
+somebody from outside and an administrator are given, that every refusal is one answer in words, headers and time, and
+that the lists people read carry neither the full name nor the number. tests/test_person_card.py holds the rule
+offline, tests/test_person_card_pg.py on PostgreSQL."""
+import time
+import uuid
+
+import pytest
+
+from app.core import contacts
+from conftest import BASE_URL, ApiClient, personal, unique
+
+pytestmark = [pytest.mark.integration,
+              pytest.mark.skipif(personal(), reason="people of one organisation; a personal vault's strangers are in "
+                                                    "tests/test_person_card.py")]
+
+NAME, PHONE = "Bob Noyce of the Card", "0044 20 7946 0018"
+
+
+@pytest.fixture
+def people(admin):
+    made = []
+
+    def make(name, role="user"):
+        user = admin.create_user(username=unique(name), role=role)
+        made.append(user)
+        client = ApiClient(BASE_URL)
+        client.login(user["_username"], user["_password"])
+        return user, client
+    yield make
+    for user in made:
+        try:
+            admin.delete_user(user["id"])
+        except Exception:  # noqa: BLE001 -- one the test deleted itself
+            pass
+
+
+def _card(client, person_id):
+    return client.get(f"/people/{person_id}/card")
+
+
+def _hidden(client):
+    """Nobody finds this person: from here on only who is shown their name by something they share has a card."""
+    r = client.put("/account/privacy", json={"findable_by": "nobody"})
+    assert r.status_code == 200, r.text
+
+
+def test_one_refusal_whatever_the_reason_in_words_headers_and_time(admin, people):
+    _ada, ada = people("ada")
+    bob, bob_c = people("bob")
+    cy, cy_c = people("cy")
+    gone, _gone_c = people("gone")
+    for client in (bob_c, cy_c):
+        _hidden(client)
+        assert client.patch("/users/me", json={"full_name": NAME, "phone": PHONE}).status_code == 200
+    assert admin.patch(f"/users/{cy['id']}", json={"is_active": False}).status_code == 200
+    admin.delete_user(gone["id"])
+    who = {"hidden": bob["id"], "suspended": cy["id"], "deleted": gone["id"], "never was": str(uuid.uuid4())}
+    said = {}
+    for _ in range(3):
+        for name, person_id in who.items():
+            started = time.perf_counter()
+            r = _card(ada, person_id)
+            # No answer comes sooner than the least time, which every reason's work fits in.
+            assert time.perf_counter() - started >= contacts.MIN_ANSWER_SECONDS, name
+            assert r.status_code == 404, (name, r.status_code, r.text)
+            headers = {k.lower(): v for k, v in r.headers.items()
+                       if k.lower() not in ("date", "x-request-id") and not k.lower().startswith("x-ratelimit")}
+            said.setdefault(name, []).append((r.text, headers))
+    assert len({str(answer) for answers in said.values() for answer in answers}) == 1, said
+    assert "no-store" in said["hidden"][0][1]["cache-control"]
+
+
+def test_a_chat_gives_the_name_and_a_temporary_credential_or_somebody_from_outside_gets_nothing(admin, people):
+    ada, ada_c = people("ada")
+    bob, bob_c = people("bob")
+    _eve, eve_c = people("eve", role="external")
+    assert bob_c.patch("/users/me", json={"full_name": NAME, "phone": PHONE}).status_code == 200
+    said = ada_c.post("/chat/conversations", json={"people": [bob["id"]]})
+    assert said.status_code in (200, 201), said.text
+    card = _card(ada_c, bob["id"])
+    assert card.status_code == 200 and card.json()["full_name"] == NAME and "phone" not in card.json(), card.text
+    # His own choice: she is shown the name in the chat still, and nothing of him.
+    _hidden(bob_c)
+    card = _card(ada_c, bob["id"])
+    assert card.status_code == 200 and not {"full_name", "email", "phone"} & set(card.json()), card.text
+    # An administrator sees all of it, whatever he chose.
+    card = _card(admin, bob["id"]).json()
+    assert (card["full_name"], card["phone"]) == (NAME, PHONE)
+    refusal = _card(ada_c, str(uuid.uuid4()))
+    assert refusal.status_code == 404
+    minted = ada_c.post("/auth/temp-credentials", json={"validity_minutes": 30, "password": ada["_password"]})
+    assert minted.status_code in (200, 201), minted.text
+    temp = ApiClient(BASE_URL)
+    temp.login(minted.json()["temp_username"], minted.json()["credential"])
+    for client in (temp, eve_c):
+        for person_id in (bob["id"], str(uuid.uuid4())):
+            r = _card(client, person_id)
+            assert (r.status_code, r.text) == (404, refusal.text)
+
+
+def test_no_list_carries_a_full_name_or_a_number(admin, people):
+    _ada, ada = people("ada")
+    bob, bob_c = people("bob")
+    assert bob_c.patch("/users/me", json={"full_name": NAME, "phone": PHONE}).status_code == 200
+    conversation = ada.post("/chat/conversations", json={"people": [bob["id"]]}).json()["conversation"]
+    vault = ada.create_vault()
+    try:
+        given = ada.post(f"/vaults/{vault['id']}/permissions", json={"user_id": bob["id"], "level": "read"})
+        assert given.status_code in (200, 201), given.text
+        found = bob["_username"][:6]
+        for path in (f"/users/search?q={found}", f"/search?q={found}", "/chat/conversations", "/contacts",
+                     f"/chat/conversations/{conversation['id']}/messages", f"/vaults/{vault['id']}/permissions",
+                     f"/vaults/{vault['id']}", "/vaults", "/users/me", "/shares/mine", "/notes"):
+            r = ada.get(path)
+            assert NAME not in r.text and PHONE not in r.text, path
+        # What an administrator reads is the control.
+        assert NAME in admin.get(f"/users/{bob['id']}").text
+    finally:
+        ada.delete_vault(vault["id"])

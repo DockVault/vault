@@ -207,8 +207,6 @@ def test_the_picker_that_gives_access_keeps_its_press(page: Page, admin, details
 
 
 def test_a_note_received_names_its_sender(page: Page, details):
-    if not details["note_sent"]:
-        pytest.skip("notes cannot be sent here")
     b = details["b"]
     _login(page, b["_username"], b["_password"])
     page.click('.sidebar-item[data-section="notes"]')

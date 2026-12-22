@@ -75,12 +75,13 @@ def world(admin):
     assert cb.post("/shares/claim", json={"token": share.json()["link_token"]}).status_code == 200
     note = ca.post("/notes", json={"title": unique("note"), "body": "for you"})
     assert note.status_code in (200, 201), note.text
-    sent = ca.post(f"/notes/{note.json()['id']}/send", json={"user_ids": [b["id"]]})
+    sent = ca.post(f"/notes/{note.json()['id']}/send", json={"recipient_user_id": b["id"]})
+    assert sent.status_code in (200, 201), sent.text
     cred = ca.post("/auth/temp-credentials", json={"validity_minutes": 30, "note": unique("tc")})
     assert cred.status_code == 200, cred.text
     try:
         yield {"a": a, "b": b, "ca": ca, "cb": cb, "vault": vault, "group": group, "share": share.json(),
-               "note_sent": sent.status_code in (200, 201), "cred": cred.json(), "token": token}
+               "cred": cred.json(), "token": token}
     finally:
         ca.post(f"/temp-creds/{cred.json()['temp_username']}/delete")
         ca.delete_vault(vault["id"])
@@ -174,14 +175,13 @@ def test_the_owners_lists_name_people_with_the_chip(page: Page, world, skin):
     assert _colour_class(recipient) == colour_b
 
     # Notes received: the sender is a chip, in the recipient's own session.
-    if world["note_sent"]:
-        page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }")
-        _login(page, b["_username"], b["_password"])
-        page.click('.sidebar-item[data-section="notes"]')
-        page.click('[data-notes-tab="received"]')
-        sender = page.locator(f".note-sent-from {CHIP}")
-        expect(sender.first).to_be_visible(timeout=15000)
-        assert _colour_class(sender.first) == colour_a
+    page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }")
+    _login(page, b["_username"], b["_password"])
+    page.click('.sidebar-item[data-section="notes"]')
+    page.click('[data-notes-tab="received"]')
+    sender = page.locator(f".note-sent-from {CHIP}")
+    expect(sender.first).to_be_visible(timeout=15000)
+    assert _colour_class(sender.first) == colour_a
 
 
 def test_the_link_tables_name_owners_with_the_chip(page: Page, admin, admin_creds, world):
