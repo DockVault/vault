@@ -175,6 +175,14 @@ def test_the_way_back_says_what_0_39_1_does_not_know():
     assert "take that line out before you start 0.39.1" in text
 
 
+def test_the_releases_own_note_names_everyone_who_stands_in_the_way_back():
+    """The note is what a person reads first. It named only the accounts kept to rooms, while 0.39.1 refuses to start
+    for one refused temporary credentials or SFTP just the same."""
+    note = _matrix()["versions"][rc.INTO]["notes"].split("Going back to 0.39.1 ", 1)[1].split(". ", 1)[0]
+    for words in ("no room,", "kept to rooms", "refused temporary credentials or SFTP", "compliance case"):
+        assert words in note, words
+
+
 def test_the_encryption_text_is_what_update_does():
     """Update turns it on where .env has no line, never on Docker Desktop, after a healthy start, with a password for
     the cache, and a line that says off is kept (docs/design/database-and-cache-encryption.md says each). Mutation: the
