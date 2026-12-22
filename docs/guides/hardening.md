@@ -174,8 +174,10 @@ before 0.41.0 is not used: the deployment's own, from `.env`, is.
 `RATE_LIMIT_API_*` in `.env` has no such floor. If a value there shuts everybody out, change it and restart the vault.
 To set every saved limit aside at once, the ones on wrong passwords included, add `rate_limits` to
 `SETTINGS_LOCKED_KEYS` in `.env`, keeping what is there, and restart: the values of `.env` then count alone, and
-Settings shows them as set by the provider. Take it out again when you want administrators to set them. An account that
-wrong passwords locked is unlocked on the host (`python dockvault.py accounts`).
+Settings shows them as set by the provider. Take it out again when you want administrators to set them.
+
+An account that wrong passwords locked is unlocked on the host (`python dockvault.py accounts`). The person still waits
+until the limit on wrong passwords from one address has passed: five minutes, or what is set for it.
 
 ## Post-quantum HTTPS
 
