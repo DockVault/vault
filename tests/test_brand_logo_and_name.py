@@ -282,8 +282,8 @@ def test_the_settings_save_takes_the_switch_and_checks_it():
         assert caught.value.status_code == 400
     S._validate_brand_overrides({"show_name_beside_logo": False})
     source = _read(ROOT / "app" / "api" / "api_server.py")
-    put = source[source.index('@app.put("/settings")'):]
-    put = put[:put.index("\n@app.")]
+    # store_settings writes what PUT /settings has checked.
+    put = source[source.index("\ndef store_settings("):source.index('\n@app.put("/settings")')]
     # The deployment's own value keeps no override.
     assert "for key in _BRAND_BOOL_FIELDS & brand_keys:" in put
     assert "if brand_updates[key] == bool(getattr(_env_branding(), key)):" in put

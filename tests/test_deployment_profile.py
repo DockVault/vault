@@ -1135,7 +1135,7 @@ AS_SAVED = {"stored_settings", "_settings_blob", "_global_settings_blob", "globa
 # Where code reads a pinned key otherwise, and why that is right. Each must still read one: an entry left over fails.
 READS_AS_SAVED = {
     ("api/api_server.py", "_validate_settings_payload"): "the body of a save, checked before it is stored",
-    ("api/api_server.py", "update_settings"): "the body of a save",
+    ("api/api_server.py", "store_settings"): "the body of a save",
     ("core/account_policy.py", "validate_account_policy"): "the body of a save",
     ("core/account_policy.py", "settle_email_change"): "the body of a save",
     ("core/note_link_policy.py", "validate_settings"): "the body of a save",
