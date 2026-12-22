@@ -67,6 +67,20 @@ LOOP_RESERVE = 10
 MIN_CAPACITY = 30
 
 
+# PostgreSQL's client library keeps the room for the longest statement a connection sent and the longest row it read for
+# as long as the connection is open, and the pool keeps ten open. Long notes, saved and read a few dozen times, left
+# the web server 50 to 75 MiB larger for good: in a small container the memory of a password check. So a connection
+# that carried a value longer than this is not kept (carries, LoopSafeQueuePool).
+LONG_VALUE = 256 * 1024
+_CARRIED_A_LONG_VALUE = "carried a long value"
+
+
+def carries(session, value) -> None:
+    """``value`` goes over the connection ``session`` uses now, to the database or from it."""
+    if session is not None and len(value) > LONG_VALUE:
+        session.connection().info[_CARRIED_A_LONG_VALUE] = True
+
+
 def _on_event_loop() -> bool:
     """On the event loop of the web server once it serves (app/core/hash_slots.py, serving): any other loop, and
     every thread, waits for a connection as before."""
@@ -87,6 +101,12 @@ class LoopSafeQueuePool(QueuePool):
     So on the loop, when no connection is free and the pool may open no more, the checkout fails at once
     (sqlalchemy.exc.TimeoutError, which the web server answers as busy: 503 with Retry-After); a thread waits as
     before, at most the pool's timeout."""
+
+    def _do_return_conn(self, record):
+        """One that carried a long value is closed, and opened anew when it is asked for (see LONG_VALUE)."""
+        if record.info.get(_CARRIED_A_LONG_VALUE):
+            record.close()
+        super()._do_return_conn(record)
 
     @property
     def _timeout(self):

@@ -38,6 +38,7 @@ def _a_few_at_a_time(db, model, columns):
 def backfill_note_content(db) -> int:
     """Seal any plaintext title/body (notes) and title_snapshot/body_snapshot (links). Returns the
     number of ROWS updated. Caller owns the transaction (this does not commit)."""
+    from app.core.database import carries
     from app.core.models import Note, NoteLink
     from app.core.security import encrypt_note_field, is_note_sealed, decrypt_note_field
 
@@ -55,6 +56,7 @@ def backfill_note_content(db) -> int:
                 value = row[i + 1]
                 if not value:
                     continue                         # empty '' stays '' (read-old returns '')
+                carries(db, value)
                 if is_note_sealed(value):
                     # Already carries the seal marker: NEVER re-seal it, whether or not it decrypts.
                     # A genuine seal that will not open is exactly what a MISMATCHED ENCRYPTION_KEY

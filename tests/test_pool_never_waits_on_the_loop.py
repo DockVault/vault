@@ -88,6 +88,27 @@ def test_in_a_thread_the_wait_is_the_pools_timeout(tmp_path):
         made.dispose()
 
 
+def test_a_connection_that_carried_a_long_value_is_closed_when_it_is_given_back(engine):
+    """And whoever waits for one gets a new one at once. Mutations: kept; every one closed; nobody woken: caught."""
+    from sqlalchemy import event
+    from sqlalchemy.orm import Session
+    opened, got = [], []
+    event.listen(engine, "connect", lambda *_: opened.append(1))
+
+    def one(value):
+        with Session(engine) as session:
+            database.carries(session, value)
+            waiting = threading.Thread(target=lambda: got.append(engine.connect().close() or time.monotonic()))
+            waiting.start()
+            time.sleep(0.1)
+        given_back = time.monotonic()
+        waiting.join(15)
+        return got.pop() - given_back < 5
+    assert one("x" * database.LONG_VALUE) and len(opened) == 1
+    assert one("x" * (database.LONG_VALUE + 1)) and len(opened) == 2
+    assert one("x") and len(opened) == 2, "the new one is kept"
+
+
 def test_a_pool_made_again_keeps_the_threads_wait(engine):
     async def on_the_loop():
         return engine.pool.recreate()

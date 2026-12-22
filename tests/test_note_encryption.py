@@ -412,6 +412,66 @@ def test_every_note_is_in_one_of_the_groups_the_start_reads(_pg, monkeypatch):
         s.close()
 
 
+@pytest.mark.docker
+@pytest.mark.parametrize("what", ["written", "read", "read as the vault starts", "a link's copy read"])
+def test_a_connection_that_carried_a_long_note_is_not_kept(_pg, what):
+    """PostgreSQL's client library keeps the room for it as long as the connection is open: the web server stayed 50 to
+    75 MiB larger. Mutations: each of the four not said; every connection closed: caught."""
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+    from app.core.database import LoopSafeQueuePool
+    from app.core.models import Note, NoteLink
+    from app.core.note_migrations import backfill_note_content
+    engine = create_engine(_pg.url, poolclass=LoopSafeQueuePool, pool_size=1, max_overflow=0)
+    opened = []
+    event.listen(engine, "connect", lambda *_: opened.append(1))
+    make = sessionmaker(bind=engine)
+    try:
+        with make() as s:
+            owner = _a_user(s).id
+            s.commit()
+        with make() as s:
+            s.add(Note(owner_id=owner, title="short", body="short"))
+            s.commit()
+        with make() as s:
+            assert s.query(Note.id).count() and len(opened) == 1, "kept"
+        with make() as s:
+            note = Note(owner_id=owner, title="long", body="b" * 1024 * 1024)
+            s.add(note)
+            s.flush()
+            nid = note.id
+            s.commit()
+        with make() as s:
+            s.query(Note.id).count()
+            assert len(opened) == 2, "opened anew after it was written"
+        if what == "written":
+            return
+        carried = 2
+        if what == "a link's copy read":
+            with make() as s:
+                link = NoteLink(owner_id=owner, token=secrets.token_hex(8), token_len=16, secret_kind="none",
+                                body_snapshot="b" * 1024 * 1024)
+                s.add(link)
+                s.flush()
+                lid = link.id
+                s.commit()
+            carried = 3
+        with make() as s:
+            if what == "read":
+                assert len(s.get(Note, nid).body) == 1024 * 1024
+            elif what == "a link's copy read":
+                assert len(s.get(NoteLink, lid).body_snapshot) == 1024 * 1024
+            else:
+                assert backfill_note_content(s) == 0
+        with make() as s:
+            s.query(Note.id).count()
+            assert len(opened) == carried + 1, "and after it was read"
+            s.query(Note).filter(Note.id == nid).delete()
+            s.commit()
+    finally:
+        engine.dispose()
+
+
 def test_wrong_row_decrypt_raises():
     if not _load_fernet_ok():
         pytest.skip("cryptography not available")

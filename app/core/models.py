@@ -2881,11 +2881,16 @@ class ReceiverUploadSession(Base):
 # using note.title / note.body / link.*_snapshot unchanged. A legacy plaintext value (unmarked) is
 # left as-is; a marked value that does not decrypt (e.g. a user who literally typed the marker text,
 # before the boot backfill sealed it) is also left as-is -- never surfacing a placeholder as content.
+from sqlalchemy.orm import object_session as _object_session  # noqa: E402
+
+
 def _decrypt_note_fields(target, *_args):
+    from app.core.database import carries
     from app.core.security import decrypt_note_field, is_note_sealed
     for _field in ('title', 'body'):
         _v = getattr(target, _field, None)
         if is_note_sealed(_v):
+            carries(_object_session(target), _v)
             try:
                 _sa_attributes.set_committed_value(
                     target, _field, decrypt_note_field(target.id, _v, _field))
@@ -2894,10 +2899,12 @@ def _decrypt_note_fields(target, *_args):
 
 
 def _decrypt_notelink_snapshot(target, *_args):
+    from app.core.database import carries
     from app.core.security import decrypt_note_field, is_note_sealed
     for _field in ('title_snapshot', 'body_snapshot'):
         _v = getattr(target, _field, None)
         if is_note_sealed(_v):
+            carries(_object_session(target), _v)
             try:
                 _sa_attributes.set_committed_value(
                     target, _field, decrypt_note_field(target.id, _v, _field))
@@ -2912,6 +2919,7 @@ def _seal_note_content_before_flush(session, _flush_context, _instances):
     so an unrelated update never re-encrypts unchanged content and a value whose plaintext starts with
     the marker is still sealed. Assigns the row id first, since the per-row key needs it."""
     from sqlalchemy import inspect as _sa_inspect
+    from app.core.database import carries
     from app.core.security import encrypt_note_field
     _specs = ((Note, ('title', 'body')), (NoteLink, ('title_snapshot', 'body_snapshot')))
     for _obj in list(session.new) + list(session.dirty):
@@ -2926,6 +2934,7 @@ def _seal_note_content_before_flush(session, _flush_context, _instances):
                 if _is_new or _insp.attrs[_field].history.has_changes():
                     _val = getattr(_obj, _field, None)
                     if _val:                       # empty '' stays '' (read-old returns '')
+                        carries(session, _val)
                         setattr(_obj, _field, encrypt_note_field(_obj.id, _val, _field))
             break
 
