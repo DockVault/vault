@@ -11839,6 +11839,7 @@ async function refreshNotifUnread() {
 // ``true``, or the one title of its kind that is such an approval.
 const _NOTIF_SOUNDS = {
     share_received: true, note_received: true, vault_access_granted: true, room_role: true, contact_request: true,
+    chat_invitation: true,
     credential_change_approval_needed: true, sso_admin_request: 'An administrator request is waiting',
     compliance_case: 'A case waits for approval',
 };

@@ -175,7 +175,7 @@ def test_the_notices_that_come_with_the_sound_are_the_servers():
     page = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     listed = page.split("const _NOTIF_SOUNDS = {", 1)[1].split("};", 1)[0]
     kinds = dict(re.findall(r"(\w+): (true|'[^']+')", listed))
-    assert len(kinds) == 8
+    assert len(kinds) == 9
     server = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "app").rglob("*.py"))
     for kind, title in kinds.items():
         assert f'"{kind}"' in server, kind
