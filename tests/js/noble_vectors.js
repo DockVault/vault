@@ -10,7 +10,11 @@
 // (tests/js/vendor/noble-hybrid-test.js) adds noble's own whole hybrid KEM, as a second implementation.
 //
 // With no argument it runs every published vector in tests/fixtures/crypto/published-mlkem1024-p384/ and prints,
-// for each set, { count, failures }. Each failure names its case and what differed.
+// for each set, { count, failures }. Each failure names its case and what differed. It then runs this
+// repository's own frozen vectors the same way: every version-3 wrap of tests/fixtures/crypto/hybrid-wrap-v3/,
+// opened with its recipient's key under an info built here from the case's context, and the proof of possession
+// of tests/fixtures/crypto/pq-registration-v1/ with the seals that must not open. Nothing here takes a context,
+// an info or a key from the file without computing it first: the file's bytes are only compared.
 //
 // Given a file of operations as its one argument, it runs them and prints their results, for the checks against
 // the server's library:
@@ -29,6 +33,8 @@ const ROOT = path.resolve(__dirname, '../..');
 const WEB = path.join(ROOT, 'static/js/vendor/noble/noble-pq.js');
 const TEST = path.join(ROOT, 'tests/js/vendor/noble-hybrid-test.js');
 const PUBLISHED = path.join(ROOT, 'tests/fixtures/crypto/published-mlkem1024-p384');
+const WRAPS_V3 = path.join(ROOT, 'tests/fixtures/crypto/hybrid-wrap-v3');
+const REGISTRATION = path.join(ROOT, 'tests/fixtures/crypto/pq-registration-v1');
 
 const EK_PQ = 1568;
 const CT_PQ = 1568;
@@ -52,13 +58,14 @@ const noble = load(WEB, 'DockVaultNoble');
 const second = load(TEST, 'DockVaultNobleTest');
 
 const hex = (b) => Buffer.from(b).toString('hex');
-const bytes = (h) => Uint8Array.from(Buffer.from(h, 'hex'));
+// A long value in this repository's vectors is a list of hex lines, read as one.
+const bytes = (h) => Uint8Array.from(Buffer.from([].concat(h).join(''), 'hex'));
 // noble takes a Uint8Array and refuses a Buffer, so what is joined with Buffer.concat is copied back.
 const cat = (...parts) => Uint8Array.from(Buffer.concat(parts.map((x) => Buffer.from(x))));
 const same = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0;
 
-function readJson(name) {
-  let data = fs.readFileSync(path.join(PUBLISHED, name));
+function readJson(name, dir = PUBLISHED) {
+  let data = fs.readFileSync(path.join(dir, name));
   if (name.endsWith('.gz')) data = zlib.gunzipSync(data);
   return JSON.parse(data.toString('utf8'));
 }
@@ -87,23 +94,32 @@ function expandSeed(seed) {
   return { mlkemSeed: out.slice(0, 64), scalar };
 }
 
-function keyFromSeed(seed) {
-  const { mlkemSeed, scalar } = expandSeed(seed);
+function keyFromHalves(mlkemSeed, scalar) {
   const pq = noble.ml_kem1024.keygen(mlkemSeed);
   const point = p384Point(scalar);
   return { pq, scalar, point, publicKey: cat(pq.publicKey, point) };
+}
+
+function keyFromSeed(seed) {
+  const { mlkemSeed, scalar } = expandSeed(seed);
+  return keyFromHalves(mlkemSeed, scalar);
 }
 
 function combine(ssPq, ssT, ctT, ekT) {
   return noble.sha3_256(cat(ssPq, ssT, ctT, ekT, LABEL));
 }
 
-function decapsulate(seed, enc) {
+// Both halves' secrets as well as the combined one, so that a vector can name where a difference starts.
+function decapsulateParts(key, enc) {
   if (enc.length !== CT_PQ + POINT) throw new Error('a KEM output is 1,665 bytes');
-  const key = keyFromSeed(seed);
   const ctT = enc.slice(CT_PQ);
   const ssPq = noble.ml_kem1024.decapsulate(enc.slice(0, CT_PQ), key.pq.secretKey);
-  return combine(ssPq, p384Shared(key.scalar, ctT), ctT, key.point);
+  const ssT = p384Shared(key.scalar, ctT);
+  return { ssPq, ssT, sharedSecret: combine(ssPq, ssT, ctT, key.point) };
+}
+
+function decapsulate(seed, enc) {
+  return decapsulateParts(keyFromSeed(seed), enc).sharedSecret;
 }
 
 function encapsulate(publicKey, randomness) {
@@ -278,6 +294,330 @@ function published() {
   return { exports: Object.keys(noble).sort(), sets };
 }
 
+// ------------------------------------------------------------------------------------------- this repository's own
+
+// docs/design/vault-zk-hybrid-wrap-v3.md, written out from the document: the labels of 5.1 with the purpose of
+// section 4 and the suite each label belongs to, the context of 5.2, the proof context of 5.4 and the info of 5.
+const WRAP_KINDS = {
+  direct: { purpose: 0x01, suite: 0x0204, label: 'dv-w3-direct' },
+  team: { purpose: 0x02, suite: 0x0213, label: 'dv-w3-teamdek' },
+  teampriv: { purpose: 0x03, suite: 0x0223, label: 'dv-w3-teampriv' },
+  index: { purpose: 0x05, suite: 0x0232, label: 'dv-w3-index' },
+  linktoken: { purpose: 0x06, suite: 0x0242, label: 'dv-w3-link' },
+};
+const SUBJECT_TYPES = { vault: 0x01, 'note-link': 0x02, 'file-link': 0x03, 'upload-link': 0x04 };
+const RECIPIENT_TYPES = { user: 0x01, team: 0x02 };
+const KEY_SUITE_HYBRID = 0x0102;
+const KEY_SUITE_P384 = 0x0101;
+const POP_LABEL = 'dv-w3-pop';
+const PROOF_SUITE = 0x0705;
+const SUBJECT_ACCOUNT = 0x05;
+const MAX_GENERATION = 2 ** 31 - 1;
+const MAX_EXPIRY = 2n ** 64n - 1n;
+const HEAD = 8;
+const ENC = CT_PQ + POINT;
+const TAG = 16;
+const CLASSICAL_RECORD = 185;
+
+const sha384 = (b) => Uint8Array.from(nodeCrypto.createHash('sha384').update(Buffer.from(b)).digest());
+
+function u16(n) {
+  const b = Buffer.alloc(2);
+  b.writeUInt16BE(n);
+  return b;
+}
+function u32(n) {
+  const b = Buffer.alloc(4);
+  b.writeUInt32BE(n);
+  return b;
+}
+function u64(n) {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64BE(n);
+  return b;
+}
+function whole(n, low, high, what) {
+  if (!Number.isInteger(n) || n < low || n > high) throw new Error(`${what} out of range`);
+  return n;
+}
+function checkLabel(label) {
+  if (!/^[a-z0-9-]{1,15}$/.test(label)) throw new Error('a label is 1 to 15 lowercase letters, digits, hyphens');
+  return Buffer.from(label, 'ascii');
+}
+// Lowercased first; anything that is then not a hyphenated UUID is refused before it is encoded.
+function uuidText(id) {
+  const text = String(id).toLowerCase();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(text)) throw new Error('not a UUID');
+  return Buffer.from(text, 'ascii');
+}
+function suiteId(text) {
+  return whole(Number(text), 0, 0xffff, 'a suite id');
+}
+// Each field is a two-byte big-endian length, then its bytes.
+function fields(values) {
+  const parts = [];
+  for (const v of values) parts.push(u16(v.length), v);
+  return cat(...parts);
+}
+function header(purpose, suite) {
+  return cat(Buffer.from('DVZ2', 'ascii'), [0x03, purpose], u16(suite));
+}
+function infoFor(label, context) {
+  const l = checkLabel(label);
+  return cat([l.length], l, sha384(context));
+}
+
+function wrapContext(kind, ctx, recipientPublicKey) {
+  if (!(ctx.subject_type in SUBJECT_TYPES)) throw new Error('subject type');
+  if (!(ctx.recipient_type in RECIPIENT_TYPES)) throw new Error('recipient type');
+  if (recipientPublicKey.length !== EK_PQ + POINT) throw new Error('a hybrid public key is 1,665 bytes');
+  // The link token's epoch is 0; every other epoch, like every generation, is 1 to 2^31 - 1.
+  const epochLow = kind.purpose === 0x06 ? 0 : 1;
+  const epochHigh = kind.purpose === 0x06 ? 0 : MAX_GENERATION;
+  return fields([
+    checkLabel(kind.label),
+    header(kind.purpose, kind.suite),
+    Buffer.from([SUBJECT_TYPES[ctx.subject_type]]),
+    uuidText(ctx.subject_id),
+    Buffer.from([RECIPIENT_TYPES[ctx.recipient_type]]),
+    uuidText(ctx.recipient_id),
+    u16(suiteId(ctx.recipient_key_suite)),
+    u32(whole(ctx.recipient_generation, 1, MAX_GENERATION, 'a generation')),
+    sha384(recipientPublicKey),
+    u32(whole(ctx.epoch, epochLow, epochHigh, 'the epoch')),
+  ]);
+}
+
+// The ten fields of 5.4, each as its bytes, in order.
+function popFields(ctx, publicKey) {
+  if (publicKey.length !== EK_PQ + POINT) throw new Error('a hybrid public key is 1,665 bytes');
+  if (!Number.isInteger(ctx.expiry) || BigInt(ctx.expiry) < 0n || BigInt(ctx.expiry) > MAX_EXPIRY) {
+    throw new Error('the expiry out of range');
+  }
+  return [
+    checkLabel(POP_LABEL),
+    u16(PROOF_SUITE),
+    Buffer.from([SUBJECT_ACCOUNT]),
+    uuidText(ctx.person_id),
+    uuidText(ctx.component_id),
+    u16(KEY_SUITE_HYBRID),
+    u32(whole(ctx.generation, 1, MAX_GENERATION, 'a generation')),
+    sha384(publicKey),
+    uuidText(ctx.challenge_id),
+    u64(BigInt(ctx.expiry)),
+  ];
+}
+
+// Body A of section 6 after the header: enc || ct, opened at sequence 0 with empty associated data.
+function openSealed(key, sealed, info) {
+  const kem = decapsulateParts(key, sealed.slice(0, ENC));
+  const ks = keySchedule(kem.sharedSecret, Buffer.from(info));
+  const plaintext = aeadOpen(ks.key, ks.baseNonce, Buffer.from(sealed.slice(ENC)), Buffer.alloc(0));
+  return { ...kem, ...ks, plaintext };
+}
+
+// The page's HMAC: WebCrypto, as the browser computes the answer.
+async function webHmacSha384(key, message) {
+  const subtle = nodeCrypto.webcrypto.subtle;
+  const k = await subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-384' }, false, ['sign']);
+  return new Uint8Array(await subtle.sign('HMAC', k, message));
+}
+
+// A team private-key list of section 8, read by its rules; the records in order.
+function teamRecords(plaintext, epoch) {
+  const b = Buffer.from(plaintext);
+  const out = [];
+  let at = 0;
+  let last = -1;
+  while (at < b.length) {
+    if (b.length - at < 10) throw new Error('a record head cut short');
+    const suite = b.readUInt16BE(at);
+    const generation = b.readUInt32BE(at + 2);
+    const length = b.readUInt32BE(at + 6);
+    if (length < 1 || length > 4096 || at + 10 + length > b.length) throw new Error('a secret length');
+    if (suite === 0x0000 || suite === 0xffff) throw new Error('a reserved key suite id');
+    if (suite <= last) throw new Error('records out of order');
+    if (generation !== epoch) throw new Error('a record of another generation');
+    out.push({ suite, generation, secret: Uint8Array.from(b.slice(at + 10, at + 10 + length)) });
+    last = suite;
+    at += 10 + length;
+  }
+  if (out.length > 8) throw new Error('more than 8 records');
+  return out;
+}
+
+// The classical record: its point computed from the private scalar, checked against the key's embedded point.
+function classicalKey(der) {
+  if (der.length !== CLASSICAL_RECORD) throw new Error('the classical record is 185 bytes');
+  const jwk = nodeCrypto.createPrivateKey({ key: Buffer.from(der), format: 'der', type: 'pkcs8' })
+    .export({ format: 'jwk' });
+  if (jwk.crv !== 'P-384') throw new Error('the classical record is not a P-384 key');
+  const scalar = Uint8Array.from(Buffer.from(jwk.d, 'base64url'));
+  const point = p384Point(scalar);
+  if (!same(point, cat([0x04], Buffer.from(jwk.x, 'base64url'), Buffer.from(jwk.y, 'base64url')))) {
+    throw new Error('the embedded point is not the scalar\'s');
+  }
+  return { scalar, point };
+}
+
+// The keys of a vector file: a key with a seed is expanded by the page's expandSeed; another is built from the
+// two halves the file gives. Either way its public key and that key's hash are computed, then compared.
+function ownKeys(doc) {
+  const keys = {};
+  const checked = run('keys', withIds(doc.keys), (k) => {
+    let key;
+    if (k.seed) {
+      const halves = expandSeed(bytes(k.seed));
+      if (!same(halves.mlkemSeed, bytes(k.mlkem1024_seed))) return 'ML-KEM seed of the expansion';
+      if (!same(halves.scalar, bytes(k.p384_scalar))) return 'P-384 scalar of the expansion';
+      key = keyFromSeed(bytes(k.seed));
+    } else {
+      key = keyFromHalves(bytes(k.mlkem1024_seed), bytes(k.p384_scalar));
+    }
+    keys[k.name] = key;
+    if (!same(key.publicKey, bytes(k.public_key))) return 'public key';
+    if (!same(sha384(key.publicKey), bytes(k.public_key_sha384))) return 'public key hash';
+    return null;
+  });
+  return { keys, checked };
+}
+
+function withIds(list) {
+  const out = [];
+  for (const c of list) out.push({ ...c, id: c.name });
+  return out;
+}
+
+async function runAsync(name, cases, check) {
+  const failures = [];
+  for (const c of cases) {
+    try {
+      const why = await check(c);
+      if (why) failures.push(`${c.id}: ${why}`);
+    } catch (e) {
+      failures.push(`${c.id}: threw ${e.message}`);
+    }
+  }
+  return { count: cases.length, failures };
+}
+
+function wrapsV3() {
+  const doc = readJson('hybrid-wrap-v3.json', WRAPS_V3);
+  const { keys, checked } = ownKeys(doc);
+  const classical = {};
+  for (const k of doc.classical_keys) classical[k.name] = k;
+  const teamKeysFromSeeds = [];
+  const opened = run('wraps', withIds(doc.cases), (c) => {
+    const kind = WRAP_KINDS[c.kind];
+    if (!kind) return `no wrap of kind ${c.kind}`;
+    if (c.label !== kind.label || suiteId(c.suite) !== kind.suite || c.purpose !== kind.purpose) {
+      return 'label, suite or purpose differ from the document';
+    }
+    const key = keys[c.recipient_key];
+    const head = header(kind.purpose, kind.suite);
+    if (!same(head, bytes(c.header))) return 'header';
+    const context = wrapContext(kind, c.context, key.publicKey);
+    if (!same(context, bytes(c.context_bytes))) return 'context';
+    if (!same(sha384(context), bytes(c.context_sha384))) return 'context hash';
+    const info = infoFor(kind.label, context);
+    if (info.length !== 1 + kind.label.length + 48 || !same(info, bytes(c.info))) return 'info';
+    const wrap = bytes(c.wrap);
+    if (wrap.length !== c.wrap_length) return 'wrap length';
+    if (!same(wrap.slice(0, HEAD), head)) return 'header on the wire';
+    const o = openSealed(key, wrap.slice(HEAD), info);
+    if (!same(o.ssPq, bytes(c.ss_pq))) return 'ss_pq';
+    if (!same(o.ssT, bytes(c.ss_t))) return 'ss_t';
+    if (!same(o.sharedSecret, bytes(c.shared_secret))) return 'shared secret';
+    if (!same(o.key, bytes(c.key))) return 'key';
+    if (!same(o.baseNonce, bytes(c.base_nonce))) return 'base nonce';
+    if (!same(o.plaintext, bytes(c.plaintext))) return 'plaintext';
+    // What section 8 asks of each plaintext.
+    if (c.kind === 'linktoken') {
+      if (o.plaintext.length < 1 || o.plaintext.length > 6503) return 'link token length';
+      if (same(o.plaintext.slice(0, 3), [0xef, 0xbb, 0xbf])) return 'link token begins with a byte-order mark';
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(o.plaintext);
+      return null;
+    }
+    if (c.kind !== 'teampriv') return o.plaintext.length === 32 ? null : 'not a 32-byte key';
+    const records = teamRecords(o.plaintext, c.context.epoch);
+    if (records.length !== c.records.length) return 'record count';
+    for (let i = 0; i < records.length; i++) {
+      const r = records[i];
+      const want = c.records[i];
+      if (r.suite !== suiteId(want.key_suite_id) || r.generation !== want.generation) return `record ${i} head`;
+      if (!same(r.secret, bytes(want.secret))) return `record ${i} secret`;
+    }
+    const seeds = records.filter((r) => r.suite === KEY_SUITE_HYBRID);
+    const pairs = records.filter((r) => r.suite === KEY_SUITE_P384);
+    if (seeds.length !== 1 || seeds[0].secret.length !== 32) return 'not one 32-byte hybrid team seed';
+    if (pairs.length !== 1) return 'not one classical team key';
+    const own = classicalKey(pairs[0].secret);
+    const named = classical[c.classical_key];
+    if (!same(own.scalar, bytes(named.p384_scalar)) || !same(own.point, bytes(named.public_key))) {
+      return 'the classical record is not the named classical team key';
+    }
+    // The seed record, expanded here, gives the public key of the team key the case names.
+    if (same(keyFromSeed(seeds[0].secret).publicKey, keys[c.team_key].publicKey)) teamKeysFromSeeds.push(c.name);
+    else return 'the seed record gives another team key';
+    return null;
+  });
+  opened.team_keys_from_seeds = teamKeysFromSeeds;
+  return { hybrid_wrap_v3_keys: checked, hybrid_wrap_v3: opened };
+}
+
+async function registration() {
+  const doc = readJson('pq-registration-v1.json', REGISTRATION);
+  const refusals = readJson('pq-registration-v1-refusals.json', REGISTRATION);
+  const { keys, checked } = ownKeys(doc);
+  const pops = withIds(doc.cases.filter((c) => c.kind === 'pop'));
+  const pop = await runAsync('pop', pops, async (c) => {
+    if (c.label !== POP_LABEL || suiteId(c.proof_suite) !== PROOF_SUITE || suiteId(c.key_suite) !== KEY_SUITE_HYBRID) {
+      return 'label or suites differ from the document';
+    }
+    const key = keys[c.recipient_key];
+    const parts = popFields(c, key.publicKey);
+    if (parts.length !== c.context_fields.length) return 'field count';
+    for (let i = 0; i < parts.length; i++) {
+      if (!same(parts[i], bytes(c.context_fields[i].hex))) return `field ${i + 1}, ${c.context_fields[i].field}`;
+    }
+    const context = fields(parts);
+    if (!same(context, bytes(c.context_bytes))) return 'context';
+    if (!same(sha384(context), bytes(c.context_sha384))) return 'context hash';
+    const info = infoFor(POP_LABEL, context);
+    if (info.length !== 58 || !same(info, bytes(c.info))) return 'info';
+    // The server's KEM output, made again here from the randomness the vector names.
+    const e = encapsulate(key.publicKey, cat(bytes(c.kem.message), bytes(c.kem.one_time_scalar)));
+    if (!same(e.enc, bytes(c.enc))) return 'enc from its randomness';
+    const sealed = bytes(c.sealed_challenge);
+    if (sealed.length !== c.sealed_challenge_length || sealed.length !== ENC + 32 + TAG) return 'sealed length';
+    if (!same(sealed.slice(0, ENC), bytes(c.enc))) return 'enc of the seal';
+    const o = openSealed(key, sealed, info);
+    if (!same(o.ssPq, bytes(c.ss_pq))) return 'ss_pq';
+    if (!same(o.ssT, bytes(c.ss_t))) return 'ss_t';
+    if (!same(o.sharedSecret, bytes(c.shared_secret)) || !same(e.sharedSecret, o.sharedSecret)) return 'shared secret';
+    if (!same(o.key, bytes(c.aead_key))) return 'key';
+    if (!same(o.baseNonce, bytes(c.base_nonce))) return 'base nonce';
+    if (!same(o.plaintext, bytes(c.challenge))) return 'challenge';
+    const answer = await webHmacSha384(o.plaintext, context);
+    if (answer.length !== 48 || !same(answer, bytes(c.answer))) return 'answer';
+    return null;
+  });
+  const byName = {};
+  for (const c of doc.cases) byName[c.name] = c;
+  const notOpened = run('pop-open', withIds(refusals.cases.filter((r) => r.kind === 'pop-open')), (r) => {
+    if (r.answer !== 'does-not-open') return `answer ${r.answer}`;
+    const sealed = Uint8Array.from(bytes(byName[r.case].sealed_challenge));
+    if ('flip_byte_at' in r) sealed[r.flip_byte_at] ^= 0x01;
+    const info = infoFor(POP_LABEL, fields(popFields(r.context, keys[r.context.key].publicKey)));
+    return throws(() => openSealed(keys[r.opened_with], sealed, info)) ? null : 'opened';
+  });
+  return { pq_registration_keys: checked, pq_registration_pop: pop, pq_registration_pop_open_refusals: notOpened };
+}
+
+async function own() {
+  return { ...wrapsV3(), ...(await registration()) };
+}
+
 // ------------------------------------------------------------------------------------------- operations
 
 function operations(file) {
@@ -299,4 +639,14 @@ function operations(file) {
   return out;
 }
 
-process.stdout.write(JSON.stringify(process.argv[2] ? operations(process.argv[2]) : published()));
+async function main() {
+  if (process.argv[2]) return operations(process.argv[2]);
+  const out = published();
+  Object.assign(out.sets, await own());
+  return out;
+}
+
+main().then((out) => process.stdout.write(JSON.stringify(out)), (e) => {
+  process.stderr.write(`${e.stack || e}\n`);
+  process.exitCode = 1;
+});

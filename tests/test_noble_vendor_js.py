@@ -10,7 +10,10 @@ platform. Here:
   and ships its licence, and the served bundle defines what it should and no more;
 - every published vector passes on the page's composition and on noble's own whole hybrid KEM;
 - the page's composition and the server's library (pyca) agree in both directions: each decapsulates what the
-  other encapsulated to keys from fresh seeds, and the composition opens what the library sealed with HPKE.
+  other encapsulated to keys from fresh seeds, and the composition opens what the library sealed with HPKE;
+- the page's composition reproduces this repository's own frozen vectors: every version-3 wrap opens under an info
+  it builds itself from the case's context, each team private-key list's seed gives the team key the case names,
+  and the proof of possession opens, answers as the vector says, and does not open where it must not.
 
 Node is required: the browser's library cannot be skipped into passing.
 """
@@ -39,6 +42,9 @@ RECORD = ROOT / "docs" / "third-party" / "noble"
 HARNESS = ROOT / "tests" / "js" / "noble_vectors.js"
 WEB_BUNDLE = "static/js/vendor/noble/noble-pq.js"
 TEST_BUNDLE = "tests/js/vendor/noble-hybrid-test.js"
+OWN = ROOT / "tests" / "fixtures" / "crypto"
+OWN_SETS = ("hybrid_wrap_v3_keys", "hybrid_wrap_v3", "pq_registration_keys", "pq_registration_pop",
+            "pq_registration_pop_open_refusals")
 ROUNDS = 6
 # What the served bundle must not contain: code built from text, code loaded at run time, or the page's own state.
 # Written in parts so that this file itself holds none of them.
@@ -124,9 +130,37 @@ def test_every_published_vector_passes_in_the_browsers_library(seen):
         "wycheproof_decaps": len(published._cases("wycheproof-mlkem_1024_test.json.gz")),
         "wycheproof_encaps": len(published._cases("wycheproof-mlkem_1024_encaps_test.json.gz")),
     }
-    assert {k: v["count"] for k, v in seen["sets"].items()} == expected
+    sets = {k: v for k, v in seen["sets"].items() if k not in OWN_SETS}
+    assert {k: v["count"] for k, v in sets.items()} == expected
     assert all(n > 0 for n in expected.values())
-    assert {k: v["failures"] for k, v in seen["sets"].items() if v["failures"]} == {}
+    assert {k: v["failures"] for k, v in sets.items() if v["failures"]} == {}
+
+
+def _own(name: str) -> dict:
+    return json.loads((OWN / name).read_text(encoding="utf-8"))
+
+
+def test_the_browsers_composition_reproduces_this_repositorys_own_vectors(seen):
+    """Each set ran every case of its file, and none failed. The counts are the files' own."""
+    wraps = _own("hybrid-wrap-v3/hybrid-wrap-v3.json")
+    registration = _own("pq-registration-v1/pq-registration-v1.json")
+    refusals = _own("pq-registration-v1/pq-registration-v1-refusals.json")
+    expected = {
+        "hybrid_wrap_v3_keys": len(wraps["keys"]),
+        "hybrid_wrap_v3": len(wraps["cases"]),
+        "pq_registration_keys": len(registration["keys"]),
+        "pq_registration_pop": len([c for c in registration["cases"] if c["kind"] == "pop"]),
+        "pq_registration_pop_open_refusals": len([r for r in refusals["cases"] if r["kind"] == "pop-open"]),
+    }
+    assert set(expected) == set(OWN_SETS)
+    sets = seen["sets"]
+    assert {k: sets[k]["count"] for k in OWN_SETS} == expected
+    assert all(n > 0 for n in expected.values())
+    assert {k: sets[k]["failures"] for k in OWN_SETS if sets[k]["failures"]} == {}
+    # Every team private-key list was read, and the seed of each, expanded in the browser, gave its team key.
+    team_lists = [c["name"] for c in wraps["cases"] if c["kind"] == "teampriv"]
+    assert team_lists
+    assert sets["hybrid_wrap_v3"]["team_keys_from_seeds"] == team_lists
 
 
 def test_the_browsers_composition_and_the_servers_library_agree_both_ways(tmp_path):
