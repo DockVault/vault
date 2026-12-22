@@ -644,8 +644,10 @@ def test_logos_sent_one_after_the_other_keep_nothing_larger_out(clock, free, bud
     forms._free = lambda: free * MiB - sum(p.size for p in forms._held)       # with what they take beside their bodies
 
     async def go():
-        flood = [_sent_again_and_again(forms, MiB, "many") for _ in range(at_once)]
-        await asyncio.sleep(0.01)
+        flood = []
+        for _ in range(at_once):                                  # one after the other: there is always one here
+            flood.append(_sent_again_and_again(forms, MiB, "many"))
+            await asyncio.sleep(0.004 / at_once)
         for _ in range(3):
             (await forms.take(body, "b", kind)).let_go()
         for one in flood:
@@ -709,6 +711,26 @@ def test_for_whom_small_ones_are_held_back(clock, why):
     run_coroutine(go(), timeout=30)
 
 
+def test_small_ones_stay_held_back_while_a_password_is_checked(clock):
+    """Mutation: whether the large one could fit asked at its last look alone: caught."""
+    free = [110]
+    forms = _small()
+    forms._free = lambda: free[0] * MiB
+
+    async def go():
+        forms._give(1, "a").let_go()
+        waiting = await _large_one_waits(clock, forms)
+        free[0] = 46
+        await asyncio.sleep(0.004)
+        assert [w.could for w in forms._line] == [False]
+        logo = asyncio.ensure_future(forms.take(100 * KIB, "a"))
+        await asyncio.sleep(0.004)
+        assert not logo.done()
+        for one in (logo, waiting):
+            one.cancel()
+    run_coroutine(go(), timeout=30)
+
+
 def test_what_a_place_is_that_got_the_room_there_was(clock):
     """Mutations: counted as asked; its line that of what it asked for; more than the route allows: caught."""
     forms = fm.FormsInMemory(134 * MiB, free=lambda: 84 * MiB)
@@ -758,9 +780,9 @@ def test_a_file_that_would_fit_but_for_a_moments_work_is_not_told_that_it_is_too
 def test_one_that_can_never_fit_is_told_so_also_while_others_send(clock):
     """It was told to try again for as long as anybody sent anything. Mutation: only with nothing here: caught."""
     forms = _least(free=40)
-    held = forms._give(5 * MiB, "b", line=fm.TINY_ONES)
-    held.came(5 * MiB)
-    forms._free = lambda: 35 * MiB
+    held = forms._give(12 * MiB, "b", line=fm.TINY_ONES)
+    held.came(12 * MiB)
+    forms._free = lambda: 30 * MiB                                # 42 without it: 2 MiB and 11 times 3
 
     async def go():
         with pytest.raises(fm.TooMuch) as said:
