@@ -67,7 +67,7 @@ TAPPED = """
 # What the worker says it copied, kept by stream; every connection, every worker, every track put on a sender.
 TAPS = """(() => {
     window.__taps = {}; window.__workers = []; window.__pcs = []; window.__puts = []; window.__posts = [];
-    window.__sent = 0; window.__lines = 0;
+    window.__sent = 0; window.__lines = 0; window.__left = { audio: 0, video: 0 };
     window.Worker = class extends Worker {
         constructor(...args) {
             super(...args);
@@ -89,7 +89,11 @@ TAPS = """(() => {
                 if (this.signalingState === 'closed') { clearInterval(read); return; }
                 window.__lines = Math.max(window.__lines, this.getTransceivers().length);
                 let sent = 0;
-                (await this.getStats()).forEach((s) => { if (s.type === 'outbound-rtp') sent += s.bytesSent || 0; });
+                (await this.getStats()).forEach((s) => {
+                    if (s.type !== 'outbound-rtp') return;
+                    sent += s.bytesSent || 0;
+                    window.__left[s.kind] = Math.max(window.__left[s.kind], s.bytesSent || 0);
+                });
                 window.__sent = Math.max(window.__sent, sent);
             }, 100);
         }

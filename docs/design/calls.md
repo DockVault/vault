@@ -652,10 +652,11 @@ section 2, and say no more about themselves than they did. A page that has it ma
 in this order, all empty. Each sender and receiver gets the frame worker at once. A track goes on a sender through one
 function (`Link.put`), and only when the worker is on it, both browsers' texts stand, and the worker has the secret. A
 text with anything else in it (another line, another codec, a picture sent several times over) is refused before the
-browser sees it, the first one and every later one. The line that offers a header with the loudness of each packet of
-sound (`ssrc-audio-level`, and `csrc-audio-level`) is taken out of every text before the browser gets it, on both
-sides: such a header is outside the seal and outside the connection's own encryption. The worker is a file of its own
-whose policy lets it load nothing and reach nobody (`default-src 'none'`).
+browser sees it, the first one and every later one. In Chromium the browser itself sends nothing on a line without a
+transform (`encodedInsertableStreams`), a second net under the first. The line that offers a header with the loudness
+of each packet of sound (`ssrc-audio-level`, and `csrc-audio-level`) is taken out of every text before the browser gets
+it, on both sides: such a header is outside the seal and outside the connection's own encryption. The worker is a file
+of its own whose policy lets it load nothing and reach nobody (`default-src 'none'`).
 
 **The keys.** The caller's page waits for the answer, which brings the other page's public key, and sends its offer with
 its own key and its half of the secret; the answer brings the other half. Each half is bound to both certificates, so

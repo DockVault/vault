@@ -9,6 +9,8 @@ Firefox where the machine has it. The pages are given the cryptography their key
   * another network: the same keys, the counters go on; a new connection: new keys on both sides;
   * the worker stopped, or something sent past it: the tracks are off within six seconds, and it is said; one frame in
     every hundred sent past it is found too; an answer of the worker that does not come is asked for again;
+  * a screen shown after a camera, also over another network and a new connection; in Chromium nothing leaves on a line
+    whose transform is missing;
   * no header says how loud a person speaks, also after another network;
   * the page says "Encrypted between the people in this call" only once that is so;
   * a browser that cannot do it places no such call and offers no Accept, and the caller is told; a page from before
@@ -78,6 +80,96 @@ def test_whoever_keeps_every_frame_reads_none(two):  # noqa: F811
     for page in (a, b):
         page.wait_for_function("() => window.__pcs.every((pc) => pc.signalingState === 'closed')", timeout=5000)
     assert _of_the_page(two.errors) == [], two.errors
+
+
+# A screen to show: a moving picture of the page's own, so that no browser asks which one.
+SCREEN = """MediaDevices.prototype.getDisplayMedia = async function () {
+    const canvas = document.createElement('canvas');
+    Object.assign(canvas, { width: 640, height: 360 });
+    const c = canvas.getContext('2d');
+    let n = 0;
+    setInterval(() => {
+        n += 1;
+        for (let i = 0; i < 40; i += 1) {
+            c.fillStyle = `hsl(${(n * 7 + i * 31) % 360} 80% 50%)`;
+            c.fillRect((i * 97 + n * 5) % 640, (i * 53) % 360, 80, 60);
+        }
+    }, 60);
+    return canvas.captureStream(15);
+};"""
+
+
+def _shows(page, source):
+    page.wait_for_function("(source) => window.Calls._state.call.shows.video === source", arg=source, timeout=30000)
+
+
+def test_a_screen_shown_after_a_camera_goes_the_same_way(two):  # noqa: F811
+    a, b, cid = two({"init": [SCREEN]})
+    _call(a, b, cid, "video", "accept-video")
+    _shows(b, "camera")
+    a.locator(STAGE).get_by_role("button", name="Show your screen", exact=True).click()
+    _shows(b, "screen")
+    # Another network, then a new connection: the screen is still what is shown, and nothing else was sent.
+    a.evaluate("() => window.dispatchEvent(new Event('online'))")
+    a.wait_for_function("() => window.Calls._state.call.wire.tried > 0 && "
+                        "window.Calls._state.call.pc.signalingState === 'stable'", timeout=15000)
+    before = a.evaluate(WIRE)
+    b.evaluate("""() => {
+        const { seal, wire } = window.Calls._state.call;
+        return seal.frames.tell({ op: 'forget', line: wire.line });
+    }""")
+    a.wait_for_function("(was) => window.Calls._state.call.wire.line !== was", arg=before["line"], timeout=30000)
+    for page in (a, b):
+        cp.encrypted(page, timeout=40000)
+    _shows(b, "screen")
+    a.locator(STAGE).get_by_role("button", name="Stop showing your screen", exact=True).click()
+    _shows(b, "camera")
+    assert set(a.evaluate("() => window.__puts")) == {"sealed"}
+    b.wait_for_function("""() => Object.entries(window.__taps).filter(([id]) => id.endsWith(' receive video'))
+        .reduce((sum, [, t]) => sum + t.out.length, 0) > 40""", timeout=40000)
+    _nothing_readable(a, b, "video", 30)
+    _nothing_readable(a, b, "audio", 100)
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+# The browser is never told of a transform, and the page believes it was.
+NO_TRANSFORM_SET = """for (const T of [RTCRtpSender, RTCRtpReceiver]) {
+    const kept = new WeakMap();
+    Object.defineProperty(T.prototype, 'transform', {
+        configurable: true, get() { return kept.get(this) || null; }, set(t) { kept.set(this, t); },
+    });
+}"""
+
+# Connections are made without the word that has Chromium hold back what has no transform.
+WITHOUT_THE_WORD = """(() => {
+    const Real = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Real {
+        constructor(config, ...more) {
+            const { encodedInsertableStreams, ...rest } = config || {};
+            super(rest, ...more);
+        }
+    };
+})();"""
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["held", "control"])
+def test_chromium_itself_sends_nothing_on_a_line_without_a_transform(two, engine, held):  # noqa: F811
+    if engine == "firefox":
+        pytest.skip("only Chromium holds frames back by itself")
+    init = [NO_TRANSFORM_SET] + ([] if held else [WITHOUT_THE_WORD])
+    a, b, cid = two({"init": init}, {"init": init})
+    cp.ring(a, cid, "video")
+    cp.accept(b, "accept-video")
+    a.wait_for_function("() => window.__puts.length >= 2", timeout=25000)       # the microphone and the camera are on
+    if held:
+        a.wait_for_timeout(6000)
+        for page in (a, b):
+            assert page.evaluate("() => window.__left") == {"audio": 0, "video": 0}
+    else:
+        a.wait_for_function("() => window.__left.audio > 0 && window.__left.video > 0", timeout=15000)
+        # Which the page finds by the counts, and ends.
+        _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.",
+               timeout=20000)
 
 
 # The worker has the secret more than a second after it was handed over.

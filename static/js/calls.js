@@ -411,7 +411,10 @@
         const cfg = C.config || {};
         call.relayOnly = call.relayOnly || !!cfg.relay_only;
         const pc = new RTCPeerConnection({
-            ...(certificate ? { certificates: [certificate] } : null),
+            // An encrypted call has a certificate of its own. With the other word Chromium sends nothing at all on a line
+            // without a transform; without it a transform that is missing or late would let frames out as they are, and
+            // say nothing. Firefox does not know the word.
+            ...(certificate ? { certificates: [certificate], encodedInsertableStreams: true } : null),
             // The relay's credential comes with the call (the start's answer, or asked for on answering).
             iceServers: call.ice || cfg.ice_servers || [],
             iceTransportPolicy: call.relayOnly ? 'relay' : 'all',
