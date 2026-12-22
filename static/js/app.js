@@ -697,6 +697,17 @@ function updateNavigationPermissions() {
     reconcileNavGroupLabels();  // hide any group header whose whole run of items is now hidden
 }
 
+// What this session may do with a temporary credential, as the routes ask for it: the right to manage them
+// (TEMP_CREDS_MANAGE), or in a scoped temporary credential each of its own sub-permissions. Until those are known,
+// nothing.
+function tempCredRights() {
+    const own = (sessionAccess && sessionAccess.temp_perms) || {};
+    const manage = hasPermission('TEMP_CREDS_MANAGE');
+    return isScopedTemp
+        ? { create: !!own.create, end: !!own.invalidate, remove: !!own.clear }
+        : { create: manage, end: manage, remove: manage };
+}
+
 // Update action button visibility/state based on permissions
 function updateActionButtonPermissions() {
     // For a SCOPED temp credential these buttons are gated by the credential's
@@ -705,7 +716,6 @@ function updateActionButtonPermissions() {
     // the scope hasn't loaded yet. (loadSessionAccess re-runs this once it lands.)
     const scoped = isScopedTemp;
     const scopeCaps = (sessionAccess && sessionAccess.caps) || [];
-    const tempPerms = (sessionAccess && sessionAccess.temp_perms) || {};
     const setBtn = (el, ok) => {
         if (!el) return;
         el.style.display = ok ? 'block' : 'none';
@@ -726,9 +736,13 @@ function updateActionButtonPermissions() {
     setBtn(document.getElementById('create-vault-btn'),
            scoped ? scopeCaps.includes('vault.create') : hasPermission('VAULT_CREATE'));
 
-    // Generate Temp Creds — the temp.create sub-permission, where the deployment offers them at all.
-    setBtn(document.getElementById('generate-temp-creds-btn'),
-           !tempCredsNotOffered() && (scoped ? !!tempPerms.create : hasPermission('TEMP_CREDS_MANAGE')));
+    // Temporary credentials: who may only look at them gets no button to make, end or delete one.
+    const temp = tempCredRights();
+    setBtn(document.getElementById('generate-temp-creds-btn'), !tempCredsNotOffered() && temp.create);
+    const show = (el, ok) => { if (el) el.style.display = ok ? '' : 'none'; };
+    show(document.querySelector('#temp-creds-section .menu-wrap'), temp.remove);        // Clean up
+    show(document.getElementById('tc-invalidate-btn'), temp.end);
+    if (tempCredsAll.length) renderTempCreds();                                         // and those of each row
 }
 
 // HTML escaping utility for security
@@ -8088,8 +8102,10 @@ function renderTempCredRow(cred) {
         if ((expiresAt - now) / (1000 * 60 * 60) < 1) dataStatus = 'warning'; // expiring soon
     }
 
-    const canDeactivate = cred.is_active && !cred.is_used && now < expiresAt;
-    const canShowPassword = cred.has_password;
+    const may = tempCredRights();
+    const canDeactivate = may.end && cred.is_active && !cred.is_used && now < expiresAt;
+    const canShowPassword = cred.has_password && (may.create || may.end || may.remove);
+    const canTerminate = may.end && cred.active_session_count > 0;
     const uname = escapeHtml(cred.temp_username);
     const open = tempCredsExpanded.has(cred.temp_username);
 
@@ -8113,8 +8129,8 @@ function renderTempCredRow(cred) {
                     <div class="entity-actions">
                         ${canShowPassword ? `<button class="btn btn-sm btn-secondary show-password-btn" data-username="${uname}">${iconSvg('eye', 'icon-sm')} Show Password</button>` : ''}
                         ${canDeactivate ? `<button class="btn btn-sm btn-warning deactivate-temp-cred-btn" data-username="${uname}">${iconSvg('ban', 'icon-sm')} Deactivate</button>` : ''}
-                        <button class="btn btn-sm btn-danger delete-temp-cred-btn" data-username="${uname}">${iconSvg('trash', 'icon-sm')} Delete</button>
-                        ${cred.active_session_count > 0 ? `<button class="btn btn-sm btn-danger terminate-sessions-btn" data-username="${uname}">${iconSvg('alert-triangle', 'icon-sm')} Terminate Sessions</button>` : ''}
+                        ${may.remove ? `<button class="btn btn-sm btn-danger delete-temp-cred-btn" data-username="${uname}">${iconSvg('trash', 'icon-sm')} Delete</button>` : ''}
+                        ${canTerminate ? `<button class="btn btn-sm btn-danger terminate-sessions-btn" data-username="${uname}">${iconSvg('alert-triangle', 'icon-sm')} Terminate Sessions</button>` : ''}
                     </div>
                 </div>
             </td>
