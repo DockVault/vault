@@ -295,6 +295,8 @@ class ECCCryptoLibrary {
         this.KEY_PROOF_OPS = Object.freeze({
             rekey: 1, share: 2, index_key: 3, bootstrap: 4, create: 5, owner_reset: 6,
         });
+        // The same proof about the account and no vault, with a transcript of its own. See computeAccountProof.
+        this.ACCOUNT_PROOF_OPS = Object.freeze({ hybrid_key: 7, account_statement: 8, envelope_retire: 10 });
         this.KEY_PROOF_MODES = Object.freeze({ direct: 1, hierarchical: 2 });
         // The operations whose proof names no current key: they install the first verifier
         // (bootstrap, create) or replace damaged material (owner_reset).
@@ -3610,13 +3612,7 @@ class ECCCryptoLibrary {
             ...p, challengeId: challenge.challenge_id, nonce: challenge.nonce,
         });
         const serverPub = await this.importPublicKeyPEM(challenge.server_ephemeral_public_key);
-        const enc = new TextEncoder();
-        const use = 'proof.key-change';
-        const mac = async (role, key) => {
-            const shared = new Uint8Array(await this._crypto().kem(use).decapsulate(key, serverPub));
-            const macKey = await this._hkdf32(use, shared, enc.encode(this.KEY_PROOF_SALT), enc.encode(role));
-            return this._b64url(await this._hmacSha256(use, macKey, transcript));
-        };
+        const mac = (role, key) => this._keyProofMac(role, key, serverPub, transcript);
         if (!k.identityKey) this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, 'computeKeyProof.identity');
         const withoutCurrent = this.KEY_PROOF_OPS_WITHOUT_CURRENT_KEY.includes(p.op);
         const parts = [
@@ -3627,6 +3623,72 @@ class ECCCryptoLibrary {
             (k.newKey && p.newPem) ? await mac('new-key', k.newKey) : '-',
         ];
         return parts.join('.');
+    }
+
+    /** One role's MAC over a transcript, in unpadded base64url. @private */
+    async _keyProofMac(role, key, serverPub, transcript) {
+        const enc = new TextEncoder();
+        const use = 'proof.key-change';
+        const shared = new Uint8Array(await this._crypto().kem(use).decapsulate(key, serverPub));
+        let macKey = null;
+        try {
+            macKey = await this._hkdf32(use, shared, enc.encode(this.KEY_PROOF_SALT), enc.encode(role));
+            return this._b64url(await this._hmacSha256(use, macKey, transcript));
+        } finally {
+            shared.fill(0);
+            if (macKey) macKey.fill(0);
+        }
+    }
+
+    /**
+     * The X-ZK-Key-Proof header value of a request about the account's own keys, with the identity MAC alone
+     * (sections 14.1 and 14.3 of docs/design/vault-zk-key-proof-v1.md): a hybrid key's registration, an account
+     * statement, or an envelope write that retires a key.
+     *
+     * @param {object} params
+     *   op            'hybrid_key', 'account_statement' or 'envelope_retire'
+     *   challenge     {challenge_id, nonce, server_ephemeral_public_key}, as the server gave it for this operation
+     *   userId        the account
+     *   identityPem   its registered public key
+     *   bodyString    the request's body, the exact string that is sent
+     *   component     for 'hybrid_key' alone: {id, generation, publicKey}, the key being registered
+     * @param {CryptoKey} identityKey - the private key of identityPem
+     * @returns {Promise<string>}
+     */
+    async computeAccountProof(params, identityKey) {
+        const W = 'computeAccountProof';
+        const BAD = CRYPTO_ERROR_CODES.INVALID_INPUT;
+        const { op, challenge, userId, identityPem, bodyString, component } = params || {};
+        const { challenge_id: challengeId, nonce: nonceB64, server_ephemeral_public_key: serverPem } = challenge || {};
+        const known = Object.prototype.hasOwnProperty.call(this.ACCOUNT_PROOF_OPS, op);
+        if (!known || (op === 'hybrid_key') !== !!component) this._fail(BAD, W + '.op');
+        if (typeof bodyString !== 'string') this._fail(BAD, W + '.body');
+        if (!identityKey) this._fail(BAD, W + '.identity');
+        const nonce = new Uint8Array(this._base64ToArrayBuffer(String(nonceB64 || '')));
+        if (nonce.length !== 32) this._fail(BAD, W + '.nonce');
+        const uuid = (value, what) => this._v2Uuid(value, `${W}.${what}`, BAD);
+        const use = 'proof.key-change';
+        const enc = new TextEncoder();
+        const fields = [enc.encode(this.KEY_PROOF_LABEL), new Uint8Array([this.ACCOUNT_PROOF_OPS[op]]),
+            uuid(challengeId, 'challenge'), nonce, uuid(userId, 'user')];
+        let newKeyHash = [];
+        if (component) {
+            const { id, generation, publicKey } = component;
+            if (!(this._isInt(generation) && generation >= 1 && generation <= this.V3_MAX_GENERATION)) {
+                this._fail(BAD, W + '.generation');
+            }
+            if (!(publicKey instanceof Uint8Array) || publicKey.length !== 1665) this._fail(BAD, W + '.publicKey');
+            fields.push(uuid(id, 'component'), new Uint8Array([0x01, 0x02]), this._u32(generation));
+            newKeyHash = [new Uint8Array(await this._crypto().hash('fingerprint.sha384').digest(publicKey))];
+        }
+        fields.push(await this._sha256(use, await this._rawPointFromPublicPEM(identityPem)), ...newKeyHash,
+            await this._sha256(use, enc.encode(bodyString)));
+        const z = new Uint8Array([0]);
+        const transcript = await this._sha256(use, this._concatBytes(
+            fields.flatMap((field, i) => (i ? [z, field] : [field]))));
+        const mac = await this._keyProofMac('identity', identityKey,
+            await this.importPublicKeyPEM(serverPem), transcript);
+        return [this.KEY_PROOF_HEADER_VERSION, challengeId.toLowerCase(), mac, '-', '-'].join('.');
     }
 
     // =========================================================================
@@ -5163,6 +5225,7 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     compareTeamPrivateKeyToPublic: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     keyProofTranscript: CRYPTO_ERROR_CODES.INVALID_INPUT,
     computeKeyProof: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    computeAccountProof: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
 });
 
 for (const [_name, _code] of Object.entries(_OPERATION_DEFAULT_CODE)) {

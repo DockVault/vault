@@ -68,6 +68,7 @@ HELD_BY_VECTORS = {
                           "sealAndOpenWrapV3", "shareTeamKeysV3", "answerPossession"},
     "private_key_envelope_v2_writer.js": {"openPrivateEnvelope", "hybridKeyOfEnvelope", "forgetEnvelopeKeys",
                                           "envelopeDigest", "writePrivateEnvelope", "writeRecoveryKit"},
+    "account_proof.js": {"computeAccountProof"},
 }
 
 # The harness's fixed inputs, restated here so the frozen answers can be checked against them.

@@ -286,6 +286,12 @@ export class ECCCryptoLibrary {
     /** The value of the X-ZK-Key-Proof header of one request. */
     computeKeyProof(params: KeyProofFields & { challenge: KeyProofChallenge },
         keys: { identityKey: CryptoKey; currentKey?: CryptoKey | null; newKey?: CryptoKey | null }): Promise<string>;
+    /** The proof of a request about the account's own keys; `component` for 'hybrid_key' alone. */
+    computeAccountProof(params: {
+        op: 'hybrid_key' | 'account_statement' | 'envelope_retire'; challenge: KeyProofChallenge; userId: string;
+        identityPem: Pem; bodyString: string;
+        component?: { id: string; generation: number; publicKey: Uint8Array };
+    }, identityKey: CryptoKey): Promise<string>;
 
     // A file's content.
     encryptFileV2(fileContent: Bytes, vaultDEK: CryptoKey, context: ContentContext, options?: ContentOptions):
