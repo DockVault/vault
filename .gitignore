@@ -9,6 +9,9 @@ backups/
 # Semgrep editor/plugin state: once someone signs in, it holds their OAuth access and refresh tokens
 .semgrep/
 
+# The record of the last dependency audit (.github/scripts/dependency_audit.py)
+/.dependency-audit.json
+
 # Python
 __pycache__/
 *.py[cod]

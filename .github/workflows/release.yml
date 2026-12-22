@@ -36,8 +36,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # First, and in a job of its own: pip-audit and what it needs are other people's code, and `validate`
+  # decides what every later job releases. An advisory published since the candidate was tested ends the run
+  # here, not an hour later in the tests.
+  audit:
+    name: Audit the locked dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install locked test dependencies
+        run: python -m pip install -r tests/requirements-test.lock
+
+      - name: Audit the production lock
+        run: python .github/scripts/dependency_audit.py --record "$RUNNER_TEMP/dependency-audit.json"
+
+      - name: Hand the record to the gate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dependency-audit
+          path: ${{ runner.temp }}/dependency-audit.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
   validate:
     name: Validate release tag
+    needs: audit
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -51,6 +84,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # The gate refuses without an audit of this lock file from the last 24 hours. The jobs after this one
+      # take its word (--dependency-audit-checked): one of them may be run again days later.
+      - name: Fetch the record of the audit
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dependency-audit
+          path: ${{ runner.temp }}/dependency-audit
 
       # Every release branch and every release tag, not only main: the gate places this tag on
       # main or on a maintenance line, and against every other release.
@@ -77,6 +118,7 @@ jobs:
             --ref "$RELEASE_REF" \
             --event-sha "$RELEASE_SHA" \
             --repository-owner "$REPOSITORY_OWNER" \
+            --dependency-audit "$RUNNER_TEMP/dependency-audit/dependency-audit.json" \
             --github-output "$GITHUB_OUTPUT"
 
   # Every job of the Tests workflow, not one of them: the suite runs there as the offline lane and
@@ -167,6 +209,7 @@ jobs:
             --ref "refs/tags/${EXPECTED_TAG}" \
             --event-sha "$EXPECTED_SHA" \
             --repository-owner "$REPOSITORY_OWNER" \
+            --dependency-audit-checked \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Set up QEMU for the emulated platform
@@ -632,6 +675,7 @@ jobs:
             --ref "refs/tags/${EXPECTED_TAG}" \
             --event-sha "$EXPECTED_SHA" \
             --repository-owner "$REPOSITORY_OWNER" \
+            --dependency-audit-checked \
             --github-output "$GITHUB_OUTPUT"
 
       # The page's text is the release's own, read from the tagged commit's tree, never a branch's:
@@ -1234,6 +1278,7 @@ jobs:
             --ref "refs/tags/${EXPECTED_TAG}" \
             --event-sha "$EXPECTED_SHA" \
             --repository-owner "$REPOSITORY_OWNER" \
+            --dependency-audit-checked \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Write the release text

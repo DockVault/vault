@@ -9,6 +9,10 @@ A release comes from one of two places:
 The gate says which, and derives from it what the publication may move: the version's own tag
 always, `:vX.Y` only for the newest release of its line, and `:latest` (and GitHub's "latest
 release") only for the highest version there is. Nothing is moved backwards.
+
+It also refuses without a dependency audit of the release's own lock file from the last 24 hours
+(dependency_audit.py makes one). An advisory published between a candidate's audit and the tag fails the
+release run at that audit, with the tag already pushed and the version number spent.
 """
 
 from __future__ import annotations
@@ -401,8 +405,25 @@ def line_support_warning(data: dict, version: str, today: datetime.date) -> str 
             "published after its support period")
 
 
+def check_dependency_audit(repository: Path, record: Path, now: datetime.datetime | None = None) -> None:
+    """Refuse unless `record` says that the lock file of the commit checked out passed an audit in the last 24
+    hours. The lock file is read from the commit, not from the working tree: the commit is what is released."""
+    audit = _sibling("dependency_audit")
+    committed = _git(repository, ["show", f"HEAD:{audit.LOCK}"]).stdout.encode("utf-8")
+    problem = audit.problem(record, audit.lock_hash(committed), now or audit.utc_now())
+    if problem is not None:
+        raise ReleaseGateError(
+            f"no dependency audit of this release's {audit.LOCK} from the last 24 hours: {problem}. Make one in "
+            f"this checkout ({audit.COMMAND}, with tests/requirements-test.lock installed), then run the gate "
+            "again. If it reports an advisory, move the pin before anything is tagged")
+
+
 def _upgrade_matrix_module():
-    """Load the sibling validator by path rather than by name.
+    return _sibling("upgrade_matrix")
+
+
+def _sibling(name: str):
+    """Load another script of this directory by path rather than by name.
 
     A plain `import upgrade_matrix` works when this file is run as a script, because Python puts
     the script's own directory on the path -- but not when it is loaded by path, which is how the
@@ -410,10 +431,10 @@ def _upgrade_matrix_module():
     """
     import importlib.util
 
-    path = Path(__file__).resolve().parent / "upgrade_matrix.py"
-    spec = importlib.util.spec_from_file_location("dockvault_upgrade_matrix", path)
+    path = Path(__file__).resolve().parent / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"dockvault_{name}", path)
     if spec is None or spec.loader is None:  # pragma: no cover - a broken checkout
-        raise ReleaseGateError(f"cannot load the upgrade-matrix validator at {path}")
+        raise ReleaseGateError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -503,6 +524,13 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version-file", type=Path)
     parser.add_argument("--upgrade-matrix", type=Path)
     parser.add_argument("--github-output", type=Path, required=True)
+    audit = parser.add_mutually_exclusive_group()
+    audit.add_argument("--dependency-audit", type=Path, metavar="FILE",
+                       help="the record dependency_audit.py wrote (default: where it writes it, in --repository)")
+    # For the later jobs of a release run, whose first job has checked it. A job may be run again days later, with
+    # the image already published and its signed list not yet: refusing there would leave it so.
+    audit.add_argument("--dependency-audit-checked", action="store_true",
+                       help="the first gate of this same release run has checked the audit")
     return parser
 
 
@@ -519,6 +547,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             version_file=args.version_file,
             upgrade_matrix=args.upgrade_matrix,
         )
+        if not args.dependency_audit_checked:
+            check_dependency_audit(
+                args.repository,
+                args.dependency_audit or args.repository / _sibling("dependency_audit").RECORD)
         write_github_outputs(args.github_output, metadata)
     except ReleaseGateError as exc:
         print(f"::error::Release validation failed: {exc}")

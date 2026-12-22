@@ -17,7 +17,8 @@ proof of a hosted setting.
   `requirements.lock` is generated on Python 3.14 with fully resolved versions and package
   hashes. CI removes the existing output before regenerating it, rejects byte drift, installs it
   with `--require-hashes`, runs `pip check`, and audits it without dependency resolution. The
-  Dockerfile installs the same lock with hash enforcement.
+  Dockerfile installs the same lock with hash enforcement. The release gate refuses a release whose lock has
+  no passed audit from the last 24 hours (`.github/scripts/dependency_audit.py` makes and records one).
 - A release builds the already-tested commit into a throwaway registry on the build machine, before
   any registry authentication. The images that build needs, the emulator for arm64, BuildKit and that
   registry, are named by digest in `release.yml`. It reads the digests of the index and of each platform's image once,

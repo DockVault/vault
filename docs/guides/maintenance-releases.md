@@ -231,6 +231,11 @@ it logs in to the registry, and refuses to publish unless:
   released from `main`, the version is above every other release of its line, and the branch starts
   at a released X.Y tag on `main`;
 - the upgrade matrix declares this release and every release tagged before it;
+- the release's `requirements.lock` passed a dependency audit in the last 24 hours. Before you tag, make one in
+  the checkout the gate runs in: `python .github/scripts/dependency_audit.py`, with `tests/requirements-test.lock`
+  installed. It runs pip-audit and writes the lock file's hash and the time to `.dependency-audit.json`, which the gate
+  reads. The release run makes its own in its first job, before any test starts. An advisory the audit reports is
+  fixed by moving the pin before anything is tagged: a tag that is pushed cannot be moved, and its run fails;
 - no GitHub Release exists yet for the tag (see [When a release run fails](#when-a-release-run-fails)).
 
 A release on a line past its support date is published with a warning, not refused: a serious fix

@@ -70,8 +70,8 @@ def _runs(event, outcomes=None, npm_packages=""):
 
 
 def test_a_tag_runs_the_release_and_a_run_by_hand_only_the_practice():
-    assert _runs("push") == ["validate", "tests", "setup", "build", "sign-web-files", "publish"]
-    assert _runs("workflow_dispatch") == ["validate", "build", "practice"]
+    assert _runs("push") == ["audit", "validate", "tests", "setup", "build", "sign-web-files", "publish"]
+    assert _runs("workflow_dispatch") == ["audit", "validate", "build", "practice"]
 
 
 @pytest.mark.parametrize("variable, by_tag, by_hand", [
@@ -89,17 +89,18 @@ def test_the_npm_packages_run_as_their_variable_says_and_beside_the_release(vari
     assert "publish-packages" not in _runs("push", {"publish": "failure"}, variable)
 
 
-@pytest.mark.parametrize("failing", ["validate", "tests", "setup", "build", "sign-web-files"])
+@pytest.mark.parametrize("failing", ["audit", "validate", "tests", "setup", "build", "sign-web-files"])
 @pytest.mark.parametrize("how", ["failure", "cancelled", "skipped"])
 def test_a_release_still_stops_at_the_first_job_that_does_not_pass(failing, how):
     """A practice run goes on without the two test jobs. A release never does."""
     ran = _runs("push", {failing: how})
     assert "publish" not in ran
-    if failing in ("validate", "tests", "setup"):
+    if failing in ("audit", "validate", "tests", "setup"):
         assert "build" not in ran and "sign-web-files" not in ran
 
 
-@pytest.mark.parametrize("failing, stops", [("validate", {"build", "practice"}), ("build", {"practice"})])
+@pytest.mark.parametrize("failing, stops", [
+    ("audit", {"validate", "build", "practice"}), ("validate", {"build", "practice"}), ("build", {"practice"})])
 @pytest.mark.parametrize("how", ["failure", "cancelled"])
 def test_a_practice_run_stops_there_too(failing, stops, how):
     assert not stops & set(_runs("workflow_dispatch", {failing: how}))

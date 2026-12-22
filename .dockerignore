@@ -29,6 +29,7 @@ tmp/
 
 # Build hygiene (never needed inside the image)
 tests/
+.dependency-audit.json
 # What the documentation site serves after a revoked release key (docs/guides/maintenance-releases.md)
 verify/
 CLAUDE.md
