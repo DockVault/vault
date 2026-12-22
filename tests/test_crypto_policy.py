@@ -68,6 +68,11 @@ def _crypto_problems():
     return [p for p in reg.check_contract() if "CRYPTO_" in p or "crypto_" in p]
 
 
+# What the registry lists as allowed because the web app reads it, and nothing in this release writes.
+READ_AND_NOT_WRITTEN = {"dv-key-mlkem1024-p384-cg",
+                        *crypto_suites.REGISTRY.wrap_level("mlkem1024-p384-v3").suites}
+
+
 def _refused(key, value) -> str:
     """Why the policy refuses ``value`` of ``key``, given as .env gives it, or ''."""
     spec = reg.spec_for(key)
@@ -82,19 +87,6 @@ def _dummy_registry():
         data["suites"].append(copy.deepcopy(suite))
     data["suites"].sort(key=lambda s: int(s["id"], 16))
     data["wrap_order"].append(copy.deepcopy(DUMMY_LEVEL))
-    return crypto_suites.parse_registry(data)
-
-
-def _registry_without_post_quantum():
-    """The shipped registry as it was before a build read the hybrid key type: its suites reserved, with nothing in
-    them to act on."""
-    data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
-    level = next(one for one in data["wrap_order"] if one["name"] == "mlkem1024-p384-v3")
-    for suite in data["suites"]:
-        if suite["name"] in level["suites"]:
-            suite["status"] = "reserved"
-            for field in ("body", "params", "source"):
-                suite.pop(field, None)
     return crypto_suites.parse_registry(data)
 
 
@@ -142,10 +134,10 @@ def test_the_defaults_are_the_suites_the_vault_writes_today(env):
     policy = cp.current()
     assert _crypto_problems() == []
     # Every suite the vault may write today, and nothing it only reads or has reserved.
-    assert set(policy.allowed_suites) == {s.name for s in r.suites if s.status in ("preferred", "allowed")}
+    assert set(policy.allowed_suites) == {
+        s.name for s in r.suites if s.status in ("preferred", "allowed")} - READ_AND_NOT_WRITTEN
     assert {"dv-wrap-direct-p384-gcm-v2", "dv-jwt-hs384"} <= set(policy.allowed_suites)
-    assert "dv-wrap-direct-mlkem1024-p384-v3" in policy.allowed_suites
-    assert not {"dv-wrap-direct-p384-aeskw-v1", "dv-key-pure-mlkem1024"} & set(policy.allowed_suites)
+    assert not {"dv-wrap-direct-p384-aeskw-v1", "dv-wrap-direct-mlkem1024-p384-v3"} & set(policy.allowed_suites)
     assert policy.required_key_suites == ("dv-key-p384",)
     # The wrap level new wraps use, and the floor, are the level of the wraps the vault writes.
     assert policy.preferred_wrap_level == policy.min_wrap_level == "p384-v2"
@@ -176,7 +168,8 @@ def test_the_report_names_each_setting_its_value_and_where_it_came_from(env, mon
 
 # --------------------------------------------------------------------------- each refusal
 
-ALL_ALLOWED = ",".join(s.name for s in crypto_suites.REGISTRY.suites if s.status in ("preferred", "allowed"))
+ALL_ALLOWED = ",".join(s.name for s in crypto_suites.REGISTRY.suites
+                       if s.status in ("preferred", "allowed") and s.name not in READ_AND_NOT_WRITTEN)
 REFUSED = [
     (cp.ALLOWED_SUITES, "", "names no suite"),
     (cp.ALLOWED_SUITES, "default,dv-jwt-hs256", "default stands alone"),
@@ -184,6 +177,7 @@ REFUSED = [
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-jwt-hs384", "names dv-jwt-hs384 twice"),
     (cp.PREFERRED_WRAP_SUITE, "p384-v9", "must name a wrap level of the registry: p384-v1, p384-v2"),
     (cp.MIN_WRAP_SUITE, "P384-V2", "must name a wrap level"),
+    (cp.REQUIRE_PQ_FOR_NEW_VAULTS, True, "no post-quantum wrap level is usable"),
     (cp.REWRAP, "on-unlock", "can only be off: this release has no re-wrap job"),
     (cp.REWRAP, "admin-run", "can only be off: this release has no re-wrap job"),
     (cp.REWRAP, "sometimes", "must be one of off, on-unlock, admin-run"),
@@ -215,9 +209,7 @@ def test_each_refusal_is_said_in_plain_words_and_stops_the_start_naming_the_env_
 
 ACCEPTED = [
     (cp.ALLOWED_SUITES, ALL_ALLOWED), (cp.ALLOWED_SUITES, ALL_ALLOWED.replace(",dv-jwt-hs384", "")),
-    (cp.MIN_WRAP_SUITE, "p384-v1"), (cp.REQUIRE_PQ_FOR_NEW_VAULTS, False),
-    (cp.REQUIRE_PQ_FOR_NEW_VAULTS, True), (cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3"),
-    (cp.REQUIRED_KEY_SUITES, "dv-key-p384"),
+    (cp.MIN_WRAP_SUITE, "p384-v1"), (cp.REQUIRE_PQ_FOR_NEW_VAULTS, False), (cp.REQUIRED_KEY_SUITES, "dv-key-p384"),
     (cp.ENVELOPE_KDF_COST, 600000), (cp.ENVELOPE_KDF_COST, 10_000_000), (cp.PQ_VAULT_OPT_IN, "admins-only"),
     (cp.PROFILE, "cnsa2"),
 ]
@@ -231,31 +223,19 @@ def test_a_value_the_policy_takes_starts(env, key, value):
     assert _crypto_problems() == []
 
 
-def test_a_build_with_no_usable_post_quantum_level_refuses_to_require_one(env, monkeypatch):
-    """The control is this build, which takes both values (ACCEPTED). A level is usable once every suite of it may be
-    written: with one of them reserved it is not."""
-    assert cp.pq_level_usable()
-    monkeypatch.setattr(cp, "REGISTRY", _registry_without_post_quantum())
-    assert not cp.pq_level_usable()
-    why = "no post-quantum wrap level is usable"
-    assert why in _refused(cp.REQUIRE_PQ_FOR_NEW_VAULTS, True)
-    assert _refused(cp.REQUIRE_PQ_FOR_NEW_VAULTS, False) == ""
-    env.crypto_require_pq_for_new_vaults = True
-    started = "CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS is not valid ("
-    assert [p for p in _crypto_problems() if p.startswith(started) and why in p]
-    monkeypatch.setattr(cp, "IN_EFFECT", True)
-    assert "holds dv-wrap-direct-mlkem1024-p384-v3, which is reserved" in _refused(
-        cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3")
-
-
 # Values valid on their own that do not match this build's registry: said at the start, refused only once the policy
 # is in effect (a later release's registry must not stop an upgrade over a setting that changes nothing).
 MISMATCHED = [
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-p384-aeskw-v1",
      "dv-wrap-direct-p384-aeskw-v1 is legacy-read-only"),
-    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-key-pure-mlkem1024", "dv-key-pure-mlkem1024 is reserved"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-mlkem1024-p384-v3",
+     "dv-wrap-direct-mlkem1024-p384-v3 is a wrap this release reads and does not write"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-key-mlkem1024-p384-cg",
+     "dv-key-mlkem1024-p384-cg is a key type this release does not make"),
     (cp.ALLOWED_SUITES, ALL_ALLOWED.replace("dv-jwt-hs256,", ""), "leaves out dv-jwt-hs256"),
     (cp.PREFERRED_WRAP_SUITE, "p384-v1", "holds dv-wrap-direct-default-label, which is legacy-read-only"),
+    (cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3",
+     "holds dv-wrap-direct-mlkem1024-p384-v3, which is a wrap this release reads and does not write"),
     (cp.ENVELOPE_KDF_COST, 599999, "must be at least 600000, the registry's floor"),
 ]
 
@@ -326,6 +306,19 @@ def test_with_the_registry_set_aside_the_contract_judges_nothing_and_raises_noth
     assert cp._contract(env) == []
 
 
+def test_what_the_web_app_only_reads_is_offered_to_no_writer_until_a_build_writes_it(env, monkeypatch):
+    """The registry lists the hybrid wraps as allowed since the web app reads them. A switch that asked for them
+    would be saved, shown as on, and change nothing: one constant beside the writer decides, for every rule."""
+    level, name = "mlkem1024-p384-v3", "dv-wrap-direct-mlkem1024-p384-v3"
+    rules = (cp.pq_level_usable, lambda: name in cp.default_allowed(),
+             lambda: cp.preferred_level_mismatch(level) is None,
+             lambda: cp.allowed_mismatch(list(dict.fromkeys([*cp.default_allowed(), name]))) is None,
+             lambda: cp.require_pq_problem(True) is None, lambda: cp.require_pq_unavailable() is None)
+    assert [rule() for rule in rules] == [False] * 6
+    monkeypatch.setattr(cp, "WRAP_V3_WRITER", True)
+    assert [rule() for rule in rules] == [True] * 6
+
+
 def test_the_post_quantum_switch_waits_for_both_the_envelope_writer_and_signed_key_bundles(env, monkeypatch):
     for writer, bundles in ((True, False), (False, True)):
         monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", writer)
@@ -341,8 +334,12 @@ def test_the_post_quantum_switch_waits_for_both_the_envelope_writer_and_signed_k
 def test_a_suite_and_a_wrap_level_added_to_the_registry_are_taken_with_no_change_to_the_policy(env, monkeypatch):
     source = (ROOT / "app" / "core" / "crypto_policy.py").read_bytes()
     monkeypatch.setattr(cp, "REGISTRY", _dummy_registry())
-    # The new suites are allowed by default, and by name.
-    assert {DUMMY_WRAP["name"], DUMMY_KEY["name"]} <= set(cp.default_allowed())
+    # A build that does not write them offers neither, whatever the registry lets it read.
+    assert not {DUMMY_WRAP["name"], DUMMY_KEY["name"]} & set(cp.default_allowed())
+    assert not cp.pq_level_usable()
+    monkeypatch.setattr(cp, "WRAP_V3_WRITER", True)
+    # One that writes the wraps allows the new one by default, and by name.
+    assert DUMMY_WRAP["name"] in cp.default_allowed() and DUMMY_KEY["name"] not in cp.default_allowed()
     assert _refused(cp.ALLOWED_SUITES, ",".join(cp.default_allowed())) == ""
     # The new level ranks above the levels before it, and writers may choose it: every suite of it is allowed.
     assert cp.wrap_levels()[-1] == "dummy-v9"
@@ -365,7 +362,7 @@ def test_a_suite_and_a_wrap_level_added_to_the_registry_are_taken_with_no_change
     assert "needs the version-2 private-key envelope" in _refused(cp.REQUIRED_KEY_SUITES, both)
     assert "leaves out dv-key-p384" in cp.key_suites_mismatch([DUMMY_KEY["name"]])
     monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", True)
-    assert _refused(cp.REQUIRED_KEY_SUITES, both) == ""
+    assert _refused(cp.REQUIRED_KEY_SUITES, both) == "" and DUMMY_KEY["name"] in cp.default_allowed()
     assert (ROOT / "app" / "core" / "crypto_policy.py").read_bytes() == source
 
 

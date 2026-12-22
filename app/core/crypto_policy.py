@@ -10,8 +10,8 @@ through the registry's floor (SettingSpec.floor), so the panel may only raise th
 there. The rest only .env sets: the registry's floor and ceiling rank only numbers and switches, and a suite list, a
 wrap level or a choice has no rank there.
 
-    CRYPTO_ALLOWED_SUITES              the suites the vault may write: ``default`` (every preferred and allowed suite
-                                       of the registry), or a comma list of suite names.
+    CRYPTO_ALLOWED_SUITES              the suites the vault may write: ``default`` (every suite of the registry this
+                                       release may write), or a comma list of suite names.
     CRYPTO_PREFERRED_WRAP_SUITE        the wrap level writers choose, a name in the registry's ordered list of wrap
                                        levels (``wrap_order``). Default p384-v2, the version-2 P-384 wraps.
     CRYPTO_MIN_WRAP_SUITE              the lowest wrap level a new wrap may be written at, a name in the same list,
@@ -50,6 +50,8 @@ REGISTRY = crypto_suites.REGISTRY
 # What this build can write beyond what the registry says. A release that ships one turns it on here, in the same
 # change that ships it.
 ENVELOPE_V2_WRITER = False
+# The wraps of a post-quantum level: the web app reads them, and nothing in this release makes a vault use them.
+WRAP_V3_WRITER = False
 SIGNED_KEY_BUNDLES = False
 
 # Whether anything reads these settings to choose what to write. Not in this release.
@@ -105,9 +107,22 @@ def _suites(kind: Optional[str] = None):
     return tuple(s for s in suites if kind is None or s.kind == kind)
 
 
+def _not_written(suite) -> Optional[str]:
+    """Why no writer of this build may choose ``suite``, or None. The registry's status says what may be read and
+    written by some build; whether this one writes it, the constants above say. Every rule on writing asks here."""
+    if suite.status not in WRITABLE:
+        return f"is {suite.status}, and only a preferred or allowed suite may be written"
+    if suite.kind == KEY_KIND and suite.status != "preferred" and not ENVELOPE_V2_WRITER:
+        return "is a key type this release does not make"
+    if not WRAP_V3_WRITER and any(suite.name in level.suites for level in _registry().wrap_order
+                                  if level.post_quantum):
+        return "is a wrap this release reads and does not write"
+    return None
+
+
 def default_allowed() -> Tuple[str, ...]:
-    """What ``default`` allows: every preferred and allowed suite of the registry, in its order."""
-    return tuple(s.name for s in _suites() if s.status in WRITABLE)
+    """What ``default`` allows: every suite of the registry this build may write, in its order."""
+    return tuple(s.name for s in _suites() if _not_written(s) is None)
 
 
 def default_key_suites() -> Tuple[str, ...]:
@@ -130,9 +145,9 @@ def wrap_levels() -> Tuple[str, ...]:
 
 
 def pq_level_usable() -> bool:
-    """Whether a post-quantum wrap level could be written: every suite of it preferred or allowed."""
+    """Whether a post-quantum wrap level could be written: every suite of it, by this build."""
     reg = _registry()
-    return any(level.post_quantum and all(reg.by_name(n).status in WRITABLE for n in level.suites)
+    return any(level.post_quantum and all(_not_written(reg.by_name(n)) is None for n in level.suites)
                for level in reg.wrap_order)
 
 
@@ -196,10 +211,9 @@ def allowed_mismatch(value) -> Optional[str]:
     for name in _named(value):
         if name not in known:
             continue
-        status = reg.by_name(name).status
-        if status not in WRITABLE:
-            return (f"{ALLOWED_SUITES}: {name} is {status}, and only a preferred or allowed suite may be "
-                    "written")
+        why = _not_written(reg.by_name(name))
+        if why is not None:
+            return f"{ALLOWED_SUITES}: {name} {why}"
     for s in reg.suites:
         if s.status == "preferred" and s.name not in _named(value):
             return (f"{ALLOWED_SUITES} leaves out {s.name}, which this build writes for {s.kind}: a writer "
@@ -227,10 +241,9 @@ def preferred_level_mismatch(value) -> Optional[str]:
         return None
     reg = _registry()
     for name in reg.wrap_level(value).suites:
-        status = reg.by_name(name).status
-        if status not in WRITABLE:
-            return (f"{PREFERRED_WRAP_SUITE}: the level {value} holds {name}, which is {status}, and a writer "
-                    "writes only a preferred or allowed suite")
+        why = _not_written(reg.by_name(name))
+        if why is not None:
+            return f"{PREFERRED_WRAP_SUITE}: the level {value} holds {name}, which {why}"
     return None
 
 
@@ -323,7 +336,7 @@ _LATER = "Recorded and reported only in this release: it takes effect with the p
 _RAISE = "The .env value is the least this can be: here it may only be raised."
 
 _spec(ALLOWED_SUITES, "list", [DEFAULT], "Suites the vault may write", validate=allowed_problem,
-      help=f"{DEFAULT}: every preferred and allowed suite of the registry. {_LATER}")
+      help=f"{DEFAULT}: every suite of the registry this release may write. {_LATER}")
 _spec(PREFERRED_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Wrap level new wraps use",
       validate=preferred_level_problem, help=_LATER)
 _spec(MIN_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Lowest wrap level for a new wrap", validate=min_level_problem,

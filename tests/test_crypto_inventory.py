@@ -31,7 +31,6 @@ from app.core import crypto_stores as st  # noqa: E402
 from app.core import crypto_suites as cs  # noqa: E402
 from app.core import host_operator  # noqa: E402
 from app.core.crypto_providers import PycaKdf, ProviderSet  # noqa: E402
-from test_crypto_policy import _registry_without_post_quantum  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -212,6 +211,19 @@ def test_per_kind_every_suite_is_listed_and_counted_over_its_stores(database):
             assert x["count"] == want and x["status"] == REG.by_name(x["suite"]).status, x
         single = [s for s in st.STORES if s.kinds == (kind,)]
         assert entry["unknown"] == sum(seeds.expected[(s.table, s.column)].get(inv.UNKNOWN, 0) for s in single)
+
+
+def _registry_without_post_quantum():
+    """The shipped registry as it was before a build read the hybrid key type: its suites reserved, with nothing in
+    them to act on."""
+    data = json.loads((ROOT / "docs" / "crypto-suites.json").read_text(encoding="utf-8"))
+    level = next(one for one in data["wrap_order"] if one["name"] == "mlkem1024-p384-v3")
+    for suite in data["suites"]:
+        if suite["name"] in level["suites"]:
+            suite["status"] = "reserved"
+            for field in ("body", "params", "source"):
+                suite.pop(field, None)
+    return cs.parse_registry(data)
 
 
 def test_every_version_3_wrap_is_listed_and_none_is_counted_where_only_version_2_wraps_are_stored(database):

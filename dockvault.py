@@ -1679,14 +1679,14 @@ CRYPTO_ENV_KEYS = (
 # The values of the crypto policy's switches this release starts with: any other refuses to start. The suite names,
 # the wrap levels and the work factor the vault checks against its suite registry (docs/crypto-suites.json) itself.
 CRYPTO_STATUS_CHOICES = {
-    "CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS": ("true", "false"),
+    "CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS": ("false",),
     "CRYPTO_REWRAP": ("off",),
     "CRYPTO_PQ_EXPERIMENTAL": ("off",),
     "CRYPTO_PQ_VAULT_OPT_IN": ("owners-and-admins", "admins-only"),
     "CRYPTO_PROFILE": ("default", "cnsa2"),
 }
-# What a true or false value may be written as in .env (the vault reads it so, in any case).
-_CRYPTO_BOOL = ("true", "1", "yes", "on", "t", "y", "false", "0", "no", "off", "f", "n")
+# What a switch read as false may be written as in .env (the vault reads a true or false value so, in any case).
+_CRYPTO_FALSE = ("false", "0", "no", "off", "f", "n")
 
 
 def crypto_policy_status_lines(env):
@@ -1702,7 +1702,7 @@ def crypto_policy_status_lines(env):
         choices = CRYPTO_STATUS_CHOICES.get(name)
         if choices is None:
             continue
-        taken = value.lower() in _CRYPTO_BOOL if choices == ("true", "false") else value in choices
+        taken = value.lower() in _CRYPTO_FALSE if choices == ("false",) else value in choices
         if not taken:
             lines.append(("%s=%s in .env is not a value this release takes (%s): the vault refuses to start with "
                           "it." % (name, server_text(value), ", ".join(choices)), "red"))

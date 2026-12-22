@@ -254,7 +254,8 @@ registered with the settings registry at level advanced. An administrator may ra
 keeps the panel from them, and a change asks for the fixed step-up `admin.crypto_policy.write` (the password
 every time, plus the second factor when one is enrolled). `.env` alone sets the others, whose values the
 registry's floor cannot rank. Each rule reads the registry: a suite list
-names suites of the registry that may be written (or `default`, every `preferred` and `allowed` suite),
+names suites of the registry that this release may write (or `default`, all of them: `preferred` and `allowed`
+ones, less those it only reads, such as the hybrid wraps),
 a wrap setting names a level of `wrap_order`, and the work factor is at least the `iterations` of the
 preferred `envelope-kdf` suite. A value that breaks a rule stops the start, naming the `.env` line, with one
 exception while nothing reads the policy: a value that is well formed but only stops matching this build's registry
