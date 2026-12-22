@@ -387,9 +387,10 @@ KEPT = {
         "sftp_temp_credential_departments", "sso"),
     "the second factor, passkeys and what asks for them": (
         "mfa_mode", "mfa_allowed_methods", "mfa_required_user_ids", "mfa_required_group_ids",
-        "mfa_email_code_ttl_minutes", "mfa_email_ttl", "mfa_sftp_policy", "step_up_actions", "webauthn_mode",
-        "webauthn_sign_in", "webauthn_required_roles", "webauthn_enrollment_grace_days", "webauthn_require_uv",
-        "webauthn_allowed_algs", "webauthn_attestation", "webauthn_allowed_aaguids", "webauthn_device_bound_roles"),
+        "mfa_required_departments", "mfa_email_code_ttl_minutes", "mfa_email_ttl", "mfa_sftp_policy",
+        "step_up_actions", "webauthn_mode", "webauthn_sign_in", "webauthn_required_roles",
+        "webauthn_enrollment_grace_days", "webauthn_require_uv", "webauthn_allowed_algs", "webauthn_attestation",
+        "webauthn_allowed_aaguids", "webauthn_device_bound_roles"),
     "how many tries a guess gets": (
         "max_login_attempts", "rate_limit_login_window_seconds", "lockout_duration", "lockout_backstop_multiplier",
         "rate_limit_vault_attempts", "rate_limit_vault_attempts_admin", "rate_limit_vault_window_seconds",
