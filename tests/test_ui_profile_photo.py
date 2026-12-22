@@ -2,10 +2,12 @@
 
   * a person chooses a picture under "My photo", moves and enlarges it in its square, and saves: only a 256 by 256 PNG
     leaves the browser, of the part of the picture in the square, and their account menu shows it;
+  * a drag and the arrow keys move the picture the same way;
   * a photo with much detail is made to fit, and a file that is no picture is refused in words;
   * someone who sees their name in a chat sees the photo there, and only initials for a person without one;
-  * the administrator's switch, on Settings, Accounts & Access, hides it from everyone and shows it again;
-  * an administrator removes one from the Users page;
+  * the administrator's switch, on Settings, Accounts & Access, hides it from everyone and shows it again; while it is
+    off, the person and an administrator can still remove one;
+  * an administrator removes one from the Users page, their own among them;
   * a sign-out leaves none of it on the page.
 """
 import io
@@ -72,12 +74,18 @@ def _client(user):
     return c
 
 
-def _halves(wide=600, high=300, noise=False):
-    """A picture file, wider than high: its left half red, its right half blue; or fine noise all over."""
+def _halves(wide=600, high=300, noise=False, grain=0):
+    """A picture file, wider than high: its left half red, its right half blue; or fine noise all over; or a grey with
+    a grain of so many steps up and down."""
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     out = io.BytesIO()
-    if noise:
+    if grain:
+        import random
+        rnd = random.Random(11)
+        for _ in range(high):
+            out.write(b"\0" + bytes(128 + rnd.randint(-grain, grain) for _ in range(wide * 3)))
+    elif noise:
         import random
         rnd = random.Random(7)
         for _ in range(high):
@@ -104,14 +112,15 @@ def _choose(page: Page, modal, data, name="me.png"):
 
 
 def _pixels(page: Page, selector):
-    """The colours at the left and the right of the picture drawn in ``selector``, and its size."""
+    """The colours at the left, the right and just past the middle of the picture drawn in ``selector``, and its
+    size."""
     return page.evaluate("""async (sel) => {
         const img = document.querySelector(sel);
         await img.decode();
         const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
         const x = c.getContext('2d'); x.drawImage(img, 0, 0);
         const at = (px) => Array.from(x.getImageData(px, c.height / 2, 1, 1).data).slice(0, 3);
-        return { size: [c.width, c.height], left: at(8), right: at(c.width - 9) };
+        return { size: [c.width, c.height], left: at(8), right: at(c.width - 9), past: at(Math.round(c.width * 0.6)) };
     }""", selector)
 
 
@@ -133,9 +142,9 @@ def test_a_person_adds_moves_changes_and_removes_their_photo(page: Page, pair, e
     _choose(page, modal, _halves())
     square = modal.locator(".my-photo-square")
     expect(square).to_be_focused()
-    # The arrow keys move the square to the picture's right end, which is blue, and no further.
+    # The arrow keys move the picture to the left until its right end, which is blue, fills the square, and no further.
     for _ in range(40):
-        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowLeft")
     modal.get_by_role("button", name="Save").click()
     expect(modal.locator(".my-photo-said")).to_have_text("Your photo is saved.", timeout=15000)
     page.wait_for_function("() => window.__photosSent.length === 1", timeout=5000)
@@ -148,15 +157,22 @@ def test_a_person_adds_moves_changes_and_removes_their_photo(page: Page, pair, e
     got = _pixels(page, "#profile-avatar img.person-photo")
     assert got["size"] == [256, 256] and _blue(got["left"]) and _blue(got["right"]), got
 
-    # Another, left in the middle: half red, half blue.
+    # Another, dragged to the right: more of its red left half shows, past the middle, and its blue is still there.
     was = drawn.get_attribute("src")
     _choose(page, modal, _halves())
     expect(square).to_be_visible()
+    box = square.bounding_box()
+    x, y = box["x"] + box["width"] / 3, box["y"] + box["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + box["width"] * 0.3, y, steps=5)
+    page.mouse.up()
+    page.mouse.move(x, y, steps=3)          # let go: it moves no more
     modal.get_by_role("button", name="Save").click()
     expect(modal.locator(".my-photo-said")).to_have_text("Your photo is saved.", timeout=15000)
     expect(drawn).not_to_have_attribute("src", was, timeout=10000)
     got = _pixels(page, "#profile-avatar img.person-photo")
-    assert _red(got["left"]) and _blue(got["right"]), got
+    assert _red(got["left"]) and _red(got["past"]) and _blue(got["right"]), got
 
     modal.get_by_role("button", name="Remove").click()
     expect(modal.locator(".my-photo-said")).to_have_text("Your photo is removed.", timeout=15000)
@@ -167,16 +183,32 @@ def test_a_person_adds_moves_changes_and_removes_their_photo(page: Page, pair, e
 
 def test_a_photo_full_of_detail_is_made_to_fit_and_no_picture_is_refused(page: Page, pair):
     ada, _bob = pair
+    page.add_init_script("""(() => {
+        window.__photoTries = 0;
+        const real = HTMLCanvasElement.prototype.toBlob;
+        HTMLCanvasElement.prototype.toBlob = function () {
+            window.__photoTries += 1;
+            return real.apply(this, arguments);
+        };
+    })();""")
     _login(page, ada["_username"], ada["_password"])
     modal = _open_mine(page)
     _choose(page, modal, b"this is no picture", name="notes.txt")
-    expect(modal.locator(".my-photo-said")).to_contain_text("could not be read as a picture")
+    said = modal.locator(".my-photo-said")
+    expect(said).to_contain_text("could not be read as a picture")
+    # A fine grain: more than a photo may hold at its full colours, whatever the browser's encoder does, and less once
+    # they are rounded. It is saved, after more than one try.
+    _choose(page, modal, _halves(256, 256, grain=8))
+    expect(modal.locator(".my-photo-square")).to_be_visible()
+    modal.get_by_role("button", name="Save").click()
+    expect(said).to_have_text("Your photo is saved.", timeout=20000)
+    expect(page.locator("#profile-avatar img.person-photo")).to_have_count(1, timeout=10000)
+    assert page.evaluate("() => window.__photoTries") > 1
+    # Pure noise is the worst there is: it is made to fit, or refused by the page's own words, never by an error.
     _choose(page, modal, _halves(256, 256, noise=True))
     expect(modal.locator(".my-photo-square")).to_be_visible()
     modal.get_by_role("button", name="Save").click()
-    said = modal.locator(".my-photo-said")
     expect(said).not_to_be_empty(timeout=20000)
-    # Noise is the worst there is: it is made to fit, or refused by the page's own words, never by an error.
     assert said.inner_text() in ("Your photo is saved.",
                                  "This picture has too much detail for a photo. Choose another one."), said.inner_text()
 
@@ -187,15 +219,32 @@ def test_zoom_draws_a_smaller_part_of_the_picture(page: Page, pair, errors):
     modal = _open_mine(page)
     _choose(page, modal, _halves())
     expect(modal.locator(".my-photo-square")).to_be_visible()
-    # A little to the left of the middle: at first both colours show; from close by, red alone.
+    # The picture a little to the right: at first both colours show; from close by, red alone.
     for _ in range(4):
-        page.keyboard.press("ArrowLeft")
+        page.keyboard.press("ArrowRight")
     modal.locator("#my-photo-zoom").fill("5")
     modal.get_by_role("button", name="Save").click()
     expect(modal.locator(".my-photo-said")).to_have_text("Your photo is saved.", timeout=15000)
     expect(page.locator("#profile-avatar img.person-photo")).to_have_count(1, timeout=10000)
     got = _pixels(page, "#profile-avatar img.person-photo")
     assert _red(got["left"]) and _red(got["right"]), got
+    assert errors == []
+
+
+def test_the_dialog_fits_a_phone(page: Page, pair, errors):
+    ada, _bob = pair
+    page.set_viewport_size({"width": 375, "height": 700})
+    _login(page, ada["_username"], ada["_password"])
+    modal = _open_mine(page)
+    _choose(page, modal, _halves())
+    expect(modal.locator(".my-photo-square")).to_be_visible()
+    save = modal.get_by_role("button", name="Save")
+    expect(save).to_be_in_viewport(ratio=1)
+    assert page.evaluate("""() => { const c = document.querySelector('#my-photo-modal .modal-content');
+        return [document.documentElement.scrollWidth - window.innerWidth,
+                c.scrollWidth - c.clientWidth]; }""") == [0, 0]
+    save.click()
+    expect(modal.locator(".my-photo-said")).to_have_text("Your photo is saved.", timeout=15000)
     assert errors == []
 
 
@@ -239,28 +288,71 @@ def _switch(page: Page, admin_creds, on):
     confirm_with_the_password(page, admin_creds["username"], admin_creds["password"])
 
 
-def test_the_switch_on_accounts_and_access_hides_every_photo_and_shows_them_again(page: Page, pair, admin, admin_creds):
+def _find_on_users(page: Page, user):
+    """The person's row on the Users page, opened."""
+    page.click('.sidebar-item[data-section="users"]')
+    row = page.locator(f'#users-list .exp-row[data-id="{user["id"]}"]')
+    search = page.locator("#users-search")
+    if search.count():
+        search.fill(user["_username"])
+    expect(row).to_be_visible(timeout=15000)
+    row.locator(".exp-toggle").click()
+    return row
+
+
+def _press_remove_photo(page: Page, user):
+    page.locator(f'.remove-photo-btn[data-user-id="{user["id"]}"]').click()
+    expect(page.locator("#confirm-modal")).to_have_class(re.compile(r"\bactive\b"), timeout=10000)
+    page.click("#confirm-modal-confirm-btn")
+    expect(page.locator(f'.remove-photo-btn[data-user-id="{user["id"]}"]')).to_have_count(0, timeout=15000)
+
+
+def test_the_switch_on_accounts_and_access_hides_every_photo_and_shows_them_again(page: Page, pair, admin, admin_creds,
+                                                                                  browser, browser_context_args):
+    """Off, no page draws one, and what is stored can still be removed: by the person, and by an administrator, who may
+    have turned photos off because of one. On again, those left are back."""
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)
     version = send_photo(ada_c, picture(20, 200, 40)).json()["photo"]
+    assert send_photo(bob_c, picture(200, 20, 40)).status_code == 200
     address = f"/people/{ada['id']}/photo/{version}"
     assert bob_c.get(address).status_code == 200
     _login(page, admin_creds["username"], admin_creds["password"])
-    page.click('.sidebar-item[data-section="settings"]')
-    page.locator('#sidebar .sidebar-settings-item[data-tab="accounts"]').click()
+
+    def settings():
+        page.click('.sidebar-item[data-section="settings"]')
+        page.locator('#sidebar .sidebar-settings-item[data-tab="accounts"]').click()
 
     def answers(status):
         end = time.monotonic() + 30
         while not all(bob_c.get(address).status_code == status for _ in range(4)):
             assert time.monotonic() < end, f"the photo does not answer {status}"
             time.sleep(0.5)
+    other = browser.new_context(**browser_context_args)
     try:
+        settings()
         _switch(page, admin_creds, False)
         answers(404)
         assert send_photo(ada_c, picture(1, 2, 3)).status_code == 403
+        # The person's own page: no photo in the menu, and "My photo" offers the removal alone.
+        hers = other.new_page()
+        _login(hers, ada["_username"], ada["_password"])
+        modal = _open_mine(hers)
+        expect(modal.get_by_role("button", name="Remove")).to_be_visible()
+        expect(modal.get_by_role("button", name="Choose another")).to_have_count(0)
+        expect(modal).to_contain_text("turned profile photos off")
+        expect(hers.locator("img.person-photo")).to_have_count(0)
+        # An administrator finds who has one on the Users page, without seeing it, and removes it.
+        page.click("#sidebar-settings-back")          # the settings menu stands in the place of the sidebar's own
+        row = _find_on_users(page, bob)
+        expect(row.locator("img.person-photo")).to_have_count(0)
+        _press_remove_photo(page, bob)
+        assert bob_c.get("/account/photo").json()["photo"] is None
+        settings()
         _switch(page, admin_creds, True)
         answers(200)
     finally:
+        other.close()
         if admin.get("/account/photo").json()["enabled"] is not True:
             step = admin.post("/auth/second-factor/step-up", json={"action": "admin.people.write",
                                                                  "method": "password", "code": admin._credentials[1]})
@@ -273,16 +365,24 @@ def test_an_administrator_removes_a_photo_on_the_users_page(page: Page, pair, ad
     ada_c = _client(ada)
     assert send_photo(ada_c, picture(20, 200, 40)).status_code == 200
     _login(page, admin_creds["username"], admin_creds["password"])
-    page.click('.sidebar-item[data-section="users"]')
-    row = page.locator(f'#users-list .exp-row[data-id="{ada["id"]}"]')
-    search = page.locator("#users-search")
-    if search.count():
-        search.fill(ada["_username"])
+    row = _find_on_users(page, ada)
     expect(row.locator("img.person-photo")).to_have_count(1, timeout=15000)
-    row.locator(".exp-toggle").click()
-    page.locator(f'.remove-photo-btn[data-user-id="{ada["id"]}"]').click()
-    expect(page.locator("#confirm-modal")).to_have_class(re.compile(r"\bactive\b"), timeout=10000)
-    page.click("#confirm-modal-confirm-btn")
+    _press_remove_photo(page, ada)
     expect(row.locator("img.person-photo")).to_have_count(0, timeout=15000)
     assert ada_c.get("/account/photo").json()["photo"] is None
     assert errors == []
+
+
+def test_an_administrator_who_removes_their_own_there_sees_it_gone_from_the_menu(page: Page, admin, admin_creds,
+                                                                                 errors):
+    me = {"id": admin.get("/users/me").json()["id"], "_username": admin_creds["username"]}
+    assert send_photo(admin, picture(20, 200, 40)).status_code == 200
+    try:
+        _login(page, admin_creds["username"], admin_creds["password"])
+        expect(page.locator("#profile-avatar img.person-photo")).to_have_count(1, timeout=15000)
+        _find_on_users(page, me)
+        _press_remove_photo(page, me)
+        expect(page.locator("#profile-avatar img.person-photo")).to_have_count(0, timeout=10000)
+        assert errors == []
+    finally:
+        admin.delete("/account/photo")

@@ -241,23 +241,74 @@ def test_the_module_never_parses_markup_and_is_the_only_one_that_builds_a_photos
         assert bool(built) == (path.name == "profile-photo.js"), path.name
 
 
-# Every place that draws a person from an answer that may carry their photo, by the words that pass it on.
+@pytest.mark.parametrize("state,label,text,buttons", [
+    ("{ enabled: true, photo: null }", "Your initials: you have no photo", "Shown beside your name",
+     ["Choose a photo"]),
+    ("{ enabled: true, photo: V('c') }", "Your photo", "Shown beside your name", ["Remove", "Choose another"]),
+    ("{ enabled: false, photo: V('c') }", "Your initials: profile photos are turned off",
+     "Your administrator has turned profile photos off. Nobody sees yours. You can still remove it.", ["Remove"]),
+], ids=["none", "one", "one while photos are off"])
+def test_the_dialog_says_what_there_is_and_offers_what_can_be_done(state, label, text, buttons):
+    got = _node(f"""
+mine = {state};
+await P.sessionKnown({{}});
+await settle();
+asked.length = 0;
+P.openMine();
+await settle();
+const now = document.querySelector('.my-photo-now');
+out([now.getAttribute('aria-label'), document.querySelector('#my-photo-modal-body p').textContent,
+     document.querySelectorAll('.my-photo-actions button').map((b) => b.textContent), shown(now).length]);
+""")
+    assert got[0] == label and got[1].startswith(text) and got[2] == buttons
+    assert got[3] == (1 if state == "{ enabled: true, photo: V('c') }" else 0)
+
+
+def test_removed_while_photos_are_off_the_dialog_offers_nothing_more_and_keeps_the_keyboard():
+    got = _node("""
+mine = { enabled: false, photo: V('c') };
+await P.sessionKnown({});
+P.openMine();
+mine = { enabled: false, photo: null };
+let focused = null;
+document.querySelector('.my-photo-modal .modal-close').focus = () => { focused = 'Close'; };
+document.querySelector('.my-photo-remove').click();
+await settle();
+out([document.querySelector('.my-photo-now').getAttribute('aria-label'),
+     document.querySelector('#my-photo-modal-body p').textContent,
+     document.querySelectorAll('.my-photo-actions button').length, focused,
+     document.getElementById('my-photo-said').textContent, document.getElementById('my-photo-btn').hidden]);
+""")
+    assert got == ["Your initials: you have no photo", "Your administrator has turned profile photos off.", 0, "Close",
+                   "Your photo is removed.", True]
+
+
+def test_an_administrator_is_offered_the_removal_by_whether_there_is_a_photo_not_by_what_is_shown():
+    code = _code("app.js")
+    offer = re.search(r"\$\{currentUser\.role === 'admin' && ([\w.]+) \? `<button class=\"[^\"]*remove-photo-btn", code)
+    assert offer and offer.group(1) == "u.has_photo"
+
+
+# Every place that draws a person from an answer that may carry their photo, by the words that pass it on, and how many
+# times each stands there: one lost is not covered by its twin. The browser tests see the photo drawn in a chat, a call,
+# a group call, a room and the search.
+PERSON = "{ id: %s.id, username: %s.username, photo: %s.photo }"
+
+
 @pytest.mark.parametrize("script,words", [
-    ("chat.js", ["{ id: person.id, username: person.username, photo: person.photo }", "photo: photoIn(c, m.sender_id)",
-                 "{ id: p.id, username: p.username, photo: p.photo }"]),
-    ("calls.js", ["window.ProfilePhoto.onto(a, person)", "bigAvatar(peer,", "bigAvatar(call.peer,"]),
-    ("group_calls.js", ["window.ProfilePhoto.onto(avatar, memberOf(call.conversationId, userId))"]),
-    ("rooms.js", ["{ id: p.id, username: p.username, photo: p.photo }", "name.append(face(p)",
-                  "row.appendChild(face(p))", "row.append(radio, face(p)"]),
-    ("search.js", ["{ id: p.id, username: p.username, photo: p.photo }"]),
-    ("app.js", ["{ id: u.id, username: u.username, photo: u.photo }", "ProfilePhoto.sessionKnown(sessionAccess)",
-                "ProfilePhoto.reset()", "ProfilePhoto.redraw()"]),
-    ("people.js", ["window.ProfilePhoto.onto(avatar, p)", "data-person-photo"]),
+    ("chat.js", {PERSON % (("person",) * 3): 1, "photo: photoIn(c, m.sender_id)": 1, PERSON % (("p",) * 3): 1}),
+    ("calls.js", {"window.ProfilePhoto.onto(a, person)": 1, "bigAvatar(peer,": 1, "bigAvatar(call.peer,": 2}),
+    ("group_calls.js", {"window.ProfilePhoto.onto(avatar, memberOf(call.conversationId, userId))": 1}),
+    ("rooms.js", {PERSON % (("p",) * 3): 2, "name.append(face(p)": 1, "row.appendChild(face(p))": 1,
+                  "row.append(radio, face(p)": 1}),
+    ("search.js", {PERSON % (("p",) * 3): 2}),
+    ("app.js", {PERSON % (("u",) * 3): 2, "ProfilePhoto.sessionKnown(sessionAccess)": 2, "ProfilePhoto.reset()": 1,
+                "ProfilePhoto.redraw()": 1}),
+    ("people.js", {"window.ProfilePhoto.onto(avatar, p)": 1, "data-person-photo": 2}),
 ])
 def test_each_place_that_names_a_person_passes_their_photo_on(script, words):
     code = _code(script)
-    for w in words:
-        assert w in code, (script, w)
+    assert {w: code.count(w) for w in words} == words, script
 
 
 def test_a_notice_shows_no_photo():

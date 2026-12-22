@@ -26,6 +26,7 @@ from playwright.sync_api import Page, expect
 
 from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
+from test_api_profile_photo import picture, send_photo
 
 pytestmark = pytest.mark.ui
 
@@ -589,9 +590,10 @@ def chat_off(admin, people):
 
 def test_add_someone_from_this_vault_works_with_the_chat_off(page: Page, people, errors, chat_off):
     """With the chat off, "Add someone from this vault" asks the room's own lookup, worded by how people are found on
-    this vault, and adds the person picked."""
+    this vault, and adds the person picked, whose photo is beside their name there and in the room's list."""
     ada, ada_u = people("ada")
-    _bob, bob_u = people("bob")
+    bob, bob_u = people("bob")
+    assert send_photo(bob, picture(20, 200, 40)).status_code == 200
     room = _ok(ada.post("/rooms", json={"name": "Pier room"}))
     rid = room["id"]
     mode = _ok(ada.get(f"/rooms/{rid}/people"))["discovery"]
@@ -608,14 +610,19 @@ def test_add_someone_from_this_vault_works_with_the_chat_off(page: Page, people,
     page.click("#confirm-modal-confirm-btn")
     pick = page.locator(".rooms-modal", has_text="Add to the room")
     expect(pick).to_be_visible()
-    pick.locator(".rooms-pick-row", has_text=bob_u["_username"]).locator("input").check()
+    found = pick.locator(".rooms-pick-row", has_text=bob_u["_username"])
+    expect(found.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    found.locator("input").check()
     with page.expect_response(lambda r: r.request.method == "POST"
                               and urlparse(r.url).path.endswith(f"/rooms/{rid}/members")) as added:
         pick.get_by_role("button", name="Add").click()
     assert added.value.status == 200
     assert added.value.request.post_data_json == {"username": bob_u["_username"], "role": "member"}
     page.locator(".rooms-tabs .tab-btn", has_text="People").click()
-    expect(page.locator(".rooms-people tr", has_text=bob_u["_username"])).to_be_visible()
+    listed = page.locator(".rooms-people tr", has_text=bob_u["_username"])
+    expect(listed).to_be_visible()
+    expect(listed.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    expect(page.locator(".rooms-people img.person-photo")).to_have_count(1)               # ada has none
     assert errors == []
 
 

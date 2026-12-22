@@ -29,6 +29,7 @@ from playwright.sync_api import Page, expect
 
 from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, personal, unique
+from test_api_profile_photo import picture, send_photo
 
 pytestmark = pytest.mark.ui
 
@@ -147,8 +148,9 @@ def _active_text(page: Page) -> str:
 def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     word = _word()
     ada, ada_u = people("ada")
-    _, one = people(word + "a")
+    one_c, one = people(word + "a")
     _, two = people(word + "b")
+    assert send_photo(one_c, picture(20, 200, 40)).status_code == 200
     page.set_viewport_size({"width": 1440, "height": 900})
     _login(page, ada_u["_username"], ada_u["_password"])
     box = page.locator(BOX)
@@ -196,6 +198,10 @@ def test_the_keyboard_the_card_and_message(page: Page, people, errors):
     box.fill(word)
     people_found = page.locator(f'{RESULTS} .topsearch-item[data-kind="person"]')
     expect(people_found).to_have_count(2, timeout=10000)
+    # The one who has a photo is shown with it, the other with initials.
+    with_photo = page.locator(f"{RESULTS} .topsearch-item", has=page.locator("img.person-photo"))
+    expect(with_photo).to_have_count(1, timeout=10000)
+    expect(with_photo).to_contain_text(one["_username"])
     # A press on a heading of the list keeps the cursor in the box, and the list open.
     page.locator(f"{RESULTS} .topsearch-group-title").first.click()
     assert _focused_is_box(page)

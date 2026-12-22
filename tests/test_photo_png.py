@@ -194,9 +194,8 @@ def test_anything_after_the_end_is_refused(tail, reason):
     assert _refused(_png(tail=tail)) == reason
 
 
-def test_a_page_hidden_in_the_pixels_does_not_survive_as_text():
-    """Text placed in the rows so that the compressed bytes spell it (stored, not packed): the rows are packed again,
-    so the bytes kept are the vault's own."""
+def test_the_rows_are_packed_anew_and_the_senders_own_compressed_bytes_are_not_kept():
+    """Text placed in the rows so that the compressed bytes spell it (stored, not packed): the rows are packed again."""
     text = b"<script>alert(document.domain)</script>"
     rows = bytearray(_rows(shade=lambda x, y: (0, 0, 0, 255)))
     rows[1:1 + len(text)] = text
@@ -206,6 +205,22 @@ def test_a_page_hidden_in_the_pixels_does_not_survive_as_text():
     assert len(raw) < pp.MAX_UPLOAD_BYTES
     out = pp.rewrite(raw)
     assert out[41:] != raw[41:] and _open(out)[1] == bytes(rows)
+
+
+def test_pixels_can_still_spell_anything_so_the_answers_headers_are_what_protects():
+    """Pixels that do not compress are stored as they are, text and all. No writer of a lossless picture can prevent
+    it: a photo is read as nothing but a picture because its answer says so (PICTURE_HEADERS)."""
+    import random
+    text = b"<script>alert(document.domain)</script>"
+    rows = bytearray(_rows(shade=lambda x, y: (0, 0, 0, 255)))
+    row = len(rows) // pp.SIZE
+    noise = random.Random(3)
+    for y in range(96 * 1024 // row):
+        rows[y * row + 1:(y + 1) * row] = noise.randbytes(row - 1)
+    at = 7 * row + 40
+    rows[at:at + len(text)] = text
+    out = pp.rewrite(_png(rows=bytes(rows)))
+    assert text in out and _open(out)[1] == bytes(rows)
 
 
 @pytest.mark.parametrize("at", [16, 60, -20])

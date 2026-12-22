@@ -23,6 +23,7 @@ from playwright.sync_api import Page, expect
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
+from test_api_profile_photo import picture, send_photo
 
 pytestmark = pytest.mark.ui
 
@@ -136,6 +137,7 @@ def test_three_people_call_reload_and_leave(browsers, trio):
     assert r.status_code in (200, 201), r.text
     direct = c.post("/chat/conversations", json={"people": [bob["id"]]})
     assert direct.status_code in (200, 201), direct.text
+    assert send_photo(c, picture(20, 200, 40)).status_code == 200
 
     errors = []
     a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
@@ -158,6 +160,11 @@ def test_three_people_call_reload_and_leave(browsers, trio):
     for p in (a, b, d):
         _sound_flows(p)
     expect(a.locator(".group-call-tile")).to_have_count(3)
+    # ada's tile shows her photo to the others, and nobody else has one.
+    for p in (b, d):
+        tile = p.locator(f".group-call-tile[data-user='{ada['id']}'] .group-call-avatar")
+        expect(tile.locator("img.person-photo")).to_have_count(1, timeout=10000)
+        expect(p.locator(".group-call-tile img.person-photo")).to_have_count(1)
 
     # bob mutes: the others' tiles show it.
     b.locator(".group-call-stage").get_by_role("button", name="Mute", exact=True).click()

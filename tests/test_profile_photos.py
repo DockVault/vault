@@ -571,6 +571,21 @@ def test_the_administrators_list_shows_who_has_one(town, switch):
         status, users = _json("GET", "/users")
     assert status == 200
     assert {u["username"]: u["photo"] for u in users if u["photo"]} == {"bob": version}
+    assert [u["username"] for u in users if u["has_photo"]] == ["bob"]
+
+
+def test_the_administrators_list_says_who_has_one_while_photos_are_off_and_gives_no_version(town, switch):
+    """An administrator turns photos off to hide one, then removes it: the list must still say whose there is."""
+    w = town
+    root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")
+    version = _photo(w, w.bob)
+    switch(False)
+    with _as(w, root):
+        status, _headers, body = _send("GET", "/users")
+    users = json.loads(body)
+    assert status == 200 and len(users) > 1
+    assert {u["username"] for u in users if u["has_photo"]} == {"bob"}
+    assert all(u["photo"] is None for u in users) and version.encode() not in body
 
 
 # --------------------------------------------------------------------------- where a version may come from
@@ -599,6 +614,7 @@ def test_the_lists_that_give_out_a_photo_are_these_and_each_names_its_people():
     """A new place joins this list only with rows that name their person to that viewer. Not here, and never to be:
     a notice sent through a push service (app/core/push_notices.py), what a compliance case shows, a vault's members
     where a name may be withheld, the audit log and its search."""
+    assert _using("holders") == {("app/api/api_server.py", "list_users")}, "who has one, without a version"
     assert _using("add_to", "versions_for", "own", "picture") == {
         ("app/core/chat.py", "search_people"), ("app/core/chat.py", "conversation_dict"),
         ("app/core/chat.py", "list_for"), ("app/core/rooms.py", "members"), ("app/core/rooms.py", "people_to_add"),

@@ -30,6 +30,7 @@ from conftest import ApiClient, BASE_URL, unique
 from _chat_settings_live import put_chat_setting
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import _wait_call_setting
+from test_api_profile_photo import picture, send_photo
 
 pytestmark = pytest.mark.ui
 
@@ -183,6 +184,9 @@ def _conversation(bob, ada):
 def test_an_audio_call_connects_both_ways_shrinks_and_hangs_up(media_browser, pair):
     ada, bob = pair
     _conversation(bob, ada)
+    ada_c = ApiClient(BASE_URL)
+    ada_c.login(ada["_username"], ada["_password"])
+    assert send_photo(ada_c, picture(20, 200, 40)).status_code == 200
     errors = []
     a = _page(media_browser, ada, errors)
     b = _page(media_browser, bob, errors)
@@ -192,9 +196,10 @@ def test_an_audio_call_connects_both_ways_shrinks_and_hangs_up(media_browser, pa
     expect(a.locator(".call-stage")).to_be_visible()
     expect(a.locator("#call-status")).to_have_text("Calling…", timeout=10000)
 
-    # bob, on his dashboard, is rung: the card in the corner, with who calls.
+    # bob, on his dashboard, is rung: the card in the corner, with who calls, their photo with the name.
     card = b.locator(".call-incoming")
     expect(card).to_be_visible(timeout=10000)
+    expect(card.locator(".call-avatar img.person-photo")).to_have_count(1, timeout=10000)
     expect(card).to_contain_text(ada["_username"])
     expect(card).to_contain_text("Incoming call")
     card.get_by_role("button", name="Accept", exact=True).click()
@@ -206,6 +211,9 @@ def test_an_audio_call_connects_both_ways_shrinks_and_hangs_up(media_browser, pa
     _wait_flowing(b, "audio")
     expect(a.locator("#call-status")).to_have_text(re.compile(r"^\d+:\d\d$"), timeout=5000)
     expect(b.locator(".call-top-name")).to_have_text(ada["_username"])
+    expect(b.locator("#call-peer-avatar img.person-photo")).to_have_count(1, timeout=10000)
+    expect(a.locator("#call-peer-avatar")).to_be_visible()
+    expect(a.locator("#call-peer-avatar img.person-photo")).to_have_count(0)            # bob has none
     expect(b.locator(".call-top-secure")).to_contain_text("Encrypted")
 
     # Muting shows on the other side (the browsers' own channel, not the server).
@@ -312,7 +320,9 @@ def test_a_person_who_signs_in_while_rung_sees_the_call(media_browser, pair):
     _connected(b)
     a.locator(".call-stage").get_by_role("button", name="Leave").click()
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
-    assert errors == [], errors
+    # A setup message still on its way as the call ended is refused (409), and the browser notes it.
+    refused = "Failed to load resource: the server responded with a status of 409"
+    assert [e for e in errors if refused not in e] == [], errors
 
 
 def _live(page: Page, kind: str) -> int:

@@ -8921,6 +8921,8 @@ async function removeUserPhoto(userId, btn) {
     try {
         await apiRequest('/users/' + encodeURIComponent(userId) + '/photo', { method: 'DELETE' });
         showSuccess('Photo removed.');
+        // One's own is in the account menu too, which asks again.
+        if (window.ProfilePhoto && String(userId) === String(currentUser.id)) ProfilePhoto.sessionKnown(sessionAccess);
         await loadUsers();
     } catch (e) {
         showError('Could not remove the photo: ' + (e.message || ''));
@@ -9373,7 +9375,7 @@ function renderUserDetail(u) {
                 ${currentUser.role === 'admin' && u.email_confirm_wanted && u.username !== currentUser.username ? `<button class="btn btn-sm btn-secondary confirm-email-btn" data-user-id="${u.id}">${iconSvg('check', 'icon-sm')} Confirm address</button>` : ''}
                 ${currentUser.role === 'admin' && u.role !== 'admin' ? `<button class="btn btn-sm btn-secondary manage-perms-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('shield', 'icon-sm')} Permissions</button>` : ''}
                 ${currentUser.role === 'admin' && u.username !== currentUser.username ? `<button class="btn btn-sm btn-warning terminate-user-sessions-btn" data-user-id="${u.id}">${iconSvg('alert-triangle', 'icon-sm')} Terminate Sessions</button>` : ''}
-                ${currentUser.role === 'admin' && u.photo ? `<button class="btn btn-sm btn-secondary remove-photo-btn" data-user-id="${u.id}">${iconSvg('image', 'icon-sm')} Remove photo</button>` : ''}
+                ${currentUser.role === 'admin' && u.has_photo ? `<button class="btn btn-sm btn-secondary remove-photo-btn" data-user-id="${u.id}">${iconSvg('image', 'icon-sm')} Remove photo</button>` : ''}
                 ${u.username !== currentUser.username ? `<button class="btn btn-sm btn-danger delete-user-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('trash', 'icon-sm')} Delete</button>` : ''}
             </div>
         </div>`;

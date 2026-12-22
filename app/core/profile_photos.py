@@ -55,6 +55,16 @@ def versions_for(db, ids: Iterable) -> dict:
             db.query(PersonPhoto.user_id, PersonPhoto.version).filter(PersonPhoto.user_id.in_(_uuids(wanted))).all()}
 
 
+def holders(db, ids: Iterable) -> set:
+    """The ids among ``ids`` whose person has a photo, whether or not photos are turned on: for the administrator, who
+    may remove one while they are off. Never a version, so nothing here opens a photo."""
+    wanted = {i for i in ids if i is not None}
+    if not wanted:
+        return set()
+    from app.core.models import PersonPhoto
+    return {str(uid) for uid, in db.query(PersonPhoto.user_id).filter(PersonPhoto.user_id.in_(_uuids(wanted))).all()}
+
+
 def _uuids(ids) -> list:
     import uuid
     return [i if isinstance(i, uuid.UUID) else uuid.UUID(str(i)) for i in ids]

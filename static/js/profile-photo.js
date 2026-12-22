@@ -193,7 +193,7 @@
     const MODAL = 'my-photo-modal';
     const VIEW = 256;                     // the square on the page, in its own pixels
     const MOST_ZOOM = 5;
-    const STEP = 0.04;                    // an arrow key moves the square by this much of itself
+    const STEP = 0.04;                    // an arrow key moves the picture by this much of the square
     const LARGEST_FILE = 60 * 1024 * 1024;
     const NOT_READ = 'This file could not be read as a picture. Choose a photo, such as a JPEG or a PNG.';
     const TOO_LARGE = 'This file is too large for a photo. Choose one under 60 MB.';
@@ -349,12 +349,14 @@
                 onto(shown, on ? { id: user.id, photo: mine.photo } : null);
             }
             shown.setAttribute('role', 'img');
-            shown.setAttribute('aria-label', has && on ? 'Your photo' : 'Your initials: you have no photo');
+            shown.setAttribute('aria-label', !has ? 'Your initials: you have no photo'
+                : on ? 'Your photo' : 'Your initials: profile photos are turned off');
             nodes.push(shown);
             nodes.push(el('p', 'text-secondary text-sm', on
                 ? 'Shown beside your name to the people who may see your name here: in chats, calls, rooms and the '
                     + 'people search. An administrator can remove it.'
-                : 'Your administrator has turned profile photos off. Nobody sees yours. You can still remove it.'));
+                : 'Your administrator has turned profile photos off.'
+                    + (has ? ' Nobody sees yours. You can still remove it.' : '')));
             if (has) actions.append(button('btn btn-secondary my-photo-remove', 'Remove', remove));
             if (on) {
                 actions.append(button('btn btn-primary my-photo-choose', has ? 'Choose another' : 'Choose a photo',
@@ -399,7 +401,8 @@
         ['pointerup', 'pointercancel'].forEach((kind) => canvas.addEventListener(kind, () => { from = null; }));
         canvas.addEventListener('keydown', (e) => {
             const by = {
-                ArrowLeft: [-STEP, 0], ArrowRight: [STEP, 0], ArrowUp: [0, -STEP], ArrowDown: [0, STEP],
+                // As a drag does: the picture goes the way of the arrow, so the square goes the other way over it.
+                ArrowLeft: [STEP, 0], ArrowRight: [-STEP, 0], ArrowUp: [0, STEP], ArrowDown: [0, -STEP],
             }[e.key];
             if (!by) return;
             e.preventDefault();
@@ -453,8 +456,10 @@
             showMine(state);
             render();
             say(done);
-            // The button pressed is gone with the picture: the keyboard goes on from the dialog's first one.
-            const next = document.querySelector('.my-photo-actions button');
+            // The button pressed is gone with the picture: the keyboard goes on from the dialog's first one, or from
+            // Close when photos are off and none is left.
+            const next = document.querySelector('.my-photo-actions button')
+                || document.querySelector('.my-photo-modal .modal-close');
             if (next) next.focus();
         } catch (e) {
             if (asked !== turn) return;

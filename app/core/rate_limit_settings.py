@@ -256,9 +256,10 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "rate_limit_api_poll", "rate_limit_api_poll", 1, API_RATE_LIMIT_MAX_REQUESTS, "requests",
         "api",
         "API poll requests",
-        "Timer-polled read endpoints (security events, notifications, audit, monitor). Kept lenient "
-        "so normal polling never trips the shared default bucket.",
-        "Triggers only if a client polls these read endpoints far above the normal rate.",
+        "Reads the page repeats on a timer (security events, notifications, audit, monitor), and people's "
+        "profile photos, one request for each person shown the first time. Kept lenient so normal use never "
+        "trips the shared default bucket.",
+        "Triggers if a client makes these reads far above the normal rate.",
     ),
     RateLimitSpec(
         "rate_limit_api_poll_window", "rate_limit_api_poll_window", 1,

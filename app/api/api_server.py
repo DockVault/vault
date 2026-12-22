@@ -1427,6 +1427,8 @@ class UserResponse(BaseModel):
     groups: List[GroupBrief] = []
     # The version of the person's photo, or None (app/core/profile_photos.py). Filled in by the admin users list.
     photo: Optional[str] = None
+    # Whether the person has one, also while photos are turned off: what "Remove photo" is offered by. Filled in there.
+    has_photo: bool = False
     # Whether the account has an active second factor (TOTP) enrolled. Not an ORM column — the
     # admin users list fills it in from a batched enrollment query; elsewhere it stays False.
     second_factor_enabled: bool = False
@@ -12901,11 +12903,13 @@ async def list_users(
     from app.core import sso_only
     password_notes = sso_only.password_set_notes(db, users)
     photos = profile_photos.versions_for(db, user_ids)
+    have_photos = profile_photos.holders(db, user_ids)
     result = []
     for user in users:
         item = UserResponse.model_validate(user)
         item.password_set_note = password_notes.get(user.id)
         item.photo = photos.get(str(user.id))
+        item.has_photo = str(user.id) in have_photos
         standing = freshness.get(str(user.id))
         if standing is not None:
             # Whether the account's password and passkeys are held to the provider shown too: asked of a lapsed

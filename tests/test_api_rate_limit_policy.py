@@ -36,6 +36,11 @@ pytestmark = pytest.mark.unit
         ("GET", "/notifications/unread-count", "poll"),
         ("GET", "/api/security/metrics", "poll"),
         ("GET", "/audit/events", "poll"),
+        # A person's profile photo, one request for each person shown; never a change of one.
+        ("GET", "/people/p/photo/v", "poll"),
+        ("DELETE", "/people/p/photo/v", "default"),
+        ("GET", "/people/p/photo", "default"),
+        ("PUT", "/account/photo", "default"),
         ("GET", "/vaults/v/files", "default"),
         ("DELETE", "/vaults/v/uploads/s", "default"),
         ("GET", "/api/dashboard/stats", "default"),

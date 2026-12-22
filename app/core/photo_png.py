@@ -1,10 +1,14 @@
 """The PNG of a profile photo: checked strictly, then written anew, with nothing but Python's own ``zlib``.
 
 A person's browser crops a picture to a square and sends it as one small PNG (static/js/profile-photo.js). What the
-vault then hands to everyone who may see that person must be a picture and nothing else, whatever was sent, so
+vault then hands to everyone who may see that person must be a well-formed picture, whatever was sent, so
 ``rewrite()`` takes only the one shape the browser produces and writes a fresh file from its pixel rows. Of the file
 sent, only those rows are kept: a comment, a colour profile, a location, or anything hidden between the pieces of the
 file never reaches the vault's storage or another person's browser.
+
+The pixels stay the sender's, and pixels can spell anything: a picture made for it still holds a text, or an archive,
+that a program looking for one would find in the file. What keeps a browser from reading a photo as anything but a
+picture is its answer's headers (PICTURE_HEADERS, app/api/profile_photos_router.py).
 
 Taken: exactly SIZE by SIZE pixels, 8 bits a channel, RGB or RGBA, not interlaced; the checksum of every piece
 right; the image data in one run; the end of the file at its end mark. Refused: every other colour type (a palette
