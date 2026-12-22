@@ -120,6 +120,8 @@ ROUTES = {
     "POST /chat/conversations/{conversation_id}/members": USER,
     "DELETE /chat/conversations/{conversation_id}/members/{user_id}": USER,
     "POST /chat/conversations/{conversation_id}/leave": USER,
+    "POST /chat/invitations/{conversation_id}/accept": USER,
+    "POST /chat/invitations/{conversation_id}/decline": USER,
     "POST /chat/conversations/{conversation_id}/clear": USER,
     "POST /chat/conversations/{conversation_id}/read": USER,
     "POST /chat/conversations/{conversation_id}/typing": USER,
