@@ -70,7 +70,9 @@ const ZkHybridKeys = (() => {
     const base64Of = bytes => btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
 
     /** Whether the server asked for a wait: it did nothing then. */
-    const waits = e => !!e && (e.status === 429 || e.status === 503);
+    function waits(e) {
+        return !!e && (e.status === 429 || e.status === 503);
+    }
     /** No answer of the server's own (a lost connection, a proxy's error page): it may have carried the request out. */
     const unknown = e => e instanceof TypeError || !!(e && e.status >= 500 && e.status !== 503);
 

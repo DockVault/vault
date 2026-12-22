@@ -175,6 +175,7 @@ OBJECT_ADDRESSES = {
         "new Blob([blob], { type: 'application/zip' })",
     ],
     "client_task_admin.js": ["blob"],
+    "zk-hybrid-page.js": ["new Blob([kit.text], { type: 'application/json' })"],     # a recovery key file it made
     "profile-photo.js": ["blob)"],        # made image/png in picture(), whatever type the answer had
 }
 

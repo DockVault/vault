@@ -4,6 +4,8 @@ A request whose wait for a lock ran out is answered 503 with the server's senten
 right now. Try again in a moment.") and Retry-After: 5. The wait is for the person: the page shows the sentence where
 it would have shown its own words, and sends nothing again by itself. An upload's requests and the reads of a vault
 with a password are the exception: those wait and are sent again a few times first (test_busy_answers_are_waited_for.py).
+So do the steps of an account's own keys (static/js/zk-hybrid-keys.js), three times at most: each is one of several, a
+server that says it is busy has done nothing, and the person has answered every question by then.
 Stay signed in says it too and keeps the
 token it has (a renewal mints a new token: it is never sent twice behind the person's back), and a page whose sign-in
 check at the load is answered so shows the sign-in screen with the sentence. Where no answer came at all (offline),
@@ -158,7 +160,7 @@ def _caller(name: str, answer) -> dict:
     assert node, "Node is required: the page's own code must not be skipped"
     _fixed, setup, call = CALLERS[name]
     helper = _function("serverSaid") if re.search(r"\nfunction serverSaid\(", APP) else ""
-    script = (PRELUDE + "let READ = null;\n" + REQUESTS + "\n"
+    script = (PRELUDE + "let READ = null;\nfunction _retryAfterMs() { return 5000; }\n" + REQUESTS + "\n"
               + _state("settingsAllGroups") + _state("settingsGroupsLoaded")
               + "".join(_function(n) for n in ("_el", name)) + helper + setup
               + "(async () => {\nANSWER = " + json.dumps(answer) + ";\n" + call + "\nawait settle();\n"
@@ -319,8 +321,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     """Every comparison of a status with 429 or 503 in the page's scripts, and the function it is in. The ones that
     wait and send again by themselves are three: a paste, which waits for the person's own earlier copy or move on a
     429 only; the sign-out, which must reach the server and is owed until it does (it waits on a 429 or any server
-    error); and _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. No other 503
-    leads to a wait, and nothing after one sends a request again unless the person asks for it."""
+    error); and _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an
+    account's keys wait too, all in one place (afterTheWait). No other 503 leads to a wait, and nothing after one sends
+    a request again unless the person asks for it."""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
         code = strip_comments(path.read_text(encoding="utf-8"))
@@ -343,6 +346,11 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert users == ["app.js"] * 4, users
     assert [s for s in seen if s[1] == "_pasteOne"] == [("app.js", "_pasteOne", "429")]
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
+    keys = strip_comments((ROOT / "static" / "js" / "zk-hybrid-keys.js").read_text(encoding="utf-8"))
+    assert [s for s in seen if s[0] == "zk-hybrid-keys.js"] == [("zk-hybrid-keys.js", "waits", n) for n in ("429", "503")]
+    assert keys.count("waits(") == 2 and keys.count("pause(") == 1, "one place asks, and one waits"
+    assert "if (!waits(e) || attempt >= TRIES - 1 || e.retryAfterMs > LONGEST_WAIT_MS) return false;" in keys
+    assert "const TRIES = 3;" in keys
     # The request code itself compares no status with 503: a busy answer, once nothing waits for it any more, leaves by
     # the branch every other refusal takes. What it sends through _fetchWhenFree is a read into a vault with a password.
     requests = strip_comments(_function("_apiRequestNow"))

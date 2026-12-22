@@ -16,6 +16,9 @@ const js = path.resolve(__dirname, '../../static/js');
 const app = fs.readFileSync(path.join(js, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
 const glue = fs.readFileSync(path.join(js, 'zk-hybrid-page.js'), 'utf8');
 const ZkHybridKeys = require(path.join(js, 'zk-hybrid-keys.js'));
+/** What the flows ask of the library, but for giving a key up. */
+const USED = [...new Set(Array.from(fs.readFileSync(path.join(js, 'zk-hybrid-keys.js'), 'utf8')
+    .matchAll(/\blib\.(\w+)\(/g), m => m[1]))].filter(name => !name.startsWith('forget'));
 
 /** A function of app.js, as it is shipped. */
 function shipped(name) {
@@ -59,9 +62,11 @@ class Account extends Server {
 
 /**
  * One tab. `says` answers the dialogs: by title, an answer or a list of them in turn; a title it does not name ends
- * the run, except where `stopAt` signs the person out first. `events` lists every dialog and request in order.
+ * the run, except where `stopAt` signs the person out first. `events` lists every dialog and request in order, `calls`
+ * every use of the library by the flows; `stopIn` signs the person out as that one begins.
  */
-function tab(server, says = {}, { lib = realLibrary(), stopAt = null, passphraseRule = () => null } = {}) {
+function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = null,
+    passphraseRule = () => null } = {}) {
     const events = [];
     const shown = [];
     const files = [];
@@ -72,6 +77,19 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, passphrase
     lib.hybridKeyOfEnvelope = async (...args) => { const key = await make(...args); alive.add(key); return key; };
     const drop = lib.forgetHybridKey.bind(lib);
     lib.forgetHybridKey = async (key) => { await drop(key); alive.delete(key); };
+    const calls = [];
+    for (const name of USED) {
+        const real = lib[name].bind(lib);
+        lib[name] = (...args) => {
+            const use = calls.push(name);
+            const done = real(...args);
+            if (stopIn === use) {
+                p.signOut();
+                stop();
+            }
+            return done;
+        };
+    }
     const left = {};
     const p = {};
     let stop;
@@ -138,13 +156,17 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, passphrase
         let authToken = 'session.x.y', _sessionsEnded = 0, _zkUnlockInFlight = null, _zkSignOuts = 0;
         ${SHIPPED}
         ${glue.replace("'use strict';", '')}
+        let looked = null;
+        const look = zkHybridAfterUnlock;
+        zkHybridAfterUnlock = () => { looked = look(); };
         return {
             zkState, zkEnsureUnlocked, zkRegisterNewKeypair, zkChangePassphrase, zkExportRecoveryKey,
             zkRestoreFromRecoveryKey, zkHybridStatus, zkResetKeys, safeMessageForCode, isCodedCryptoError,
             lock() { zkResetKeys(); },
+            looked: () => looked,
             signOut() { zkResetKeys(); _zkSignOuts += 1; _sessionsEnded += 1; _zkUnlockInFlight = null; },
         };`)(...names.map(name => env[name])));
-    return Object.assign(p, { server, events, shown, files, headers, waits, alive, state: env.state, lib,
+    return Object.assign(p, { server, events, calls, shown, files, headers, waits, alive, state: env.state, lib,
         titles: () => events.filter(e => /^(ask|confirm): /.test(e)),
         warned: () => shown.filter(([kind]) => kind === 'warning').map(([, text]) => text) });
 }
@@ -245,6 +267,7 @@ const scenarios = {
             const { server } = await account(given);
             const p = tab(server, says);
             const got = await run(p, 'unlock', () => p.zkEnsureUnlocked());
+            await p.looked();
             await settled();
             out[name] = { got, unlocked: !!p.zkState.privateKey, warned: p.warned(), left: p.alive.size,
                 console: p.shown.filter(([k]) => k === 'console').length };
@@ -268,7 +291,9 @@ const scenarios = {
         const from = async (name, given, says = {}, how = {}) => {
             const { server } = await account(given);
             const before = server.text;
-            const p = tab(server, { ...CHANGE, ...says }, how);
+            const p = tab(server, { ...CHANGE, ...EXPORT, ...says }, how);
+            if (how.first) await how.first(p);
+            p.events.length = 0;
             const got = await run(p, 'change', () => p.zkChangePassphrase());
             const again = tab(server, { 'Unlock encryption key': 'new' });
             out[name] = { got, titles: p.titles(), same: server.text === before, format: formatOf(server.text),
@@ -287,6 +312,7 @@ const scenarios = {
             from('older server', { older: true }),
             from('wrong passphrase', {}, { 'Change passphrase': 'x' }),
             from('typed differently', {}, { 'Confirm new passphrase': 'newer' }),
+            from('after a lock', {}, {}, { first: async (p) => { await p.zkExportRecoveryKey(); p.lock(); } }),
             from('refused by the rule', {}, {}, { passphraseRule: () => 'The passphrase is too short.' }),
             from('cancelled', {}, { 'New passphrase': null }),
             from('held back', { heldBack: true }),
@@ -377,26 +403,31 @@ const scenarios = {
         const whole = await start();
         const p = tab(whole.server, says);
         await work(p, whole.files);
+        if (name === 'unlock') await p.looked();
         const steps = p.events;
+        const uses = p.calls.length;
         const went = [];
-        const once = async (stopAt) => {
+        const once = async (how) => {
+            const { stopAt } = how;
             const { server, files } = await start();
-            const one = tab(server, says, { stopAt });
+            const one = tab(server, says, how);
             let got = 'never ends';
             work(one, files).then(() => { got = 'ended'; }, (e) => { got = `said: ${e.message}`; });
             await one.stopped;
+            const then = one.events.length;
             await new Promise((resolve) => { setTimeout(resolve, 1500); });   // longer than a derivation on its way
-            went.push({ stopAt, at: steps[stopAt - 1], got, more: one.events.length - stopAt, left: one.alive.size,
-                key: !!one.zkState.privateKey, warned: one.warned().length, files: one.files.length });
+            went.push({ ...how, at: stopAt ? steps[stopAt - 1] : one.calls[how.stopIn - 1], got,
+                more: one.events.length - then, left: one.alive.size, key: !!one.zkState.privateKey,
+                warned: one.warned().length, files: one.files.length, saved: then });
         };
-        for (let from = 1; from <= steps.length; from += 10) {
-            await Promise.all(Array.from({ length: Math.min(10, steps.length - from + 1) }, (_, i) => once(from + i)));
-        }
+        const all = [...steps.map((_, i) => ({ stopAt: i + 1 })),
+            ...Array.from({ length: uses }, (_, i) => ({ stopIn: i + 1 }))];
+        for (let from = 0; from < all.length; from += 10) await Promise.all(all.slice(from, from + 10).map(once));
         // The unlock is over before its last request, which looks at the keys in the background.
-        const over = w => w.got !== 'never ends' && !(name === 'unlock' && w.stopAt === steps.length);
+        const over = w => w.got !== 'never ends' && !(name === 'unlock' && w.saved === steps.length);
         const file = steps.indexOf('confirm: Check the file') + 1;
-        return { steps, wrong: went.filter(w => w.more || w.left || w.key || w.warned || over(w)
-            || w.files !== (file && w.stopAt >= file ? 1 : 0)) };
+        return { steps, uses, wrong: went.filter(w => w.more || w.left || w.key || w.warned || over(w)
+            || w.files !== (file && w.saved >= file ? 1 : 0)) };
     },
 
     async window() {

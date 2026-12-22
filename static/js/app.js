@@ -1458,7 +1458,8 @@ async function _apiRequestNow(endpoint, options = {}) {
             }
             const err = new Error(errorMsg);
             err.status = response.status;  // let callers branch on e.g. 409 conflict
-            if (response.status === 503) err.retryAfterMs = _retryAfterMs(response.headers.get('Retry-After'));
+            // The steps of an account's keys wait and try again (zk-hybrid-keys.js); nothing else reads this.
+            if (endpoint.startsWith('/ecc/')) err.retryAfterMs = _retryAfterMs(response.headers.get('Retry-After'));
             err.reason = (data && typeof data.reason === 'string') ? data.reason : undefined;
             // A structured refusal carries its reason inside the detail.
             if (err.reason === undefined && detail && typeof detail === 'object' && typeof detail.reason === 'string') {

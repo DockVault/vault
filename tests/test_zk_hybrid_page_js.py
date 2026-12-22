@@ -121,6 +121,11 @@ def test_a_changed_passphrase(page, name, fmt, releases):
     assert got["waits"] == ([7000] if name == "busy for a moment" else []), "the wait the server asked for"
 
 
+def test_a_lock_is_not_the_end_of_the_pages_flows(page):
+    got = page["change"]["after a lock"]
+    assert (got["got"], got["titles"], got["opensWithNew"], got["left"]) == ("done", CHANGE, True, 0)
+
+
 @pytest.mark.parametrize("name, says, asked", [
     ("wrong passphrase", "Incorrect current passphrase", 1),
     ("typed differently", "Passphrases do not match.", 3),
@@ -198,12 +203,13 @@ def test_what_the_key_window_says(page):
     assert said["waiting"] == said["older server"] == said["no answer"] == []
 
 
-@pytest.mark.parametrize("name, least", [("setUp", 34), ("unlock", 4), ("change", 14), ("exported", 14),
-                                         ("restore", 40)])
-def test_a_sign_out_at_any_moment_ends_it_there(name, least):
-    """No later question, request, key, file or sentence: the next person on the tab sees nothing of it."""
+@pytest.mark.parametrize("name, least, uses", [("setUp", 34, 31), ("unlock", 4, 6), ("change", 14, 14),
+                                               ("exported", 14, 12), ("restore", 40, 39)])
+def test_a_sign_out_at_any_moment_ends_it_there(name, least, uses):
+    """No later question, request, key, file or sentence: the next person on the tab sees nothing of it. At each
+    dialog and request, and while the library is at work between them."""
     got = _run(f"signedOut {name}")[f"signedOut {name}"]
-    assert len(got["steps"]) >= least
+    assert len(got["steps"]) >= least and got["uses"] >= uses
     assert got["wrong"] == []
 
 
