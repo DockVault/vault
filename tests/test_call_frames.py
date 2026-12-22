@@ -364,6 +364,14 @@ def test_one_frame_of_another_size_and_all_are_filled_for_good(other):
     assert sizes == [172] * 100 + [82] * 2 + [172] * 121, "that frame itself already has the usual size"
 
 
+def test_that_a_stream_had_two_sizes_is_not_forgotten_when_the_page_speaks_of_it_again():
+    sound = [bytes([1]) * n for n in [80] * 101 + [79]]
+    results = run(direct(), sends(even=True), attach("mic"), frames("mic", *sound), sends(even=True),
+                  frames("mic", *[bytes([1]) * 80] * 102))
+    sizes = [[len(item) - ref.read_header(item)[2] - 16 for item in out(results[at])] for at in (3, 5)]
+    assert sizes == [[172] * 100 + [82] + [172], [172] * 102]
+
+
 TALK = [81, 96, 160, 123, 44, 70, 88]
 
 
@@ -545,6 +553,20 @@ def test_a_stream_that_becomes_another_persons_starts_anew():
     assert (out(results[6]), results[7]) == ([None], []), "a picture that builds on one nobody here has seen"
     assert (out(results[8]), results[9]) == ([WHOLE], opened)
     assert out(results[10]) == [None]
+
+
+def test_a_stream_that_moves_to_another_line_starts_anew():
+    """The same person on a new connection: what opened there says nothing about this one."""
+    before, after = from_ben(), from_ben(SECOND)
+    results = run(direct(), direct(SECOND, line="ben again"), hears("see", "video"), attach("see"),
+                  frames("see", before.seal(ref.CAMERA, 0, WHOLE)), {"do": "said"},
+                  hears("see", "video", line="ben again"),
+                  frames("see", after.seal(ref.CAMERA, 0, LATER)), {"do": "said"},
+                  frames("see", after.seal(ref.CAMERA, 1, WHOLE)), {"do": "said"})
+    opened = [{"op": "opened", "stream": "see", "source": "camera"}]
+    assert (out(results[4]), results[5]) == ([WHOLE], opened)
+    assert (out(results[7]), results[8]) == ([None], [])
+    assert (out(results[9]), results[10]) == ([WHOLE], opened)
 
 
 def test_a_camera_and_a_screen_are_told_apart_by_the_seal():
@@ -777,6 +799,16 @@ def test_an_old_secret_ends_on_time_also_when_the_timers_are_late():
     results = run(server(1, SECRET), hears(line="room"), attach("in"), server(2, SECOND, names=(ADA, BEN)),
                   {"do": "wait", "ms": 2000, "timers": False}, frames("in", old.seal(0, 0, SOUND[0])))
     assert out(results[5]) == [None]
+
+
+@pytest.mark.parametrize("ms, plays", [(1999, True), (2000, False)])
+def test_an_old_secret_that_ends_while_a_frame_is_opened_plays_it_no_more(ms, plays):
+    """Also when the timers are late: nobody but this frame looks at the clock then."""
+    old = in_room(BEN, 1, SECRET).seal(0, 0, SOUND[0])
+    results = run(server(1, SECRET), hears(line="room"), attach("in"), server(2, SECOND, names=(ADA, BEN)),
+                  {"do": "begin", "stream": "in", "data": old.hex()}, {"do": "wait", "ms": ms, "timers": False},
+                  {"do": "finish"})
+    assert results[6] == (SOUND[0].hex() if plays else None)
 
 
 def test_after_a_join_the_older_secret_stays_ten_seconds_and_never_more_than_four():

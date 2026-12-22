@@ -479,6 +479,26 @@ def test_only_an_answer_to_this_offer_starts_over(page):
     assert page.do("openedZeroed") == [2, 2]
 
 
+def test_an_old_answer_is_no_answer_to_a_new_offer(page):
+    """'same' would say that the new connection has its secret."""
+    ada, ben = page.join("ada"), page.join("ben")
+    answer = ben.offered(ada, ada.offer(ben))["answer"]
+    assert ada.answered(ben, answer)["result"] == "new"
+    offer = ada.offer(ben)
+    assert ada.answered(ben, answer) == refused("number")
+    heard = ben.offered(ada, offer)
+    assert ada.answered(ben, heard["answer"])["secret"] == heard["secret"]
+
+
+def test_an_answer_that_comes_back_as_an_offer_is_none(page):
+    """'same' would have Ada's page answer it with her own offer."""
+    ada, ben = page.join("ada"), page.join("ben")
+    answer = ben.offered(ada, ada.offer(ben))["answer"]
+    assert ada.answered(ben, answer)["result"] == "new"
+    assert ada.offered(ben, answer) == refused("not opened")
+    assert ada.answered(ben, answer) == SAME, "and the connection there is stays"
+
+
 def test_an_answer_to_an_offer_that_was_replaced(page):
     ada, ben = page.join("ada"), page.join("ben")
     first = ada.offer(ben)
@@ -497,6 +517,7 @@ def test_two_that_speak_at_once_end_with_one_secret(page):
     assert ada.answered(ben, heard["answer"])["secret"] == heard["secret"]
     assert ben.answered(ada, heard["answer"]) == refused("no offer")
     assert from_ben["number"] == 1 and heard["answer"]["number"] == 2
+    assert page.do("zeroed") == [3, 3], "also what was drawn for the offer that does not count"
 
 
 def test_an_offer_repeated_after_the_connection_is_gone_has_a_new_secret(page):
@@ -827,6 +848,18 @@ def test_the_newest_secret_is_sealed_again_for_one_person(room):
     assert take(ben, ada, people(ada, ben), seal_for(ada, ben)) == SAME
 
 
+def test_the_pair_keeps_its_secret_when_the_page_overwrites_the_one_it_got(page):
+    """Else the secret of the call is sealed with a key made of zeros. The page of these tests overwrites each secret as
+    soon as it has it. Held to the second implementation: two tabs of the page would agree on zeros too."""
+    ada, ben = page.join("ada"), ref.Tab.new(CALL)
+    pair = ben.answered(ada.offered(ben, ben.offer("server", ada.public_key), "server")["answer"])
+    members = people(ada, ben)
+    made = make(ada, 1, members)
+    key = ref.wrap_key(pair, CALL, 1, ref.list_hash(members, ada.name), ada.name, ben.name)
+    for _ in range(2):
+        assert ref.open_secret(key, seal_for(ada, ben)["sealed"]).hex() == made["secret"]
+
+
 def test_a_new_pair_secret_takes_the_place_of_the_old_one(room):
     ada, ben, cam = room
     members = people(ada, ben, cam)
@@ -1094,6 +1127,31 @@ def test_a_round_ends_when_somebody_comes_or_goes(page):
     assert ada.do("promised", name=ben.name, value=ref.url(b"\1" * 48))["result"] == "new", "the same list again"
     ada.do("listed", people=shown(ada, ben, cam))
     assert ada.do("showed", name=ben.name, value=ref.url(b"\1" * 32)) == refused("over")
+
+
+def test_a_list_that_is_refused_ends_the_round(page):
+    ada, ben = page.join("ada"), page.join("ben")
+    begin(ada, 1, shown(ada, ben))
+    assert ada.do("listed", people=None) == refused("list")
+    assert ada.do("promised", name=ben.name, value=ref.url(b"\1" * 48)) == refused("over")
+
+
+def test_no_number_for_a_list_that_changed_while_the_last_value_was_worked_on(page):
+    """Cam comes at that very moment, or a little before or after it. No press counts for the list without him."""
+    ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
+    members, more = shown(ada, ben), shown(ada, ben, cam)
+    between = 0
+    for number, moments in enumerate((0, 0, 1, 2, 3, 4, 6, 8), 1):
+        promises = {tab: begin(tab, number, members) for tab in (ada, ben)}
+        values = {tab: answer["value"] for tab, answer in tell_all((ada, ben), "promised", promises).items()}
+        last = {"do": "showed", "tab": "ada", "name": ben.name, "value": values[ben]}
+        wait = [{"do": "hash", "which": "peopleHash", "people": members}] * moments
+        said, _ = page.do("together", steps=[last, {"do": "inTurn", "steps": [
+            *wait, {"do": "listed", "tab": "ada", "people": more}]}])
+        between += said == refused("over")
+        assert heard(ada, number, ben, True) == refused("over"), moments
+        assert ada.do("state")["round"] is None
+    assert between, "at least once it came in between"
 
 
 def test_people_who_come_and_go_do_not_make_a_check_suspicious(page):

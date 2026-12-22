@@ -388,7 +388,12 @@ lines.on('line', line => {
     last = last.then(async () => {
         const step = JSON.parse(line);
         const answer = await Promise.resolve().then(() => steps[step.do](step))
-            .then(result => ({ result: plain(result) }), error => ({ error: String(error && error.stack || error) }));
+            .then(result => {
+                const told = { result: plain(result) };
+                // The page gives a secret to its worker, which overwrites it: what the module keeps is its own.
+                if (result && result.secret) result.secret.fill(0);
+                return told;
+            }, error => ({ error: String(error && error.stack || error) }));
         process.stdout.write(`${JSON.stringify(answer)}\n`);
     });
 });
