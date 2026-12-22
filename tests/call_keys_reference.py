@@ -50,13 +50,38 @@ def _suite() -> hpke.Suite:
     return hpke.Suite(hpke.KEM.MLKEM1024_P384, hpke.KDF.HKDF_SHA384, hpke.AEAD.AES_256_GCM)
 
 
-def about(kind: str, call: str, first: str, second: str, number: int) -> list:
-    """What both sides know when the first half is sealed."""
-    return [bytes([FORMAT]), kind.encode(), call.encode(), unurl(first), unurl(second), struct.pack(">I", number)]
+def fingerprint(name: str) -> str:
+    """A certificate's fingerprint for a test, as a session text writes it (RFC 8122)."""
+    return "sha-256 " + hashlib.sha256(name.encode()).digest().hex(":").upper()
 
 
-def about_both(first: list, number: int, first_half: bytes) -> list:
-    return [*first, struct.pack(">I", number), sha384(first_half)]
+def session(*fingerprints: str) -> str:
+    """A session text with these fingerprints, one for each of its media."""
+    lines = ["v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0"]
+    for at, one in enumerate(fingerprints):
+        lines += [f"m={('audio', 'video')[at % 2]} 9 UDP/TLS/RTP/SAVPF 111", f"a=mid:{at}", f"a=fingerprint:{one}",
+                  "a=setup:actpass"]
+    return "\r\n".join([*lines, ""])
+
+
+def certificate_in(message: dict) -> str | None:
+    return message["sdp"].split("a=fingerprint:")[1].split("\r\n")[0] if "sdp" in message else None
+
+
+def _of_certificate(kind: str, one: str | None) -> list:
+    assert (kind == "direct") == (one is not None), "a direct connection has certificates, the other kind has none"
+    return [sha384(one.encode("ascii"))] if one else []
+
+
+def about(kind: str, call: str, first: str, second: str, number: int, certificate: str | None = None) -> list:
+    """What both sides know when the first half is sealed. The certificate is that of the first, in a direct one."""
+    return [bytes([FORMAT]), kind.encode(), call.encode(), unurl(first), unurl(second), struct.pack(">I", number),
+            *_of_certificate(kind, certificate)]
+
+
+def about_both(first: list, number: int, first_half: bytes, certificate: str | None = None) -> list:
+    """The certificate is that of the second."""
+    return [*first, struct.pack(">I", number), sha384(first_half), *_of_certificate(first[1].decode(), certificate)]
 
 
 def half_info(context: list) -> bytes:
@@ -76,17 +101,17 @@ def pair_secret(first: bytes, second: bytes, context: list, first_half: bytes, s
     return hkdf("sha384", first + second, salt, b"dv-call-pair v1", 32)
 
 
-def _hash(label: bytes, people: list, names: tuple) -> bytes:
+def _hash(before: list, people: list, names: tuple) -> bytes:
     ordered = sorted(people, key=lambda one: one["name"].encode("ascii"))
-    return sha384(fields(label, *[one[name].encode("utf-8") for one in ordered for name in names]))
+    return sha384(fields(*before, *[one[name].encode("utf-8") for one in ordered for name in names]))
 
 
-def list_hash(people: list) -> bytes:
-    return _hash(b"dv-call-list v1", people, ("person", "name"))
+def list_hash(people: list, keeper: str) -> bytes:
+    return _hash([b"dv-call-list v1", keeper.encode("ascii")], people, ("person", "name"))
 
 
 def people_hash(people: list) -> bytes:
-    return _hash(b"dv-call-people v1", people, ("person", "shown", "name"))
+    return _hash([b"dv-call-people v1"], people, ("person", "shown", "name"))
 
 
 def wrap_key(pair: bytes, call: str, number: int, listed: bytes, keeper: str, receiver: str) -> bytes:
@@ -115,9 +140,11 @@ def promise(call: str, number: int, name: str, listed: bytes, value: bytes) -> s
                              value)))
 
 
-def code(call: str, number: int, listed: bytes, values: dict) -> str:
-    ordered = [values[name] for name in sorted(values)]
-    digest = sha384(fields(b"dv-call-code v1", call.encode(), struct.pack(">I", number), listed, *ordered))
+def code(call: str, number: int, listed: bytes, values: dict, name: str) -> str:
+    """The number this one person reads aloud."""
+    ordered = [values[one] for one in sorted(values)]
+    digest = sha384(fields(b"dv-call-code v1", call.encode(), struct.pack(">I", number), listed, *ordered,
+                           unurl(name)))
     digits = f"{int.from_bytes(digest[:8], 'big') % 10 ** 8:08d}"
     return f"{digits[:4]} {digits[4:]}"
 
@@ -143,18 +170,25 @@ class Tab:
     def name(self) -> str:
         return url(sha384(self.key.public_key))
 
+    def certificate(self, kind: str) -> str | None:
+        return fingerprint(self.name) if kind == "direct" else None
+
+    def message(self, kind: str, half: bytes) -> dict:
+        text = {"sdp": session(self.certificate(kind))} if kind == "direct" else {}
+        return {"number": self.number, "half": b64(half), **text}
+
     def offer(self, kind: str, to: str, value: bytes | None = None) -> dict:
         self.number += 1
         raw = base64.b64decode(to)
-        context = about(kind, self.call, self.name, url(sha384(raw)), self.number)
+        context = about(kind, self.call, self.name, url(sha384(raw)), self.number, self.certificate(kind))
         value = value or os.urandom(32)
         half = seal_half(raw, context, value)
         self.sent = {"context": context, "value": value, "half": half}
-        return {"number": self.number, "half": b64(half)}
+        return self.message(kind, half)
 
     def answered(self, message: dict) -> bytes:
         half = base64.b64decode(message["half"])
-        context = about_both(self.sent["context"], message["number"], self.sent["half"])
+        context = about_both(self.sent["context"], message["number"], self.sent["half"], certificate_in(message))
         theirs = open_half(self.key, context, half)
         return pair_secret(self.sent["value"], theirs, context, self.sent["half"], half)
 
@@ -162,13 +196,13 @@ class Tab:
         """(the pair secret, the answer)."""
         raw = base64.b64decode(by)
         half = base64.b64decode(message["half"])
-        first = about(kind, self.call, url(sha384(raw)), self.name, message["number"])
+        first = about(kind, self.call, url(sha384(raw)), self.name, message["number"], certificate_in(message))
         theirs = open_half(self.key, first, half)
         self.number += 1
-        context = about_both(first, self.number, half)
+        context = about_both(first, self.number, half, self.certificate(kind))
         value = value or os.urandom(32)
         mine = seal_half(raw, context, value)
-        return pair_secret(theirs, value, context, half, mine), {"number": self.number, "half": b64(mine)}
+        return pair_secret(theirs, value, context, half, mine), self.message(kind, mine)
 
 
 __all__ = ["InvalidTag", "Tab"]

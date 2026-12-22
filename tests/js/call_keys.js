@@ -11,15 +11,19 @@
 // Steps; every byte string is hex, every tab has a name of the test's own:
 //   {"do": "random", "values": [...]}                 the next random values, in order; real ones after that
 //   {"do": "join", "tab", "call", "seed"}             a tab joins; the seed of its key pair, or a random one
-//   {"do": "offer" | "again" | "close", "tab", "to", "kind"}
-//   {"do": "offered" | "answered", "tab", "to", "kind", "message"}
+//   {"do": "offer" | "again" | "close", "tab", "to", "kind", "mine"}
+//   {"do": "offered" | "answered", "tab", "to", "kind", "message", "mine"}
+//                                                     "mine" is the fingerprint of this tab's certificate
+//   {"do": "fingerprints", "texts", "values"}         the one fingerprint of each session text, and of each of these
 //   {"do": "meet", "tab", "kind", "key", "name"}      whether that public key is taken
 //   {"do": "make" | "take", "tab", "message"} and {"do": "sealFor", "tab", "to"}
 //   {"do": "begin", "tab", "round", "people"}, {"do": "promised" | "showed", "tab", "name", "value"}, {"do": "stop"}
+//   {"do": "listed", "tab", "people"}, {"do": "heard", "tab", "name", "fits"}, {"do": "state", "tab"}
 //   {"do": "leave", "tab"}                            how many pairs still hold something afterwards
 //   {"do": "count", "tab"}    how many connections the tab has counted
 //   {"do": "together", "steps": [...]}                started at the same moment
 //   {"do": "zeroed"}                                  of the 32-byte values the module drew: how many are zeros now
+//   {"do": "openedZeroed"}                            the same of the halves of others that it opened
 //   {"do": "keysLeft"}                                how many keys it sealed or opened with and did not wipe
 //   {"do": "holds", "tab", "to", "kind"}              whether the pair keeps a secret
 // "to" is the public key of the other tab as text.
@@ -72,6 +76,7 @@ async function aes(how, key, nonce, bytes) {
 const queue = [];
 const drawn = [];
 const usedKeys = [];
+const openedHalves = [];
 function draw(length) {
     const value = queue.length ? raw(queue.shift()) : Uint8Array.from(nodeCrypto.randomBytes(length));
     if (value.length !== length) throw new Error(`the test gave ${value.length} bytes for ${length}`);
@@ -103,7 +108,9 @@ const primitives = {
     },
     async openFrom(privateKey, info, sealed) {
         const { key, nonce } = schedule(kem.decapsulate(sealed.slice(0, 1665), privateKey), info);
-        return aes('decrypt', key, nonce, sealed.subarray(1665));
+        const half = await aes('decrypt', key, nonce, sealed.subarray(1665));
+        openedHalves.push(half);
+        return half;
     },
 };
 
@@ -125,6 +132,8 @@ const pairOf = async ({ tab, to, kind = 'direct' }) => {
     return pair;
 };
 
+const zeroed = values => [values.filter(value => value.every(byte => byte === 0)).length, values.length];
+
 const steps = {
     random: step => { queue.push(...step.values); return queue.length; },
     async join(step) {
@@ -138,11 +147,15 @@ const steps = {
         const pair = await tabs.get(step.tab).meet(step.kind, step.key, step.name);
         return pair && pair.name;
     },
-    offer: async step => (await pairOf(step)).offer(),
+    offer: async step => (await pairOf(step)).offer(step.mine),
     again: async step => (await pairOf(step)).again(),
     close: async step => (await pairOf(step)).close(),
-    offered: async step => (await pairOf(step)).offered(step.message),
+    offered: async step => (await pairOf(step)).offered(step.message, step.mine),
     answered: async step => (await pairOf(step)).answered(step.message),
+    fingerprints: step => ({
+        texts: step.texts.map(text => CallKeys.fingerprintIn(text)),
+        values: step.values.map(value => CallKeys.fingerprintOf(value)),
+    }),
     make: step => tabs.get(step.tab).shared.make(step.message),
     take: step => tabs.get(step.tab).shared.take(step.message),
     sealFor: async step => tabs.get(step.tab).shared.sealFor(await pairOf({ kind: 'server', ...step })),
@@ -154,6 +167,9 @@ const steps = {
     promised: step => checks.get(step.tab).promised(step.name, step.value),
     showed: step => checks.get(step.tab).showed(step.name, step.value),
     stop: step => checks.get(step.tab).stop(),
+    listed: step => tabs.get(step.tab).checks.listed(step.people),
+    heard: step => tabs.get(step.tab).checks.heard(step.name, step.fits),
+    state: step => tabs.get(step.tab).checks.state(),
     suspicious: step => tabs.get(step.tab).checks.suspicious,
     async leave(step) {
         const tab = tabs.get(step.tab), pairs = [...tab.pairs.values()];
@@ -163,8 +179,9 @@ const steps = {
     holds: async step => Boolean((await pairOf(step)).secret),
     keysLeft: () => usedKeys.filter(key => key.some(byte => byte !== 0)).length,
     together: step => Promise.all(step.steps.map(one => steps[one.do](one))),
-    zeroed: () => [drawn.filter(value => value.every(byte => byte === 0)).length, drawn.length],
-    hash: async step => CallKeys[step.which](primitives, step.people),
+    zeroed: () => zeroed(drawn),
+    openedZeroed: () => zeroed(openedHalves),
+    hash: async step => CallKeys[step.which](primitives, step.people, step.keeper),
 };
 
 const lines = require('readline').createInterface({ input: process.stdin });

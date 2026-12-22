@@ -27,10 +27,11 @@ TABS = ("ada", "ben", "cam")
 DESCRIPTION = [
     "The keys and the frames of a call. Ada, Ben and Cam each have a tab with a key pair from a seed; the name of a",
     "tab is SHA-384 of its public key in base64url. pairs: the first tab's half, the second one's, and the secret of",
-    "the two; a half is the output of the hybrid KEM, then 32 random bytes sealed under HPKE's key and nonce.",
+    "the two; a half is the output of the hybrid KEM, then 32 random bytes sealed under HPKE's key and nonce. In a",
+    "direct pair each half is also sealed for the certificate of its side, as a session text writes its fingerprint.",
     "secrets: the secret of a call through a media server, sealed by the keeper for one other tab. check: one round,",
-    "with what each tab promises and shows, and the number people read aloud. frames: frames of sound and picture as",
-    "sent. refused: frames sealed under the right key that a reader does not play.",
+    "with what each tab promises and shows, and the number its person reads aloud. frames: frames of sound and picture",
+    "as sent. refused: frames sealed under the right key that a reader does not play.",
 ]
 
 
@@ -47,18 +48,19 @@ def seal_with(key, info: bytes, value: bytes, kem_output: bytes) -> bytes:
 def pair_case(tabs, name, kind, first, second, first_number, second_number, kem_outputs) -> dict:
     a, b = tabs[first], tabs[second]
     one, two = named(f"{name} first value", 32), named(f"{name} second value", 32)
-    context = keys.about(kind, CALL, a.name, b.name, first_number)
+    before = context = keys.about(kind, CALL, a.name, b.name, first_number, a.certificate(kind))
     first_info = keys.half_info(context)
     first_half = seal_with(b.key, first_info, one, kem_outputs[0])
-    context = keys.about_both(context, second_number, first_half)
+    context = keys.about_both(context, second_number, first_half, b.certificate(kind))
     second_info = keys.half_info(context)
     second_half = seal_with(a.key, second_info, two, kem_outputs[1])
     # The library opens what was sealed here.
-    assert (keys.open_half(b.key, keys.about(kind, CALL, a.name, b.name, first_number), first_half),
-            keys.open_half(a.key, context, second_half)) == (one, two)
+    assert (keys.open_half(b.key, before, first_half), keys.open_half(a.key, context, second_half)) == (one, two)
 
     def half(tab, number, which, value, info, sealed):
-        return {"by": tab, "number": number, "value_hex": value.hex(),
+        certificate = tabs[tab].certificate(kind)
+        return {"by": tab, "number": number, **({"certificate": certificate} if certificate else {}),
+                "value_hex": value.hex(),
                 "kem_randomness_hex": io.hexval(named(f"{name} {which} randomness", 80)), "info_hex": io.hexval(info),
                 "kem_output_hex": io.hexval(sealed[:hybrid.ENC_BYTES]),
                 "sealed_hex": io.hexval(sealed[hybrid.ENC_BYTES:])}
@@ -70,7 +72,7 @@ def pair_case(tabs, name, kind, first, second, first_number, second_number, kem_
 
 
 def secret_case(tabs, pair, number, members, keeper, receiver) -> dict:
-    listed = keys.list_hash(members)
+    listed = keys.list_hash(members, tabs[keeper].name)
     secret, nonce = named(f"secret {number}", 32), named(f"nonce {number}", 12)
     key = keys.wrap_key(bytes.fromhex(pair["secret_hex"]), CALL, number, listed, tabs[keeper].name, tabs[receiver].name)
     return {"name": f"number {number}", "number": number, "people": members, "keeper": keeper, "receiver": receiver,
@@ -84,8 +86,9 @@ def check_case(tabs, number, members) -> dict:
     values = {tab: named(f"check {number} {tab}", 32) for tab in TABS}
     return {"round": number, "people": members, "people_sha384_hex": io.hexval(listed),
             "tabs": [{"tab": tab, "value": keys.url(values[tab]),
-                      "promise": keys.promise(CALL, number, tabs[tab].name, listed, values[tab])} for tab in TABS],
-            "code": keys.code(CALL, number, listed, {tabs[tab].name: values[tab] for tab in TABS})}
+                      "promise": keys.promise(CALL, number, tabs[tab].name, listed, values[tab]),
+                      "code": keys.code(CALL, number, listed, {tabs[one].name: values[one] for one in TABS},
+                                        tabs[tab].name)} for tab in TABS]}
 
 
 def frame_cases(tabs, pair, secret) -> tuple:

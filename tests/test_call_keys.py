@@ -80,11 +80,24 @@ class PageTab:
     def do(self, what, **step):
         return self.page.do(what, tab=self.tab, **step)
 
+    def mine(self, kind):
+        """The certificate of this tab, for a direct connection."""
+        return {"mine": ref.fingerprint(self.name)} if kind == "direct" else {}
+
+    def sent(self, message, kind):
+        """The message as it leaves: in a direct connection behind the session text of this tab."""
+        text = {"sdp": ref.session(*[ref.fingerprint(self.name)] * 2)} if kind == "direct" else {}
+        return message and {**message, **text}
+
     def offer(self, to, kind="direct"):
-        return self.do("offer", to=to.public_key, kind=kind)
+        return self.sent(self.do("offer", to=to.public_key, kind=kind, **self.mine(kind)), kind)
+
+    def again(self, to, kind="direct"):
+        return self.sent(self.do("again", to=to.public_key, kind=kind), kind)
 
     def offered(self, by, message, kind="direct"):
-        return self.do("offered", to=by.public_key, kind=kind, message=message)
+        heard = self.do("offered", to=by.public_key, kind=kind, message=message, **self.mine(kind))
+        return {**heard, "answer": self.sent(heard["answer"], kind)} if "answer" in heard else heard
 
     def answered(self, by, message, kind="direct"):
         return self.do("answered", to=by.public_key, kind=kind, message=message)
@@ -146,27 +159,36 @@ def test_the_key_and_the_name_of_a_tab(page):
     assert page.join("again").name != page.join("and again").name
 
 
-FIRST_FIELDS = ["format", "kind", "call", "first", "second", "number"]
+FIRST_FIELDS = ["format", "kind", "call", "first", "second", "number", "certificate of the first"]
+CERTIFICATE = ref.sha384(ref.fingerprint("another certificate").encode())
 
 
-@BOTH_KINDS
-@pytest.mark.parametrize("field", range(len(FIRST_FIELDS)), ids=FIRST_FIELDS)
+def in_a_text(tab, kind, half):
+    """A half as a tab of the second implementation sends it with number 1."""
+    tab.number = 1
+    return tab.message(kind, half)
+
+
+@pytest.mark.parametrize("kind, field", [
+    pytest.param(kind, at, id=f"{kind}, {name}") for kind in ("direct", "server")
+    for at, name in enumerate(FIRST_FIELDS) if kind == "direct" or "certificate" not in name])
 def test_the_first_half_opens_only_as_what_it_was_sealed_for(page, kind, field):
     """Ben's half is sealed as if one thing about the connection were another."""
     ada, ben = page.join("ada"), ref.Tab.new(CALL)
     others = [b"\2", b"server" if kind == "direct" else b"direct", OTHER_CALL.encode(), ref.unurl(ada.name),
-              ref.unurl(ben.name), struct.pack(">I", 2)]
-    context = ref.about(kind, CALL, ben.name, ada.name, 1)
+              ref.unurl(ben.name), struct.pack(">I", 2), CERTIFICATE]
+    context = ref.about(kind, CALL, ben.name, ada.name, 1, ben.certificate(kind))
+    assert len(context) == (7 if kind == "direct" else 6)
     raw = base64.b64decode(ada.public_key)
     wrong = [*context[:field], others[field], *context[field + 1:]]
     assert wrong != context
-    half = ref.b64(ref.seal_half(raw, wrong, b"\1" * 32))
-    assert ada.offered(ben, {"number": 1, "half": half}, kind) == refused("not opened")
-    good = ref.b64(ref.seal_half(raw, context, b"\1" * 32))
-    assert ada.offered(ben, {"number": 1, "half": good}, kind)["result"] == "new"
+    half = ref.seal_half(raw, wrong, b"\1" * 32)
+    assert ada.offered(ben, in_a_text(ben, kind, half), kind) == refused("not opened")
+    good = ref.seal_half(raw, context, b"\1" * 32)
+    assert ada.offered(ben, in_a_text(ben, kind, good), kind)["result"] == "new"
 
 
-SECOND_FIELDS = [*FIRST_FIELDS, "their number", "the first half"]
+SECOND_FIELDS = [*FIRST_FIELDS, "their number", "the first half", "certificate of the second"]
 
 
 @pytest.mark.parametrize("field", range(len(SECOND_FIELDS)), ids=SECOND_FIELDS)
@@ -174,16 +196,81 @@ def test_the_second_half_opens_only_as_what_it_was_sealed_for(page, field):
     ada, ben = page.join("ada"), ref.Tab.new(CALL)
     offer = ada.offer(ben)
     first_half = base64.b64decode(offer["half"])
-    context = ref.about_both(ref.about("direct", CALL, ada.name, ben.name, 1), 1, first_half)
+    first = ref.about("direct", CALL, ada.name, ben.name, 1, ref.fingerprint(ada.name))
+    context = ref.about_both(first, 1, first_half, ben.certificate("direct"))
     others = [b"\2", b"server", OTHER_CALL.encode(), ref.unurl(ben.name), ref.unurl(ada.name), struct.pack(">I", 2),
-              struct.pack(">I", 2), ref.sha384(b"another half")]
+              CERTIFICATE, struct.pack(">I", 2), ref.sha384(b"another half"), CERTIFICATE]
     raw = base64.b64decode(ada.public_key)
     wrong = [*context[:field], others[field], *context[field + 1:]]
-    assert wrong != context
-    half = ref.b64(ref.seal_half(raw, wrong, b"\1" * 32))
-    assert ada.answered(ben, {"number": 1, "half": half}) == refused("not opened")
-    good = ref.b64(ref.seal_half(raw, context, b"\1" * 32))
-    assert ada.answered(ben, {"number": 1, "half": good})["result"] == "new"
+    assert wrong != context and len(context) == len(others)
+    half = ref.seal_half(raw, wrong, b"\1" * 32)
+    assert ada.answered(ben, in_a_text(ben, "direct", half)) == refused("not opened")
+    good = ref.seal_half(raw, context, b"\1" * 32)
+    assert ada.answered(ben, in_a_text(ben, "direct", good))["result"] == "new"
+
+
+# ---- The certificates of a direct connection ------------------------------------------------------------------------
+
+def with_certificate(message, *names):
+    return {**message, "sdp": ref.session(*[ref.fingerprint(name) for name in names])}
+
+
+def test_whoever_puts_in_their_own_certificate_stops_the_connection(page):
+    """The browser's own encryption would end with them: they would not hear the call, but could see sizes and times,
+    and say that somebody is muted who is not."""
+    ada, ben = page.join("ada"), page.join("ben")
+    offer = ada.offer(ben)
+    assert ben.offered(ada, with_certificate(offer, "vault")) == refused("not opened")
+    heard = ben.offered(ada, offer)
+    assert ada.answered(ben, with_certificate(heard["answer"], "vault")) == refused("not opened")
+    assert ada.answered(ben, heard["answer"])["secret"] == heard["secret"]
+
+
+def test_nor_can_they_later_in_a_text_for_the_same_connection(page):
+    """The network changes and the text comes again, with the same half and the same certificate."""
+    ada, ben = page.join("ada"), page.join("ben")
+    offer = ada.offer(ben)
+    answer = ben.offered(ada, offer)["answer"]
+    assert ada.answered(ben, answer)["result"] == "new"
+    assert ben.offered(ada, with_certificate(offer, "vault")) == refused("number")
+    assert ada.answered(ben, with_certificate(answer, "vault")) == refused("number")
+    assert ben.offered(ada, offer)["result"] == "same"
+    assert ada.answered(ben, answer) == SAME
+
+
+@pytest.mark.parametrize("wrong", [None, 7, "", ref.session(), ref.session(ref.fingerprint("a"), ref.fingerprint("b"))],
+                         ids=["none", "a number", "nothing", "without one", "two different ones"])
+def test_a_text_without_one_certificate_is_refused(page, wrong):
+    ada, ben = page.join("ada"), page.join("ben")
+    offer = ada.offer(ben)
+    assert ben.offered(ada, {**offer, "sdp": wrong}) == refused("certificate")
+    heard = ben.offered(ada, offer)
+    assert ada.answered(ben, {**heard["answer"], "sdp": wrong}) == refused("certificate")
+    assert ada.answered(ben, heard["answer"])["secret"] == heard["secret"]
+
+
+def test_the_fingerprint_in_a_text(page):
+    one, two = ref.fingerprint("one"), ref.fingerprint("two")
+    line = f"a=fingerprint:{one}\r\n"
+    good = [ref.session(one), ref.session(one, one), ref.session(one).replace("\r\n", "\n"),
+            ref.session(one.replace("sha-256", "SHA-256").lower())]
+    bad = [ref.session(two, one), ref.session(one) + "a=fingerprint:sha-1 " + ":".join(["AB"] * 20) + "\r\n",
+           ref.session(one) + f"a=x\ra=fingerprint:{two}\r\n", ref.session(one) + f" a=fingerprint:{two}\r\n",
+           ref.session(one) + f"a=Fingerprint:{two}\r\n", ref.session(one[:-3]), ref.session(one + ":AB"),
+           ref.session(one + " "), ref.session(one.replace(":", "-")), line.replace("a=", "b="), "", None]
+    got = page.do("fingerprints", texts=[*good, *bad], values=[one, one.lower(), one + "\n", two[8:], None])
+    assert got["texts"] == [one] * len(good) + [None] * len(bad)
+    assert got["values"] == [one, one, None, None, None]
+
+
+def test_the_page_must_say_its_own_certificate(page):
+    ada, ben = page.join("ada"), page.join("ben")
+    for mine in ({}, {"mine": "sha-256 AB"}, {"mine": None}):
+        with pytest.raises(AssertionError, match="own certificate"):
+            ada.do("offer", to=ben.public_key, kind="direct", **mine)
+        with pytest.raises(AssertionError, match="own certificate"):
+            ada.do("offered", to=ben.public_key, kind="direct", message=ben.offer(ada), **mine)
+    assert ada.do("offer", to=ben.public_key, kind="server")["number"] == 1, "nothing was counted, and none is needed"
 
 
 def test_a_first_half_is_no_second_half_and_the_other_way(page):
@@ -203,7 +290,7 @@ def test_a_first_half_is_no_second_half_and_the_other_way(page):
 def test_a_half_does_not_open_for_the_other_kind_of_connection(page):
     ada, ben = page.join("ada"), page.join("ben")
     offer = ada.offer(ben, "server")
-    assert ben.offered(ada, offer, "direct") == refused("not opened")
+    assert ben.offered(ada, ada.sent(offer, "direct"), "direct") == refused("not opened")
     assert ben.offered(ada, offer, "server")["result"] == "new"
 
 
@@ -224,9 +311,9 @@ def test_a_changed_half_does_not_open(page, at):
 @pytest.mark.parametrize("value", [b"", b"\1" * 31, b"\1" * 33])
 def test_a_half_of_another_length_is_refused(page, value):
     ada, ben = page.join("ada"), ref.Tab.new(CALL)
-    context = ref.about("direct", CALL, ben.name, ada.name, 1)
-    half = ref.b64(ref.seal_half(base64.b64decode(ada.public_key), context, value))
-    assert ada.offered(ben, {"number": 1, "half": half}) == refused("malformed")
+    context = ref.about("direct", CALL, ben.name, ada.name, 1, ben.certificate("direct"))
+    half = ref.seal_half(base64.b64decode(ada.public_key), context, value)
+    assert ada.offered(ben, in_a_text(ben, "direct", half)) == refused("malformed")
 
 
 def test_messages_that_are_not_well_formed(page):
@@ -261,15 +348,16 @@ def test_an_offer_heard_twice_has_the_same_answer(page):
     offer = ada.offer(ben)
     first = ben.offered(ada, offer)
     assert ben.offered(ada, offer) == {"result": "same", "answer": first["answer"]}
-    assert ben.do("again", to=ada.public_key) == first["answer"]
-    assert ada.do("again", to=ben.public_key) == offer
+    assert ben.again(ada) == first["answer"]
+    assert ada.again(ben) == offer
     assert ada.answered(ben, first["answer"])["secret"] == first["secret"]
     assert ada.answered(ben, first["answer"]) == SAME
 
 
 def test_an_offer_heard_twice_at_once_has_one_answer(page):
     ada, ben = page.join("ada"), page.join("ben")
-    step = {"do": "offered", "tab": "ben", "to": ada.public_key, "kind": "direct", "message": ada.offer(ben)}
+    step = {"do": "offered", "tab": "ben", "to": ada.public_key, "kind": "direct", "message": ada.offer(ben),
+            **ben.mine("direct")}
     first, second = page.do("together", steps=[step, step])
     assert (first["result"], second["result"]) == ("new", "same")
     assert first["answer"] == second["answer"]
@@ -303,7 +391,8 @@ def test_a_number_that_did_not_open_does_not_push_the_real_one_out(page):
 
 def test_an_answer_only_to_an_offer_and_only_once(page):
     ada, ben = page.join("ada"), ref.Tab.new(CALL)
-    assert ada.answered(ben, {"number": 1, "half": "A" * 2284}) == refused("no offer")
+    assert ada.answered(ben, {**ben.message("direct", b""), "number": 1, "half": "A" * 2284}) \
+        == refused("no offer")
     offer = ada.offer(ben)
     _, first = ben.offered("direct", ada.public_key, offer)
     _, second = ben.offered("direct", ada.public_key, offer)
@@ -351,12 +440,12 @@ def test_an_offer_repeated_after_the_connection_is_gone_has_a_new_secret(page):
     offer = ada.offer(ben)
     first = ben.offered(ada, offer)
     ben.do("close", to=ada.public_key)
-    assert ben.do("again", to=ada.public_key) is None
+    assert ben.again(ada) is None
     second = ben.offered(ada, offer)
     assert second["result"] == "new"
     assert second["secret"] != first["secret"]
     assert second["answer"]["number"] == 2
-    assert ben.do("again", to=ada.public_key) == second["answer"]
+    assert ben.again(ada) == second["answer"]
     assert ada.answered(ben, second["answer"])["secret"] == second["secret"]
 
 
@@ -383,10 +472,29 @@ def test_whose_key_is_taken(page):
         assert meets(key) is None, key
 
 
-def test_a_key_that_is_no_key_ends_in_an_error_and_not_in_a_secret(page):
-    ada = page.join("ada")
-    with pytest.raises(AssertionError, match="(?i)publickey|modulus|point|invalid|encaps"):
-        ada.do("offer", to=ref.b64(b"\xff" * 1665), kind="direct")
+@pytest.mark.parametrize("at", [slice(0, 1568), slice(1568, 1665)], ids=["the ML-KEM part", "the point"])
+def test_a_key_that_is_no_key_gets_no_half(page, at):
+    """The library checks both parts: FIPS 203, section 7.2, and a point that is on the curve."""
+    ada, real = page.join("ada"), ref.Tab.new(CALL)
+    raw = bytearray(base64.b64decode(real.public_key))
+    raw[at] = b"\xff" * len(raw[at])
+    raw = bytes(raw)
+
+    class Nobody:
+        public_key, name = ref.b64(raw), ref.url(ref.sha384(raw))
+
+    assert ada.do("meet", key=Nobody.public_key, kind="direct") == Nobody.name
+    assert ada.offer(Nobody) is None
+    assert ada.again(Nobody) is None
+    certificate = ref.fingerprint("nobody")
+    half = ref.seal_half(base64.b64decode(ada.public_key),
+                         ref.about("direct", CALL, Nobody.name, ada.name, 1, certificate), b"\1" * 32)
+    message = {"number": 1, "half": ref.b64(half), "sdp": ref.session(certificate)}
+    assert ada.offered(Nobody, message) == refused("not opened")
+    zeros, drawn = page.do("zeroed")
+    assert zeros == drawn == 2
+    assert page.do("openedZeroed") == [1, 1], "nor is their value kept"
+    assert ada.offer(real)["half"]
 
 
 @pytest.mark.parametrize("call", ["", "call", CALL.upper(), CALL + " ", None, 7])
@@ -427,8 +535,8 @@ def test_everybody_has_the_keepers_secret(room):
     members = people(ada, ben, cam)
     made = make(ada, 1, members)
     assert made["result"] == "new"
-    assert made["list"] == ref.list_hash(members).hex()
-    assert made["mark"] == ref.mark(bytes.fromhex(made["secret"]), CALL, 1, ref.list_hash(members))
+    assert made["list"] == ref.list_hash(members, ada.name).hex()
+    assert made["mark"] == ref.mark(bytes.fromhex(made["secret"]), CALL, 1, ref.list_hash(members, ada.name))
     assert sorted(made["names"]) == sorted(one["name"] for one in members)
     for member in (ben, cam):
         got = take(member, ada, list(reversed(members)), seal_for(ada, member))
@@ -449,29 +557,32 @@ def test_the_second_implementation_keeps_and_receives(page):
     heard = ada.offered(ben, ben.offer("server", ada.public_key), "server")
     pair = ben.answered(heard["answer"])
     members = people(ada, ben)
-    listed = ref.list_hash(members)
+    listed, by_ben = ref.list_hash(members, ada.name), ref.list_hash(members, ben.name)
     made = make(ada, 1, members)
     sent = seal_for(ada, ben)
     assert ref.open_secret(ref.wrap_key(pair, CALL, 1, listed, ada.name, ben.name), sent["sealed"]).hex() \
         == made["secret"]
-    sealed = ref.seal_secret(ref.wrap_key(pair, CALL, 2, listed, ben.name, ada.name), b"\5" * 32)
+    sealed = ref.seal_secret(ref.wrap_key(pair, CALL, 2, by_ben, ben.name, ada.name), b"\5" * 32)
     got = take(ada, ben, members, {"number": 2, "sealed": sealed})
     assert got["secret"] == (b"\5" * 32).hex()
-    assert got["mark"] == ref.mark(b"\5" * 32, CALL, 2, listed)
+    assert got["mark"] == ref.mark(b"\5" * 32, CALL, 2, by_ben)
+    assert got["list"] == by_ben.hex() != made["list"], "who keeps the secret is in the hash of the list"
 
 
-@pytest.mark.parametrize("field", ["call", "number", "list", "keeper", "receiver", "pair"])
+@pytest.mark.parametrize("field", ["call", "number", "list", "keeper in the list", "keeper", "receiver", "pair"])
 def test_a_sealed_secret_opens_only_as_what_it_was_sealed_for(page, field):
     ada, ben = page.join("ada"), ref.Tab.new(CALL)
     heard = ada.offered(ben, ben.offer("server", ada.public_key), "server")
     members = people(ada, ben)
-    right = {"pair": ben.answered(heard["answer"]), "call": CALL, "number": 1, "list": ref.list_hash(members),
-             "keeper": ben.name, "receiver": ada.name}
-    other = {"pair": b"\1" * 32, "call": OTHER_CALL, "number": 2, "list": ref.list_hash(people(ben, ada)),
-             "keeper": ada.name, "receiver": ben.name}
+    right = {"pair": ben.answered(heard["answer"]), "call": CALL, "number": 1, "list": people(ada, ben),
+             "keeper in the list": ben.name, "keeper": ben.name, "receiver": ada.name}
+    other = {"pair": b"\1" * 32, "call": OTHER_CALL, "number": 2, "list": people(ben, ada),
+             "keeper in the list": ada.name, "keeper": ada.name, "receiver": ben.name}
 
     def sealed(values):
-        key = ref.wrap_key(*(values[n] for n in ("pair", "call", "number", "list", "keeper", "receiver")))
+        listed = ref.list_hash(values["list"], values["keeper in the list"])
+        key = ref.wrap_key(values["pair"], values["call"], values["number"], listed, values["keeper"],
+                           values["receiver"])
         return {"number": 1, "sealed": ref.seal_secret(key, b"\5" * 32)}
 
     assert right[field] != other[field]
@@ -494,10 +605,52 @@ def test_a_sealed_secret_on_its_way(room):
     assert take(cam, ada, members, sent) == refused("not opened")
     assert take(ben, ada, people(ben, ada, cam), sent) == refused("not opened"), "another list"
     assert take(ben, cam, members, sent) == refused("no pair")
-    assert take(ben, ben, members, sent) == refused("malformed")
-    assert take(ben, ada, people(ada, cam), sent) == refused("malformed"), "without the one who reads it"
-    assert take(ben, ada, people(cam, ben), sent) == refused("malformed"), "without the keeper"
+    assert take(ben, ben, members, sent) == refused("keeper"), "nobody seals for themselves"
+    assert take(ben, ada, people(ada, cam), sent) == refused("list"), "without the one who reads it"
+    assert take(ben, ada, people(cam, ben), sent) == refused("keeper"), "without the keeper"
     assert take(ben, ada, members, sent)["result"] == "new"
+
+
+def test_a_keeper_nobody_sees_is_refused(room):
+    """The vault makes a tab of its own the keeper, which pairs with everybody as it should and keeps every rule. It
+    would hold the secret of the whole call, and be on no screen."""
+    ada, ben, cam = room
+    ghost = ref.Tab.new(CALL)
+    heard = ben.offered(ghost, ghost.offer("server", ben.public_key), "server")
+    pair = ghost.answered(heard["answer"])
+    members = people(ada, ben, cam)
+    for listed in (members, [*members, {"person": "ghost", "name": ghost.name}]):
+        key = ref.wrap_key(pair, CALL, 1, ref.list_hash(listed, ghost.name), ghost.name, ben.name)
+        sent = {"number": 1, "sealed": ref.seal_secret(key, b"\5" * 32)}
+        assert take(ben, ghost, members, sent) == refused("keeper")
+    assert take(ben, ghost, listed, sent)["result"] == "new", "the control: shown on the screen, it may keep"
+
+
+def test_a_second_key_under_somebodys_name_is_refused(room):
+    """Else the vault puts a tab of its own on the list as Ben once more, and makes that one the keeper."""
+    ada, ben, cam = room
+    ghost = ref.Tab.new(CALL)
+    pair = ghost.answered(ben.offered(ghost, ghost.offer("server", ben.public_key), "server")["answer"])
+    members = people(ada, ben, cam)
+    twice = [*members, {"person": members[0]["person"], "name": ghost.name}]
+    key = ref.wrap_key(pair, CALL, 1, ref.list_hash(twice, ghost.name), ghost.name, ben.name)
+    sent = {"number": 1, "sealed": ref.seal_secret(key, b"\5" * 32)}
+    assert take(ben, ghost, twice, sent) == refused("list")
+    assert make(ben, 1, twice) == refused("list")
+    assert take(ben, ghost, [*members, {"person": "eve", "name": ghost.name}], sent) == refused("not opened")
+
+
+def test_more_people_than_a_call_has(page):
+    ada = page.join("ada")
+    others = [{"person": f"other {i}", "name": ref.url(ref.sha384(b"%d" % i))} for i in range(50)]
+    assert make(ada, 1, [*people(ada), *others]) == refused("list")
+    assert make(ada, 1, [*people(ada), *others[:49]])["result"] == "new"
+
+
+@pytest.mark.parametrize("number", [None, 0, "1", 1.5, 2 ** 31])
+def test_a_secret_is_only_drawn_for_a_number(page, number):
+    ada, ben = page.join("ada"), page.join("ben")
+    assert make(ada, number, people(ada, ben)) == refused("malformed")
 
 
 def test_a_number_has_one_secret_ever(page):
@@ -508,7 +661,7 @@ def test_a_number_has_one_secret_ever(page):
     members = people(ada, ben)
 
     def secret(number, value, listed=members):
-        key = ref.wrap_key(pair, CALL, number, ref.list_hash(listed), ben.name, ada.name)
+        key = ref.wrap_key(pair, CALL, number, ref.list_hash(listed, ben.name), ben.name, ada.name)
         return take(ada, ben, listed, {"number": number, "sealed": ref.seal_secret(key, value * 32)})
 
     assert secret(2, b"\1")["result"] == "new"
@@ -563,7 +716,7 @@ def test_the_newest_pair_secret_is_the_one_in_use(page):
         pairs.append(ben.answered(heard["answer"]))
     members = people(ada, ben)
     made = make(ada, 1, members)
-    key = ref.wrap_key(pairs[1], CALL, 1, ref.list_hash(members), ada.name, ben.name)
+    key = ref.wrap_key(pairs[1], CALL, 1, ref.list_hash(members, ada.name), ada.name, ben.name)
     assert ref.open_secret(key, seal_for(ada, ben)["sealed"]).hex() == made["secret"]
 
 
@@ -582,18 +735,22 @@ def test_the_hash_of_a_list(page):
     ada, ben, cam = page.join("ada"), page.join("ben"), page.join("cam")
     members = people(ada, ben, cam)
 
-    def hashed(value, which="listHash"):
-        return page.do("hash", which=which, people=value)
+    def hashed(value, which="listHash", keeper=ada.name):
+        return page.do("hash", which=which, people=value, keeper=keeper)
 
     for order in itertools.permutations(members):
-        assert hashed(list(order)) == ref.list_hash(members).hex()
+        assert hashed(list(order)) == ref.list_hash(members, ada.name).hex()
     others = [members[:2], [{**members[0], "person": "person-9"}, *members[1:]], people(ben, ada, cam)]
-    assert len({hashed(one) for one in [members, *others]}) == 4
+    assert len({*[hashed(one) for one in [members, *others]], hashed(members, keeper=ben.name)}) == 5
+    for keeper in (None, 7, "", page.join("dan").name):
+        assert hashed(members, keeper=keeper) is None
     shown = [{**one, "shown": f"Zoë 🙂 {i}"} for i, one in enumerate(members)]
     assert hashed(shown, "peopleHash") == ref.people_hash(shown).hex() != hashed(shown)
     assert hashed([{**shown[0], "shown": "Zoe"}, *shown[1:]], "peopleHash") != hashed(shown, "peopleHash")
     half = json.loads('"\\ud83d"')
     for bad in [None, [], {}, "ada", [None], [members[0], members[0]], [{**members[0], "person": half}],
+                [members[0], {**members[1], "person": members[0]["person"]}],
+                [members[0], {**members[1], "name": members[0]["name"]}],
                 [{**members[0], "name": members[0]["name"][:-1]}], [{**members[0], "name": "!" * 64}],
                 [{"person": "a"}], [{"name": ada.name}], [{**members[0], "person": 7}]]:
         assert hashed(bad) is None, bad
@@ -606,8 +763,8 @@ def test_two_lists_never_give_the_same_bytes():
     a, b = ref.url(b"\1" * 48), ref.url(b"\2" * 48)
     assert ref.people_hash([{"person": "ab", "shown": "c", "name": a}]) \
         != ref.people_hash([{"person": "a", "shown": "bc", "name": a}])
-    assert ref.list_hash([{"person": "x", "name": a}, {"person": "y", "name": b}]) \
-        != ref.list_hash([{"person": "y", "name": a}, {"person": "x", "name": b}])
+    assert ref.list_hash([{"person": "x", "name": a}, {"person": "y", "name": b}], a) \
+        != ref.list_hash([{"person": "y", "name": a}, {"person": "x", "name": b}], a)
 
 
 # ---- What stays in memory -------------------------------------------------------------------------------------------
@@ -615,7 +772,7 @@ def test_two_lists_never_give_the_same_bytes():
 def test_what_was_drawn_is_wiped_once_it_is_used(page):
     ada, ben = page.join("ada"), page.join("ben")
     agree(ada, ben, "server")
-    assert page.do("zeroed") == [2, 2]
+    assert page.do("zeroed") == page.do("openedZeroed") == [2, 2]
     ada.offer(ben, "server")
     assert page.do("zeroed") == [2, 3], "only the half of the offer that waits is still there"
     ada.do("close", to=ben.public_key, kind="server")
@@ -640,8 +797,9 @@ def shown(*tabs):
 
 
 def begin(tab, number, members):
-    """This tab's promise, or None."""
-    begun = tab.do("begin", round=number, people=members)
+    """This tab's promise, or None. The page tells who is in the call at every change; here before each round."""
+    tab.do("listed", people=members)
+    begun = tab.do("begin", round=number)
     return begun and begun["promise"]
 
 
@@ -659,31 +817,33 @@ def check(tabs, number, members=None):
     members = members or shown(*tabs)
     promises = {tab: begin(tab, number, members) for tab in tabs}
     values = {tab: answer["value"] for tab, answer in tell_all(tabs, "promised", promises).items()}
-    return {tab: answer["code"] for tab, answer in tell_all(tabs, "showed", values).items()}, promises, values
+    return {tab: answer["codes"] for tab, answer in tell_all(tabs, "showed", values).items()}, promises, values
 
 
 @pytest.mark.parametrize("count", [2, 3, 6])
-def test_everybody_reads_the_same_number(page, count):
+def test_everybody_sees_the_same_numbers_and_each_reads_their_own(page, count):
     tabs = [page.join(f"tab {i}") for i in range(count)]
     codes, promises, values = check(tabs, 4)
-    assert len(set(codes.values())) == 1
+    assert all(codes[tab] == codes[tabs[0]] for tab in tabs)
+    assert len(set(codes[tabs[0]].values())) == count, "no two people read the same one"
     members = shown(*tabs)
     listed = ref.people_hash(members)
     raw = {tab.name: ref.unurl(value) for tab, value in values.items()}
-    assert codes[tabs[0]] == ref.code(CALL, 4, listed, raw)
-    assert re.fullmatch(r"\d{4} \d{4}", codes[tabs[0]])
+    assert codes[tabs[0]] == {tab.name: ref.code(CALL, 4, listed, raw, tab.name) for tab in tabs}
+    assert all(re.fullmatch(r"\d{4} \d{4}", code) for code in codes[tabs[0]].values())
     for tab, value in raw.items():
         assert next(p for t, p in promises.items() if t.name == tab) == ref.promise(CALL, 4, tab, listed, value)
 
 
 def test_the_number_is_made_of_all_of_it(page):
     a, b = ref.url(b"\1" * 48), ref.url(b"\2" * 48)
-    right = (CALL, 1, b"\3" * 48, {a: b"\4" * 32, b: b"\5" * 32})
-    others = [(OTHER_CALL, *right[1:]), (CALL, 2, *right[2:]), (CALL, 1, b"\6" * 48, right[3]),
-              (*right[:3], {a: b"\7" * 32, b: b"\5" * 32}), (*right[:3], {a: b"\5" * 32, b: b"\4" * 32})]
-    assert len({ref.code(*values) for values in [right, *others]}) == 6
+    right = (CALL, 1, b"\3" * 48, {a: b"\4" * 32, b: b"\5" * 32}, a)
+    others = [(OTHER_CALL, *right[1:]), (CALL, 2, *right[2:]), (CALL, 1, b"\6" * 48, *right[3:]),
+              (*right[:3], {a: b"\7" * 32, b: b"\5" * 32}, a), (*right[:3], {a: b"\5" * 32, b: b"\4" * 32}, a),
+              (*right[:4], b)]
+    assert len({ref.code(*values) for values in [right, *others]}) == 7
     ada, ben = page.join("ada"), page.join("ben")
-    codes = [check([ada, ben], n)[0][ada] for n in (1, 2, 3)]
+    codes = [check([ada, ben], n)[0][ada][ada.name] for n in (1, 2, 3)]
     assert len(set(codes)) == 3
 
 
@@ -701,7 +861,7 @@ def test_nobody_shows_a_value_before_everybody_has_promised(page):
     last = ada.do("promised", name=cam.name, value=promises[cam])
     assert last["result"] == "new" and ref.promise(CALL, 1, ada.name, ref.people_hash(members),
                                                    ref.unurl(last["value"])) == promises[ada]
-    assert "code" not in last
+    assert "codes" not in last
 
 
 def test_a_value_that_was_not_promised_gives_no_number(page):
@@ -760,7 +920,7 @@ def test_somebody_in_the_middle_shows_in_the_number(page):
     ada, ben, to_ada, to_ben = (page.join(n) for n in ("ada", "ben", "to ada", "to ben"))
     one = check([ada, to_ada], 1)[0]
     two = check([to_ben, ben], 1)[0]
-    assert one[ada] != two[ben]
+    assert not set(one[ada].values()) & set(two[ben].values())
 
 
 def test_another_name_on_a_tile_shows_in_the_number(page):
@@ -774,33 +934,160 @@ def test_another_name_on_a_tile_shows_in_the_number(page):
     assert ada.do("showed", name=ben.name, value=shows) == refused("not what was promised")
 
 
-def test_a_round_ends_when_the_list_changes(page):
-    tabs = ada, ben, cam = [page.join(n) for n in ("ada", "ben", "cam")]
+def test_a_round_ends_when_somebody_comes_or_goes(page):
+    ada, ben, cam = [page.join(n) for n in ("ada", "ben", "cam")]
     begin(ada, 1, shown(ada, ben))
-    codes, _, _ = check(tabs, 2)
-    assert len(set(codes.values())) == 1
-    begin(ada, 3, shown(ada, ben))
-    ada.do("stop")
-    assert ada.do("promised", name=ben.name, value=ref.url(b"\1" * 48)) == refused("over")
+    ada.do("listed", people=shown(ada, ben))
+    assert ada.do("promised", name=ben.name, value=ref.url(b"\1" * 48))["result"] == "new", "the same list again"
+    ada.do("listed", people=shown(ada, ben, cam))
+    assert ada.do("showed", name=ben.name, value=ref.url(b"\1" * 32)) == refused("over")
 
 
-def test_rounds_only_go_up_and_a_call_has_ten(page):
+def test_people_who_come_and_go_do_not_make_a_check_suspicious(page):
+    """Three broken rounds in a row say that the call is not to be taken as private. In a busy call that would come
+    by chance. What a vault gains with made-up comings and goings is bounded by the number of rounds in a call."""
+    ada, ben, cam = [page.join(n) for n in ("ada", "ben", "cam")]
+    for number in range(1, 7):
+        assert begin(ada, number, shown(ada, ben))
+        ada.do("listed", people=shown(ada, ben, cam))
+    assert ada.do("suspicious") is False
+    for number in (7, 8, 9):
+        begin(ada, number, shown(ada, ben))
+        ada.do("stop")
+    assert ada.do("suspicious") is True
+
+
+def test_rounds_only_go_up_and_a_call_has_thirty(page):
     ada, ben = page.join("ada"), page.join("ben")
     members = shown(ada, ben)
     assert begin(ada, 5, members)
     for number in (5, 4, 0, None, "6", 6.5):
         assert begin(ada, number, members) is None, number
     assert ada.do("promised", name=ben.name, value=ref.url(b"\1" * 48))["result"] == "new", "the round goes on"
-    for number in range(6, 15):
+    for number in range(6, 35):
+        assert ada.do("state")["roundsLeft"] == 35 - number
         assert begin(ada, number, members), number
-    assert begin(ada, 15, members) is None
+    assert ada.do("state")["roundsLeft"] == 0
+    assert begin(ada, 35, members) is None
 
 
 def test_a_round_needs_a_good_list_with_this_tab_and_another(page):
     ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
-    for number, members in enumerate([shown(ada), shown(ben, cam), [], None, people(ada, ben), shown(ada, ada)], 1):
-        assert begin(ada, number, members) is None, members
-    assert begin(ada, 7, shown(ada, ben))
+    assert ada.do("begin", round=1) is None, "before the page said who is there"
+    two_keys = [*shown(ada, ben), {**shown(cam)[0], "person": "person-1"}]
+    no_name = [*shown(ada, ben), {"person": "person-2", "shown": "Person 2", "name": cam.name[:-1]}]
+    bad = [shown(ben, cam), [], None, people(ada, ben), shown(ada, ada), two_keys, no_name]
+    for members in bad:
+        assert ada.do("listed", people=members) == refused("list")
+        assert ada.do("begin", round=1) is None, members
+        assert ada.do("state")["people"] == []
+    assert begin(ada, 1, shown(ada)) is None
+    assert begin(ada, 1, shown(ada, ben)), "none of them was a round"
+
+
+def test_a_round_that_begins_with_a_change_is_over_the_list_after_it(page):
+    ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
+    ada.do("listed", people=shown(ada, ben))
+    page.do("together", steps=[{"do": "listed", "tab": "ada", "people": shown(ada, ben, cam)},
+                               {"do": "begin", "tab": "ada", "round": 1}])
+    assert ada.do("promised", name=cam.name, value=ref.url(b"\1" * 48))["result"] == "new"
+
+
+def test_no_check_with_more_than_six(page):
+    tabs = [page.join(f"tab {i}") for i in range(7)]
+    assert begin(tabs[0], 1, shown(*tabs)) is None
+    assert tabs[0].do("listed", people=shown(*tabs)) == {"result": "new"}
+    assert begin(tabs[0], 1, shown(*tabs[:6]))
+
+
+# ---- What people heard ----------------------------------------------------------------------------------------------
+
+def stands(tab, *others):
+    """The state of the call, then that of each of these."""
+    state = tab.do("state")
+    each = {one["name"]: one["is"] for one in state["people"]}
+    assert set(each) == {other.name for other in others}
+    return [state["call"], *[each[other.name] for other in others]]
+
+
+def test_a_call_is_checked_once_everybody_was_heard(page):
+    """Ada and Ben see the same numbers although Tom's real page took no part: the vault played Tom towards both.
+    Tom says nothing, so nobody confirms him, and the call is not checked."""
+    tabs = ada, ben, tom = [page.join(n) for n in ("ada", "ben", "tom")]
+    check(tabs, 1)
+    assert stands(ada, ben, tom) == ["not checked"] * 3
+    assert ada.do("heard", name=ben.name, fits=True) == {"result": "new"}
+    assert stands(ada, ben, tom) == ["not checked", "right", "not checked"]
+    ada.do("heard", name=tom.name, fits=True)
+    assert stands(ada, ben, tom) == ["checked", "right", "right"]
+    assert stands(ben, ada, tom) == ["not checked"] * 3, "what others pressed counts for nothing"
+
+
+def test_a_wrong_number_stays_until_that_person_leaves(page):
+    tabs = ada, ben, cam = [page.join(n) for n in ("ada", "ben", "cam")]
+    moved, dan = page.join("ben again"), page.join("dan")
+    check(tabs, 1)
+    ada.do("heard", name=cam.name, fits=True)
+    ada.do("heard", name=ben.name, fits=False)
+    assert stands(ada, ben, cam) == ["wrong", "wrong", "right"]
+    ada.do("heard", name=ben.name, fits=True)
+    assert stands(ada, ben, cam) == ["wrong", "wrong", "right"], "it is not pressed away"
+    check([ada, ben, cam, dan], 2)
+    ada.do("heard", name=ben.name, fits=True)
+    assert stands(ada, ben, cam, dan) == ["wrong", "wrong", "right", "not checked"], "nor by somebody who comes"
+    ada.do("listed", people=shown(ada, moved, cam))
+    assert stands(ada, moved, cam) == ["wrong", "wrong", "right"], "nor by going to another window"
+    ada.do("listed", people=None)
+    assert ada.do("state")["call"] == "wrong"
+    ada.do("listed", people=[shown(ada, ben, cam)[at] for at in (0, 2)])
+    assert stands(ada, cam)[0] == "not checked", "a list that was in no order ended what was heard"
+
+
+def test_somebody_new_ends_a_check_and_somebody_who_leaves_does_not(page):
+    ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
+    check([ada, ben], 1)
+    ada.do("heard", name=ben.name, fits=True)
+    assert stands(ada, ben) == ["checked", "right"]
+    ada.do("listed", people=shown(ada, ben, cam))
+    assert stands(ada, ben, cam) == ["not checked", "right", "not checked"]
+    ada.do("listed", people=shown(ada, ben))
+    assert stands(ada, ben) == ["checked", "right"]
+
+
+def test_the_same_person_with_another_key_has_not_been_heard(page):
+    """Another window, or somebody who stole Ben's session."""
+    ada, ben, again = (page.join(n) for n in ("ada", "ben", "ben again"))
+    check([ada, ben], 1)
+    ada.do("heard", name=ben.name, fits=True)
+    ada.do("listed", people=shown(ada, again))
+    assert stands(ada, again) == ["not checked", "not checked"]
+    ada.do("listed", people=shown(ada, ben))
+    assert stands(ada, ben) == ["not checked", "not checked"], "and what was heard before does not come back"
+
+
+def test_what_was_read_counts_only_while_the_list_is_the_one_it_was_read_for(page):
+    """The numbers are on the screen, somebody joins, and only then people press."""
+    ada, ben, cam = (page.join(n) for n in ("ada", "ben", "cam"))
+    assert ada.do("heard", name=ben.name, fits=True) == refused("over")
+    check([ada, ben], 1)
+    ada.do("listed", people=shown(ada, ben, cam))
+    ada.do("listed", people=shown(ada, ben))
+    assert ada.do("heard", name=ben.name, fits=True) == refused("over")
+    check([ada, ben], 2)
+    begin(ada, 3, shown(ada, ben))
+    assert ada.do("heard", name=ben.name, fits=True) == refused("over"), "nor once a new round has begun"
+    check([ada, ben], 4)
+    for name, fits in ((ada.name, True), (cam.name, True), (ben.name, "yes"), (ben.name, None)):
+        assert ada.do("heard", name=name, fits=fits) == refused("malformed")
+    assert ada.do("heard", name=ben.name, fits=True) == {"result": "new"}
+    assert stands(ada, ben) == ["checked", "right"]
+
+
+def test_a_call_with_nobody_else_is_not_checked(page):
+    ada = page.join("ada")
+    assert ada.do("state")["call"] == "not checked"
+    ada.do("listed", people=shown(ada))
+    assert stands(ada) == ["not checked"]
 
 
 def test_rounds_that_do_not_finish_are_told(page):
@@ -824,8 +1111,8 @@ def test_rounds_that_do_not_finish_are_told(page):
 def test_rounds_that_begin_at_once_are_each_counted(page):
     ada, ben = page.join("ada"), page.join("ben")
     members = shown(ada, ben)
-    begun = page.do("together", steps=[{"do": "begin", "tab": "ada", "round": n, "people": members}
-                                       for n in (1, 2, 3, 4)])
+    ada.do("listed", people=members)
+    begun = page.do("together", steps=[{"do": "begin", "tab": "ada", "round": n} for n in (1, 2, 3, 4)])
     assert all(begun)
     assert ada.do("suspicious") is True
 

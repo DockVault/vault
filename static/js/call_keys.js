@@ -11,10 +11,14 @@
  * - A pair secret needs a half from each side. The one who speaks first seals 32 random bytes to the other's key, the
  *   other one answers with 32 of its own, and both halves, sealed, and everything about the connection go into what
  *   is derived. Somebody who keeps the traffic needs both halves, so has to break both kinds of key.
+ * - Of a direct connection that is also the certificate of each side. Whoever puts their own into a session text gets
+ *   two tabs that share no secret. So the browser's own encryption ends where ours does, and what it alone protects,
+ *   such as who is muted, is not the vault's to change.
  * - Through a media server one tab, the keeper, draws a secret for each change of who is in the call and seals it for
- *   everybody else under the pair secrets.
- * - For the check every tab promises a random value first and shows it once everybody has promised. The number that
- *   people read aloud is made of all of them and of the list of who is in the call.
+ *   everybody else under the pair secrets. The keeper is somebody on the list, for the keeper holds every secret.
+ * - For the check every tab promises a random value first and shows it once everybody has promised. All of them and
+ *   the list of who is in the call give each person a number of their own, which they read aloud; the others hear it,
+ *   and say so for that person. "Yes, same here" from somebody says nothing.
  *
  * The secrets go to static/js/call_frames.worker.js, which makes the keys of the frames of them.
  *
@@ -33,7 +37,8 @@
  *
  * Every byte is a Uint8Array. What a method here answers has a `result`: 'new', 'same' (a message heard before: do
  * what was done then), 'old' (left behind: do nothing) or 'refused' with a `why`. After 'old' and 'refused' everything
- * is as if the message had never come.
+ * is as if the message had never come. Refused as 'list' or 'keeper': the vault says that somebody holds a key whom
+ * this page does not show, so the page stops sending and says so.
  */
 'use strict';
 
@@ -65,8 +70,14 @@ const CallKeys = (() => {
         code: 'dv-call-code v1',
     });
 
+    // People in one call, whatever the vault says: through a media server, and where the check can be made.
+    const PEOPLE_AT_MOST = 50;
+    const CHECK_AT_MOST = 6;
+
     const CODE_DIGITS = 8;
-    const ROUNDS_AT_MOST = 10;
+    // Each round is one guess at a number of eight digits for a vault in the middle. So a tab takes part in this many
+    // in one call, whoever begins them, and says so when this many in a row did not finish.
+    const ROUNDS_AT_MOST = 30;
     const UNFINISHED_AT_MOST = 3;
 
     // ---- Bytes and text ----------------------------------------------------------------------------------------
@@ -125,6 +136,24 @@ const CallKeys = (() => {
     const isName = value => fromUrl(value, 48) !== null;
     // Text that has bytes of its own: half a character would become the same replacement as any other half.
     const isText = value => typeof value === 'string' && !/\p{Surrogate}/u.test(value) && text(value).length <= 0xffff;
+
+    /** The fingerprint of a certificate as a session text writes it (RFC 8122), and in one way: SHA-256, in capitals.
+     *  Null for anything else. */
+    function fingerprintOf(value) {
+        const found = typeof value === 'string' && value.match(/^sha-256 ([0-9a-f]{2}(?::[0-9a-f]{2}){31})$/i);
+        return found ? `sha-256 ${found[1].toUpperCase()}` : null;
+    }
+
+    /** The one fingerprint a session text gives. Null when there is none, when there are two different ones, and when
+     *  the word stands anywhere this does not read, for a browser might. */
+    function fingerprintIn(session) {
+        if (typeof session !== 'string') return null;
+        const start = 'a=fingerprint:';
+        const read = session.split(/\r?\n/).filter(line => line.startsWith(start))
+            .map(line => fingerprintOf(line.slice(start.length)));
+        const all = session.match(/fingerprint/gi) || [];
+        return read.length === all.length && new Set(read).size === 1 ? read[0] : null;
+    }
 
     const refused = why => ({ result: 'refused', why });
     const OLD = Object.freeze({ result: 'old' });
@@ -205,21 +234,26 @@ const CallKeys = (() => {
             this.publicKey = publicKey;
             this.name = name;
             this.turns = new Turns();
-            // The newest half of theirs that opened, with its number.
-            this.seen = { number: 0, half: null };
+            // The newest half of theirs that opened, with its number and the certificate it came with.
+            this.seen = { number: 0, half: null, certificate: null };
             // The connection there is now, or null.
             this.now = null;
             // The pair secret, for the secrets of a call through a media server.
             this.secret = null;
         }
 
-        /** This tab speaks first, for a new connection: { number, half } for the other one. */
-        offer() {
+        /** This tab speaks first, for a new connection: { number, half } for the other one, or null when the other
+         *  one's public key is none. `certificate` is the fingerprint of the one this tab uses for a direct connection:
+         *  its own session text has to say the same, for as long as the connection lasts. */
+        offer(certificate) {
             return this.turns.take(async () => {
+                const own = this.own(certificate);
                 const number = this.tab.next();
                 const mine = await this.tab.primitives.random(RANDOM_BYTES);
-                const about = this.about(this.tab.name, this.name, number);
-                const half = toBase64(await this.sealed(about, mine));
+                const about = await this.about(this.tab.name, this.name, number, own);
+                const bytes = await this.sealed(about, mine);
+                if (!bytes) return null;
+                const half = toBase64(bytes);
                 this.forget();
                 this.now = { first: true, mine, about, sent: { number, half }, heard: null };
                 return { number, half };
@@ -231,38 +265,44 @@ const CallKeys = (() => {
             return this.now ? { ...this.now.sent } : null;
         }
 
-        /** The other one answered this tab's offer. 'new' comes with the pair secret. An offer takes one answer: with a
-         *  second one a running connection would come to another secret. */
+        /** The other one answered this tab's offer: { number, half }, and the session text as `sdp` in a direct one.
+         *  'new' comes with the pair secret. An offer takes one answer: with a second one a running connection would
+         *  come to another secret. */
         answered(message) {
             return this.turns.take(async () => {
                 const half = this.halfOf(message);
                 if (!half) return refused('malformed');
+                const certificate = this.certificateOf(message);
+                if (certificate === null) return refused('certificate');
                 if (!this.now || !this.now.first) return refused('no offer');
-                const known = this.known(message);
+                const known = this.known(message, certificate);
                 if (known === 'same' && this.now.heard === message.number) return { result: 'same' };
                 if (known === 'old') return OLD;
                 if (known !== 'new') return refused('number');
                 if (this.now.heard !== null) return refused('answered');
                 const mine = fromBase64(this.now.sent.half, HALF_BYTES);
-                const about = await this.aboutBoth(this.now.about, message.number, mine);
+                const about = await this.aboutBoth(this.now.about, message.number, mine, certificate);
                 const theirs = await this.opened(about, half);
                 if (!theirs) return refused('not opened');
                 const secret = await this.pairSecret(this.now.mine, theirs, about, this.now.sent.half, message.half);
                 theirs.fill(0);
                 this.now.mine.fill(0);
                 this.now.heard = message.number;
-                return { result: 'new', secret: this.took(message, secret) };
+                return { result: 'new', secret: this.took(message, certificate, secret) };
             });
         }
 
         /** The other one speaks first. 'new' comes with the pair secret and the answer; 'same' with the same answer.
          *  When both speak at once the page decides whose offer counts, and calls this only on the side whose own offer
-         *  does not: hearing theirs ends it. */
-        offered(message) {
+         *  does not: hearing theirs ends it. Before 'new' or 'same' the page does nothing with their session text. */
+        offered(message, ownCertificate) {
             return this.turns.take(async () => {
+                const own = this.own(ownCertificate);
                 const half = this.halfOf(message);
                 if (!half) return refused('malformed');
-                const known = this.known(message);
+                const certificate = this.certificateOf(message);
+                if (certificate === null) return refused('certificate');
+                const known = this.known(message, certificate);
                 if (known === 'old') return OLD;
                 if (known === 'other') return refused('number');
                 if (known === 'same' && this.now && !this.now.first && this.now.heard === message.number) {
@@ -271,19 +311,24 @@ const CallKeys = (() => {
                 // Also when the offer was heard before and its connection is gone: a new half, so a new secret, and the
                 // counters of the frames may start at 0.
                 const { primitives, name } = this.tab;
-                const first = this.about(this.name, name, message.number);
+                const first = await this.about(this.name, name, message.number, certificate);
                 const theirs = await this.opened(first, half);
                 if (!theirs) return refused('not opened');
                 const number = this.tab.next();
-                const about = await this.aboutBoth(first, number, half);
+                const about = await this.aboutBoth(first, number, half, own);
                 const mine = await primitives.random(RANDOM_BYTES);
-                const answer = { number, half: toBase64(await this.sealed(about, mine)) };
+                const bytes = await this.sealed(about, mine);
+                if (!bytes) {
+                    theirs.fill(0);
+                    return refused('not opened');
+                }
+                const answer = { number, half: toBase64(bytes) };
                 const secret = await this.pairSecret(theirs, mine, about, message.half, answer.half);
                 theirs.fill(0);
                 mine.fill(0);
                 this.forget();
                 this.now = { first: false, sent: answer, heard: message.number };
-                return { result: 'new', secret: this.took(message, secret), answer: { ...answer } };
+                return { result: 'new', secret: this.took(message, certificate, secret), answer: { ...answer } };
             });
         }
 
@@ -305,14 +350,26 @@ const CallKeys = (() => {
             return message && isNumber(message.number) ? fromBase64(message.half, HALF_BYTES) : null;
         }
 
-        /** Their numbers only go up, and a number has one half. */
-        known({ number, half }) {
-            if (number !== this.seen.number) return number < this.seen.number ? 'old' : 'new';
-            return half === this.seen.half ? 'same' : 'other';
+        /** The certificate of their session text; '' where a connection has none, and null where it should. */
+        certificateOf({ sdp }) {
+            return this.kind === 'direct' ? fingerprintIn(sdp) : '';
         }
 
-        took({ number, half }, secret) {
-            this.seen = { number, half };
+        own(certificate) {
+            const own = this.kind === 'direct' ? fingerprintOf(certificate) : '';
+            if (own === null) throw new TypeError('a direct connection needs the fingerprint of the own certificate');
+            return own;
+        }
+
+        /** Their numbers only go up, and a number has one half and one certificate: also a text that comes later, for
+         *  the same connection on another network. */
+        known({ number, half }, certificate) {
+            if (number !== this.seen.number) return number < this.seen.number ? 'old' : 'new';
+            return half === this.seen.half && certificate === this.seen.certificate ? 'same' : 'other';
+        }
+
+        took({ number, half }, certificate, secret) {
+            this.seen = { number, half, certificate };
             if (this.kind === 'server') {
                 if (this.secret) this.secret.fill(0);
                 this.secret = secret.slice();
@@ -320,15 +377,21 @@ const CallKeys = (() => {
             return secret;
         }
 
-        /** Everything both sides know when the first half is sealed. */
-        about(first, second, number) {
+        /** Everything both sides know when the first half is sealed: the certificate is that of the first. */
+        async about(first, second, number, certificate) {
             const names = [fromUrl(first, 48), fromUrl(second, 48)];
-            return [Uint8Array.of(FORMAT), text(this.kind), text(this.tab.call), ...names, uint32(number)];
+            return [Uint8Array.of(FORMAT), text(this.kind), text(this.tab.call), ...names, uint32(number),
+                ...await this.hashed(certificate)];
         }
 
-        /** And when the second one is. */
-        async aboutBoth(about, number, firstHalf) {
-            return [...about, uint32(number), await this.tab.primitives.sha384(firstHalf)];
+        /** And when the second one is: the certificate is that of the second. */
+        async aboutBoth(about, number, firstHalf, certificate) {
+            return [...about, uint32(number), await this.tab.primitives.sha384(firstHalf),
+                ...await this.hashed(certificate)];
+        }
+
+        async hashed(certificate) {
+            return this.kind === 'direct' ? [await this.tab.primitives.sha384(text(certificate))] : [];
         }
 
         async info(about) {
@@ -336,8 +399,16 @@ const CallKeys = (() => {
             return joined(Uint8Array.of(label.length), label, await this.tab.primitives.sha384(fields(...about)));
         }
 
+        /** Null when their public key is none: then there is no tab to share a secret with. */
         async sealed(about, bytes) {
-            const half = await this.tab.primitives.sealTo(this.publicKey, await this.info(about), bytes);
+            const info = await this.info(about);
+            let half;
+            try {
+                half = await this.tab.primitives.sealTo(this.publicKey, info, bytes);
+            } catch (e) {
+                bytes.fill(0);
+                return null;
+            }
             if (half.length !== HALF_BYTES) throw new TypeError('a sealed half has 1,713 bytes');
             return half;
         }
@@ -364,19 +435,23 @@ const CallKeys = (() => {
 
     // ---- A call through a media server -------------------------------------------------------------------------
 
-    /** The hash of who is in the call: [{ person, name }], the person as the vault calls them, the name of their tab.
-     *  Null when the list is malformed or has one tab twice. */
-    async function listHash(primitives, people) {
-        return hashOf(primitives, LABELS.list, people, one => [one.person, one.name]);
+    /** The hash of who is in the call, [{ person, name }], and of who among them is the keeper: the person as the vault
+     *  calls them, the name of their tab. Null for a list that is none, and for a keeper who is not on it. */
+    async function listHash(primitives, people, keeper) {
+        const hash = await hashOf(primitives, [LABELS.list, keeper], people, one => [one.person, one.name]);
+        return hash && people.some(one => one.name === keeper) ? hash : null;
     }
 
-    async function hashOf(primitives, label, people, valuesOf) {
-        if (!Array.isArray(people) || !people.length || !people.every(one => one && isName(one.name)
-            && valuesOf(one).every(isText))) return null;
-        if (new Set(people.map(one => one.name)).size !== people.length) return null;
+    async function hashOf(primitives, before, people, valuesOf) {
+        if (!Array.isArray(people) || !people.length || people.length > PEOPLE_AT_MOST || !before.every(isText)
+            || !people.every(one => one && isName(one.name) && valuesOf(one).every(isText))) return null;
+        // One key for one person: a second key under somebody's name is somebody else.
+        for (const what of ['person', 'name']) {
+            if (new Set(people.map(one => one[what])).size !== people.length) return null;
+        }
         // By name, in the order of its characters: every tab has the same order, whatever the vault sent.
         const sorted = [...people].sort((a, b) => (a.name < b.name ? -1 : 1));
-        return primitives.sha384(fields(text(label), ...sorted.flatMap(valuesOf).map(text)));
+        return primitives.sha384(fields(...[...before, ...sorted.flatMap(valuesOf)].map(text)));
     }
 
     /** The secrets of a call through a media server, one for each number of its list. */
@@ -390,8 +465,9 @@ const CallKeys = (() => {
         /** This tab is the keeper and draws the secret of this number. 'new' comes with what the worker needs. */
         make({ number, people }) {
             return this.turns.take(async () => {
-                const about = await this.listed(number, people);
-                if (!about) return refused('malformed');
+                if (!isNumber(number)) return refused('malformed');
+                const about = await this.listed(number, people, this.tab.name);
+                if (!about) return refused('list');
                 if (this.newest && number <= this.newest.number) return refused('number');
                 return this.took(about, await this.tab.primitives.random(SECRET_BYTES), true);
             });
@@ -417,10 +493,12 @@ const CallKeys = (() => {
         take({ number, people, keeper, sealed }) {
             return this.turns.take(async () => {
                 const bytes = fromBase64(sealed, SEALED_SECRET_BYTES);
-                const about = await this.listed(number, people);
-                if (!bytes || !about || !about.names.includes(keeper) || keeper === this.tab.name) {
-                    return refused('malformed');
-                }
+                if (!bytes || !isNumber(number)) return refused('malformed');
+                // Whether the list itself is in order, and has this tab on it, is asked first: with this tab in the
+                // keeper's place.
+                if (!await this.listed(number, people, this.tab.name)) return refused('list');
+                const about = keeper !== this.tab.name && await this.listed(number, people, keeper);
+                if (!about) return refused('keeper');
                 if (this.newest && number < this.newest.number) return OLD;
                 const pair = this.tab.pairs.get(`server ${keeper}`);
                 const key = pair && await this.wrapKey(pair, about, keeper, this.tab.name);
@@ -442,10 +520,9 @@ const CallKeys = (() => {
             });
         }
 
-        async listed(number, people) {
-            const list = isNumber(number) && await listHash(this.tab.primitives, people);
-            const names = list && people.map(one => one.name);
-            return names && names.includes(this.tab.name) ? { number, list, names } : null;
+        async listed(number, people, keeper) {
+            const list = await listHash(this.tab.primitives, people, keeper);
+            return list && { number, list, names: people.map(one => one.name) };
         }
 
         async wrapKey(pair, { number, list }, keeper, receiver) {
@@ -480,15 +557,74 @@ const CallKeys = (() => {
 
     // ---- The check ---------------------------------------------------------------------------------------------
 
-    /** The rounds of the check in one call. */
+    /** The rounds of the check in one call, and what this person said they heard. */
     class Checks {
         constructor(tab) {
             this.tab = tab;
+            // Who holds a key now, as this page shows them, with the hash of that list. Null when it is in no order.
+            this.here = null;
             this.round = 0;
             this.rounds = 0;
             this.unfinished = 0;
+            // The round there is now, and the last one that gave numbers, for as long as nobody came or went.
             this.now = null;
+            this.done = null;
+            // The names of the tabs whose person read the right number, and the people who read another one.
+            this.right = new Set();
+            this.wrong = new Set();
             this.turns = new Turns();
+        }
+
+        /** Who is in the call, at every change: [{ person, shown, name }]. The names on the tiles stay what they were
+         *  when each person came. Somebody new has not been heard. Who left takes what was heard of them along; who
+         *  only moved to another window is the same person with another key, so has not been heard, but a wrong number
+         *  stays on them. */
+        listed(people) {
+            return this.turns.take(async () => {
+                const list = await peopleHash(this.tab.primitives, people);
+                const inOrder = Boolean(list) && people.some(one => one.name === this.tab.name);
+                const before = this.here;
+                this.here = inOrder ? { list, people: people.map(one => ({ ...one })) } : null;
+                if (!inOrder || !before || !same(before.list, list)) {
+                    this.done = null;
+                    // Not counted as unfinished: people come and go.
+                    if (this.now) this.now.stop(true);
+                }
+                if (!inOrder) {
+                    this.right.clear();
+                    return refused('list');
+                }
+                for (const [had, what] of [[this.right, 'name'], [this.wrong, 'person']]) {
+                    for (const one of [...had]) if (!people.some(there => there[what] === one)) had.delete(one);
+                }
+                return { result: 'new' };
+            });
+        }
+
+        /** What this person says of the number somebody read aloud, in the round just done: it was the one on that
+         *  tile, or it was not. Only their own ears count, never what others pressed. */
+        heard(name, fits) {
+            return this.turns.take(() => {
+                if (!this.done) return refused('over');
+                const one = this.here.people.find(there => there.name === name);
+                if (!one || name === this.tab.name || typeof fits !== 'boolean') return refused('malformed');
+                if (fits) this.right.add(name);
+                else this.wrong.add(one.person);
+                return { result: 'new' };
+            });
+        }
+
+        /** What the page shows: each of the others is 'right', 'wrong' or 'not checked', and the call is 'wrong' when
+         *  one of them is, 'checked' when all are right, 'not checked' otherwise. A wrong number stays until that
+         *  person leaves the call, whatever is read later. */
+        state() {
+            const stands = ({ person, name }) => (this.wrong.has(person) ? 'wrong'
+                : this.right.has(name) ? 'right' : 'not checked');
+            const others = this.here ? this.here.people.filter(one => one.name !== this.tab.name) : [];
+            const people = others.map(one => ({ person: one.person, name: one.name, is: stands(one) }));
+            const call = this.wrong.size ? 'wrong'
+                : people.length && people.every(one => one.is === 'right') ? 'checked' : 'not checked';
+            return { call, people, roundsLeft: ROUNDS_AT_MOST - this.rounds };
         }
 
         /** Whether so many rounds in a row did not finish that somebody may be breaking them off until one suits them.
@@ -497,17 +633,17 @@ const CallKeys = (() => {
             return this.unfinished >= UNFINISHED_AT_MOST;
         }
 
-        /** A round begins, with everybody who holds a key as this page shows them: [{ person, shown, name }]. It gives
-         *  a Check, or null for a malformed list, a round that was before, or more rounds than a call has. */
-        begin(round, people) {
+        /** A round begins, over the list as it is now. It gives a Check, or null: without a list in order, with nobody
+         *  else in it or too many, for a round that was before, and after more rounds than a call has. */
+        begin(round) {
             return this.turns.take(async () => {
                 if (!isNumber(round) || round <= this.round || this.rounds >= ROUNDS_AT_MOST) return null;
+                if (!this.here || this.here.people.length < 2 || this.here.people.length > CHECK_AT_MOST) return null;
                 if (this.now) this.now.stop();
+                this.done = null;
                 this.round = round;
                 this.rounds += 1;
-                const list = await peopleHash(this.tab.primitives, people);
-                if (!list || people.length < 2 || !people.some(one => one.name === this.tab.name)) return null;
-                const check = new Check(this, round, list, people.map(one => one.name));
+                const check = new Check(this, round, this.here.list, this.here.people.map(one => one.name));
                 this.now = check;
                 await check.draw();
                 return check;
@@ -516,7 +652,7 @@ const CallKeys = (() => {
     }
 
     const peopleHash = (primitives, people) => (
-        hashOf(primitives, LABELS.people, people, one => [one.person, one.shown, one.name]));
+        hashOf(primitives, [LABELS.people], people, one => [one.person, one.shown, one.name]));
 
     /** One round, over a list that does not change any more. */
     class Check {
@@ -564,7 +700,8 @@ const CallKeys = (() => {
             });
         }
 
-        /** Somebody's value. With the last one comes the code. A value may come before the last promise does. */
+        /** Somebody's value. With the last one come the codes: for each name the number that person reads aloud, this
+         *  tab's own among them. A value may come before the last promise does. */
         showed(name, value) {
             return this.turns.take(async () => {
                 if (this.state === 'over' || this.state === 'stopped') return refused('over');
@@ -585,16 +722,23 @@ const CallKeys = (() => {
                     return this.broken('not what was promised');
                 }
             }
-            const { primitives, call } = this.checks.tab;
-            const digest = await primitives.sha384(fields(text(LABELS.code), text(call), uint32(this.round), this.list,
-                ...this.names.map(name => this.values.get(name))));
-            const number = digest.subarray(0, 8).reduce((sum, byte) => sum * 256n + BigInt(byte), 0n);
-            const digits = String(number % 10n ** BigInt(CODE_DIGITS)).padStart(CODE_DIGITS, '0');
+            const codes = {};
+            for (const name of this.names) codes[name] = await this.codeOf(name);
             if (this.state !== 'showing') return refused('over');
             this.state = 'over';
             this.checks.now = null;
+            this.checks.done = this;
             this.checks.unfinished = 0;
-            return { code: `${digits.slice(0, 4)} ${digits.slice(4)}` };
+            return { codes };
+        }
+
+        async codeOf(name) {
+            const { primitives, call } = this.checks.tab;
+            const digest = await primitives.sha384(fields(text(LABELS.code), text(call), uint32(this.round), this.list,
+                ...this.names.map(one => this.values.get(one)), fromUrl(name, 48)));
+            const number = digest.subarray(0, 8).reduce((sum, byte) => sum * 256n + BigInt(byte), 0n);
+            const digits = String(number % 10n ** BigInt(CODE_DIGITS)).padStart(CODE_DIGITS, '0');
+            return `${digits.slice(0, 4)} ${digits.slice(4)}`;
         }
 
         broken(why) {
@@ -602,18 +746,19 @@ const CallKeys = (() => {
             return refused(why);
         }
 
-        /** Somebody came or went, somebody does not answer, or something did not fit: no number is shown. */
-        stop() {
+        /** Somebody does not answer, or something did not fit, or, with `changed`, somebody came or went: no number is
+         *  shown. */
+        stop(changed = false) {
             if (this.state === 'over' || this.state === 'stopped') return;
             this.state = 'stopped';
             this.checks.now = null;
-            this.checks.unfinished += 1;
+            if (!changed) this.checks.unfinished += 1;
         }
     }
 
     return Object.freeze({
-        FORMAT, KEY_TYPE, LABELS, PUBLIC_KEY_BYTES, HALF_BYTES, SEALED_SECRET_BYTES, ROUNDS_AT_MOST,
-        join: Tab.join, listHash, peopleHash, fields,
+        FORMAT, KEY_TYPE, LABELS, PUBLIC_KEY_BYTES, HALF_BYTES, SEALED_SECRET_BYTES, ROUNDS_AT_MOST, PEOPLE_AT_MOST,
+        CHECK_AT_MOST, join: Tab.join, listHash, peopleHash, fields, fingerprintOf, fingerprintIn,
     });
 })();
 

@@ -89,7 +89,11 @@ def test_the_page_makes_the_halves_and_the_secret_of_a_pair(page, tabs, at):
     pair = _doc()["pairs"][at]
     offer, heard, done = make_pair(page, tabs, pair)
     for message, half in ((offer, pair["first"]), (heard["answer"], pair["second"])):
-        assert message == {"number": half["number"], "half": b64(raw(half["kem_output_hex"]) + raw(half["sealed_hex"]))}
+        assert message["number"] == half["number"]
+        assert message["half"] == b64(raw(half["kem_output_hex"]) + raw(half["sealed_hex"]))
+        assert ("certificate" in half) == (pair["kind"] == "direct")
+        if "certificate" in half:
+            assert f"a=fingerprint:{half['certificate']}\r\n" in message["sdp"]
     assert heard["secret"] == done["secret"] == pair["secret_hex"]
 
 
@@ -108,11 +112,12 @@ def test_the_page_makes_and_opens_the_sealed_secret(page, tabs):
     assert (got["secret"], got["mark"]) == (case["secret_hex"], case["mark"])
 
 
-def test_the_page_comes_to_the_number_of_the_check(page, tabs):
+def test_the_page_comes_to_the_numbers_of_the_check(page, tabs):
     case = _doc()["check"]
     for one in case["tabs"]:
         page.do("random", values=[base64.urlsafe_b64decode(one["value"] + "=").hex()])
-        begun = tabs[one["tab"]].do("begin", round=case["round"], people=case["people"])
+        tabs[one["tab"]].do("listed", people=case["people"])
+        begun = tabs[one["tab"]].do("begin", round=case["round"])
         assert begun == {"promise": one["promise"]}
     codes = []
     for what, field in (("promised", "promise"), ("showed", "value")):
@@ -120,8 +125,8 @@ def test_the_page_comes_to_the_number_of_the_check(page, tabs):
             for other in case["tabs"]:
                 if one is not other:
                     answer = tabs[one["tab"]].do(what, name=tabs[other["tab"]].name, value=other[field])
-                    codes += [answer["code"]] if "code" in answer else []
-    assert codes == [case["code"]] * 3
+                    codes += [answer["codes"]] if "codes" in answer else []
+    assert codes == [{tabs[one["tab"]].name: one["code"] for one in case["tabs"]}] * 3
 
 
 # ---- Frames ---------------------------------------------------------------------------------------------------------
