@@ -140,10 +140,14 @@ def _members(page, world):
 
 
 def _tick_someone_and_search_on(page, world):
+    rows = page.locator("#add-members-list label")
     page.fill("#add-members-search", world["sandy"]["_username"])
-    page.locator("#add-members-list label", has_text=world["sandy"]["_username"]).locator("input").check()
+    expect(rows).to_have_count(1)
+    rows.locator("input").check()
+    page.fill("#add-members-search", "nobody-of-that-name")
+    expect(rows).to_have_count(0)                                    # the list is drawn anew: that tick is gone with it
     page.fill("#add-members-search", "")
-    page.wait_for_function("() => document.querySelectorAll('#add-members-list label').length > 1")
+    expect(rows.first).to_be_visible()
     expect(page.locator("#add-members-count")).to_have_text("1 selected")
 
 
@@ -216,6 +220,16 @@ DIALOGS = {
 }
 
 
+def _settled(dialog):
+    """The dialog's words once they stay the same: a list that was asked for just before is drawn a moment later."""
+    for _ in range(20):
+        words = dialog.inner_text()
+        dialog.page.wait_for_timeout(500)
+        if dialog.inner_text() == words:
+            return words
+    raise AssertionError("the dialog keeps changing")
+
+
 def _beside(page: Page):
     box = page.locator(f"{OPEN} .modal-content").bounding_box()
     assert box["x"] > 20, "the dialog leaves no backdrop at the left"
@@ -264,7 +278,7 @@ def test_a_click_beside_a_dialog_with_something_in_it_does_nothing(page: Page, w
     opener(page, world)
     expect(dialog).to_be_visible(timeout=15000)
     fill(page, world)
-    before = dialog.inner_text()
+    before = _settled(dialog)
     _beside(page)
     page.wait_for_timeout(300)
     expect(dialog).to_have_count(1)
