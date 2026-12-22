@@ -238,6 +238,24 @@ def without_words(viewer, row: dict) -> dict:
     return row
 
 
+# What a person named their device stands in the audit row of its registration.
+NAMED_BY_PEOPLE = {"device_register": ("label",)}
+
+
+def without_names(action, details):
+    """``details`` of an audit row of ``action`` without the names people gave their devices (NAMED_BY_PEOPLE)."""
+    names = NAMED_BY_PEOPLE.get(action)
+    if not names or not isinstance(details, dict):
+        return details
+    return {key: value for key, value in details.items() if key not in names}
+
+
+def details_shown(viewer, action, details):
+    """``details`` of an audit row of ``action`` as ``viewer`` may read them: a temporary administrator on a personal
+    deployment (kept_from_people) without_names, anyone else whole. Asked wherever a row's details are answered."""
+    return without_names(action, details) if kept_from_people(viewer) else details
+
+
 def _refused(sentence):
     """The refusal of a step a temporary administrator may not take: 403, with the sentence that says who can."""
     from fastapi import HTTPException

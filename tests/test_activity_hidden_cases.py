@@ -308,6 +308,79 @@ def test_the_dashboards_feeds_the_audit_search_and_a_persons_list_say_no_more(db
     assert "case_" not in of_uma(log.olga2) and "auditor_events_viewed" in of_uma(log.olga2)
 
 
+@pytest.fixture
+def device(db, people, monkeypatch):
+    """olga registered a device by a name of her own; ``device.run``: a temporary administrator; the deployment is a
+    personal one until ``device.standard()``."""
+    from app.core.config import settings as env
+    db.query(m.AuditLog).delete()
+    row = AuditLogger(db).build_row(action="device_register", status="success", user=people.olga,
+                                    resource_type="device", resource_id=str(uuid.uuid4()),
+                                    details={"device_id": "d-17", "label": "Olga's laptop at the clinic"})
+    # A tag an administrator made carries a label too: that one is nobody's own name for a thing of theirs.
+    tag = AuditLogger(db).build_row(action="share_tag_created", status="success", user=people.bob,
+                                    details={"label": "clinic partners"})
+    db.add_all([row, tag])
+    run = _user(db, "run", m.RoleEnum.ADMIN)
+    run.admin_run_id = uuid.uuid4().hex
+    db.commit()
+    monkeypatch.setattr(env, "deployment_profile", "personal")
+    return SimpleNamespace(row=row, tag=tag, run=run,
+                           standard=lambda: monkeypatch.setattr(env, "deployment_profile", "standard"))
+
+
+def _said_of_the_device(db, people, monkeypatch, who):
+    """What ``who`` is answered about the row of the registration, wherever a row's details are answered."""
+    row = db.query(m.AuditLog).filter(m.AuditLog.action == "device_register").one()
+    return {
+        "the list": _answer(events(db, who)),
+        "one event": _answer(call(api.activity_event, event_id=str(row.id), current_user=who, db=db)),
+        "the export, csv": _exported(db, monkeypatch, who, "csv")[0],
+        "the export, json": _exported(db, monkeypatch, who, "ndjson")[0],
+        "the audit search": _answer(call(api.search_audit_log, response=Response(), current_user=who, db=db)),
+        "the dashboard's feed": _answer(call(api.recent_audit_events, response=Response(), limit=10, current_user=who,
+                                             db=db)),
+        "the dashboard's events": _answer(call(dashboard_api.get_recent_events, request=_request(), current_user=who,
+                                               db=db)),
+        "the person's own list": _answer(call(user_management_api.get_user_activity, user_id=people.olga.id,
+                                              request=_request(), current_user=who, db=db)),
+    }
+
+
+def test_what_a_person_named_their_device_is_left_out_for_a_temporary_administrator(db, people, device, monkeypatch):
+    """The name is the person's own words. On a personal deployment a temporary administrator reads that a device was
+    added, whose and which, and not the name, wherever a row is answered; an administrator with an account of its own
+    reads it, and so does a temporary one on a standard deployment."""
+    for place, said in _said_of_the_device(db, people, monkeypatch, device.run).items():
+        assert "clinic\u0027" not in said and "laptop" not in said, place
+        if place != "the dashboard's feed":              # it says what happened, and never a row's details
+            assert "d-17" in said, place
+        if place in ("the list", "the export, csv", "the audit search", "the dashboard's events"):
+            assert "clinic partners" in said, place
+    device.standard()
+    said = _said_of_the_device(db, people, monkeypatch, device.run)
+    assert [place for place, words in said.items() if "laptop" not in words] == ["the dashboard's feed"]
+
+
+def test_an_administrator_of_its_own_reads_the_devices_name(db, people, device, monkeypatch):
+    said = _said_of_the_device(db, people, monkeypatch, people.bob)
+    assert [place for place, words in said.items() if "laptop" not in words] == ["the dashboard's feed"]
+
+
+@pytest.mark.parametrize("word", ["laptop", "at the clinic", "Olga's"])
+def test_a_search_does_not_tell_the_name_either(db, people, device, word, monkeypatch):
+    """A search that finds the row by a letter of the name tells the name, a letter at a time: for a temporary
+    administrator the name is not searched, in the list, the counts and the export; what else the row says still is."""
+    def found(who, text):
+        body = events(db, who, q=text)
+        return [e["id"] for e in body["events"]]
+    assert found(device.run, word) == [] and found(people.bob, word) == [str(device.row.id)]
+    assert found(device.run, "olga") and found(device.run, "clinic partners") == [str(device.tag.id)]
+    assert "device_register" not in _exported(db, monkeypatch, device.run, "ndjson", q=word)[0]
+    device.standard()
+    assert str(device.row.id) in found(device.run, word)            # beside the export's own row, which keeps the word
+
+
 def test_one_look_up_answers_for_a_page_however_many_rows_it_has(db, people, log):
     asked = []
 

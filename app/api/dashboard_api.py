@@ -185,7 +185,9 @@ async def get_recent_events(
         details = contacts.details_of_own_rows(db, current_user, details)
 
     # A case this administrator may not see: its rows say that there was a compliance event, and when
-    # (activity_events.hidden_view).
+    # (activity_events.hidden_view). What people named their devices: not for a temporary administrator of a personal
+    # deployment (run_admins.details_shown).
+    from app.core import run_admins
     from app.services.activity_events import HIDDEN_LABEL, hidden_among
     hidden = hidden_among(db, current_user, events)
 
@@ -200,7 +202,7 @@ async def get_recent_events(
             "username": event.username,
             "timestamp": event.timestamp.isoformat() if event.timestamp else None,
             "status": event.status,
-            "details": told,
+            "details": run_admins.details_shown(current_user, event.action, told),
             "ip_address": event.ip_address
         }
         for event, told in zip(events, details)

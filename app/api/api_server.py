@@ -3263,7 +3263,8 @@ def _recorded_value(r, key):
     return recorded_value(r, key)
 
 
-def _audit_row_to_dict(r):
+def _audit_row_to_dict(r, viewer=None):
+    from app.core import run_admins
     return {
         "timestamp": r.timestamp.isoformat() if r.timestamp else None,
         "username": r.username,
@@ -3278,7 +3279,7 @@ def _audit_row_to_dict(r):
         "ip_address": r.ip_address or _recorded_value(r, "ip"),
         "resource_type": r.resource_type,
         "resource_id": r.resource_id,
-        "details": r.details,
+        "details": run_admins.details_shown(viewer, r.action, r.details),
     }
 
 
@@ -3310,7 +3311,7 @@ async def search_audit_log(
     if hidden and (user_id or action):
         q = q.filter(shown_rows(AuditLog, hidden))
     rows = q.order_by(AuditLog.timestamp.desc()).limit(limit).all()
-    return [_audit_row_to_dict(r) if not hidden.holds(r) else
+    return [_audit_row_to_dict(r, current_user) if not hidden.holds(r) else
             {**dict.fromkeys(_audit_row_to_dict(r)), "action": HIDDEN_LABEL,
              "timestamp": r.timestamp.isoformat() if r.timestamp else None} for r in rows]
 
@@ -3610,11 +3611,14 @@ def _case_filters(selection) -> dict:
 
 
 def _hidden_cases(db, viewer) -> dict:
-    """The Events filter that keeps ``viewer``'s filters from reading rows about a case that concerns them, though an
-    administrator or an auditor (cases.hidden_from): empty for nearly everybody."""
+    """The Events filters that keep ``viewer``'s own from reading what they are not shown: rows about a case that
+    concerns them, though an administrator or an auditor (cases.hidden_from), and what people named their devices, for
+    a temporary administrator of a personal deployment (run_admins.details_shown). Empty for nearly everybody."""
+    from app.core import run_admins
     from app.core.cases import hidden_from
     hidden = hidden_from(db, viewer)
-    return {"hidden_cases": hidden} if hidden else {}
+    return {**({"hidden_cases": hidden} if hidden else {}),
+            **({"words_kept": True} if run_admins.kept_from_people(viewer) else {})}
 
 
 def _case_names(db, selection, viewer, events, rows) -> None:
@@ -4080,7 +4084,9 @@ def activity_export(
         for view, recorded in zip(views, recorded_names_for(s, viewer, got, unlocked) if viewer
                                   else [None] * len(views)):
             view["recorded_names"] = recorded
-        return ev.withhold(s, viewer, got, views, known=filters.get("hidden_cases"))
+        # Asked before the stream began: the viewer's account can be gone while it runs.
+        return ev.withhold(s, viewer, got, views, known=filters.get("hidden_cases"),
+                           words_kept=filters.get("words_kept", False))
 
     def from_search(after):
         got = ev.export_page(src.db.query(src.entity), src.entity, filters, after).all()

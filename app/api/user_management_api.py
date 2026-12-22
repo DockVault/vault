@@ -1254,8 +1254,10 @@ async def get_user_activity(
         details = contacts.details_of_own_rows(db, current_user, details)
 
     # Build response
+    from app.core import run_admins
     result = []
     for log, told in zip(logs, details):
+        told = run_admins.details_shown(current_user, log.action, told)
         # Use the username from the log (already stored)
         result.append(UserActivityItem(
             id=log.id,

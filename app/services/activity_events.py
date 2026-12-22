@@ -93,14 +93,19 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
                        ids: Sequence[str] = (), actions: Sequence[str] = (), user_exact: bool = False,
                        no_account: bool = False, vault_id: Optional[str] = None,
                        start: Optional[datetime] = None, end: Optional[datetime] = None,
-                       case_id=None, case_vaults: Sequence[str] = (), hidden_cases=None):
+                       case_id=None, case_vaults: Sequence[str] = (), hidden_cases=None,
+                       words_kept: bool = False):
     """Apply the Events filters to a query over AuditLog. Unknown choices are ignored, never errors. A case
     selected (``case_id``, with ``case_vaults`` its vaults' ids, app/services/activity_case.py) keeps its own rows
     and the events on its vaults.
 
     ``hidden_cases`` is what the viewer may not read (cases.hidden_from). Those rows are shown as hidden_view
     shows them, so no filter tells more of them: one that reads what is not shown (any but the category, the time and
-    the row's id) leaves them out, and a search finds them by the words shown (HIDDEN_LABEL)."""
+    the row's id) leaves them out, and a search finds them by the words shown (HIDDEN_LABEL).
+
+    ``words_kept``: whoever asks is not shown what people named their devices (app/core/run_admins.py details_shown),
+    so the searched text is not looked for in the details of such a row: a search would tell the name letter by
+    letter."""
     from sqlalchemy import String, and_, case, cast, false, literal, or_, select
 
     # The searched text is left to its own condition below, which matches the words a hidden row shows.
@@ -192,13 +197,17 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
     if text:
         like = f"%{like_escape(text[:MAX_TEXT])}%"
         labelled = actions_labelled(text[:MAX_TEXT])
+        in_details = cast(AuditLog.details, String).ilike(like, escape="\\")
+        if words_kept:
+            from app.core.run_admins import NAMED_BY_PEOPLE
+            in_details = and_(AuditLog.action.notin_(tuple(NAMED_BY_PEOPLE)), in_details)
         found = or_(
             AuditLog.action.in_(labelled) if labelled else false(),
             AuditLog.action.ilike(like, escape="\\"),
             AuditLog.username.ilike(like, escape="\\"),
             AuditLog.resource_id.ilike(like, escape="\\"),
             AuditLog.error_message.ilike(like, escape="\\"),
-            cast(AuditLog.details, String).ilike(like, escape="\\"),
+            in_details,
             signin_fingerprint_match(AuditLog, text[:MAX_TEXT]),
         )
         if hidden_cases:
@@ -251,7 +260,7 @@ def is_empty_filter(value) -> bool:
 # row is of this category (app/core/audit_catalog.py), so the counts by category stay as they are.
 HIDDEN_LABEL = "Compliance event"
 HIDDEN_CATEGORY = "compliance"
-SHOWN_OF_HIDDEN = frozenset({"categories", "start", "end", "ids", "hidden_cases"})
+SHOWN_OF_HIDDEN = frozenset({"categories", "start", "end", "ids", "hidden_cases", "words_kept"})
 
 
 def reads_hidden(filters: dict) -> bool:
@@ -271,7 +280,7 @@ def aggregate_countable(filters: dict) -> bool:
     if not is_empty_filter(filters.get("hidden_cases")) and reads_hidden(filters):
         return False
     return all(key in AGGREGATE_FILTERS for key, value in filters.items()
-               if key != "hidden_cases" and not is_empty_filter(value))
+               if key not in ("hidden_cases", "words_kept") and not is_empty_filter(value))
 
 
 def aggregate_match(categories: Sequence[str] = (), channels: Sequence[str] = (), statuses: Sequence[str] = (),
@@ -566,11 +575,17 @@ def hidden_among(db, viewer, rows):
     return hidden_from(db, viewer)
 
 
-def withhold(db, viewer, rows, events: List[dict], known=None) -> List[dict]:
+def withhold(db, viewer, rows, events: List[dict], known=None, words_kept: Optional[bool] = None) -> List[dict]:
     """``events``, the views of ``rows`` with the names ``viewer`` may read, with hidden_view in the place of each
     row about a case they may not see. Looked up after the rows were read, so a case begun meanwhile counts.
     ``known`` is what is already known to be hidden from them: an export looks once while it answers the request, and
-    streams after it."""
+    streams after it. What people named their devices is left out for a temporary administrator of a personal deployment
+    (app/core/run_admins.py details_shown); ``words_kept``: whether it is, where that was asked before the stream
+    began."""
+    from app.core import run_admins
+    if run_admins.kept_from_people(viewer) if words_kept is None else words_kept:
+        for event in events:
+            event["details"] = run_admins.without_names(event["action"], event["details"])
     hidden = [h for h in (hidden_among(db, viewer, rows), known) if h]
     if not hidden:
         return events
