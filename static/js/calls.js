@@ -267,6 +267,9 @@
             // The connection lost and made again (watchLink): whether it is lost now and since when, the number of
             // the last offer to connect anew, when one last went or came (or was asked for: ``asked``).
             reconnecting: false, lostAt: 0, link: null, tries: 0, offeredAt: 0, asked: false,
+            // The connection made anew (renew): the number of the first offer of the one in use, and of the other
+            // side's last offer with its certificate, by which a new connection of theirs is known.
+            madeWith: 0, heard: 0, theirs: '', renewNext: false, toldEnded: null, toldAt: -Infinity,
             line: window.CallConnection.line(api),
             // The stream the voice goes out in, apart from the picture's (local). A browser keeps the sound and the
             // picture of one stream in step: on a slow upload the picture waits to be sent, and the voice waited with
@@ -331,7 +334,7 @@
         call.pc = pc;
         // Both sides make the same channel (negotiated), so neither waits for the other to open one.
         call.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
-        call.dc.onopen = () => sendState(call);
+        call.dc.onopen = () => { if (call.pc === pc) sendState(call); };
         call.dc.onmessage = (e) => {
             let msg = null;
             try { msg = JSON.parse(e.data); } catch (_) { return; }
@@ -341,20 +344,53 @@
             }
         };
         pc.onicecandidate = (e) => {
-            if (!e.candidate) return;
+            if (!e.candidate || call.pc !== pc) return;
             const c = e.candidate.toJSON();
             const data = { type: 'candidate', candidate: { candidate: c.candidate || '', sdpMid: c.sdpMid == null ? null : c.sdpMid, sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex } };
             if (call.role === 'caller' && !call.offerSent) call.pendingLocal.push(data);
             else sendSignal(call, data);
         };
         pc.ontrack = (e) => {
+            if (call.pc !== pc) return;
             if (!call.remote.getTracks().includes(e.track)) call.remote.addTrack(e.track);
             e.track.onunmute = () => render();
             e.track.onmute = () => render();
             attachRemote(call);
         };
-        pc.onconnectionstatechange = () => onConnection(call);
+        pc.onconnectionstatechange = () => { if (call.pc === pc) onConnection(call); };
         return pc;
+    }
+
+    // The caller's two lines: the microphone, and what is shown (the screen, the camera, or nothing yet).
+    function addLines(call) {
+        const { pc } = call;
+        pc.addTransceiver(call.local.getAudioTracks()[0], { direction: 'sendrecv', streams: [call.voice] });
+        if (!pictureAllowed()) { pc.addTransceiver('video', { direction: 'recvonly' }); return; }
+        pc.addTransceiver(shownTrack(call) || 'video', {
+            direction: 'sendrecv', streams: [call.local], sendEncodings: [call.sharing ? {} : cameraLimits(call.cam)],
+        });
+    }
+
+    function shownTrack(call) {
+        return (call.sharing && call.screen && call.screen.getVideoTracks()[0]) || call.cam || null;
+    }
+
+    // Whether the connection's own encryption has ended, which no new address brings back: Firefox ends it within a
+    // second or so of its network going, or of the other side's.
+    function pcEnded(pc) {
+        return pc.getSenders().some((s) => !!s.transport && s.transport.state === 'failed');
+    }
+
+    // Another connection in the place of one that ended, in the same call: the microphone, the camera and the screen go
+    // on as they are, and nothing is asked again.
+    function renew(call) {
+        const { pc, dc } = call;
+        makePeer(call);
+        try { dc.close(); } catch (_) { /* closed */ }
+        try { pc.close(); } catch (_) { /* closed */ }
+        Object.assign(call, { attached: false, offerSent: false, pendingLocal: [], pendingRemote: [], quality: null });
+        call.remote.getTracks().forEach((t) => call.remote.removeTrack(t));
+        if (call.speech) { call.speech.stop(); call.speech = null; }
     }
 
     function onConnection(call) {
@@ -393,7 +429,7 @@
                     try { call.dc.send(JSON.stringify({ t: 'ping' })); } catch (_) { /* closed */ }
                 }
             }),
-            doubtUntil: 0, reading: false,
+            doubtUntil: 0, reading: null,
         };
         call.unwatch = N.watch({
             lost: () => { if (C.call === call) lose(call); },
@@ -419,12 +455,14 @@
 
     async function checkLink(call) {
         const N = window.CallConnection;
-        const link = call.link;
-        if (C.call !== call || link.reading) return;
-        link.reading = true;
+        const { link, pc } = call;
+        // One reading at a time of each connection: one that was closed while it was read may never answer.
+        if (C.call !== call || link.reading === pc) return;
+        link.reading = pc;
         let report = null;
-        try { report = await call.pc.getStats(); } catch (_) { /* closed */ } finally { link.reading = false; }
-        if (C.call !== call) return;
+        try { report = await pc.getStats(); } catch (_) { /* closed */ }
+        if (link.reading === pc) link.reading = null;
+        if (C.call !== call || call.pc !== pc) return;
         const now = performance.now();
         if (report) link.flow.note(report, now);
         if (!call.reconnecting) {
@@ -443,6 +481,8 @@
             return;
         }
         if (!N.online()) return;
+        // At once, also when new addresses were offered just before: they do not help now.
+        if (call.toldEnded !== pc && pcEnded(pc)) { tellEnded(call); return; }
         const since = now - call.offeredAt;
         if (since >= (waitsForAnswer(call) ? N.UNANSWERED_MS : N.UNCONNECTED_MS)) {
             if (call.line.fresh(now)) offerAnew(call);           // else as soon as the socket opens (watchLink)
@@ -478,20 +518,49 @@
         restartIce(call);
     }
 
+    // The connection has ended on this side (pcEnded): the caller offers a new one, the person called asks for one.
+    function tellEnded(call) {
+        call.toldEnded = call.pc;
+        call.toldAt = performance.now();
+        offerAnew(call);
+    }
+
     // New network addresses for the connection. Only the caller offers them, so two offers never cross; the person
-    // called asks for them instead. Each offer has a number, which its answer gives back (onSignal).
+    // called asks for them instead. Each offer has a number, which its answer gives back (onSignal). Where the
+    // connection itself has ended (pcEnded), the caller offers a new one, and the person called says which one ended.
     async function restartIce(call) {
         const now = performance.now();
         if (call.offeredAt && now - call.offeredAt < 1000) return;      // just made
         call.offeredAt = now;
-        if (call.role !== 'caller') { call.asked = true; sendSignal(call, { type: 'restart' }); return; }
+        const ended = pcEnded(call.pc);
+        if (call.role !== 'caller') {
+            call.asked = true;
+            sendSignal(call, ended ? { type: 'restart', ended: call.heard } : { type: 'restart' });
+            return;
+        }
         try {
             call.tries += 1;
             const n = call.tries;
-            const offer = await call.pc.createOffer({ iceRestart: true });
-            await call.pc.setLocalDescription(offer);
-            sendSignal(call, { type: 'offer', sdp: call.pc.localDescription.sdp, try: n });
+            if (ended || call.renewNext) {
+                call.renewNext = false;
+                call.madeWith = n;
+                renew(call);
+                addLines(call);
+            }
+            const { pc } = call;
+            const offer = await pc.createOffer({ iceRestart: true });
+            if (call.pc !== pc) return;
+            await pc.setLocalDescription(offer);
+            if (call.pc !== pc) return;
+            sendSignal(call, { type: 'offer', sdp: pc.localDescription.sdp, try: n });
+            sendHeld(call);
         } catch (_) { /* tried again (checkLink), or ended by the timer of a call that never connected */ }
+    }
+
+    // This side's addresses that were found before its offer had gone.
+    function sendHeld(call) {
+        call.offerSent = true;
+        call.pendingLocal.splice(0).forEach((d) => sendSignal(call, d));
     }
 
     function later(call, fn, ms) {
@@ -560,13 +629,7 @@
         // The connection is prepared while it rings, so it is made at once on an answer.
         call.ready = (async () => {
             const pc = makePeer(call);
-            const mic = call.local.getAudioTracks()[0];
-            pc.addTransceiver(mic, { direction: 'sendrecv', streams: [call.voice] });
-            if (pictureAllowed()) {
-                pc.addTransceiver(call.cam || 'video',
-                    { direction: 'sendrecv', streams: [call.local], sendEncodings: [cameraLimits(call.cam)] });
-            }
-            else pc.addTransceiver('video', { direction: 'recvonly' });
+            addLines(call);
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
         })();
@@ -598,8 +661,7 @@
         // ICE gathering kept the description current: send what it holds now, then the candidates held back.
         call.offerSent = true;
         await sendSignal(call, { type: 'offer', sdp: call.pc.localDescription.sdp });
-        const held = call.pendingLocal.splice(0);
-        held.forEach((d) => sendSignal(call, d));
+        sendHeld(call);
     }
 
     // The socket's word that the call was answered can be lost (a moment without the socket): the call as the server
@@ -832,36 +894,58 @@
         const call = C.call;
         if (!call || call.id !== ev.call_id || ev.to_device !== DEVICE || !call.pc) return;
         const data = ev.signal || {};
+        let { pc } = call;
         try {
             if (data.type === 'restart') {
-                // Asked for by a side that did not get the last offer, unless that has only just gone.
+                // Asked for by a side that did not get the last offer, unless that has only just gone. A connection
+                // that ended there is replaced, once: asked again for one replaced since, the new one is offered again.
                 if (call.role === 'caller' && call.state === 'connected') {
-                    if (performance.now() - call.offeredAt >= 250) offerAnew(call);
+                    call.renewNext = call.renewNext || (data.ended !== undefined && data.ended >= call.madeWith);
+                    if (call.renewNext || performance.now() - call.offeredAt >= 250) offerAnew(call);
                 }
             } else if (data.type === 'offer') {
+                // An offer made before the last one heard, which came late: the caller waits for no answer to it.
+                if ((data.try || 0) < call.heard) return;
+                call.heard = data.try || 0;
+                // Another certificate than before is another connection of the other side's.
+                const theirs = (/^a=fingerprint:(.*)$/m.exec(data.sdp) || ['', ''])[1].trim();
+                if (call.theirs && theirs !== call.theirs) { renew(call); pc = call.pc; }
+                call.theirs = theirs;
+                // New addresses for a connection that has ended here: the caller does not know, so they are told instead
+                // of answered (now and then, should they be on an older page, which offers addresses again).
+                if (pcEnded(pc) && performance.now() - call.toldAt >= window.CallConnection.UNANSWERED_MS) {
+                    tellEnded(call);
+                    return;
+                }
                 call.offeredAt = performance.now();
                 call.asked = false;
-                await call.pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+                await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+                if (call.pc !== pc) return;
                 if (call.role === 'callee' && !call.attached) {
                     call.attached = true;
                     const mic = call.local.getAudioTracks()[0];
-                    for (const t of call.pc.getTransceivers()) {
+                    for (const t of pc.getTransceivers()) {
                         const k = t.receiver && t.receiver.track && t.receiver.track.kind;
                         if (k === 'audio') { await t.sender.replaceTrack(mic); t.sender.setStreams && t.sender.setStreams(call.voice); t.direction = 'sendrecv'; }
-                        if (k === 'video' && pictureAllowed()) { await t.sender.replaceTrack(call.cam || null); t.sender.setStreams && t.sender.setStreams(call.local); t.direction = 'sendrecv'; }
+                        if (k === 'video' && pictureAllowed()) {
+                            await t.sender.replaceTrack(shownTrack(call));
+                            t.sender.setStreams && t.sender.setStreams(call.local);
+                            t.direction = 'sendrecv';
+                        }
                         if (k === 'video' && !pictureAllowed()) t.direction = 'recvonly';
                     }
                 }
-                const answer = await call.pc.createAnswer();
-                await call.pc.setLocalDescription(answer);
-                sendSignal(call, Object.assign({ type: 'answer', sdp: call.pc.localDescription.sdp },
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                if (call.pc !== pc) return;
+                sendSignal(call, Object.assign({ type: 'answer', sdp: pc.localDescription.sdp },
                     data.try ? { try: data.try } : null));
                 flushRemote(call);
             } else if (data.type === 'answer') {
                 // An answer to an offer replaced since is left: its addresses do not fit the one that stands.
-                if (call.pc.signalingState === 'have-local-offer' && (!data.try || data.try === call.tries)) {
-                    await call.pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
-                    flushRemote(call);
+                if (pc.signalingState === 'have-local-offer' && (!data.try || data.try === call.tries)) {
+                    await pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+                    if (call.pc === pc) flushRemote(call);
                 }
             } else if (data.type === 'candidate' && data.candidate) {
                 if (call.pc.remoteDescription) await call.pc.addIceCandidate(data.candidate).catch(() => {});
@@ -869,7 +953,7 @@
             }
         } catch (_) {
             // A call being connected again tries again (checkLink); one that never connected is over.
-            if (C.call === call && call.state !== 'connected') hangUp('failed');
+            if (C.call === call && call.pc === pc && call.state !== 'connected') hangUp('failed');
         }
     }
 
@@ -1510,11 +1594,13 @@
     // while this side's upload or processor cannot keep up (then raised again).
     async function quality(call) {
         const Q = window.CallQuality;
-        if (!Q || !call.pc || call.state !== 'connected' || call.reading) return;
-        call.reading = true;
+        const { pc } = call;
+        if (!Q || !pc || call.state !== 'connected' || call.reading === pc) return;
+        call.reading = pc;      // as in checkLink
         let report = null;
-        try { report = await call.pc.getStats(); } catch (_) { /* closed */ } finally { call.reading = false; }
-        if (!report || C.call !== call) return;
+        try { report = await pc.getStats(); } catch (_) { /* closed */ }
+        if (call.reading === pc) call.reading = null;
+        if (!report || C.call !== call || call.pc !== pc) return;
         const before = call.quality;
         call.quality = Q.follow(before, report, pictureCap(call, before ? before.step : 0));
         if (call.quality.step !== (before ? before.step : 0)) adaptPicture(call);

@@ -161,12 +161,30 @@ while the app's own socket has just closed, and at once when the device says it 
 count what arrives is judged by the connection's own state only.
 
 Both sides then set the connection up anew. Only the caller offers new addresses, so two offers never cross; the person
-called asks for them (`restart`, which carries nothing else). Each offer has a number (`try`) that its answer gives
+called asks for them (`restart`). Each offer has a number (`try`) that its answer gives
 back, so a late answer to an earlier offer is ignored. This is done at once when the device comes back online or
 changes networks, whether or not the loss was noticed, and again after 3 s without an answer or 8 s without a
 connection. In a group call each pair does the same, the side that offered at the start offering again. After 45 s
 without the other side the call ends; a group call ends for a person whose own connection has been gone that long, so
 their microphone and camera are let go.
+
+New addresses do not help when the connection itself has ended. Firefox ends a connection's own encryption about a
+second after its network, or the other side's, has gone; the other browser can go on calling it connected. In a call
+between two the page sees that (the state of a sender's transport is "failed") and replaces the connection: another
+one, with a certificate of its own, in the same call, with the same microphone, camera and screen, nothing being asked
+again. The caller offers it at once; the person called asks for it, and says which connection ended (`restart` with
+`ended`, the number of the last offer they had), so a request heard twice, or one that crosses the caller's own new
+offer, makes one new connection and not two. The person called knows a new connection by its certificate, and leaves
+an offer older than the last one heard. For every other loss, new addresses are all that is offered.
+
+In a group call the side whose connection ended starts that one pair over, as "Try again" on a tile does, and the
+others go on. The connections are numbered (`gen`), so the other side takes the new one, also while an offer of its own
+for the old one is under way; and when it still tries the old one, it has not heard of the new one, which is then
+offered again.
+
+When nothing comes from one person, this side offers (or asks for) new addresses, and again every three seconds while no
+answer comes. If nobody at all is heard, the page's own socket may only look open, on the network that went: it is
+opened anew once for each such silence.
 
 A lift or a tunnel can swallow everything without the device saying that it is offline. A request sent meanwhile
 hangs, waits ever longer between its own tries, and holds one of the few connections a browser keeps to one server. So

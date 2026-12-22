@@ -88,7 +88,9 @@ CONFIG_LIMIT = (30, 60, "chat_call_config")
 CALLER_LOCK = 0x636c
 
 DEVICE = re.compile(r"[A-Za-z0-9_-]{8,32}")
-# ``restart`` carries nothing: the person called asks the caller, the side that offers, for new network addresses.
+# ``restart``: the person called asks the caller, the side that offers, for new network addresses, or, where the
+# connection itself has ended on their side, for a new one (``ended``: the number of the last offer they had, 0 for the
+# first, so that the caller knows which connection is meant).
 SIGNAL_TYPES = ("offer", "answer", "candidate", "restart")
 # The number of an offer to connect anew, at most (``try``), which its answer gives back.
 MAX_TRY = 10000
@@ -450,7 +452,12 @@ def clean_signal(data) -> dict:
         raise chat.ChatError(400, "Not a call setup message.")
     kind = data["type"]
     if kind == "restart":
-        return {"type": kind}
+        ended = data.get("ended")
+        if ended is None:
+            return {"type": kind}
+        if not isinstance(ended, int) or isinstance(ended, bool) or not 0 <= ended <= MAX_TRY:
+            raise chat.ChatError(400, "Not a call setup message.")
+        return {"type": kind, "ended": ended}
     if kind in ("offer", "answer"):
         sdp = data.get("sdp")
         if not isinstance(sdp, str) or not sdp.startswith("v=0") or len(sdp) > MAX_SDP:

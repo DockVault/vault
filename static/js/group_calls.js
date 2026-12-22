@@ -900,6 +900,10 @@
             createdAt: Date.now(), gen: ++connections, remoteGen: null, unreachable: false,
             // What arrives on it (checkLinks), whether nothing does now, and the number of the last offer made again.
             flow: null, quiet: false, tries: 0,
+            // Whether it stands in the place of one that was up (follows), and the last of theirs before it.
+            again: false, over: null,
+            // Whether the app's socket was opened anew for this person's silence (checkLinks).
+            reopened: false,
             flushTimer: null, connectTimer: null, giveUpTimer: null, dropTimer: null, quality: null,
         };
         peer.dc = pc.createDataChannel('state', { negotiated: true, id: 0 });
@@ -1146,8 +1150,15 @@
         // The closed connection frees what the relay held for it first.
         call.timers.push(setTimeout(() => {
             if (G.call !== call || call.people.get(userId) !== old) return;     // they started over meanwhile
-            offer(call, addPeer(call, userId, old.device, true));
+            offer(call, follows(addPeer(call, userId, old.device, true), old));
         }, RELEASE_MS));
+    }
+
+    // A connection in the place of one that was up: tended from the start like one that is (checkLinks), and what
+    // still comes from their connection of before is known.
+    function follows(peer, old) {
+        if (old.flow) Object.assign(peer, { again: true, over: old.remoteGen, anewAt: Date.now() });
+        return peer;
     }
 
     async function onSignal(ev) {
@@ -1158,7 +1169,11 @@
         // Which of their connections this comes from (none from an older page).
         const gen = Number.isInteger(data.gen) ? data.gen : null;
         let peer = call.people.get(from);
-        const stale = () => gen !== null && peer.remoteGen !== null && gen < peer.remoteGen;
+        const stale = () => gen !== null && ((peer.remoteGen !== null && gen < peer.remoteGen)
+            || (peer.over !== null && gen <= peer.over));
+        // Their side still tries the connection that this one replaced: they have not heard of this one yet.
+        const unheard = () => peer.again && peer.offerer && !peer.connected;
+        let old = null;
         if (data.type === 'offer') {
             if (peer && peer.device !== ev.device) { releasePeer(call, from); peer = null; }
             // This side's connection is closed (started over) or given up: theirs is taken, whatever state it is in.
@@ -1168,12 +1183,14 @@
                 call.released.set(from, Date.now());
                 peer = null;
             }
-            if (peer && gen !== null && peer.remoteGen !== null) {
+            if (peer && gen !== null && (peer.remoteGen !== null || peer.over !== null)) {
                 // From a connection of theirs older than the one this side is paired with: they closed it (it lost
                 // when two offers crossed, and was on its way meanwhile). Applied, it would cut the pair off.
-                if (stale()) return;
-                // From a newer connection of theirs (they started over): this side's goes, and a new one answers.
-                if (gen > peer.remoteGen && peer.pc.signalingState !== 'have-local-offer') {
+                if (stale()) { if (unheard()) anew(call, peer); return; }
+                // From a newer connection of theirs (they started over): this side's goes, and a new one answers. Also
+                // with an offer of this side's under way: it was for the connection they closed.
+                if (peer.remoteGen !== null && gen > peer.remoteGen) {
+                    old = peer;
                     closePeer(peer);
                     call.people.delete(from);
                     call.released.set(from, Date.now());
@@ -1200,6 +1217,7 @@
                     if (peer && peer.device !== ev.device) return;     // a newer window of theirs came meanwhile
                 }
                 if (!peer) peer = addPeer(call, from, ev.device, false);
+                if (old) follows(peer, old);
             }
             if (gen !== null) peer.remoteGen = gen;
             peer.asked = false;
@@ -1233,7 +1251,10 @@
             }
             return;
         }
-        if (stale()) return;                    // from a connection of theirs already closed
+        if (stale()) {                          // from a connection of theirs already closed
+            if (data.type === 'restart' && unheard()) anew(call, peer);
+            return;
+        }
         if (data.type === 'restart') {
             // The side that answers lost this connection: new addresses, now.
             if (!peer.offerer) return;
@@ -1315,7 +1336,7 @@
                 if (call.lost) alive(call);
                 all((peer) => {
                     // Also with the sound back already.
-                    if (call.lost ? !heard(peer) : peer.connected && (waitsForAnswer(peer) || !heard(peer))) {
+                    if (call.lost ? !heard(peer) : !!peer.flow && (waitsForAnswer(peer) || !heard(peer))) {
                         peer.anewAt = 0;
                         anew(call, peer);
                     }
@@ -1323,6 +1344,10 @@
             },
         });
         call.timers.push(setInterval(() => { checkLinks(call); }, N.POLL_MS));
+    }
+
+    function ended(pc) {
+        return pc.getSenders().some((s) => !!s.transport && s.transport.state === 'failed');
     }
 
     function heard(peer) {
@@ -1341,7 +1366,7 @@
         try {
             const met = [];
             for (const peer of Array.from(call.people.values())) {
-                if (!peer.connected && !peer.flow) continue;       // never connected: its tile says so
+                if (!peer.connected && !peer.flow && !peer.again) continue;        // never connected: its tile says so
                 if (!peer.flow) {
                     peer.flow = N.flow(() => {
                         if (peer.dc && peer.dc.readyState === 'open') {
@@ -1350,7 +1375,9 @@
                     });
                 }
                 let report = null;
-                try { report = await peer.pc.getStats(); } catch (_) { /* closed */ }
+                // One closed while it is read may never answer.
+                const late = new Promise((r) => { setTimeout(r, 2000); });
+                try { report = await Promise.race([peer.pc.getStats(), late]); } catch (_) { /* closed */ }
                 if (G.call !== call) return;
                 if (report) peer.flow.note(report, performance.now());
                 if (call.people.get(peer.userId) === peer) met.push(peer);
@@ -1386,7 +1413,20 @@
             // once over this device's own lost connection: that is seen to above.
             met.forEach((peer) => {
                 const quiet = !heard(peer);
-                if (quiet && !peer.quiet && N.online() && !call.lost) anew(call, peer);
+                // The connection's own encryption has ended, which no new address brings back (Firefox ends it within
+                // a second or so of either side's network going): this side starts the pair over.
+                if (N.online() && !socketDown && ended(peer.pc)) { reconnect(call, peer.userId); return; }
+                // Asked for once, and again while no answer comes: either may have gone over the network that went.
+                const again = waitsForAnswer(peer) && Date.now() - (peer.anewAt || 0) >= N.UNANSWERED_MS;
+                if (quiet && (!peer.quiet || again) && N.online() && !call.lost) {
+                    if (peer.quiet && silent && !peer.reopened) {
+                        // Nobody is heard, and the app's socket may only look open, on a network that is gone: opened
+                        // anew, once, and asked again as it opens (watchLink).
+                        Object.assign(peer, { reopened: true, anewAt: Date.now() });
+                        call.line.back(now);
+                    } else anew(call, peer);
+                }
+                if (!quiet) peer.reopened = false;
                 if (quiet !== peer.quiet) { peer.quiet = quiet; render(call); }
             });
             showLost(call);
@@ -1398,6 +1438,7 @@
     // New network addresses for one person's connection, now: offered by the side that offers, asked for by the other.
     function anew(call, peer) {
         const now = Date.now();
+        if (peer.pc.signalingState === 'closed') return;        // about to be made again (reconnect)
         if (peer.anewAt && now - peer.anewAt < 1000) return;
         peer.anewAt = now;
         peer.chain = Promise.resolve();      // what is on its way over a network that is gone is not waited for

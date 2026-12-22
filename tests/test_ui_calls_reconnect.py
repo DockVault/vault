@@ -6,6 +6,8 @@ microphone, a laptop and a phone-sized page with touch:
     other side, which still hears, is shown nothing; online again: new addresses are set up at once, only ever offered
     by the caller, the screen goes and the sound of being back plays once;
   * nothing arriving any more, though no event says so: lost within about two and a half seconds;
+  * a connection that has itself ended (as Firefox ends one after a change of network) is replaced by a new one, on
+    whichever side it ended: muted stays muted, the camera and the screen go on, nothing is asked again;
   * a call that does not come back ends, and leaves neither the screen nor the tab behind;
   * the tab on the phone: whom the call is with, their microphone, the lost connection; a tap opens the call; moved
     with a long press, it is in that place in the next call too;
@@ -199,6 +201,84 @@ def test_a_late_refusal_of_an_ended_call_leaves_the_next_call_alone(media_browse
     phone.locator(".call-incoming").get_by_role("button", name="Accept", exact=True).click()
     _connected(laptop)
     laptop.get_by_role("button", name="Leave").click()
+    assert _of_the_page(errors) == [], errors
+
+
+# The browser says from now on that this connection's own encryption has ended, and nothing arrives over it.
+ENDED = """() => {
+    const { pc } = window.Calls._state.call;
+    window.__ended = pc;
+    pc.getSenders = () => [{ transport: { state: 'failed' }, track: null }];
+    Object.defineProperty(pc, 'connectionState', { configurable: true, get: () => 'failed' });
+    pc.getStats = () => new Promise(() => {});
+    pc.onconnectionstatechange();
+}"""
+
+# A drawn screen in the place of the browser's window that asks for one.
+SCREEN = """(() => {
+    window.__asked = 0;
+    MediaDevices.prototype.getDisplayMedia = async () => {
+        window.__asked += 1;
+        const canvas = document.createElement('canvas');
+        Object.assign(canvas, { width: 640, height: 360 });
+        const draw = canvas.getContext('2d');
+        let n = 0;
+        setInterval(() => { n += 7; draw.fillStyle = `rgb(20, ${n % 200}, 90)`; draw.fillRect(0, 0, 640, 360); }, 60);
+        return canvas.captureStream(15);
+    };
+})();"""
+
+
+@pytest.mark.parametrize("ends", ["caller", "called", "both"])
+def test_a_connection_that_ended_is_replaced_and_everything_in_the_call_goes_on(media_browser, pair, ends):  # noqa: F811
+    ada, bob = pair
+    errors = []
+    _conversation(bob, ada)
+    a = _page(media_browser, ada, errors, LAPTOP, (WATCHED, SCREEN))
+    b = _page(media_browser, bob, errors, LAPTOP, (WATCHED, SCREEN))
+    _open_conversation(a, bob["_username"])
+    a.locator("#chat-main-head .chat-call-btn[data-call=video]").click()
+    b.locator(".call-incoming").get_by_role("button", name="Accept with video").click(timeout=15000)
+    for page in (a, b):
+        _connected(page)
+        _wait_flowing(page, "audio")
+        _wait_flowing(page, "video")
+    # ada is muted and shows a screen; bob's camera stays on.
+    a.locator(".call-root").get_by_role("button", name="Mute").click()
+    a.locator(".call-root").get_by_role("button", name="Show your screen").click()
+    b.wait_for_function("() => window.Calls._state.call.peerState.screen && !window.Calls._state.call.peerState.mic",
+                        timeout=10000)
+    look = """() => { const c = window.Calls._state.call; return { began: c.startedAt, tracks: window.__tracks.length,
+        asked: window.__asked, live: window.__tracks.filter((t) => t.readyState === 'live').length }; }"""
+    before = [page.evaluate(look) for page in (a, b)]
+    for page in {"caller": (a,), "called": (b,), "both": (a, b)}[ends]:
+        page.evaluate(ENDED)
+    for page in (a, b):
+        page.wait_for_function("""() => { const c = window.Calls._state.call;
+            return c && !c.reconnecting && c.pc !== window.__ended && c.pc.connectionState === 'connected'; }""",
+                               timeout=15000)
+        page.wait_for_function("() => window.Calls._state.call.madeWith > 0 || window.Calls._state.call.heard > 0",
+                               timeout=5000)
+        expect(page.locator(LOST)).to_be_hidden(timeout=5000)
+        _wait_flowing(page, "audio")
+        _wait_flowing(page, "video")
+    assert [page.evaluate(look) for page in (a, b)] == before
+    sent = a.evaluate("""() => { const c = window.Calls._state.call; return c.pc.getTransceivers().map((t) => [
+        t.sender.track && t.sender.track.enabled, t.sender.track === (t.receiver.track.kind === 'audio'
+            ? c.local.getAudioTracks()[0] : c.screen.getVideoTracks()[0]), t.currentDirection]); }""")
+    assert sent == [[False, True, "sendrecv"], [True, True, "sendrecv"]], sent
+    b.wait_for_function("() => window.Calls._state.call.peerState.screen && !window.Calls._state.call.peerState.mic",
+                        timeout=5000)
+    # One picture and one voice of the other side, those of the connection in use, and both are played.
+    for page in (a, b):
+        assert page.evaluate("""() => { const c = window.Calls._state.call; return c.remote.getTracks().length === 2
+            && c.pc.getReceivers().every((r) => c.remote.getTracks().includes(r.track) && r.track.readyState === 'live')
+            && document.getElementById('call-remote-video').srcObject === c.remote; }""")
+    b.wait_for_function("() => document.getElementById('call-remote-video').videoWidth === 640", timeout=10000)
+    a.get_by_role("button", name="Leave").click()
+    for page in (a, b):
+        expect(page.locator(".call-root > *")).to_have_count(0, timeout=10000)
+    assert a.evaluate("() => window.__tracks.every((t) => t.readyState === 'ended')")
     assert _of_the_page(errors) == [], errors
 
 

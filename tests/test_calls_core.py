@@ -341,7 +341,11 @@ def test_setup_messages_are_rebuilt_from_webrtcs_fields_and_bounded():
     assert clean({"type": "offer", "sdp": SDP, "try": 3}) == {"type": "offer", "sdp": SDP, "try": 3}
     assert clean({"type": "answer", "sdp": SDP, "try": calls.MAX_TRY})["try"] == calls.MAX_TRY
     assert clean({"type": "restart", "sdp": SDP, "try": 1, "evil": 1}) == {"type": "restart"}
-    bad = [{"type": "offer", "sdp": SDP, "try": n} for n in (0, -1, True, "1", 1.5, calls.MAX_TRY + 1)] + [
+    # Or, for a connection that has ended, with the number of the last offer they had (0: the first).
+    for n in (0, 7, calls.MAX_TRY):
+        assert clean({"type": "restart", "ended": n, "evil": 1}) == {"type": "restart", "ended": n}
+    bad = [{"type": "restart", "ended": n} for n in (-1, True, False, "1", 1.5, calls.MAX_TRY + 1)] + [
+           {"type": "offer", "sdp": SDP, "try": n} for n in (0, -1, True, "1", 1.5, calls.MAX_TRY + 1)] + [
            None, [], "offer", {"type": "bye"}, {"type": "offer"}, {"type": "offer", "sdp": 5},
            {"type": "offer", "sdp": "hello"}, {"type": "answer", "sdp": "v=0" + "a" * calls.MAX_SDP},
            {"type": "candidate"}, {"type": "candidate", "candidate": "candidate:1"},
