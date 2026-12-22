@@ -176,6 +176,15 @@ version-2 wrap format, which its known answer and the tests check against every 
 shape a later wrap provider fits. No server module asks for a wrap provider, and a test fails if one
 does.
 
+**One seal to a person's key** (amended 2026-12-22, for the release that registers hybrid keys). A hybrid
+key cannot sign, so the proof that a person holds one is that they open a seal to it: the server seals a
+fresh 32-byte challenge of its own to the submitted public key, and the person's browser answers with a
+MAC keyed by what it opened (`docs/design/vault-zk-hybrid-wrap-v3.md`, section 5.4). That is the only seal
+the server makes to a person's key. It seals a random challenge it drew itself, never a key, a wrap or
+anything a person stored; it opens nothing; and the challenge is kept sealed under the server's own key
+until it is answered once. It goes through a provider of its own, named for that use, and the test that
+no server module asks for a wrap provider stays as it is.
+
 ## 9. What goes through the providers
 
 The three proofs of possession the server checks go through the providers, each for its own suite,

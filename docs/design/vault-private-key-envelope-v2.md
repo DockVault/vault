@@ -409,6 +409,22 @@ It applies to the first conversion of a version-1 or legacy envelope as to every
 back with the recovery passphrase before it is offered; the page asks the person to keep their earlier kit
 until the new one has been opened once.
 
+**The server's side of a replacement** (amended 2026-12-22, for the release that writes this version). The
+server never parses an envelope; it compares what it can compare. A replacement carries, beside the new text
+and its proof:
+
+- `replaces`: the SHA-256 of the stored envelope's exact bytes that the writer read and is replacing. The
+  server compares it with the stored bytes under the account-row lock and refuses the write (409) if they
+  differ, so two tabs cannot overwrite each other's records: the second reads the envelope again;
+- `keeps`: the ids of the person's `active` key components (`user_key_components`, v3 design section 3.1)
+  whose secrets the new envelope holds. A write that leaves out an `active` component is refused unless the
+  same request retires that component, by name, after the page has told the person what it would lose. An
+  envelope write is the only way a person retires their own component, besides erasure.
+
+A hybrid key component is registered only with the SHA-256 of the stored envelope that holds its seed, which
+the server compares with the stored bytes in the registering transaction. So no component is ever `active`
+whose seed is not in the stored envelope at that moment.
+
 ## 10. Recovery kit, version 2
 
 A recovery kit is a file the person keeps. Version 2 is the wrapper of version 1 with `version` 2, around a
@@ -435,7 +451,15 @@ version-2 envelope of its own:
 - **A kit can be older than the keys.** A key gained after a kit was written is not in it. When the person
   restores, the page compares the records the kit held with the key components the server lists as active,
   and names those the restore will not bring back before anything is written. A writer offers a new kit
-  whenever a key record is added.
+  whenever a key record is added. Since the amendment of 2026-12-22 the restore is a replacement like any
+  other (section 9): a kit that lacks an `active` component's secret is refused unless the person confirms
+  that the component is retired with it.
+- **The acknowledgement.** After a new kit has been read back with its recovery passphrase and saved, the
+  page reports it, and the server records `kit_acknowledged_at` on each component whose secret the kit holds;
+  it records that a kit was saved, never the kit. A vault's classical key wraps are retired only when each
+  of its sole key holders has that record for their `active` hybrid component (v3 design, section 16.1):
+  after retirement a lost passphrase without such a kit is a lost vault. The person may postpone saving;
+  their vaults then wait.
 
 | Step | Check | Answer |
 |---|---|---|
@@ -529,6 +553,17 @@ binds only the AES-256-GCM of its slot and body, and the slot derives through th
    data. It is refused while any session of the last 30 days has not said that it reads version-2 envelopes,
    and until a desktop app release that reads them is out. The server hands a version-2 envelope only to a
    client that has said it reads one.
+   *Amended 2026-12-22:* the deployment-wide gate above is replaced by a per-person gate, because the
+   desktop app is not released and the deployment-wide condition would never be met. The server records,
+   for each interactive web session created after the upgrade, whether it said that it reads version-2
+   envelopes (`X-DV-Crypto` listing `0x0503`, v3 design section 10.2). A person's envelope is converted only
+   when their first such session is at least 30 days old and none of their sessions of the last 30 days
+   lacked the header. Sessions from before the upgrade, API tokens and SFTP do not count. Before the 30
+   days, a person whose recorded sessions all sent the header may choose, in their own settings, to convert
+   at once by confirming that they use only the web app; the page states the consequence ("The DockVault
+   desktop preview will not unlock your vaults until its next version. The web app keeps working. Nothing
+   is lost."), and the choice is audited. It is never offered to someone with a recorded session without
+   the header. After conversion, a session without the header is refused with the cause named.
 4. **Each person's envelope is converted at their next unlock** after the switch, under the read-back rule.
    From then on, a page without the version-2 reader cannot unlock that person's key in any vault. Keeping a
    version-1 copy beside it for such a page is not done: it would keep the weaker envelope on disk, which is

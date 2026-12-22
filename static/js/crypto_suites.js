@@ -781,6 +781,12 @@ const CryptoSuites = (() => {
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 2104"}]
     },
     {
+      "id": "0x0705", "name": "dv-proof-registration-hybrid-v1", "kind": "proof", "status": "reserved",
+      "summary": "Reserved for the proof of possession a hybrid key registration carries: the server seals a fresh challenge to the new key with HPKE, and the answer is HMAC-SHA384 under the opened challenge over an account-scoped context. Nothing reads or writes it.",
+      "key_suite": "dv-key-mlkem1024-p384-cg",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}, {"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 2104"}]
+    },
+    {
       "id": "0x0711", "name": "dv-keycheck-dek-v1", "kind": "key-check", "status": "preferred",
       "summary": "A direct epoch's key check: HMAC-SHA256 under a key derived from the epoch's data key, over the vault and the epoch.",
       "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],

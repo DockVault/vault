@@ -208,7 +208,10 @@ def test_each_wrap_has_its_own_label_and_the_label_table_says_which():
     for suite_id, _name, _kind, _purpose, label, _epoch in wraps:
         assert label in used and f"`{suite_id}`" in used[label], suite_id
     others = set(used) - {row[4] for row in wraps}
-    assert others == {"dv-w3-pop"} and "no suite yet" in used["dv-w3-pop"]
+    assert others == {"dv-w3-pop"} and "`0x0705`" in used["dv-w3-pop"]
+    pop = REGISTRY.by_id("0x0705")
+    assert (pop.kind, pop.key_suite) == ("proof", HYBRID_KEY)
+    assert [(c.role, c.alg) for c in pop.components] == [*WRAP_COMPONENTS, ("mac", "HMAC-SHA384")]
 
 
 # --------------------------------------------------------------------------------------------------------------

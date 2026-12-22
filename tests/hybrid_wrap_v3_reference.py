@@ -16,12 +16,12 @@ Body A (section 6) is here twice, and the tests hold the two to each other:
   wrap is reproduced byte for byte although the library takes no randomness from its caller. It also seals
   (``seal_second``), encapsulating with the primitives' own randomness, so each side opens what the other seals.
 
-What it does not do: expand the 32-byte seed of the hybrid key type into its two halves (section 2). pyca has no
-way to, and the published KEM vectors that fix the expansion are still to be checked (section 15). A key here is
-held as its two halves, the 64-byte ML-KEM-1024 seed ``d || z`` and the P-384 scalar. A wrap depends only on the
-public key, so every byte of a wrap is fixed all the same; but that the 32-byte seed record of a team private-key
-list expands to the vault's hybrid public key (section 8) is not checked here, and the team private-key vectors say
-so ("seed expansion not checked").
+A key here is held as its two halves, the 64-byte ML-KEM-1024 seed ``d || z`` and the P-384 scalar. The 32-byte
+seed of the hybrid key type (section 2) gives them by the expansion of draft-irtf-cfrg-concrete-hybrid-kems
+(``expand_seed``), which ``tests/test_mlkem1024_p384_published.py`` holds to that draft's published vectors. The
+vault's hybrid team key of the vectors is made from such a seed, and the reader checks that the seed record of a
+team private-key list expands to the hybrid team public key of the wrap's generation (section 8), as it checks the
+classical record against the classical team key.
 
 What "this build implements" means in the reading order (section 11, step 3) and which ids a skipped record of a
 team private-key list may carry (section 8) are read from the suite registry's file, ``docs/crypto-suites.json``:
@@ -244,6 +244,12 @@ def named_p384_scalar(name: str) -> bytes:
     base = b"dockvault test-only hybrid-wrap-v3 classical key " + name.encode("ascii")
     wide = int.from_bytes(hashlib.shake_256(base).digest(P384_SCALAR_BYTES + 16), "big")
     return (wide % (P384_ORDER - 1) + 1).to_bytes(P384_SCALAR_BYTES, "big")
+
+
+def named_hybrid_seed(name: str) -> bytes:
+    """A named test seed of the hybrid key type, 32 bytes, for a key made the way a team key is (section 2)."""
+    base = b"dockvault test-only hybrid-wrap-v3 key " + name.encode("ascii")
+    return hashlib.shake_256(base + b" hybrid seed").digest(HYBRID_SEED_BYTES)
 
 
 def expand_seed(seed: bytes) -> tuple:
@@ -641,13 +647,14 @@ def derive(kind: str, key: HybridKey, ctx: Context, plaintext: bytes, enc: bytes
 
 def open_wrap(kind: str, expected_suite: int, blob: bytes, ctx: Context, key: HybridKey, *,
               stored_public_key: bytes | None = None, classical_public_key: bytes | None = None,
-              second: bool = False) -> bytes:
+              team_public_key: bytes | None = None, second: bool = False) -> bytes:
     """Read a wrap in the order of section 11 and give its plaintext, or refuse.
 
     ``kind`` is the call site's wrap, ``expected_suite`` the suite the stored row names, ``ctx`` the values the
     call site expects, ``key`` the reader's own hybrid key (or the team's), ``stored_public_key`` the public key
-    the server holds for it, and ``classical_public_key`` the vault's classical team key of the wrap's generation
-    when it lists one. ``second`` opens with the second implementation in place of the library."""
+    the server holds for it, and ``classical_public_key`` and ``team_public_key`` the vault's classical and hybrid
+    team keys of the wrap's generation, which a team private-key list is checked against. ``second`` opens with
+    the second implementation in place of the library."""
     wrap = WRAPS[kind]
     if stored_public_key is not None and stored_public_key != key.public_key:
         raise Refused(KEY_MISMATCH, "own-key", "this key does not give the stored public key")
@@ -684,8 +691,8 @@ def open_wrap(kind: str, expected_suite: int, blob: bytes, ctx: Context, key: Hy
         check_point(enc[MLKEM1024_CT_BYTES:])
     except ValueError as exc:
         raise Refused(WRAP_INVALID, "kem-output", "the one-time point") from exc
-    # 6. The context: each value, the shape this wrap binds, and the classical team component a team private-key
-    # list is checked against.
+    # 6. The context: each value, the shape this wrap binds, and the classical and hybrid team components a team
+    # private-key list is checked against.
     try:
         info_bytes = info(row, ctx, key.public_key)
         _writer_checks(row, ctx)
@@ -693,6 +700,8 @@ def open_wrap(kind: str, expected_suite: int, blob: bytes, ctx: Context, key: Hy
         raise Refused(WRAP_INVALID, "context", "a context value") from exc
     if kind == "teampriv" and classical_public_key is None:
         raise Refused(WRAP_INVALID, "context", "no classical team component of this generation")
+    if kind == "teampriv" and team_public_key is None:
+        raise Refused(WRAP_INVALID, "context", "no hybrid team component of this generation")
     # 7. Opening.
     try:
         if second:
@@ -709,11 +718,20 @@ def open_wrap(kind: str, expected_suite: int, blob: bytes, ctx: Context, key: Hy
     except ValueError as exc:
         raise Refused(WRAP_INVALID, "plaintext", str(exc)) from exc
     if kind == "teampriv":
-        _check_pairs(parse_records(plaintext, ctx.epoch), classical_public_key)
+        _check_pairs(parse_records(plaintext, ctx.epoch), classical_public_key, team_public_key)
     return plaintext
 
 
-def _check_pairs(records: list, classical_public_key: bytes) -> None:
+def _check_pairs(records: list, classical_public_key: bytes, team_public_key: bytes) -> None:
+    """Section 11, step 8: each key of the list is the pair of the listed component of its generation. The team
+    seed is expanded (section 2) and the public key it gives compared; a seed that gives no key fails the same."""
     (classical,) = [r for r in records if r.key_suite_id == KEY_SUITE_P384]
     if classical_point(classical_key(classical.secret)) != classical_public_key:
         raise Refused(WRAP_FAILED, "plaintext", "the classical key is not the listed component's pair")
+    (hybrid,) = [r for r in records if r.key_suite_id == KEY_SUITE_HYBRID]
+    try:
+        expanded = HybridKey.from_seed(hybrid.secret).public_key
+    except ValueError as exc:
+        raise Refused(WRAP_FAILED, "plaintext", "the team seed gives no key") from exc
+    if expanded != team_public_key:
+        raise Refused(WRAP_FAILED, "plaintext", "the team seed is not the listed component's pair")

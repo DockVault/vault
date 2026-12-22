@@ -1,0 +1,957 @@
+{
+  "schema": "dockvault-crypto-vector-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "hybrid key registration and its store rules v1",
+  "spec": [
+    "docs/design/vault-zk-hybrid-wrap-v3.md",
+    "docs/design/vault-zk-key-proof-v1.md"
+  ],
+  "fixture_id": "pq-registration-v1-refusals",
+  "source_paths": [
+    "tests/pq_registration_reference.py",
+    "tests/hybrid_wrap_v3_reference.py",
+    "tests/zk_key_proof_reference.py"
+  ],
+  "description": [
+    "What each check answers. pop-check: the server's check of a proof of possession, from the stored",
+    "challenge row, the component rows, the request and the time; the expected answer is computed from",
+    "the row's values, never the request's (answered_over is what the request's answer was made over).",
+    "used_after is the row's used flag after the check. pop-open: the sealed challenge does not open.",
+    "store-path: a version-2 store path given a wrap, decided by its header. wrap-epoch: a wrap read",
+    "with another epoch in its context. lineage: a member's check of a lineage tag, where the wrap it",
+    "binds comes from what the vault holds for the next epoch and never from the request."
+  ],
+  "components": [
+    {
+      "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+      "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+      "generation": 1,
+      "key": "pq person"
+    },
+    {
+      "component_id": "d1e2f3a4-b5c6-4d7e-8f90-a1b2c3d4e5f6",
+      "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+      "generation": 2,
+      "key": "pq other"
+    },
+    {
+      "component_id": "a9b8c7d6-e5f4-4a3b-9c2d-1e0f9a8b7c6d",
+      "person_id": "8f1e2d3c-4b5a-4968-a7b6-c5d4e3f2a1b0",
+      "generation": 1,
+      "key": "pq other"
+    }
+  ],
+  "version_2_team_wrap": [
+    "44565a32020200000a0b0c0d0e0f1011121314159cb23a2eab9c4b2a5d3ef41a",
+    "77ba056a28cc9b06074051a09cb08887c844b9d4144ac7ec795f1987cc833be8",
+    "45b1b8a8"
+  ],
+  "cases": [
+    {
+      "name": "accepted, a second before the expiry",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "accepted",
+      "used_after": true
+    },
+    {
+      "name": "the answer replayed",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": true,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "used",
+      "used_after": true
+    },
+    {
+      "name": "the component is already active",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "active",
+      "answer": "not-pending",
+      "used_after": false
+    },
+    {
+      "name": "the component is retired",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "retired",
+      "answer": "not-pending",
+      "used_after": false
+    },
+    {
+      "name": "expired, at the expiry",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761600,
+      "component_status": "pending-pop",
+      "answer": "expired",
+      "used_after": false
+    },
+    {
+      "name": "expired, after the expiry",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761601,
+      "component_status": "pending-pop",
+      "answer": "expired",
+      "used_after": false
+    },
+    {
+      "name": "a request for another person's component",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "8f1e2d3c-4b5a-4968-a7b6-c5d4e3f2a1b0",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "not-yours",
+      "used_after": false
+    },
+    {
+      "name": "a challenge id the server never issued",
+      "kind": "pop-check",
+      "row": null,
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "not-found",
+      "used_after": null
+    },
+    {
+      "name": "a request naming another component of the same person",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "d1e2f3a4-b5c6-4d7e-8f90-a1b2c3d4e5f6",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c631"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "other-component",
+      "used_after": false
+    },
+    {
+      "name": "an answer over the context of another component id",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "101745e3495690223731606d16d572bce5859dfe9ed0ef83efbc73d91165ba39",
+          "dbe3662c52487c30bc4d42e0838982a2"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "d1e2f3a4-b5c6-4d7e-8f90-a1b2c3d4e5f6",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "mac-mismatch",
+      "used_after": true
+    },
+    {
+      "name": "an answer over the context of another person id",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "302955fb62082353cacd4406c2f70da49e6837236cf0efcceeee595ddf79fc49",
+          "4cef74c479b06da3a7851706364bfbe6"
+        ],
+        "answered_over": {
+          "person_id": "8f1e2d3c-4b5a-4968-a7b6-c5d4e3f2a1b0",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "mac-mismatch",
+      "used_after": true
+    },
+    {
+      "name": "an answer over the context of another challenge id",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "89a842e6881625da6f3a009c3d91df948184cafe109ee7f437f29feb4508f2a4",
+          "a1bfa53f723d25d19791a99823b517f0"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "f3a4b5c6-d7e8-4f9a-8b1c-2d3e4f5a6b7c",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "mac-mismatch",
+      "used_after": true
+    },
+    {
+      "name": "an answer over the context of another key",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "9c29ddb1f3f5e919e9b5226e59ac4187f4ccd87a7e5bfc68fc2bd6981eddc10a",
+          "647b34049de97fa470461b0120066679"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq other",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "mac-mismatch",
+      "used_after": true
+    },
+    {
+      "name": "an answer over the context of another generation",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "f42a3ec8937d6c0dc53bf7d98cd708ec9041980338218b9b5165ad7ecdd437d8",
+          "f0a1633a7cd0e91ae4c323feba8459f3"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 2,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "mac-mismatch",
+      "used_after": true
+    },
+    {
+      "name": "an answer over the context with the expiry changed",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "fb5fef800465ca970809f70cda2f8a15b2ae465d57afa066e6ae1feed7d988a2",
+          "e3db8091b4d3348246162d4e44a9fa00"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761900
+        }
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "mac-mismatch",
+      "used_after": true
+    },
+    {
+      "name": "an answer of the right length with its last byte changed",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c630"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        },
+        "answer_changed": true
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "mac-mismatch",
+      "used_after": true
+    },
+    {
+      "name": "an answer one byte short",
+      "kind": "pop-check",
+      "row": {
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "expiry": 1798761600,
+        "used": false,
+        "challenge": "05ab4268cf3234b566a24e542405453430758e5a684c337b54c24d62f23c0137"
+      },
+      "request": {
+        "caller": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "answer": [
+          "7999e589e8dde5caf62848646e9c61b1912e6a5a4cf922329f345a011f4c3696",
+          "b4569dd3150a4fca8a8482895c08c6"
+        ],
+        "answered_over": {
+          "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+          "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+          "generation": 1,
+          "key": "pq person",
+          "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+          "expiry": 1798761600
+        },
+        "answer_changed": true
+      },
+      "now": 1798761599,
+      "component_status": "pending-pop",
+      "answer": "mac-mismatch",
+      "used_after": true
+    },
+    {
+      "name": "the sealed challenge opened with another key",
+      "kind": "pop-open",
+      "case": "proof of possession",
+      "opened_with": "pq other",
+      "context": {
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "generation": 1,
+        "key": "pq person",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "expiry": 1798761600
+      },
+      "answer": "does-not-open"
+    },
+    {
+      "name": "the sealed challenge opened under the info of another challenge id",
+      "kind": "pop-open",
+      "case": "proof of possession",
+      "opened_with": "pq person",
+      "context": {
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "generation": 1,
+        "key": "pq person",
+        "challenge_id": "f3a4b5c6-d7e8-4f9a-8b1c-2d3e4f5a6b7c",
+        "expiry": 1798761600
+      },
+      "answer": "does-not-open"
+    },
+    {
+      "name": "the sealed challenge with a byte of its ciphertext changed",
+      "kind": "pop-open",
+      "case": "proof of possession",
+      "opened_with": "pq person",
+      "context": {
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+        "generation": 1,
+        "key": "pq person",
+        "challenge_id": "e2f3a4b5-c6d7-4e8f-9a0b-1c2d3e4f5a6b",
+        "expiry": 1798761600
+      },
+      "flip_byte_at": 1665,
+      "answer": "does-not-open"
+    },
+    {
+      "name": "a version-3 direct wrap given to the version-2 direct path",
+      "kind": "store-path",
+      "path": "direct",
+      "from": "hybrid-wrap-v3/hybrid-wrap-v3.json, case \"direct\"",
+      "blob": [
+        "44565a32030102048693cf08bf54c4ff97504d9ab36e01b3c8e3fe49ae7994d6",
+        "592011d1b45266014f307269f2d6973fd95510f451a4753c53fcfb41bfab2803",
+        "20d7c852e5f550ac4a0da3abf1674af4370d59e69ed7a9d1dace5ee99e05ba2d",
+        "63740d5f3def41af6eb97df7f6af18fc2afa4ac84c02422c4525edb9ba6673b7",
+        "c2a26180b40822085df85980e6b7ba415de30667dfc7b5a67f024cf5577ecf2b",
+        "1cb41ebc47eb393035c6b4309b9cde371e722dffc1a5b598ccd17f9d84582921",
+        "303f261651edc97c1d7846f7e119954052c2599d16d51079be34d7eaceb466ce",
+        "4c332decabbb99d0ac80284f0624cf3f3f8c3a5e3d55f7cdd1d696f038abf3ba",
+        "72f70e1af271ffe7da1832c2b7e5d262de097b267af7ebad5c81509ce63abd6b",
+        "d3b6aba49b3c34d78673a517efaebb803366504d0c54e8dbeb4ab894b51dd1a7",
+        "54441934aecf2afbbdfbf47eff9801691780dd9db282b1ac7d965361e3233270",
+        "b485b298a987a456430d03cd6df09e3389321b3d4a374907acf8c0c5b412ab50",
+        "d17c28521d9e5ca93a3b81e107ae213fbc9612910a706a5e15df3ca32741f9bf",
+        "8a42d9f79d16239a09db22aae8b2a82ecaf549984641b62c08764cf10aa26606",
+        "09663e666eb45cdcd44e3424f2b805810c3a20b69937eab8584df4324c783daf",
+        "0191960ba0a62156967f40e2c3253fc8881a09f02a9376da9dabd434a005e3a8",
+        "c6e0b4dd228e3714641ac8acfef1ad0e6dd9742f6fcbc8b0359f2768489301fa",
+        "23eb5ce1668f026a0871c434c20f36a5065001779519b615b9096d9673792e98",
+        "c40aab22495fb1db24427be5c0ea5f4ee4f0ca6c9713ef6bdbc35d0db13a70ae",
+        "ca3bbdecc772db1440949f645781f946f0a4be0cf85d9749d6823e8363725142",
+        "7110f29791d619d99a8c986b4fc66ee90cb60dfc98d8ab9744cf62cc54479ae9",
+        "3d4e907276476ba8496346866d74e49ceed1fa1877f7cc9ae24764f4e1c0d184",
+        "2345a70284ba04ce3334e96491343400331a9c56e086689883dfbbc6aa3a00d8",
+        "963aeaaa4c0d603ab8328007e0dc725008587cc3da11a3fd1370696b4a9f759a",
+        "413e809e90e0155e30e411b580b6518874ec1ddf737a6a082e15e2ec57777c75",
+        "a1ed3fcb5cdea66f30a0460187ee87fe8c86032b31fe08bce37f340316088c81",
+        "13d18f2d587fe0f1e5563e11187c6d21ace96238c6dd9f7ff3271ead2cac955d",
+        "950d2ca2cffc9f5d533f931c5a80d1f3c0feb5707c826271f583e1cb7381c3c0",
+        "5664f5725160a8857117ee04ae49c382b15175d48d39eff2001a7c3c616c27bb",
+        "4ff650112202b931dcad00065446ac45eb416a2648a3a61e1456b62388706295",
+        "2117aee842fcd7fdc71896bed5f37f4aa9bc5c3a70591ffbfef9c2fd72a1e2b8",
+        "643b71353d6c6e57c673038c1c1b9b061b0eb7f71863eb59ed783c925d269e2c",
+        "5c04621ccd5b9711fe37f31bb9ac1dae1bf8831620e1d06d5a43f790d534050e",
+        "6ef6136e2dd936cd0e38737b7c0dc72f9081df41d2abc230f5a4544b707da79a",
+        "295c5b3901a47d290f565fd77fc6e5765ffcfa437508f67087279e4d1063817f",
+        "2af0a5cd937c88a5908e2f38d076627e815b2c58f028c25928fc489ccedd7fcc",
+        "9ff982a55d08ec39f88c49d649dbbd9bc3be2ee3c7a439ad39ab47c10d1dd27f",
+        "89f48d18bd219ae4675ddf703b01f29f7ec4b0c9e9d0b576a3444f8bd08f9b29",
+        "9cdda8cee06a62dc96195377cec9bc3832d18ada2c77ded575d4493998e64ce7",
+        "366fb1866e65347e709d66f4e858aec928869d0a733f9f99488780179ac40d41",
+        "24008cda93c2f2750af87fd072ad887676c2534e4f062322f2161185df72ed2d",
+        "8d0a0578ff91948aac39cee985f0d5a56e1ba5c7f2d0309751b65c79ec647c01",
+        "7c247944f436c85dd010e5c6f0424eebd1283c8b98b07303cab42d0566782db0",
+        "52ba61929363702f89786a6b03d1ac7ee9015b84ee1fb579e95287780cd43555",
+        "9a0db38939b338afa953364a673d85a7e6d575edc8cd632ac717100c452551ed",
+        "741dbc969efccada494c90ac1c9821ec77fab6ea91c16375e35e5ae7d55985d6",
+        "9d2b64f4995ebb226fa78b59c68129dbb636511a1602c2943a843b70da50a844",
+        "3a74e9babec1638cded7f1ddef26eef98db0b4672b02cf8ea343e99e9a78b826",
+        "85240482f5c14e7423c7ac7fab905b8166999075471a2214806c4bc960fa15d8",
+        "bd4311f1b78d203604e9d68d86b96af366c17ea257dd612ec887a4ed2c9dc4ed",
+        "4c766024726cdcc3d23044298d32bedcf337389f5ce88d5e82b19670627f22a9",
+        "c0fb8b15694586c7ab10de1657cf7c5b7825aa9f7bd93f1e4d34415eb4181cea",
+        "d4581e1c8c1d887d5c2f66480c71b152e2a79bb320b7e84ad1cd5c0c02bb5b69",
+        "5bdbfa2cb67ec6ef647cc4fe350b156d1c41f074e9b0b1dd92"
+      ],
+      "answer": "not-version-2"
+    },
+    {
+      "name": "a version-3 team private-key wrap given to the version-2 team private-key path",
+      "kind": "store-path",
+      "path": "teampriv",
+      "from": "hybrid-wrap-v3/hybrid-wrap-v3.json, case \"team private key, with the classical key\"",
+      "blob": [
+        "44565a320303022395e1aa2e747fa4bee2984e8b377f4083fac18331bce2d8a1",
+        "5c6f9aa38db3c929d9582573c1829aaae10190ce0a3a845e2e5a9b34fb6e756c",
+        "32ed3d24275790d15785603353f40d7964a3bd7cc17b5de100092f9883813123",
+        "c48023fc2540a35950496cb4b36f1826cf40d4f841e28b56fca9e2ae1b5b3221",
+        "485247260e4d0ee4447830068537e487c02b92edbde1367ded12adcd30bd319d",
+        "7f74509be3a9b4e4716684cb91040b6b22e83c4a6d3834b109962755dad61783",
+        "67bbe9e1497bbc160a8c96e5ce77242b93a94dcdb11aba30cc3d54f644b843b5",
+        "41caea16dd7e58a9c6ccfe64528636003f0e6959ee8610fcce92829379fbc6c9",
+        "4c38239ea77958644776adfa8060c1ceef6b4f97b009db0e6ed2e440968dae66",
+        "f5783c81c57dbe89cb93e4cb7fc09a919d533f0c905fdca92db239fc04e7de08",
+        "9ab967a65465afef995c67dc24f04dced42165f6e8491d3ce66b20d78ab729b9",
+        "0ce4a59473bb4f5b66ecaa8cc8ca713c0902ecbc7ea4ee9ab3a55ca881c58c20",
+        "708b26af502409be50ae860c7bb3e10bb538cd7881447c3982afd0b43780e207",
+        "2f25bc03123462fb2fb57a6cb52694f588170e6f667dc2336457a506f05a5674",
+        "774b3a21f2a7674fd6156e49298dbc0d188a7fc098fc52d5ccba125204cf8467",
+        "3dd0c32ff854f138b4f681923cec3e67fd1ad49eec06a8304879c92f0e492e1e",
+        "08bac52199010e71d59bc30bbd0f02d9c164563d3f23d58a91651b163baa09f5",
+        "c4eec84e4365c1a62da6d020455b689daa40757636bc7816463b7eb4581308a5",
+        "223671aff893b79b100e6d5d4153d6709a6d246cb5886971d85182fa7ec8230e",
+        "293796ca8b7eb4e4bd8be6631dfcdf80a8b2c4da870082c6d9f0188f7fc476ca",
+        "7677c1ccd6508b5ad09cc74bed87f975254a83f32f60b45fe214c1d745e539c0",
+        "8dcef1e70bb157c42f1750525cdf03d5eb61ab3a37dc8f89df22a936901cc1c8",
+        "75333962b069e7e618c10e10bc6fc01e618cb1d5c4f2b8aff0ed696e7f5bfa5f",
+        "a8c1192055a6826225871baffd51e52beaf46172e103f4b1e4b5ed68be7c2c90",
+        "a73870977cfcadf890ebd06454183302a66b4b900f5344de93f6d7b27528c5a1",
+        "614dc1de0c38c703dcbd74cc6790111de9817bf878f567ff87ee17a77ddf85dd",
+        "6c3bd58260a638ce8082715c4efaa2389713fd0781e9d50fa84bfd1e6e4b0c13",
+        "420119edc6b84f405ff6a6b7ceae440be9299bf9d77122f9e776c87a6e46e4fa",
+        "a8a87a330cf6507be1e4d97377785c0af1f32f65055290abea4220c369ba8586",
+        "fe27babe223d4654c657a4be8e43f398f2f6afa41a8f493da99ec39a4a9ae811",
+        "d70ad5e4a1706383274dd2b2aa15e4403a9ba7d20ee67391f57c37227ccb98da",
+        "1f91f93a9f2d104395a6792240d975738eab2efb56b29206b55572a012417390",
+        "c37bfc1d1bc84742c225fecbd69e6af51e6cca3b5a43b1882a8c8ca31bb2a143",
+        "a4f2cc88241ccabe9e7429bd4d3a2a9af970b66de50e2e43ce7a5de07333e4dd",
+        "d6ce4cfeba2c63677877a5e698e3ca27ee11885b9116a8370dd7b479d970b2d0",
+        "1f27fcc83d57f2a23022c67f0f6340bba3b983a725648b860f6e829b9e8d3382",
+        "330d8bf71b9434251686059f1db97b040174a17d5bf4ac1c87a9d78bad021e56",
+        "1e00b3b7f2d24a4b803e5e600ff7fbbb3b6551b63fa044750552ed1de28e63fc",
+        "7adfcc1e1d0c4d61fd160125ad5223946d660a34a759be9ff86642ab168c2825",
+        "8bbe8d05474e7c6775b8444448f3685c6b3fa38bb2fa809a7d10cdf7337831d1",
+        "dd04a41ced9ce03521392214857db2862e72e0e950335d98d404597dc6e760de",
+        "33b2a36c8c8c1f772b03d01c382f0e9f716f8d85305a22ce2e5b5267eea97ea6",
+        "a50dce984133ba98743a9d13ebbde3d89d8ac2b27ff6ec5a5765e744374b89e6",
+        "12f2210158cbbadf19835edf1edb9c9090ddfd33da5308bede4eb45ef06b9406",
+        "dde2f5177e6826ca5615798dd86330a8783567a92cdef29b68ee2db9801134d6",
+        "b7697b4f5a1405b0a9fd28c418adfdbaeb5e06619e47d4881b51a37867327f29",
+        "b5605714c4abd97e5097c0dfa315751c7c57711df14d9e8b30efcd2553a4988b",
+        "4eebc548eca198f38c6a76c64b745c967df13548fb384cc19624cd16b597975c",
+        "e358bbd52d11cd5e69046faf4c766bfa17bee2673ec1f498e0812b644c04fef3",
+        "71b470bd45875eb80434ddc948ed78289d4d94f53d7fc5b7cf80f794cde03429",
+        "82fafbffd55eda37ace233c4b09321163b349249a78100665d2f5bc8a951bfbc",
+        "7aa0f285f1b6353ca5d5c01d347f52a965521b3b2a97c123370db85ecfc2559c",
+        "1c8aa82abcf2b2cd22819b05f329cd78c8439bd2a8fd23393b35cac94112574a",
+        "af0b5326ab62e0016f131117b23d1951dcb5a15df0e40af5fe299e925fee1087",
+        "67305339bca5f23b2c61fab26c785311733503187cf320d996a1c22061ddf8fa",
+        "81dc2e4d843d86f2a460c849d964504d0978c112cc804acf2be1b2cc09900fd4",
+        "e7022685ff161d75462bb0e3544a779e5ece290283662013f2806d685e40c974",
+        "614d1b7468eec5b992626427245ff61293d0b16b41c9bb57439f3357571e08a4",
+        "87aa33e5f5eb7c45a53f5026c27dab7568c33e294d25d343b8a8fd40307456fb",
+        "0fa43a658c8b6dbe6b3c11949a4826fa90bda277092dfa4fc3e79084fac394bd",
+        "bf02442b0a4c"
+      ],
+      "answer": "not-version-2"
+    },
+    {
+      "name": "a version-3 team data-key wrap given to the version-2 team data-key path",
+      "kind": "store-path",
+      "path": "team",
+      "from": "hybrid-wrap-v3/hybrid-wrap-v3.json, case \"team data key\"",
+      "blob": [
+        "44565a32030202133797601991c5dc34b1f95b984216571686d1190f4d756ca1",
+        "3d432d265c61f82e52883b3115b68a9c41d4d1bdbd5c1789f58c7f472e596827",
+        "8837ea903472669e0ef4fb6dcdd99cf8709161c274a0508b7f2aa85cc8ddab99",
+        "d29eb87917099425b01c33f5fabc42a31ad4716def3ef3ab8a04f5186e95e1a0",
+        "9f757ceccb972b12e05c8cbd86d84944b2fceb2ed5e23985c2d1b1bfa0b8ba26",
+        "73bb3e6f6d0ce2dfba9e14840b3d6ddee2c1d454e0c86aa6b0eb17469125147d",
+        "2e90e6c78668fc339c863d5d0887106f1f09f31c7fa03cffa4875a2d418c4fe1",
+        "3cec704eae957097cd7d0606f92dccc92c1efe53d92ceeff491d5273cead1b80",
+        "61feef1a90ed0ced7a52abc8367323b39bc4ccd7b083b62a32d6b80c6e8e023f",
+        "e1ba1ce69a3105d2f52152948cf38fbe8ffe3623f73d52af546c5bde990fbea5",
+        "57ad66f5051754ac44d90741c71d3f521ca0d9a1b8f30786020a01abaf41d32c",
+        "a5c767b7e84a47fa376bd3447d3ea339334352e8bb0444bbc8d903efd691028c",
+        "acae02b907fd3f3af60e8d074d108a17c2f0b9af841ac1d8bcd77e48c439b690",
+        "718f2d705fcc78a420f3aa80714aeacbc482d19c4b82f668cabfb5486a1811b2",
+        "75ac6e3121e4304f8278e5aa3325323ae59d313b1aa0e0d4850a20f1e987d7ce",
+        "a0d8c35d45e6250053e194c5b6bfbfb5f0613839e48113d04679a6effbc29f87",
+        "48a9bbb9ab5fd9ee39fff24f7312f5c2db01e24caf9bb65149a99f1adb91da34",
+        "10da047b054f05f5a4ce8ea961a1332d4cc7af93433ebca8986c720fd1c92f04",
+        "9c603d959b000f250a62ca325b1baf34729d20d481d3de3fcf9a382bf71286d7",
+        "62e4aaaa4df528ce58b9416585986feb25aabe87cfb2bfbce0f60523d4dcc36b",
+        "8845a0f949a13e4666ef7e1df2d91804350c334de968cb3d7ac0d60a067d8e9e",
+        "7ac7c5fa63048343bde9bf3c5a9903bad975208bc2da5a5126017a6dbe92d3a2",
+        "3951afbcfcb54f259ba2ece24d79b5f6057fc324861fcf3fb2f17bf95d30bc69",
+        "4dc071c717d097e1e5df0ac3a7147eec36fa00fd7177b814050e97625939a115",
+        "55c788f531d3634e12ebb695be44c4a787f940cf3a6d79de5c14f7c5174c4323",
+        "b0dd44a7ffb5c6e4dbf52021880c7f031b469bdea5e12cf24dedb6f81a38b9ba",
+        "04571bd2012c995f9a3069f4cfebd6853a86cf862e62e5ec3d88a30d2b4758c9",
+        "ac0e56afb1e58aa7a2370fdba4fd9a8d7a189214f8418c010962bcd291b8bb12",
+        "53fb603e872dfade64fcd9455d92b6dfee0dfe2013ee0fb3f9fb0de7a9190069",
+        "75ce6cb66f0830509496b871e473ea6df305037e90dce15c10e32c50820cfa14",
+        "eef72b2b965f9f0a9963e9ad85f058fd675409d99dc00a1a81a13f4c673c6b0c",
+        "37e6dba21b740d541fd89e9d03333f1cac14d1d826c3d302653c4bb0d25dcb66",
+        "0333078ada54737680eed11087c81ccc08b62d6d5f5b9f721b1a00db12bf8f72",
+        "61832cf9662301ac92fbc1da5dccf18a5dc4f2271032f6f57f1c81550f52d792",
+        "fc158c5125e03a99d56d16c17cb27b68c0a31d9afd1ba6d1bf713b198d3bfd25",
+        "da2765d242c97084bcf7280dfe923391f75b95f5634449f47839f135cf960e4c",
+        "3138e231684ea6c34829a8ec0e7b8b8a8f8eed6c1ba028cb6180c31d4239f75d",
+        "22aa1866fad99e8edeb52427b8ad22ef114f771b2048ae98b1ff7f58e803d6e6",
+        "6beb34ce75cecb3ceffa01683dac455d64f50ab3e5dd80fb61125c585d97a999",
+        "010783410e67ce3c4916b6cef4ee47d299b6bcfe02bbc5c522e64d75a362ad88",
+        "2f1005b32e8fcefaa6973f1d114930eddaaed9bb4a65a9f17951515f1031fccc",
+        "c8ecee51585aec652d8322c53c2ba5418f50c3afca027083b18735592831552e",
+        "9e53ef1630e034d18e19f9d03d663770af53610c6fdf42427dfc21db89f167e9",
+        "a7fa1fa115de3aa468dde91539d6bff1c8e39f94dda20ea164b2abe98a18055b",
+        "00f45eadba8d994edc07e8417e83a677bc52672495ea911bd244484214d6e69d",
+        "784726972f615f815168edc83cefea16527ca58e4f4c4c8f4767236f0dea55e7",
+        "e03a0f30657d97d6fb6f174929b032d207369109d42838e5376e01404a786492",
+        "dd7f42f6f27994fc15669d14f890b553413f462fa79467d8f8acbfb0099182bb",
+        "aa082fe9d66fc5ec87bdfead319ab1c1abe33de0c1bb9888e09d8cf49d6e4ed5",
+        "13e14244b0a650d6049cf7b27fd03cb8e3272b2c933b66bbdcfef4f4e64da961",
+        "1a8bd4e57913e8a1edd9f3cd6d8b9b9036784245de63eada0a3e69c1553622b2",
+        "e26ed5f2c4adab9c7a5b9d99e73299d94d6bf9461620686bb09913b020b0a395",
+        "f84562b7575a92b07072267b700ee16931796415db1e81b2ca0fb5b177257c23",
+        "ea4eda5121485ac5e0c92baaba2c827dc14fd1520b1f7d56cc"
+      ],
+      "answer": "not-version-2"
+    },
+    {
+      "name": "a version-2 direct wrap with its version byte changed to 3",
+      "kind": "store-path",
+      "path": "direct",
+      "from": "direct-wrap-v2/direct-wrap-v2-baseline.json, the byte at 4 set to 3",
+      "blob": [
+        "44565a32030100000a0b0c0d0e0f101112131415546db6855ea55708340673fe",
+        "7fd61681c799b8a0d8569794d24fdca43981c5f3c09911861e435c1cbedcdb8c",
+        "9136df81"
+      ],
+      "answer": "not-version-2"
+    },
+    {
+      "name": "a version-2 direct wrap given to the version-2 team data-key path",
+      "kind": "store-path",
+      "path": "team",
+      "from": "direct-wrap-v2/direct-wrap-v2-baseline.json",
+      "blob": [
+        "44565a32020100000a0b0c0d0e0f101112131415546db6855ea55708340673fe",
+        "7fd61681c799b8a0d8569794d24fdca43981c5f3c09911861e435c1cbedcdb8c",
+        "9136df81"
+      ],
+      "answer": "other-purpose"
+    },
+    {
+      "name": "a version-2 direct wrap given to its own path",
+      "kind": "store-path",
+      "path": "direct",
+      "from": "direct-wrap-v2/direct-wrap-v2-baseline.json",
+      "blob": [
+        "44565a32020100000a0b0c0d0e0f101112131415546db6855ea55708340673fe",
+        "7fd61681c799b8a0d8569794d24fdca43981c5f3c09911861e435c1cbedcdb8c",
+        "9136df81"
+      ],
+      "answer": "accepted"
+    },
+    {
+      "name": "a version-2 team private-key wrap given to its own path",
+      "kind": "store-path",
+      "path": "teampriv",
+      "from": "team-wrap-v2/team-priv-v2-baseline.json",
+      "blob": [
+        "44565a32020300002a2b2c2d2e2f303132333435257a202236f3a393dc29087c",
+        "905536468df63d54690789bb51c0996421399d0de68257fa6be0073750e6e87c",
+        "08c2c2071534cd9cf49b9f12363ba8914cd0f3011d9b83249b3c2488aaf1986c",
+        "a23fb1d668a9a3236e2033c3e00fb82f73fd59f4e6be1f978a20756ee6ccbcaf",
+        "08cb4a95828bfe0acbdc0c256f5a992502697c026b408b5d753eb9f848ff613c",
+        "9f4c7f47a7db19b790b989a30e55bc438a819800e0ad21048d510e7f8859f730",
+        "bb6e9d0a74a60a0b838910e977efe49532d84348eda14928e152de1649"
+      ],
+      "answer": "accepted"
+    },
+    {
+      "name": "a wrap of an earlier epoch read as the current epoch",
+      "kind": "wrap-epoch",
+      "case": "a direct wrap of an earlier epoch",
+      "read_as_epoch": 3,
+      "answer": "WRAP_FAILED",
+      "step": "open"
+    },
+    {
+      "name": "a tag over a version-2 wrap for an epoch that has none",
+      "kind": "lineage",
+      "case": "a lineage tag over an epoch wrapped only in version 3",
+      "next_epoch_holds": {
+        "version_2_team_wrap": null,
+        "version_3_team_wrap": true
+      },
+      "request_team_wrap": [
+        "44565a32020200000a0b0c0d0e0f1011121314159cb23a2eab9c4b2a5d3ef41a",
+        "77ba056a28cc9b06074051a09cb08887c844b9d4144ac7ec795f1987cc833be8",
+        "45b1b8a8"
+      ],
+      "tag_over_sha256": "1b852eb1c415e9e72b26e385c95d0c700cae028f0e4bfed5879be2f80b2f4d5c",
+      "lineage_tag_b64": "a7UnUl6Fh7XJF9A9+8u1BokJlXNjdMP1Tj39J+i9JL8=",
+      "answer": "does-not-verify"
+    },
+    {
+      "name": "a tag over the 0x0213 wrap for an epoch that keeps its version-2 wrap",
+      "kind": "lineage",
+      "case": "a lineage tag over an epoch wrapped only in version 3",
+      "next_epoch_holds": {
+        "version_2_team_wrap": [
+          "44565a32020200000a0b0c0d0e0f1011121314159cb23a2eab9c4b2a5d3ef41a",
+          "77ba056a28cc9b06074051a09cb08887c844b9d4144ac7ec795f1987cc833be8",
+          "45b1b8a8"
+        ],
+        "version_3_team_wrap": true
+      },
+      "request_team_wrap": null,
+      "tag_over_sha256": "615194fdfac2ac39831b7b4b7d3a4255473f5f81cb0e608207e643f7320b0b1f",
+      "lineage_tag_b64": "O97u4/+9iQOHuxdeU5xWKjVOLdnyRqUIWUwWwO6mja0=",
+      "answer": "does-not-verify"
+    },
+    {
+      "name": "a tag for an epoch with no team data-key wrap",
+      "kind": "lineage",
+      "case": "a lineage tag over an epoch wrapped only in version 3",
+      "next_epoch_holds": {
+        "version_2_team_wrap": null,
+        "version_3_team_wrap": false
+      },
+      "request_team_wrap": null,
+      "tag_over_sha256": "615194fdfac2ac39831b7b4b7d3a4255473f5f81cb0e608207e643f7320b0b1f",
+      "lineage_tag_b64": "O97u4/+9iQOHuxdeU5xWKjVOLdnyRqUIWUwWwO6mja0=",
+      "answer": "does-not-verify"
+    }
+  ]
+}

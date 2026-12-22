@@ -91,6 +91,11 @@ def _classical(name: str) -> bytes:
     return _bytes(key["public_key"])
 
 
+def _team(case: dict) -> bytes | None:
+    """The hybrid team public key a team private-key case names, as the server serves it."""
+    return _keys()[case["team_key"]].public_key if "team_key" in case else None
+
+
 def _ctx(case: dict, **changes) -> ref.Context:
     fields = {**case["context"], **changes}
     suite = fields["recipient_key_suite"]
@@ -102,6 +107,7 @@ def _open(case: dict, blob: bytes | None = None, *, second: bool = False, **kw) 
     key = _keys()[case["recipient_key"]]
     classical = _classical(case["classical_key"]) if "classical_key" in case else None
     kw.setdefault("classical_public_key", classical)
+    kw.setdefault("team_public_key", _team(case))
     return ref.open_wrap(case["kind"], int(case["suite"], 16), _bytes(case["wrap"]) if blob is None else blob,
                          _ctx(case), key, second=second, **kw)
 
@@ -202,9 +208,17 @@ def test_what_the_sources_say_was_checked_holds_here():
 
 
 def test_every_key_comes_from_its_name():
-    """The keys are public test values made from their names, so no other key can have been put in a vector."""
+    """The keys are public test values made from their names, so no other key can have been put in a vector. The
+    team key is a 32-byte seed of the hybrid key type, and its halves are that seed's expansion (section 2)."""
     for key in _load(VECTORS)["keys"]:
-        seed, scalar = ref.named_key_material(key["name"])
+        assert ("seed" in key) == (key["name"] == "team"), key["name"]
+        if "seed" in key:
+            assert _bytes(key["seed"]) == ref.named_hybrid_seed(key["name"])
+            assert len(_bytes(key["seed"])) == ref.HYBRID_SEED_BYTES
+            seed, scalar = ref.expand_seed(_bytes(key["seed"]))
+            assert ref.HybridKey.from_seed(_bytes(key["seed"])).public_key == _bytes(key["public_key"])
+        else:
+            seed, scalar = ref.named_key_material(key["name"])
         assert (_bytes(key["mlkem1024_seed"]), _bytes(key["p384_scalar"])) == (seed, scalar)
         public = ref.HybridKey(seed, scalar).public_key
         assert _bytes(key["public_key"]) == public and len(public) == ref.PUBLIC_KEY_BYTES
@@ -224,10 +238,12 @@ def test_every_key_comes_from_its_name():
 
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: c["name"])
 def test_every_case_names_its_wrap_as_the_reference_does(case):
-    assert set(case) - {"records", "classical_key", "seed_expansion"} == CASE_FIELDS
-    # The seed record of a team private-key list is not expanded here, and the case says so (section 15).
-    assert case.get("seed_expansion") == ("not checked" if case["kind"] == "teampriv" else None)
+    assert set(case) - {"records", "classical_key", "team_key"} == CASE_FIELDS
+    # The seed record of a team private-key list is expanded and checked (section 8): no case is marked otherwise.
+    assert "seed_expansion" not in case
     assert ("classical_key" in case) == (case["kind"] == "teampriv")
+    assert ("team_key" in case) == (case["kind"] == "teampriv")
+    assert case.get("team_key", "team") == "team"
     wrap = ref.WRAPS[case["kind"]]
     assert (int(case["suite"], 16), case["purpose"], case["label"]) == (wrap.suite_id, wrap.purpose, wrap.label)
     assert case["recipient_key"] in _keys()
@@ -346,6 +362,54 @@ def test_a_team_private_key_list_is_always_checked_against_the_classical_compone
     later = _case("team private key, with a key type this reader does not implement")
     records = ref.parse_records(_open(later), later["context"]["epoch"])
     assert [r.key_suite_id for r in records] == [0x0101, 0x0102, 0x0106]
+
+
+def _team_cases() -> list:
+    return [c for c in _cases() if c["kind"] == "teampriv"]
+
+
+def test_every_team_private_key_case_holds_the_seed_of_its_hybrid_team_key():
+    """Section 8: exactly one record of 0x0102, a 32-byte seed; expanded, it gives the public key of the vault's
+    hybrid wrap component of that generation, the key the case names."""
+    assert len(_team_cases()) == 2
+    for case in _team_cases():
+        records = ref.parse_records(_bytes(case["plaintext"]), case["context"]["epoch"])
+        (hybrid,) = [r for r in records if r.key_suite_id == ref.KEY_SUITE_HYBRID]
+        assert len(hybrid.secret) == ref.HYBRID_SEED_BYTES
+        (team,) = [k for k in _load(VECTORS)["keys"] if k["name"] == case["team_key"]]
+        assert hybrid.secret == _bytes(team["seed"])
+        expanded = ref.HybridKey.from_seed(hybrid.secret)
+        assert expanded.public_key == _bytes(team["public_key"]) == _keys()[case["team_key"]].public_key
+        assert (expanded.mlkem_seed, expanded.p384_scalar) == ref.expand_seed(hybrid.secret)
+        # The seed is the team's, not the recipient's: the list is sealed to a member.
+        assert case["recipient_key"] != case["team_key"]
+
+
+def test_a_team_private_key_list_is_always_checked_against_the_hybrid_component(monkeypatch):
+    """A call site served no hybrid team component refuses before opening (section 11, step 6), and a list whose
+    seed gives another key, or no key, fails (step 8), in the library and in the second implementation."""
+    other = ref.HybridKey.from_seed(ref.named_hybrid_seed("not the team")).public_key
+    for case in _team_cases():
+        for second in (False, True):
+            with pytest.raises(ref.Refused) as refused:
+                _open(case, team_public_key=None, second=second)
+            assert (refused.value.answer, refused.value.step) == (ref.WRAP_INVALID, "context")
+            for another in (other, _keys()["member"].public_key, _keys()["team"].public_key[:-1]):
+                with pytest.raises(ref.Refused) as refused:
+                    _open(case, team_public_key=another, second=second)
+                assert (refused.value.answer, refused.value.step) == (ref.WRAP_FAILED, "plaintext")
+            assert _open(case, second=second) == _bytes(case["plaintext"])
+
+    def no_scalar(seed):
+        raise ValueError("this seed gives no P-384 scalar (rejection sampling failed); draw another")
+
+    # No real seed is known whose expansion fails (the chance is below 2^-192), so the expansion is replaced.
+    monkeypatch.setattr(ref, "expand_seed", no_scalar)
+    for case in _team_cases():
+        with pytest.raises(ref.Refused) as refused:
+            _open(case)
+        assert (refused.value.answer, refused.value.step) == (ref.WRAP_FAILED, "plaintext")
+        assert "gives no key" in str(refused.value)
 
 
 def test_the_classical_record_has_one_encoding_and_its_pair_comes_from_the_scalar():
@@ -515,8 +579,8 @@ def test_the_size_bounds_hold_at_both_ends():
     assert len(largest) == ref.MAX_VARIABLE_PLAINTEXT == 6503 and ref.MIN_KEY_LIST == 237
     blob = ref.seal("teampriv", member.public_key, team_priv, largest)
     assert len(blob) == ref.WRAP_CEILING
-    assert ref.open_wrap("teampriv", 0x0223, blob, team_priv, member,
-                         classical_public_key=_classical("team classical")) == largest
+    assert ref.open_wrap("teampriv", 0x0223, blob, team_priv, member, classical_public_key=_classical("team classical"),
+                         team_public_key=_team(case)) == largest
     with pytest.raises(ValueError):
         ref.seal("teampriv", member.public_key, team_priv, largest + b"\x00")
     for case in _cases():
@@ -552,7 +616,7 @@ def _flipped(blob: bytes, at: int) -> bytes:
 def _call(case: dict, blob: bytes) -> tuple:
     classical = _classical(case["classical_key"]) if "classical_key" in case else None
     return (case["kind"], int(case["suite"], 16), blob, _ctx(case), _keys()[case["recipient_key"]],
-            {"classical_public_key": classical})
+            {"classical_public_key": classical, "team_public_key": _team(case)})
 
 
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: c["name"])
@@ -626,15 +690,17 @@ def _refusal_call(refusal: dict) -> tuple:
             assert op["op"] == "append"
             blob += bytes.fromhex(op["hex"])
     assert set(edit) <= {"wire", "read_as", "expected_suite", "context", "key", "stored_public_key",
-                         "classical_key"}
+                         "classical_key", "team_key"}
     kind = edit.get("read_as", case["kind"])
     expected = int(edit.get("expected_suite", case["suite"]), 16)
     key = _keys()[edit.get("key", case["recipient_key"])]
     stored = _keys()[edit["stored_public_key"]].public_key if "stored_public_key" in edit else None
     classical_name = edit.get("classical_key", case.get("classical_key"))
     classical = _classical(classical_name) if classical_name else None
+    team_name = edit.get("team_key", case.get("team_key"))
+    team = _keys()[team_name].public_key if team_name else None
     return (kind, expected, bytes(blob), _ctx(case, **edit.get("context", {})), key,
-            {"stored_public_key": stored, "classical_public_key": classical})
+            {"stored_public_key": stored, "classical_public_key": classical, "team_public_key": team})
 
 
 @pytest.mark.parametrize("refusal", _refusals(), ids=lambda r: r["name"])
@@ -656,6 +722,30 @@ def test_every_wrap_of_a_refusal_is_a_seal_of_its_plaintext(refusal):
     assert _library_opens(blob, key, _bytes(case["info"])) == plaintext
     assert ref.derive(case["kind"], key, ctx, plaintext, blob[8:8 + ref.ENC_BYTES])["wrap"] == blob
     assert refusal["step"] == "plaintext"
+
+
+def test_a_team_private_key_refusal_breaks_only_its_own_rule():
+    """Each sealed refusal of a team private-key list holds the team's own seed, so it is refused for the rule it
+    names and not for the seed; the one that holds another seed pairs its classical key with the team's."""
+    team_seed = _bytes([k for k in _load(VECTORS)["keys"] if k["name"] == "team"][0]["seed"])
+    other_seed = ref.named_hybrid_seed("not the team")
+    without = {"no hybrid record", "a 31-byte hybrid seed", "a team seed that gives another key"}
+    sealed = [r for r in _refusals() if "wrap" in r and _case(r["case"])["kind"] == "teampriv"]
+    assert without <= {r["name"] for r in sealed}
+    for refusal in sealed:
+        plaintext = _bytes(refusal["plaintext"])
+        assert (team_seed in plaintext) == (refusal["name"] not in without), refusal["name"]
+    (other,) = [r for r in sealed if r["name"] == "a team seed that gives another key"]
+    case = _case(other["case"])
+    records = ref.parse_records(_bytes(other["plaintext"]), case["context"]["epoch"])
+    assert [(r.key_suite_id, r.secret) for r in records] == [
+        (ref.KEY_SUITE_P384, ref.p384_pkcs8(ref.named_p384_scalar(case["classical_key"]))),
+        (ref.KEY_SUITE_HYBRID, other_seed)]
+    assert (other["answer"], other["step"]) == (ref.WRAP_FAILED, "plaintext")
+    (unserved,) = [r for r in _refusals() if r["name"] == "no hybrid team component is served"]
+    assert unserved["edit"] == {"team_key": None} and (unserved["answer"], unserved["step"]) == (
+        ref.WRAP_INVALID, "context")
+    assert _bytes([r for r in sealed if r["name"] == "a 31-byte hybrid seed"][0]["plaintext"]).count(team_seed[:31])
 
 
 def test_the_refusal_vectors_reach_every_step_and_every_answer():

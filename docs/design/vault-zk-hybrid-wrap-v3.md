@@ -6,6 +6,12 @@ is `reserved` in `docs/crypto-suites.json` and stays reserved (no `body`, no `pa
 Section 15 lists what the interoperability checks have not settled yet; the suites stay reserved while
 any of it is open.
 
+**Amended on 2026-12-22** for the release that ships the reader and the writer together: the seed
+expansion (section 2.1), the fingerprint (3.4), the proof of possession (5.4), wraps of earlier epochs
+(10.1), the request header (10.2), retirement and its data markers (16), the reconciliation after an
+older image ran (13) and what section 15 had left open. The tasks that move existing vaults, and the
+states a vault goes through, are in `docs/design/vault-pq-rewrap.md`.
+
 `tests/test_zk_hybrid_wrap_v3_doc.py` holds this document to the registry: every suite it names exists
 and is reserved, every label keeps the length rule of section 5.1, and the sizes and the example of
 section 5.3 are recomputed from the rules here.
@@ -15,7 +21,9 @@ Frozen vectors are in `tests/fixtures/crypto/hybrid-wrap-v3/`, made once by the 
 reference and the vectors to each other. The server's library seals with randomness of its own, so a
 vector is reproduced from its KEM output: the reference decapsulates that output with the recipient's key
 and computes every other byte of the wrap. A refusal vector gives the answer and the step of section 11.
-These vectors are not the published ones section 15 still owes.
+The team key of these vectors is made from a 32-byte seed, so the seed record of every team private-key
+list is checked to expand to it (section 8). These vectors are this format's own; the published vectors of
+the drafts are pinned beside them (section 15).
 
 ## 1. What this adds, and what it leaves alone
 
@@ -50,9 +58,10 @@ client crypto-error contract (`docs/design/vault-client-crypto-errors-v1.md`); a
 reader does with each new record.
 
 Out of scope: file content and names (AES-256 is not what a quantum computer breaks); the next version
-of the private-key envelope, which stores a member's hybrid seed; the fingerprints people compare; the
-transcript of the proof that a submitted hybrid key is held (section 5.1 reserves its label only); the
-key-change proof keyed by a KEM (`0x0704`), which has its own design; signed key bundles.
+of the private-key envelope, which stores a member's hybrid seed (`docs/design/vault-private-key-envelope-v2.md`);
+the key-change proof keyed by a KEM (`0x0704`), which has its own design; signed key bundles. The
+fingerprint people compare (section 3.4) and the proof that a submitted hybrid key is held (section 5.4)
+are in scope since the amendment of 2026-12-22.
 
 ## 2. The key type: `dv-key-mlkem1024-p384-cg` (`0x0102`)
 
@@ -86,6 +95,33 @@ Checks on one's own key, when it is loaded: the seed is expanded and the public 
 byte for byte with the stored public key of the component. A seed that gives another public key is
 `KEY_MISMATCH`: it is the caller's own key, which is the one case the contract allows that code for.
 
+### 2.1 The seed and its expansion
+
+The seed is drawn as 32 random bytes (`crypto.getRandomValues` in a browser). It is the private key of
+the concrete KEM as `draft-irtf-cfrg-concrete-hybrid-kems` (revision 04) defines it, expanded as follows:
+
+```text
+out     = SHAKE256(seed, 112 bytes)
+d || z  = out[0:64]       the ML-KEM-1024 seed of FIPS 203 (KeyGen_internal)
+s       = out[64:112]     the P-384 scalar, big-endian
+```
+
+A scalar of 0, or of at least the order of the P-384 group, gives no key. P-384's share of the output
+is exactly one scalar long, so the draft has no second try: a writer that draws such a seed draws
+another, and a reader that is handed one answers as for a seed that gives another key (section 11).
+The chance is below 2^-192; the path exists so that it is never a silent failure.
+
+HPKE's `DeriveKeyPair` (`draft-ietf-hpke-pq`, revision 05) turns input key material into this seed:
+`seed = SHAKE256(ikm || "HPKE-v1" || suite_id || I2OSP(13, 2) || "DeriveKeyPair" || I2OSP(32, 2), 32)`,
+with `suite_id = "KEM" || I2OSP(0x0051, 2)` and an empty context. No writer here uses it: a seed is drawn
+directly. The published HPKE vectors start from `ikm`, so the tests run it to reach their keys.
+
+Both the expansion and `DeriveKeyPair` are pinned by the published vectors
+(`tests/fixtures/crypto/published-mlkem1024-p384/`, `tests/test_mlkem1024_p384_published.py`), for the
+server's library and for the browser's.
+
+### 2.2 Holding the key in a browser
+
 A browser cannot hold this key as a non-extractable WebCrypto key: WebCrypto has neither ML-KEM nor
 SHA-3. The page holds the 32-byte seed as bytes in its own memory for as long as the key is unlocked.
 That is weaker than the P-384 key's handling, and it is stated here so that nobody assumes otherwise.
@@ -109,11 +145,19 @@ One row per key a person holds, beside the account's existing P-384 key:
 | `key_suite_id` | the key type's registry id, `0x0102` for the hybrid key |
 | `generation` | 1, 2, ... per person and key type; a new key is a new generation |
 | `public_key` | the public key bytes (1,665 for the hybrid key) |
-| `fingerprint` | the fingerprint people compare, as the fingerprint design defines it |
+| `fingerprint` | the fingerprint people compare (section 3.4) |
 | `status` | `pending-pop` until the proof of possession passes, then `active`, later `retired` |
 | `created_at`, `pop_verified_at` | when |
+| `kit_acknowledged_at` | when the browser reported a recovery kit with this seed saved and read back (16.1) |
 
-Unique on (`user_id`, `key_suite_id`, `generation`). The account's existing P-384 key is read as the
+Unique on (`user_id`, `key_suite_id`, `generation`). A person has at most one `active` component of a key
+type. A component is registered only with the SHA-256 of the stored private-key envelope that holds its
+seed, compared with the stored bytes in the same transaction (`docs/design/vault-private-key-envelope-v2.md`,
+section 9). A component is retired by the person's own envelope write that leaves its seed out, by the
+person's own report at unlock that their envelope no longer holds its seed (section 13), or by the
+person's erasure, and by nothing else.
+
+The account's existing P-384 key is read as the
 component of `dv-key-p384` (`0x0101`) through an adapter; its stored bytes do not move. Nothing is sealed
 to a component that is not `active`.
 
@@ -164,7 +208,8 @@ One row per version-3 wrap:
 | `epoch` | the epoch of its kind (table below) |
 | `wrap_suite_id` | the suite, for example `0x0204` |
 | `blob` | the wrap, header first (section 4) |
-| `created_at`, `verified_at` | when |
+| `created_at`, `created_by` | when, and the person whose browser sealed it |
+| `verified_at`, `verified_by` | when, and who reported that it opened to the key its version-2 form holds (10.1) |
 
 Unique on (`kind`, `subject_type`, `subject_id`, `recipient_type`, `recipient_id`,
 `recipient_component_id`, `epoch`, `wrap_suite_id`). A row has no registry label: it names its suite by
@@ -182,6 +227,32 @@ id. A later suite of the same kind is one more row with another `wrap_suite_id`.
 older release also keeps (`vault_member_keys` and the vault's member rows). A `key_wraps` row is served
 only to its recipient, and only while that recipient is a member by those records. A row whose recipient
 is no longer a member is never served and is deleted by the newer release when it finds one.
+
+### 3.4 The fingerprint: `dv-fingerprint-sha384` (`0x0723`)
+
+A component's fingerprint is SHA-384 over its key type and its public key bytes:
+
+```text
+component fingerprint = SHA-384( 0x15 || "dv-fingerprint-sha384"
+                                 || key_suite_id (2, big-endian)
+                                 || length of the public key (4, big-endian) || public key )
+```
+
+`0x15` is the length of the label, 21 bytes. The public key is in the encoding its key type stores: the
+1,665 bytes of section 2 for `0x0102`, the 97-byte uncompressed point for `0x0101`. The column of 3.1
+holds the 48 bytes as 96 lowercase hex digits.
+
+A person has one fingerprint for all of their active components, so that one comparison covers the
+classical key and the hybrid key together:
+
+```text
+person fingerprint = SHA-384( 0x15 || "dv-fingerprint-sha384" || count (1)
+                              || each component fingerprint, in ascending order of key_suite_id )
+```
+
+People compare the first 20 bytes of the person fingerprint, shown as 40 hex digits in groups of four.
+The earlier fingerprints (`0x0721`, `0x0722`) show 16 hex digits of SHA-256 over the P-384 point alone;
+they stay as they are for people without a hybrid key, and a page shows which one it shows.
 
 ## 4. The header
 
@@ -243,12 +314,12 @@ with the HPKE suite of section 6, so that no two of them can produce the same `i
 | `dv-w3-teampriv` | 14 | 63 | the team private-key wrap, `0x0223` |
 | `dv-w3-index` | 11 | 60 | the name-index key wrap, `0x0232` |
 | `dv-w3-link` | 10 | 59 | the link-token wrap, `0x0242` |
-| `dv-w3-pop` | 9 | 58 | the proof that a submitted hybrid key is held (reserved; no suite yet) |
+| `dv-w3-pop` | 9 | 58 | the proof that a submitted hybrid key is held, `0x0705` (section 5.4) |
 
 The proof of possession seals a fresh challenge to the very key the direct, team-private, name-index and
-link-token wraps seal to, which is why its label is reserved here although its transcript is not. Its
-design adds its registry suite and fixes its context. A later construction that seals to a hybrid key
-with this HPKE suite takes a new label and adds a row to this table.
+link-token wraps seal to, which is why its label is in this table. Its context is not that of 5.2 but
+its own (5.4). A later construction that seals to a hybrid key with this HPKE suite takes a new label and
+adds a row to this table.
 
 ### 5.2 The context
 
@@ -318,6 +389,60 @@ info bytes        61
 info (hex)        0c64762d77332d6469726563745eaf684c718da3cef0a79f0e3e26f076d9f3a2364ef5d845bb52cd1bd0fb3675d6e1a909
                   252b72ed0b70cc9498a6b4e9
 ```
+
+### 5.4 The proof of possession: `dv-proof-registration-hybrid-v1` (`0x0705`)
+
+A hybrid key cannot sign, so possession is proved by opening. A component is registered as `pending-pop`
+(3.1); nothing is sealed to it until it is `active`, and it becomes `active` only through this proof. The
+proof is account-scoped: it binds the person and the component, never a vault.
+
+1. **The challenge.** The person's browser asks `POST /ecc/keys/hybrid/challenge` for one of their own
+   `pending-pop` components; any other component, another person's included, is refused. The server
+   draws a 32-byte challenge `c`, a challenge id (a UUID) and an expiry 300 seconds ahead, and stores the
+   row: the person, the component, the expiry, a used flag, and `c` sealed under the server's
+   `ENCRYPTION_KEY` as the other challenge tables keep their secrets. It answers with the challenge id,
+   the expiry and `enc || ct`, a body-A seal of `c` to the component's public key under the `info` below.
+   The answer has no header: it is never stored by the browser, and the route says what it is.
+2. **The context** is a list of fields, each a two-byte big-endian length and its bytes, as in 5.2:
+
+   | # | Field | Bytes | Encoding |
+   |---|---|---|---|
+   | 1 | label | 9 | `dv-w3-pop`, ASCII |
+   | 2 | proof suite | 2 | `0x0705`, big-endian |
+   | 3 | subject type | 1 | `0x05` account |
+   | 4 | person id | 36 | the person's UUID |
+   | 5 | component id | 36 | the UUID of the component's row |
+   | 6 | key suite | 2 | `0x0102`, big-endian |
+   | 7 | generation | 4 | the component's generation, big-endian |
+   | 8 | key hash | 48 | SHA-384 of the component's 1,665-byte public key |
+   | 9 | challenge id | 36 | the challenge's UUID |
+   | 10 | expiry | 8 | seconds since 1970-01-01 UTC, big-endian |
+
+   `info = len(label) || label || SHA-384(context)`, 58 bytes. The browser builds the context from what
+   it registered (its own key, the component id and generation the registration answered) and from the
+   challenge id and expiry; it never takes a context or an `info` from the server. The subject type `0x05`
+   is not one of 5.2's, so no wrap context and no proof context are the same list.
+3. **The answer.** The browser opens the seal with the seed it holds (both halves are needed) and sends
+   `answer = HMAC-SHA384(key = c, message = context)`, 48 bytes, in the same request as the person's
+   identity key proof for the new key (operation `0x07` of `docs/design/vault-zk-key-proof-v1.md`).
+4. **The check.** In one transaction, under the challenge row's lock, in this order:
+   - the row exists, is the caller's, names this component, and the component is still `pending-pop`;
+     otherwise the request is refused and the row is left as it was, so nobody else can spend a person's
+     challenge;
+   - the row is not used, and the time is before its expiry (a challenge is expired at its expiry);
+   - the row is marked used, whatever follows, so an answer is tried once;
+   - the identity key proof of the same request is checked first (`docs/design/vault-zk-key-proof-v1.md`,
+     section 14.1);
+   - the server opens `c`, computes the expected answer from its own row's values (never from the
+     request's), and compares it in constant time; an answer that is not 48 bytes does not match.
+
+   Only then is the component set `active`, with `pop_verified_at`. Any failure leaves it `pending-pop`;
+   the browser may ask for a new challenge. The ids of the context are lowercase, as in 5.2, and the expiry
+   is unsigned: a value outside 0 to 2^64 - 1 is refused, never encoded.
+
+What it proves: whoever answered could open a seal to both halves of the key, for this person, this
+component and this challenge, within its expiry. A replayed answer finds its challenge used; an answer
+made for another component, another person or another challenge does not match the expected MAC.
 
 ## 6. Body A: one HPKE seal
 
@@ -446,8 +571,9 @@ The server, when it stores a version-3 wrap:
   purpose, or whose length is outside the suite's bounds (section 9);
 - refuses a recipient component that is not `active`, is not the recipient's, or (for a team data-key
   wrap) is not of the vault's current team generation;
-- takes the vault row lock and refuses, with 409, an epoch that is not the current value of its kind.
-  It never stores a wrap under an epoch other than the one the writer bound;
+- takes the vault row lock and refuses, with 409, an epoch that is not the current value of its kind,
+  except a wrap of an earlier epoch under the rules of 10.1. It never stores a wrap under an epoch other
+  than the one the writer bound;
 - stores a suite only if its own registry lists the suite as one it reads;
 - never replaces an active row of another recipient (the same kind, subject, recipient, component,
   epoch and suite): only that recipient replaces their own. Otherwise the recipient could no longer open
@@ -455,13 +581,57 @@ The server, when it stores a version-3 wrap:
   keeps the row that is there and changes nothing, as the version-2 store path does for
   `vault_member_keys` today;
 - never writes a version-3 wrap into a version-2 column, and its version-2 store paths refuse a header
-  whose version is not 2.
+  whose version is not 2, or whose purpose is not the path's, or whose two reserved bytes are not zero.
+  Bytes with no header at all are left to each path's own rules, as today;
+- refuses a version-2 or a legacy write of the four kinds of section 16 to a vault that is `retiring` or
+  `protected` (16.1).
 
-**Who receives a version-3 wrap.** A page built before the amendment of 2026-11-25 calls a version-3 wrap
-malformed (section 13). So the server hands a `key_wraps` row only to a client that has said it reads
-that suite: the client sends an `X-DV-Crypto` request header listing the wrap suite ids it reads, and a
-request without it is answered as for a client that reads version 2 only. No released client sends the
-header, and the server does not read it yet; the release that ships the reader adds both.
+### 10.1 Wraps of earlier epochs
+
+A vault's earlier data-key epochs still open its older files, so retirement (section 16) needs a
+version-3 wrap of each. The server stores a version-3 wrap of an epoch other than the current one only
+when all of these hold, checked under the vault row lock:
+
+- the writer may manage the vault's keys (the authority that shares the vault today) and holds a current
+  key of it;
+- the vault still keeps a version-2 form of one of the four kinds of section 16, so it is not
+  `protected` (it may be `retiring`);
+- the epoch is one the vault had, and, for a wrap to a person, one that person held (a version-2 row of
+  theirs exists or existed at that epoch);
+- no row with the same unique key has `verified_at` set. A verified row is never replaced, by anyone.
+
+The context binds the epoch (5.2, field 10), so a wrap of one epoch never opens as another. A wrap of an
+earlier epoch counts toward retirement only once verified: its recipient (for a team data-key wrap, a key
+holder who opened the team private-key wrap) opens it in their browser, compares the key with the one the
+version-2 form of the same epoch holds, and reports the result; the server records `verified_at` and
+`verified_by`. A writer that sealed another key causes a failed verification, which blocks retirement and
+is shown to administrators; it replaces nothing that works, because the version-2 form stays and the
+reader uses neither key when the two differ (section 11).
+
+### 10.2 Who receives a version-3 wrap: `X-DV-Crypto`
+
+A page built before the amendment of 2026-11-25 calls a version-3 wrap malformed (section 13). So the
+server hands a `key_wraps` row, or a private-key envelope of version 2, only to a client that has said it
+reads that suite. The client sends:
+
+```text
+X-DV-Crypto: 0x0204 0x0213 0x0223 0x0232 0x0242 0x0503
+```
+
+registry ids, each `0x` and four lowercase hex digits, separated by single spaces, at most 64 ids and 512
+bytes. A header that breaks this grammar is ignored as a whole, as if absent. An id the server does not
+know is skipped. The server serves a suite only if the header lists it. Without it (or without a suite
+the answer needs):
+
+- for a vault that still keeps version-2 forms, the server answers as for a client that reads version 2
+  only, as it does today;
+- for a vault that is `protected`, it refuses with a named cause ("this page is older than the vault's
+  key format; reload it"), never with an empty key list, which a page would read as having no access;
+- for a person whose stored envelope is version 2, the envelope route refuses in the same words.
+
+The server also records, per interactive web session created after the upgrade, whether its requests
+carried the header with `0x0503`. That record decides when a person's envelope may move to version 2
+(`docs/design/vault-private-key-envelope-v2.md`, section 14). API tokens and SFTP do not count.
 
 ## 11. Reading, and the answer for each failure
 
@@ -500,8 +670,10 @@ expects. It reads in this order; the first failure decides the answer:
    listed component of its generation: `WRAP_FAILED`. The wrap opened, so a holder of the recipient's
    public key wrote it, but what it holds is not this vault's team key of that generation.
 
-Before any of this, a person's own seed that does not give their stored public key is `KEY_MISMATCH`
-(section 2).
+A team seed whose expansion gives no key (2.1) is `WRAP_FAILED` too.
+
+Before any of this, a person's own seed that does not give their stored public key, or gives no key at
+all, is `KEY_MISMATCH` (section 2).
 
 **The same epoch's version-2 key.** A dual-wrapped vault holds a version-2 wrap of the same data key
 beside each version-3 wrap. Where the call site holds both for one kind, subject, recipient and epoch,
@@ -550,8 +722,10 @@ Both registry loaders, the server's (`app/core/crypto_suites.py`) and the browse
 - every `info_label` keeps section 5.1: lowercase ASCII letters, digits and hyphens, 1 to 15 bytes; none
   is another's or a prefix of another's, and none is a registry name or label.
 
-There is no registry suite yet for the proof that a submitted hybrid key is held (`0x0702` is the P-384
-proof only); its design adds one.
+The proof that a submitted hybrid key is held is `0x0705`, `dv-proof-registration-hybrid-v1`, of kind
+`proof` (section 5.4); `0x0702` stays the P-384 proof only. It names the hybrid key as its `key_suite`, the
+components `kem` MLKEM1024-P384, `kdf` HKDF-SHA384, `aead` AES-256-GCM and `mac` HMAC-SHA384, and is reserved
+like the five wraps until its reader ships. The fingerprint of 3.4 is `0x0723`, `dv-fingerprint-sha384`.
 
 ## 13. What an older reader does with each record
 
@@ -566,6 +740,7 @@ server image older than the release that first stores a version-3 wrap ("older i
 | a hybrid team key | never served one; uses `team_public_key` | the same | does not know the table |
 | the new generation's classical team key | uses it as the team key | the same | uses it as the team key |
 | the data marker of the first write | none | none | refuses to start |
+| the data marker of retirement (16.3) | none | none | refuses to start; its text names the vaults it cannot open |
 
 A page built before the amendment answers `WRAP_INVALID` because it judges a wrap's length, or its
 reserved bytes, before its version: a 1,721-byte data-key wrap is neither 68 nor 40 bytes, and the suite
@@ -587,8 +762,25 @@ it writes the newer release must reconcile when it returns:
 - a team-key rotation done by the older image leaves the hybrid team component `active` at a generation
   that is no longer current. Nothing is sealed to it again (section 3.2).
 
-Retiring a vault's version-2 wraps would take away what an older image reads; that is why it has its own
-data marker, and why nothing in this document retires anything.
+Added by the amendment of 2026-12-22:
+
+- **The first data marker.** The transaction that writes the first hybrid key, version-3 wrap or version-2
+  envelope writes the `data_requirements` row (module `app/core/pq_wrap_marker.py`). Its undo text: "Roll
+  back only from a backup taken before the upgrade. Under ALLOW_START_ON_NEWER_DATA, do not restore anyone
+  from a recovery kit."
+- **A classical epoch after protection.** An older image's owner key reset writes a classical epoch to a
+  `protected` vault. The vault's state is computed from its rows (16.2), so it shows "not protected: an
+  older release changed its key", and it returns to `protected` only through a new retirement, whose
+  preconditions run again.
+- **A hybrid component whose seed is gone.** An older image's restore from a recovery kit writes an
+  envelope of version 1, without the seed record. At the next unlock the browser finds no seed for the
+  person's `active` component and reports it; the server retires the component, and a new key is made.
+  A vault that was `protected` and in which that person was the only key holder cannot be opened by them
+  again: this is why the first marker's undo text says not to restore from a kit, and why retirement
+  waits for a recovery kit that holds the seed (16.1).
+- **A new member shared by an older image** gets version-2 rows only; the re-wrap task picks them up.
+
+Retiring a vault's version-2 wraps takes away what an older image reads: section 16.
 
 ## 14. What this does not prevent
 
@@ -611,41 +803,113 @@ ML-KEM-1024 and P-384 (which says nothing of the version-2 wraps of the same key
 wrap cannot be moved to another vault, link, recipient, recipient key, epoch or construction without
 failing to open.
 
-## 15. What is not settled
+## 15. What was not settled, and what settled it
 
-The interoperability checks so far compared the server's library (pyca/cryptography 50.0.0 and 51.0.1)
-with an independent implementation of the HPKE key schedule in Python and one in JavaScript on WebCrypto,
-in both directions, and they agreed byte for byte. Still open, and each must pass before a suite leaves
-`reserved`:
+Each item below had to be settled before a suite leaves `reserved`. The amendment of 2026-12-22 records
+how each was.
 
-- **the published test vectors:** `draft-ietf-hpke-pq` (its MLKEM1024-P384 vectors) and
-  `draft-irtf-cfrg-concrete-hybrid-kems` (its MLKEM1024-P384 KEM vectors), for every provider. They have
-  not been fetched yet;
-- **the browser's ML-KEM and SHA-3:** WebCrypto has neither, so a JavaScript library supplies them and
-  its hash code joins what the browser must trust. The candidate library has not been run against the
-  server's library or the vectors;
-- **arm64, phones and the desktop app:** not yet run;
-- **the server's own handling of a submitted key:** the server's library seals and opens with the hybrid
-  KEM but has no public way to build a hybrid public key from its bytes or from a seed. The server's
-  checks of section 2 and the proof of possession need one; until it exists they cannot ship;
-- **the seed expansion of a team private-key list:** the reference holds a key as its two expanded
-  halves, so the seed record of the frozen team private-key vectors expands to no key in them, and those
-  vectors say "seed expansion not checked". The check of section 8 (the seed gives the hybrid `wrap`
-  component of its generation) is not pinned until they are made again from a real 32-byte team seed,
-  with a refusal vector for a seed that gives another key.
+- **The published test vectors.** Fetched and pinned with their sources and SHA-256 sums in
+  `tests/fixtures/crypto/published-mlkem1024-p384/` (`scripts/pq_vectors.py`): `draft-ietf-hpke-pq`
+  revision 05 (its MLKEM1024-P384 HPKE vector), `draft-irtf-cfrg-concrete-hybrid-kems` revision 04 (its
+  MLKEM1024-P384 KEM vectors), NIST's ACVP ML-KEM-1024 sets and Wycheproof's ML-KEM-1024 sets. The server's
+  library (pyca/cryptography 50.0.0 and 51.0.1) and the browser's (below) pass every one.
+- **The browser's ML-KEM and SHA-3.** `@noble/post-quantum` 0.8.0 and `@noble/hashes` 2.5.0 (MIT), pinned
+  by their published integrity values and vendored as one classic-script bundle,
+  `static/js/vendor/noble/noble-pq.js` (`scripts/vendor_noble.py`; the record and the licences in
+  `docs/third-party/noble/`). The bundle exports ML-KEM-1024, SHAKE256 and SHA3-256 and nothing else; the
+  page composes the hybrid KEM itself with WebCrypto's P-384, exactly as 2.1 and section 2 say. It passes
+  every published vector, and it and the server's library open each other's seals.
+- **The server's handling of a submitted key.** pyca/cryptography 51.0.1 has public API for it:
+  `MLKEM1024PublicKey.from_public_bytes` (with the modulus check), `EllipticCurvePublicKey.from_encoded_point`,
+  and `hpke.MLKEM1024P384PublicKey` built from the two halves. The earlier text ("no public way") was
+  wrong for that version; the tests pin each call.
+- **The seed expansion of a team private-key list.** The frozen team private-key vectors are made from a
+  real 32-byte team seed, the reference checks that the seed gives the vault's hybrid `wrap` component of
+  the wrap's generation, and a refusal vector holds a seed that gives another key.
+- **The statuses of a dual-written kind.** The version-2 suites stay `preferred`; the five version-3 suites
+  become `allowed` when their reader ships. A `key_wraps` row names its suite by id, so no writer chooses
+  between the two by status: each kind is written in both forms until retirement.
+- **The store's description of `key_wraps`.** `app/core/crypto_stores.py` gains a third way to tell a
+  store's suite, by an id column, beside the registry label and the header.
+- **The version-2 store paths' header check** (section 10): the direct, team and team private-key store
+  paths check the header's version as the link-token store does, and every version-3 field of the API is
+  bounded on its decoded length (8,192 bytes, 10,924 base64 characters).
 
-These ship with the version-3 writer, and the suites stay reserved until they do:
-
-- **the store's description of `key_wraps`:** `app/core/crypto_stores.py` describes a store whose suite
-  is told by a registry label or by a header; a `key_wraps` row names its suite by an id column. The
-  writer adds a third way, by suite id, rather than overloading the label;
-- **the statuses of a dual-written kind:** `wrap-direct` is a single-writer kind and the loader allows
-  one `preferred` suite per such kind, so `0x0203` and `0x0204` cannot both be `preferred` while a vault
-  is dual-wrapped. The status of each is decided before the writer ships;
-- **the version-2 store paths' header check** (section 10): today only the link-token store checks the
-  header's version; the direct, team and team private-key store paths do not. The writer adds the
-  check to each, and bounds every version-3 field of the API on its decoded length (8,192 bytes, 10,924
-  base64 characters).
+Still open, and not a condition of the suites leaving `reserved`: arm64, phones and the desktop app have
+not run the vectors. The desktop preview reads neither version-3 wraps nor version-2 envelopes; the
+request header keeps both from it (10.2), and a person whose recorded sessions include it is not moved
+(`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
 Body A is chosen on the evidence above; body B (section 7) stays the fallback, under new suite ids, if a
 vector or a library forces it.
+
+## 16. Retirement
+
+A dual-wrapped vault gains nothing against a stored copy (section 1). It does only once its version-2
+forms are gone and its current data key was never wrapped classically. Retirement does both, one vault
+at a time. It is one-way for that vault: no release from this one on writes a version-2 form to a vault
+that is `protected`, and an older release cannot open one.
+
+The four kinds it retires: `wrap-direct`, `wrap-teampriv`, `wrap-team` and `wrap-index`. It does not touch
+proof keys (`wrap-proofkey`, sealed under the data key), private-key envelopes, the seals of Standard vaults,
+or link tokens, which belong to a link and move with their owner (`docs/design/vault-pq-rewrap.md`).
+
+### 16.1 Preconditions
+
+All of these are checked inside each of the two transactions of 16.2, under the vault row lock:
+
+- the vault is zero-knowledge, is not `protected` already, and has no legal hold (a hold keeps every key
+  version; whether deleting version-2 wraps is compatible with it is a later decision);
+- every member has an `active` hybrid component;
+- a direct vault: for each member and each data-key epoch they hold, a `0x0204` row their own browser
+  verified;
+- a hierarchical vault: at the current team generation, a `0x0223` row per member, verified by that
+  member; for every data-key epoch any file uses, a `0x0213` row verified by a named key holder;
+- for each member who holds a name-index key, a `0x0232` row verified by that member;
+- each sole key holder (a member with no other member who may manage the vault's keys) has
+  `kit_acknowledged_at` set on their `active` hybrid component: after retirement nothing classical is
+  left, and a lost passphrase without such a kit is a lost vault.
+
+While a vault is between the two transactions it is `retiring`: a share to a recipient without an
+`active` hybrid key is refused; a version-2 write of the four kinds is refused; wraps of earlier epochs
+are still accepted (10.1).
+
+### 16.2 The two transactions, and the state
+
+1. **Rotate forward.** A key holder's browser rotates the data key to a new epoch that is wrapped only
+   as version-3 rows: its `vault_member_keys` rows carry no version-2 wrap. For a direct vault the new
+   epoch's proof key is sealed under the new data key and the lineage tag is as before; for a
+   hierarchical vault the lineage tag binds the new epoch's `0x0213` wrap where it bound the version-2
+   team data-key wrap (`docs/design/vault-zk-key-proof-v1.md`). The vault becomes `retiring`. This
+   transaction writes the second data marker (16.3) if it is not there.
+2. **Remove.** The server, in one transaction that checks the preconditions again: sets the direct and
+   current-generation team-private version-2 values to NULL and `retired_at` on their rows (the rows
+   stay, because membership is read from them); deletes the `0x0222` rows of earlier team generations
+   (every data-key epoch now has a `0x0213` row under the current generation); sets `vaults.team_key` to
+   NULL; sets the version-2 name-index values to NULL with `retired_at`; and records the event in the
+   audit log.
+
+The order is rotate, then remove, so there is no moment at which the vault reads as `protected` while
+its current key is wrapped classically.
+
+A vault's state is computed from its rows, never trusted from a stored flag: `protected` when every
+member has an `active` hybrid component, every wrap the vault keeps has a version-3 form its recipient
+verified, the current data-key epoch was made by a version-3-only rotation, and no version-2 form of the
+four kinds remains at any epoch. A cached value is recomputed at every start and after every key write.
+Once `protected`: a share to a recipient without an `active` hybrid key is refused ("they need to unlock
+once to get their post-quantum key"); a rotation writes only version-3 rows; wraps of earlier epochs are
+refused.
+
+### 16.3 The second data marker
+
+The first write that leaves a vault without a version-2 form (a rotation of 16.2, or a new vault created
+version-3 only) writes a second `data_requirements` row in the same transaction (module
+`app/core/pq_retire_marker.py`). The escape of section 13 skips both markers alike, so this row changes
+what an older image is told, not whether it starts. Its undo text: "Some zero-knowledge vaults hold only
+post-quantum key wraps. An older release cannot open them, and an owner key reset in it would make them
+classical again. Roll back only from a backup." `dockvault.py update` names it as a reason a rollback
+is refused.
+
+An older image started under the escape on such data opens none of the vault's files: it shows the vault
+as held, refuses uploads ("You do not have a key") and returns no server error, because it passes the
+NULL wraps through. Its owner key reset can still write a classical epoch, which section 13 reconciles.

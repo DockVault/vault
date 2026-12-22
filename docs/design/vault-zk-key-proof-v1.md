@@ -897,3 +897,55 @@ change to someone's sign-in details. Without mail, the server's operator release
 `app/core/envelope_hold.py` has the rest. Audit entries: `zk_envelope_release_code_sent` (info),
 `zk_envelope_release_failed` (warning), `zk_envelope_released` (notice). A release before 0.34.0 does not hold the
 envelope, so a rollback lifts the hold.
+
+## 14. Hybrid keys (designed, not yet built)
+
+Status: **design only**, amended on 2026-12-22 for the release that ships post-quantum key wraps
+(`docs/design/vault-zk-hybrid-wrap-v3.md`). Nothing here is in §5.2's table of operations yet; the release
+that builds it adds the operation there, in the code and in the frozen vectors together.
+
+### 14.1 A new operation for registering a hybrid key
+
+A hybrid key is registered as `pending-pop` and becomes `active` through its own proof of possession
+(v3 design, section 5.4). That proof shows that whoever answered holds the new key; it does not show that
+they hold the account. So the same request also carries this protocol's identity proof, under a new
+operation that is scoped to the account, not to a vault:
+
+```
+op     0x07 hybrid_key
+```
+
+The challenge is the one `POST /ecc/keys/hybrid/challenge` issues: beside the sealed challenge of the v3
+design, it carries a server one-time P-384 key and a 32-byte nonce as §5.1 does, under the same challenge
+id, with the same lifetime and the same rate budget. The transcript of operation `0x07` has its own fields,
+each of fixed width, after the label and the operation byte, which decide them:
+
+```
+T = SHA-256( L 0x00 op 0x00 cid 0x00 nonce 0x00 uid 0x00 cmp 0x00 ks 0x00 gen 0x00 h_id 0x00 h_new 0x00 h_body )
+
+cmp    the component id, 36 bytes, lowercase canonical UUID
+ks     the key suite of the component, 2 bytes big-endian (0x0102)
+gen    the component's generation, 4 bytes big-endian
+h_new  SHA-384 of the component's 1,665-byte public key (48 bytes)
+```
+
+`L`, `cid`, `nonce`, `uid`, `h_id` and `h_body` are as in §5.2. There is no vault, mode or epoch. Roles:
+identity only (`mac_current` and `mac_new` are `-`): the new key's possession is the v3 design's proof,
+and the identity MAC binds that proof's request body through `h_body`. The server checks both in one
+transaction, after the challenge row's own checks and the identity MAC first (v3 design, section 5.4,
+step 4); either failing leaves the component `pending-pop`.
+
+### 14.2 The lineage tag over an epoch wrapped only in version 3
+
+When a vault's classical wraps are retired (v3 design, section 16), its rotation to the new epoch writes
+no version-2 team data-key wrap. For a hierarchical rotation whose epoch *p* + 1 has no version-2 team
+data-key wrap, the last field of §3.6's `msg` is SHA-256 of the whole `0x0213` wrap of epoch *p* + 1, as
+stored in `key_wraps.blob` (header first), instead of the base64-decoded version-2 wrap. Everything else
+in `msg` is unchanged; the team public key at *p* + 1 stays the classical `wrap` component of that
+generation, the vault's key-proof verifier.
+
+Which wrap the tag binds is decided by the epoch, never by the request: a verifier reads whether epoch
+*p* + 1 has a version-2 team data-key wrap and, if not, binds the `0x0213` row. A tag computed over a
+version-2 wrap for an epoch that has none does not verify, and is treated as a tag that does not check out
+(§11.2). A direct vault's tag is unchanged: it binds the verifier point and the key check of *p* + 1,
+which a version-3-only rotation writes as before.
