@@ -18,6 +18,11 @@
  * picture has 10 when it stands alone and 1 otherwise, which is what the browser and a media server read to pass
  * pictures on.
  *
+ * What is sealed of a picture is the rest of its bytes. What is sealed of sound is its length in two bytes, the sound,
+ * and zeros up to a size that does not follow the words: how long a frame of speech is tells much about what was said.
+ * A browser that makes every frame the same size by itself is noticed after a moment, and nothing is added from then
+ * on. An opener refuses a length that does not fit and filling that is not zero.
+ *
  * The key number is 4 x the number of the call's secret + the source: 0 microphone, 1 camera, 2 screen. So each source
  * has a key and a counter of its own, and what a stream shows is known from the seal, never from what a server says.
  *
@@ -65,6 +70,16 @@ const CallFrames = (() => {
     const MAX_COUNTER = 2 ** 40;
     // A receiver remembers this many counters of each key.
     const WINDOW = 1024;
+
+    // The sizes a frame of sound is filled up to: the first holds what a browser makes of speech at 32 kbit/s, a rare
+    // longer one gets the next. Longer than the last: the next multiple of the last.
+    const SOUND_SIZES = Object.freeze([170, 340, 680, 1360]);
+    const LENGTH_BYTES = 2;
+    const MAX_SOUND = 0xffff;
+    // This many frames in a row of one size, and the browser makes them so. Shorter ones do not count: a browser whose
+    // frames follow the sound makes very short ones, all alike, while nobody speaks.
+    const EVEN_AFTER = 100;
+    const EVEN_LEAST = 40;
 
     // Once a new secret is here, in milliseconds: how long the sender waits before it uses it, so that the others have
     // it too; and how long the receiver keeps an older one, when somebody who knew it is gone and when nobody is.
@@ -378,6 +393,39 @@ const CallFrames = (() => {
         }
     }
 
+    // ---- Sound of one size ------------------------------------------------------------------------------------
+
+    /** The size this frame is filled up to. One frame of another size, and all of the stream are filled for good. */
+    function soundSize(stream, length) {
+        if (stream.even === undefined) stream.even = { size: 0, count: 0, off: false };
+        const { even } = stream;
+        if (length >= EVEN_LEAST && !even.off) {
+            if (even.count && even.size !== length) even.off = true;
+            even.size = length;
+            even.count += 1;
+        } else if (even.count) even.off = true;
+        if (!even.off && even.count > EVEN_AFTER) return length;
+        const last = SOUND_SIZES[SOUND_SIZES.length - 1];
+        return SOUND_SIZES.find(size => size >= length) || Math.ceil(length / last) * last;
+    }
+
+    function filled(sound, size) {
+        const out = new Uint8Array(LENGTH_BYTES + size);
+        out[0] = sound.length >>> 8;
+        out[1] = sound.length & 255;
+        out.set(sound, LENGTH_BYTES);
+        return out;
+    }
+
+    /** The sound without its filling, or null when the length does not fit or the filling is not zero: there is one way
+     *  to write a frame, and nothing travels beside the sound. */
+    function unfilled(bytes) {
+        const end = LENGTH_BYTES + (bytes[0] << 8 | bytes[1]);
+        if (bytes.length < LENGTH_BYTES || end === LENGTH_BYTES || end > bytes.length) return null;
+        for (let i = end; i < bytes.length; i++) if (bytes[i] !== 0) return null;
+        return bytes.slice(LENGTH_BYTES, end);
+    }
+
     // ---- The worker --------------------------------------------------------------------------------------------
 
     class Refusal extends Error {}
@@ -559,11 +607,14 @@ const CallFrames = (() => {
             if (stream.media === 'video' && !stream.vp8) return 'format';
             const key = held.sending[stream.source];
             if (key.next > MAX_COUNTER) return 'no key';
+            if (stream.media === 'audio' && data.length > MAX_SOUND) return 'length';
             // Taken before anything is waited for: no two frames ever get the same number, also when sealing fails.
             const counter = key.next++;
             const clearBytes = clearOf(stream.media, data);
             const clear = data.slice(0, clearBytes);
-            const sealed = await sealWith(key, counter, data.subarray(clearBytes), metadataOf(clear));
+            const plain = stream.media === 'audio' ? filled(data, soundSize(stream, data.length))
+                : data.subarray(clearBytes);
+            const sealed = await sealWith(key, counter, plain, metadataOf(clear));
             return held.gone ? 'no key' : joined(clear, sealed);
         }
 
@@ -597,6 +648,10 @@ const CallFrames = (() => {
             line.wipeOld(performance.now());
             if (held.gone || stream.from !== from || this.lines.get(stream.line) !== line) return 'no key';
             if (!key.taken.take(header.counter)) return 'repeat';
+            if (stream.media === 'audio') {
+                opened = unfilled(opened);
+                if (!opened) return 'length';
+            }
             if (stream.media === 'video' && !this.follows(stream, opened, ask)) return 'no whole picture';
             if (stream.shows !== source) {
                 stream.shows = source;

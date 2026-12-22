@@ -307,6 +307,57 @@ def test_a_whole_picture_shorter_than_its_clear_bytes_never_leaves():
     assert [item is None for item in results[3]] == [True, False]
 
 
+# ---- Sending: the size of a frame of sound does not follow the words ------------------------------------------------
+
+def sealed_sizes(lengths, name="mic") -> list:
+    """What the sealed frames of these lengths measure without header and tag, with their sound compared."""
+    sound = [bytes([1 + i % 250]) * n for i, n in enumerate(lengths)]
+    [*_, sealed] = run(direct(), sends(name), attach(name), frames(name, *sound))
+    ada = ref.Sender(ref.direct_base(SECRET, ADA, BEN))
+    sealed = out(sealed)
+    assert [ada.open(False, item)[2] for item in sealed] == sound
+    return [len(item) - ref.read_header(item)[2] - 16 for item in sealed]
+
+
+def test_speech_and_silence_have_one_size():
+    """Lengths as Firefox makes them: 3 bytes while nobody speaks, 40 to 160 otherwise."""
+    talk = [3] * 20 + [81, 96, 160, 123, 44, 70, 3, 3, 88, 170, 1] * 12 + [3] * 150
+    assert set(sealed_sizes(talk)) == {2 + 170}
+
+
+def test_a_longer_frame_gets_the_next_size():
+    assert sealed_sizes([170, 171, 340, 341, 680, 681, 1360, 1361, 2720, 2721, 3, 65535]) == [
+        2 + size for size in (170, 340, 340, 680, 680, 1360, 1360, 2720, 2720, 4080, 170, 49 * 1360)]
+
+
+def test_sound_longer_than_its_length_can_say_is_not_sent():
+    results = run(direct(), sends("mic"), attach("mic"), frames("mic", b"s" * 65536, SOUND[0]), tell("alive"))
+    assert [item is None for item in results[3]] == [True, False]
+    assert results[4]["streams"]["mic"]["dropped"] == {"length": 1}
+
+
+def test_nothing_is_added_where_the_browser_makes_every_frame_the_same_size():
+    assert sealed_sizes([80] * 103) == [172] * 100 + [82] * 3
+
+
+@pytest.mark.parametrize("other", [79, 81, 3, 160])
+def test_one_frame_of_another_size_and_all_are_filled_for_good(other):
+    sizes = sealed_sizes([80] * 102 + [other] + [80] * 120)
+    assert sizes == [172] * 100 + [82] * 2 + [172] * 121, "that frame itself already has the usual size"
+
+
+def test_a_long_silence_is_not_taken_for_frames_of_one_size():
+    assert set(sealed_sizes([3] * 130 + [81, 90] + [3] * 10)) == {172}
+    assert set(sealed_sizes([39] * 130)) == {172}
+    assert sealed_sizes([40] * 101)[-1] == 42, "from 40 bytes on it counts"
+
+
+def test_a_stream_that_carries_a_picture_has_no_length_inside():
+    [*_, sealed] = run(direct(), sends("cam", "camera"), attach("cam"), frames("cam", WHOLE))
+    [item] = out(sealed)
+    assert len(item) == len(WHOLE) + ref.read_header(item[10:])[2] + 16
+
+
 def test_a_stream_carries_only_the_sources_of_its_kind():
     answers = run(direct(), sends("mic", "camera"), sends("cam", "microphone"), sends("mic", "loudspeaker"),
                   sends("mic", "microphone"), sends("cam", "screen"))
@@ -354,6 +405,35 @@ def test_every_kind_of_bad_sound_is_opened_0_times():
     played = [name for name, item in zip(bad, out(results[3]), strict=True) if item is not None]
     assert played == []
     assert out(results[4]) == [SOUND[0], SOUND[1]], "and none of them used up a counter"
+
+
+@pytest.mark.parametrize("plain, name", [
+    (b"\0\0" + b"\0" * 170, "no sound at all"),
+    (b"\0\xab" + b"s" * 170, "a length one longer than what is there"),
+    (b"\xff\xff" + b"s" * 170, "a length far too long"),
+    (b"\0\x20" + b"s" * 32 + b"\0" * 137 + b"\1", "filling whose last byte is not zero"),
+    (b"\0\x20" + b"s" * 32 + b"\1" + b"\0" * 137, "filling whose first byte is not zero"),
+    (b"\0", "half a length"),
+    (b"", "nothing"),
+], ids=lambda value: value if isinstance(value, str) else "")
+def test_sound_whose_length_does_not_fit_is_not_played(plain, name):
+    """Only somebody with the key can make one, so it is no attack from outside; but there is one way to write a
+    frame, and nothing travels beside the sound."""
+    ben = from_ben()
+    results = run(direct(), hears(), attach("in"),
+                  frames("in", ben.seal_as_it_is(0, 0, plain), ben.seal(0, 1, SOUND[0])), tell("alive"))
+    assert out(results[3]) == [None, SOUND[0]], name
+    counts = results[4]["streams"]["in"]["dropped"]
+    assert counts == {"length": 1}
+
+
+def test_sound_filled_up_in_another_way_opens():
+    """How far to fill up is the sender's choice, so a later version can choose anew."""
+    ben = from_ben()
+    sizes = [len(SOUND[0]), len(SOUND[0]) + 1, 512, 3000]
+    results = run(direct(), hears(), attach("in"),
+                  frames("in", *[ben.seal(0, i, SOUND[0], size=size) for i, size in enumerate(sizes)]))
+    assert out(results[3]) == [SOUND[0]] * 4
 
 
 def test_every_kind_of_bad_picture_is_opened_0_times():

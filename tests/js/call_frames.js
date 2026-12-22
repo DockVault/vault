@@ -228,8 +228,8 @@ let input = '';
 process.stdin.on('data', part => { input += part; });
 process.stdin.on('end', () => {
     main(JSON.parse(input)).then(answer => {
-        process.stdout.write(JSON.stringify(answer));
-        process.exit(0);
+        // Ended only once all of it is written: a pipe takes a long answer in parts.
+        process.stdout.write(JSON.stringify(answer), () => process.exit(0));
     }, error => {
         process.stderr.write(String(error && error.stack || error));
         process.exit(1);

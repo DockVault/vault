@@ -5,6 +5,8 @@ derivations run on the standard library's HMAC, AES-256-GCM is pyca's. The tests
 first, and then hold the two implementations to each other: each opens what the other seals.
 
     clear bytes (pictures only) | header: key number, counter | sealed part | tag, 16 bytes
+
+The sealed part of sound is its length in two bytes, the sound, and zeros up to one of a few sizes.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ FORMAT = 1
 SFRAME_SUITE = 0x0005       # AES_256_GCM_SHA512_128, RFC 9605 section 4.5
 MICROPHONE, CAMERA, SCREEN = 0, 1, 2
 TAG_BYTES = 16
+
+SOUND_SIZES = (170, 340, 680, 1360)
 
 # The first ten bytes of a VP8 picture that stands alone (RFC 6386, section 9.1): the frame tag with 0 in its lowest
 # bit, the start code 9d 01 2a, then the width and the height, 640 x 360 here.
@@ -121,6 +125,22 @@ def server_base(secret: bytes, call: str, number: int, list_hash: bytes, sender:
                                               list_hash, name_bytes(sender)), 32)
 
 
+def filled(sound: bytes, size: int | None = None) -> bytes:
+    """Sound as it is sealed: filled up to the first size that holds it, or to the one that is asked for."""
+    if size is None:
+        steps = [*SOUND_SIZES, *range(2 * SOUND_SIZES[-1], 1 << 17, SOUND_SIZES[-1])]
+        size = next(step for step in steps if step >= len(sound))
+    return struct.pack(">H", len(sound)) + sound.ljust(size, b"\0")
+
+
+def unfilled(plain: bytes) -> bytes:
+    length, = struct.unpack(">H", plain[:2])
+    sound, rest = plain[2:2 + length], plain[2 + length:]
+    assert 0 < length == len(sound), "the length does not fit"
+    assert not rest.strip(b"\0"), "filling that is not zero"
+    return sound
+
+
 @dataclass
 class Sender:
     """One person's sending side under one secret."""
@@ -129,9 +149,15 @@ class Sender:
     number: int = 0
     version: int = FORMAT
 
-    def seal(self, source: int, counter: int, frame: bytes, clear: int | None = None) -> bytes:
+    def seal(self, source: int, counter: int, frame: bytes, clear: int | None = None, size: int | None = None) -> bytes:
+        """``size``: what sound is filled up to, when not to the usual one."""
         if clear is None:
             clear = clear_bytes(source, frame)
+        if source == MICROPHONE:
+            frame = filled(frame, size)
+        return self.seal_as_it_is(source, counter, frame, clear)
+
+    def seal_as_it_is(self, source: int, counter: int, frame: bytes, clear: int = 0) -> bytes:
         return frame[:clear] + sframe_seal(self.base, 4 * self.number + source, counter,
                                            bytes([self.version]) + frame[:clear], frame[clear:])
 
@@ -141,7 +167,7 @@ class Sender:
         key_number, counter, _ = read_header(data[clear:])
         assert key_number // 4 == self.number, "sealed under another secret's number"
         frame = data[:clear] + sframe_open(self.base, bytes([self.version]) + data[:clear], data[clear:])
-        return key_number % 4, counter, frame
+        return key_number % 4, counter, frame if picture else unfilled(frame)
 
 
 def clear_bytes(source: int, frame: bytes) -> int:
