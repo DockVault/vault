@@ -610,6 +610,40 @@ def test_an_unknown_case_is_not_found_on_every_route_and_recorded_without_a_case
     assert {c for _r, c in _refused_rows(db)} == {None}
 
 
+def test_a_file_outside_the_case_is_answered_as_one_that_does_not_exist_and_recorded_as_what_it_is(
+        db, people, storage):
+    """The answer said out_of_scope or out_of_range for a file that exists and no_such_file for one that does not,
+    so an auditor with an id could learn that a file is there, and even that it lies outside the case's dates."""
+    lo, hi = datetime(2026, 3, 1), datetime(2026, 3, 31)
+    dated = {"created_at": datetime(2026, 3, 5), "updated_at": datetime(2026, 3, 5)}
+    late = {"created_at": datetime(2026, 4, 5), "updated_at": datetime(2026, 4, 5)}
+    inside = _file(db, storage, people.v1, **dated)
+    outside, too_late = _file(db, storage, people.v2, **dated), _file(db, storage, people.v1, **late)
+    ghost = SimpleNamespace(id=uuid.uuid4())
+    case = _case(db, people, _vaults(people.v1), files_from=lo, files_to=hi, can_export=True)
+    exact = {ghost.id: ca.NO_SUCH_FILE, outside.id: ca.OUT_OF_SCOPE, too_late.id: ca.OUT_OF_RANGE}
+
+    def routes(f):
+        yield "info", lambda: cr.case_file_info(case.id, f.id, _request(), x_case_unlock=None,
+                                                current_user=people.uma, db=db)
+        yield "content", lambda: _content(db, people, case, f)
+        yield "preview", lambda: cr.case_file_preview(case.id, f.id, _request(), kind=None, x_case_unlock=None,
+                                                      current_user=people.uma, db=db)
+        yield "export", lambda: cr.prepare_case_export(case.id, cr.ExportRequest(file_ids=[f.id]), _request(),
+                                                       x_case_unlock=None, current_user=people.uma, db=db)
+    answers = {}
+    for f in (ghost, outside, too_late):
+        for name, call in routes(f):
+            before = len(_refused_rows(db))
+            _, err = _call(call)
+            assert _refused_rows(db)[before:] == [(exact[f.id], case.id)], f"{name}: the record keeps the exact reason"
+            answers.setdefault(name, []).append((err.status_code, err.detail, err.headers))
+    for name, got in answers.items():
+        assert got == [(404, {"reason": ca.NO_SUCH_FILE, "text": "No such file in this case."}, None)] * 3, name
+    assert _call(cr.case_file_info, case.id, inside.id, _request(), x_case_unlock=None, current_user=people.uma,
+                 db=db)[1] is None, "a file of the case is read as before"
+
+
 # --------------------------------------------------------------------------- how the routes are made
 
 READING = ("case_tree", "case_file_info", "case_file_content", "case_file_preview", "unlock_case_vault", "search_case")

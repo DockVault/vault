@@ -74,8 +74,6 @@ TEXTS = {
     NO_SUCH_FILE: "No such file in this case.",
     NO_SUCH_VAULT: "No such vault in this case.",
     NO_SUCH_FOLDER: "No such folder in this case.",
-    OUT_OF_SCOPE: "No such file in this case.",
-    OUT_OF_RANGE: "No such file in this case.",
     ZERO_KNOWLEDGE: "A zero-knowledge vault's contents and names can never be opened: the server does not have "
                     "them.",
     PASSWORD_REFUSED: "This deployment does not open password-protected vaults in a case.",
@@ -96,6 +94,10 @@ TEXTS = {
 STATUS = {NO_CASE: 404, NOT_AUDITOR: 404, NO_SUCH_FILE: 404, NO_SUCH_VAULT: 404, NO_SUCH_FOLDER: 404,
           OUT_OF_SCOPE: 404, OUT_OF_RANGE: 404, VIEW_RATE: 429, RECORD_FAILED: 503, TOO_LARGE: 413}
 
+# A file the case does not cover, answered as one that does not exist: its own reason would tell the auditor that a
+# file with that id is there, outside the case. The record (case_access_refused) keeps the reason itself.
+SAID = {OUT_OF_SCOPE: NO_SUCH_FILE, OUT_OF_RANGE: NO_SUCH_FILE}
+
 # A listing, a view: recorded once per folder, per file, in this long.
 QUIET = timedelta(minutes=10)
 # The most entries a listing returns at once, and the most names a search reads.
@@ -112,7 +114,8 @@ MAX_UNLOCKED = 25
 
 
 class Refused(Exception):
-    """A read refused: ``reason`` is one of the codes above (or case_rules'), ``status`` what the route answers."""
+    """A read refused: ``reason`` is one of the codes above (or case_rules'), which the record keeps; ``said`` the one
+    the answer gives (SAID); ``status`` what the route answers."""
 
     def __init__(self, reason: str, *, status: Optional[int] = None, record: bool = True):
         super().__init__(reason)
@@ -121,8 +124,12 @@ class Refused(Exception):
         self.record = record
 
     @property
+    def said(self) -> str:
+        return SAID.get(self.reason, self.reason)
+
+    @property
     def text(self) -> str:
-        return TEXTS.get(self.reason, "This case gives no access to that.")
+        return TEXTS.get(self.said, "This case gives no access to that.")
 
 
 def utcnow() -> datetime:

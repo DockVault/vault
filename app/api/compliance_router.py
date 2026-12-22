@@ -1276,7 +1276,8 @@ def unlock_my_vault_names(vault_id: uuid.UUID, body: OwnerUnlock, request: Reque
 #
 # The receipts of unlocked vaults come back in X-Case-Unlock ("<vault id>=<receipt>", comma-separated). Every
 # refusal is recorded (case_access_refused) and answered with its reason: 404 where the answer would say whether
-# something exists that the caller may not see, 403 otherwise, 429 past the view rate.
+# something exists that the caller may not see, 403 otherwise, 429 past the view rate. A file outside the case is
+# answered as one that does not exist, in every word; only the record says which.
 
 # A case's file is served as text under any type a browser would run as a document of the vault's own origin, or
 # as a script. Which types those are is the server's one list of them (app/api/api_server.py _browser_runs).
@@ -1294,12 +1295,13 @@ class CaseSearch(BaseModel):
 
 
 def _read_refused(db, case_id, current_user, refused, *, resource_type=None, resource_id=None):
-    """Record a refused read (unless only malformed) and raise its answer."""
+    """Record a refused read (unless only malformed) and raise its answer. The record keeps the exact reason; the
+    answer says the same of a file outside the case as of one that does not exist (case_access.SAID)."""
     from app.core import case_access
     if refused.record:
         case_access.record_refused(db, case_id, current_user, refused, resource_type=resource_type,
                                    resource_id=resource_id)
-    raise HTTPException(status_code=refused.status, detail={"reason": refused.reason, "text": refused.text})
+    raise HTTPException(status_code=refused.status, detail={"reason": refused.said, "text": refused.text})
 
 
 def _reader(case_id, current_user, db, request, x_case_unlock):
