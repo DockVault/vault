@@ -243,6 +243,30 @@ def test_no_rule_that_admits_an_administrator_to_a_vault_admits_it(personal):
     assert says(personal.temporary) == [True] * 6
 
 
+def test_a_member_who_only_reads_is_no_manager_of_the_keys_for_being_one(personal):
+    """A credential's right to a zero-knowledge vault's keys: an administrator who is a member there and only reads
+    counts as one who manages it, which a temporary one does not (read it may, being a member)."""
+    from app.core import zk_temp_access
+    w = personal.w
+    vault = _vault(w, personal.ann, "Sealed", kind="zero_knowledge")
+
+    def rights(uid):
+        with w.factory() as db:
+            user, sealed = db.get(m.User, uid), db.get(m.Vault, vault)
+            return [zk_temp_access.zk_grant_has_key_authority(db, user, sealed, [cap])
+                    for cap in ("vault.see_files", "vault.change_permissions")]
+    for uid in (personal.root, personal.temporary):
+        assert rights(uid) == [False, False], "no member"
+        _insert(w, "vault_members", vault_id=vault, user_id=uid, read_permission=True, write_permission=False,
+                delete_permission=False, manage_permission=False)
+        _insert(w, "vault_member_keys", vault_id=vault, user_id=uid, encrypted_dek="d", ephemeral_public_key="e",
+                key_version=1, is_active=True)
+    assert rights(personal.root) == [True, True]
+    assert rights(personal.temporary) == [True, False]
+    personal.standard()
+    assert rights(personal.temporary) == [True, True]
+
+
 # Where the application asks "the person whose it is, or an administrator" with the administrator's power alone, so a
 # temporary administrator on a personal deployment too, and why nothing of a person's content comes of it.
 ITS_OWN_OR_ANY_ADMINISTRATORS = {

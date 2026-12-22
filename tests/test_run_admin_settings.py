@@ -32,6 +32,7 @@ from test_run_admins import running  # noqa: E402,F401
 from app.api import api_server as api  # noqa: E402
 from app.api import email_studio_router as studio  # noqa: E402
 from app.core import email_send, fixed_step_up, run_admins  # noqa: E402
+from app.core import models as m  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -214,6 +215,19 @@ def test_the_refusal_stands_when_its_row_cannot_be_written(settings, monkeypatch
     monkeypatch.setattr(audit_logger.AuditLogger, "log_action", out)
     assert _call(settings.w, settings.temporary, "PUT", "/settings", {"smtp_server": "x"}) == REFUSED
     assert settings.stored() == before
+
+
+def test_the_row_saves_nothing_else_the_request_had_changed(settings):
+    """Writing the row commits, so what a route had changed before it asked is taken back first."""
+    w = settings.w
+    with w.factory() as db:
+        actor, ann = db.get(m.User, settings.temporary), db.get(m.User, settings.ann)
+        ann.email = "elsewhere@example.com"
+        db.flush()
+        with pytest.raises(api.HTTPException):
+            run_admins.refuse_settings(db, actor, ("smtp_server",))
+    assert len(settings.tries()) == 1
+    assert _rows(w, "users", id=settings.ann)[0]["email"] == "ann@example.com"
 
 
 # --------------------------------------------------------------------------- mail sent by hand
