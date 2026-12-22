@@ -200,9 +200,9 @@ const CallKeys = (() => {
 
     /** This tab in one call: its key pair, its name, and what it shares with the others. */
     class Tab {
-        /** `call` is the call's id, a UUID in lower case. */
+        /** `call` is the call's id, a UUID in lower case; null for a call that has none yet (then `begins`). */
         static async join(primitives, call) {
-            if (!isCall(call)) throw new TypeError('the id of a call');
+            if (call !== null && !isCall(call)) throw new TypeError('the id of a call');
             const { publicKey, privateKey } = await primitives.newKeyPair();
             if (!(publicKey instanceof Uint8Array) || publicKey.length !== PUBLIC_KEY_BYTES) {
                 throw new TypeError('a public key of this type has 1,665 bytes');
@@ -220,10 +220,19 @@ const CallKeys = (() => {
             return tab;
         }
 
+        /** The id of a call this tab started: its keys are made before the vault gives the call one. It is set once,
+         *  before anything is made of the keys, for it goes into all of that. */
+        begins(call) {
+            if (!isCall(call)) throw new TypeError('the id of a call');
+            if (this.call !== null) throw new Error('this tab has a call');
+            this.call = call;
+        }
+
         /** What this tab has with the owner of a public key; the same object each time. With `name`, the key must be
          *  the one of that name. Null for a key that is malformed, not of that name, or this tab's own. */
         async meet(kind, publicKey, name) {
             if (!KINDS.includes(kind)) throw new TypeError('direct or server');
+            if (this.call === null) throw new Error('no call yet');
             const bytes = fromBase64(publicKey, PUBLIC_KEY_BYTES);
             if (!bytes || !this.privateKey) return null;
             const theirs = toUrl(await this.primitives.sha384(bytes));

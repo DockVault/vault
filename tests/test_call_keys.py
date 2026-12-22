@@ -583,10 +583,33 @@ def test_a_key_that_is_no_key_gets_no_half(page, at):
     assert ada.offer(real)["half"]
 
 
-@pytest.mark.parametrize("call", ["", "call", CALL.upper(), CALL + " ", None, 7])
+@pytest.mark.parametrize("call", ["", "call", CALL.upper(), CALL + " ", 7])
 def test_only_the_id_of_a_call(page, call):
     with pytest.raises(AssertionError, match="the id of a call"):
         page.join("ada", call=call)
+    ada = page.join("ada", call=None)
+    with pytest.raises(AssertionError, match="the id of a call"):
+        ada.do("begins", call=call)
+
+
+def test_a_call_that_has_no_id_yet(page):
+    """Whoever starts a call has their keys before the vault gives the call an id. Nothing is made of them until then,
+    and the id is not changed after."""
+    ada, ben, other = page.join("ada", call=None), page.join("ben"), page.join("cam", call=OTHER_CALL)
+    for to_or_from in (lambda: ada.offer(ben), lambda: ada.offered(ben, ben.offer(ada))):
+        with pytest.raises(AssertionError, match="no call yet"):
+            to_or_from()
+    with pytest.raises(AssertionError, match="the id of a call"):
+        ada.do("begins", call=None)
+    ada.do("begins", call=CALL)
+    for call in (OTHER_CALL, CALL):
+        with pytest.raises(AssertionError, match="this tab has a call"):
+            ada.do("begins", call=call)
+        with pytest.raises(AssertionError, match="this tab has a call"):
+            ben.do("begins", call=call)
+    agree(ada, ben)
+    agree(ben, ada)
+    assert other.offered(ada, ada.offer(other)) == refused("not opened")
 
 
 # ---- A call through a media server ----------------------------------------------------------------------------------

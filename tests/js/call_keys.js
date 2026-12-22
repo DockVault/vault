@@ -11,6 +11,7 @@
 // Steps; every byte string is hex, every tab has a name of the test's own:
 //   {"do": "random", "values": [...]}                 the next random values, in order; real ones after that
 //   {"do": "join", "tab", "call", "seed"}             a tab joins; the seed of its key pair, or a random one
+//   {"do": "begins", "tab", "call"}                   the id of a call that had none when its tab joined
 //   {"do": "offer" | "again" | "close", "tab", "to", "kind", "mine"}
 //   {"do": "offered" | "answered", "tab", "to", "kind", "message", "mine"}
 //                                                     "mine" is the fingerprint of this tab's certificate
@@ -343,6 +344,7 @@ const steps = {
         tabs.set(step.tab, tab);
         return { publicKey: tab.publicKey, name: tab.name };
     },
+    begins: step => { tabs.get(step.tab).begins(step.call); return true; },
     count: step => tabs.get(step.tab).count,
     meet: async step => {
         const pair = await tabs.get(step.tab).meet(step.kind, step.key, step.name);
