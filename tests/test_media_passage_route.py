@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, RedirectRespons
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from _async_run import run_coroutine
 from app.api import media_passage_router as r
 from app.core import group_calls
 from app.core import media_server as ms
@@ -116,7 +117,7 @@ def world(monkeypatch):
                                    user_agent_header=CHROME, max_size=None)
                 async with asyncio.timeout(20):
                     await test(media, open_passage, state)
-        asyncio.run(main())
+        run_coroutine(main())
     run.watch = watch
     return run
 

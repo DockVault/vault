@@ -22,7 +22,7 @@ import socket
 import threading
 import time
 from concurrent.futures import Future
-from typing import List, NamedTuple, Optional
+from typing import Iterable, List, NamedTuple, Optional
 
 import jwt
 

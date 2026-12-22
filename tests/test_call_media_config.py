@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from _throwaway_stack import make_tls_folders
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +91,7 @@ def test_compose_adds_it_to_the_vaults_own_network_and_not_to_the_database(tmp_p
     # In a copy: the compose files name the .env beside them, which a checkout may not have.
     shutil.copytree(ROOT / "deploy", tmp_path / "deploy")
     shutil.copy(ROOT / "docker-compose.secure.yml", tmp_path)
+    make_tls_folders(tmp_path)
     env = tmp_path / ".env"
     lines = ["VAULT_DB_PASSWORD=x", "REDIS_PASSWORD=x", "COMPOSE_PROFILES=combined"]
     env.write_text("\n".join(lines + [f"{k}={v}" for k, v in GIVEN.items()]), encoding="utf-8")

@@ -617,7 +617,8 @@ RELAY_FILE = ROOT / "deploy" / "docker-compose.call-relay.yml"
 
 def test_every_call_setting_is_in_env_example_and_the_setup_tool():
     from app.core.config import Settings
-    fields = {n.upper() for n in Settings.model_fields if n.startswith("call_")}
+    # The media server's have a test of their own (tests/test_call_media_config.py).
+    fields = {n.upper() for n in Settings.model_fields if n.startswith("call_") and not n.startswith("call_media")}
     assert fields == {"CALL_TURN_URLS", "CALL_TURN_SECRET", "CALL_TURN_TTL_SECONDS", "CALL_STUN_URLS"}
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     relay_text = RELAY_FILE.read_text(encoding="utf-8")

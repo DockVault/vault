@@ -512,7 +512,8 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
     of plain text to a terminal), and the reading of a form a terminal sent.
     A fourth names it on a request the vault sends, not on an answer it gives: the form the single sign-on client
     posts to an identity provider's token endpoint; and a fifth, the encrypted notice the vault posts to a
-    browser's push service. The photo's route reads it on the request, to take a PNG only.
+    browser's push service; and a sixth, what the vault asks its media server for group calls. The photo's route reads
+    it on the request, to take a PNG only.
     The web app's own files (core/page_files.py) pass on the type the route gave, which the API's list holds, or
     the one that goes with the file's name: they are the release's, never a file anybody uploaded."""
     typed, named = {}, {}
@@ -532,6 +533,7 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
         "api/profile_photos_router.py": ["request.headers.get('content-type', '')"],
         "core/body_limit.py": ["(b'content-type', content_type)"],
         "core/link_terminal.py": ["headers.get('content-type')"],
+        "core/media_server.py": ["{'Content-Type': 'application/json', 'Host': f'{at.host}:{at.port}'}"],
         "services/oidc_client.py": ["{'Content-Type': 'application/x-www-form-urlencoded'}"],
         "core/web_push.py": ["request.add_header('Content-Type', 'application/octet-stream')"],
     }

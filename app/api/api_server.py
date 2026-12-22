@@ -40346,14 +40346,14 @@ async def lifespan(app: FastAPI):
     _say_how_far_the_addresses_have_gone()
     await _prepare_sign_in_stand_ins()
 
+    # The media server's rooms follow the group calls while this process serves (nothing runs without a media server).
+    from app.api.media_passage_router import WATCH as _media_watch
+    _media_watch.start()
+
     # The start's work is done: from here a password hash on the event loop never waits for a turn, as requests are
     # answered on it (app/core/hash_slots.py). Before, the first administrator was made on it. What follows hashes
     # nothing.
     hash_slots.serving()
-
-    # The media server's rooms follow the group calls while this process serves (nothing runs without a media server).
-    from app.api.media_passage_router import WATCH as _media_watch
-    _media_watch.start()
 
     # Group calls count their silent places from now, not from when the code was loaded: the start above (the
     # database's checks, migrations and backfills) can take a while, and the tabs could not be heard meanwhile. Only

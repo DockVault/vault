@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import jwt
 import pytest
 
+from _async_run import run_coroutine
 from app.core import media_passage as mp
 from app.core import media_server as ms
 from app.core import websocket_guard as guard
@@ -317,4 +318,4 @@ def test_only_a_connection_whose_route_allowed_it_takes_larger_messages():
             await serving
         return found
 
-    assert asyncio.run(main()) == (4 * 1024, 100 * 1024)
+    assert run_coroutine(main()) == (4 * 1024, 100 * 1024)
