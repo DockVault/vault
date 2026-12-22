@@ -15,6 +15,7 @@ Three Chromium browsers, each with a fake microphone and camera, sign in as thre
   * a direct conversation shows no group-call bar;
   * at 1280 px with the conversation's details open beside it, the card keeps its title on one line: its buttons go
     under its words;
+  * the line that says there is no encryption key yet waits until the call no longer fills the window;
   * nothing of this writes an error to the console.
 """
 import pytest
@@ -24,6 +25,7 @@ from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
 from test_api_profile_photo import picture, send_photo
+from test_ui_key_reminder import AVATAR_MARK, LINE, _the_minute_passes, allowed  # noqa: F401 -- a fixture
 
 pytestmark = pytest.mark.ui
 
@@ -290,3 +292,31 @@ def test_the_card_keeps_its_title_on_one_line_beside_the_details(browsers, trio)
     assert sizes["buttons"] and all(sizes["card"][0] <= left and right <= sizes["card"][1] + 0.5
                                     for left, right in sizes["buttons"]), sizes
     assert errors == [], errors
+
+
+def test_the_line_about_the_encryption_key_waits_while_the_call_fills_the_window(browsers, trio, allowed):  # noqa: F811
+    """A group call's window is not marked as a dialog (static/js/key-reminder.js). Mutation: only dialogs asked for:
+    the line comes under the call, caught."""
+    c = ApiClient(BASE_URL)
+    c.login(trio[0]["_username"], trio[0]["_password"])
+    title = unique("Team")
+    r = c.post("/chat/conversations", json={"people": [p["id"] for p in trio[1:]], "title": title})
+    assert r.status_code in (200, 201), r.text
+    allowed(False)
+    errors = []
+    page = _page(browsers[0], trio[0], errors)
+    _open(page, title)
+    page.locator(".group-call-start-btn", has_text="Start a group call").click()
+    stage = page.locator(".group-call-stage")
+    expect(stage).to_be_visible(timeout=15000)
+
+    allowed(True)
+    _the_minute_passes(page)
+    page.wait_for_function("(mark) => !document.querySelector(mark).hidden", arg=AVATAR_MARK, timeout=10000)
+    page.wait_for_timeout(2500)                                 # the line asks again every second
+    expect(page.locator(LINE)).to_be_hidden()
+    stage.get_by_role("button", name="Make the call small").click()
+    expect(page.locator(LINE)).to_be_visible(timeout=5000)
+    stage.get_by_role("button", name="Leave the call").click()
+    expect(stage).to_have_count(0)
+    assert errors == []

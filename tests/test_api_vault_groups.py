@@ -74,6 +74,21 @@ def test_a_temporary_credential_is_told_none_and_changes_none(two):
     assert _groups(ann) == {one: "Finance"}
 
 
+def test_someone_who_may_not_see_vaults_changes_no_group(two, admin):
+    """Mutation: the routes without their check of the right to see vaults: each is answered as before, caught."""
+    ann, _, (one, _other), (ann_id, _bob) = two
+    _put(ann, one, "Finance")
+    r = admin.delete(f"/permissions/users/{ann_id}/revoke/VAULT_VIEW")
+    assert r.status_code == 200, r.text
+    asked = [_put(ann, one, "Travel"), _put(ann, one, None),
+             ann.post("/vault-groups/rename", json={"group": "Finance", "to": "Accounts"}),
+             ann.post("/vault-groups/delete", json={"group": "Finance"})]
+    r = admin.post(f"/permissions/users/{ann_id}/grant", json={"endpoint_group": "VAULT_VIEW"})     # to delete them
+    assert r.status_code == 200, r.text
+    assert [r.status_code for r in asked] == [403] * 4, [r.text for r in asked]
+    assert psql(f"SELECT name FROM personal_vault_groups WHERE user_id = '{uuid.UUID(ann_id)}'") == "Finance"
+
+
 def test_the_switch_is_kept_with_the_account(two):
     ann = two[0]
     assert "vault_show_groups" not in ann.get("/users/me/preferences").json()
