@@ -58,7 +58,14 @@
 .privacy-choice-label { color: var(--text-primary); cursor: pointer; }
 .privacy-choice input:disabled + .privacy-choice-label { color: var(--text-secondary); cursor: default; }
 .privacy-choice-help { grid-column: 2; margin: 0; }
-.privacy-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+/* The buttons stay in reach while a long page scrolls. What came of a save is said beside them, or on a line of its
+   own above them on a phone. */
+.account-page .modal-footer {
+    position: sticky; bottom: 0; z-index: 1; flex-wrap: wrap; align-items: center; background: var(--surface-0);
+}
+.modal-footer-status { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.modal-footer-status:empty { flex-basis: 0; }
+@media (max-width: 640px) { .modal-footer-status:not(:empty) { flex-basis: 100%; } }
 .privacy-status { margin: 0; color: var(--text-secondary); }
 .privacy-status.is-error { color: var(--error); }
 
@@ -66,7 +73,7 @@
 .contact-ask {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: stretch;
     gap: var(--space-sm);
     margin: var(--space-md) 0 4px;
 }

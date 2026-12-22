@@ -266,7 +266,7 @@ const privacy = (over) => Object.assign({
     choices: { findable_by: ['anyone', 'contacts', 'nobody'], reachable_by: ['anyone', 'contacts'] },
 }, over || {});
 const page = () => {
-    const b = document.getElementById('find-me-modal-body');
+    const b = document.getElementById('find-me-modal-body'), foot = document.getElementById('find-me-modal-footer');
     const q = (sel) => b.querySelector(sel);
     const sw = q('#privacy-findable'), hide = q('#privacy-hidden');
     const label = (id) => { const l = b.querySelector('label[for="' + id + '"]'); return l ? l.textContent : null; };
@@ -277,7 +277,9 @@ const page = () => {
              hideLabel: label('privacy-hidden'), hideHelp: help(hide) && help(hide).textContent,
              radios: Array.from(b.querySelectorAll('input[type="radio"]'), (r) => [r.value, r.checked, label(r.id)]),
              legends: Array.from(b.querySelectorAll('legend'), (l) => l.textContent),
-             status: q('.privacy-status') && q('.privacy-status').textContent };
+             status: foot.querySelector('.privacy-status') ? foot.querySelector('.privacy-status').textContent
+                                                           : undefined,
+             buttons: Array.from(foot.querySelectorAll('button'), (x) => x.textContent) };
 };
 const click = (sel) => { document.querySelector(sel).click(); };
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -353,7 +355,7 @@ global.apiRequest = async (path, options) => {
     if ((options || {}).method === 'PUT') sent = JSON.parse(options.body);
     return real(path, options);
 };
-click('.privacy-actions .btn-primary');
+click('#find-me-modal .modal-footer .btn-primary');
 await tick(); await tick();
 const saved = page();
 const hide = document.querySelector('#privacy-hidden');
@@ -363,6 +365,7 @@ out({ first, sent, saved, hiding, modalTitle: document.getElementById('find-me-m
 """)
     first = got["first"]
     assert got["modalTitle"] == "Who can find me"
+    assert first["buttons"] == ["Close", "Save"], "Save stands beside Close, in the footer"
     assert first["legends"] == ["Who can find you", "Who can share with you"]
     assert first["switchRole"] == "switch" and first["switchOn"] is False and first["switchOff"] is False
     assert first["switchLabel"] == "Let people find me by my exact username"
@@ -538,10 +541,10 @@ const kept = { findable_by: 'anyone', reachable_by: 'contacts' };
 answers['PUT /account/privacy'] = Object.assign({}, open, { reachable_by: 'contacts', in_force: kept });
 document.getElementById('privacy-reach-contacts').checked = true;
 document.getElementById('privacy-reach-anyone').checked = false;
-click('.privacy-actions .btn-primary');
+click('#find-me-modal .modal-footer .btn-primary');
 await tick(); await tick();
 const first = page().status;
-click('.privacy-actions .btn-primary');          // nothing changed since: nothing is sent
+click('#find-me-modal .modal-footer .btn-primary');          // nothing changed since: nothing is sent
 await tick(); await tick();
 out({ help, bodies, first, second: page().status });
 """)
@@ -560,12 +563,13 @@ await P.openPrivacy();
 document.querySelector('#privacy-findable').checked = true;
 let release;
 global.apiRequest = (path, options) => new Promise((r) => { release = r; });
-click('.privacy-actions .btn-primary');
+click('#find-me-modal .modal-footer .btn-primary');
 const statusBefore = page().status;
 P.sessionKnown(null);
 release(privacy({ findable_by: 'anyone' }));
 await tick(); await tick();
 const afterSignOut = document.getElementById('find-me-modal-body').textContent;
+const footerAfter = document.getElementById('find-me-modal-footer').textContent;
 P.sessionKnown({ is_temp_session: false });
 const slow = [];
 global.apiRequest = () => new Promise((r) => { slow.push(r); });
@@ -575,10 +579,11 @@ slow[1](privacy({ findable_by: 'anyone' }));
 await second;
 slow[0](privacy());
 await first;
-out({ statusBefore, afterSignOut, switchOn: document.querySelector('#privacy-findable').checked });
+out({ statusBefore, afterSignOut, footerAfter, switchOn: document.querySelector('#privacy-findable').checked });
 """)
     assert got["statusBefore"] == "Saving…"
     assert got["afterSignOut"] == "", "an answer after sign-out draws nothing"
+    assert got["footerAfter"] == "Close", "neither the words nor Save of the person who left"
     assert got["switchOn"] is True, "the later opening's answer stands"
 
 

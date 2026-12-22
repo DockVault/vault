@@ -39,7 +39,8 @@
         return apiRequest(path, Object.assign({ silent: true }, options || {}));
     }
 
-    // A dialog of the page's kind, made once: { modal, body }.
+    // A dialog of the page's kind, made once: { modal, body, footer, close }. Its footer holds Close; a page that saves
+    // puts what it says and its own button on either side (footerOf).
     function dialog(id, title) {
         let modal = document.getElementById(id);
         if (!modal) {
@@ -60,7 +61,9 @@
             const body = el('div', 'modal-body');
             body.id = id + '-body';
             const footer = el('div', 'modal-footer');
+            footer.id = id + '-footer';
             const done = el('button', 'btn btn-secondary', 'Close');
+            done.id = id + '-close';
             done.type = 'button';
             done.addEventListener('click', () => modal.classList.remove('active'));
             footer.appendChild(done);
@@ -69,7 +72,20 @@
             // A press on the backdrop is the page's own rule for every dialog (static/js/dialogs.js).
             document.body.appendChild(modal);
         }
-        return { modal, body: document.getElementById(id + '-body') };
+        return partsOf(id);
+    }
+
+    function partsOf(id) {
+        const part = (name) => document.getElementById(id + name);
+        return { modal: part(''), body: part('-body'), footer: part('-footer'), close: part('-close') };
+    }
+
+    // The footer as the page needs it now: the words on the left, Close, then the page's own button; or Close alone.
+    // Close itself is never taken out, so it keeps the focus it may have.
+    function footerOf(page, status, button) {
+        Array.from(page.footer.children).forEach((node) => { if (node !== page.close) node.remove(); });
+        if (status) page.footer.insertBefore(status, page.close);
+        if (button) page.footer.appendChild(button);
     }
 
     // Close the account menu and give the focus to its button, so a dialog opened from the menu gives it back there
@@ -103,11 +119,12 @@
         });
         if (!own) {
             ['my-plan-modal', 'find-me-modal', 'contacts-modal'].forEach((modalId) => {
-                const modal = document.getElementById(modalId);
-                if (modal) {
-                    modal.classList.remove('active');
-                    const body = document.getElementById(modalId + '-body');
-                    if (body) { body.replaceChildren(); body.removeAttribute('aria-busy'); }
+                const page = partsOf(modalId);
+                if (page.modal) {
+                    page.modal.classList.remove('active');
+                    page.body.replaceChildren();
+                    page.body.removeAttribute('aria-busy');
+                    footerOf(page);
                 }
             });
         }
@@ -360,9 +377,11 @@
         return { row, input };
     }
 
-    function drawPrivacy(body, privacy, asked) {
+    function drawPrivacy(page, privacy, asked) {
+        const body = page.body;
         const view = privacyView(privacy);
         if (!view) {
+            footerOf(page);
             body.replaceChildren(el('p', 'text-secondary', 'Your privacy choices could not be loaded. Try again in a '
                 + 'moment.'));
             return;
@@ -460,7 +479,7 @@
         // keyboard stays where it was); what the server answers is what is kept.
         let current = privacy;
         let busy = false;
-        const status = el('p', 'privacy-status text-sm');
+        const status = el('p', 'privacy-status modal-footer-status text-sm');
         status.setAttribute('role', 'status');
         const say = (text, failed) => {
             status.textContent = text;
@@ -501,10 +520,8 @@
                 save.removeAttribute('aria-disabled');
             }
         });
-        const actions = el('div', 'privacy-actions');
-        add(actions, save, status);
-        out.push(actions);
         body.replaceChildren.apply(body, out);
+        footerOf(page, status, save);
     }
 
     let privacyOpens = 0;      // a slower answer for an earlier opening of the page draws nothing over a later one
@@ -517,11 +534,12 @@
         const page = dialog('find-me-modal', 'Who can find me');
         page.body.replaceChildren(el('p', 'text-secondary', 'Loading…'));
         page.body.setAttribute('aria-busy', 'true');
+        footerOf(page);
         page.modal.classList.add('active');
         let privacy = null;
         try { privacy = await request('/account/privacy'); } catch (_) { privacy = null; }
         if (asked !== turn || opening !== privacyOpens) return;
-        drawPrivacy(page.body, privacy, asked);
+        drawPrivacy(page, privacy, asked);
         page.body.removeAttribute('aria-busy');
     }
 
