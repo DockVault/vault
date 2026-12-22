@@ -11,7 +11,6 @@ ended (get_current_user's, with the headers the vault sends) and the sign-out's 
 In each, the first vault refuses its session as ended, and its page signs out. The browser then holds no cookie of the
 first vault, still holds the second vault's, and the second vault still answers its session.
 """
-import asyncio
 import datetime
 import json
 import ssl
@@ -24,6 +23,7 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.requests import Request
 
+from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -120,7 +120,7 @@ class _Vault:
     def sign_out(self, request):
         """The admission and the removal POST /auth/sign-out makes: a session that has ended may sign out too."""
         from starlette.responses import JSONResponse
-        asyncio.run(sc.SessionBearer()(request))
+        run_coroutine(sc.SessionBearer()(request))
         response = JSONResponse({"signed_out": True})
         sc.clear_session_cookie(response, request)
         return response
@@ -128,8 +128,8 @@ class _Vault:
     def me(self, request):
         """The vault's own admission and refusal: SessionBearer, then get_current_user, whose look at the session
         is stood in for (it is over when the test ended it)."""
-        credentials = asyncio.run(sc.SessionBearer()(request))
-        return asyncio.run(self._current_user(credentials))
+        credentials = run_coroutine(sc.SessionBearer()(request))
+        return run_coroutine(self._current_user(credentials))
 
     async def _current_user(self, credentials: HTTPAuthorizationCredentials):
         from starlette.responses import JSONResponse

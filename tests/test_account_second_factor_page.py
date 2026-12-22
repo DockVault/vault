@@ -31,7 +31,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # the page does, not on a missing name).
 _SHIPPED = ("_el", "authHeaders", "_sfError", "_sfQrLargerPutAway", "_sfQrLarger", "renderAccount2FA",
             "account2FASetup", "_account2FAPasskeys", "account2FADisable", "account2FAChange",
-            "account2FARegenerate", "renderEnrollmentWizard")
+            "account2FARegenerate", "renderEnrollmentWizard", "_signInFetch")
 
 
 def _function(js, name):
@@ -48,6 +48,10 @@ const { document } = dom.install();
 const body = document.createElement('div'); body.id = 'us-2fa-body'; document.body.appendChild(body);
 const API_BASE = 'https://vault.example.test';
 let authToken = 'token-of-alice';
+// What a sign-in waits for (_signInFetch): here no sign-out is on its way.
+const SIGN_IN_WAIT_MS = 3000;
+const _signOutCalls = new Set();
+let _signInsSending = 0;
 const asked = [];
 let answers = {};
 global.apiRequest = async (path, options) => {
