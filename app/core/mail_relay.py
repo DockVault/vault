@@ -202,6 +202,46 @@ def wrong_kind(given, kinds: Mapping) -> Optional[str]:
     return None
 
 
+# What a sending profile's own fields take (app/api/email_studio_router.py: ProfileIn), which the earlier mail settings
+# take as well: the longest text of each, and no line break or other control character, with which every message would
+# be refused as it is built.
+LONGEST = {SERVER: 255, USERNAME: 255, "from_email": 255, "from_name": 120}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_DIGITS = re.compile(r"\s*|[0-9]+")
+
+
+def is_a_sender(value) -> bool:
+    """Whether ``value`` is a From address a message can be sent from (email_send.sender_address, which takes a name
+    before it too), and the address in it is one by the rules of an invitation's (is_an_address). A sending profile's
+    is judged by it as well."""
+    from app.core import email_send
+    try:
+        read = email_send.sender_address({"from_email": value})
+    except ValueError:                             # every message sent with it would be refused
+        return False
+    return (value or "").strip() == value and is_an_address(read.addr_spec)
+
+
+def past_the_limits(stored: Mapping, given) -> Optional[str]:
+    """What a save of the general settings is told (400) that would change an earlier mail setting to a value a sending
+    profile does not take, or None. A value sent back as it is ``stored`` is no change, whatever it is: a whole-page
+    save sends every field back, and an earlier release stored anything. Asked after wrong_kind."""
+    stored = stored or {}
+    changed = {field: given[field] for field in (*LONGEST, PORT)
+               if isinstance(given, Mapping) and given.get(field) and given[field] != stored.get(field)}
+    port = changed.pop(PORT, None)
+    if isinstance(port, str) and not _DIGITS.fullmatch(port):
+        return f"{PORT} must be {PORT_NUMBER}"
+    for field, value in changed.items():
+        if len(value) > LONGEST[field]:
+            return f"{field} must be at most {LONGEST[field]} characters"
+        if _CONTROL.search(value):
+            return f"{field} must hold no line break and no other control character"
+        if field == "from_email" and value.strip() and not is_a_sender(value):
+            return f"{field} must be an email address"
+    return None
+
+
 def settings_change(stored: Mapping, payload) -> bool:
     """Whether a save of the general settings changes the mail relay they hold: a relay field whose value differs
     from the stored one, or any password at all. A whole-page save sends every field back as it is stored, which

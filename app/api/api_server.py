@@ -5881,7 +5881,8 @@ async def update_settings(
     (zero_knowledge_enabled / force_zero_knowledge / standard_vault_allowed_groups).
 
     An SMTP password is stored sealed, as a sending profile's is. A mail setting of the wrong kind is refused (400),
-    naming it: stored, it would end every later look at the mail settings in an error."""
+    naming it: stored, it would end every later look at the mail settings in an error. So is one changed to what a
+    sending profile does not take, with which no message could be sent."""
     wrong = _mail_relay.wrong_kind(payload, _mail_relay.SETTINGS_KINDS)
     if wrong:
         raise HTTPException(status_code=400, detail=wrong)
@@ -5901,6 +5902,9 @@ async def update_settings(
     #    password sent) requires admin.mail_relay.write instead, on the same terms. A whole-page save sends
     #    them back as they are stored, which changes nothing.
     stored_settings = _global_settings_blob(db)
+    past = _mail_relay.past_the_limits(stored_settings, payload)
+    if past:
+        raise HTTPException(status_code=400, detail=past)
     changes_second_factor = _changes_second_factor_policy(stored_settings, payload)
     loosens_sessions = _loosens_session_limits(stored_settings, payload)
     changes_mail_relay = _mail_relay.settings_change(stored_settings, payload)

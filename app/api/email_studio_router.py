@@ -191,14 +191,8 @@ class ProfileTestIn(_MailFields):
 
 
 def _refuse_no_address(sender) -> None:
-    """A From address is one a message can be sent from (email_send.sender_address, which takes a name before it too),
-    and the address in it is one by the rules of an invitation's (mail_relay.is_an_address)."""
-    try:
-        read = email_send.sender_address({"from_email": sender})
-        usable = (sender or "").strip() == sender and mail_relay.is_an_address(read.addr_spec)
-    except ValueError:
-        usable = False          # every message sent with it would be refused
-    if not usable:
+    """A From address is one a message can be sent from (mail_relay.is_a_sender)."""
+    if not mail_relay.is_a_sender(sender):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="From address must be a valid email address.")
 

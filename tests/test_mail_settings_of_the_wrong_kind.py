@@ -6,6 +6,8 @@ settings page among them. A sending profile's save and test send took true as po
 
 - Each field of the wrong kind is refused (400), naming the field and what it must be, before anybody is asked for a
   confirmation; nothing is stored and nothing is sent. What is of its kind goes on to the confirmation.
+- Each earlier mail setting has the limits of a sending profile's: its length, no control character, a From address a
+  message can be sent from, a port in digits. Only a changed one is judged.
 - What an earlier release stored is read as text and a port, so the vault says what it can.
 - The host's mail-server set: tests/test_host_mail.py.
 """
@@ -54,9 +56,65 @@ def test_the_general_settings_take_no_mail_setting_of_the_wrong_kind(settings, f
 def test_what_is_of_its_kind_goes_on_to_the_confirmation(settings):
     """A port may be its digits as text, or left empty (the default one); None is nothing, whatever the field."""
     for body in ({"smtp_port": "2525"}, {"smtp_port": 65535}, {"smtp_port": ""}, {"smtp_server": ""},
-                 {"smtp_username": "Müller"}, {"from_name": "Two\r\nlines"}, {"smtp_allow_insecure_tls": False},
+                 {"smtp_username": "Müller"}, {"from_name": 'Müller, the "Vault"'}, {"smtp_allow_insecure_tls": False},
                  {field: None for field in SETTINGS}, {}):
         assert _call(settings.w, settings.root, "PUT", "/settings", {"app_name": "After", **body}) == STEP_UP, body
+
+
+PAST = [
+    *((field, "x" * (longest + 1), f"at most {longest} characters") for field, longest in mail_relay.LONGEST.items()),
+    ("from_email", "a" * 250 + "@example.com", "at most 255 characters"),
+    *((field, text, "no line break and no other control character") for field in mail_relay.LONGEST
+      for text in ("a@example.com\r\nBcc: b@example.com", "a@example.com\n", "\x07a@example.com", "a\x7f")),
+    *(("from_email", text, "an email address")
+      for text in ("abc", "abc@", "@example.com", "a@example.com, b@example.com", " a@example.com", "a@example.com ",
+                   # A message could be built with these two, and no invitation would be sent to one.
+                   "vault@-example.com", "vault@[192.0.2.1]")),
+    *(("smtp_port", text, PORT) for text in (" 25 ", "2_5", "+25", "\u0662\u0665", "25\n")),
+]
+
+
+@pytest.mark.parametrize("field, value, limit", PAST, ids=lambda x: repr(x)[:40])
+def test_the_general_settings_take_what_a_sending_profile_takes(settings, field, value, limit):
+    """They were stored, and every message was refused as it was built until somebody corrected them. Mutations: a
+    length, the control characters, the From address or the port's digits not looked at: caught."""
+    before = settings.stored()
+    status, answer = _call(settings.w, settings.root, "PUT", "/settings", {"app_name": "After", field: value})
+    assert status == 400 and answer["detail"].startswith(f"{field} must ") and limit in answer["detail"], answer
+    assert settings.stored() == before
+    if field != "smtp_port":                      # a profile takes a port as a number, or as its model reads one
+        assert _call(settings.w, settings.root, "POST", "/email/profiles", {**PROFILE, field: value})[0] in (400, 422)
+
+
+def test_what_a_sending_profile_takes_the_general_settings_take(settings):
+    longest = {"smtp_server": "m" * 255, "smtp_username": "u" * 255, "from_name": "n" * 120,
+               "from_email": "n" * 235 + " <vault@example.com>"}
+    for body in (longest, {"from_email": "The vault <vault@example.com>"}, {"from_email": "vault@files.local"},
+                 {"smtp_port": "0025"}, {"smtp_port": "   "}, dict.fromkeys(longest, "")):
+        assert _call(settings.w, settings.root, "PUT", "/settings", body) == STEP_UP, body
+        if set(body) <= set(longest) and all(body.values()):
+            assert _call(settings.w, settings.root, "POST", "/email/profiles", {**PROFILE, **body}) == STEP_UP, body
+
+
+def test_the_limits_are_the_sending_profiles(settings):
+    """Mutation: a limit changed in one place alone: caught."""
+    fields = studio.ProfileIn.model_fields
+    assert mail_relay.LONGEST == {name: next(x.max_length for x in fields[name].metadata if hasattr(x, "max_length"))
+                                  for name in mail_relay.LONGEST}
+
+
+def test_a_value_sent_back_as_it_is_stored_is_no_change(settings):
+    """A whole-page save sends every field back, and an earlier release stored anything. Mutation: judged all the same,
+    so no such save could change another setting until the mail settings were put right: caught."""
+    w, old = settings.w, {"smtp_server": "m" * 300, "from_email": "abc@", "from_name": "Two\r\nlines",
+                          "smtp_username": "\x07", "smtp_port": " 25 "}
+    with w.factory() as db:
+        settings_store.write(db, settings_store.GLOBAL, old)
+        db.commit()
+    assert _call(w, settings.root, "PUT", "/settings", {"app_name": "After", **old}) == STEP_UP
+    for field, value in old.items():
+        status, answer = _call(w, settings.root, "PUT", "/settings", {**old, field: value + "\n"})
+        assert status == 400 and answer["detail"].startswith(f"{field} must "), answer
 
 
 def _ways(t):
