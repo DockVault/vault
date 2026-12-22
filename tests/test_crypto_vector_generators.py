@@ -30,6 +30,7 @@ GENERATORS = {
     "gen_sealed_secret.py": "sealed-secret-v1",
     "gen_pq_registration.py": "pq-registration-v1",
     "gen_fingerprint.py": "fingerprint-sha384-v1",
+    "gen_call.py": "call-v1",
 }
 
 

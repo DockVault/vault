@@ -55,6 +55,11 @@ with the committed one, byte for byte.
 
       python tests/fixtures/crypto/tools/gen_fingerprint.py
 
+- `gen_call.py` makes `call-v1/`: the keys, the check and the frames of a call. The outputs of the hybrid
+  KEM are read from the committed file; `tests/test_call_vectors.py` makes them again from their randomness.
+
+      python tests/fixtures/crypto/tools/gen_call.py
+
 `fixture_io.py` holds what they share: reading and writing a file in the vectors' layout and pinning
 the manifest. The cases a generator does not make, it copies from the committed file. These are test
 tools: the image's build context leaves `tests/` out.

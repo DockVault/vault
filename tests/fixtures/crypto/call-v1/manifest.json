@@ -1,0 +1,12 @@
+{
+  "schema": "dockvault-crypto-manifest-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "format": "call keys and frames v1",
+  "vectors": [
+    {
+      "path": "call-v1.json",
+      "sha256": "3f2a0338cb58a434470d96b3af9b25f05c81d181428b4a57cbb8065ba21dae83"
+    }
+  ]
+}
