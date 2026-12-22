@@ -52,6 +52,9 @@ Some operations take a header you get from another one first. Their types name i
 - `x-case-unlock`: receipts from `POST /compliance/cases/{case_id}/vaults/{vault_id}/unlock`, each as
   `<vault id>=<receipt>`, with commas between them.
 
+`X-DV-Client` and `X-DV-Session` belong to the vault's own page, which keeps its session in a cookie. Do not send them: a
+sign-in with `X-DV-Client: page` gets no token.
+
 The version is the vault's: `0.41.0` of this package describes the API of vault 0.41.0. What may change between
 versions, and which versions are supported:
 [Shared packages](https://github.com/DockVault/vault/blob/main/docs/design/shared-packages.md).

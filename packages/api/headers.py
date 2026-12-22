@@ -14,6 +14,9 @@ from pathlib import Path
 
 # What each holds is in packages/api/README.md.
 KNOWN = {"X-Second-Factor", "X-ZK-Key-Proof", "X-Activity-Unlock", "X-Case-Unlock"}
+# Sent by the vault's own page, whose session is in a cookie (app/core/session_cookie.py). An app keeps its token and
+# sends it as a bearer token: these are in no type, or every operation would seem to ask for them.
+PAGE_ONLY = {"x-dv-client", "x-dv-session"}
 
 
 class Source:
@@ -125,7 +128,7 @@ def declare(document: dict, app, root: Path) -> None:
     """Add to each operation of ``document`` the headers its route reads and does not declare."""
     from fastapi.routing import iter_route_contexts
     found = readers(root)
-    new = set().union(*found.values()) - KNOWN
+    new = set().union(*found.values()) - KNOWN - PAGE_ONLY
     if new:
         raise SystemExit(f"the app reads {', '.join(sorted(new))} from a request: add it to KNOWN in "
                          "packages/api/headers.py, and what it holds to packages/api/README.md")
@@ -138,7 +141,7 @@ def declare(document: dict, app, root: Path) -> None:
             function = inspect.unwrap(route.endpoint)
             listed = operation.setdefault("parameters", [])
             declared = {one["name"].lower() for one in listed if one["in"] == "header"}
-            for name in sorted(found[function.__module__, function.__name__]):
+            for name in sorted(found[function.__module__, function.__name__] - PAGE_ONLY):
                 if name.lower() not in declared:
                     listed.append({"name": name.lower(), "in": "header", "required": False,
                                    "schema": {"type": "string"}})

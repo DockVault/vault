@@ -381,8 +381,9 @@ def test_a_route_that_builds_its_own_answer_names_every_shape_it_has(api):
 
 def test_the_answers_beside_a_routes_own_are_as_described():
     """Nothing in the app makes them from these shapes, so each is compared with what the routes build."""
+    from fastapi import Request
     from app.api import answers, api_server
-    from app.core import paging
+    from app.core import paging, session_cookie
     from app.services import sign_in
 
     def built(function, holding):
@@ -398,7 +399,12 @@ def test_the_answers_beside_a_routes_own_are_as_described():
         needed = {name for name, field in model.model_fields.items() if field.is_required()}
         return needed, set(model.model_fields) - needed
     assert built(sign_in.begin_pending, "second_factor_required") == fields(answers.SignInStep)
-    assert built(api_server.second_factor_login_verify, "recovery_code_used") == fields(answers.SecondFactorAccepted)
+    # The token is added where every session is answered; the vault's own page gets its session otherwise.
+    assert "return session_answer(request, {\"recovery_code_used\": " in inspect.getsource(
+        api_server.second_factor_login_verify)
+    token = session_cookie.session_answer(Request({"type": "http", "headers": []}), {}, "a token")
+    first, later = built(api_server.second_factor_login_verify, "recovery_code_used")
+    assert (first | set(token), later) == fields(answers.SecondFactorAccepted)
 
     now = datetime(2026, 10, 1, 9, 0)
     change = SimpleNamespace(id="r", kind="reset_link", status="held", target_user_id="c", summary=None,
@@ -444,6 +450,11 @@ def test_the_headers_a_route_reads_by_itself_are_in_the_types(api, headers):
         "GET /vaults", "POST /auth/login", "GET /version", "POST /auth/second-factor/step-up"}
     readme = (api / "README.md").read_text(encoding="utf-8")
     assert not [name for name in headers.KNOWN if f"- `{name.lower()}`: " not in readme]
+    # The page's own two say whose cookie a request comes with: an app has none, and every operation would name them.
+    from app.core import session_cookie
+    assert headers.PAGE_ONLY == {session_cookie.PAGE_HEADER, session_cookie.SESSION_HEADER}
+    assert not {name for header in headers.PAGE_ONLY for name in naming(header)}
+    assert "a\nsign-in with `X-DV-Client: page` gets no token." in readme
     named = set(re.findall(r"`((?:GET|POST) /[^`]+)`", readme))
     assert named and named <= set(operations), named - set(operations)
 

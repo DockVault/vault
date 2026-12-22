@@ -30,6 +30,8 @@ does not know stops it. What the framework cannot see of a route:
   under `responses` (`app/api/answers.py`), and the test holds a list of these routes, each of them read.
 - A header it reads by itself: the receipt of a step-up, the proof of a key. `packages/api/headers.py` finds each in the
   app's source and adds it to every route that reaches it. One it does not know stops the build.
+  The two that the vault's own page sends for its cookie (`app/core/session_cookie.py`) are left out: an app has no
+  cookie, and an answer that makes a session is described as an app gets it, with the token.
 - A body it reads by itself. The route declares it for the document (`openapi_extra`); a test finds one that does not.
 
 `/ws/monitor`, the live monitor's WebSocket, is not in the document and so not in the package.
