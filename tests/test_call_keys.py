@@ -761,6 +761,71 @@ def test_a_direct_pair_does_not_carry_a_call_secret(page):
     assert take(ben, ada, members, seal_for(ada, ben))["result"] == "new"
 
 
+@pytest.mark.parametrize("lost", ["the offer", "the answer", "the secret", "nothing"])
+def test_what_was_lost_comes_with_the_same_half_again(page, lost):
+    """After 2 seconds without a secret Ben says the same half again, for he cannot know what was lost. Ada answers
+    as before and seals her newest secret for him once more."""
+    ada, ben = page.join("ada"), page.join("ben")
+    members = people(ada, ben)
+    made = make(ada, 1, members)
+    offer = ben.offer(ada, "server")
+    heard = {}
+    if lost != "the offer":
+        heard = ada.offered(ben, offer, "server")
+        sent = seal_for(ada, ben)
+        if lost != "the answer":
+            assert ben.answered(ada, heard["answer"], "server")["result"] == "new"
+        if lost == "nothing":
+            assert take(ben, ada, members, sent)["result"] == "new"
+    drawn = page.do("zeroed")[1]
+    again = ben.again(ada, "server")
+    assert again == offer
+    heard_again = ada.offered(ben, again, "server")
+    if heard:
+        assert heard_again == {"result": "same", "answer": heard["answer"]}, "and no secret, for it was given before"
+        assert page.do("zeroed")[1] == drawn, "nothing new was drawn"
+    done = ben.answered(ada, heard_again["answer"], "server")
+    assert done["result"] == ("new" if lost in ("the offer", "the answer") else "same")
+    assert ("secret" in done) == (done["result"] == "new")
+    got = take(ben, ada, members, seal_for(ada, ben))
+    assert got == SAME if lost == "nothing" else got["secret"] == made["secret"]
+
+
+@pytest.mark.parametrize("why", ["not opened", "answered"])
+def test_when_the_same_half_cannot_help_a_new_one_does(page, why):
+    """The answer was spoiled on its way, or Ada had closed the pair: with the same half it would be so for ever."""
+    ada, ben = page.join("ada"), page.join("ben")
+    members = people(ada, ben)
+    made = make(ada, 1, members)
+    answer = ada.offered(ben, ben.offer(ada, "server"), "server")["answer"]
+    if why == "answered":
+        assert ben.answered(ada, answer, "server")["result"] == "new"
+        ada.do("close", to=ben.public_key, kind="server")
+        answer = ada.offered(ben, ben.again(ada, "server"), "server")["answer"]
+        assert take(ben, ada, members, seal_for(ada, ben)) == refused("not opened"), "they have two pair secrets"
+    else:
+        answer = {**answer, "half": changed(answer["half"], 1700)}
+    assert ben.answered(ada, answer, "server")["why"] == why
+    heard = ada.offered(ben, ben.offer(ada, "server"), "server")
+    assert ben.answered(ada, heard["answer"], "server")["result"] == "new"
+    assert take(ben, ada, members, seal_for(ada, ben))["secret"] == made["secret"]
+
+
+def test_the_newest_secret_is_sealed_again_for_one_person(room):
+    """Each time with another nonce, and always the newest: an older one would bring back who has left."""
+    ada, ben, cam = room
+    make(ada, 1, people(ada, ben, cam))
+    first = seal_for(ada, ben)
+    second = seal_for(ada, ben)
+    assert first["number"] == second["number"] == 1
+    assert base64.b64decode(first["sealed"])[:12] != base64.b64decode(second["sealed"])[:12]
+    newest = make(ada, 2, people(ada, ben))
+    last = seal_for(ada, ben)
+    assert last["number"] == 2
+    assert take(ben, ada, people(ada, ben), last)["secret"] == newest["secret"]
+    assert take(ben, ada, people(ada, ben), seal_for(ada, ben)) == SAME
+
+
 def test_a_new_pair_secret_takes_the_place_of_the_old_one(room):
     ada, ben, cam = room
     members = people(ada, ben, cam)
