@@ -37,8 +37,8 @@ pytestmark = pytest.mark.ui
 # The page's own derivation of the key from the passphrase, held until window.__letDerive() is called.
 HOLD_DERIVE = """() => {
     const lib = eccLib();
-    const derive = lib.decryptPrivateEnvelope.bind(lib);
-    lib.decryptPrivateEnvelope = (...args) => new Promise((resolve, reject) => {
+    const derive = lib.openPrivateEnvelope.bind(lib);
+    lib.openPrivateEnvelope = (...args) => new Promise((resolve, reject) => {
         window.__letDerive = () => derive(...args).then((v) => { window.__derived = true; resolve(v); }, reject);
     });
 }"""

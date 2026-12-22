@@ -26,7 +26,8 @@ pytestmark = pytest.mark.ui
 
 # Counts the passphrase prompts, the key-check setups (PUT .../key-proof) and, once __holdShares is set, the
 # requests of a share in flight at once (its /ecc/ requests and its POST .../permissions), each held 150 ms so
-# that requests not held back overlap.
+# that requests not held back overlap. The one look at the account's own post-quantum key after an unlock
+# (/ecc/keys/hybrid) is no part of a share.
 COUNTERS = """() => {
     window.__prompts = 0; window.__setups = 0; window.__inflight = 0; window.__maxInflight = 0;
     window.__shareRequests = 0;
@@ -37,7 +38,7 @@ COUNTERS = """() => {
         const u = String(url);
         const method = String((opts && opts.method) || 'GET').toUpperCase();
         if (method === 'PUT' && /\\/key-proof$/.test(u)) window.__setups++;
-        const share = (method === 'POST' && /\\/permissions$/.test(u)) || /\\/ecc\\//.test(u);
+        const share = (method === 'POST' && /\\/permissions$/.test(u)) || /\\/ecc\\/(?!keys\\/hybrid$)/.test(u);
         if (!window.__holdShares || !share) return original(url, opts);
         window.__inflight++; window.__shareRequests++;
         window.__maxInflight = Math.max(window.__maxInflight, window.__inflight);
