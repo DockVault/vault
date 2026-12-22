@@ -55,10 +55,9 @@ def test_a_connection_is_kept_between_requests_and_a_new_one_opened_after_a_paus
 
 
 def test_the_pause_it_allows_is_shorter_than_the_servers():
-    import uvicorn
     from app.api import api_server
     given = api_server.uvicorn_options(host="127.0.0.1", port=8000)
-    closes_after = uvicorn.Config("app", **{k: v for k, v in given.items() if k == "timeout_keep_alive"}).timeout_keep_alive
+    closes_after = given.get("timeout_keep_alive", 5)          # uvicorn's own, where the vault sets none
     assert conftest.FreshAfterIdle.IDLE_SECONDS <= closes_after - 1
 
 

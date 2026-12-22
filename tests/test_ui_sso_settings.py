@@ -106,6 +106,18 @@ def _fill_connection(page: Page, boss):
     expect(page.locator("#sso-provider-state")).to_have_text("Off · not tested", timeout=10000)
 
 
+def _a_test_can_come_back(page: Page) -> bool:
+    """Whether this deployment can bring a test sign-in back to the page: always, but for an administration on demand
+    that names no address of its own. There the button may not be used, and the page says which setting is missing."""
+    why = page.locator("#sso-test-why-not")
+    if not personal() or why.count() == 0:
+        expect(page.locator("#sso-test")).to_be_enabled()
+        return True
+    expect(why).to_contain_text("ADMIN_SURFACE_URL")
+    expect(page.locator("#sso-test")).to_be_disabled()
+    return False
+
+
 def test_an_administrator_adds_a_provider_and_finds_its_addresses(page: Page, boss, provider_name):
     errors = []
     page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -150,7 +162,7 @@ def test_the_connection_is_saved_with_the_password_and_the_secret_is_never_shown
     expect(page.locator("#sso-client-secret")).to_have_value("")
     expect(page.locator("#sso-client-secret")).to_have_attribute("placeholder", "Stored. Type a new one to replace it.")
     assert "s3cret-value" not in page.content()
-    expect(page.locator("#sso-test")).to_be_enabled()
+    _a_test_can_come_back(page)
     # Saving with nothing changed says so and asks for nothing.
     page.click("#sso-save")
     expect(page.locator("#sso-page-connection .sso-said")).to_have_text("Nothing was changed.")
@@ -181,11 +193,13 @@ def test_a_provider_is_not_turned_on_before_a_test_sign_in_passed(page: Page, bo
     expect(page.locator("#sso-toggle")).to_have_text("Turn on")
 
 
-def test_a_test_sign_in_leaves_for_the_provider_and_comes_back_with_what_it_sent(page: Page, boss, base_url,
-                                                                               provider_name):
+def test_a_test_sign_in_leaves_for_the_provider_and_comes_back_with_what_it_sent(page: Page, boss, provider_name):
     _open(page, boss)
     _add(page, boss, provider_name)
     _fill_connection(page, boss)
+    if not _a_test_can_come_back(page):
+        pytest.skip("this deployment's administration names no address of its own (ADMIN_SURFACE_URL)")
+    here = page.evaluate("() => location.origin")
     summary = {"outcome": "ok", "at": "2026-11-20T10:00:00Z", "tester": boss["username"],
                "claim_names": ["email", "groups", "sub"], "auth_time_present": True, "amr": ["pwd", "mfa"],
                "acr": None, "email_verified": True, "email_present": True, "groups": ["staff", "vault-admins"],
@@ -195,11 +209,11 @@ def test_a_test_sign_in_leaves_for_the_provider_and_comes_back_with_what_it_sent
 
     def start(route):
         sent["start"] = route.request.post_data_json or {}
-        route.fulfill(status=200, json={"authorization_url": f"{base_url}/__provider/authorize", "expires_in": 600})
+        route.fulfill(status=200, json={"authorization_url": f"{here}/__provider/authorize", "expires_in": 600})
     page.route("**/admin/sso/providers/*/test/start", start)
     page.route("**/__provider/authorize*", lambda route: route.fulfill(
         status=200, content_type="text/html",
-        body=f"<!doctype html><script>location.replace('{base_url}/#sso-test=test-code')</script>"))
+        body=f"<!doctype html><script>location.replace('{here}/#sso-test=test-code')</script>"))
 
     def finish(route):
         sent["finish"] = route.request.post_data_json or {}

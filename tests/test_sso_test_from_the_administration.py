@@ -146,8 +146,8 @@ def test_a_state_changed_or_used_again_goes_nowhere_but_the_callbacks_own_addres
 def test_nothing_of_the_callbacks_request_says_where_it_goes(monkeypatch, place):
     h, row = _harness(monkeypatch)
     state = _started(h, row, place, at=place.COMBINED)
-    location = _callback(h, row, f"state={state}&code=c0de&from_the_administration=true&return_to=https://elsewhere.example"
-                                 "&extras=%7B%7D")["location"]
+    location = _callback(h, row, f"state={state}&code=c0de&from_the_administration=true"
+                                 "&return_to=https://elsewhere.example&extras=%7B%7D")["location"]
     assert location.startswith("/#sso-test="), location
 
 

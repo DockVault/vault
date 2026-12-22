@@ -1391,9 +1391,6 @@ NO_COMPLIANCE_AT_THE_WEB_ADDRESS = ("ADMIN_SURFACE=on_demand: the web address se
                                     "asks /compliance/me, the answer the test holds")
 NO_CREATE_USER_BUTTON = ("DEPLOYMENT_PROFILE=personal: accounts are made from the host, so the Users page shows "
                          "no Create user button (static/js/app.js accountsMadeHere), the button the test clicks")
-PROVIDER_TEST_COMES_BACK_TO_PEOPLE = ("ADMIN_SURFACE=on_demand: a provider sends the browser back to the vault's web "
-                                      "address, which serves no Settings there, so a test sign-in started at the "
-                                      "administration does not come back to its page, as that page says")
 SECTIONS_AT_TWO_ADDRESSES = ("ADMIN_SURFACE=on_demand: the test visits a person's sections (Vaults, Notes) and "
                              "the administration's (Users, Settings) in one page, and those are served at two "
                              "addresses there, neither of which shows both")
@@ -2138,8 +2135,6 @@ PERSONAL_SKIPS = {
     "loaded_again_without_its_form[chromium-invitation]": INVITATIONS_FROM_HOST,
     "tests/test_ui_signup.py": ACCOUNT_SWITCHES_PINNED,
     "tests/test_ui_ssh_key_provenance.py": NO_SSH_KEYS,
-    "tests/test_ui_sso_settings.py::test_a_test_sign_in_leaves_for_the_provider_and_comes_back_with_what_it_sent":
-        PROVIDER_TEST_COMES_BACK_TO_PEOPLE,
     "tests/test_ui_skin_switch.py::test_console_nav_sections_still_work": SECTIONS_AT_TWO_ADDRESSES,
     "tests/test_ui_temp_cred_modal.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_temp_creds_sections.py": NO_TEMPORARY_CREDENTIALS,
