@@ -37,6 +37,7 @@ from app.core import audit_chain_policy_seals as chain_seals
 from app.core import audit_integrity
 from app.core import audit_privacy
 from app.core import audit_value_removal as removal
+from app.core import compliance_retention
 from app.core import fixed_step_up
 from app.core import run_admins
 from app.core import settings_registry as registry
@@ -57,8 +58,8 @@ def list_removals(current_user: User = Depends(require_interactive_admin), db: S
     limit_statements(db)
     audit_integrity.read_view(db.get_bind())     # until it has, a request reads as not known yet (removal.UNREAD)
     st = audit_integrity.state()
-    return {"requests": removal.listing(db, st), "delay_days": removal.listed_delay_days(st),
-            "levels": removal.in_force(db)}
+    return {"requests": compliance_retention.name_the_cases(db, current_user, removal.listing(db, st)),
+            "delay_days": removal.listed_delay_days(st), "levels": removal.in_force(db)}
 
 
 @router.post("/settings/value-removals/preview")

@@ -480,8 +480,10 @@ recorded under the case (`hold_blocked_delete`), and says why: to the vault's ow
 read the case it names the case, while another manager of the vault refused a retire is told only that a legal hold
 keeps it, and an administrator the case concerns is told only that a case keeps the account, not which case nor the
 date of its purge. When a case keeps the account (any of these, or the account of a case's auditor), the Users page
-offers to disable the account instead. A per-person erase
-waits while any confirmed hold stands or any case is open, and says which case it waits for. A hold nobody has
+offers to disable the account instead. A per-person erase, and a removal of earlier values, waits while any
+confirmed hold stands or any case is open. The Settings page says so, and which case it waits for, but not to an
+administrator whom one of those cases concerns: they read only that a hold stands or a case is open (0.41.0). The
+line about it in the container's log names no case either. A hold nobody has
 confirmed yet keeps what is deleted from its vaults, which counts toward the deployment's storage limit
 (`MAX_STORAGE_GB`, or the lower limit set on the
 Settings page), but holds no erase back: one person places it alone. One person can have at most five hold-only

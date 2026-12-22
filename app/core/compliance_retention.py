@@ -28,6 +28,7 @@ holds and cases (legal_holds.take_turn).
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -100,11 +101,44 @@ def _cases(numbers: list, unnumbered: int) -> str:
     return "cases " + ", ".join(shown[:-1]) + " and " + shown[-1]
 
 
-def _numbered(rows) -> tuple:
-    """(the case numbers, sorted, and how many cases have none) of distinct (case id, number) rows."""
+# What holds_back says of legal holds that stand and of cases that are open: for one case, and for more.
+_HOLDS = ("a legal hold stands", "legal holds stand")
+_OPEN = ("a compliance case is open", "compliance cases are open")
+
+
+def _held(db) -> list:
+    """(id, number) of each case with a confirmed legal hold that stands."""
+    from app.core.models import ComplianceCase, LegalHoldVault
+    return (db.query(LegalHoldVault.case_id, ComplianceCase.number)
+            .outerjoin(ComplianceCase, ComplianceCase.id == LegalHoldVault.case_id)
+            .filter(LegalHoldVault.released_at.is_(None), LegalHoldVault.lapsed_at.is_(None),
+                    LegalHoldVault.confirmed_at.isnot(None)).distinct().all())
+
+
+def _open(db) -> list:
+    """(id, number) of each open case. A hold-only case is open while its hold stands: once confirmed, that hold is
+    counted by _held."""
+    from app.core import case_rules
+    from app.core.models import ComplianceCase
+    return db.query(ComplianceCase.id, ComplianceCase.number).filter(
+        ComplianceCase.closed_at.is_(None), ComplianceCase.status != case_rules.HOLD_ONLY).all()
+
+
+def _said(what: tuple, rows) -> str:
+    return what[len({case_id for case_id, _number in rows}) > 1]
+
+
+def _named(what: tuple, rows) -> str:
+    """The same with the cases named: at most NAMED_CASES, then how many more. Without a number to name (a case not
+    yet approved has none), as _said has it."""
     numbers = sorted({n for _cid, n in rows if n})
     unnumbered = len({cid for cid, n in rows if not n})
-    return numbers, unnumbered
+    if not numbers:
+        return _said(what, rows)
+    one, cases = len(numbers) == 1 and not unnumbered, _cases(numbers, unnumbered)
+    if what is _HOLDS:
+        return f"the legal hold of {cases} stands" if one else f"the legal holds of {cases} stand"
+    return f"{cases} is open" if one else f"{cases} are open"
 
 
 def holds_back(db, now: datetime) -> Optional[str]:
@@ -121,37 +155,51 @@ def holds_back(db, now: datetime) -> Optional[str]:
     deployment would wait for it until it lapses. It keeps what is deleted from its vaults all the same
     (app/core/kept_tables.py), and from its confirmation on it holds back as any other.
 
-    The reason names the cases (at most NAMED_CASES, then how many more): an erase, a removal of earlier values and
-    the other paths that wait show it to the administrators, who see the cases, so they know which one to wait
-    for."""
-    from app.core import case_rules
+    The reason never names a case. It is stored on the erase or the removal that waits, and written to the log, where
+    an administrator whom the case concerns reads it too (cases.hidden_from). The pages' lists add the numbers for
+    those who may read them (name_the_cases)."""
     from app.core import legal_holds
-    from app.core.models import ComplianceCase, LegalHoldVault
     legal_holds.take_turn(db, shared=True)
     if legal_holds.turn_wanted(db):
         return "a legal hold or a compliance case is being asked for"
-    held = (db.query(LegalHoldVault.case_id, ComplianceCase.number)
-            .outerjoin(ComplianceCase, ComplianceCase.id == LegalHoldVault.case_id)
-            .filter(LegalHoldVault.released_at.is_(None), LegalHoldVault.lapsed_at.is_(None),
-                    LegalHoldVault.confirmed_at.isnot(None)).distinct().all())
+    held = _held(db)
     if held:
-        numbers, unnumbered = _numbered(held)
-        if not numbers:
-            return "a legal hold stands" if unnumbered == 1 else "legal holds stand"
-        if len(numbers) == 1 and not unnumbered:
-            return f"the legal hold of case {numbers[0]} stands"
-        return f"the legal holds of {_cases(numbers, unnumbered)} stand"
-    # A hold-only case is open while its hold stands: once confirmed, that hold is counted above.
-    open_cases = db.query(ComplianceCase.id, ComplianceCase.number).filter(
-        ComplianceCase.closed_at.is_(None), ComplianceCase.status != case_rules.HOLD_ONLY).all()
-    if open_cases:
-        numbers, unnumbered = _numbered(open_cases)
-        if not numbers:
-            return "a compliance case is open" if unnumbered == 1 else "compliance cases are open"
-        if len(numbers) == 1 and not unnumbered:
-            return f"case {numbers[0]} is open"
-        return f"{_cases(numbers, unnumbered)} are open"
-    return None
+        return _said(_HOLDS, held)
+    opened = _open(db)
+    return _said(_OPEN, opened) if opened else None
+
+
+# How the erases and the removals store a reason (audit_chain_erase, audit_value_removal), and the reasons that were
+# stored with the numbers in them.
+_STORED = "It waits: {}."
+_WITH_NUMBERS = ((re.compile(r"\bthe legal hold of case \S+ stands"), _HOLDS[0]),
+                 (re.compile(r"\bthe legal holds of cases .+ stand"), _HOLDS[1]),
+                 (re.compile(r"\bcase C-\S+ is open"), _OPEN[0]),
+                 (re.compile(r"\bcases C-.+ are open"), _OPEN[1]))
+
+
+def without_numbers(waiting: Optional[str]) -> Optional[str]:
+    """A stored reason without the case numbers it may hold: it was stored with them before, and stays as it is until
+    the job looks at that request again."""
+    for numbered, said in _WITH_NUMBERS:
+        waiting = numbered.sub(said, waiting) if waiting else waiting
+    return waiting
+
+
+def name_the_cases(db, reader, entries: list) -> list:
+    """The ``entries`` of a list of erases or removals, the reason of each that waits for holds or cases with their
+    numbers now. Only for a reader from whom none of those cases is hidden (cases.hidden_from); others read that a hold
+    stands or a case is open, not which. Nothing is looked up when none waits for that."""
+    for what, found in ((_HOLDS, _held), (_OPEN, _open)):
+        waiting = [e for e in entries if e.get("waiting") in [_STORED.format(said) for said in what]]
+        if not waiting:
+            continue
+        from app.core.cases import hidden_from
+        rows = found(db)
+        if rows and not {case_id for case_id, _number in rows} & set(hidden_from(db, reader).cases):
+            for entry in waiting:
+                entry["waiting"] = _STORED.format(_named(what, rows))
+    return entries
 
 
 retention.register_keep_as_is("audit_logs", case_rows_kept)

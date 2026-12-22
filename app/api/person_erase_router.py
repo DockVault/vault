@@ -28,6 +28,7 @@ from app.api.managed_settings_router import STEP_UP_ACTION, limit_statements
 from app.api.user_management_api import require_interactive_admin
 from app.core import audit_chain_policy_seals as chain_seals
 from app.core import audit_integrity
+from app.core import compliance_retention
 from app.core import fixed_step_up
 from app.core import person_erase as pe
 from app.core import run_admins
@@ -51,8 +52,8 @@ def list_erase_requests(current_user: User = Depends(require_interactive_admin),
     limit_statements(db)
     audit_integrity.read_view(db.get_bind())     # until it has, a request reads as not known yet (pe.UNREAD)
     st = audit_integrity.state()
-    return {"requests": pe.listing(db, st), "delay_days": pe.listed_delay_days(st),
-            "protected_minimum": pe.protected_minimum()}
+    return {"requests": compliance_retention.name_the_cases(db, current_user, pe.listing(db, st)),
+            "delay_days": pe.listed_delay_days(st), "protected_minimum": pe.protected_minimum()}
 
 
 @router.post("/settings/erase-requests/preview")

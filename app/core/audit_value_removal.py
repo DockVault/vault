@@ -364,7 +364,9 @@ def _iso(v) -> Optional[str]:
 
 def entry_of(row, view, extra_seal=None) -> dict:
     """A removal as the page lists it: its state from the chain (pending, running, completed, cancelled), with the
-    levels and the scope its request seal holds, and the row's copies beside them."""
+    levels and the scope its request seal holds, and the row's copies beside them. Never the number of a case it waits
+    for (compliance_retention.name_the_cases)."""
+    from app.core.compliance_retention import without_numbers
     seq = None
     if extra_seal is not None:
         seq = extra_seal.seq
@@ -405,7 +407,7 @@ def entry_of(row, view, extra_seal=None) -> dict:
         "decided_by": row.decided_by_name if row is not None else None,
         "decided_by_id": str(row.decided_by) if row is not None and row.decided_by else None,
         "decided_at": _iso(row.decided_at) if row is not None else None,
-        "waiting": row.waiting if row is not None and status in (PENDING, RUNNING) else None,
+        "waiting": without_numbers(row.waiting) if row is not None and status in (PENDING, RUNNING) else None,
         "counts": row.counts if row is not None else None,
         "cancellable": status == PENDING,
     }

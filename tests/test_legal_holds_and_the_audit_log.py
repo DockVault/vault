@@ -4,7 +4,8 @@ throwaway SQLite database with a chain of its own (tests/_removal_env.py) and th
 - The rule compliance access registers with person_erase.register_wait (compliance_retention.holds_back) says why
   everything waits while any confirmed legal hold stands or any case is open, and nothing once neither does (a
   hold-only case whose hold nobody has confirmed yet holds nothing back); it is registered wherever person_erase is
-  imported.
+  imported. It never names a case. The pages' lists name the cases that hold something back, to a reader from whom
+  none of them is hidden (compliance_retention.name_the_cases).
 - Each path waits under a standing hold, with nothing changed, and goes on once the hold is released and its case
   closed: an erase of rows and of an archived day, and of the other records (person_erase.STORES); the deletion of
   an ended erase's sealed name (a cancel, a veto by the database), which the erase job makes once nothing holds it;
@@ -190,7 +191,7 @@ def test_a_hold_nobody_confirmed_holds_nothing_back_until_it_is_confirmed(env):
             {LegalHoldVault.confirmed_at: env.clock(), LegalHoldVault.confirmed_by_username: "bob"},
             synchronize_session=False)
         db.commit()
-        assert cr.holds_back(db, env.clock()) == "the legal hold of case C-2026-0301 stands"
+        assert cr.holds_back(db, env.clock()) == "a legal hold stands"
         db.query(LegalHoldVault).update({LegalHoldVault.released_at: env.clock()}, synchronize_session=False)
         db.query(ComplianceCase).filter(ComplianceCase.id == case_id).update(
             {ComplianceCase.status: "closed", ComplianceCase.closed_at: env.clock()}, synchronize_session=False)
@@ -204,37 +205,101 @@ def test_a_hold_nobody_confirmed_holds_nothing_back_until_it_is_confirmed(env):
         assert cr.holds_back(db, env.clock()) == "a compliance case is open"
 
 
-def test_the_rule_names_the_cases_it_waits_for(env):
-    """What waits shows the reason to the administrators, who see the cases: it names the case of each hold that
-    stands, then of each open case, at most three and then how many more. A case not yet approved has no number."""
+@pytest.fixture
+def hidden_cases(monkeypatch):
+    """The ids of the cases hidden from the reader "olga" (cases.hidden_from has its own tests); from others none is."""
+    from app.core import cases
+    from app.core.case_rows import Hidden
+    ids = set()
+    monkeypatch.setattr(cases, "hidden_from",
+                        lambda db, reader: Hidden(cases=tuple(ids)) if reader == "olga" else Hidden())
+    return ids
+
+
+def _told(env, reader="ada"):
+    """(the reason as it is stored, as ``reader`` reads it in a list)."""
+    with env.session() as db:
+        stored = cr.holds_back(db, env.clock())
+        (entry,) = cr.name_the_cases(db, reader, [{"waiting": f"It waits: {stored}."}])
+    assert entry["waiting"].startswith("It waits: ") and entry["waiting"].endswith(".")
+    return stored, entry["waiting"][len("It waits: "):-1]
+
+
+def test_the_rule_names_no_case_and_a_list_names_them(env, hidden_cases):
+    """The reason is stored on what waits and written to the log, where an administrator a case concerns reads it too.
+    In a list it names the case of each hold that stands, or each open case, at most three and then how many more. A
+    case not yet approved has no number."""
     first = _held(env, "C-2026-0101")
-    with env.session() as db:
-        assert cr.holds_back(db, env.clock()) == "the legal hold of case C-2026-0101 stands"
+    assert _told(env) == ("a legal hold stands", "the legal hold of case C-2026-0101 stands")
     _held(env, "C-2026-0102")
-    with env.session() as db:
-        assert cr.holds_back(db, env.clock()) == "the legal holds of cases C-2026-0101 and C-2026-0102 stand"
+    assert _told(env) == ("legal holds stand", "the legal holds of cases C-2026-0101 and C-2026-0102 stand")
     _hold(env, first)                                           # a second vault of the same case: still one case
     _held(env, "C-2026-0103")
-    with env.session() as db:
-        assert cr.holds_back(db, env.clock()) == ("the legal holds of cases C-2026-0101, C-2026-0102 and "
-                                                  "C-2026-0103 stand")
+    assert _told(env)[1] == "the legal holds of cases C-2026-0101, C-2026-0102 and C-2026-0103 stand"
     _held(env, "C-2026-0104")
     _held(env)
+    assert _told(env) == ("legal holds stand",
+                          "the legal holds of cases C-2026-0101, C-2026-0102, C-2026-0103 and 2 more stand")
     with env.session() as db:
-        assert cr.holds_back(db, env.clock()) == ("the legal holds of cases C-2026-0101, C-2026-0102, "
-                                                  "C-2026-0103 and 2 more stand")
         db.query(LegalHoldVault).update({LegalHoldVault.released_at: env.clock()}, synchronize_session=False)
         db.commit()
     open_case = _case(env, number="C-2026-0201")
-    with env.session() as db:
-        assert cr.holds_back(db, env.clock()) == "case C-2026-0201 is open"
+    assert _told(env) == ("a compliance case is open", "case C-2026-0201 is open")
     _case(env)                                                  # requested, not approved yet
-    with env.session() as db:
-        assert cr.holds_back(db, env.clock()) == "cases C-2026-0201 and 1 more are open"
+    assert _told(env) == ("compliance cases are open", "cases C-2026-0201 and 1 more are open")
     _close(env, open_case, 1)
     _case(env)
+    assert _told(env) == ("compliance cases are open",) * 2
+
+
+def test_a_reader_one_of_them_is_hidden_from_reads_no_number(env, hidden_cases):
+    """Mutations: the numbers given to everybody; given when only some of the cases are hidden: caught."""
+    held, _other = _held(env, "C-2026-0101"), _held(env, "C-2026-0102")
+    hidden_cases.add(uuid.uuid4())                              # a case that holds nothing back here
+    assert _told(env, "olga")[1] == "the legal holds of cases C-2026-0101 and C-2026-0102 stand"
+    hidden_cases.add(held)
+    assert _told(env, "olga") == ("legal holds stand",) * 2
+    assert "C-2026-0101" in _told(env, "ada")[1]
     with env.session() as db:
-        assert cr.holds_back(db, env.clock()) == "compliance cases are open"
+        db.query(LegalHoldVault).update({LegalHoldVault.released_at: env.clock()}, synchronize_session=False)
+        db.commit()
+    hidden_cases.add(_case(env, number="C-2026-0201"))
+    assert _told(env, "olga") == ("a compliance case is open",) * 2
+
+
+def test_a_list_looks_nothing_up_unless_something_waits_for_a_hold_or_a_case(env, hidden_cases, monkeypatch):
+    _held(env, "C-2026-0101")
+    entries = [{"waiting": None}, {"waiting": "It waits while the hold switch is on."},
+               {"waiting": "It waits: a legal hold or a compliance case is being asked for."}]
+    monkeypatch.setattr(cr, "_held", None)
+    monkeypatch.setattr(cr, "_open", None)
+    assert cr.name_the_cases(None, "ada", [dict(e) for e in entries]) == entries
+
+
+def test_a_list_read_after_the_hold_was_released_says_what_was_stored(env, hidden_cases):
+    entry = {"waiting": "It waits: a legal hold stands."}
+    with env.session() as db:
+        assert cr.name_the_cases(db, "ada", [entry]) == [{"waiting": "It waits: a legal hold stands."}]
+
+
+@pytest.mark.parametrize("stored, said", [
+    ("the legal hold of case C-2026-0301 stands", "a legal hold stands"),
+    ("the legal holds of cases C-2026-0101 and C-2026-0102 stand", "legal holds stand"),
+    ("the legal holds of cases C-2026-0101, C-2026-0102, C-2026-0103 and 2 more stand", "legal holds stand"),
+    ("case C-2026-0201 is open", "a compliance case is open"),
+    ("cases C-2026-0201 and 1 more are open", "compliance cases are open"),
+    ("a legal hold stands", None), ("legal holds stand", None), ("a compliance case is open", None),
+    ("compliance cases are open", None), ("a legal hold or a compliance case is being asked for", None)])
+def test_a_reason_stored_with_a_number_is_read_without_it(stored, said):
+    """As a release before this one stored them, on a request that waits since."""
+    assert cr.without_numbers(f"It waits: {stored}.") == f"It waits: {said or stored}."
+
+
+def test_a_reason_that_is_about_something_else_is_read_as_it_is():
+    from app.core import audit_chain_erase, audit_value_removal
+    for text in (None, "", "It waits while the hold switch is on.", audit_chain_erase.KEPT_WAIT.format(n=3),
+                 audit_value_removal.KEPT_WAIT.format(n=3)):
+        assert cr.without_numbers(text) == text
 
 
 def test_the_rule_is_registered_wherever_the_erase_is_imported():
@@ -322,19 +387,40 @@ def test_an_open_case_holds_an_erase_back(env):
     assert until(env, lambda: env.request_row(asked["id"]).status == pe.COMPLETED)
 
 
-def test_an_erase_says_which_case_it_waits_for(env):
-    """The erase's waiting text names the case whose hold stands, then the case that is open, as each holds it."""
+def _waits(env, route, request_id, reader):
+    """What the list ``route`` answers ``reader`` with says ``request_id`` waits for."""
+    with env.session() as db:
+        entries = route(current_user=reader, db=db)["requests"]
+    return next(e["waiting"] for e in entries if e["id"] == str(request_id))
+
+
+def test_an_erase_says_which_case_it_waits_for_to_those_who_may_know(env, hidden_cases):
+    """The case whose hold stands, then the case that is open, as each holds it. A reader the case is hidden from reads
+    what it waits for, and not which case."""
     env.put(T0 - timedelta(hours=30), username="eve")
     env.run_until_sealed()
     held = _held(env, "C-2026-0301")
     open_case = _case(env, number="C-2026-0302")
     asked = env.ask("eve")
     env.passes(24 * 9)
-    assert env.request_row(asked["id"]).waiting == "It waits: the legal hold of case C-2026-0301 stands."
+    from app.api.person_erase_router import list_erase_requests as listed
+    hidden_cases.update((held, open_case))
+    assert env.request_row(asked["id"]).waiting == "It waits: a legal hold stands."
+    assert _waits(env, listed, asked["id"], "ada") == "It waits: the legal hold of case C-2026-0301 stands."
+    assert _waits(env, listed, asked["id"], "olga") == "It waits: a legal hold stands."
     _release(env, held)
     env.passes(2)
     row = env.request_row(asked["id"])
-    assert row.status == pe.PENDING and row.waiting == "It waits: case C-2026-0302 is open."
+    assert row.status == pe.PENDING and row.waiting == "It waits: a compliance case is open."
+    assert _waits(env, listed, asked["id"], "ada") == "It waits: case C-2026-0302 is open."
+    assert _waits(env, listed, asked["id"], "olga") == "It waits: a compliance case is open."
+    with env.session() as db:                                   # as a release before this one left it
+        db.query(EraseRequest).update({EraseRequest.waiting: "It waits: case C-2026-0302 is open."},
+                                      synchronize_session=False)
+        db.commit()
+    assert _waits(env, listed, asked["id"], "olga") == "It waits: a compliance case is open."
+    env.passes(1)
+    assert env.request_row(asked["id"]).waiting == "It waits: a compliance case is open."
     _close(env, open_case, FLOOR_DAYS + 1)
     assert until(env, lambda: env.request_row(asked["id"]).status == pe.COMPLETED)
 
@@ -533,6 +619,27 @@ def test_a_cancel_with_nothing_holding_deletes_the_sealed_name_at_once(env):
 
 
 # --------------------------------------------------------------------------- a removal of earlier values
+
+def test_a_removal_says_which_case_it_waits_for_to_those_who_may_know(env, hidden_cases):
+    """As an erase does, and one that waits since a release that stored the number is read without it."""
+    from app.api.value_removal_router import list_removals as listed
+    from app.core.models import AuditValueRemoval
+    env.put(T0 - timedelta(hours=30))
+    env.run_until_sealed()
+    hidden_cases.add(_held(env, "C-2026-0401"))
+    asked = env.ask_removal()
+    env.week()
+    env.passes(24)
+    assert env.removal_row(asked["id"]).waiting == "It waits: a legal hold stands."
+    assert _waits(env, listed, asked["id"], "ada") == "It waits: the legal hold of case C-2026-0401 stands."
+    assert _waits(env, listed, asked["id"], "olga") == "It waits: a legal hold stands."
+    with env.session() as db:
+        db.query(AuditValueRemoval).update(
+            {AuditValueRemoval.waiting: "It waits: the legal hold of case C-2026-0401 stands."},
+            synchronize_session=False)
+        db.commit()
+    assert _waits(env, listed, asked["id"], "olga") == "It waits: a legal hold stands."
+
 
 def test_a_removal_waits_while_a_hold_stands_over_rows_and_archived_days_and_runs_after(env):
     archived = env.put(_at(120, 3))
@@ -1124,7 +1231,8 @@ def test_the_check_takes_the_turn_before_it_reads_and_every_step_that_makes_a_ho
     from app.core import legal_holds
     check = inspect.getsource(cr.holds_back)
     assert check.count("legal_holds.take_turn(db, shared=True)") == 1
-    assert check.index("legal_holds.take_turn(db, shared=True)") < check.index("db.query(")
+    assert check.index("legal_holds.take_turn(db, shared=True)") < min(
+        check.index(read) for read in ("turn_wanted(db)", "_held(db)", "_open(db)")) and "db.query(" not in check
     place = inspect.getsource(legal_holds.place_hold_only)
     assert place.count("take_turn(db, shared=False)") == 1
     assert place.index("take_turn(db, shared=False)") < place.index("ComplianceCase(")
