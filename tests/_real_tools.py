@@ -80,11 +80,11 @@ def typed(line, answer, cwd, timeout=120):
 
 class CommandLines:
     """The command lines on this computer that hold one of ``words``, read over and over while the block runs, as any
-    user of it could: ``seen`` maps a word to the programs whose command line held it, and ``ran`` names every program
-    of curl's and wget's that was seen at all."""
+    user of it could: ``seen`` maps a word to the programs whose command line held it, and ``ran`` says which of curl
+    and wget were seen running in ``folder`` at all (others may run on the same computer)."""
 
-    def __init__(self, *words):
-        self.words = [w.encode() for w in words]
+    def __init__(self, folder, *words):
+        self.folder, self.words = os.path.realpath(folder), [w.encode() for w in words]
         self.seen, self.ran = {w: set() for w in words}, set()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._read, daemon=True)
@@ -96,14 +96,14 @@ class CommandLines:
                     continue
                 try:
                     line = (path / "cmdline").read_bytes()
-                except OSError:
+                    program = os.path.basename(line.split(b"\0")[0]).decode("utf-8", "replace")
+                    for word in self.words:
+                        if word in line:
+                            self.seen[word.decode()].add(program)
+                    if re.fullmatch("curl|wget", program) and os.readlink(path / "cwd") == self.folder:
+                        self.ran.add(program)
+                except OSError:             # it ended, or is another user's
                     continue
-                program = os.path.basename(line.split(b"\0")[0]).decode("utf-8", "replace")
-                if re.fullmatch("curl|wget", program):
-                    self.ran.add(program)
-                for word in self.words:
-                    if word in line:
-                        self.seen[word.decode()].add(program)
             time.sleep(0.01)
 
     def __enter__(self):

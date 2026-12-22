@@ -105,14 +105,14 @@ def test_text_is_sent_with_a_pipe_or_pasted(receive, tmp_path):
 def test_the_private_forms_keep_the_link_out_of_the_list_of_programs(receive, tmp_path):
     link = receive()
     (tmp_path / "report.pdf").write_bytes(os.urandom(300_000))
-    with CommandLines(link.token) as lines:
+    with CommandLines(tmp_path, link.token) as lines:
         assert RECEIPT.fullmatch(bash(f"curl -s --limit-rate 200k -F file=@report.pdf {link.url}", tmp_path).out)
     assert lines.seen[link.token] == {"curl"}, "the control: the ordinary command shows it"
     for line in (f'curl -s --limit-rate 200k -F file=@report.pdf -K- <<<"url={link.url}"',
                  f"cat report.pdf | curl -s --limit-rate 200k -F file=@- -K <(echo url={link.url})"):
-        with CommandLines(link.token) as lines:
+        with CommandLines(tmp_path, link.token) as lines:
             assert RECEIPT.fullmatch(bash(line, tmp_path).out), line
-        assert "curl" in lines.ran and lines.seen[link.token] == set(), line
+        assert lines.ran == {"curl"} and lines.seen[link.token] == set(), line
 
 
 def test_a_name_with_control_characters_reaches_neither_the_terminal_nor_the_vault(receive, tmp_path):
@@ -130,7 +130,7 @@ def test_the_password_is_typed_and_no_other_program_sees_it(receive, tmp_path):
         link = receive(**secret)
         word = secret.get("password") or secret["pin"]
         (tmp_path / "report.pdf").write_bytes(os.urandom(300_000))
-        with CommandLines(word, link.token) as lines:
+        with CommandLines(tmp_path, word, link.token) as lines:
             got = typed(f"curl -u link --limit-rate 200k -F file=@report.pdf {link.url}", word, tmp_path)
         assert got.code == 0 and "Received, 293.0 KB." in got.shown and word not in got.shown
         assert lines.seen[word] == set() and lines.seen[link.token] == lines.ran == {"curl"}

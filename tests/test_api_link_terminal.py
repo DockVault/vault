@@ -133,7 +133,7 @@ def test_the_password_is_typed_and_no_other_program_sees_it(share, tmp_path, lin
     link = share(content, **secret)
     word = secret.get("password") or secret["pin"]
     line = line.replace("URL", link["url"])
-    with CommandLines(word, link["token"]) as lines:
+    with CommandLines(tmp_path, word, link["token"]) as lines:
         got = typed(line, word, tmp_path)
     assert got.code == 0, got.shown
     assert (tmp_path / "report.pdf").read_bytes() == content
@@ -173,14 +173,14 @@ def test_the_private_forms_keep_the_link_out_of_the_list_of_programs(share, tmp_
     content = os.urandom(300_000)
     link = share(content, max_uses=10)
     url = link["url"]
-    with CommandLines(link["token"]) as lines:
+    with CommandLines(tmp_path, link["token"]) as lines:
         assert bash(f"curl --limit-rate 200k -fd get -o plain {url}", tmp_path).code == 0
     assert lines.seen[link["token"]] == {"curl"}, "the control: the ordinary command shows it"
     for number, line in enumerate((
             f'curl --limit-rate 200k -fd get -o private0 -K- <<<"url={url}"',
             f"curl --limit-rate 200k -fd get -o private1 -K <(echo url={url})",
             f'wget -t1 --limit-rate=200k --post-data=get -O private2 -i- <<<"{url}"')):
-        with CommandLines(link["token"]) as lines:
+        with CommandLines(tmp_path, link["token"]) as lines:
             assert bash(line, tmp_path).code == 0, line
         assert lines.ran == {line.split()[0]} and lines.seen[link["token"]] == set(), line
         assert (tmp_path / f"private{number}").read_bytes() == content
