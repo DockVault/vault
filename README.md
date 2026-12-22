@@ -431,12 +431,20 @@ removed and no second factor reset, for anyone. The person can, under Your accou
 (`python dockvault.py accounts`). It cannot see or change who has access to somebody else's vault or share, nor extend
 somebody else's link; it cannot add people to a department that opens a vault or a shared item to them; the lists of
 links and the Client tasks page do not show it what people wrote (a note's title, a link's label and message, a
-vault's name); and it is not shown people's full names and phone numbers. It still ends sessions, and switches off,
-locks, unlocks or deletes a person's account. It reads the settings that decide how people sign in and where the
-vault's mail goes, and changes none of them, because reset links and sign-in codes go through that mail: you set the
-mail server and password reset on the host (`mail-server` and `password-reset`, below). In 0.39.1 and 0.40.0 it could
-change them: if you ran one there, look once at `mail-server show` and `password-reset status`, and at the wording of
-the messages and the sign-in rules in Settings.
+vault's name); and it is not shown people's full names and phone numbers, nor what they named their devices. A note,
+a share or access to a vault of its own reaches only the people a person's would: its accepted contacts. It still
+ends sessions, and switches off, locks or unlocks a person's account. It deletes nobody who has a main vault, empty or
+not, because their files would go with the account: it can disable the account, which keeps them, and you can do
+either on the host (`suspend`, or `delete-person --with-data`, below).
+
+It reads the settings that decide how people sign in and where the vault's mail goes, and changes none of them,
+because reset links and sign-in codes go through that mail: you set the mail server, password reset and the main
+sign-in rules on the host (`mail-server`, `password-reset` and `settings`, below). Nor does it change the vault's name
+and the other words that stand in messages and on the sign-in page, change the leak detectors, or have less recorded
+than now; more it may. An administrator with an account of their own changes those in Settings. In 0.39.1 and
+0.40.0 it could change all of these: if you ran one there, look once at `mail-server show`, `password-reset status`
+and `settings show`, and in Settings at the wording of the messages, the vault's name, the leak detectors and the
+recording levels.
 
 **What can stand after it.** What it changes in people's accounts and in settings stays after it is gone. None of
 it lets the temporary administrator's own account back in, but a password it chose signs in until the person
@@ -452,6 +460,11 @@ changes it: an account it made, or a person's password it reset. Look for these 
 - the database decoy, if it rotated it. A value from before a rotation is still looked for in the 90 days after it,
   and the decoy is looked for at four values at most: after three rotations within 90 days, nobody can rotate it
   again until the oldest is past them;
+- limits it set: a person's storage, vaults and extras, and in Settings how large files may be, how much is kept and
+  for how long, how many requests the vault takes, and what people may share, find and do in chats. Any administrator
+  can change them again;
+- how the vault looks and is called, and what the leak detectors do. Any administrator can set them again;
+- notes it sent: each belongs to the person who received it, and stays with them;
 - step-up requirements it lowered, which apply at once. Any administrator can raise them again;
 - client tasks it started, or whose wait for the person's yes it ended: they run at the person's next sign-in. Any
   administrator can cancel those not finished, on the Client tasks page under Activity;
@@ -463,6 +476,11 @@ changes it: an account it made, or a person's password it reset. Look for these 
   methods), which apply at once. Switching people to sign in by email address tells people with no address nothing
   until they cannot sign in, and does not keep out later temporary administrators. Any administrator can change
   them back.
+
+A vault of its own goes with its account, with the access it gave to it and the files people put there. While a legal
+hold or a compliance case keeps the account, the vault stays too. Under the personal profile, passwords it reset,
+step-up requirements, the vault's name, the leak detectors and the last three of the list are not among them: there it
+changes none of these.
 
 **Limits to know.** Wrong passwords typed there for one account's name refuse that account to everyone who comes
 through the same gateway (every tunnel does) for the lockout duration; a wrong code locks nothing. A link that
@@ -574,7 +592,8 @@ user is told. Under `DEPLOYMENT_PROFILE=personal` an administrator's password an
 reset from the host, and a temporary administrator (`python dockvault.py admin account`) does the
 administration's work but cannot reset them either. Only the person, or another administrator with an account of
 their own, can. So keep recovery codes there, and have two administrators: with one, losing the password, or both
-the authenticator app and the recovery codes, can leave that account closed for good.
+the authenticator app and the recovery codes, can leave that account closed for good. The host does not help an
+administrator there who lost the authenticator app and the recovery codes.
 
 When a role must hold a passkey (Roles that must have a passkey, under Settings, Sign-in methods) and
 someone's browser cannot make one, `clear-passkey-requirement` lets that account sign in without it:
@@ -659,9 +678,10 @@ docker exec vault python -m app.core.host_operator limits --username ada
   them) the account gets those limits and extras of its own instead of the deployment's defaults, as
   `set-limits` and `set-entitlements` set them, from the moment it is made.
 - `lookup --invitation ID` says what became of an invitation and changes nothing: `waiting`, `accepted`, or
-  `ended` (it ran out, was cancelled, or there is none with that id). For an accepted one it gives the address
-  the account holds today and whether the vault has that address confirmed (`email_confirmed`), or no account
-  when it was deleted since. An accepted invitation made here is kept as long as the account it made.
+  `ended` (it ran out, was cancelled, or there is none with that id). What cannot be an id, a link's secret say,
+  is refused. For an accepted one it gives the address the account holds today and whether the vault has that
+  address confirmed (`email_confirmed`), or no account when it was deleted since. An accepted invitation made here
+  is kept as long as the account it made.
 - `revoke-invite` cancels an invitation that was not used yet: by its id (`--invitation`), by its address
   (`--email`: every one to that address still waiting, and it prints how many), or by its secret. Give the
   secret on standard input (`printf %s "$TOKEN" | docker exec -i vault python -m app.core.host_operator
@@ -730,9 +750,10 @@ docker exec vault python -m app.core.host_operator limits --username ada
 
 The account is named twice for each change, as above.
 
-The mail server and the self-service password reset can be set from the host too, on every deployment. With
-`DEPLOYMENT_PROFILE=personal` they are set here and nowhere else: a temporary administrator reads these settings there
-and changes none.
+The mail server, the self-service password reset and people's sign-in rules can be set from the host too, on every
+deployment. With `DEPLOYMENT_PROFILE=personal` and no administrator with an account of their own, this is the only
+place: a temporary administrator reads these settings there and changes none. An administrator with an account of their
+own changes them in Settings, as anywhere.
 
 ```bash
 docker exec -i vault python -m app.core.host_operator mail-server set < mail.json
@@ -740,6 +761,8 @@ docker exec vault python -m app.core.host_operator mail-server show
 docker exec vault python -m app.core.host_operator mail-server test --to ada@example.com
 docker exec vault python -m app.core.host_operator mail-server clear
 docker exec vault python -m app.core.host_operator password-reset on        # or off, or status
+docker exec vault python -m app.core.host_operator settings show
+docker exec -i vault python -m app.core.host_operator settings set < rules.json
 ```
 
 - `mail-server set` reads one JSON object from standard input, so the password is never in a command that others on the
@@ -753,14 +776,40 @@ docker exec vault python -m app.core.host_operator password-reset on        # or
   `host` and `from_address` are needed. `security` is `starttls` (port 587 unless you give another) or `tls` (port 465,
   the only port on which the vault speaks TLS from the start). Leave out `username` and `password` for a server that
   asks for none. `"allow_unverified_certificate": true` is for a mail server of your own whose certificate no authority
-  signed. What you set replaces the server before it whole, its password too. Delete the file afterwards.
+  signed. An address is one address, with no name and nothing else beside it. What you set replaces the server before it
+  whole, its password too, and the mail settings an early release kept elsewhere. Delete the file afterwards.
 - `mail-server show` prints the server without its password (`has_password` says whether there is one), every other
   sending profile and the messages that go through it instead (`others`, `sends`), and the address that links in emails
   are built on (`public_address`, the first of `ALLOWED_HOSTS`; without one no link is emailed).
-- `mail-server test` sends one short message and says `sent`, or why it could not.
+- `mail-server test` sends one short message and says `sent`, or why it could not, within 20 seconds.
 - `mail-server clear` removes the server and every other sending profile. The vault then sends no email.
 - `password-reset on` lets a person ask for a reset link by email on the sign-in page. It is refused while no mail
-  server is set. `status` says whether it is on, and whether a person who asks is sent a link now (`works`).
+  server is set, and when the server's stored password cannot be opened (after a restore under another
+  `ENCRYPTION_KEY`, say): then set the server again, with its password. `status` says whether it is on, whether a
+  person who asks is sent a link now (`works`), and what is wrong with the stored password when something is
+  (`problem`).
+- `settings show` prints people's sign-in rules as they are in force. `settings set` reads one JSON object from
+  standard input, with the ones to change and nothing else, and prints them all again with the names of what changed
+  (`changed`). What `show` prints under `settings` can be sent back with a value changed.
+
+  ```json
+  {"password_min_length": 12, "require_uppercase": true, "session_timeout": 60, "mfa_mode": "required",
+   "step_up_actions": {"vault.delete": {"require_password": true}}}
+  ```
+
+  - The password rules: `password_min_length`, `require_uppercase`, `require_lowercase`, `require_numbers` and
+    `require_special`.
+  - How long a sign-in lasts: `session_timeout`, in minutes, and `session_renewal_max_hours`, how long "Stay signed in"
+    can keep one going; 0 for the deployment's own.
+  - The second factor: `mfa_mode` (`optional` or `required`), `mfa_required_group_ids` and `mfa_required_user_ids` (the
+    departments and people it is required of when it is optional), `mfa_allowed_methods`, `mfa_email_code_ttl_minutes`,
+    and for SFTP `mfa_sftp_policy` (`allow` or `temp_credential_only`).
+  - The name people sign in with, `login_identifier` (`username`, `email` or `either`), and whether an account needs an
+    address, `email_requirement` (`required` or `optional`).
+  - Which steps ask for more, `step_up_actions`: by the action's name, `require_otp` and `require_password`.
+
+  What Settings refuses is refused here in the same words, and then nothing is changed. Any other setting is refused by
+  its name.
 
 The same plan is the person's own to read, in the web app's API: `GET /account/plan` answers the signed-in
 account what `limits` answers, and an administrator (with the permission to view users) reads anyone's at

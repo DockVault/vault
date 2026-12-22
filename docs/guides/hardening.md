@@ -163,6 +163,20 @@ newest.
   [Sign-in](#sign-in-passkeys-and-single-sign-on).
 - **Keep the images current** with `dockvault.py update`, and read the upgrade notes of each release.
 
+### When the vault answers everybody "Too many requests"
+
+The limits on how many requests the vault takes count everybody's, the administrators' too. What administrators save for
+them under Settings, Security always leaves room for a page, a sign-in with a second factor and a change in Settings,
+over a minute at most: at least 100 general requests, 10 sign-in requests, 20 file uploads started or finished, 600
+pieces of files, 60 downloads, 60 reads of open pages and 300 call messages. A smaller number or a longer time saved
+before 0.41.0 is not used: the deployment's own, from `.env`, is.
+
+`RATE_LIMIT_API_*` in `.env` has no such floor. If a value there shuts everybody out, change it and restart the vault.
+To set every saved limit aside at once, the ones on wrong passwords included, add `rate_limits` to
+`SETTINGS_LOCKED_KEYS` in `.env`, keeping what is there, and restart: the values of `.env` then count alone, and
+Settings shows them as set by the provider. Take it out again when you want administrators to set them. An account that
+wrong passwords locked is unlocked on the host (`python dockvault.py accounts`).
+
 ## Post-quantum HTTPS
 
 **What the vault does itself.** Where the vault serves HTTPS itself (`API_USE_HTTPS=true`, which
@@ -269,9 +283,10 @@ turned off, at either address: whoever knew the password alone could then set up
 authenticator app**, under the account, replaces it: it asks for the password and the factor in use, and the old app
 stays in use until a code of the new one is entered. The account's recovery codes stay good. Someone who has lost
 the app signs in with a recovery code and changes the app with another. Someone who has lost the codes too has
-another administrator reset the second factor, or resets it on the server (`python dockvault.py accounts`); nobody
-resets their own on the page. A passkey is not taken there, so an account whose only second factor is a passkey adds
-an authenticator app at the web address first. An account with no password of its own, or whose role must hold a
+another administrator reset the second factor, or resets it on the server (`python dockvault.py accounts`; not under
+the personal profile, where the host resets no administrator's: keep two administrators there, or the recovery
+codes); nobody resets their own on the page. A passkey is not taken there, so an account whose only second factor is
+a passkey adds an authenticator app at the web address first. An account with no password of its own, or whose role must hold a
 passkey and whose time to make it is over, is refused there too, until that is put right at the web address. When
 passkeys are turned off, an account that held only passkeys is left with no second factor until it sets one up.
 
@@ -303,21 +318,24 @@ sign-in details but its own (a reset link made or sent, a password, an address o
 factor): the person can, under Your account, and the server's operator can on the host. It cannot see or change who has
 access to somebody else's vault or share, extend somebody else's link, or add people to a department that opens a vault
 or a shared item to them. The lists of links and the Client tasks page do not show it what people wrote: a note's
-title, a link's label and message, a vault's name. It is not shown people's full names and phone numbers. Ending
-sessions, and switching off, locking, unlocking or deleting a person's account, stay open to it.
+title, a link's label and message, a vault's name. It is not shown people's full names and phone numbers, nor what they
+named their devices. Its own notes, shares and vaults reach only the people a person's would, its accepted contacts.
+Ending sessions, and switching off, locking or unlocking a person's account, stay open to it. It deletes nobody who has
+a main vault, empty or not: their files would go with the account.
 
 It reads the settings that decide how people sign in and where the vault's mail goes, and changes none of them: the mail
 server, the messages and their wording, password reset, the second factor, passkeys, the password rules, the sign-in
 limits. Whoever could change those could have a reset link for anybody sent to themselves, or take the second factor
-off everybody. Settings marks them Read only. The server's operator sets the mail server and password reset on the
-host (`mail-server` and `password-reset`, see the README). Each try is in Activity, as
-`run_administrator_refused`.
+off everybody. The same goes for the vault's name and the other words that stand in messages and on the sign-in page,
+for the leak detectors, and for recording less than now. Settings marks them Read only. The server's operator sets the
+mail server, password reset and the main sign-in rules on the host (`mail-server`, `password-reset` and `settings`, see
+the README). Each try is in Activity, as `run_administrator_refused`.
 
 **If you ran a temporary administrator on such a deployment with 0.39.1 or 0.40.0, look once.** There it could still
 change all of these, and what it changed stayed. Check the mail server and who sends what
-(`mail-server show`), password reset (`password-reset status`), the wording of the messages (Settings, Email) and the
-sign-in rules (Settings, Accounts & Access and Sign-in methods), and in Activity the changes made under a name that
-starts with `run-admin-`.
+(`mail-server show`), password reset (`password-reset status`), the wording of the messages (Settings, Email), the
+sign-in rules (`settings show` on the host, or Settings, Accounts & Access and Sign-in methods), the vault's name, the
+leak detectors and the recording levels, and in Activity the changes made under a name that starts with `run-admin-`.
 
 ### What can stand after it
 
@@ -337,6 +355,11 @@ reset. Look for these after each support session:
 - **The database decoy, if it rotated it:** a value from before a rotation is still looked for in the 90 days after
   it, and the decoy is looked for at four values at most, so after three rotations within 90 days nobody can rotate
   it again until the oldest is past them.
+- **Limits it set** apply at once: a person's storage, vaults and extras, and in Settings how large files may be, how
+  much is kept and for how long, how many requests the vault takes, and what people may share, find and do in chats.
+  Any administrator can change them again.
+- **How the vault looks and is called, and what the leak detectors do.** Any administrator can set them again.
+- **Notes it sent** belong to the people who received them, and stay with them.
 - **Step-up requirements it lowered** apply at once. Any administrator can raise them again.
 - **Client tasks it started, or whose wait for the person's yes it ended,** run at the person's next sign-in. Any
   administrator can cancel those not finished, on the Client tasks page under Activity.
@@ -348,6 +371,11 @@ reset. Look for these after each support session:
   Sign-in methods) apply at once. Switching people to sign in by email address tells people with no address
   nothing until they cannot sign in, and does not keep out later temporary administrators. Any administrator can
   change them back.
+
+A vault of its own goes with its account, with the access it gave to it and the files people put there. While a legal
+hold or a compliance case keeps the account, the vault stays too. Under the personal profile, passwords it reset,
+step-up requirements, the vault's name, the leak detectors and the last three of the list are not among them: there it
+changes none of these.
 
 ### Limits
 

@@ -1386,8 +1386,12 @@ Steps refused to a temporary administrator, and what is set from the host:
 - The audit log records each step a temporary administrator is refused under `DEPLOYMENT_PROFILE=personal`
   (`run_administrator_refused`): who asked, what kind of step, and the account it was for or the names of the settings
   it named, never a value sent. It is a security record and follows their retention.
-- A change of the mail server or of password reset made from the host is recorded as an administrator's is, under
-  `operator@host`. The password is stored encrypted, where it always was, and is in no record.
+- A change of the mail server, of password reset or of people's sign-in rules made from the host is recorded as an
+  administrator's is, under `operator@host`. The password is stored encrypted, where it always was, and is in no record.
+  A mail server set from the host takes the mail settings of the time before there were sending profiles out of the
+  general settings, their password among them.
+- The name a person gave a device stands in the record of its registration (`device_register`) as before. Under
+  `DEPLOYMENT_PROFILE=personal` a temporary administrator is not shown it, and finds nothing by it.
 - `email_template_updated` and `email_action_updated` name the fields that changed (`fields`), never a message's
   wording.
 
