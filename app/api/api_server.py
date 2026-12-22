@@ -16236,8 +16236,9 @@ def _ssh_key_response(key, owner) -> SSHKeyResponse:
     return out
 
 
-# Adding an SSH key to your own account asks for the password again, and any second factor the account has
-# enrolled (app/core/second_factor_actions.py, OWN_SSH_KEY_ADD). No toggle of the matrix changes it.
+# Adding an SSH key to your own account asks for the password again (a fresh sign-in at its provider, for an account
+# with no password it could type) and any second factor the account has enrolled, whatever session asks
+# (app/core/second_factor_actions.py, OWN_SSH_KEY_ADD). No toggle of the matrix changes it.
 from app.core.second_factor_actions import OWN_SSH_KEY_ADD as _OWN_SSH_KEY_ADD  # noqa: E402 - beside its guard
 _own_ssh_key_step_up = _fixed_step_up.guard(_OWN_SSH_KEY_ADD)
 

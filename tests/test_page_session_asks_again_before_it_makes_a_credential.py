@@ -48,7 +48,8 @@ pytestmark = pytest.mark.unit
 
 DEVICE = "account.device.register_from_page"
 CREDENTIAL = "account.temp_credential.create_from_page"
-every_action = pytest.mark.parametrize("action", [DEVICE, CREDENTIAL])
+SSH_KEY = "account.ssh_key.add"                    # asked of every session, the page's and a script's alike
+every_action = pytest.mark.parametrize("action", [DEVICE, CREDENTIAL, SSH_KEY])
 
 
 def _token():
@@ -365,6 +366,8 @@ def accounts(db, monkeypatch):  # noqa: F811 - the fixture imported above
 
 def _check(action, db, user, request):  # noqa: F811
     """The check the action's route makes."""
+    if action == SSH_KEY:
+        return api._own_ssh_key_step_up(db, user, request)
     guard = {DEVICE: api._page_device_step_up, CREDENTIAL: api._page_temp_credential_step_up}[action]
     return api._page_step_up(guard, db, user, request)
 

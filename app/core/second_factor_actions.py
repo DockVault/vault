@@ -126,8 +126,9 @@ FIXED_STEP_UP_ACTIONS: dict = {
     "admin.room.hand_over": ("Hand a secure room over", "compliance"),
     # Adding an SSH key to your own account (app/api/api_server.py, add_ssh_key): a key signs in to SFTP as the
     # account for as long as it is kept, through a change of password and a sign-out of every session, so the
-    # session that adds one gives the password again, plus any second factor the account has enrolled.
-    OWN_SSH_KEY_ADD: ("Add an SSH key to your account", "password_always"),
+    # session that adds one gives the password again, plus any second factor the account has enrolled. An account
+    # with no password it could type gives what it can, as for the two below.
+    OWN_SSH_KEY_ADD: ("Add an SSH key to your account", "password_where_possible"),
     # Registering a device (POST /devices) and creating a temporary credential (POST /auth/temp-credentials) from
     # the web app's page, whose session is in the browser's cookie (app/core/session_cookie.py). A device's secret
     # and a temporary credential sign in on their own, from anywhere, after the page has signed out. The cookie

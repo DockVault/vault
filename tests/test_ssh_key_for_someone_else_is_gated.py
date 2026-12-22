@@ -82,14 +82,15 @@ def test_your_own_key_needs_your_password_again_and_no_administrators_gate(monke
 
 
 def test_the_step_up_of_your_own_key_is_fixed_and_guarded():
-    """No toggle of the matrix switches it off: it is a fixed step-up, asking for the password every time
-    and any second factor the account has enrolled, and a route guards it (the boot contract's check)."""
+    """No toggle of the matrix switches it off: it is a fixed step-up, asking every time for the password (or what
+    an account with none can give) and any second factor the account has enrolled, and a route guards it (the boot
+    contract's check)."""
     from app.core import fixed_step_up
     from app.core import second_factor_actions as acts
     from app.core import second_factor_policy as pol
 
     assert acts.OWN_SSH_KEY_ADD == "account.ssh_key.add"
-    assert acts.fixed_policy(acts.OWN_SSH_KEY_ADD) == pol.POLICY_PASSWORD_ALWAYS
+    assert acts.fixed_policy(acts.OWN_SSH_KEY_ADD) == pol.POLICY_PASSWORD_WHERE_POSSIBLE
     assert acts.OWN_SSH_KEY_ADD not in acts.ACTION_KEYS
     assert acts.OWN_SSH_KEY_ADD in fixed_step_up.GUARDED
     assert api._own_ssh_key_step_up.action == acts.OWN_SSH_KEY_ADD
