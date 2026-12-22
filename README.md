@@ -1290,6 +1290,13 @@ one.
   email needs an address the provider verified and that the vault itself confirmed for the account (an
   administrator or an invitation set it, or the person typed the code sent there). An account from before 0.36.0
   counts as confirmed only when it was made from an invitation that carried the address it still holds.
+- **Full name and phone number** (from 0.41.0). A provider can fill these two optional fields of an account, by two
+  switches of its own: **Take full name**, on, and **Take phone number**, off. The vault reads the standard's claims
+  `name` and `phone_number` from the ID token, or the claim names you give on its **Connection** page. While the number
+  is taken, the sign-in also asks for the scope `phone`: allow it at the provider first, since some refuse a whole
+  sign-in for a scope they do not know. The provider fills an empty field and renews its own value at each sign-in. It
+  never changes what a person or an administrator wrote or removed. A phone number is only shown, never used to sign
+  in, to recover an account or to send anything.
 - **People who leave** (all on by default). A provider's back-channel logout ends the sessions it names. When the
   provider refuses a person it knows, their access here ends. After 30 days without a sign-in through the
   provider, the person's SSH keys, temporary credentials and devices pause, and their password, a passkey by itself

@@ -197,6 +197,10 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   during an incident gives nobody a password back: the accounts it held stay held.
 - **Count a provider's second factor only on purpose** (off by default), and only with the `amr` or `acr` values
   you list. The Second factor page shows what the last test sign-in carried.
+- **Take phone numbers only if you want them in the vault** (**Take phone number**, off by default). Administrators
+  see every number, and other people see it on the card with a person's details only while Settings, Accounts &
+  Access, **What people see about each other** shows it (off by default too). The vault never treats a number, or the
+  provider's word that it was verified, as proof of who somebody is.
 - **Administrators keep their password.** No administrator, and no holder of an auditor right in force (not one
   that is proposed or suspended), is held to a provider. When a provider cannot be reached, an administrator signs
   in with the password (and the second factor), and can turn the provider off.
