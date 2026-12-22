@@ -263,6 +263,23 @@ out({ both, told, now: window.dockvaultSocketState, old: old.readyState, next: n
     assert out == {"both": [1, 1], "told": ["before", "after"], "now": "open", "old": 3, "next": 1, "fetch": [0]}
 
 
+def test_the_question_ends_with_its_line_and_leaves_the_try_that_follows_alone():
+    """Asked whether it lives, the line closes: its question would otherwise end 15 seconds later on the try that
+    follows, whose handshake may still be under way on a slow network."""
+    out = _node("""
+steady();
+hidden(); shown();
+const asked_ = waits();
+closed(current(), 1006);
+const left = waits();
+fire(Math.max(...left));                 // the next try
+const next = current(), before = sockets.length;
+waiting().forEach((t) => { t.live = false; t.fn(); });
+out({ asked: asked_, left: left.length, more: sockets.length - before, next: next.readyState });
+""")
+    assert out == {"asked": [15000], "left": 1, "more": 0, "next": 0}
+
+
 def test_the_server_closing_the_old_line_leaves_the_new_one_on_its_way():
     out = _node(LATE + """
 next.readyState = FakeSocket.OPEN;

@@ -6,7 +6,7 @@ The socket is opened at sign-in and auto-reconnects on close or error. It has se
 Without coalescing, each could schedule its own retry, so repeated failures fan out into a burst of
 connection attempts; at most ONE reconnect timer may ever be pending. Its wait is a random back-off
 (appSocketRetryDelay, tests/test_app_socket_retry.py), so the tests know the reconnect timer by what it
-does when it fires (connectAppSocket) and not by its delay.
+does when it fires (tryAppSocket) and not by its delay.
 
 Until 0.33.0 the socket also fed the Live Monitor page, and the Settings -> Audit Log tab read the log
 for itself; the Activity page replaced both.
@@ -40,7 +40,7 @@ def test_reconnect_timer_does_not_stack(page: Page, admin_creds):
             const active = new Set();
             window.setTimeout = function (fn, ms, ...a) {
                 const id = realSet(function () { active.delete(id); return fn.apply(this, a); }, ms, ...a);
-                if (typeof fn === 'function' && String(fn).includes('connectAppSocket()')) active.add(id);
+                if (typeof fn === 'function' && String(fn).includes('tryAppSocket()')) active.add(id);
                 return id;
             };
             window.clearTimeout = function (id) { active.delete(id); return realClear(id); };
@@ -71,7 +71,7 @@ def test_stale_socket_close_does_not_rearm_reconnect(page: Page, admin_creds):
             const active = new Set();
             window.setTimeout = function (fn, ms, ...a) {
                 const id = realSet(function () { active.delete(id); return fn.apply(this, a); }, ms, ...a);
-                if (typeof fn === 'function' && String(fn).includes('connectAppSocket()')) active.add(id);
+                if (typeof fn === 'function' && String(fn).includes('tryAppSocket()')) active.add(id);
                 return id;
             };
             window.clearTimeout = function (id) { active.delete(id); return realClear(id); };

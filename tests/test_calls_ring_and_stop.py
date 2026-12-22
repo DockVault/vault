@@ -63,14 +63,16 @@ function element(tag) {
 
 function tab(name, vault, { slow = null } = {}) {
     const heard = {};
-    const t = { name, asked: [], rings: [], calls: [], closed: [], nobody: [], said: [], broken: null };
+    const t = { name, asked: [], rings: [], calls: [], closed: [], nobody: [], said: [], broken: null,
+        rungOut: [] };
     const body = element('body');
     const byId = (node, id) => (node.id === id ? node : node.children.reduce((f, c) => f || byId(c, id), null));
     const listen = (type, fn) => { (heard[type] = heard[type] || []).push(fn); };
     const ctx = {
         console, Promise, Math, JSON, Map, Set, Object, Array, Number, String, Error, Date, URL, isFinite,
-        // The card's own end after the time a call can ring is not waited for here.
-        setTimeout: (fn, ms) => (ms > 5000 ? 0 : setTimeout(fn, Math.min(ms || 0, 5))), clearTimeout,
+        // The card's own end after the time a call can ring comes when a test says so (rungOut).
+        setTimeout: (fn, ms) => (ms > 5000 ? t.rungOut.push(fn) && 0 : setTimeout(fn, Math.min(ms || 0, 5))),
+        clearTimeout,
         setInterval: () => 0, clearInterval() {}, requestAnimationFrame: (fn) => setImmediate(fn),
         performance: { now: () => 0 }, crypto: globalThis.crypto, BroadcastChannel: Channel,
         MutationObserver: class { observe() {} disconnect() {} },
@@ -394,6 +396,19 @@ await settle();
 out({ a: a.nobody.length, b: b.nobody.length });
 """ % (RINGING, event))
     assert out == {"a": told, "b": told}
+
+
+def test_a_call_that_rang_its_time_out_here_says_it_also_when_the_vaults_word_never_came():
+    out = _node("""
+const a = tab('a', { live: [%s] });
+a.on('dockvault:signed-in');
+await settle();
+const rings = [a.cards(), a.nobody.length];
+a.rungOut.forEach((end) => end());
+await settle();
+out({ rings, after: [a.cards(), a.nobody.length] });
+""" % RINGING)
+    assert out == {"rings": [["c1"], 0], "after": [[], 1]}
 
 
 def test_the_line_a_missed_call_leaves_can_say_it_before_the_calls_end_does():
