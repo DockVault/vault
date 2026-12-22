@@ -111,8 +111,11 @@ def test_a_temporary_credentials_sign_in_answer_leaves_them_out_too(db):
     body = json.loads(api._login_answer(script, "t", ada, is_temporary=True).body)
     assert body["access_token"] == "t" and body["is_temporary"] is True and body["user"]["username"] == "ada"
     assert not set(api.OWNER_NUMBERS) & set(body["user"])
-    own = api._login_answer(script, "t", ada)
+    own = json.loads(api._login_answer(script, "t", ada).body)
     assert own["access_token"] == "t" and own["user"]["vault_limit"] == 2, "the owner's own sign-in answers as before"
+    # A sign-in does not read the full name and the phone number: absent, since null would say there are none.
+    assert set(api.OWNER_DETAILS) == {"full_name", "full_name_from", "phone", "phone_from"}
+    assert not set(api.OWNER_DETAILS) & (set(own["user"]) | set(body["user"]))
     assert "_login_answer(request, outcome.access_token, user, is_temporary=outcome.is_temporary" in inspect.getsource(
         api.login)
 

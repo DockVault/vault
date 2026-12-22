@@ -1212,18 +1212,17 @@ class LoginResponse(BaseModel):
 
 def _login_answer(request, access_token: str, user, is_temporary: bool = False, is_scoped_temp: bool = False):
     """A sign-in's answer, LoginResponse: for the web app's page the session in its cookie and the marker in the
-    body, for any other client the token in the body (session_cookie.session_answer). A temporary credential's
-    sign-in leaves its owner's limits and extras out of the account it answers (OWNER_NUMBERS absent, not null):
-    its answer is sent as it is, never through the route's response model, which would put them back as null."""
+    body, for any other client the token in the body (session_cookie.session_answer). The account in it goes without
+    its full name and phone number (OWNER_DETAILS: they are not read here, and null would say there are none; GET
+    /users/me has them), and a temporary credential's without its owner's limits and extras (OWNER_NUMBERS). Absent,
+    not null: the answer is sent as it is, never through the route's response model, which would put them back."""
     body = LoginResponse(access_token=access_token, user=UserResponse.model_validate(user),
                          is_temporary=is_temporary, is_scoped_temp=is_scoped_temp).model_dump(
         mode="json", by_alias=True, exclude={"access_token", "token_type"})
-    if is_temporary:
-        body["user"] = {k: v for k, v in body["user"].items() if k not in OWNER_NUMBERS}
+    left_out = OWNER_DETAILS | OWNER_NUMBERS if is_temporary else OWNER_DETAILS
+    body["user"] = {k: v for k, v in body["user"].items() if k not in left_out}
     answer = session_answer(request, body, access_token)
-    if is_temporary and isinstance(answer, dict):
-        return JSONResponse(content=answer)
-    return answer
+    return JSONResponse(content=answer) if isinstance(answer, dict) else answer
 
 
 # --- Name-field input hygiene (defence in depth) ---------------------------
