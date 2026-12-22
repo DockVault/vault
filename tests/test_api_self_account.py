@@ -1,4 +1,5 @@
 """Self-service account management via PATCH /users/me (usable by non-admins, blocked for temp creds)."""
+from conftest import personal
 
 
 def _client_for(admin, username, password):
@@ -31,6 +32,10 @@ def test_self_email_change_requires_current_password(admin):
         c = _client_for(admin, u["_username"], u["_password"])
         assert c.patch("/users/me", json={"email": "new@example.com"}).status_code == 400  # no current pw
         ok = c.patch("/users/me", json={"current_password": u["_password"], "email": "new@example.com"})
+        if personal():       # the profile asks for a code sent to the new address as well
+            assert ok.status_code == 400 and "requires verification" in ok.json()["detail"], ok.text
+            assert c.get("/users/me").json()["email"] != "new@example.com"
+            return
         assert ok.status_code == 200, ok.text
         assert ok.json()["email"] == "new@example.com"
         # a clash with another account's email is a clean 400, not a 500
