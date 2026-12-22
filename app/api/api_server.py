@@ -3134,9 +3134,17 @@ async def recent_audit_events(
     from app.services import activity_archive
     response.headers.update(activity_archive.headers_for(db=db))
     limit = max(1, min(limit, 50))
+    from app.core.cases import hidden_from
+    from app.services.activity_events import HIDDEN_LABEL
     rows = db.query(AuditLog).order_by(AuditLog.timestamp.desc()).limit(limit).all()
+    hidden = hidden_from(db, current_user) if any(r.case_id is not None for r in rows) else ()
     out = []
     for r in rows:
+        if r.case_id in hidden:             # a case this administrator may not see: that it was, and when
+            out.append({'action': None, 'username': None, 'user_id': None, 'description': HIDDEN_LABEL,
+                        'level': 'info', 'timestamp': r.timestamp.isoformat() if r.timestamp else None,
+                        'details': None, 'withheld': True})
+            continue
         level = 'success' if r.status == 'success' else ('error' if r.status in ('error', 'failure') else 'info')
         out.append({
             'action': r.action,
@@ -3232,13 +3240,18 @@ async def search_audit_log(
     response.headers.update(activity_archive.headers_for(audit_range.lower_bound(from_date),
                                                          audit_range.upper_bound(to_date), db=db))
     limit = max(1, min(limit, 2000))
-    rows = (
-        _build_audit_query(db, user_id, action, from_date, to_date)
-        .order_by(AuditLog.timestamp.desc())
-        .limit(limit)
-        .all()
-    )
-    return [_audit_row_to_dict(r) for r in rows]
+    q = _build_audit_query(db, user_id, action, from_date, to_date)
+    # A case this administrator may not see: its rows say that there was a compliance event, and when, and no filter
+    # reads more of them (activity_events.hidden_view).
+    from app.core.cases import hidden_from
+    from app.services.activity_events import HIDDEN_LABEL, shown_rows
+    hidden = hidden_from(db, current_user)
+    if hidden and (user_id or action):
+        q = q.filter(shown_rows(AuditLog, hidden))
+    rows = q.order_by(AuditLog.timestamp.desc()).limit(limit).all()
+    return [_audit_row_to_dict(r) if r.case_id not in hidden else
+            {**dict.fromkeys(_audit_row_to_dict(r)), "action": HIDDEN_LABEL,
+             "timestamp": r.timestamp.isoformat() if r.timestamp else None} for r in rows]
 
 
 from app.api.activity_viewer import require_activity_viewer  # noqa: E402
@@ -3352,7 +3365,8 @@ def activity_events(
                                         username=user, user_exact=(user_match == "exact"), no_account=no_account,
                                         ip=ip, text=q, temp_credential_id=temp_credential_id,
                                         temp_credential=temp_credential, vault_id=vault_id, ids=wanted_ids,
-                                        start=start, end=end, **_case_filters(selection)),
+                                        start=start, end=end, **_case_filters(selection),
+                                        **_hidden_cases(db, current_user)),
                 selection)
             if src.note is not None:
                 out["archive"] = src.note
@@ -3440,7 +3454,7 @@ def _activity_events_page(rdb, AuditLog, request, current_user, db, wanted_ids, 
     show_unlocked(events, unlocked)
     temp_credential_names(db, events)
     _case_names(db, selection, current_user, events, rows)
-    out["events"] = events
+    out["events"] = ev.withhold(db, current_user, rows, events)
     # The recording levels in force, so the page can mark a row recorded under other ones.
     from app.core import audit_privacy
     try:
@@ -3480,7 +3494,8 @@ def activity_event(event_id: str,
         wanted = uuid.UUID(event_id)
     except ValueError:
         raise missing
-    row = ev.build_events_query(db.query(AuditLog), AuditLog, **_case_filters(selection)).filter(
+    wanted_filters = {**_case_filters(selection), **_hidden_cases(db, current_user)}
+    row = ev.build_events_query(db.query(AuditLog), AuditLog, **wanted_filters).filter(
         AuditLog.id == wanted).first()
     if row is not None:
         return _activity_event_view(db, current_user, request, selection, row)
@@ -3490,7 +3505,7 @@ def activity_event(event_id: str,
         raise missing
     try:
         with archive.archived_event(db, wanted, hour, lambda session, e: ev.build_events_query(
-                session.query(e), e, **_case_filters(selection))) as row:
+                session.query(e), e, **wanted_filters)) as row:
             if row is None:
                 raise missing
             # Read while the search is open: its rows end with its transaction.
@@ -3516,7 +3531,7 @@ def _activity_event_view(db, current_user, request, selection, row) -> dict:
     show_unlocked([event], unlocked)
     temp_credential_names(db, [event])
     _case_names(db, selection, current_user, [event], [row])
-    return event
+    return ev.withhold(db, current_user, [row], [event])[0]
 
 
 def _activity_case(db, viewer, case, request):
@@ -3531,6 +3546,14 @@ def _activity_case(db, viewer, case, request):
 
 def _case_filters(selection) -> dict:
     return {} if selection is None else {"case_id": selection.case.id, "case_vaults": selection.vault_ids}
+
+
+def _hidden_cases(db, viewer) -> dict:
+    """The Events filter that keeps ``viewer``'s filters from reading rows of a case they may not see, though an
+    administrator (cases.hidden_from): empty for nearly everybody."""
+    from app.core.cases import hidden_from
+    hidden = hidden_from(db, viewer)
+    return {"hidden_cases": hidden} if hidden else {}
 
 
 def _case_names(db, selection, viewer, events, rows) -> None:
@@ -3785,7 +3808,7 @@ def activity_summary(
                    username=user, user_exact=(user_match == "exact"), no_account=no_account, ip=ip, text=q,
                    temp_credential_id=temp_credential_id, temp_credential=temp_credential, vault_id=vault_id,
                    start=audit_range.lower_bound(from_date), end=audit_range.upper_bound(to_date),
-                   **_case_filters(_activity_case(db, current_user, case, None)))
+                   **_case_filters(_activity_case(db, current_user, case, None)), **_hidden_cases(db, current_user))
     win = since = until = None
     if range_ in summary.RANGES:
         win = summary.window(range_, now, tz_offset, zone)
@@ -3938,7 +3961,7 @@ def activity_export(
         statuses=status, actions=action, username=user, user_exact=(user_match == "exact"),
         no_account=no_account, ip=ip, text=q, temp_credential_id=temp_credential_id,
         temp_credential=temp_credential, vault_id=vault_id, start=audit_range.lower_bound(from_date),
-        **_case_filters(_activity_case(db, current_user, case, None)))
+        **_case_filters(_activity_case(db, current_user, case, None)), **_hidden_cases(db, current_user))
     # The archive search, when the range needs one, stays open until the export has streamed; its batches and
     # its close take turns (activity_archive.Held).
     stack = contextlib.ExitStack()
@@ -3996,7 +4019,7 @@ def activity_export(
         for view, recorded in zip(views, recorded_names_for(s, viewer, got, unlocked) if viewer
                                   else [None] * len(views)):
             view["recorded_names"] = recorded
-        return views
+        return ev.withhold(s, viewer, got, views, known=filters.get("hidden_cases", ()))
 
     def from_search(after):
         got = ev.export_page(src.db.query(src.entity), src.entity, filters, after).all()

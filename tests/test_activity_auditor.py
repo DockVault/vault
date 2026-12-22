@@ -420,10 +420,10 @@ def test_the_routes_select_the_case_and_record_before_sending(monkeypatch):
     assert events.count("selection)") == 2 and "_activity_events_page(" in events
     page = inspect.getsource(api._activity_events_page)
     names_at = page.index("_case_names(db, selection, current_user, events, rows)")
-    assert names_at < page.index('out["events"] = events')
+    assert names_at < page.index('out["events"] = ev.withhold(db, current_user, rows, events)')
     # One event, from audit_logs or the archive, under the case's filters either way, shown by one helper.
     one = inspect.getsource(api.activity_event)
-    assert one.count("**_case_filters(selection)") == 2
+    assert one.count("**_case_filters(selection)") == 1 and one.count("**wanted_filters") == 2
     assert one.count("_activity_event_view(db, current_user, request, selection, row)") == 2
     view = inspect.getsource(api._activity_event_view)
     assert "_case_names(db, selection, current_user, [event], [row])" in view

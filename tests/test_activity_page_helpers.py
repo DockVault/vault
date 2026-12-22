@@ -770,3 +770,44 @@ rereadForBand();
 console.log(JSON.stringify({ moved, movedNow, asked, waiting: S.bandReread }));
 """)
     assert out == {"moved": False, "movedNow": True, "asked": [], "waiting": False}
+
+
+# ---- an event of a compliance case the server withholds from this viewer ----------------------------
+
+WITHHELD = """
+class Node { constructor(tag, cls, text) { this.tag = tag; this.cls = cls || ''; this.text = text == null ? '' : String(text);
+                                           this.kids = []; this.dataset = {}; this.classList = { add() {} }; }
+    set textContent(v) { this.text = v; } get textContent() { return this.text + this.kids.map((k) => k.textContent).join(' '); }
+    appendChild(k) { this.kids.push(k); return k; } append(...k) { this.kids.push(...k); } }
+const el = (tag, cls, text) => new Node(tag, cls, text);
+const document = { createDocumentFragment: () => new Node('#fragment') };
+const section = (title) => { const sec = el('section'), dl = el('dl'); sec.append(el('h4', '', title), dl); return { sec, dl }; };
+const field = (dl, name, value) => dl.append(el('dt', '', name), value instanceof Node ? value : el('dd', '', value));
+const toDate = (t) => (t ? new Date(t) : null), timeText = () => '10:00:00', utcText = (t) => t, fullWhen = () => 'today';
+const isBad = () => false, auditStatusBadge = () => 'secondary', statusLabel = (s) => String(s);
+const channelLabel = (c) => String(c), midEllipsis = (t) => t, namesText = () => '', recordedUnder = () => null;
+const button = (cls) => el('button', cls), window = {};
+const withheld = { id: 'e1', timestamp: '2026-12-22T10:00:00+00:00', label: 'Compliance event', category: 'compliance',
+                   severity: 'info', username: null, status: null, channel: null, ip_address: null, details: null,
+                   action: null, names: {}, withheld: true };
+"""
+
+
+def test_a_withheld_event_is_drawn_with_its_label_and_its_time_and_nothing_made_up():
+    """The server says that there was a compliance event and when. The row and the detail add no "Unknown", no "no
+    account" and no status, which would read as facts about the event."""
+    code = (_line("const NOT_SHOWN =") + "".join(_fn(n) for n in (
+        "whoText", "statusNode", "ruleClass", "tableRow", "cardRow", "titleWithBadge", "whenSection", "detailBody")))
+    out = _node(WITHHELD + code + """
+const cells = tableRow(withheld).kids.map((k) => k.textContent.trim());
+console.log(JSON.stringify({ cells, who: whoText(withheld), card: cardRow(withheld).textContent.replace(/\\s+/g, ' '),
+    title: titleWithBadge('h3', 'x', withheld).textContent.trim(),
+    detail: detailBody(withheld).textContent.replace(/\\s+/g, ' ').trim() }));
+""")
+    assert out["cells"] == ["10:00:00", "Compliance event", "\u2014", "\u2014", "", ""]
+    assert out["who"] == {"text": "\u2014", "quiet": True, "title": "Not shown to you"}
+    assert out["title"] == "Compliance event"
+    assert "Compliance event" in out["card"] and "Not shown to you" in out["card"]
+    assert out["detail"].startswith("The details of this event are not shown to you. When")
+    for word in ("Unknown", "account", "Stored", "Status", "Who", "undefined", "null"):
+        assert word not in out["detail"] and word not in out["card"], word

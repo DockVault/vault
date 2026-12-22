@@ -5227,7 +5227,7 @@ async function loadRecentEvents() {
             head.appendChild(icon);
             const who = _el('span', 'event-user');
             if (event.username) who.appendChild(People.chip({ id: event.user_id, username: event.username }, { small: true }));
-            else who.textContent = 'System';
+            else who.textContent = event.withheld ? '' : 'System';      // a compliance event not shown to this person
             head.appendChild(who);
             head.appendChild(_el('span', 'event-action', event.description || event.action || ''));
             const when = _el('span', 'event-time');

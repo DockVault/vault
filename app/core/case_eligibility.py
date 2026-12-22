@@ -74,6 +74,29 @@ def concerned(db, case) -> list:
     return list(dict.fromkeys(people + owners))
 
 
+def concerning(db, person_id) -> set:
+    """The ids of the cases that concern ``person_id``: concerned() asked the other way round, in a fixed number of
+    queries however many cases there are. The two are kept in step by a test (tests/test_activity_hidden_cases.py)."""
+    from sqlalchemy import and_, or_, select
+    from app.core import case_rules as rules
+    from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseRoom, ComplianceCaseScope,
+                                 ComplianceCaseVault, RoomMember, Vault)
+    from app.core.rooms import ADMIN
+    if person_id is None or db.query(ComplianceCase.id).first() is None:
+        return set()
+    my_rooms = select(RoomMember.room_id).where(RoomMember.user_id == person_id, RoomMember.room_role == ADMIN)
+    vault, scope = ComplianceCaseVault, ComplianceCaseScope
+    found = (
+        db.query(ComplianceCasePerson.case_id).filter(ComplianceCasePerson.user_id == person_id),
+        db.query(vault.case_id).join(Vault, Vault.id == vault.vault_id).filter(
+            or_(Vault.owner_id == person_id, and_(Vault.owner_id.is_(None), Vault.room_id.in_(my_rooms)))),
+        db.query(scope.case_id).filter(or_(
+            and_(scope.kind == rules.PERSON_CHATS, scope.target_id == person_id),
+            and_(scope.kind == rules.ROOM_CHATS, scope.target_id.in_(my_rooms)))),
+        db.query(ComplianceCaseRoom.case_id).filter(ComplianceCaseRoom.room_id.in_(my_rooms)))
+    return {row[0] for rows in found for row in rows}
+
+
 def approver_refusal(db, case, approver, now: Optional[datetime] = None) -> Optional[str]:
     """Why ``approver`` (an account) may not approve ``case`` or confirm its hold, or None when they may."""
     from app.core import admin_grants, password_origin

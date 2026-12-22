@@ -20,7 +20,7 @@ from app.core import audit_integrity as ai  # noqa: E402
 from app.core import retention  # noqa: E402
 from app.core import setting_changes as sc  # noqa: E402
 from app.core import settings_registry as reg  # noqa: E402
-from app.core.models import (AuditArchiveBlock, AuditLog, AuditSeal, ManagedSetting,  # noqa: E402
+from app.core.models import (AuditArchiveBlock, AuditLog, AuditSeal, ComplianceCase, ManagedSetting,  # noqa: E402
                              ManagedSettingChange, SystemSetting, User)
 
 KEY_TEXT = "c" * 64
@@ -100,8 +100,9 @@ class Env:
         monkeypatch.setattr(sc, "announce", lambda *a, **k: None)
         self.engine = sa.create_engine(f"sqlite:///{tmp / 'audit.db'}")
         copies = sa.MetaData()
+        # The compliance cases, none of them: whoever reads the Events list is asked for the cases that concern them.
         for model in (User, AuditLog, AuditSeal, AuditArchiveBlock, ManagedSetting, ManagedSettingChange,
-                      SystemSetting):
+                      SystemSetting, ComplianceCase):
             columns = []
             for column in model.__table__.columns:
                 default = column.server_default

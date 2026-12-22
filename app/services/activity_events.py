@@ -93,11 +93,23 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
                        ids: Sequence[str] = (), actions: Sequence[str] = (), user_exact: bool = False,
                        no_account: bool = False, vault_id: Optional[str] = None,
                        start: Optional[datetime] = None, end: Optional[datetime] = None,
-                       case_id=None, case_vaults: Sequence[str] = ()):
+                       case_id=None, case_vaults: Sequence[str] = (), hidden_cases: Sequence = ()):
     """Apply the Events filters to a query over AuditLog. Unknown choices are ignored, never errors. A case
     selected (``case_id``, with ``case_vaults`` its vaults' ids, app/services/activity_case.py) keeps its own rows
-    and the events on its vaults."""
+    and the events on its vaults.
+
+    ``hidden_cases`` are the cases the viewer may not see (cases.hidden_from). Their rows are shown as hidden_view
+    shows them, so no filter tells more of them: one that reads what is not shown (any but the category, the time and
+    the row's id) leaves them out, and a search finds them by the words shown (HIDDEN_LABEL)."""
     from sqlalchemy import String, and_, case, cast, false, literal, or_, select
+
+    hidden_cases = tuple(hidden_cases or ())
+    # The searched text is left to its own condition below, which matches the words a hidden row shows.
+    if hidden_cases and reads_hidden(dict(
+            channels=channels, statuses=statuses, username=username, ip=ip, temp_credential_id=temp_credential_id,
+            temp_credential=temp_credential, actions=actions, no_account=no_account, vault_id=vault_id,
+            case_id=case_id)):
+        q = q.filter(shown_rows(AuditLog, hidden_cases))
 
     if categories:
         known = [c for c in categories if audit_catalog.category_label(c)]
@@ -181,7 +193,7 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
     if text:
         like = f"%{like_escape(text[:MAX_TEXT])}%"
         labelled = actions_labelled(text[:MAX_TEXT])
-        q = q.filter(or_(
+        found = or_(
             AuditLog.action.in_(labelled) if labelled else false(),
             AuditLog.action.ilike(like, escape="\\"),
             AuditLog.username.ilike(like, escape="\\"),
@@ -189,7 +201,12 @@ def build_events_query(q, AuditLog, *, categories: Sequence[str] = (), channels:
             AuditLog.error_message.ilike(like, escape="\\"),
             cast(AuditLog.details, String).ilike(like, escape="\\"),
             signin_fingerprint_match(AuditLog, text[:MAX_TEXT]),
-        ))
+        )
+        if hidden_cases:
+            found = and_(shown_rows(AuditLog, hidden_cases), found)
+            if text[:MAX_TEXT].strip().lower() in HIDDEN_LABEL.lower():
+                found = or_(found, AuditLog.case_id.in_(hidden_cases))
+        q = q.filter(found)
 
     if temp_credential_id:
         try:
@@ -231,9 +248,31 @@ def is_empty_filter(value) -> bool:
     return value is None or value is False or value == "" or value == [] or value == ()
 
 
+# What is said of a row of a case its viewer may not see, and the filters that read nothing more of it. Every such
+# row is of this category (app/core/audit_catalog.py), so the counts by category stay as they are.
+HIDDEN_LABEL = "Compliance event"
+HIDDEN_CATEGORY = "compliance"
+SHOWN_OF_HIDDEN = frozenset({"categories", "start", "end", "ids", "hidden_cases"})
+
+
+def reads_hidden(filters: dict) -> bool:
+    """Whether build_events_query's keyword arguments ``filters`` read more of a row than hidden_view shows."""
+    return any(key not in SHOWN_OF_HIDDEN and not is_empty_filter(value) for key, value in filters.items())
+
+
+def shown_rows(AuditLog, hidden_cases: Sequence):
+    """The rows shown as they were recorded: of no case, or of none of ``hidden_cases``."""
+    from sqlalchemy import or_
+    return or_(AuditLog.case_id.is_(None), AuditLog.case_id.notin_(tuple(hidden_cases)))
+
+
 def aggregate_countable(filters: dict) -> bool:
-    """Whether build_events_query's keyword arguments ``filters`` can be counted from aggregates alone."""
-    return all(key in AGGREGATE_FILTERS for key, value in filters.items() if not is_empty_filter(value))
+    """Whether build_events_query's keyword arguments ``filters`` can be counted from aggregates alone. They do not
+    say which rows are of a case, so with ``hidden_cases`` a filter that leaves those rows out needs the rows."""
+    if not is_empty_filter(filters.get("hidden_cases")) and reads_hidden(filters):
+        return False
+    return all(key in AGGREGATE_FILTERS for key, value in filters.items()
+               if key != "hidden_cases" and not is_empty_filter(value))
 
 
 def aggregate_match(categories: Sequence[str] = (), channels: Sequence[str] = (), statuses: Sequence[str] = (),
@@ -506,6 +545,28 @@ def row_view(r) -> dict:
         "details": r.details,
         "error_message": r.error_message,
     }
+
+
+def hidden_view(r) -> dict:
+    """row_view of a row of a case its viewer may not see (cases.hidden_from): that there was a compliance event, and
+    when. Every other field is there and empty; ``withheld`` tells the page so."""
+    whole = row_view(r)
+    return {**dict.fromkeys(whole), "id": whole["id"], "cursor": whole["cursor"], "timestamp": whole["timestamp"],
+            "label": HIDDEN_LABEL, "category": HIDDEN_CATEGORY, "severity": "info", "host_operator": False,
+            "automatic": False, "recorded_by_earlier_release": False, "names": {}, "recorded_names": None,
+            "withheld": True}
+
+
+def withhold(db, viewer, rows, events: List[dict], known: Sequence = ()) -> List[dict]:
+    """``events``, the views of ``rows`` with the names ``viewer`` may read, with hidden_view in the place of each
+    row of a case they may not see. One look-up for them all, made after the rows were read (so a case begun meanwhile
+    counts), and none when no row is of a case. ``known`` are cases already known to be hidden from them: an export
+    looks once while it answers the request, and streams after it."""
+    if all(getattr(r, "case_id", None) is None for r in rows):
+        return events
+    from app.core.cases import hidden_from
+    hidden = set(known) | set(hidden_from(db, viewer))
+    return [hidden_view(r) if getattr(r, "case_id", None) in hidden else event for r, event in zip(rows, events)]
 
 
 # --- Username typeahead ---------------------------------------------------------------------------

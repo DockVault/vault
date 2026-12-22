@@ -607,10 +607,10 @@ ADMIN = SimpleNamespace(id="a-1", username="alice", role="admin")
 
 
 class _Db:
-    """A request's session that reads nothing: no engine to read the chain over."""
+    """A request's session that finds nothing: no compliance case, and no engine to read the chain over."""
 
     def query(self, *_a):
-        return None
+        return SimpleNamespace(first=lambda: None)
 
     def rollback(self):
         pass

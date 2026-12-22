@@ -1065,6 +1065,20 @@ def may_see(db, case, viewer) -> bool:
     return acts_as_admin(viewer) and not concerns(db, case, viewer)
 
 
+def hidden_from(db, viewer) -> tuple:
+    """The ids of the cases ``viewer`` may not see (may_see) though an administrator: those that concern them, but
+    for one they are the auditor of. The audit log says nothing more of these cases' rows to them than that there was
+    a compliance event (app/services/activity_events.py, hidden_view). Nothing for anybody else, whose reading of the
+    log other rules decide."""
+    from app.core import case_eligibility
+    from app.core.models import ComplianceCase
+    pid = getattr(viewer, "id", None)
+    found = case_eligibility.concerning(db, pid) if pid is not None and acts_as_admin(viewer) else set()
+    if found:
+        found -= {row[0] for row in db.query(ComplianceCase.id).filter(ComplianceCase.auditor_id == pid)}
+    return tuple(sorted(found, key=str))
+
+
 def _open(case, column: str, field: str) -> Optional[str]:
     from app.core.security import is_case_sealed, open_case_field
     value = getattr(case, column, None)

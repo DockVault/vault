@@ -1091,8 +1091,12 @@
 
     function isNarrow() { return S.layout === 'narrow'; }
 
+    // An event of a compliance case the server withholds from this viewer: it says that there was one, and when.
+    const NOT_SHOWN = 'Not shown to you';
+
     function whoText(ev) {
         const anonymous = ev.channel === 'public_link' || ev.channel === 'upload_link';
+        if (ev.withheld) return { text: '—', quiet: true, title: NOT_SHOWN };
         if (ev.host_operator) {
             return { text: 'Server operator', quiet: true, title: `The server's operator, working on the host (${ev.username})` };
         }
@@ -1114,6 +1118,7 @@
 
     function statusNode(ev, plain) {
         const s = ev.status;
+        if (ev.withheld) return null;
         if (s === 'success') return plain ? el('span', 'act-st-plain act-st-ok', 'Succeeded') : null;
         if (s === 'authorized') return plain ? el('span', 'act-st-plain act-st-allowed', 'Allowed') : null;
         return el('span', 'badge badge-' + auditStatusBadge(s), statusLabel(s));
@@ -1193,7 +1198,7 @@
         if (ev.channel) ch.textContent = channelLabel(ev.channel);
         else {
             const dash = el('span', 'act-none', '—');
-            dash.title = 'Not recorded (before 0.33.0 or server work)';
+            dash.title = ev.withheld ? NOT_SHOWN : 'Not recorded (before 0.33.0 or server work)';
             ch.appendChild(dash);
         }
         const ip = el('td', 'act-c-ip');
@@ -1221,7 +1226,7 @@
         l1.appendChild(t);
         const l2 = el('span', 'act-card-l2');
         const who = whoText(ev);
-        const parts = [who.text, ev.channel ? channelLabel(ev.channel) : null, ev.ip_address].filter(Boolean);
+        const parts = [ev.withheld ? NOT_SHOWN : who.text, ev.channel ? channelLabel(ev.channel) : null, ev.ip_address].filter(Boolean);
         const names = namesText(ev);
         if (names) parts.push(names);
         l2.appendChild(el('span', 'act-card-meta', parts.join(' · ')));
@@ -1865,9 +1870,24 @@
         return { sec, dl };
     }
 
-    // The detail's sections: who, what, the request, when, and the recorded details.
+    // When an event was, in the detail.
+    function whenSection(ev) {
+        const when = section('When');
+        const d = toDate(ev.timestamp);
+        if (d) {
+            field(when.dl, 'Local time', fullWhen(d));
+            field(when.dl, 'UTC', el('span', 'act-d-value act-mono', utcText(ev.timestamp)));
+        }
+        return when.sec;
+    }
+
+    // The detail's sections: who, what, the request, when, and the recorded details. A withheld event has its time only.
     function detailBody(ev) {
         const frag = document.createDocumentFragment();
+        if (ev.withheld) {
+            frag.append(el('p', 'act-d-missing', 'The details of this event are not shown to you.'), whenSection(ev));
+            return frag;
+        }
         const who = section('Who');
         const w = whoText(ev);
         const person = el('span', 'act-d-value' + (w.quiet ? ' is-quiet' : ''), w.text);
@@ -1959,13 +1979,7 @@
             frag.appendChild(req.sec);
         }
 
-        const when = section('When');
-        const d = toDate(ev.timestamp);
-        if (d) {
-            field(when.dl, 'Local time', fullWhen(d));
-            field(when.dl, 'UTC', el('span', 'act-d-value act-mono', utcText(ev.timestamp)));
-        }
-        frag.appendChild(when.sec);
+        frag.appendChild(whenSection(ev));
 
         const det = el('details', 'act-d-sec act-d-raw');
         det.open = storeGet('activity.detailsOpen') === '1';

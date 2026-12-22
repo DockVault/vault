@@ -88,7 +88,7 @@ case (see the hardening guide).
 | Access beyond what is needed (curiosity, a fishing expedition) | | Two-person approval, scope and time limits, every view recorded and shown to the owner | |
 | Two administrators acting together | | The owner is told at once and sees every view: detected, not prevented | |
 | An account made or taken over to approve | | The approver must be independent of the account's creator and of whoever changed its sign-in details; the right ends or is suspended when the auditor's sign-in details change | |
-| The investigation becomes known to the wrong people | | Notices name no vault, file or folder; members see a neutral banner; administrators the case concerns cannot see it | |
+| The investigation becomes known to the wrong people | | Notices name no vault, file or folder; members see a neutral banner; administrators the case concerns cannot see it, and Activity shows them its events as "Compliance event" with the time, nothing else. They can still count those events, so they can tell that a case exists | |
 | Copies leaving the vault | | Exports can be off; each is recorded with its list's hash and told to the owner | |
 | Files deleted to defeat an investigation | | A legal hold keeps what is deleted, until released | |
 | Records kept too long | | Case records for ever by default, events six years after the close | |

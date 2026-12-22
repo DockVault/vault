@@ -29,7 +29,9 @@ spread over many), ranking the addresses dominates and 30 days takes about 1.5 s
 row the filters match, so on a large log with no filter it takes seconds.
 The page refreshes the band as events arrive, so the counts are kept for a few seconds (CACHE_SECONDS)
 and shared by everyone who asks for the same range and filters: they are the same for every
-administrator, since they name nothing that depends on who is looking. The "now" figures are never kept.
+administrator, since they name nothing that depends on who is looking. The one exception is an administrator
+whom a compliance case concerns (`hidden_cases`, a filter like the others): the case's rows count in their totals
+as in everyone's, but name nobody and no address among the most active. The "now" figures are never kept.
 """
 import bisect
 import threading
@@ -310,7 +312,7 @@ def summarize(db, AuditLog, win: Window, filters: dict, since: Optional[datetime
     (app/services/activity_archive.py), and the band then says so in `archive`: the blocks counted from
     the archive, those counting rows only, and where the archive is."""
     from sqlalchemy import and_, func, literal_column, or_, text
-    from app.services.activity_events import build_events_query, stored_action_names
+    from app.services.activity_events import build_events_query, shown_rows, stored_action_names
     per_block = block_filters(filters)
     keys = {block: signature(f) for block, f in per_block.items()}
 
@@ -352,7 +354,12 @@ def summarize(db, AuditLog, win: Window, filters: dict, since: Optional[datetime
     count = func.count()
     failures = func.count().filter(is_failed)
 
+    # A row of a case the viewer may not see says neither who nor from where, so it is counted for neither.
+    hidden = filters.get("hidden_cases")
+    shown = [shown_rows(AuditLog, hidden)] if hidden else []
+
     def top(block, col, *conds):
+        conds = [*conds, *shown]
         return (rows(block).filter(col.isnot(None), *conds).with_entities(col, count, failures)
                 .group_by(col).order_by(count.desc(), col).limit(TOP).all())
 

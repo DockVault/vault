@@ -1223,6 +1223,14 @@ async def get_user_activity(
         # (app/core/hold_refusals.py: hidden_from_their_own).
         from app.core.hold_refusals import hidden_from_their_own
         query = hidden_from_their_own(query)
+    else:
+        # The rows are asked for by person, which a row of a case this administrator may not see does not say
+        # (app/services/activity_events.py: hidden_view), so none of those is among them.
+        from app.core.cases import hidden_from
+        from app.services.activity_events import shown_rows
+        hidden = hidden_from(db, current_user)
+        if hidden:
+            query = query.filter(shown_rows(AuditLog, hidden))
 
     # Apply action filter if provided
     if action_filter:

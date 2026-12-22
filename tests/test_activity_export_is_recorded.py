@@ -56,6 +56,7 @@ def export(monkeypatch):
             written.append(row)
 
     monkeypatch.setattr(api, "AuditLogger", _Logger)
+    monkeypatch.setattr(api, "_hidden_cases", lambda db, viewer: {})    # no compliance case concerns whoever exports
     monkeypatch.setattr(ev, "build_events_query", lambda *_a, **_k: SimpleNamespace(
         order_by=lambda *_x: SimpleNamespace(count=lambda: 42)))
 

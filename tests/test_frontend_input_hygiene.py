@@ -124,14 +124,15 @@ def test_audit_log_serialised_details_are_escaped():
 
 @pytest.mark.unit
 def test_dashboard_feed_username_and_action_escaped():
-    # The feed is built with DOM calls only: the person as a chip (or the text 'System'), and the action and the
-    # details as text, so nothing an event carries is read as markup.
+    # The feed is built with DOM calls only: the person as a chip (or the text 'System', or none for an event whose
+    # person is not shown to this reader), and the action and the details as text, so nothing an event carries is read
+    # as markup.
     start = APP_JS.index("async function loadRecentEvents() {")
     feed = APP_JS[start:APP_JS.index("\n}\n", start)]
     for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
         assert sink not in feed, sink
     assert ("if (event.username) who.appendChild(People.chip({ id: event.user_id, username: event.username }, "
-            "{ small: true }));\n            else who.textContent = 'System';") in feed
+            "{ small: true }));\n            else who.textContent = event.withheld ? '' : 'System';") in feed
     assert "head.appendChild(_el('span', 'event-action', event.description || event.action || ''));" in feed
     assert "if (event.details) item.appendChild(_el('div', 'event-details', String(event.details)));" in feed
     # _el sets text, never markup.

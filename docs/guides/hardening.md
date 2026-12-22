@@ -417,13 +417,14 @@ hold also tells the owner). The purpose "Regulator or authority request" does no
   is. **The other people in those conversations are not told**, although the auditor reads what they wrote: if your law or
   your agreements require it, tell them yourself. The vault picker also shows how many conversations the account is in,
   and the secure rooms it is in, with a room's name only for someone in it.
-- **An administrator a case concerns cannot see it on the Compliance page, but can learn of it from the Activity
-  page**, which every administrator reads whole. The rows of compliance access are there with no vault or file
-  name: a case asked for or approved, a hold placed (with the vault's id), and an auditor's look at the vault
-  picker (with the id of the account whose vaults were listed). Such a row can tell that administrator that a case
-  about them exists, even one not yet approved. Hiding those rows from the administrators they concern would make
-  the log differ from one administrator to the next, so it is not done: weigh this before you open a case about an
-  administrator.
+- **An administrator a case concerns cannot see it on the Compliance page, and can learn little of it from the
+  Activity page.** There, and in the export and the dashboard's list of recent events, each event of that case says
+  only "Compliance event" and its time: no case number, person, details or address, and no filter or search finds more
+  (0.41.0; before, they read these rows whole). The number of events is the same for every administrator, so a person
+  who counts them can tell that some case about them exists, even one not yet approved. Another administrator's screen
+  shows the rows whole, and so does the database. Two kinds of event belong to no case and stay as they are: an
+  auditor's look at the vault picker (with the id of the account whose vaults were listed), and a right given to or
+  taken from an auditor. Weigh this before you open a case about an administrator.
 - **A revealed name follows the vault's password as it is now**, as the names on the Activity page do: names
   recorded while a vault had a password can be revealed once its owner removes the password, and a vault given a
   password later no longer has any of its recorded names revealed, including those recorded before.

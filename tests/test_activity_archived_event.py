@@ -143,7 +143,9 @@ def test_the_event_route_reads_the_archived_hour_through_the_case_filters_and_th
     import inspect
     from app.api import api_server as api
     one = inspect.getsource(api.activity_event)
-    assert one.count("**_case_filters(selection)") == 2
+    # The selected case's filter and the cases the reader may not see, made once and handed to both reads.
+    assert one.count("wanted_filters = {**_case_filters(selection), **_hidden_cases(db, current_user)}") == 1
+    assert one.count("**wanted_filters") == 2
     assert one.count("_activity_event_view(db, current_user, request, selection, row)") == 2
     assert one.count("with archive.archived_event(db, wanted, hour,") == 1
     assert one.index("archive.ids_are_rows(db, [event_id])") < one.index("with archive.archived_event(")
