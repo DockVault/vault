@@ -12,7 +12,7 @@
     <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/static/css/theme.css?v=20261213a" integrity="sha384-tMTyToQgc3elES0PNSRWlD6M+kIBwQH2qej3dJ85WtYBPcKlGEk6htVcxEekNqV2">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261221a" integrity="sha384-0qY1nExt2Vfq2Ah6aIzrFGp1SsYpvoFdyub/yQ7k0OQ6qZnKkRATLQKXBzam4fM4">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261221a" integrity="sha384-ZF1krKE+VQdWuWkQrn7qgfjkDC5Nh5ZVHWc7iTITZz3LquunbS6hE7DUG4hY5ANk">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -299,6 +299,7 @@
             <div class="navbar-brand">
                 <button type="button" class="mobile-nav-toggle" id="mobile-nav-toggle" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">
                     <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+                    <span class="menu-dot" hidden></span>
                 </button>
                 <img src="/static/assets/logo-small.png" data-brand-logo alt="" style="height: 32px; margin-right: var(--space-xs);">
                 <span data-brand-name>DockVault</span>
@@ -4708,7 +4709,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-Y0umSD6OIGBMish9mTEg9IrfPW7R4bfkgaxpTPjf+3ATdmymob9C2VdFG3FaO+xa"></script>
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-vV+4R+A+03qvVIZIrv52r9IIDZLPqxy+nhmv1/tS9qbMYsUF1cFob8U2MtA0Oivg"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-e3OQl4mIHz+vsngb/PlSxPknvIugGnjAQ4jLl+qWDwsdKhJePl3r4tRnbdA1zE6U"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-r4KGwl6/mc14e6OSkVdVeD6HpjxHGqn7SrcLjUUfrYi+k6nAzuX+CZnjGkt14KZ0"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -4723,7 +4724,7 @@
     <script src="/static/js/settings-removal.js?v=20261108a" integrity="sha384-mNWVbLgKp75H/LDftaHR/AsbyxzHh8fE1bETVIBtiIvuPlQzd/KhCN2A5Hg5z9e9"></script>
     <script src="/static/js/settings-integrity.js?v=20261108a" integrity="sha384-KwrR8zy6bbZKSkrYTIrTS/5gTSla5S+aOnStl0P49rczTgP4hMD2O5tF7obi0+YX"></script>
     <script src="/static/js/settings-levels.js?v=20261221a" integrity="sha384-qKqld1FSJbSB+TP9Szl/Y3PJmx4OLBHn5M7Juykm9h4xJ6Zctyt/SfZ9ENU6xHs1"></script>
-    <script src="/static/js/settings-menu.js?v=20261126c" integrity="sha384-5IAKJkrIiVQJ6376oT/xDRxgZMxVfvDUKvnqlJgaEIY264NCX8zHBwqJEFxdYjzc"></script>
+    <script src="/static/js/settings-menu.js?v=20261126c" integrity="sha384-ZMEiRbGYqDz467IynagW6m7MH+H4+qHdNMkmLAKLKxczCPaiivwasA8kZz8fYxU7"></script>
     <script src="/static/js/notice-banner.js?v=20261125a" integrity="sha384-Gwrp+h6U6MW6v1xH2Sv7QZRgVw93vTyahL2vae3U0S2uvqrM8Qlv+IOrJ13gCqxg"></script>
     <script src="/static/js/welcome-tour.js?v=20261213a" integrity="sha384-pCeOE8Dg3byUnzBunRLWt67Zz1G5CCH95B/xVt4vYG9ZG5H69VfrVfgeO7Sqt+nz"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-5iqgK5v6GUji8AkQNwPfRQLtvcfFO0DXavsd/D/Cb5wbJK8DEQpY0johdkj2ofXQ"></script>
@@ -4731,13 +4732,13 @@
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-n+5oC6OIcsmybs2PsBN6jXJpUags+SCuB8dTlH+IW7xveMjl6SCXOUOfzCGs1GRe"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-qnGmb14h1WHzpisWE5E6+XTqLlA6U07T5/9Y8udNyHkAape5DNmqmuHUkQx8Y8zV"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
-    <script src="/static/js/live.js?v=20261221a" integrity="sha384-2oG5J9D4XOcHayzMe8Cao+tQ/03lzVVa5c/PiD66K7XIHhXyzpKuPzKlbuhm5H/Q"></script>
+    <script src="/static/js/live.js?v=20261221a" integrity="sha384-FCYH0jLa3Qjs3YQ7bnoNXV5iotai6hd9Z0lC8onhRk2UiPt7+HXrS30D2Xcsr5SK"></script>
     <script src="/static/js/chat-picker.js?v=20261221a" integrity="sha384-y+308zSPaT/CCitkFNheH8mXP3xmmKaPU3DneRY+guzw4EfKpS/1mvPUlEEldAQQ"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
     <script src="/static/js/chat.js?v=20261222a" integrity="sha384-HpKLuvSL5umoPr5hrNJKDUQQc2mi+L+oB+XL+qmgj37YYMNjV09nFUaiF1WWnCpL"></script>
     <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-QxTvWJMzHMaFrqFm3IsNTv5BGeCM3Be94wem1GZbtvoWjm3wKoHyZp0daBwF4YW3"></script>
     <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
-    <script src="/static/js/calls.js?v=20261222a" integrity="sha384-xW2fSuaZvAdvucwSRkAF/PfY5g01l2iz+Qqylw/dMUdIRLxlRl72JZxViA/2bIy+"></script>
+    <script src="/static/js/calls.js?v=20261222a" integrity="sha384-M15iI6lnfygOEJ5jxzJSi1kWnTGq7xFyb52i32EdnSXyvvdYDGfUx0iduX5tXK0p"></script>
     <script src="/static/js/group_calls.js?v=20261222a" integrity="sha384-EcY0pONFI9r4voJC10V4zskMWv/OlfQDUbfYx7fUCDUxXXHlJVNfYvvUzvk2qzzV"></script>
     <script src="/static/js/search.js?v=20261222a" integrity="sha384-wKsuf2wTvU5ydGDr4DBzB8+T0I62qOPnBgKGsBVXwIB0J4dq/9nxHDh4ljvB8oNZ"></script>
     <script src="/static/js/push.js?v=20261221a" integrity="sha384-T9ODCJFsHidWQ7HScqNDJirJfM6CvrRRQX54nPEnIgXGleWSnsfJCzyOdwxtZtk0"></script>

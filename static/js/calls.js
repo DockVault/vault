@@ -610,17 +610,7 @@
         if (!C.incoming.size) flashTitle(null);
     }
 
-    let titleTimer = null;
-    let titleWas = null;
-    function flashTitle(text) {
-        clearInterval(titleTimer);
-        titleTimer = null;
-        if (titleWas != null) { document.title = titleWas; titleWas = null; }
-        if (!text) return;
-        titleWas = document.title;
-        let on = false;
-        titleTimer = setInterval(() => { on = !on; document.title = on ? text : titleWas; }, 1000);
-    }
+    function flashTitle(text) { if (window.Live) window.Live.flash(text); }
 
     async function decline(id) {
         dropIncoming(id);

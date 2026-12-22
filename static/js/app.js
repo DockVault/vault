@@ -4666,6 +4666,7 @@ function logout(how, reason) {
     }
     if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
     if (window.Rooms && typeof window.Rooms.reset === 'function') { try { window.Rooms.reset(); } catch (_) {} }
+    if (window.Live) window.Live.reset();
     // Notices on this device (static/js/push.js): a sign-out the person asked for turns them off in this browser too,
     // so the next person on it never sees this one's; a session that ran out keeps them for the same person's next
     // sign-in here.
@@ -28762,7 +28763,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (mobileNavToggle.disabled !== idle) mobileNavToggle.disabled = idle;
         const phone = mobileNavQuery.matches;
         const open = phone ? sidebar.classList.contains('mobile-open') : !sidebar.classList.contains('collapsed');
-        const label = phone ? (open ? 'Close menu' : 'Open menu') : (open ? 'Collapse menu' : 'Expand menu');
+        const word = phone ? (open ? 'Close menu' : 'Open menu') : (open ? 'Collapse menu' : 'Expand menu');
+        // Closed on a phone the menu shows no number: the button says how much is new.
+        const label = phone && !open && window.Live ? window.Live.named(word) : word;
         if (mobileNavToggle.getAttribute('aria-expanded') !== String(open)) mobileNavToggle.setAttribute('aria-expanded', String(open));
         if (mobileNavToggle.getAttribute('aria-label') !== label) mobileNavToggle.setAttribute('aria-label', label);
     };
@@ -28799,6 +28802,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // marks the page with body.settings-mode while it is open.
         new MutationObserver(syncNavToggle).observe(sidebar, { attributes: true, attributeFilter: ['class'] });
         new MutationObserver(syncNavToggle).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+        window.addEventListener('dockvault:counts', syncNavToggle);
         syncNavToggle();
         if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', () => setMobileNav(false));
         document.addEventListener('keydown', (e) => {

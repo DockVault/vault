@@ -1226,3 +1226,64 @@ def test_a_busy_room_is_asked_about_a_few_times_only(page: Page, people, errors)
     numbers = [p for p in asked if p == "/rooms/unread"]
     assert 1 <= len(numbers) <= max(6, int(took / 2) + 2), (len(numbers), took)
     assert refused == [] and errors == []
+
+
+def test_a_phone_shows_that_something_is_new_with_the_menu_closed(page: Page, people, errors):
+    """A dot on the menu button, whose spoken name says how much; none while the drawer shows the numbers."""
+    ada, _bob, bob_u, room = _pair(people, "Wren deal")
+    page.set_viewport_size({"width": 375, "height": 812})
+    _signed_in_and_listening(page, bob_u)
+    menu, dot = page.locator("#mobile-nav-toggle"), page.locator("#mobile-nav-toggle .menu-dot")
+    expect(menu).to_have_attribute("aria-label", "Open menu")
+    expect(dot).to_be_hidden()
+    _write(ada, room["general_id"])
+    expect(dot).to_be_visible(timeout=5000)
+    expect(menu).to_have_attribute("aria-label", "Open menu, 1 new")
+    menu.click()
+    expect(page.locator(NUMBER)).to_be_visible()
+    expect(menu).to_have_attribute("aria-label", "Close menu")
+    expect(dot).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(dot).to_be_visible()
+    assert errors == []
+
+
+def test_settings_and_the_folded_menu_show_it_too(page: Page, people, errors):
+    ada, _bob, bob_u, room = _pair(people, "Robin deal", role="admin")
+    _signed_in_and_listening(page, bob_u)
+    page.locator("#mobile-nav-toggle").click()          # folds the menu
+    expect(page.locator("#sidebar")).to_have_class(re.compile("collapsed"))
+    _write(ada, room["general_id"])
+    expect(page.locator(NUMBER)).to_be_visible(timeout=5000)
+    page.wait_for_timeout(400)                          # the menu's own movement
+    rail, number, icon = (page.locator(at).bounding_box() for at in ("#sidebar", NUMBER, "#nav-rooms .sidebar-icon"))
+    for box in (number, icon):
+        assert box["x"] >= rail["x"] and box["x"] + box["width"] <= rail["x"] + rail["width"], (box, rail)
+    page.evaluate("() => navigateToSection('settings')")
+    back = page.locator("#sidebar-settings-back")
+    expect(back).to_be_visible()
+    expect(back.locator(".menu-dot")).to_be_visible()
+    expect(back).to_have_attribute("aria-label", "Back, 1 new")
+    assert errors == []
+
+
+def test_the_tabs_title_says_how_much_is_new_and_comes_back_after_a_call(page: Page, people, errors):
+    ada, _bob, bob_u, room = _pair(people, "Finch deal")
+    _signed_in_and_listening(page, bob_u)
+    name = page.title()
+    assert not name.startswith("(")
+    _write(ada, room["general_id"])
+    expect(page).to_have_title(f"(1) {name}", timeout=5000)
+    page.evaluate("() => window.Live.flash('Call from ada')")       # as a ringing call does (static/js/calls.js)
+    expect(page).to_have_title("Call from ada", timeout=5000)
+    _write(ada, room["general_id"], "again")
+    expect(page.locator(NUMBER)).to_have_text("2", timeout=5000)
+    page.evaluate("() => window.Live.flash(null)")
+    expect(page).to_have_title(f"(2) {name}")
+    page.evaluate("() => { document.title = 'Another name'; }")     # as a change of the brand does
+    expect(page).to_have_title("(2) Another name")
+    _open_rooms(page)
+    page.locator(".rooms-card", has_text="Finch deal").click()
+    expect(page.locator("#rooms-section .chat-text", has_text="again")).to_be_visible(timeout=10000)
+    expect(page).to_have_title("Another name", timeout=5000)
+    assert errors == []

@@ -145,6 +145,13 @@
         back.setAttribute('aria-label', 'Back');
         back.title = 'Back';
         back.appendChild(icon('chevron-left'));
+        // The sections' numbers are not in this menu: a dot, and the button's spoken name, say how much is new.
+        const dot = el('span', 'menu-dot');
+        dot.hidden = true;
+        back.appendChild(dot);
+        const say = () => { if (window.Live) back.setAttribute('aria-label', window.Live.named('Back')); };
+        window.addEventListener('dockvault:counts', () => { say(); });
+        if (window.Live) { say(); dot.hidden = back.getAttribute('aria-label') === 'Back'; }
         back.addEventListener('click', leave);
         head.append(back, el('span', 'sidebar-settings-title', 'Settings'));
         if (window.SettingsLevels && typeof SettingsLevels.switchControl === 'function') {
