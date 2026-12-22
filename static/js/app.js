@@ -11608,7 +11608,8 @@ let notifUnread = 0;
 // tokens, and we only ever navigate to a KNOWN sidebar section — never inject an arbitrary href.
 const _NOTIF_TARGET_SECTION = {
     '#chats': 'chats', '#shared': 'shared', '#temp-creds': 'temp-creds', '#vaults': 'vaults', '#notes': 'notes',
-    '#users': 'users', '#uploadlinks': 'uploadlinks', '#settings': 'settings' };
+    '#users': 'users', '#uploadlinks': 'uploadlinks', '#settings': 'settings',
+};
 // (the expiry reminders use these targets too: #shared, #vaults, #notes, #uploadlinks; the administrators'
 // notices about settings and single sign-on providers use #settings)
 // Targets that open a dialog rather than a page: a notice about the reader's own account (a password,

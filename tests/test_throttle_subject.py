@@ -510,8 +510,10 @@ HELPERS = {"_serve_public_link_download": {"download_public_link"},
            "_charge_lookup": {"lookup_contact", "search_users"}}
 # Budgets of a signed-in account kept per account, not per client: each has its own test.
 # (The code that confirms an account's own address: tests/test_email_confirmation_admin.py; a contact request's hour
-# and day: tests/test_contacts.py.)
-PER_ACCOUNT = {"search_users", "passkey_register_options", "_email_confirmation_limit", "_charge_contact_request"}
+# and day: tests/test_contacts.py; tries at an address, kept per account or per invitation:
+# tests/test_email_change_answers.py.)
+PER_ACCOUNT = {"search_users", "passkey_register_options", "_email_confirmation_limit", "_charge_contact_request",
+               "_count_address_try"}
 
 
 def _route_keys(monkeypatch, fn, kwargs, address):

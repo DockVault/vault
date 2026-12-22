@@ -271,8 +271,9 @@ def test_each_person_sets_their_own_privacy_within_the_policy(town):
     w = town
     got = _call(w, api.account_privacy, w.ada)
     assert (got["findable_by"], got["reachable_by"]) == (None, None)
-    assert got["in_force"] == {"findable_by": "anyone", "reachable_by": "anyone"}
-    assert got["choices"] == {"findable_by": ["anyone", "contacts", "nobody"], "reachable_by": ["anyone", "contacts"]}
+    assert got["in_force"] == {"findable_by": "anyone", "reachable_by": "anyone", "group_addable_by": "anyone"}
+    assert got["choices"] == {"findable_by": ["anyone", "contacts", "nobody"], "reachable_by": ["anyone", "contacts"],
+                              "group_addable_by": ["anyone", "contacts", "nobody"]}
     for value in ("anyone", "contacts", "nobody"):
         got = _privacy(w, w.ada, findable_by=value)
         assert got["findable_by"] == value and got["in_force"]["findable_by"] == value
@@ -295,9 +296,9 @@ def test_each_person_sets_their_own_privacy_within_the_policy(town):
     _privacy(w, w.ada, findable_by="anyone", reachable_by="anyone")
     _policy(w, directory_discovery="off", share_with_contacts_only=True, default_findable_by="nobody")
     got = _call(w, api.account_privacy, w.ada)
-    assert got["in_force"] == {"findable_by": "nobody", "reachable_by": "contacts"}
+    assert got["in_force"] == {"findable_by": "nobody", "reachable_by": "contacts", "group_addable_by": "anyone"}
     assert got["findable_by"] == "anyone", "kept for when the policy changes"
-    assert got["default"] == {"findable_by": "nobody", "reachable_by": "anyone"}
+    assert got["default"] == {"findable_by": "nobody", "reachable_by": "anyone", "group_addable_by": "anyone"}
     assert _call(w, api.discovery_policy, w.bob) == {"directory_discovery": "off", "share_with_contacts_only": True,
                                                      "min_prefix": 2, "one_by_one": True}
     # one_by_one: whether a share to a department or to anyone by link, and a department's access, are refused to the
