@@ -34,6 +34,8 @@ function node(tag) {
              fire(kind) { (this.listeners[kind] || []).forEach((fn) => fn({ preventDefault() {} })); } };
 }
 const document = { createElement: node, getElementById: (id) => known[id] || null };
+// people.js, which is not under test here.
+const People = { name: (username) => Object.assign(node('span'), { textContent: username }) };
 function text(n) { let out = n.textContent; n.children.forEach((c) => { out += text(c); }); return out; }
 function all(n, test, out) { if (test(n)) out.push(n); n.children.forEach((c) => all(c, test, out)); return out; }
 function buttons(n) { return all(n, (c) => c.tag === 'button', []); }

@@ -353,7 +353,9 @@
             item.dataset.request = String(c.request_seq);
             const to = c.setting == null ? `the deployment's value (${shown(row, c.new)})` : shown(row, c.new);
             item.appendChild(el('p', null, `${c.label}: ${shown(row, c.old)} to ${to}.`));
-            const asked = `Asked by ${c.requested_by || 'an administrator'} on ${when(c.requested_at)}`;
+            const said = el('p', 'text-secondary text-sm', 'Asked by ');
+            said.append(People.name(c.requested_by || 'an administrator', c.requested_by_id));
+            const asked = ` on ${when(c.requested_at)}`;
             let text;
             if (c.applied_by != null) {
                 const counts = c.counts_from ? `from ${when(c.counts_from)}`
@@ -368,14 +370,15 @@
             } else {
                 text = `${asked}; applies on ${when(c.effective_at)} unless an administrator cancels it.`;
             }
-            item.appendChild(el('p', 'text-secondary text-sm', text));
+            said.append(text);
+            item.appendChild(said);
             if (c.database) {
-                const said = c.database === 'missing' ? 'holds no row of this change' : `marks this change ${c.database}`;
+                const row = c.database === 'missing' ? 'holds no row of this change' : `marks this change ${c.database}`;
                 // While sealing is stopped the server offers no cancel for it (it already does not apply).
                 const then = c.cancellable ? 'Cancel it here to record the cancel in the audit log now.'
                     : 'The audit log records its end once sealing runs again.';
                 item.appendChild(el('p', 'text-secondary text-sm retention-change-database',
-                    `The database ${said}: it does not apply while the database says so. ${then}`));
+                    `The database ${row}: it does not apply while the database says so. ${then}`));
             }
             if (c.cancellable) {
                 const cancel = el('button', 'btn btn-outline btn-sm retention-cancel', 'Cancel this change');

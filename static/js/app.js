@@ -8706,12 +8706,16 @@ function renderCredentialRequests(requests) {
         const title = _el('div', 'credential-request-title');
         title.appendChild(_el('strong', null, req.label));
         title.appendChild(document.createTextNode(' for '));
-        title.appendChild(_el('strong', null, req.target_username || 'an account that no longer exists'));
+        const target = _el('strong');
+        target.appendChild(req.target_username ? People.name(req.target_username, req.target_user_id)
+            : document.createTextNode('an account that no longer exists'));
+        title.appendChild(target);
         text.appendChild(title);
         if (req.summary) text.appendChild(_el('div', 'credential-request-summary', req.summary));
-        text.appendChild(_el('div', 'credential-request-meta',
-            'Asked by ' + req.requested_by + ', ' + formatServerTime(req.requested_at)
-            + '. Expires ' + formatServerTime(req.expires_at) + ' if nobody decides.'));
+        const asked = _el('div', 'credential-request-meta', 'Asked by ');
+        asked.append(People.name(req.requested_by, req.requested_by_id), ', ' + formatServerTime(req.requested_at)
+            + '. Expires ' + formatServerTime(req.expires_at) + ' if nobody decides.');
+        text.appendChild(asked);
         row.appendChild(text);
 
         const actions = _el('div', 'credential-request-actions');
@@ -8789,16 +8793,17 @@ async function loadSsoAdminRequests() {
 
 // What became of a decided request, in a sentence. An expired one ran out at the end of its seven days; one that
 // was approved and then ended was ended by a later sign-in that found the person outside the group.
+// How a request was decided, as the parts of a sentence: the name of who decided it opens their card.
 function _ssoAdminDecidedText(req) {
-    const by = req.decided_by || 'an administrator';
-    if (req.state === 'approved') return 'Approved by ' + by + ', ' + formatServerTime(req.decided_at) + '.';
-    if (req.state === 'denied') return 'Denied by ' + by + ', ' + formatServerTime(req.decided_at) + '.';
-    if (req.state === 'expired') return 'Expired ' + formatServerTime(req.expires_at) + ': nobody decided within 7 days.';
+    const by = People.name(req.decided_by || 'an administrator', req.decided_by_id);
+    if (req.state === 'approved') return ['Approved by ', by, ', ' + formatServerTime(req.decided_at) + '.'];
+    if (req.state === 'denied') return ['Denied by ', by, ', ' + formatServerTime(req.decided_at) + '.'];
+    if (req.state === 'expired') return ['Expired ' + formatServerTime(req.expires_at) + ': nobody decided within 7 days.'];
     if (req.state === 'demoted') {
-        return 'Approved by ' + by + ', ' + formatServerTime(req.decided_at) + '. The role ended when a later sign-in '
-            + 'through ' + req.provider + ' no longer put them in the group.';
+        return ['Approved by ', by, ', ' + formatServerTime(req.decided_at) + '. The role ended when a later sign-in '
+            + 'through ' + req.provider + ' no longer put them in the group.'];
     }
-    return String(req.state || '');
+    return [String(req.state || '')];
 }
 
 function renderSsoAdminRequests(data) {
@@ -8823,8 +8828,10 @@ function renderSsoAdminRequests(data) {
         const row = _el('div', 'credential-request-row');
         row.setAttribute('data-request-id', req.id);
         const text = _el('div', 'credential-request-text');
-        text.appendChild(_el('div', 'credential-request-title', name + ' signed in through ' + req.provider
-            + ' in the group ' + req.provider_group + ', which is mapped to the administrator role.'));
+        const title = _el('div', 'credential-request-title');
+        title.append(People.name(name, req.user_id), ' signed in through ' + req.provider
+            + ' in the group ' + req.provider_group + ', which is mapped to the administrator role.');
+        text.appendChild(title);
         text.appendChild(_el('div', 'credential-request-meta', 'Requested ' + formatServerTime(req.requested_at)
             + ' · expires ' + formatServerTime(req.expires_at)));
         row.appendChild(text);
@@ -8856,9 +8863,12 @@ function renderSsoAdminRequests(data) {
             const row = _el('div', 'credential-request-row');
             row.setAttribute('data-request-id', req.id);
             const text = _el('div', 'credential-request-text');
-            text.appendChild(_el('div', 'credential-request-title', (req.username || 'An account that no longer exists')
-                + ', through ' + req.provider + ' (group ' + req.provider_group + ')'));
-            text.appendChild(_el('div', 'credential-request-meta', _ssoAdminDecidedText(req)));
+            const title = _el('div', 'credential-request-title');
+            title.append(People.name(req.username || 'An account that no longer exists', req.user_id),
+                ', through ' + req.provider + ' (group ' + req.provider_group + ')');
+            const how = _el('div', 'credential-request-meta');
+            how.append(..._ssoAdminDecidedText(req));
+            text.append(title, how);
             row.appendChild(text);
             row.appendChild(_el('div', 'credential-request-actions'));
             decidedList.appendChild(row);
@@ -9509,8 +9519,8 @@ function renderUserSshKeys(userId, keys, root = document) {
             const by = document.createElement('span');
             by.className = 'ssh-key-by text-tertiary text-xs';
             const mine = currentUser && k.added_by === currentUser.username;
-            by.textContent = 'Added by ' + (k.added_by === 'operator@host' ? "the server's operator"
-                : (mine ? 'you' : k.added_by));
+            by.append('Added by ', k.added_by === 'operator@host' ? "the server's operator"
+                : (mine ? 'you' : People.name(k.added_by, k.added_by_id)));
             meta.appendChild(by);
         }
         item.appendChild(meta);
@@ -24611,7 +24621,8 @@ async function loadVaultInfo() {
         // Top stat tiles
         setText('info-file-count', vault.file_count || 0);
         setText('info-total-size', formatBytes(vault.total_size_bytes || 0));
-        setText('info-vault-owner', vault.owner_username || currentUser.username);
+        const owner = document.getElementById('info-vault-owner');
+        if (owner) owner.replaceChildren(People.name(vault.owner_username || currentUser.username, vault.owner_id));
         setText('info-vault-created-ago', vault.created_at ? formatTimeAgo(vault.created_at) : '-');
 
         // Details card
@@ -26615,8 +26626,10 @@ function renderNoteView() {
     if (titleEl) titleEl.textContent = cur ? (cur.title || 'Untitled note') : 'Note';
     const meta = document.getElementById('note-view-meta');
     if (meta) {
-        meta.textContent = (cur && state.noteViewSource === 'received' && cur.sent_from)
-            ? ('Sent from ' + cur.sent_from) : '';
+        meta.replaceChildren();
+        if (cur && state.noteViewSource === 'received' && cur.sent_from) {
+            meta.append('Sent from ', People.name(cur.sent_from, cur.sent_from_user_id));
+        }
         meta.style.display = meta.textContent ? '' : 'none';
     }
     const bodyEl = document.getElementById('note-view-content-body');
@@ -26728,7 +26741,8 @@ function onNoteRecipientSearch() {
                 { silent: true }));
             results.replaceChildren();
             (users || []).slice(0, 8).forEach(u => {
-                const row = _el('button', 'btn btn-ghost btn-sm', u.username || u.email || u.id);
+                const row = _el('button', 'btn btn-ghost btn-sm');
+                row.appendChild(People.card(_el('span', null, u.username || u.email || u.id), u));
                 row.type = 'button';
                 row.style.display = 'block';
                 row.style.width = '100%';

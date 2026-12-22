@@ -731,9 +731,11 @@ def test_a_request_the_view_does_not_hold_is_not_known_until_the_chain_is_read(e
     from app.core import person_erase as pe
     now = env.clock()
     erase = SimpleNamespace(id=uuid.uuid4(), status="pending", placeholder="erased-0000abcd", requested_by_name="a",
+                            requested_by=None, decided_by=None,
                             requested_at=now, effective_at=now, started_at=None, completed_at=None,
                             decided_by_name=None, decided_at=None, waiting=None, counts=None)
     remove = SimpleNamespace(id=uuid.uuid4(), status="pending", levels={"ip": "none"}, before=now,
+                             requested_by=None, decided_by=None,
                              requested_by_name="a", requested_at=now, effective_at=now, started_at=None,
                              completed_at=None, decided_by_name=None, decided_at=None, waiting=None, counts=None)
 

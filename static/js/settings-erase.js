@@ -111,17 +111,25 @@
             head.appendChild(el('strong', null, e.placeholder || 'An erase'));
             head.appendChild(el('span', 'badge erase-status', STATUS[e.status] || e.status));
             item.appendChild(head);
-            let text = `Asked for by ${e.requested_by || 'an administrator'} on ${when(e.requested_at)}`;
+            const said = el('p', 'text-secondary text-sm', 'Asked for by ');
+            said.append(People.name(e.requested_by || 'an administrator', e.requested_by_id));
+            let text = ` on ${when(e.requested_at)}`;
             if (e.status === 'pending') text += `; runs on ${when(e.effective_at)} unless it is cancelled.`;
             else if (e.status === 'running') text += `; running since ${when(e.started_at)}.`;
             else if (e.status === 'completed') text += `; completed on ${when(e.completed_at)}.`;
             else if (e.status === 'cancelled') {
-                text += `; cancelled${e.decided_by ? ' by ' + e.decided_by : ''}${e.decided_at ? ' on ' + when(e.decided_at) : ''}.`;
+                text += '; cancelled';
+                if (e.decided_by) {
+                    said.append(text + ' by ', People.name(e.decided_by, e.decided_by_id));
+                    text = '';
+                }
+                text += `${e.decided_at ? ' on ' + when(e.decided_at) : ''}.`;
             } else if (e.status === 'unread') {
                 text += ". Its state is not known yet: this server has not read the audit log's integrity chain " +
                     'through (it does so as it starts).';
             } else text += '. The audit log holds no request of it, so it does not run.';
-            item.appendChild(el('p', 'text-secondary text-sm', text));
+            said.append(text);
+            item.appendChild(said);
             if (e.waiting) item.appendChild(el('p', 'text-secondary text-sm erase-waiting', e.waiting));
             if (e.status === 'completed' && e.counts) {
                 const stores = e.counts.stores || {};

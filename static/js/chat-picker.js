@@ -316,8 +316,12 @@
             text.appendChild(el('span', 'chat-picker-name', item.name));
             const sub = [bytes(item.size)];
             if (blocked) sub.push('Has a password of its own, so it cannot be sent');
-            if (item.shared_from && item.shared_from.sender_name) sub.push('Sent by ' + item.shared_from.sender_name);
-            text.appendChild(el('span', 'chat-picker-sub', sub.filter(Boolean).join(' · ')));
+            const line = el('span', 'chat-picker-sub', sub.filter(Boolean).join(' · '));
+            const from = item.shared_from;
+            if (from && from.sender_name) {
+                line.append((line.textContent ? ' · ' : '') + 'Sent by ', People.name(from.sender_name, from.sender_id));
+            }
+            text.appendChild(line);
             return text;
         }
 

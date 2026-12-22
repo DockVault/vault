@@ -325,7 +325,9 @@ def listing(db, now: Optional[datetime] = None) -> List[dict]:
         out.append({"id": str(entry.id), "detector": entry.detector,
                     "label": detector.label if detector is not None else None,
                     "match": _match_shown(entry.match),
-                    "reason": entry.reason, "created_by": username, "created_at": _iso(entry.created_at),
+                    "reason": entry.reason, "created_by": username,
+                    "created_by_id": str(entry.created_by) if username is not None else None,
+                    "created_at": _iso(entry.created_at),
                     "expires_at": _iso(entry.expires_at), "expired": entry.expires_at <= now})
     out.sort(key=lambda e: e["expired"])
     return out

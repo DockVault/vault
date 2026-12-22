@@ -2746,7 +2746,10 @@
         const title = i.title || 'Group chat';
         item.setAttribute('aria-label', `Invitation to ${title} from ${by}`);
         item.appendChild(el('div', 'chat-item-title', title));
-        item.appendChild(el('div', 'chat-invitation-by', `${by} invites you to this group chat.`));
+        const asks = el('div', 'chat-invitation-by');
+        asks.append(People.name(by, i.invited_by && i.invited_by.username && i.invited_by.id),
+            ' invites you to this group chat.');
+        item.appendChild(asks);
         const row = el('div', 'chat-invitation-actions');
         const yes = button('btn btn-primary btn-sm', 'Join');
         const no = button('btn btn-outline btn-sm', 'Decline');

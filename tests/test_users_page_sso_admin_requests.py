@@ -42,6 +42,9 @@ globalThis.Date = class extends _RealDate {
 };
 const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
+// A name with a card, as people.js gives it: here its text and the account it is asked about.
+global.People = { name: (username, id) => { const node = document.createElement('span');
+    node.textContent = username; if (id) node.dataset.cardName = id; return node; } };
 var currentUser = { id: 'me', username: 'alice', role: 'admin' };
 var isScopedTemp = false;
 const asked = [], confirms = [], toasts = [], links = [], reloads = [];

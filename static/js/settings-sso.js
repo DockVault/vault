@@ -859,7 +859,8 @@
         row.dataset.identity = identity.id;
         const name = identity.username || 'An account';
         const text = _el('div', 'flex-1');
-        const title = _el('div', 'text-sm font-bold', name);
+        const title = _el('div', 'text-sm font-bold');
+        title.appendChild(People.name(name, identity.username && identity.user_id));
         const [word, badge] = STATE_WORDS[identity.state] || STATE_WORDS.linked;
         title.appendChild(_el('span', 'badge ' + badge + ' ml-sm sso-identity-state', word));
         text.appendChild(title);

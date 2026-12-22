@@ -437,6 +437,7 @@ def test_the_request_is_decided_by_another_administrator_under_the_approver_rule
     (held,) = body["held"]
     assert held["username"] == "bob" and held["state"] == "held" and held["you_may_decide"] is True and held["refusal"] is None
     assert held["provider"] == "Sign in with Contoso" and body["decided"] == []
+    assert held["user_id"] == str(bob.id) and held["decided_by_id"] is None
     # A new administrator may not decide; the list says why.
     _grant(h, root, datetime.utcnow() - timedelta(days=2))
     status, body, _ = _call(S, "GET", "/admin/sso/admin-requests")
@@ -549,6 +550,7 @@ def test_the_request_is_decided_by_another_administrator_under_the_approver_rule
     assert request.state == "approved" and request.decided_by == root.id and request.decided_by_name == "root"
     assert request.decided_at is not None
     assert body["request"]["state"] == "approved" and body["username"] == "bob"
+    assert body["request"]["decided_by_id"] == str(root.id)
     assert ("sso_admin_approved", "success", {"user_id": str(bob.id), "provider_id": str(p.id),
                                               "target_username": "bob"}) in h.audits
     # Decided once: a second decision is refused.

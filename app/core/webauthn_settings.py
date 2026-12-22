@@ -608,12 +608,12 @@ def end_lifting(user) -> bool:
 
 
 def lifted_for(db, limit: int = 500) -> list:
-    """The accounts a requirement was lifted for, for the Sign-in page: ``[{username, role, lifted_at}]`` by
+    """The accounts a requirement was lifted for, for the Sign-in page: ``[{id, username, role, lifted_at}]`` by
     username, the first ``limit`` of them."""
     from app.core.models import User
     rows = db.query(User).filter(User.passkey_requirement_cleared_at.isnot(None)).all()
     rows = sorted(rows, key=lambda u: (u.username or "").lower())[:limit]
-    return [{"username": u.username, "role": role_name(u),
+    return [{"id": str(u.id), "username": u.username, "role": role_name(u),
              "lifted_at": u.passkey_requirement_cleared_at.isoformat() + "Z"} for u in rows]
 
 

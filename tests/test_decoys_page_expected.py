@@ -26,6 +26,8 @@ function node(tag) {
              after(other) { known[other.id] = other; this.next = other; } };
 }
 const document = { createElement: node, getElementById: (id) => known[id] || null };
+// people.js, which is not under test here.
+const People = { name: (username) => Object.assign(node('span'), { textContent: username }) };
 function text(n) { let out = n.textContent; n.children.forEach((c) => { out += text(c); }); return out; }
 function rows(n, out) {
     if (n.tag === 'tr') { const row = []; n.children.forEach((c) => row.push(text(c))); out.push(row); }

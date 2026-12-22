@@ -142,8 +142,8 @@ def test_administrators_see_who_the_requirement_is_lifted_for(monkeypatch):
     zoe, adam, bob = _person("zoe", lifted=LIFTED_AT), _person("Adam", role="external", lifted=LIFTED_AT), _person("bob")
     db = MemoryDB({User: [root, zoe, adam, bob], WebAuthnCredential: []})
     listed = wss.lifted_for(db)
-    assert listed == [{"username": "Adam", "role": "external", "lifted_at": "2026-11-20T09:30:00Z"},
-                      {"username": "zoe", "role": "user", "lifted_at": "2026-11-20T09:30:00Z"}]
+    assert listed == [{"id": str(adam.id), "username": "Adam", "role": "external", "lifted_at": "2026-11-20T09:30:00Z"},
+                      {"id": str(zoe.id), "username": "zoe", "role": "user", "lifted_at": "2026-11-20T09:30:00Z"}]
     assert wss.lifted_for(db, limit=1) == listed[:1]
     S, _told, _in_force = _settings_route(monkeypatch, db, root, registry, wss)
     status, body = _call(S, "GET", "/settings/sign-in")

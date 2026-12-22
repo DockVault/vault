@@ -189,7 +189,9 @@
             const tr = el('tr');
             tr.appendChild(el('td', null, e.label || e.detector));
             tr.appendChild(el('td', null, matchText(e.match)));
-            tr.appendChild(el('td', null, e.created_by || 'An account since deleted'));
+            const by = el('td');
+            by.appendChild(People.name(e.created_by || 'An account since deleted', e.created_by_id));
+            tr.appendChild(by);
             tr.appendChild(el('td', null, when(e.created_at)));
             tr.appendChild(el('td', null, when(e.expires_at)));
             if (writes) {

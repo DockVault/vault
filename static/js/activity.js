@@ -1872,6 +1872,7 @@
         const w = whoText(ev);
         const person = el('span', 'act-d-value' + (w.quiet ? ' is-quiet' : ''), w.text);
         if (w.title) person.title = w.title;
+        if (!w.quiet && window.People) People.card(person, { id: ev.user_id, username: w.text });
         field(who.dl, 'Person', person,
             [ev.username ? detailFilter("Show this person's events", { user: ev.username, userMatch: 'exact', noAccount: false }) : null]);
         if (ev.temp_credential_id) {

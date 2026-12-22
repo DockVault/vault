@@ -105,10 +105,12 @@ def test_the_list_says_who_added_each_key_and_whether_it_was_someone_else(db):
     unknown = UserSSHKey(user_id=bob.id, name="ancient", public_key="k", fingerprint="SHA256:ancient")
     db.add(unknown)
     db.commit()
-    shown = {k.name: (k.added_by, k.added_by_other)
+    shown = {k.name: (k.added_by, k.added_by_other, k.added_by_id)
              for k in (api._ssh_key_response(key, bob) for key in (by_admin, own, by_host, gone, unknown))}
-    assert shown == {"desk": ("ada", True), "laptop": ("bob", False), "backup": (cc.HOST_OPERATOR, True),
-                     "old": ("ada", True), "ancient": (None, None)}
+    # The account's id where it still exists: the page opens that person's card by it.
+    assert shown == {
+        "desk": ("ada", True, ada.id), "laptop": ("bob", False, bob.id), "backup": (cc.HOST_OPERATOR, True, None),
+        "old": ("ada", True, None), "ancient": (None, None, None)}
 
 
 def test_the_list_route_shows_it(db):

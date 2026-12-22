@@ -76,15 +76,54 @@ out([text, People.cardMarks({ id: 'a1' }), People.cardMarks(null),
     assert got[3] == {"name": "ada", "id": "a1", "plain": "1", "row": "1"}
 
 
+def test_a_name_in_a_sentence_opens_a_card_where_the_account_is_known_and_is_plain_text_where_not():
+    got = _node("""
+const said = [People.name('ada', 'a1'), People.name("the server's operator"), People.name('gone', null)];
+out(said.map((n) => [n.textContent, marks(n)]));
+""")
+    assert got == [["ada", {"name": "ada", "id": "a1"}], ["the server's operator", {}], ["gone", {}]]
+
+
+def test_a_chip_drawn_from_a_template_string_can_leave_the_press_to_its_row():
+    got = _node("""
+const at = document.createElement('div');
+document.body.appendChild(at);
+for (const [id, options] of [['a1', { row: true }], ['b2', undefined]]) {
+    const span = document.createElement('span');
+    People.placeholder({ id, username: id }, options).replace(/([a-z-]+)="([^"]*)"/g,
+        (all, name, value) => { span.setAttribute(name, value); return all; });
+    at.appendChild(span);
+}
+People.hydrate(at);
+out(at.children.map(marks));
+""")
+    assert got == [{"name": "a1", "id": "a1", "row": "1"}, {"name": "b2", "id": "b2"}]
+
+
+def test_a_name_without_an_account_says_that_it_was_not_recorded_and_not_that_there_is_none():
+    """Whether somebody has the name is not the entry's to say, and the page does not know."""
+    got = _node("out([People.chip({ username: 'typed' }).title, People.chip({ id: 'a1', username: 'ada' }).title]);")
+    assert "account not recorded" in got[0] and "not recorded" not in got[1]
+    assert "no account" not in _code("people.js")
+    assert "This entry does not say which account it was." in CARD and "no account" not in _code("person-card.js")
+
+
 # Every script that names a person, by how many names of its own it marks beside the chips (which mark themselves): one
 # lost is a list whose names open nothing.
 @pytest.mark.parametrize("script,marked", [
-    ("app.js", {"People.card(": 5, "People.cardMarks(": 3}),
+    ("app.js", {"People.card(": 6, "People.cardMarks(": 3, "People.name(": 8, "row: true }": 4}),
     ("account-pages.js", {"window.People.card(": 1, "{ plain: true }": 1}),
-    ("activity.js", {"window.People.card(": 1}),
-    ("chat.js", {"People.card(": 4}),
+    ("activity.js", {"window.People.card(": 1, " People.card(": 1, "row: true }": 2}),
+    ("chat.js", {"People.card(": 4, "People.name(": 1}),
+    ("chat-picker.js", {"People.name(": 1}),
     ("rooms.js", {"People.card(": 3}),
     ("search.js", {"window.PersonCard.open(": 1}),
+    ("settings-decoys.js", {"People.name(": 1}),
+    ("settings-erase.js", {"People.name(": 2}),
+    ("settings-removal.js", {"People.name(": 2}),
+    ("settings-retention.js", {"People.name(": 1}),
+    ("settings-signin.js", {"People.name(": 1}),
+    ("settings-sso.js", {"People.name(": 1}),
 ])
 def test_each_page_marks_its_names(script, marked):
     code = _code(script)

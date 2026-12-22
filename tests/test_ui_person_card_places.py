@@ -2,9 +2,11 @@
 
 Every place marks its names one of two ways: a name of its own opens the card with a press, and a name that is part of
 a row or a picker's line keeps that row's press and opens it on a rest of the pointer, or with Alt+Enter. The list of
-places, checked one by one here: Users, a department's members, a vault's members and its Files, a share's recipients,
-a note's sender, the picker that gives access to a vault, Activity and who is online there, a chat's heading, its
-people and who wrote a message, a room's people, and contacts.
+places, checked one by one here: Users and the changes waiting for approval there, a department's members, a vault's
+owner, its members and its Files, a share's recipients, temporary credentials, a note's sender and the people to send
+one to, the picker that gives access to a vault, Activity, one event's details and who is online there, a chat's
+heading, its people, who wrote a message and who invites to a group, a room's people, and contacts. The settings pages
+that name an administrator are in tests/test_person_card_page.py.
 
 What the card shows follows the settings under What people see about each other and the person's own Who can find me;
 the whole rule is tests/test_person_card.py. Seen here is that a change of either reaches an open page's next card, that
@@ -18,6 +20,7 @@ import time
 import pytest
 from playwright.sync_api import Page, expect
 
+from _account_change_helpers import make_independent
 from _users_ui import search_users
 from conftest import ApiClient, BASE_URL, personal, unique
 from test_ui_people_chips import _login, _skin_and_theme, world  # noqa: F401 -- a fixture
@@ -132,9 +135,36 @@ def test_an_administrators_pages(page: Page, admin_creds, details):
     _presses(page, member, "Ada Lovelace")
 
     page.click('.sidebar-item[data-section="activity"]')
-    who = page.locator("#activity-section .act-c-who .person-chip", has_text=a["_username"]).first
-    expect(who).to_be_visible(timeout=20000)
-    _presses(page, who, "Ada Lovelace")
+    event = page.locator("#activity-section tr.act-row", has=page.locator(".act-c-who .person-chip",
+                                                                          has_text=a["_username"])).first
+    expect(event).to_be_visible(timeout=20000)
+    _rests(page, event.locator(".act-c-who .person-chip"), "Ada Lovelace")
+    # The list stays one stop for Tab, and a press on a name is the row's: it opens the event, whose own name is one.
+    assert page.locator("#activity-section .act-row [tabindex='0']").count() == 0
+    expect(event).to_have_attribute("aria-keyshortcuts", "Alt+Enter")
+    event.locator(".act-c-who .person-chip").click()
+    _presses(page, page.locator("#act-detail .act-d-value[data-card-name]"), "Ada Lovelace")
+
+
+def test_changes_waiting_for_approval_name_two_people(page: Page, admin, admin_creds, details):
+    """Who it is for and who asked: what an administrator wants to know before they decide."""
+    a = details["a"]
+    account = admin.create_user(role="admin")
+    try:
+        make_independent(account["id"])
+        asker = ApiClient(BASE_URL)
+        asker.login(account["_username"], account["_password"])
+        _ok(asker.patch(f"/users/{a['id']}", json={"email": f"{unique('first')}@example.com"}))
+        held = asker.patch(f"/users/{a['id']}", json={"email": f"{unique('second')}@example.com"})
+        assert held.status_code == 202, held.text
+        _login(page, admin_creds["username"], admin_creds["password"])
+        page.click('.sidebar-item[data-section="users"]')
+        row = page.locator(f'[data-request-id="{held.json()["held_changes"][0]["request"]["id"]}"]')
+        expect(row).to_be_visible(timeout=15000)
+        _presses(page, row.locator(".credential-request-title [data-card-name]"), "Ada Lovelace")
+        _presses(page, row.locator(".credential-request-meta [data-card-name]"), account["_username"])
+    finally:
+        admin.delete_user(account["id"])
 
 
 def test_the_online_list_of_activity(page: Page, admin_creds, details):
@@ -171,6 +201,38 @@ def test_a_vault_its_files_its_members_and_what_was_shared(page: Page, details):
     share = page.locator(f'[data-share-id="{details["share"].get("share_id") or details["share"]["id"]}"]')
     share.locator("button", has_text="Recipients").click()
     _presses(page, share.locator(".share-claim-row .person-chip"), "Bob Noyce")
+
+
+def test_a_vaults_owner_and_the_people_a_note_can_go_to(page: Page, details):
+    a, b, vault = details["a"], details["b"], details["vault"]
+    title = unique("note")
+    assert details["cb"].post("/notes", json={"title": title, "body": "x"}).status_code in (200, 201)
+    _login(page, b["_username"], b["_password"])
+    page.evaluate("(id) => openVault(id)", vault["id"])
+    page.click('[data-vault-tab="info"]')
+    _presses(page, page.locator("#info-vault-owner [data-card-name]"), "Ada Lovelace")
+    page.click('.sidebar-item[data-section="notes"]')
+    page.locator("#notes-list .card", has_text=title).get_by_role("button", name="Share", exact=True).click()
+    page.click("#note-share-internal")
+    page.fill("#note-send-search", a["_username"])
+    line = page.locator("#note-send-results button", has_text=a["_username"])
+    expect(line).to_be_visible(timeout=15000)
+    _rests(page, line.locator("[data-card-name]"), "Ada Lovelace")
+    line.locator("[data-card-name]").click()                             # the press chooses the person
+    expect(page.locator("#note-send-chosen")).to_have_text(f"Sending to: {a['_username']}")
+    expect(page.locator(CARD)).to_have_count(0)
+
+
+def test_a_temporary_credentials_maker_is_the_rows(page: Page, details):
+    a = details["a"]
+    _login(page, a["_username"], a["_password"])
+    page.click('.sidebar-item[data-section="temp-creds"]')
+    row = page.locator(f'.cred-row[data-id="{details["cred"]["temp_username"]}"]')
+    expect(row).to_be_visible(timeout=15000)
+    _rests(page, row.locator(".person-chip"), "Ada Lovelace")
+    row.locator(".person-chip").click()
+    expect(row).to_have_class(re.compile(r"\bopen\b"))
+    expect(page.locator(CARD)).to_have_count(0)
 
 
 def test_the_picker_that_gives_access_keeps_its_press(page: Page, admin, details):
@@ -211,7 +273,18 @@ def test_a_note_received_names_its_sender(page: Page, details):
     _login(page, b["_username"], b["_password"])
     page.click('.sidebar-item[data-section="notes"]')
     page.click('[data-notes-tab="received"]')
-    _presses(page, page.locator(".note-sent-from .person-chip").first, "Ada Lovelace")
+    name = page.locator(".note-sent-from .person-chip").first
+    _rests(page, name, "Ada Lovelace")
+    title = page.locator(".note-open-title").first
+    title.focus()
+    page.keyboard.press("Alt+Enter")
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada Lovelace")
+    _closed(page)
+    name.click()                                                         # the card of the note opens the note
+    opened = page.locator(".modal.active", has_text="Sent from")
+    expect(opened).to_be_visible(timeout=10000)
+    expect(page.locator(CARD)).to_have_count(0)
+    _presses(page, opened.locator("[data-card-name]"), "Ada Lovelace")
 
 
 def test_a_conversation_names_its_people(page: Page, admin, details, errors):
@@ -231,6 +304,12 @@ def test_a_conversation_names_its_people(page: Page, admin, details, errors):
         expect(page.locator(".chat-head-title")).to_have_text("Launch")
         assert page.locator(".chat-head-title [data-card-name]").count() == 0, "a group is nobody"
         _presses(page, page.locator(".chat-sender", has_text=b["_username"]).first, "Bob Noyce")
+        # The messages are one stop for Tab, with the arrow keys between them; Alt+Enter on one opens its sender's.
+        assert page.locator(".chat-messages .chat-row [data-card-ready][tabindex='0']").count() == 0
+        page.locator(".chat-row", has_text="hello all").focus()
+        page.keyboard.press("Alt+Enter")
+        expect(card.locator(".person-card-name")).to_have_text("Bob Noyce")
+        _closed(page)
         page.locator(".chat-head-sub.is-link").click()
         listed = page.locator(".chat-member .person-chip", has_text=b["_username"])
         _presses(page, listed, "Bob Noyce")
@@ -239,6 +318,22 @@ def test_a_conversation_names_its_people(page: Page, admin, details, errors):
         card.locator('[data-action="message"]').click()
         expect(card).to_have_count(0)
         expect(page.locator(".chat-head-title")).to_have_text(b["_username"], timeout=10000)
+        assert errors == []
+    finally:
+        admin.delete_user(third["id"])
+
+
+def test_an_invitation_to_a_group_chat_names_who_asks(page: Page, admin, details, errors):
+    a, b = details["a"], details["b"]
+    third = admin.create_user(username=unique("cleo"), role="user")
+    try:
+        _ok(details["cb"].put("/account/privacy", json={"group_addable_by": "nobody"}))
+        _ok(details["ca"].post("/chat/conversations", json={"people": [b["id"], third["id"]], "title": "Launch"}))
+        _login(page, b["_username"], b["_password"])
+        page.click("#nav-chats")
+        asks = page.locator(".chat-invitation-by")
+        expect(asks).to_have_text(f"{a['_username']} invites you to this group chat.", timeout=15000)
+        _presses(page, asks.locator("[data-card-name]"), "Ada Lovelace")
         assert errors == []
     finally:
         admin.delete_user(third["id"])

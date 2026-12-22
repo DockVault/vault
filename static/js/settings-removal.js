@@ -118,17 +118,25 @@
             head.appendChild(el('span', 'badge erase-status removal-status', STATUS[r.status] || r.status));
             item.appendChild(head);
             item.appendChild(el('p', 'text-secondary text-sm', `Brought down to: ${levelsText(r.levels)}.`));
-            let text = `Asked for by ${r.requested_by || 'an administrator'} on ${when(r.requested_at)}`;
+            const said = el('p', 'text-secondary text-sm', 'Asked for by ');
+            said.append(People.name(r.requested_by || 'an administrator', r.requested_by_id));
+            let text = ` on ${when(r.requested_at)}`;
             if (r.status === 'pending') text += `; runs on ${when(r.effective_at)} unless it is cancelled.`;
             else if (r.status === 'running') text += `; running since ${when(r.started_at)}.`;
             else if (r.status === 'completed') text += `; completed on ${when(r.completed_at)}.`;
             else if (r.status === 'cancelled') {
-                text += `; cancelled${r.decided_by ? ' by ' + r.decided_by : ''}${r.decided_at ? ' on ' + when(r.decided_at) : ''}.`;
+                text += '; cancelled';
+                if (r.decided_by) {
+                    said.append(text + ' by ', People.name(r.decided_by, r.decided_by_id));
+                    text = '';
+                }
+                text += `${r.decided_at ? ' on ' + when(r.decided_at) : ''}.`;
             } else if (r.status === 'unread') {
                 text += ". Its state is not known yet: this server has not read the audit log's integrity chain " +
                     'through (it does so as it starts).';
             } else text += '. The audit log holds no request of it, so it does not run.';
-            item.appendChild(el('p', 'text-secondary text-sm', text));
+            said.append(text);
+            item.appendChild(said);
             if (r.waiting) item.appendChild(el('p', 'text-secondary text-sm removal-waiting', r.waiting));
             if (r.status === 'completed' && r.counts) {
                 const n = (Number(r.counts.rows) || 0) + (Number(r.counts.archived_rows) || 0);

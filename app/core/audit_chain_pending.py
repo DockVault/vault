@@ -81,14 +81,18 @@ def _names(db, details: List[dict]) -> Dict[str, str]:
     return {str(u.id): u.username for u in db.query(User).filter(User.id.in_(ids)).all()}
 
 
-def _who(d: dict, names: Dict[str, str]) -> str:
+def _who(d: dict, names: Dict[str, str]) -> tuple:
+    """Who asked for request ``d``: the name to show, and the account's id where the account still exists."""
     from app.core import audit_chain_policy_seals as ps
     by = d.get("by")
     if by == "server":
-        return ps.SERVER_NAME
+        return ps.SERVER_NAME, None
     if by == "admin":
-        return names.get(str(d.get("user_id"))) or "an administrator whose account no longer exists"
-    return str(by or "an unnamed writer")
+        asked_by = str(d.get("user_id"))
+        if asked_by in names:
+            return names[asked_by], asked_by
+        return "an administrator whose account no longer exists", None
+    return str(by or "an unnamed writer"), None
 
 
 def _row_statuses(db, ids: List[str]) -> Dict[str, str]:
@@ -116,9 +120,10 @@ def _entry(view, record, req: int, d: dict, now: datetime, names: Dict[str, str]
     from app.core import audit_chain_honour as honour
     key = d.get("setting") or ""
     spec = registry.spec_for(key)
+    asker, asker_id = _who(d, names)
     return {"id": str(d.get("request")), "request_seq": req, "key": key,
             "label": (spec.label if spec else "") or key, "setting": d.get("new"), "old": d.get("old"),
-            "new": _resolved(view, d, req), "status": WAITING, "requested_by": _who(d, names),
+            "new": _resolved(view, d, req), "status": WAITING, "requested_by": asker, "requested_by_id": asker_id,
             "requested_at": _iso(view.at(req)) if 1 <= req <= view.position else None,
             "effective_at": _iso(honour.effective_not_before(view, record, req, now)),
             "another_writer": req in foreign,

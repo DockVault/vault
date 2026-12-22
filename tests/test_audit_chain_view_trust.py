@@ -722,8 +722,9 @@ def test_while_the_view_is_not_read_through_a_listed_erase_or_removal_holds_noth
     rid = uuid.uuid4()
     when = T0 + timedelta(days=7)
     row = SimpleNamespace(id=rid, status="pending", placeholder="erased-0000abcd", requested_by_name="alice",
-                          requested_at=T0, effective_at=when, started_at=None, completed_at=None, decided_by_name=None,
-                          decided_at=None, waiting=None, counts=None, levels=["full"], before=T0)
+                          requested_by=None, decided_by=None, requested_at=T0, effective_at=when, started_at=None,
+                          completed_at=None, decided_by_name=None, decided_at=None, waiting=None, counts=None,
+                          levels=["full"], before=T0)
     sealed = {"request": str(rid), "not_before": "2027-01-01T00:00:00Z", "placeholder": "erased-1111abcd",
               "new": {"levels": ["minimal"], "before": "2026-01-01T00:00:00Z"}}
     first = env.st

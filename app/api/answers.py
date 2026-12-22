@@ -46,6 +46,7 @@ class ChangeRequest(BaseModel):
     target_username: Optional[str]
     summary: Optional[str]
     requested_by: str
+    requested_by_id: Optional[str]
     requested_at: Optional[str]
     expires_at: Optional[str]
     is_mine: bool

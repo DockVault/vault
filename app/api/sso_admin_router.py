@@ -73,10 +73,12 @@ def _public(db, row: SsoAdminRequest, approver, *, now: Optional[datetime] = Non
         conflict = sso_groups.decision_refusal(db, row, approver, now=now)
         refusal = conflict.message if conflict is not None else None
     return {"id": str(row.id), "username": user.username if user is not None else None,
+            "user_id": str(user.id) if user is not None else None,
             "provider_id": str(row.provider_id),
             "provider": (provider.label or provider.name) if provider is not None else "a removed provider",
             "provider_group": row.provider_group, "requested_at": _t(row.requested_at), "expires_at": _t(row.expires_at),
             "state": state, "decided_by": row.decided_by_name,
+            "decided_by_id": str(row.decided_by) if row.decided_by else None,
             "decided_at": _t(row.expires_at if lapsed else row.decided_at),
             "you_may_decide": state == sso_groups.HELD and refusal is None, "refusal": refusal,
             # A request that can no longer be approved (its provider off, its group mapped to the role no more)

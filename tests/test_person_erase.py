@@ -368,10 +368,12 @@ def test_an_erase_cannot_be_asked_for_before_the_chain_starts_or_while_sealing_i
 
 def test_any_administrator_cancels_a_waiting_erase_and_its_name_is_deleted(env):
     env.run_until_sealed()
-    asked = env.ask("eve", env.admin("ada"))
+    ada = env.admin("ada")
+    asked = env.ask("eve", ada)
     bob = env.admin("bob")
     out = env.cancel(asked["id"], bob)
     assert out["status"] == pe.CANCELLED and out["decided_by"] == "bob"
+    assert (out["requested_by_id"], out["decided_by_id"]) == (str(ada.id), str(bob.id))
     cancel = [s for s in env.seals() if s.kind == "cancel"][-1]
     assert cancel.detail["cancels"] == asked["request_seq"] and cancel.detail["by"] == "admin"
     with env.session() as db:

@@ -11,6 +11,8 @@
 //                                     shows, and the server is not asked. {row: true}: a press stays the row's, and
 //                                     the card opens on a rest of the pointer, or with Alt+Enter from the row's own
 //                                     control.
+//   People.name(username, id)      -> a name inside a sentence, which opens the card of account ``id``; plain text
+//                                     where no account is known.
 //   People.cardMarks(person, options) -> the same marks as attributes, for a list drawn from a template string.
 //   People.time(iso, options)      -> a <time class="when" datetime="..."> whose text is relative within a
 //                                     week either way ("3 h ago", "in 2 days") and a date beyond; the exact
@@ -108,6 +110,11 @@
     function card(node, person, options) {
         marks(person, options).forEach(([name, value]) => node.setAttribute(name, value));
         return node;
+    }
+
+    function name(username, id) {
+        const node = el('span', null, username);
+        return id ? card(node, { id, username }) : node;
     }
 
     function cardMarks(person, options) {
@@ -214,5 +221,5 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();
 
-    window.People = { chip, card, cardMarks, time, placeholder, whenPlaceholder, hydrate, initials, colourIndex };
+    window.People = { chip, card, name, cardMarks, time, placeholder, whenPlaceholder, hydrate, initials, colourIndex };
 })();

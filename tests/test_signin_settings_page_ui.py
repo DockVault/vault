@@ -26,6 +26,9 @@ SIGN_IN = ROOT / "static" / "js" / "settings-signin.js"
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
+// A name with a card, as people.js gives it: here its text and the account it is asked about.
+global.People = { name: (username, id) => { const node = document.createElement('span');
+    node.textContent = username; if (id) node.dataset.cardName = id; return node; } };
 // A textarea's rows is its height in lines (the small document knows only a table's rows).
 const tableRows = Object.getOwnPropertyDescriptor(dom.Element.prototype, 'rows');
 Object.defineProperty(dom.Element.prototype, 'rows', { configurable: true,

@@ -165,6 +165,8 @@ def test_a_cancelled_removal_never_runs(env):
     admin = env.admin("bea")
     out = env.cancel_removal(asked["id"], admin)
     assert out["status"] == vr.CANCELLED and env.removal_row(asked["id"]).decided_by_name == "bea"
+    assert out["decided_by_id"] == str(admin.id)
+    assert out["requested_by_id"] == str(env.removal_row(asked["id"]).requested_by) != out["decided_by_id"]
     cancel = [s for s in env.seals() if s.kind == "cancel"][-1]
     assert cancel.detail["by"] == "admin" and cancel.detail["request"] == asked["id"]
     with pytest.raises(vr.Refused, match="no longer waiting"):

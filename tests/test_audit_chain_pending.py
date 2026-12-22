@@ -85,6 +85,7 @@ def test_an_entry_says_what_the_request_seal_holds_whatever_the_row_says(env):
     (e,) = _listed(env)
     assert (e["id"], e["request_seq"], e["key"], e["status"]) == (str(change_id), req, KEY, pending.WAITING)
     assert (e["old"], e["setting"], e["new"], e["requested_by"]) == (0, 90, 90, "ada")
+    assert e["requested_by_id"] == str(ada.id)
     assert _at(e["effective_at"]) == not_before and _at(e["requested_at"]) == env.st.view.at(req)
     assert (e["cancellable"], e["waits_for_host"], e["another_writer"], e["database"]) == (True, False, False, None)
     _run_to(env, not_before + timedelta(hours=1))
@@ -201,7 +202,7 @@ def test_another_writers_request_waits_for_the_host_and_its_date_counts_from_the
     assert (e["request_seq"], e["setting"], e["another_writer"], e["waits_for_host"]) == (req, 30, True, True)
     assert abs(_at(e["effective_at"]) - (accepted + timedelta(days=7))) < timedelta(minutes=1)
     assert _at(e["effective_at"]) - not_before > timedelta(hours=10)
-    assert e["requested_by"] == "an administrator whose account no longer exists"
+    assert e["requested_by"] == "an administrator whose account no longer exists" and e["requested_by_id"] is None
     _ack_by_host(env, [req])
     (e,) = _listed(env)
     assert (e["another_writer"], e["waits_for_host"], e["cancellable"]) == (True, False, True)

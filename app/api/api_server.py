@@ -1555,6 +1555,7 @@ class SSHKeyResponse(BaseModel):
     # someone other than the key's owner; both None when it is not known (a key from before the name
     # was kept, whose maker the audit log does not name). Filled in by _ssh_key_response.
     added_by: Optional[str] = None
+    added_by_id: Optional[uuid.UUID] = None         # none too for an account since deleted
     added_by_other: Optional[bool] = None
 
     class Config:
@@ -8217,6 +8218,8 @@ def _credential_request_dict(change, target_username, viewer_id=None, db=None) -
         "target_username": target_username,
         "summary": change.summary,
         "requested_by": change.requested_by_name,
+        # None: the server's operator, or an account since deleted.
+        "requested_by_id": str(change.requested_by_id) if change.requested_by_id is not None else None,
         "requested_at": change.requested_at.isoformat() + "Z" if change.requested_at else None,
         "expires_at": change.expires_at.isoformat() + "Z" if change.expires_at else None,
         "is_mine": viewer_id is not None and change.requested_by_id == viewer_id,
@@ -16515,7 +16518,7 @@ def _ssh_key_response(key, owner) -> SSHKeyResponse:
     whether that was someone other than ``owner``, the key's account. With the maker's account deleted
     (created_by is then NULL) the kept name says it; a key with neither is not known (None)."""
     out = SSHKeyResponse.model_validate(key)
-    out.added_by = key.created_by_name
+    out.added_by, out.added_by_id = key.created_by_name, key.created_by
     if key.created_by is not None:
         out.added_by_other = key.created_by != key.user_id
     elif key.created_by_name is not None:

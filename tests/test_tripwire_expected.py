@@ -691,6 +691,7 @@ def test_the_list_is_for_an_administrator_or_a_live_auditor(db, monkeypatch):
     (entry,) = listed["entries"]
     assert (entry["detector"], entry["label"], entry["match"], entry["reason"], entry["created_by"],
             entry["expired"]) == (DETECTOR.id, DETECTOR.label, {"decoy_id": "env-decoy"}, "nightly scan", "ada", False)
+    assert entry["created_by_id"] == str(ada.id)
     assert listed["default_days"] == 90 and listed["max_days"] == 90
 
     # The route's guard: an administrator; an auditor whose right is in force, whose read is recorded; nobody else.

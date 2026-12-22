@@ -28,6 +28,9 @@ PAGE = ROOT / "static" / "js" / "settings-sso.js"
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
+// A name with a card, as people.js gives it: here its text and the account it is asked about.
+global.People = { name: (username, id) => { const node = document.createElement('span');
+    node.textContent = username; if (id) node.dataset.cardName = id; return node; } };
 for (const id of ['signin-sso-providers', 'signin-sso-address', 'sso-provider-modal']) {
     const el = document.createElement('div'); el.id = id; document.body.appendChild(el);
 }

@@ -364,7 +364,9 @@
         lifted.forEach((entry) => {
             const since = entry.lifted_at ? new Date(entry.lifted_at) : null;
             const day = since && !Number.isNaN(since.getTime()) ? `, since ${since.toLocaleDateString()}` : '';
-            list.appendChild(el('li', null, `${entry.username} (${named(entry.role)})${day}`));
+            const item = el('li');
+            item.append(People.name(entry.username, entry.id), ` (${named(entry.role)})${day}`);
+            list.appendChild(item);
         });
         box.replaceChildren(said, list);
         box.hidden = false;
