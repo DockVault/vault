@@ -284,6 +284,10 @@ class User(Base):
     # mechanism and are not gated by these flags.)
     sftp_enabled = Column(Boolean, nullable=False, default=True, server_default='true')
     sftp_password_auth = Column(Boolean, nullable=False, default=True, server_default='true')
+    # Whether somebody else turned the switch off, so that the person cannot turn it on (app/core/sftp_switches.py).
+    # Added by the boot DDL with their default, so an earlier release writes its rows without naming them.
+    sftp_off_by_admin = Column(Boolean, nullable=False, default=False, server_default='false')
+    sftp_password_off_by_admin = Column(Boolean, nullable=False, default=False, server_default='false')
 
     # Per-account storage budget, in bytes, spent by ALLOCATING storage to vaults (see
     # VaultStorageGrant) rather than by storing files. Tri-state: NULL inherits the deployment

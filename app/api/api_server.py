@@ -27,7 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
-from pydantic import BaseModel, EmailStr, Field, RootModel, field_validator
+from pydantic import BaseModel, EmailStr, Field, RootModel, field_validator, model_validator
 import sqlalchemy
 from sqlalchemy.orm import Session
 import io
@@ -58,6 +58,7 @@ from app.core.session_hash_utils import hash_session_token
 from app.core.paging import Page, page_of
 from app.core import paging
 from app.core import person_details, profile_photos
+from app.core import sftp_switches
 from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum, Vault, File, Folder, Group, user_groups, ChunkedUploadSession, UserPreference, ShareTag, Share, ShareClaim, RetiredObjectId, VaultStorageGrant, SchemaStep, NoteLinkTag, NoteLink, PublicLink, ReceiverTag, Receiver, ReceiverUploadSession, SecondFactorEnrollment, SecondFactorRecoveryCode, SecondFactorAction, PendingLogin
 from app.core import sharing_policy
 from app.core import note_link_policy
@@ -1470,6 +1471,10 @@ class UserResponse(BaseModel):
     is_locked: bool
     sftp_enabled: bool = True
     sftp_password_auth: bool = True
+    # Whether an administrator turned the switch off, so that the person cannot turn it on (app/core/sftp_switches.py):
+    # never while it is on.
+    sftp_off_by_admin: Optional[bool] = None
+    sftp_password_off_by_admin: Optional[bool] = None
     sso_only: Optional[bool] = None       # signs in only through its identity provider
     sso_providers: List[str] = Field(default_factory=list)   # the providers the account is linked to, by label
     # What an administrator is told before setting a password on this account: it was made at its first sign-in
@@ -1545,6 +1550,12 @@ class UserResponse(BaseModel):
     # A promotion took back a password someone else had set: {emailed, reset_link, expires_in_minutes}
     # (_hand_over_promotion_reset). Only in the answer to the change that made the account an administrator.
     promotion_password_reset: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def _held_off_only_while_off(self):
+        self.sftp_off_by_admin = bool(self.sftp_off_by_admin) and not self.sftp_enabled
+        self.sftp_password_off_by_admin = bool(self.sftp_password_off_by_admin) and not self.sftp_password_auth
+        return self
 
     class Config:
         from_attributes = True
@@ -11569,6 +11580,26 @@ def _refuse_sftp_password_for_sso_only(db, user, wanted, *, for_owner: bool = Fa
             f"use an SSH key, or {sso_only.password_remedy(db, user)} first."))
 
 
+def _refuse_sftp_held_off(db, user, request, wanted) -> None:
+    """Refuse (403) a person's save of their own account that would turn on an SFTP switch an administrator turned off
+    (app/core/sftp_switches.py): the save is rolled back, and the refusal recorded with the switches' names. An account
+    without a password of its own is told that first. ``wanted``: the switches the save names."""
+    if wanted.get(sftp_switches.PASSWORD) and not user.sftp_password_auth:
+        _refuse_sftp_password_for_sso_only(db, user, True, for_owner=True)
+    held = sftp_switches.held_among(user, wanted)
+    if not held:
+        return
+    user_id = user.id
+    db.rollback()
+    try:
+        AuditLogger(db).log_action(action="self_account_update", status="failure", user=db.get(User, user_id),
+                                   ip_address=get_client_ip(request),
+                                   details={"fields": held, "reason": "turned_off_by_an_administrator"})
+    except Exception:  # noqa: BLE001
+        pass
+    raise HTTPException(status_code=403, detail=sftp_switches.refusal(held))
+
+
 def _cancel_the_credentials_uploads(db, temp_credential_id) -> None:
     """The uploads a temporary credential has open, cancelled in the caller's transaction. One whose file a finish
     stores at this moment is not: the row is asked for its state as it is changed."""
@@ -13262,6 +13293,8 @@ async def update_own_account(
         if user is None:
             raise HTTPException(status_code=404, detail="User not found")
         user_id = user.id
+        sftp = sftp_switches.named(body)
+        _refuse_sftp_held_off(db, user, request, sftp)
 
         audit_logger = AuditLogger(db)
         changes = []
@@ -13298,6 +13331,11 @@ async def update_own_account(
             _enforce_step_up(db, current_user, request, "account.change_password")
         if changing_email:
             _enforce_step_up(db, current_user, request, "account.change_email")
+        if sftp:
+            # Asked again in the turn an administrator's change of the account takes, before anything is written.
+            _sessions_turn(db, user.id)
+            sftp_switches.read_again(db, user)
+            _refuse_sftp_held_off(db, user, request, sftp)
 
         if body.new_password is not None:
             _validate_password_policy(db, body.new_password)
@@ -13337,13 +13375,10 @@ async def update_own_account(
                            "the sign-in method first.")
             user.email = new_email
             changes.append("email")
-        if body.sftp_enabled is not None and body.sftp_enabled != user.sftp_enabled:
-            user.sftp_enabled = body.sftp_enabled
-            changes.append("sftp_enabled")
-        if body.sftp_password_auth is not None and body.sftp_password_auth != user.sftp_password_auth:
-            _refuse_sftp_password_for_sso_only(db, user, body.sftp_password_auth, for_owner=True)
-            user.sftp_password_auth = body.sftp_password_auth
-            changes.append("sftp_password_auth")
+        for switch, on in sftp.items():
+            if on != getattr(user, switch):
+                sftp_switches.turn(user, switch, on, by_themselves=True)
+                changes.append(switch)
         # The names of the fields that changed, never what they hold now or held before.
         changes += person_details.put(db, user.id, {name: getattr(body, name) for name in person_details.FIELDS
                                                     if name in body.model_fields_set}, person_details.PERSON)
@@ -16263,6 +16298,7 @@ async def update_user(
     # Only an administrator reaches someone else's account here (the check above); this keeps it that
     # way should that check ever widen (app/core/account_authority.py).
     from app.core import run_admins
+    sftp = sftp_switches.named(user_update)
     sftp_change = False
     if not is_self:
         _refuse_change_above_caller(db, current_user, user, what="update")
@@ -16275,7 +16311,10 @@ async def update_user(
         sftp_change = (user_update.sftp_enabled is False
                        or (user_update.sftp_enabled is True and not user.sftp_enabled)
                        or (user_update.sftp_password_auth is not None
-                           and user_update.sftp_password_auth != user.sftp_password_auth))
+                           and user_update.sftp_password_auth != user.sftp_password_auth)
+                       # Off already, by the person: kept from now on as an administrator's.
+                       or (user_update.sftp_password_auth is False
+                           and not sftp_switches.is_held(user, sftp_switches.PASSWORD)))
         if sftp_change:
             run_admins.refuse_sftp_access(db, current_user, user)
 
@@ -16333,6 +16372,12 @@ async def update_user(
         if sftp_change and run_admins.is_one(current_user):
             db.refresh(user, attribute_names=["role"])
             run_admins.refuse_sftp_access(db, current_user, user)
+    elif sftp:
+        _sessions_turn(db, user.id)
+    if sftp:
+        sftp_switches.read_again(db, user)          # in the turn: a save of the person's own may have come before
+        if is_self:
+            _refuse_sftp_held_off(db, user, request, sftp)
 
     # Nor may any change leave the deployment without an administrator who can act. Checked before
     # anything below touches the row, because the check reloads it under a lock.
@@ -16466,13 +16511,14 @@ async def update_user(
             changes[name] = 'changed'
 
     # SFTP controls — a user may manage their own (or an admin, anyone's).
-    if user_update.sftp_enabled is not None:
-        changes['sftp_enabled'] = {'old': user.sftp_enabled, 'new': user_update.sftp_enabled}
-        user.sftp_enabled = user_update.sftp_enabled
-    if user_update.sftp_password_auth is not None:
-        _refuse_sftp_password_for_sso_only(db, user, user_update.sftp_password_auth, for_owner=is_self)
-        changes['sftp_password_auth'] = {'old': user.sftp_password_auth, 'new': user_update.sftp_password_auth}
-        user.sftp_password_auth = user_update.sftp_password_auth
+    # What somebody else turns off, the person cannot turn on (app/core/sftp_switches.py).
+    _refuse_sftp_password_for_sso_only(db, user, user_update.sftp_password_auth, for_owner=is_self)
+    for switch, on in sftp.items():
+        held_before = sftp_switches.is_held(user, switch)
+        changes[switch] = {'old': getattr(user, switch), 'new': on}
+        sftp_switches.turn(user, switch, on, by_themselves=is_self)
+        if sftp_switches.is_held(user, switch) != held_before:
+            changes[sftp_switches.HELD[switch]] = {'old': held_before, 'new': not held_before}
 
     # Turning SFTP off force-closes the user's live SFTP transports immediately. durable=False
     # so the user's WEB JWT session is NOT revoked (only SFTP is being disabled) — the SFTP
@@ -34411,6 +34457,10 @@ END $$;""",
             "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS channel VARCHAR(8)",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS sftp_enabled BOOLEAN NOT NULL DEFAULT TRUE",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS sftp_password_auth BOOLEAN NOT NULL DEFAULT TRUE",
+            # Whether somebody else turned them off (app/core/sftp_switches.py). With a default, so an earlier release
+            # writes its rows without naming them; a switch that is off already stays the person's to turn on.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS sftp_off_by_admin BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS sftp_password_off_by_admin BOOLEAN NOT NULL DEFAULT FALSE",
             # An administrator's second-factor reset asks the user to set the factor up again at the
             # next sign-in. Nullable, so a rollback to a release that does not know it is unaffected.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS second_factor_reset_at TIMESTAMP",

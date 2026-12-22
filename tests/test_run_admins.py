@@ -456,6 +456,7 @@ def test_make_binds_the_account_to_the_open_run(running, capsys, monkeypatch):
     assert run_admins.looks_like_one(row["username"]) and row["admin_run_id"] == run
     assert (row["role"], row["email"], row["is_active"], row["sftp_enabled"], row["created_by"]) == (
         m.RoleEnum.ADMIN, None, True, False, None)
+    assert row["sftp_off_by_admin"] is True, "not its own to turn on"
     with w.factory() as db:
         assert password_origin.nobody_knows(db.get(m.User, row["id"]))
     (grant,) = _rows(w, "admin_grants", user_id=row["id"])

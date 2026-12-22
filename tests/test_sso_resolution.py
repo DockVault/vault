@@ -747,6 +747,7 @@ def test_a_user_made_by_an_invitation_is_sso_only_when_the_provider_says_so(monk
     _accept(h, p, token)
     (user,) = h.users_named("newbie")
     assert user.sso_only is sso_only and user.sftp_password_auth is (not sso_only)
+    assert bool(user.sftp_password_off_by_admin) is sso_only         # the provider's rule turned it off, not the person
     from app.core import password_origin
     assert password_origin.nobody_knows(user)
 

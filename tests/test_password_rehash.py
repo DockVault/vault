@@ -331,7 +331,8 @@ ROW = {
     "password_set_by_other_ended_at": None, "permission_defaults_revision": None, "privacy_seen_version": None,
     "public_links_entitled": None,
     "reachable_by": None, "role": "user", "room_guest": False, "second_factor_reset_at": None, "sessions_ended": 0,
-    "sftp_enabled": True, "sftp_password_auth": True, "sso_only": None, "storage_quota_bytes": None,
+    "sftp_enabled": True, "sftp_off_by_admin": False, "sftp_password_auth": True, "sftp_password_off_by_admin": False,
+    "sso_only": None, "storage_quota_bytes": None,
     "updated_at": False, "username": "alice", "vault_limit": None, "zero_knowledge_entitled": None,
 }
 WEB_ON, WEB_OFF, SFTP_ON = (["web", True, HOME, True, True, True], ["web", False, HOME, True, True, True],

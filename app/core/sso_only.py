@@ -72,11 +72,11 @@ def make_sso_only(db, user, *, keep_session=None, unknown_hash=None) -> None:
     kind = privileged_accounts.kind(db, user)
     if kind is not None:
         raise Privileged(f"{user.username} is {privileged_accounts.TEXTS[kind]} and keeps a local password")
-    from app.core import password_origin
+    from app.core import password_origin, sftp_switches
     user.sso_only = True
     password_origin.note_it_was_known(user)          # a password of its own goes: that it had one is kept
     user.password_hash = unknown_hash or a_password_nobody_knows()     # a reset sets a real one
-    user.sftp_password_auth = False
+    sftp_switches.turn(user, sftp_switches.PASSWORD, False, by_themselves=False)
     _password_is_nobodys(user)
     end_sessions_no_provider_made(db, user, keep=keep_session)
 

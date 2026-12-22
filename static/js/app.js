@@ -10243,8 +10243,20 @@ function openUserSettingsModal() {
             window.Sounds.settings(false);
             window.Calls.loadConfig().then((cfg) => window.Sounds.settings(!!cfg.available), () => {});
         }
-        const se = document.getElementById('us-sftp-enabled'); if (se) se.checked = currentUser.sftp_enabled !== false;
-        const sp = document.getElementById('us-sftp-pw-auth'); if (sp) sp.checked = currentUser.sftp_password_auth !== false;
+        // What an administrator turned off, the person cannot turn on: the box says so and takes no click.
+        const off = [['us-sftp-enabled', 'sftp_enabled', 'sftp_off_by_admin', 'SFTP access'],
+            ['us-sftp-pw-auth', 'sftp_password_auth', 'sftp_password_off_by_admin', 'SFTP password sign-in']
+        ].filter(([id, field, held]) => {
+            const box = document.getElementById(id);
+            if (box) { box.checked = currentUser[field] !== false; box.disabled = !!currentUser[held]; }
+            return currentUser[held];
+        }).map((row) => row[3]);
+        const sn = document.getElementById('us-sftp-held');
+        if (sn) {
+            sn.style.display = off.length ? '' : 'none';
+            sn.textContent = off.length ? `An administrator turned off ${off.join(' and ')} for your account. `
+                + `Ask them to turn ${off.length > 1 ? 'them' : 'it'} on.` : '';
+        }
         // Point the reusable SSH-key list/inputs at the current user, then load their keys —
         // scoped to the modal so they never collide with the admin Users panel's rows.
         modal.querySelectorAll('.ssh-keys-list, .ssh-key-name, .ssh-key-public')

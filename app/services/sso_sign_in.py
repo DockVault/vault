@@ -747,7 +747,8 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
     now = datetime.utcnow()
     user = User(id=_uuid.uuid4(), username=username, email=email, password_hash=hash_password(secrets.token_urlsafe(32)),
                 role=role, created_by=None, created_at=now, updated_at=now, is_active=True, is_locked=False,
-                failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only)
+                failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
+                sftp_password_off_by_admin=sso_only)        # by the provider's rule (app/core/sftp_switches.py)
     _password_is_nobodys(user, now)
     db.add(user)
     try:
@@ -1076,6 +1077,7 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
                 password_hash=hash_password(secrets.token_urlsafe(32)),
                 role=role, created_by=inv.created_by, created_at=now, updated_at=now, is_active=True, is_locked=False,
                 failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
+                sftp_password_off_by_admin=sso_only,        # by the provider's rule (app/core/sftp_switches.py)
                 **account_limits.granted_columns(getattr(inv, "limits", None)))
     _password_is_nobodys(user, now)
     if inv.email:

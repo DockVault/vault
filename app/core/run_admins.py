@@ -811,7 +811,7 @@ def make(db, api, *, operator_ref=None, now=None) -> dict:
     given), ``token_expires_at``, ``run_id``, ``run_until`` and ``told`` (the administrators told in the app)."""
     import secrets
     from datetime import datetime, timedelta, timezone
-    from app.core import admin_grants, admin_run, password_origin
+    from app.core import admin_grants, admin_run, password_origin, sftp_switches
     from app.core.credential_changes import HOST_OPERATOR
     from app.core.models import RoleEnum
     from app.core.password_reset import pepper_ok
@@ -846,7 +846,7 @@ def make(db, api, *, operator_ref=None, now=None) -> dict:
     def with_it(user):
         # In the account's own transaction, before its commit: its row, how it is known, the link and the audit row
         # are all written, or none is.
-        user.sftp_enabled = False
+        sftp_switches.turn(user, sftp_switches.ACCESS, False, by_themselves=False)
         password_origin.mark_nobody_knows(user)
         admin_grants.record(db, user.id, granted_by_id=None, granted_by_name=HOST_OPERATOR)
         made["token"] = api._add_reset_token(db, user, created_by_id=None, expires_at=ends, made_by_other=False)

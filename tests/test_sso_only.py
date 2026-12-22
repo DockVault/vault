@@ -34,6 +34,7 @@ def test_an_sso_only_account_has_a_password_nobody_knows_and_no_sftp_password(mo
     monkeypatch.setattr(privileged_accounts, "kind", lambda db, user: None)
     sso_only.make_sso_only(db, alice)
     assert alice.sso_only is True and alice.sftp_password_auth is False
+    assert alice.sftp_password_off_by_admin is True, "turned off by the provider's rule: not the person's to turn on"
     assert alice.password_hash.startswith("argon2:") and len(alice.password_hash) > 40 and alice.password_hash != "x"
     # Made twice: a different unknown password each time.
     first = alice.password_hash
