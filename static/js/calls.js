@@ -651,6 +651,9 @@
             if (ev.device !== DEVICE) finish('elsewhere');
             return;
         }
+        // Said twice (the event, and the call as the server answers it): a call is taken up once, or one that is
+        // already connected would wait for its connection again and be given up.
+        if (call.state !== 'ringing') return;
         window.Sounds.quiet();
         call.state = 'connecting';
         call.remoteDevice = ev.device;

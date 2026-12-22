@@ -719,6 +719,28 @@ out(kinds());
     assert got == ["answer", "restart ended1", "answer2"]
 
 
+@pytest.mark.parametrize("state, offers", [("ringing", 1), ("connected", 0)])
+def test_an_answer_said_twice_takes_a_call_up_once(state, offers):
+    """The event that a call was answered can come after the page has learned it from the server: the call stands."""
+    got = _node("""
+        const src = text('calls.js');
+        const C = { call: { id: 'c', role: 'caller', state: STATE, ready: Promise.resolve(), timers: [],
+            pc: { localDescription: { sdp: 'x' } } } };
+        const sent = [];
+        const f = run(Object.assign({ C, DEVICE: 'd', window: win, noteVault() {}, render() {}, sendHeld() {},
+            finish: (w) => say('finish ' + w), hangUp: (w) => say('hangUp ' + w),
+            later: (c, fn, ms) => clock.setTimeout(fn, ms), sendSignal: async (c, d) => sent.push(d.type) }, clock),
+            part(src, '    async function onAnswered(ev) {', "    // The socket's word that the call was answered")
+            + part(src, '    function connectWithin(call) {', '    // ---- setup messages')
+            + 'return onAnswered;');
+        await f({ call_id: 'c', device: 'e' });
+        if (STATE === 'ringing') { C.call.state = 'connected'; await f({ call_id: 'c', device: 'e' }); }
+        await pass(30000);
+        out({ sent, state: C.call.state, log });
+    """.replace("STATE", json.dumps(state)))
+    assert (got["sent"], got["state"], got["log"]) == (["offer"] * offers, "connected", [])
+
+
 def test_a_connection_closed_while_it_was_read_does_not_stop_the_call_from_coming_back():
     got = _node(SDP + """
 const { call } = pair('caller');
