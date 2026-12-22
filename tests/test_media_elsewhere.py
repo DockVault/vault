@@ -69,17 +69,19 @@ def test_the_deployment_may_name_one_inside_its_own_network():
 
 
 def test_a_saved_secret_is_sealed_and_never_goes_to_another_address(db):
-    assert me.save(db, URL, "key1", SECRET) == {"address": URL, "before": None, "new_secret": True}
+    assert me.save(db, URL, "key1", SECRET) == {
+        "media_server": URL, "media_server_before": None, "secret_changed": True}
     db.commit()
     entry = me.saved(db)
     assert SECRET not in json.dumps(entry) and set(entry) == {"host", "port", "key", "secret_enc"}
-    assert me.save(db, URL + "/", "key1", None) == {"address": URL, "before": URL, "new_secret": False}
+    assert me.save(db, URL + "/", "key1", None) == {
+        "media_server": URL, "media_server_before": URL, "secret_changed": False}
     for url, key in ((URL + ":7443", "key1"), ("wss://other.example.com", "key1"), (URL, "key2")):
         for nothing in (None, "", "  "):
             with pytest.raises(me.Refused, match="secret too"):
                 me.save(db, url, key, nothing)
     assert me.saved(db) == entry
-    assert me.save(db, "wss://other.example.com", "key1", OTHER)["before"] == URL
+    assert me.save(db, "wss://other.example.com", "key1", OTHER)["media_server_before"] == URL
     for key, secret in (("", SECRET), ("a\nb", SECRET), ("k" * 201, SECRET), ("k", "short"), ("k", "s" * 501)):
         with pytest.raises(me.Refused):
             me.save(db, URL, key, secret)
@@ -270,8 +272,8 @@ def page(db, monkeypatch):
     from app.api import media_server_router as routes
     from app.api.media_passage_router import WATCH
     seen = SimpleNamespace(rows=[], step_ups=[], changed=0, given=False, charged=[])
-    monkeypatch.setattr(routes, "_record", lambda db, user, request, action, details, status="success":
-                        seen.rows.append((action, details, status)))
+    monkeypatch.setattr(routes, "_record_change", lambda db, user, request, details: seen.rows.append(details))
+    monkeypatch.setattr(routes, "_record_test", lambda db, user, request, passed: seen.rows.append(passed))
     monkeypatch.setattr(api, "_enforce_step_up", lambda db, user, request, action: seen.step_ups.append(action))
     monkeypatch.setattr(WATCH, "server_changed", lambda: setattr(seen, "changed", seen.changed + 1))
     monkeypatch.setattr(ms, "given", lambda settings=None: seen.given)
@@ -296,8 +298,8 @@ def test_entering_showing_and_removing_one(page):
     assert page.delete()["from"] is None and page.delete()["from"] is None
     assert page.step_ups == ["admin.chat.write"] * 3                             # none for the refused one
     assert page.rows == [
-        ("call_media_server_changed", {"address": URL, "before": None, "new_secret": True}, "success"),
-        ("call_media_server_changed", {"address": None, "before": URL}, "success")]
+        {"media_server": URL, "media_server_before": None, "secret_changed": True},
+        {"media_server": None, "media_server_before": URL}]
     assert SECRET not in repr(page.rows)
 
 
@@ -313,7 +315,7 @@ def test_one_the_deployment_names_is_only_shown(page, monkeypatch):
         assert why.value.status_code == 409
     assert page.step_ups == [] and page.rows == []
     monkeypatch.setattr(mc, "run", lambda at: {"ok": False, "version": "", "steps": []})
-    assert page.test()["ok"] is False and page.rows == [("call_media_server_tested", {"passed": False}, "failure")]
+    assert page.test()["ok"] is False and page.rows == [False]
     assert page.charged == [(10, 60, "rate_limit:call_media_test")] and page.step_ups == []
 
 
@@ -349,3 +351,19 @@ def test_the_card_on_the_settings_page_never_builds_markup_from_text():
     assert "innerHTML" not in js and "'/admin/calls/media-server'" in js
     chat = html[html.index('id="settings-tab-chat"'):html.index('id="settings-tab-email"')]
     assert 'id="media-server-box"' in chat and "/static/js/settings-media-server.js?v=" in html
+
+
+def test_the_vaults_name_and_the_media_servers_address_are_compared(monkeypatch, asked):
+    looked_up(monkeypatch, "8.8.8.8", "10.0.0.8")
+    assert mc._beside_name({"8.8.8.8"}, "vault.example.com") == [] == mc._beside_name(set(), "vault.example.com")
+    assert mc._beside_name({"8.8.4.4"}, "") == []
+    note, = mc._beside_name({"8.8.4.4"}, "vault.example.com")
+    assert note["ok"] is None and "points to 8.8.8.8, the media server gives out 8.8.4.4." in note["text"]
+    looked_up(monkeypatch, "10.0.0.8")
+    assert mc._beside_name({"8.8.4.4"}, "vault.example.com") == []        # a name of the own network says nothing
+    monkeypatch.setattr(mc, "_public_name", lambda: "vault.example.com")
+    looked_up(monkeypatch, "8.8.8.8")
+    asked.joined = ("1.14.1", [mc.Way("udp", "8.8.4.4", 7882, True)])
+    beside = ms.Server("call-media", 7880, "vault", SECRET)
+    assert "points to" in mc.run(beside)["steps"][-1]["text"]
+    assert not any("points to" in s["text"] for s in mc.run(AT)["steps"])        # one elsewhere has its own address

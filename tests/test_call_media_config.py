@@ -30,7 +30,11 @@ def _file():
     return yaml.safe_load(MEDIA_FILE.read_text(encoding="utf-8"))
 
 
-def _written(tmp_path, **env):
+ROUTES = ("default via 172.25.0.1 dev eth1 \n172.24.0.0/16 dev eth0 scope link  src 172.24.0.2 \n"
+          "172.25.0.0/16 dev eth1 scope link  src 172.25.0.2 \n")
+
+
+def _written(tmp_path, routes=ROUTES, **env):
     """What the file's start script writes for the server (it is printed instead of started), as (settings, result)."""
     if os.name == "nt" or shutil.which("sh") is None:
         pytest.skip("needs a POSIX shell")
@@ -40,7 +44,12 @@ def _written(tmp_path, **env):
                      ('exec /livekit-server --config "$conf"', "echo started")):
         assert script.count(old) == 1
         script = script.replace(old, new)
-    done = subprocess.run(["sh", "-c", script], env={"PATH": os.environ["PATH"], **GIVEN, **env},
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    (tools / "routes").write_text(routes, encoding="utf-8")
+    (tools / "ip").write_text(f'#!/bin/sh\n[ "$*" = route ] && cat "{tools}/routes"\n', encoding="utf-8")
+    (tools / "ip").chmod(0o755)
+    done = subprocess.run(["sh", "-c", script], env={"PATH": f"{tools}:{os.environ['PATH']}", **GIVEN, **env},
                           capture_output=True, text=True, timeout=20)
     started = "started" in done.stdout
     if started:
@@ -52,7 +61,8 @@ def test_the_server_gets_these_settings_and_no_others(tmp_path):
     assert _written(tmp_path)[0] == {
         "port": 7880,
         "keys": {"vault": SECRET},
-        "rtc": {"udp_port": 7882, "tcp_port": 7881, "use_external_ip": False, "node_ip": "203.0.113.5"},
+        "rtc": {"udp_port": 7882, "tcp_port": 7881, "use_external_ip": False, "node_ip": "203.0.113.5",
+                "interfaces": {"includes": ["eth1"]}},
         "room": {"auto_create": False, "max_participants": 50, "empty_timeout": 60, "departure_timeout": 60,
                  "enabled_codecs": [{"mime": "audio/opus"}, {"mime": "video/vp8"}, {"mime": "video/rtx"}]},
         "limit": {"signal_message_size_limit": 262144, "max_api_request_body_size": 65536},
@@ -60,6 +70,20 @@ def test_the_server_gets_these_settings_and_no_others(tmp_path):
         "logging": {"level": "error", "pion_level": "error"},
     }
     assert _written(tmp_path, CALL_MEDIA_UDP_PORT="9000", CALL_MEDIA_TCP_PORT="9001")[0]["rtc"]["udp_port"] == 9000
+
+
+def test_calls_go_over_the_network_with_a_way_out_in_whatever_order_docker_gives_the_two(tmp_path):
+    """Offered on the control network, which Docker puts first about half of the time, it answered nobody."""
+    turned = ROUTES.replace("eth1", "ethX").replace("eth0", "eth1").replace("ethX", "eth0")
+    assert _written(tmp_path)[0]["rtc"]["interfaces"] == {"includes": ["eth1"]}
+    assert _written(tmp_path, turned)[0]["rtc"]["interfaces"] == {"includes": ["eth0"]}
+
+
+@pytest.mark.parametrize("routes", ["", "172.24.0.0/16 dev eth0 scope link  src 172.24.0.2 \n", "default via 1.2.3.4\n",
+                                    'default via 1.2.3.4 dev eth0"],x:["y \n'])
+def test_without_a_network_with_a_way_out_it_says_so_and_does_not_start(tmp_path, routes):
+    written, done = _written(tmp_path, routes)
+    assert written is None and done.returncode != 0 and "way out" in done.stderr
 
 
 @pytest.mark.parametrize("name, value", [
@@ -178,7 +202,9 @@ def test_setup_offers_the_address_the_vaults_name_stands_for_and_never_takes_it_
 def test_a_fresh_volume_set_keeps_every_line_of_it(tmp_path):
     base = _setup(tmp_path)
     before = {"CALL_MEDIA": "on", "CALL_MEDIA_ADDRESS": "8.8.4.4", "CALL_MEDIA_SECRET": SECRET,
-              "CALL_MEDIA_UDP_PORT": "9000", "CALL_MEDIA_TCP_PORT": "9001", "CALL_MEDIA_MEMORY": "1g"}
+              "CALL_MEDIA_UDP_PORT": "9000", "CALL_MEDIA_TCP_PORT": "9001", "CALL_MEDIA_MEMORY": "1g",
+              "CALL_MEDIA_URL": "wss://media.example.com", "CALL_MEDIA_KEY": "key1",
+              "CALL_MEDIA_INNER_ADDRESS": "192.168.1.5"}
     assert set(before) == set(dv.CALL_MEDIA_ENV_KEYS)
     after = dv.parse_env("\n".join(dv.build_env_lines(
         {**base, **{name.lower(): value for name, value in before.items()}})))
@@ -199,3 +225,54 @@ def test_status_says_what_is_wrong_with_it(change, said, colour):
     assert [c for text, c in lines if said in text] == [colour], lines
     assert not any(SECRET in text for text, _colour in lines)
     assert dv.call_media_status_lines({**env, "CALL_MEDIA": "off"}) == []
+
+
+def test_setup_offers_the_inner_address_only_behind_a_router(tmp_path, monkeypatch):
+    questions = []
+
+    def collect(address, own, yes=True, **flags):
+        questions.clear()
+        monkeypatch.setattr(dv, "ask", lambda prompt, pal, default=None: address if prompt.startswith(
+            "The IPv4 address browsers reach the media") else default or (
+                "vault.example.com" if prompt.startswith("Public DNS name") else ""))
+        monkeypatch.setattr(dv, "ask_secret", lambda *a, **k: "Strong-Pass-1234")
+        monkeypatch.setattr(dv, "relay_address_guess", lambda host: None)
+        monkeypatch.setattr(dv, "host_primary_ipv4", lambda: own)
+
+        def confirm(prompt, pal, default=True):
+            if prompt.startswith("Do people in the same network"):
+                questions.append(prompt)
+                return yes
+            return prompt.startswith("Run a media server") or default
+        monkeypatch.setattr(dv, "confirm", confirm)
+        return dv.DockVault(dv.Palette(False), root=str(tmp_path))._collect_setup_config(argparse.Namespace(**flags))
+    cfg = collect("8.8.4.4", "192.168.1.5")
+    assert cfg["call_media_inner_address"] == "192.168.1.5" and "Everybody in a group call can see it" in questions[0]
+    assert _env(cfg)["CALL_MEDIA_INNER_ADDRESS"] == "192.168.1.5"
+    assert collect("8.8.4.4", "192.168.1.5", yes=False)["call_media_inner_address"] is None
+    for address, own in (("192.168.1.5", "192.168.1.5"), ("8.8.4.4", "8.8.4.4"), ("8.8.4.4", None),
+                         ("10.0.0.2", "10.0.0.3")):
+        assert collect(address, own)["call_media_inner_address"] is None and not questions
+
+
+def test_an_unattended_setup_takes_an_inner_address_only_as_an_address(tmp_path):
+    more = ("--call-media-address", "8.8.4.4")
+    assert _setup(tmp_path, *more)["call_media_inner_address"] is None
+    named = _setup(tmp_path, *more, "--call-media-inner-address", "192.168.1.5")
+    assert named["call_media_inner_address"] == "192.168.1.5"
+    for wrong in ("vault.lan", "127.0.0.1", "::1"):
+        with pytest.raises(SystemExit):
+            _setup(tmp_path, *more, "--call-media-inner-address", wrong)
+    with pytest.raises(SystemExit):
+        _setup(tmp_path, "--call-media-inner-address", "192.168.1.5")
+
+
+def test_status_speaks_of_a_media_server_elsewhere():
+    env = {"CALL_MEDIA_URL": "wss://media.example.com", "CALL_MEDIA_SECRET": "s" * 32}
+    (text, colour), = dv.call_media_status_lines(env)
+    assert "elsewhere, at wss://media.example.com" in text and colour == "grey"
+    for change, said, colour in (({"CALL_MEDIA": "on"}, "both set", "yellow"),
+                                 ({"CALL_MEDIA_SECRET": "x"}, "32", "red"),
+                                 ({"CALL_MEDIA_URL": "ws://a.example"}, "must begin with wss://", "red")):
+        (text, got), = dv.call_media_status_lines({**env, **change})
+        assert said in text and got == colour

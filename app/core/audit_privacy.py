@@ -324,6 +324,8 @@ _IDENTIFIER_KEYS = (
     # a room's invitation (its id, whether its link was mailed, whether its use made a new account) and whether the
     # room asks for a sign-in with a second factor
     "invitation_id", "mailed", "new_account", "required",
+    # the media server for group calls: its address now and before, whether its secret changed, whether its test passed
+    "media_server", "media_server_before", "secret_changed", "passed",
 )
 
 DETAIL_KEYS: Dict[str, str] = {key: IDENTIFIER for key in _IDENTIFIER_KEYS}

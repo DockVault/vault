@@ -373,6 +373,8 @@ class Settings(BaseSettings):
     call_media_url: str = Field(default="")
     call_media_key: str = Field(default="")
     call_media_secret: str = Field(default="")
+    # The media server's address inside the own network, given to browsers beside its public one (IPv4).
+    call_media_inner_address: str = Field(default="")
 
     # Temporary Credentials Configuration
     temp_cred_validity_minutes: int = Field(default=65)

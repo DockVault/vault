@@ -176,7 +176,7 @@ The API secret of a media server for group calls that runs elsewhere, entered on
 
 - Stored in `system_settings`, in the row `call_media_server`, as `secret_enc`.
 - Row: `call_media_server`, the key of that settings row.
-- Sealed by `save` in `app/core/media_elsewhere.py`.
+- Sealed by `checked` in `app/core/media_elsewhere.py`.
 - Opened by `_opened`, from `refresh`, in `app/core/media_elsewhere.py`.
 
 A new place that keeps a sealed secret adds a section here and a purpose to the table of the reader, in the

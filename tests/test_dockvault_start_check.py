@@ -358,9 +358,9 @@ def test_the_names_whose_values_are_not_given_are_the_secrets_and_no_other_setti
     from app.core.config import Settings
     names = {name.upper() for name in Settings.model_fields}
     dropped = {name for name in names if dv._SECRET_NAME.search(name)}
-    assert dropped == {"ADMIN_PASSWORD", "AUDIT_CHAIN_KEY", "AUDIT_FINGERPRINT_KEY", "CALL_MEDIA_SECRET",
-                       "CALL_TURN_SECRET", "DATABASE_URL", "ENCRYPTION_KEY", "INVITE_TOKEN_PEPPER", "JWT_SECRET_KEY",
-                       "LOG_TOKEN_PEPPER", "REDIS_PASSWORD"}, sorted(dropped)
+    assert dropped == {"ADMIN_PASSWORD", "AUDIT_CHAIN_KEY", "AUDIT_FINGERPRINT_KEY", "CALL_MEDIA_KEY",
+                       "CALL_MEDIA_SECRET", "CALL_TURN_SECRET", "DATABASE_URL", "ENCRYPTION_KEY", "INVITE_TOKEN_PEPPER",
+                       "JWT_SECRET_KEY", "LOG_TOKEN_PEPPER", "REDIS_PASSWORD"}, sorted(dropped)
     kept = names - dropped
     assert {"JWT_ACCESS_TOKEN_EXPIRE_MINUTES", "RATE_LIMIT_SFTP_KEY_ATTEMPTS", "ZK_KEY_PROOF_ENFORCE",
             "DEVICE_SECRET_ROTATION_GRACE_MINUTES", "DEVICE_SECRET_REUSE_HARD_REVOKE", "SETTINGS_LOCKED_KEYS",

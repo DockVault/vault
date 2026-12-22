@@ -64,6 +64,12 @@ services:
         case "$${CALL_MEDIA_ADDRESS}" in
           *[!0-9.]*) echo "media server: CALL_MEDIA_ADDRESS is not an IPv4 address" >&2; exit 1 ;;
         esac
+        # Of its two networks only the one with a way out carries calls. Docker gives them in either order, and offered
+        # on the other one the server would answer nobody: name the right one.
+        out=$$(ip route | awk '$$1 == "default" { for (i = 2; i < NF; i++) if ($$i == "dev") { print $$(i + 1); exit } }')
+        case "$${out}" in
+          ''|*[!A-Za-z0-9_.-]*) echo "media server: this container has no network with a way out" >&2; exit 1 ;;
+        esac
         {
           echo "port: 7880"
           echo "keys:"
@@ -73,6 +79,7 @@ services:
           echo "  tcp_port: $${CALL_MEDIA_TCP_PORT}"
           echo "  use_external_ip: false"
           echo "  node_ip: \"$${CALL_MEDIA_ADDRESS}\""
+          echo "  interfaces: {includes: [\"$${out}\"]}"
           # Only the vault opens a call here, and only with these: Opus sound and VP8 pictures (and their repairs).
           echo "room:"
           echo "  auto_create: false"

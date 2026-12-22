@@ -54,11 +54,18 @@ def _may_change(db, user, request, body: Optional[MediaServerEntry] = None) -> N
     api._enforce_step_up(db, user, request, chat_settings.STEP_UP)
 
 
-def _record(db, user, request, action: str, details: dict, status: str = "success") -> None:
+def _record_change(db, user, request, details: dict) -> None:
     from app.api import api_server as api
     from app.services.audit_logger import AuditLogger
-    AuditLogger(db).log_action(action=action, status=status, user=user, ip_address=api.get_client_ip(request),
-                               details=details)
+    AuditLogger(db).log_action(action="call_media_server_changed", status="success", user=user,
+                               ip_address=api.get_client_ip(request), details=details)
+
+
+def _record_test(db, user, request, passed: bool) -> None:
+    from app.api import api_server as api
+    from app.services.audit_logger import AuditLogger
+    AuditLogger(db).log_action(action="call_media_server_tested", status="success" if passed else "failure", user=user,
+                               ip_address=api.get_client_ip(request), details={"passed": passed})
 
 
 def _follow() -> None:
@@ -84,7 +91,7 @@ def media_server_entered(body: MediaServerEntry, request: Request,
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from None
     db.commit()
-    _record(db, current_user, request, "call_media_server_changed", changed)
+    _record_change(db, current_user, request, changed)
     _follow()
     return _shown(db)
 
@@ -98,7 +105,7 @@ def media_server_removed(request: Request, current_user: User = Depends(require_
     before = media_elsewhere.forget(db)
     db.commit()
     if before is not None:
-        _record(db, current_user, request, "call_media_server_changed", {"address": None, "before": before})
+        _record_change(db, current_user, request, {"media_server": None, "media_server_before": before})
     _follow()
     return _shown(db)
 
@@ -114,6 +121,5 @@ def media_server_tested(request: Request, current_user: User = Depends(require_i
         media_elsewhere.refresh()
     db.rollback()                                   # nothing is held while the media server is asked
     found = media_check.run(media_server.server())
-    _record(db, current_user, request, "call_media_server_tested", {"passed": found["ok"]},
-            "success" if found["ok"] else "failure")
+    _record_test(db, current_user, request, found["ok"])
     return found

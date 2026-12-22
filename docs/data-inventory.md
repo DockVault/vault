@@ -1860,4 +1860,9 @@ Encrypted calls (the vault's side; the web app does not use it yet, so nothing o
   and time of every packet, from which it can be told who speaks and when; how loud each person is; and random names
   that change with every call and every tab. It does not get names, usernames, email addresses, the name of the chat,
   the vault's keys or any content. Someone who also has the vault's own records can match the random names to people.
+  When it runs elsewhere (`CALL_MEDIA_URL`, or entered under Settings, Chats and rooms), somebody else may be running
+  it: a recipient of the above, to be named in the deployment's own records of processing.
+- `system_settings`, the row `call_media_server`: the address, API key and sealed secret of a media server entered on the
+  settings page. No personal data. Entering, removing and testing one is recorded in the audit log, without the secret.
+- With `CALL_MEDIA_INNER_ADDRESS` everybody in a group call can see that address of the server inside its own network.
 - Never stored: a secret or a sealed one, what was read aloud, and whether it was the same.

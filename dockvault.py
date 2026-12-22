@@ -425,7 +425,8 @@ CALL_MEDIA_COMPOSE = ("deploy", "docker-compose.media-server.yml")
 CALL_MEDIA_UDP_PORT = 7882
 CALL_MEDIA_TCP_PORT = 7881
 CALL_MEDIA_ENV_KEYS = ("CALL_MEDIA", "CALL_MEDIA_ADDRESS", "CALL_MEDIA_SECRET", "CALL_MEDIA_UDP_PORT",
-                       "CALL_MEDIA_TCP_PORT", "CALL_MEDIA_MEMORY", "CALL_MEDIA_URL", "CALL_MEDIA_KEY")
+                       "CALL_MEDIA_TCP_PORT", "CALL_MEDIA_MEMORY", "CALL_MEDIA_URL", "CALL_MEDIA_KEY",
+                       "CALL_MEDIA_INNER_ADDRESS")
 ADMIN_BIND = "127.0.0.1"
 # dockvault.py admin start: the minutes when none are named (never more than ADMIN_ON_DEMAND_MAX_MINUTES), and how long
 # it waits for a start the vault answered "starting" to serve, asking every few seconds.
@@ -9656,6 +9657,18 @@ class DockVault:
         if media and not relay_public_ipv4(media_address):
             print(pal.paint("  Note: %s is a private address: only people in that network can join a group call "
                             "through the media server (CALL_MEDIA_ADDRESS in .env)." % media_address, "yellow"))
+        # Behind a router: people in this host's own network may need its address there as a second way in.
+        media_inner = (a("call_media_inner_address") or "").strip() or None
+        own = host_primary_ipv4() if interactive and media and not media_inner else None
+        if own and own != media_address and relay_public_ipv4(media_address) and not relay_public_ipv4(own):
+            if confirm("Do people in the same network as this host join calls too? Many routers do not take them to "
+                       "%s and back; they are then given %s as a second way in. Everybody in a group call can see it."
+                       % (media_address, own), pal, default=True):
+                media_inner = own
+        if media_inner and not media:
+            self._fail("--call-media-inner-address needs --call-media")
+        if media_inner and not relay_own_address_ok(media_inner):
+            self._fail("--call-media-inner-address must be an IPv4 address, e.g. 192.168.1.10")
 
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
@@ -9773,6 +9786,7 @@ class DockVault:
             "call_media": "on" if media else None,
             "call_media_address": media_address if media else None,
             "call_media_secret": gen_hex(32) if media else None,
+            "call_media_inner_address": media_inner if media else None,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -16214,6 +16228,10 @@ def build_parser():
     sp.add_argument("--call-media-address", dest="call_media_address",
                     help="the IPv4 address browsers reach the media server at: behind a router its public address, "
                          "with both ports passed on; implies --call-media; written as CALL_MEDIA_ADDRESS")
+    sp.add_argument("--call-media-inner-address", dest="call_media_inner_address",
+                    help="with --call-media: this host's address in its own network, given to browsers as a second way "
+                         "in for people there; everybody in a group call can see it; written as "
+                         "CALL_MEDIA_INNER_ADDRESS")
     sp.add_argument("--admin-api-port", dest="admin_api_port", type=int,
                     help="the port inside the container the administration listens on while it runs on demand "
                          "(8001 by default)")

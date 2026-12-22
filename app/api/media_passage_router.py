@@ -483,10 +483,14 @@ async def _pass_on(websocket: WebSocket, upstream, held: Open) -> None:
                 await asyncio.wait_for(upstream.send(data), STUCK_SECONDS)
 
     async def down():
+        inner = media_server.inner()
         async for data in upstream:
             verdict = media_passage.down(data)
             if verdict.what == media_passage.PASS:
                 await asyncio.wait_for(websocket.send_bytes(data), STUCK_SECONDS)
+                more = media_passage.inside(data, inner) if inner and verdict.kind == media_passage.ADDRESS else None
+                if more is not None:
+                    await asyncio.wait_for(websocket.send_bytes(more), STUCK_SECONDS)
             else:
                 WATCH.note_dropped("down", verdict.kind)
 

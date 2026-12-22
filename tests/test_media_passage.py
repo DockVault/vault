@@ -319,3 +319,45 @@ def test_only_a_connection_whose_route_allowed_it_takes_larger_messages():
         return found
 
     assert run_coroutine(main()) == (4 * 1024, 100 * 1024)
+
+
+# --------------------------------------------------------------------------- the address inside the own network
+
+def trickle(candidate, target=1, final=0, **more):
+    said = {"candidate": candidate, "sdpMid": "0", "sdpMLineIndex": 0, **more}
+    out = field(1, json.dumps(said).encode()) + bytes([2 << 3, target]) + (bytes([3 << 3, final]) if final else b"")
+    return field(mp.ADDRESS, out)
+
+
+OUTSIDE = "candidate:12 1 udp 2130706431 203.0.113.5 7882 typ host ufrag abc"
+
+
+def test_the_inner_address_follows_the_public_one_and_is_tried_after_it():
+    more = mp.inside(trickle(OUTSIDE, target=1, usernameFragment="abc"), "192.168.1.10")
+    assert mp.down(more) == mp.Verdict(mp.PASS, mp.ADDRESS)
+    parts = dict(mp.fields(bytes(dict(mp.fields(more))[mp.ADDRESS])))
+    said = json.loads(bytes(parts[1]))
+    assert said == {"candidate": "candidate:121 1 udp 2130640895 192.168.1.10 7882 typ host ufrag abc", "sdpMid": "0",
+                    "sdpMLineIndex": 0, "usernameFragment": "abc"}
+    assert parts[2] == 1 and 3 not in parts
+    assert dict(mp.fields(bytes(dict(mp.fields(mp.inside(trickle(OUTSIDE, 0, 1), "10.0.0.8")))[mp.ADDRESS])))[3] == 1
+
+
+@pytest.mark.parametrize("data", [
+    trickle(OUTSIDE.replace("203.0.113.5", "192.168.1.10")), trickle(OUTSIDE.replace("host", "relay")), trickle(""),
+    trickle(OUTSIDE.replace("203.0.113.5", "2001:db8::1")), trickle("candidate:1 1 udp"), trickle(7), b"", b"\xff",
+    field(mp.ADDRESS, b""), field(mp.ADDRESS, field(1, b"[]")), field(mp.ADDRESS, field(1, b"{")),
+    field(mp.OFFER, b"x"), trickle(OUTSIDE.replace("2130706431", "many"))])
+def test_nothing_is_added_where_there_is_nothing_to_add(data):
+    assert mp.inside(data, "192.168.1.10") is None
+
+
+def test_only_beside_a_media_server_the_deployment_names_and_only_an_address():
+    from types import SimpleNamespace as S
+    def inner(address, **more):
+        return ms.inner(S(**{"call_media": "on", "call_media_url": "", "call_media_inner_address": address, **more}))
+    assert inner(" 192.168.1.10 ") == "192.168.1.10"
+    assert inner("192.168.1.10", call_media="", call_media_url="wss://10.0.0.8") == "192.168.1.10"
+    assert inner("192.168.1.10", call_media="") == ""
+    for wrong in ("", "vault.lan", "127.0.0.1", "0.0.0.0", "169.254.169.254", "224.0.0.1", "::1", "1.2.3.4 9 typ"):
+        assert inner(wrong) == ""

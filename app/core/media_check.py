@@ -134,7 +134,36 @@ def run(at: Optional[media_server.Server]) -> dict:
         except media_server.Unreachable:
             pass                                    # it closes an empty room by itself
     steps += _said(at, ways)
+    if not at.tls:
+        steps += _beside_name({w.address for w in ways if w.public}, _public_name())
     return done(version)
+
+
+def _public_name() -> str:
+    from urllib.parse import urlsplit
+
+    from app.core import public_url
+    try:
+        return urlsplit(public_url.link_base()).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _beside_name(given: set, name: str) -> List[dict]:
+    """The media server beside this one is usually where the vault's name points to: when it is not, its address may be
+    an old one. Behind a proxy or tunnel service that is as it should be, so it is only a note."""
+    if not given or not name:
+        return []
+    try:
+        found = {a[4][0] for a in socket.getaddrinfo(name, None, socket.AF_INET, socket.SOCK_STREAM)}
+    except (OSError, UnicodeError):
+        return []
+    found = {a for a in found if ipaddress.ip_address(a).is_global}
+    if not found or found & given:
+        return []
+    return [_step(None, f"The vault's name points to {', '.join(sorted(found))}, the media server gives out "
+                        f"{', '.join(sorted(given))}. If this server's address has changed, set CALL_MEDIA_ADDRESS. "
+                        "Behind a proxy or tunnel service this is as it should be.")]
 
 
 def _said(at: media_server.Server, ways: List[Way]) -> List[dict]:

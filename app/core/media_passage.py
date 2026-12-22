@@ -17,11 +17,16 @@ is. That number is read here, never the content (but for one mark, below), and o
 - A kind that is not known, either way, is dropped and counted by its number. The media server and the page's library
   are pinned together, so that happens only with a media server elsewhere of another version.
 
+- One message is added: where the deployment names an address of the media server inside its own network, each address
+  the media server gives a page is followed by the same with that one (``inside``), for people in the same office,
+  whose router may not take them out and back in again.
+
 Each message has a largest size (``largest``) and the browser a pace (``Pace``). Nothing is kept: a message is passed on
 before the next is read, so a side that does not take its messages stops the other.
 """
 from __future__ import annotations
 
+import json
 from typing import Iterator, NamedTuple, Optional, Tuple
 
 KiB = 1024
@@ -43,6 +48,7 @@ UP_DROPPED = frozenset({10, 11, 13, 15, 17, 18, 19, 20, 21, 22, 23})
 # Back to the page: LiveKit's SignalResponse, but a renewed ticket and a move to another room.
 DOWN_DROPPED = frozenset({16, 24})
 DOWN = frozenset(range(1, 33)) - {7} - DOWN_DROPPED
+ADDRESS = 4                      # an address of the media server; the way there it is TRICKLE, another number
 
 # AddTrackRequest.encryption: its number, and the values that say the frames are encrypted (GCM, CUSTOM).
 _ENCRYPTION = 14
@@ -145,6 +151,39 @@ def down(data) -> Verdict:
     if one is None:
         return Verdict(DROP)
     return Verdict(PASS if one[0] in DOWN else DROP, one[0])
+
+
+def _field(number: int, value: bytes) -> bytes:
+    size, out = len(value), bytearray([number << 3 | 2])
+    while size > 127:
+        out.append(size & 127 | 128)
+        size >>= 7
+    out.append(size)
+    return bytes(out) + value
+
+
+def inside(data, address: str) -> Optional[bytes]:
+    """The message that gives the page ``address`` too, beside the one ``data`` gives it; None when ``data`` gives
+    none, or that one already. It is tried after the media server's own."""
+    one = _one(data)
+    if not address or one is None or one[0] != ADDRESS:
+        return None
+    try:
+        parts = [(number, bytes(value) if isinstance(value, memoryview) else value) for number, value
+                 in fields(bytes(one[1]))]
+        given = json.loads(dict(parts)[1])
+        words = given["candidate"].split()
+        if words[7] != "host" or ":" in words[4] or words[4] == address:
+            return None
+        words[0], words[3], words[4] = words[0] + "1", str(max(1, int(words[3]) - 65536)), address
+        given["candidate"] = " ".join(words)
+    except (Unreadable, KeyError, IndexError, ValueError, TypeError, AttributeError):
+        return None
+    out = _field(1, json.dumps(given).encode())
+    for number, value in parts:
+        if number != 1 and isinstance(value, int) and 0 <= value < 128 and number < 16:
+            out += bytes([number << 3, value])                      # which connection, and whether it is the last
+    return _field(ADDRESS, out)
 
 
 class Pace:

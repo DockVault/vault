@@ -82,9 +82,9 @@ def checked(db, url, key, secret) -> Tuple[dict, dict]:
         if not media_server.SECRET_LENGTH <= len(secret) <= MAX_SECRET:
             raise Refused(f"The secret must have at least {media_server.SECRET_LENGTH} characters.")
         sealed = encrypt_secret(secret)
-    changed = {"address": address_of(host, port),
-               "before": address_of(before["host"], before["port"]) if before else None,
-               "new_secret": sealed != before.get("secret_enc")}
+    changed = {"media_server": address_of(host, port),
+               "media_server_before": address_of(before["host"], before["port"]) if before else None,
+               "secret_changed": sealed != before.get("secret_enc")}
     return {"host": host, "port": port, "key": key, "secret_enc": sealed}, changed
 
 

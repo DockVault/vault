@@ -771,15 +771,72 @@ who cannot connect to each other do not keep it from a check.
 **What it costs.** Six people are the most, as in 5a: every page seals what it sends five times and opens what five
 people send.
 
+## 5e. Group calls through a media server: what the vault does
+
+The pages do not use this yet either. A media server (LiveKit) takes each person's sound and picture once and passes
+it on, so a call can hold more than six people and costs each of them one upload. It is off by default. It runs beside
+the vault (`CALL_MEDIA=on`, `deploy/docker-compose.media-server.yml`), or elsewhere: named in `.env`
+(`CALL_MEDIA_URL`), or entered by an administrator under Settings, Chats and rooms.
+
+**What it can and cannot see.** The browsers encrypt every frame (section 5b), so it passes on sound and pictures it
+cannot open. Whoever runs it can see that a call takes place, how many people are in it and when each comes and goes;
+each person's network address and which family of browser they use; who sends sound, a picture or a screen and when
+they mute themselves; the size and time of every packet, from which it can be told who speaks and when. It gets no
+name, username, email address or chat title: a call's room and each tab have random names, new for each call.
+
+**Signalling goes through the vault** (`app/api/media_passage_router.py`, `app/core/media_passage.py`). A browser never
+talks to the media server's control port and never holds a ticket for it. It opens a WebSocket to the vault, which
+checks the session and the tab's place in the call, makes a ticket valid for a minute, opens the connection to the
+media server itself and passes the messages on. It is not a pipe: only the kinds of message the page needs go
+through, a new track must carry the mark that its frames are encrypted, and the browser has a largest message and a
+pace. When somebody is taken out of the call, or their session ends, their connection ends with it and they are
+removed at the media server. Only sound and pictures go straight to it, over one UDP port or, where that is blocked,
+one TCP port.
+
+**How often a connection may be opened** is counted for each session (20 a minute) and each account (60), and very
+loosely for an address, since an office shares one. Which of these counts is decided from the session's signature,
+before anything is asked of the database.
+
+**When a call takes this way.** Every encrypted group call that starts while the deployment has a media server and it
+answers; asked once, as the call starts. Any other goes between the browsers and holds six. How many people one through
+the media server holds is a setting (2 to 50, 10 by default).
+
+**When the media server is gone.** A page that hears nothing asks the vault (`POST .../media/silent`), which asks the
+media server. While that answers, the page connects again; when it does not, within a second, the call moves back to
+the browsers for everyone and for good, as one numbered change of the list (section 5b). That way holds six people:
+a call with more waits for the media server instead.
+
+**When the vault restarts,** the call is heard through: sound and pictures do not pass the vault. The pages connect
+again when it is back and keep their connection to the media server. The vault then follows every room it still has
+in its records: whoever is no longer in the call is taken out there, and the room of a call that is over is closed.
+
+**One that runs elsewhere** (`app/core/media_elsewhere.py`). Address, API key and secret are one entry. The secret is
+sealed (`vault-sealed-secret-v1.md`, 2.9), is never shown, and stays with its address and key: another one asks for the
+secret again, so a saved secret is never sent to another server. The connection is always encrypted and the
+certificate checked for the name entered. No redirect is followed and no proxy taken from the environment. An address
+entered on the page must lead to a public one, looked at where the connection is made; one inside the own network can
+only be named in `.env`, and then the page shows it and changes nothing. When the entry changes, open connections to
+the one before end and the pages come back through the new one.
+
+**The address browsers get.** The media server gives them one address, `CALL_MEDIA_ADDRESS`, and it asks no outside
+service for it. People in the same network as the server may not get through at a public address, since many routers
+do not send it back inside. With `CALL_MEDIA_INNER_ADDRESS` the vault adds that one to what it passes on, as a second
+way in; everybody in the call can then see it.
+
+**Test** (`app/core/media_check.py`) does what a call does: it asks whether the media server answers, opens a room with
+a random name, connects to it and reads which addresses it gives out, and says when one works only inside its own
+network or is not where the vault's name points to. Whether sound comes through to a person only their browser can
+tell.
+
+**What is kept.** On the call, the room's random name until the media server has closed the room. The media server
+that comes with the vault logs errors only.
+
 ## 6. Not built, and why
 
-- **Group calls beyond six, and with less upload**: a mesh sends each picture once to each other person, so it stays
-  small (320x180, 15 frames a second; a screen at most 1280 wide, 5 frames a second); larger calls need a media server
-  (SFU).
-- **A media server for bigger calls.** Planned, and optional per deployment: it is a service of its own to run, size
-  and keep secure (a media server decrypts the media it forwards unless each frame is also encrypted between the
-  browsers, as planned below), and a mesh of six covers the calls of the preview. While a deployment's media server is down, calls of up to six fall
-  back to the mesh, and larger ones cannot be held until it is back.
+- **Group calls beyond six in the pages, and with less upload**: a mesh sends each picture once to each other person, so
+  it stays small (320x180, 15 frames a second; a screen at most 1280 wide, 5 frames a second); larger calls need a
+  media server. The vault's part of that is there (section 5c); the pages' part is not yet. While a deployment's media
+  server is down, calls of up to six go between the browsers, and larger ones cannot be held until it is back.
 - **Post-quantum protection of the call's media.** WebRTC's keys are agreed by the browsers in DTLS. Post-quantum key
   agreement there needs DTLS 1.3 with ML-KEM in both browsers; browsers are adding it, but it is not yet on by
   default everywhere (Firefox turned it off by default for WebRTC after handshakes stalled through relays), and a

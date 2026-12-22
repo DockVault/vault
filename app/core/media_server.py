@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import http.client
+import ipaddress
 import json
 import secrets
 import socket
@@ -70,6 +71,19 @@ def given(settings=None) -> bool:
         from app.core.config import settings
     beside = _word(settings, "call_media").lower() in ("on", "true", "yes", "1")
     return beside or bool(_word(settings, "call_media_url"))
+
+
+def inner(settings=None) -> str:
+    """The address of the media server inside the deployment's own network, for people there, or "": only beside a media
+    server the deployment itself names. Everybody in a call sees it."""
+    if settings is None:
+        from app.core.config import settings
+    try:
+        address = ipaddress.IPv4Address(_word(settings, "call_media_inner_address"))
+    except ValueError:
+        return ""
+    usable = not (address.is_loopback or address.is_unspecified or address.is_multicast or address.is_link_local)
+    return str(address) if usable and given(settings) else ""
 
 
 def _word(settings, name: str) -> str:
