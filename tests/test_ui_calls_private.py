@@ -9,12 +9,14 @@ browser of their own, with a known sound and a known picture, and somebody hosti
 """
 import os
 import re
+import time
 from pathlib import Path
 
 import pytest
 
 import _call_watch as cw
 import call_keys_reference as keys
+from conftest import ApiClient
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_ui_calls import _conversation, _of_the_page, pair  # noqa: F401
 
@@ -28,9 +30,14 @@ def sources(tmp_path_factory):
 
 @pytest.fixture(params=["chromium", "firefox"])
 def engine(request, playwright):
-    if not Path(getattr(playwright, request.param).executable_path).exists():
-        pytest.skip(f"{request.param} is not installed for Playwright on this machine")
+    for one in request.param.split(" to "):
+        if not Path(getattr(playwright, one).executable_path).exists():
+            pytest.skip(f"{one} is not installed for Playwright on this machine")
     return request.param
+
+
+between_all = pytest.mark.parametrize(
+    "engine", ["chromium", "firefox", "chromium to firefox", "firefox to chromium"], indirect=True)
 
 
 @pytest.fixture
@@ -76,6 +83,7 @@ def _what_left(people, bench, a, b):
                cw.strangers(all_of_them, names))
 
 
+@between_all
 def test_a_listener_on_the_line_finds_neither_the_sound_nor_the_picture(people, bench):
     a, b = people.open("ada"), people.open("bob")
     people.call(a, b, "video", "accept-video")
@@ -109,6 +117,7 @@ def test_the_same_look_finds_both_in_a_call_without_keys(people, bench):
 LOUDNESS = ("urn:ietf:params:rtp-hdrext:ssrc-audio-level", "urn:ietf:params:rtp-hdrext:csrc-audio-level")
 
 
+@between_all
 def test_no_packet_says_how_loud_the_sound_is(people):
     """How loud each moment is shows who speaks and when, and stands outside every seal."""
     a, b = people.open("ada"), people.open("bob")
@@ -117,7 +126,7 @@ def test_no_packet_says_how_loud_the_sound_is(people):
     _enough(people, a, b, sound=60, pictures=0)
     for one in (a, b):
         all_of_them, names = people.packets(one, a, b)
-        called = cw.beside_names(*a.texts(), *b.texts())
+        called = cw.beside_names(*a.texts())       # an answer keeps to the offer's numbers
         sound = [p for p in all_of_them if p.out and p.payload and names.get(p.type) == "opus"]
         loud = [p.beside[n] for p in sound for n in p.beside if called.get(n) in LOUDNESS]
         print(one.who, len(sound), len(loud), {called.get(n, n) for p in sound for n in p.beside})
@@ -141,7 +150,17 @@ def middle(playwright, people):
 
 
 def _panel(page) -> str:
-    return page.evaluate("() => (document.getElementById('call-check-panel') || { dataset: {} }).dataset.state")
+    """The state of the panel with the numbers; None while it is not there to be seen."""
+    return page.evaluate("""() => {
+        const panel = document.getElementById('call-check-panel');
+        return panel && panel.getClientRects().length ? panel.dataset.state : null;
+    }""")
+
+
+def _words(page) -> str:
+    """What the page tells the person beside the call itself."""
+    return page.evaluate("""() => Array.from(document.querySelectorAll(
+        '#toast-container .toast, .call-ended, .call-incoming, #call-cannot'), (n) => n.textContent).join(' | ')""")
 
 
 def _numbers(page) -> tuple:
@@ -158,6 +177,7 @@ def _press(page, button):
 RED = "Somebody may be listening. Leave this call and do not use it for anything private."
 
 
+@between_all
 def test_a_vault_in_the_middle_hears_the_call_and_the_numbers_show_it(people, middle, bench):
     a, b = people.open("ada"), people.open("bob")
     between = middle(a, b)
@@ -216,6 +236,7 @@ def test_a_middle_that_passes_the_check_on_gets_no_number_shown(people, middle):
         assert one.page.locator("#call-checked").get_attribute("data-state") == "not-checked"
 
 
+@between_all
 def test_without_anybody_in_between_the_numbers_are_the_same(people):
     a, b = people.open("ada"), people.open("bob")
     people.call(a, b)
@@ -258,15 +279,19 @@ def _certificate(sdp: str) -> str:
 
 
 def _certificate_of_pictures(sdp: str) -> str:
-    """Only the second line is told another one."""
+    """Only the line of pictures is told another one. (Firefox says its own once for all lines, at the top.)"""
     top, sound, picture, *rest = _parts(sdp)
-    return "".join([top, sound, _certificate(picture), *rest])
+    other = _certificate(picture)
+    if other == picture:
+        other = picture + "a=fingerprint:sha-256 " + ":".join(["AB"] * 32) + "\r\n"
+    return "".join([top, sound, other, *rest])
 
 
 SPOILS = {"a line more": _line_added, "the lines in another order": _line_first, "another codec": _codec_added,
           "another certificate": _certificate, "another certificate for the pictures": _certificate_of_pictures}
 
 
+@between_all
 @pytest.mark.parametrize("kind", ["offer", "answer"])
 @pytest.mark.parametrize("what", [*SPOILS, "another key"])
 def test_what_a_vault_changes_on_the_way_ends_the_call_and_nothing_leaves(people, what, kind):
@@ -298,9 +323,383 @@ def test_what_a_vault_changes_on_the_way_ends_the_call_and_nothing_leaves(people
             for one in (a, b)]
     print(what, kind, said)
     assert "changed" in said[0] + said[1], said
-    assert "encrypted" not in [is_ for _, is_ in told.signs()], told.signs()
     for one in (a, b):
+        # Neither page may say so of a connection that never came up.
+        assert "encrypted" not in [is_ for _, is_ in one.signs()], one.signs()
         assert not one.heard()
         all_of_them, _ = people.packets(one, a, b)
         left = [p for p in all_of_them if p.out and p.payload]
         assert not left, f"{len(left)} packets left {one.who}'s browser"
+
+
+# ---- Nothing before there is a secret -------------------------------------------------------------------------------
+
+def _is(event, kind) -> bool:
+    """Whether this is the message that is meant: 'answered', a signal by its type, or a step of the check."""
+    return kind in (event["call_event"], (event.get("signal") or {}).get("type"), (event.get("about_keys") or {}).get(
+        "kind"))
+
+
+def _late(person, kind, seconds):
+    """The first such message to this person comes that much later: what does it is to be called while waiting."""
+    held = []
+
+    def change(event):
+        if _is(event, kind) and not held:
+            held.append((time.monotonic() + seconds, event))
+            return []
+        return [event]
+
+    def give():
+        if held and held[0] and time.monotonic() > held[0][0]:
+            person.vault.tell(held[0][1])
+            held[0] = ()
+        return bool(held) and not held[0]
+    person.vault.change = change
+    return give
+
+
+@pytest.mark.parametrize("late", [None, "answered", "offer", "answer"])
+def test_nothing_leaves_before_there_is_a_secret(people, late):
+    a, b = people.open("ada"), people.open("bob")
+    to = b if late == "offer" else a
+    # The caller has the secret with the answer, the other one with the offer.
+    give = _late(to, late, 5.0) if late else (lambda: True)
+    rung, _ = people.call(a, b, "video", "accept-video")
+    cw.until(a.page, give, 20)
+    cw.hears(a, b, seconds=40)
+    _enough(people, a, b)
+    for one, needs in ((a, "answer"), (b, "offer")):
+        had = next(at for at, event in one.vault.told if (event.get("signal") or {}).get("type") == needs)
+        all_of_them, names = people.packets(one, a, b)
+        out = [p for p in all_of_them if p.out and p.payload]
+        sound = [f for _, f in cw.sounds(all_of_them, names, out=True)]
+        said = next(at for at, is_ in one.signs() if is_ == "encrypted")
+        print(late, one.who, "secret", round(had - rung, 2), "sign", round(said - rung, 2),
+              "first packet", round(out[0].at - rung, 2), "first number", cw.seals(sound)[0])
+        assert out[0].at > had
+        # The first frame of all is the first one sealed: none went before it.
+        assert cw.seals(sound)[0] == (0, 0)
+
+
+# ---- Messages that are lost, or come twice --------------------------------------------------------------------------
+
+def _both_or_neither(people, a, b, seconds):
+    """Both hear each other, or the call is over on both sides with a reason to read. How it ended, and after how
+    long."""
+    since = time.time()
+
+    def there():
+        if all([t for t in one.heard() if t > since] for one in (a, b)):
+            return "up"
+        if not any(one.page.evaluate("() => window.Calls.inCall()") for one in (a, b)):
+            return "over"
+        return ""
+    how = cw.until(a.page, there, seconds, "one side goes on and does not hear the other")
+    return how, time.time() - since, [_words(one.page) for one in (a, b)]
+
+
+@pytest.mark.parametrize("how", ["lost", "twice"])
+@pytest.mark.parametrize("kind", ["answered", "offer", "answer"])
+def test_a_message_that_is_lost_or_comes_twice_leaves_nobody_in_silence(people, kind, how):
+    a, b = people.open("ada"), people.open("bob")
+    done = []
+
+    def change(event):
+        if not _is(event, kind) or done:
+            return [event]
+        done.append(event)
+        return [] if how == "lost" else [event, event]
+    (b if kind == "offer" else a).vault.change = change
+    people.call(a, b, "video", "accept-video")
+    ended, took, words = _both_or_neither(people, a, b, 40)
+    print(kind, how, ended, round(took, 1), a.signs(), b.signs(), words)
+    assert done
+    if how == "lost" and ended == "over":
+        # Never silence on one side: both are told, at the same time.
+        assert all("could not be connected" in one or "not connected" in one for one in words), words
+        return
+    assert ended == "up"
+    # It lasts: a second connection that comes up late must not take the first one's place in silence.
+    a.page.wait_for_timeout(6000)
+    cw.hears(a, b, seconds=5)
+    for one in (a, b):
+        all_of_them, names = people.packets(one, a, b)
+        assert {key for key, _ in cw.seals([f for _, f in cw.sounds(all_of_them, names, out=True)])} == {0}
+
+
+@pytest.mark.parametrize("how", ["lost", "twice"])
+@pytest.mark.parametrize("kind", ["round", "promise", "value"])
+def test_a_step_of_the_check_that_is_lost_or_comes_twice(people, kind, how):
+    a, b = people.open("ada"), people.open("bob")
+    people.call(a, b)
+    cw.hears(a, b, seconds=40)
+    done = []
+
+    def change(event):
+        if not _is(event, kind) or done:
+            return [event]
+        done.append(event)
+        return [] if how == "lost" else [event, event]
+    b.vault.change = change
+    a.page.locator("#call-check").click()
+    want = {"numbers"} if how == "twice" else {"numbers", "failed"}
+    for one in (a, b):
+        cw.until(one.page, lambda: _panel(one.page) in want | ({None} if one is b and kind == "round" else set()), 30,
+                 f"{one.who}'s check hangs")
+    print(kind, how, [(_panel(one.page), _numbers(one.page)) for one in (a, b)])
+    assert done
+    if _panel(a.page) == _panel(b.page) == "numbers":
+        assert _numbers(a.page) == _numbers(b.page)[::-1]
+    # Whoever has no number is told so, and nobody is called checked.
+    for one in (a, b):
+        assert one.page.locator("#call-checked").get_attribute("data-state") == "not-checked"
+    a.vault.change = b.vault.change = lambda event: [event]
+    cw.hears(a, b, seconds=5)
+
+
+# ---- The check, as people do it -------------------------------------------------------------------------------------
+
+def _say(page):
+    return page.locator("#call-check-note").get_attribute("data-say")
+
+
+def _checked(page):
+    return page.locator("#call-checked").get_attribute("data-state")
+
+
+def _round(page):
+    return page.locator("#call-check-panel").get_attribute("data-round")
+
+
+@pytest.fixture
+def numbers(people):
+    """A call in which both have the two numbers before them."""
+    a, b = people.open("ada"), people.open("bob")
+    people.call(a, b)
+    cw.hears(a, b, seconds=40)
+    a.page.locator("#call-check").click()
+    for one in (a, b):
+        cw.until(one.page, lambda: _panel(one.page) == "numbers", 15, f"{one.who} is shown no number")
+    return a, b
+
+
+def test_same_on_both_sides_is_checked_on_both(numbers):
+    for one in numbers:
+        assert _checked(one.page) == "not-checked"
+        _press(one.page, "call-check-same")
+        cw.until(one.page, lambda: _checked(one.page) == "checked", 5)
+    numbers[0].page.wait_for_timeout(1000)
+    assert [_checked(one.page) for one in numbers] == ["checked", "checked"]
+
+
+def test_one_wrong_press_asks_to_listen_again(numbers):
+    a, b = numbers
+    _press(b.page, "call-check-different")
+    cw.until(b.page, lambda: _say(b.page) == "again", 5)
+    b.page.wait_for_timeout(1500)
+    assert _checked(b.page) == _checked(a.page) == "not-checked"
+    _press(b.page, "call-check-same")
+    cw.until(b.page, lambda: _checked(b.page) == "checked", 5)
+    assert b.page.locator("#call-was-wrong").count() == 0
+
+
+def test_two_quick_presses_are_one_answer(numbers):
+    a, b = numbers
+    b.page.wait_for_function("() => !document.getElementById('call-check-different').disabled", timeout=10000)
+    spot = b.page.locator("#call-check-different").bounding_box()
+    where = (spot["x"] + spot["width"] / 2, spot["y"] + spot["height"] / 2)
+    b.page.mouse.dblclick(*where)
+    b.page.wait_for_timeout(200)
+    b.page.mouse.click(*where)
+    b.page.wait_for_timeout(1000)
+    assert _checked(b.page) == "not-checked" and _say(b.page) == "again"
+
+
+@pytest.mark.parametrize("button", ["same", "different"])
+def test_a_press_as_new_numbers_come_is_not_for_them(numbers, button):
+    """The other person begins again while this one is about to press: what they press they meant for the old number."""
+    a, b = numbers
+    before = _round(a.page)
+    a.page.wait_for_function("() => !document.getElementById('call-check-same').disabled", timeout=10000)
+    # The press itself, at the moment the new number stands there, as a finger on its way would.
+    a.page.evaluate("""(id) => {
+        const own = document.getElementById('call-check-own'), was = own.textContent;
+        window.__pressed = 0;
+        const press = () => {
+            const now = document.getElementById('call-check-own').textContent;
+            if (now && now !== was) { document.getElementById(id).click(); window.__pressed += 1; }
+            if (window.__pressed < 5) setTimeout(press, window.__pressed ? 100 : 5);
+        };
+        press();
+    }""", f"call-check-{button}")
+    _press(b.page, "call-check-same")
+    b.page.locator("#call-check-again").click()
+    cw.until(a.page, lambda: a.page.evaluate("() => window.__pressed") >= 5, 15, "no new number came")
+    assert _round(a.page) != before
+    assert _checked(a.page) == "not-checked" and _say(a.page) == "new"
+    # And for the new one they can still answer.
+    _press(a.page, "call-check-same")
+    cw.until(a.page, lambda: _checked(a.page) == "checked", 5)
+
+
+# ---- Two windows, a screen, a break in the line ---------------------------------------------------------------------
+
+def test_a_second_window_stops_ringing_and_never_has_the_call(people):
+    a, b, other = people.open("ada"), people.open("bob"), people.open("bob")
+    people.call(a, b)
+    ring = other.page.locator(".call-incoming")
+    cw.until(other.page, lambda: any(e["call_event"] == "ring" for _, e in other.vault.told), 10)
+    cw.until(other.page, lambda: ring.count() == 0, 5, "it goes on ringing")
+    cw.hears(a, b, seconds=40)
+    other.page.wait_for_timeout(3000)
+    assert not other.page.evaluate("() => window.Calls.inCall()")
+    assert other.signs() == [] and not other.heard()
+    # It got none of the call's keys, and said none.
+    assert not [path for _, path, _ in other.said if path in ("answer", "signal", "keys", "alive")], other.said
+    cw.hears(a, b, seconds=5)
+
+
+@pytest.mark.parametrize("kind", ["audio", "video"])
+def test_a_screen_comes_as_a_screen_and_the_camera_after_it(people, kind):
+    a, b = people.open("ada"), people.open("bob")
+    people.call(a, b, kind, "accept" if kind == "audio" else "accept-video")
+    cw.hears(a, b, seconds=40)
+    theirs = b.page.locator("#call-remote-video")
+    if kind == "video":
+        cw.until(b.page, lambda: cw.seen_by(b.page, "ada") > 0.9, 20)
+        assert "is-screen" not in theirs.get_attribute("class").split()
+    a.page.locator('.call-btn[data-key="screen"]').click()
+    shown = time.time()
+    cw.until(b.page, lambda: cw.seen_by(b.page, "screen") > 0.9, 20, "bob does not see the screen")
+    print(kind, "screen seen after", round(time.time() - shown, 1))
+    assert "is-screen" in theirs.get_attribute("class").split()
+    a.page.wait_for_timeout(2000)
+    stopped = time.time()
+    a.page.locator('.call-btn[data-key="screen"]').click()
+    cw.until(b.page, lambda: "is-screen" not in (theirs.get_attribute("class") or "").split(), 10)
+    if kind == "video":
+        cw.until(b.page, lambda: cw.seen_by(b.page, "ada") > 0.9, 20, "the camera does not come back")
+    all_of_them, names = people.packets(a, a, b)
+    by_source = {}
+    for at, frame in cw.pictures(all_of_them, names, out=True):
+        by_source.setdefault(cw.seals([frame], picture=True)[0][0], []).append(at)
+    print({n: (len(at), round(min(at) - shown, 2), round(max(at) - stopped, 2)) for n, at in by_source.items()})
+    assert set(by_source) == ({2} if kind == "audio" else {1, 2})
+    assert min(by_source[2]) > shown - 0.1 and max(by_source[2]) < stopped + 1.5
+    cw.hears(a, b, seconds=5)
+
+
+@pytest.fixture
+def cable(people):
+    made = []
+    yield lambda a, b: made.append(cw.Cable(a, b)) or made[-1]
+    for one in made:
+        one.close()
+
+
+@pytest.mark.parametrize("seconds", [4, 15])
+def test_a_break_in_the_line_and_back(people, cable, seconds):
+    a, b = people.open("ada"), people.open("bob")
+    line = cable(a, b)
+    people.call(a, b)
+    cw.hears(a, b, seconds=40)
+    a.page.locator("#call-check").click()
+    for one in (a, b):
+        _press(one.page, "call-check-same")
+    for one in (a, b):
+        cw.until(one.page, lambda: _checked(one.page) == "checked", 5)
+        one.page.locator("#call-check-close").click()
+    rounds = len([1 for _, path, _ in a.said + b.said if path == "keys"])
+    before = {one.who: len(one.signs()) for one in (a, b)}
+    line.pulled = True
+    a.page.wait_for_timeout(seconds * 1000)
+    for one in (a, b):
+        assert not [t for t in one.heard() if t > time.time() - 2], "the line was not cut"
+    line.pulled = False
+    back = time.time()
+    cw.hears(a, b, seconds=40)
+    after = {one.who: round(next(t for t in one.heard() if t > back) - back, 2) for one in (a, b)}
+    print("sound back after", after)
+    a.page.wait_for_timeout(3000)
+    for one in (a, b):
+        assert _checked(one.page) == "checked"
+        assert _panel(one.page) is None and one.page.evaluate("() => window.Calls.inCall()")
+        assert "plain" not in [is_ for _, is_ in one.signs()[before[one.who]:]]
+        # Still sealed, and still no number under one key twice: a new connection has a new source and new keys.
+        all_of_them, names = people.packets(one, a, b)
+        by_source = {}
+        for p in all_of_them:
+            if p.out and p.payload and names.get(p.type) == "opus":
+                by_source.setdefault(p.source, []).append(p.payload)
+        for frames in by_source.values():
+            seals = cw.seals(frames)
+            assert {key for key, _ in seals} == {0} and len(set(seals)) == len(seals)
+        print(one.who, {s: (len(f), cw.seals(f)[0], cw.seals(f)[-1]) for s, f in by_source.items()})
+    assert len([1 for _, path, _ in a.said + b.said if path == "keys"]) == rounds
+    cw.hears(a, b, seconds=5)
+
+
+# ---- A worker that is slow once -------------------------------------------------------------------------------------
+
+SLOW_ONCE = """{
+    const say = self.postMessage.bind(self), late = new Set();
+    let done = false;
+    self.addEventListener('message', ({ data }) => {
+        if (done || data.op !== 'stream' || data.side !== 'send' || data.media !== '%s' || data.source === null) return;
+        done = true;
+        late.add(data.id);
+    });
+    self.postMessage = (what, ...more) => {
+        if (late.delete(what && what.id)) setTimeout(() => say(what, ...more), 3000);
+        else say(what, ...more);
+    };
+}
+"""
+
+
+@pytest.mark.parametrize("media", ["audio", "video"])
+def test_one_late_answer_of_the_worker_leaves_nobody_unheard_or_unseen(people, media):
+    whole = (Path(__file__).resolve().parents[1] / "static/js/call_frames.worker.js").read_text(encoding="utf-8")
+    a, b = people.open("ada", worker=SLOW_ONCE % media + whole), people.open("bob")
+    people.call(a, b, "video", "accept-video")
+    began = time.time()
+    cw.hears(a, b, seconds=20)
+    cw.until(b.page, lambda: cw.seen_by(b.page, "ada") > 0.9, 20, "bob does not see ada")
+    print(media, "all there after", round(time.time() - began, 1))
+    a.page.wait_for_timeout(4000)
+    cw.hears(a, b, seconds=5)
+
+
+# ---- A page from before the update, or a browser that cannot --------------------------------------------------------
+
+NO_TRANSFORM = "delete RTCRtpSender.prototype.transform; delete RTCRtpReceiver.prototype.transform;"
+
+
+@pytest.mark.parametrize("without", ["ada", "bob", "bob's browser"])
+def test_a_page_with_keys_and_one_without_make_no_call(people, without):
+    a = people.open("ada", primitives=without != "ada")
+    b = people.open("bob", primitives=without != "bob", init=[NO_TRANSFORM] if without == "bob's browser" else [])
+    a.page.evaluate("([id, kind]) => { window.Calls.start(id, kind); }", [people.conversation, "audio"])
+    b.page.locator(".call-incoming").wait_for(state="visible", timeout=20000)
+    if without == "bob's browser":
+        assert b.page.locator(".call-incoming [data-key=accept]").count() == 0
+        assert "can't take encrypted calls" in b.page.locator(".call-incoming-cannot").inner_text()
+        a.page.locator("#call-cannot").wait_for(state="visible", timeout=5000)
+    else:
+        b.page.locator(".call-incoming [data-key=accept]").click()
+        words = cw.until(b.page, lambda: _words(b.page), 10, "bob pressed and is told nothing")
+        print(without, "bob is told:", words, "ada is told:", _words(a.page))
+        assert "before the update" in words or "before the vault was updated" in words
+    b.page.wait_for_timeout(5000)
+    for one in (a, b):
+        packets, _ = people.packets(one, a, b)
+        assert not [p for p in packets if p.out and p.payload] and not one.heard()
+    # The chat goes on.
+    c = ApiClient(cw.BASE_URL)
+    c.login(people.users["ada"]["_username"], people.users["ada"]["_password"])
+    assert c.post(f"/chat/conversations/{people.conversation}/messages", json={"text": "hello"}).status_code == 200
+    assert not b.page.evaluate("() => window.Calls.inCall()")
+    if without != "bob's browser":
+        # And the caller learns that it was taken in vain, and why.
+        cw.until(a.page, lambda: "update" in _words(a.page).lower(), 5, "ada goes on ringing and is told nothing")
