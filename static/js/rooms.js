@@ -1869,7 +1869,13 @@
                 radio.value = String(p.id);
                 radio.addEventListener('change', () => { choose.disabled = false; });
                 row.append(radio, face(p), el('span', null, p.username));
-                if (p.email) row.appendChild(el('span', 'text-secondary text-sm rooms-pick-address', p.email));
+                if (p.email) {
+                    // One too long for a line goes on after its @, not inside a word.
+                    const address = el('span', 'text-secondary text-sm rooms-pick-address');
+                    const at = p.email.lastIndexOf('@') + 1;
+                    address.append(p.email.slice(0, at), el('wbr'), p.email.slice(at));
+                    row.appendChild(address);
+                }
                 list.appendChild(row);
             });
             if (narrow) list.appendChild(narrow);

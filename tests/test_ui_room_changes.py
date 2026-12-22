@@ -94,7 +94,10 @@ def test_a_room_made_while_a_count_is_on_its_way_is_not_told_to_its_maker(page: 
             held.append((route, route.fetch()))
     page.route("**/rooms/unread", hold)
     _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Meadow pipit deal"}))
-    page.wait_for_timeout(1500)
+    for _ in range(80):
+        if held:
+            break
+        page.wait_for_timeout(100)
     assert len(held) == 1
     _ok(bob.post("/rooms", json={"name": "Mine alone"}))        # after what the first answer says
     page.wait_for_timeout(1000)

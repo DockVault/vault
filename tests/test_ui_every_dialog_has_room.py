@@ -46,11 +46,16 @@ CLOSE = """() => {
 }"""
 
 # Where the name and the address of someone to choose stand.
-PLACES = """() => [...document.querySelectorAll('.rooms-pick-row > span')].map((n) => {
+PLACES = """() => [...document.querySelectorAll('.rooms-pick-row > span:not(.rooms-face)')].map((n) => {
     const range = document.createRange();
     range.selectNodeContents(n);
     const r = range.getBoundingClientRect();
-    return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, lines: range.getClientRects().length };
+    const broken = [...n.childNodes].filter((t) => {
+        if (t.nodeType !== Node.TEXT_NODE || !t.length) return false;
+        range.selectNodeContents(t);
+        return range.getClientRects().length > 1;
+    }).map((t) => t.textContent);
+    return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, broken };
 })"""
 
 
@@ -144,12 +149,9 @@ def test_nothing_in_a_dialog_touches_its_edge(page: Page, room, errors, skin):  
         if "Hand" in what:
             expect(dialog.locator(".rooms-pick-address")).to_have_text(someone["email"])
             name, address = page.evaluate(PLACES)
-            if width < 760:                                             # under the name, each in one line
-                assert address["top"] >= name["bottom"] - 1, (name, address)
-                assert abs(address["left"] - name["left"]) <= 1, (name, address)
-                assert address["lines"] == name["lines"] == 1
-            else:
-                assert address["left"] >= name["right"]
+            assert address["broken"] == name["broken"] == []            # an address goes on after its @ at most
+            assert address["top"] >= name["bottom"] - 1, (name, address)            # under the name
+            assert abs(address["left"] - name["left"]) <= 1, (name, address)
         expect(dialog).to_have_css("opacity", "1")                      # drawn, not only there
         for theme in ("light", "dark"):
             page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
