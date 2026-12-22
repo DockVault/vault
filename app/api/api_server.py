@@ -8826,6 +8826,7 @@ def _revoke_admin_invitations_of(db, user, *, actor, because) -> int:
             .with_for_update().all())
     for inv in rows:
         inv.revoked_at = now
+        inv.full_name = inv.phone = None        # nobody is waited for: kept no longer, as at any revoke
         db.add(AuditLogger(db).build_row(
             action="account_invitation_revoked", status="success", user=actor,
             resource_type="account_invitation", resource_id=str(inv.id),

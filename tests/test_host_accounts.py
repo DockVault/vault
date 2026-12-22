@@ -403,10 +403,13 @@ def test_single_sign_on_holds_an_invitation_to_the_same_switch():
 
 def test_an_invitation_not_used_yet_is_revoked_and_recorded(world, capsys, monkeypatch):
     made, _code, _err = _invite(capsys)
+    t = world.md.tables["account_invitations"]
+    with world.engine.begin() as c:         # what an administrator wrote about the person they invite
+        c.execute(t.update().values(full_name="Ada Lovelace", phone="142"))
     answer, code, _err = _host(capsys, "revoke-invite", "--token", made["token"])
     assert (answer, code) == ({"ok": True, "revoked": True}, 0)
     (row,) = _rows(world, "account_invitations")
-    assert row["revoked_at"] is not None
+    assert row["revoked_at"] is not None and (row["full_name"], row["phone"]) == (None, None)
     (audit,) = _audit(world, "account_invitation_revoked")
     assert audit["username"] == HOST and audit["details"] == {
         "username": made["username"], "email": "ada@example.com", "token_prefix": made["token"][:12],

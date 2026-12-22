@@ -236,6 +236,23 @@ def test_a_revoked_invitation_keeps_neither(town, root):
     assert [(r["full_name"], r["phone"]) for r in _rows(w, "account_invitations")] == [(None, None)]
 
 
+def test_an_invitation_revoked_with_its_administrator_keeps_neither(town, root):
+    """Bob was an administrator and invited one. When he stops being one the vault revokes that invitation itself, and
+    what he wrote about the person goes with it, as when somebody revokes it by hand."""
+    w = town
+    boss = _person(w, "boss", role=m.RoleEnum.ADMIN, email="boss@example.com")
+    with _as(w, boss):
+        status, made = _json("POST", "/invites", {"username": "newton", "email": "n@example.com", "role": "admin",
+                                                  "full_name": "Isaac Newton", "phone": "+44 20 555"})
+    assert status == 200, made
+    with w.factory() as db:
+        assert api._revoke_admin_invitations_of(db, db.get(m.User, boss), actor=db.get(m.User, root),
+                                                because="demoted") == 1
+        db.commit()
+    (row,) = _rows(w, "account_invitations")
+    assert row["revoked_at"] is not None and (row["full_name"], row["phone"]) == (None, None)
+
+
 def test_the_users_list_is_searched_by_the_full_name_and_never_by_the_phone(town, root):
     w = town
     _give(w, w.bob, full_name="Robert 100% Roe", phone=PHONE)
