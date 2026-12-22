@@ -1303,10 +1303,10 @@ def test_a_resumable_uploads_start_and_finish_ask_the_owners_limits():
 
 def test_an_upload_links_start_asks_the_owners_limits_and_its_finish_answers_as_a_stranger():
     owner, stored, session = _calls_in_order(
-        "open_receiver_upload_session", "_owner_file_size(db, vault, _deploy_max_file)",
+        "_receiver_open_session", "_owner_file_size(db, vault, _deploy_max_file)",
         "_refuse_over_owner_storage(db, vault, size, None, anonymous_detail=", "ChunkedUploadSession(")
     assert owner < stored < session
-    node = _function(_function(ast.parse(API.read_text(encoding="utf-8")), "receiver_complete_upload"), "_record")
+    node = _function(_function(ast.parse(API.read_text(encoding="utf-8")), "_receiver_finish"), "_record")
     assert all("anonymous=True" in ast.unparse(n) for n in ast.walk(node)
                if isinstance(n, ast.Call) and ast.unparse(n.func) == "_no_room")
 

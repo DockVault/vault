@@ -46,7 +46,7 @@ SYNCED = {
         ["open", "os.replace"], "upload_brand_asset", {"make_directories", "sync_file", "sync_directory"}),
     # A chunk sealed into its .part file (seal_stream_to_file syncs it), renamed into place, the directory
     # synced before the session row counts it.
-    ("app/api/api_server.py", "receiver_upload_chunk"): (["os.replace"], "receiver_upload_chunk", {"sync_directory"}),
+    ("app/api/api_server.py", "_receiver_store_piece"): (["os.replace"], "_receiver_store_piece", {"sync_directory"}),
     ("app/api/api_server.py", "upload_chunk"): (["os.replace"], "upload_chunk", {"sync_directory"}),
     ("app/core/upload_chunk_crypto.py", "seal_stream_to_file"): (["open"], "seal_stream_to_file", {"sync_file"}),
     # A chunk received as it is (its caller renames it into place and syncs the directory).
@@ -108,7 +108,7 @@ NO_STORED_BYTES = {
     ("app/core/health.py", "check_storage_status"): (["open"], WRITE_TEST),
     ("app/sftp/sftp_server.py", "SFTPServerInterface._open_write"): (
         ["_SFTP_TMP_DIR.mkdir", "tempfile.mkstemp", "open"], SCRATCH),
-    ("app/api/api_server.py", "receiver_upload_chunk"): (["hash_path.write_text"], RESUME_HINT),
+    ("app/api/api_server.py", "_receiver_store_piece"): (["hash_path.write_text"], RESUME_HINT),
     ("app/api/api_server.py", "upload_chunk"): (["hash_path.write_text"], RESUME_HINT),
     ("app/core/case_export.py", "ExportStream._pieces"): (["zipfile.ZipFile", "archive.open"], IN_MEMORY),
     ("app/core/case_export.py", "ExportStream._write_chat"): (["archive.open"], IN_MEMORY),

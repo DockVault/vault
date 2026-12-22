@@ -472,7 +472,7 @@ def test_the_routes_answer_a_refusal_as_a_413_in_their_own_words():
 # (the route, where finalize is called in it, the words its vault refusal is answered with)
 # An upload link's sender is told nothing of the vault owner's limits (anonymous).
 ROUTES = [
-    ("receiver_complete_upload", "_record", "This upload would exceed the link's space.", ", anonymous=True"),
+    ("_receiver_finish", "_record", "This upload would exceed the link's space.", ", anonymous=True"),
     ("_complete_chunked_upload", "_record", "File would exceed the vault size limit", ""),
     ("upload_file", None, "Upload rejected: Vault size limit would be exceeded", ""),
 ]

@@ -194,13 +194,13 @@ def test_the_upload_that_uses_a_link_up_starts_its_ten_days_for_every_file(peopl
 
 
 def test_a_links_finish_gives_the_file_its_deadline_in_the_transaction_that_writes_its_row():
-    """The anonymous finish (receiver_complete_upload) counts the upload and decides the file's deadline in the
+    """The anonymous finish (_receiver_finish) counts the upload and decides the file's deadline in the
     transaction that writes the file's row: in _count_the_upload, finalize's step in its turn (under_lock), after the
     link's vault's row and then the link's are locked and read again, and written before the row. A link used up by
     the upload is ended there, and nothing after that commit can leave the file without the link's deadline."""
     src = API.read_text(encoding="utf-8")
     fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef)
-              and n.name == "receiver_complete_upload")
+              and n.name == "_receiver_finish")
     body = ast.get_source_segment(src, fn)
     lock = body.index("link = upload_link_deadlines.lock_link(db, receiver.id)")
     count = body.index("link.upload_count = int(link.upload_count or 0) + 1")

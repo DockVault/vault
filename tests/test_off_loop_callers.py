@@ -40,12 +40,12 @@ PLAIN, ON_SESSION, REMOVAL = "run_to_end", "run_to_end_on_session", "run_removal
 # (file, the async function, the step as it is written there, what it is handed to)
 STEPS = [
     (API, "upload_brand_asset", "_write_image", PLAIN),
-    (API, "receiver_complete_upload", "_assemble", ON_SESSION),
-    (API, "receiver_complete_upload", "_record", ON_SESSION),
-    (API, "receiver_complete_upload", "vault_service._remove_blobs", ON_SESSION),
-    (API, "receiver_complete_upload", "_after_the_commit", ON_SESSION),
-    (API, "receiver_complete_upload", "_receiver_refund_upload", ON_SESSION),
-    (API, "receiver_complete_upload", "fail_chunk_session", ON_SESSION),
+    (API, "_receiver_finish", "_assemble", ON_SESSION),
+    (API, "_receiver_finish", "_record", ON_SESSION),
+    (API, "_receiver_finish", "vault_service._remove_blobs", ON_SESSION),
+    (API, "_receiver_finish", "_after_the_commit", ON_SESSION),
+    (API, "_receiver_finish", "_receiver_refund_upload", ON_SESSION),
+    (API, "_receiver_finish", "fail_chunk_session", ON_SESSION),
     (API, "_complete_chunked_upload", "_assemble", ON_SESSION),
     (API, "_complete_chunked_upload", "_record", ON_SESSION),
     (API, "_complete_chunked_upload", "vault_service._remove_blobs", ON_SESSION),
@@ -149,7 +149,7 @@ def test_an_upload_links_finish_locks_its_link_only_in_its_turn_off_the_loop():
     deadline only in _count_the_upload, the step finalize runs in the finish's turn (under_lock), inside _record,
     which is handed off the loop: none of upload_link_deadlines' calls runs on the event loop, where its wait for the
     vault's row held every other request."""
-    node = _async_function((ROOT / API).read_text(encoding="utf-8"), "receiver_complete_upload")
+    node = _async_function((ROOT / API).read_text(encoding="utf-8"), "_receiver_finish")
     on_the_loop = [ast.unparse(c.func) for c in _on_the_loop(node) if isinstance(c, ast.Call)]
     assert not [f for f in on_the_loop if f.startswith("upload_link_deadlines.")], on_the_loop
     steps = {n.name: n for n in ast.walk(node) if isinstance(n, ast.FunctionDef)}
@@ -168,7 +168,7 @@ def test_an_upload_links_finish_that_fails_gives_its_reservation_back_off_the_lo
     loop, the refund's wait for the link's row, which another finish into the link holds from its count to its
     commit, held every other request. A finish cancelled hands neither: its session, its binding and its reservation
     stay for the finish asked again, or the sweep."""
-    node = _async_function((ROOT / API).read_text(encoding="utf-8"), "receiver_complete_upload")
+    node = _async_function((ROOT / API).read_text(encoding="utf-8"), "_receiver_finish")
     (finish,) = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.handlers
                  and any(handed(statement, "_record", ON_SESSION) for statement in t.body)]
     handlers = {ast.unparse(h.type): h for h in finish.handlers}

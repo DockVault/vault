@@ -20,9 +20,14 @@ def _function(name):
                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
 
 
+# Where each route asks for the link's secret: a public link's is asked in the function every way of using one goes
+# through (_publiclink_open), a note link's in its route.
+ASKED_IN = {"redeem_public_link": "_publiclink_open", "redeem_note_link": "redeem_note_link"}
+
+
 def _secret_block(route):
     """The `if link.secret_kind != "none":` block of the redeem route: what is answered before the secret."""
-    blocks = [n for n in ast.walk(_function(route)) if isinstance(n, ast.If)
+    blocks = [n for n in ast.walk(_function(ASKED_IN[route])) if isinstance(n, ast.If)
               and ast.unparse(n.test) == "link.secret_kind != 'none'"]
     assert len(blocks) == 1, route
     return blocks[0]
@@ -44,10 +49,16 @@ def test_every_answer_before_the_secret_is_a_refusal_without_the_message(route):
 @pytest.mark.parametrize("route", ["redeem_public_link", "redeem_note_link"])
 def test_the_message_is_answered_only_after_the_secret_block(route):
     fn = _function(route)
-    block = _secret_block(route)
+    asked = _secret_block(route).end_lineno
+    if ASKED_IN[route] != route:
+        # The secret is asked in a function of its own, which answers no message; the route calls it first.
+        assert not [n for n in ast.walk(_function(ASKED_IN[route])) if isinstance(n, ast.Constant)
+                    and n.value == "message"], ASKED_IN[route]
+        (call,) = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and ast.unparse(n.func) == ASKED_IN[route]]
+        asked = call.end_lineno
     late = [n for n in ast.walk(fn) if isinstance(n, ast.Dict)
             and any(isinstance(k, ast.Constant) and k.value == "message" for k in n.keys)]
     assert late, route
     for d in late:
         # A peek of a link with no secret answers the message too; it sits after the secret block as well.
-        assert d.lineno > block.end_lineno, f"{route}: a message at line {d.lineno} is before the secret check"
+        assert d.lineno > asked, f"{route}: a message at line {d.lineno} is before the secret check"

@@ -211,9 +211,9 @@ KEYED_ON_THE_SUBJECT = {
     ("app/api/api_server.py", "second_factor_login_verify", "check_rate_limit"),
     ("app/api/api_server.py", "second_factor_step_up", "check_rate_limit"),
     ("app/api/api_server.py", "redeem_note_link", "check_rate_limit"),
-    ("app/api/api_server.py", "redeem_public_link", "check_rate_limit"),
+    ("app/api/api_server.py", "_publiclink_open", "check_rate_limit"),
     ("app/api/api_server.py", "_serve_public_link_download", "check_rate_limit"),   # download_public_link's body
-    ("app/api/api_server.py", "open_receiver_upload_session", "check_rate_limit"),
+    ("app/api/api_server.py", "_receiver_admit", "check_rate_limit"),
     ("app/core/rate_limiter.py", "dispatch", "check_rate_limit"),
     ("app/core/rate_limiter.py", "wrapper", "check_rate_limit"),
     ("app/services/auth_service.py", "_redis_rate_limit", "check_rate_limit"),
@@ -231,9 +231,9 @@ def test_every_known_per_address_budget_reaches_the_subject(scanned):
     # Each route with a per-(address, token) bucket keys BOTH of its address buckets on the subject.
     counts = {}
     for label, fn, sink, _raw, subject in scanned:
-        if subject and fn in ("redeem_note_link", "redeem_public_link", "open_receiver_upload_session"):
+        if subject and fn in ("redeem_note_link", "_publiclink_open", "_receiver_admit"):
             counts[fn] = counts.get(fn, 0) + 1
-    assert counts == {"redeem_note_link": 2, "redeem_public_link": 2, "open_receiver_upload_session": 2}
+    assert counts == {"redeem_note_link": 2, "_publiclink_open": 2, "_receiver_admit": 2}
 
 
 CONTROL = '''
@@ -502,6 +502,8 @@ def _routes():
 
 # A budget that sits in a helper is tested through every route that calls the helper.
 HELPERS = {"_serve_public_link_download": {"download_public_link"},
+           "_publiclink_open": {"redeem_public_link"},
+           "_receiver_admit": {"open_receiver_upload_session"},
            "_accept_invite": {"accept_invite"},
            "_self_signup": {"self_signup"},
            "_passkey_limit_challenge": {"passkey_sign_in_options"},

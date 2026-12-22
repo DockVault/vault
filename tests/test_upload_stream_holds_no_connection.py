@@ -380,7 +380,7 @@ def test_the_authenticated_chunk_is_refused_when_the_locked_row_is_not_this_acti
 
 def test_the_boundary_sits_between_the_last_read_and_the_first_byte_in_both_endpoints():
     import inspect
-    for fn in (S.receiver_upload_chunk, _raw(S.upload_chunk)):
+    for fn in (S._receiver_store_piece, _raw(S.upload_chunk)):
         src = "\n".join(ln for ln in inspect.getsource(fn).splitlines() if not ln.lstrip().startswith("#"))
         release = src.index("_release_db_before_streaming(db)")
         seal = src.index("await seal_stream_to_file(")

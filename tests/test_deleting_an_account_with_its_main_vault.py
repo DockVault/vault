@@ -83,7 +83,7 @@ def test_an_upload_links_finish_stores_the_file_as_the_links_owner():
     """What makes a received file the owner's: the link's finish hands the link's owner to the store as the uploader
     (the anonymous sender has no account), and a move stores the copy as the person who moves it."""
     src = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    start = src.index("async def receiver_complete_upload(")
+    start = src.index("async def _receiver_finish(")
     body = src[start:src.index("\n@app.", start)]
     call = re.search(r"upload_file_streaming\((?:[^()]|\([^()]*\))*\)", body)
     assert call and re.search(r"\buser=owner\b", call.group(0)), call and call.group(0)

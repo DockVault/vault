@@ -632,7 +632,7 @@ def test_the_owner_hook_is_the_one_every_anonymous_door_asks(links):
     for name in ("_publiclink_resolve_live", "_receiver_resolve_live", "redeem_note_link"):
         fn = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
         assert len(fn) == 1 and "_link_owner_if_live(db, " in ast.unparse(fn[0]), name
-    for name in ("_receiver_resolve_session", "open_receiver_upload_session", "receiver_upload_page_info"):
+    for name in ("_receiver_resolve_session", "_receiver_admit", "receiver_upload_page_info"):
         fn = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
         assert len(fn) == 1 and "_receiver_resolve_live(db, " in ast.unparse(fn[0]), name
 

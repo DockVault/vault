@@ -244,7 +244,7 @@ def _handler(src: str, signature: str) -> str:
 
 def test_the_upload_link_completion_renames_inside_finalize():
     src = API.read_text(encoding="utf-8")
-    body = _handler(src, "async def receiver_complete_upload(")
+    body = _handler(src, "async def _receiver_finish(")
     assert body.count("finalize_streaming_upload(") == 1
     assert "replace_same_name=False, rename_on_clash=True)" in body
     assert "_free_name_in_root" not in src, "the name is chosen under the lock, not before the assembly"
@@ -255,7 +255,7 @@ def test_the_upload_link_completion_renames_inside_finalize():
 
 def test_the_receipt_names_the_file_as_sent_and_never_says_it_was_renamed():
     src = API.read_text(encoding="utf-8")
-    body = _handler(src, "async def receiver_complete_upload(")
+    body = _handler(src, "async def _receiver_finish(")
     receipt = body[body.index("return {'id': str(file.id)"):]
     assert "'name': fname" in receipt and "'reference'" in receipt
     assert "renamed" not in receipt and "sent_as" not in receipt and "file.original_name" not in receipt

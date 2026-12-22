@@ -61,7 +61,7 @@ def _one(node, attr, owner, arg=None):
 
 # ---- a chunk: sealed and synced, renamed, its name synced, then counted ---------------------------
 
-@pytest.mark.parametrize("handler", ["upload_chunk", "receiver_upload_chunk"])
+@pytest.mark.parametrize("handler", ["upload_chunk", "_receiver_store_piece"])
 def test_a_chunk_name_is_synced_after_the_rename_and_before_it_is_counted(handler):
     node = _function(API, handler)
     sealed = [c for c in ast.walk(node) if isinstance(c, ast.Call)
@@ -78,7 +78,7 @@ def test_a_chunk_name_is_synced_after_the_rename_and_before_it_is_counted(handle
         f"it is synced at line {synced.lineno}")
 
 
-@pytest.mark.parametrize("handler", ["open_receiver_upload_session", "receiver_upload_chunk",
+@pytest.mark.parametrize("handler", ["_receiver_open_session", "_receiver_store_piece",
                                      "init_chunked_upload", "upload_chunk"])
 def test_an_upload_session_directory_is_made_durably(handler):
     node = _function(API, handler)
@@ -89,7 +89,7 @@ def test_an_upload_session_directory_is_made_durably(handler):
 # ---- a file assembled through the upload context: committed only after it has closed --------------
 
 @pytest.mark.parametrize("handler", ["upload_file", "_complete_chunked_upload",
-                                     "receiver_complete_upload"])
+                                     "_receiver_finish"])
 def test_a_file_row_is_committed_only_after_the_upload_context_has_closed(handler):
     """The context syncs the file and its name as it closes, so the row must come after the block.
 

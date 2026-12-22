@@ -148,7 +148,7 @@ def test_a_vault_deleted_before_the_row_is_answered_as_that(finish):
 
 
 # (the route, how its handler for a name clash is written: every route answers both the same way)
-UPLOAD_ROUTES = ["receiver_complete_upload", "_complete_chunked_upload", "upload_file"]
+UPLOAD_ROUTES = ["_receiver_finish", "_complete_chunked_upload", "upload_file"]
 
 
 @pytest.mark.parametrize("route", UPLOAD_ROUTES)

@@ -6,7 +6,7 @@ Provides REST endpoints for user management, vault operations, and administratio
 Performance: Key endpoints support ETag-based conditional responses to reduce traffic.
 """
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, NamedTuple, Optional, Union
 import asyncio
 import contextlib
 import hashlib
@@ -19884,21 +19884,35 @@ async def public_link_page(token: str):
     return resp
 
 
-@app.post("/public-links/{token}/redeem")
-async def redeem_public_link(
-    token: str,
-    payload: PublicLinkRedeem,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """PUBLIC: redeem a public file/folder link. Rate-limited per IP AND per token (fail-closed); a
-    secret-gated link prompts for its PIN/password with a per-link lockout; expiry/max-uses/revocation
-    and the live vault/owner state are enforced; a missing or unusable link returns the SAME uniform
-    404 (no oracle). On success one use is atomically consumed and a short-lived, single-use download
-    GRANT bound to (link, client IP) is returned. Returns file metadata (file link) or the one-level
-    listing (folder link)."""
-    import time as _t
-    from sqlalchemy import update as _sa_update, or_ as _or
+def _link_audit(db, action: str, resource_type: str, client_ip: str):
+    """The audit row of an anonymous request on a link, for every outcome of it: ``audit(status, reason, link_id)``.
+    Best-effort."""
+    def _audit(status, reason=None, link_id=None):
+        try:
+            AuditLogger(db).log_action(
+                action=action, status=status, resource_type=resource_type,
+                resource_id=str(link_id) if link_id else None,
+                details={"reason": reason} if reason else None, ip_address=client_ip)
+        except Exception:
+            pass
+    return _audit
+
+
+class _OpenPublicLink(NamedTuple):
+    """A public link every gate let through (_publiclink_open): its row, its vault, the file or folder it is of, the
+    address that asked, and the audit of the request."""
+    link: Any
+    vault: Any
+    target: Any
+    client_ip: str
+    audit: Any
+
+
+async def _publiclink_open(token: str, secret: Optional[str], request, db) -> _OpenPublicLink:
+    """Every gate of a public file/folder link, in the order each way of using one asks them; the one place that
+    checks a link's PIN or password. Rate-limited per IP AND per token (fail-closed); the master switch; the link
+    present and usable; the live vault and owner; the secret, with its per-link lockout; the target still there. A
+    missing or unusable link is the SAME uniform 404 (no oracle). Spends nothing."""
     from app.core.security import verify_password
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
 
@@ -19923,14 +19937,7 @@ async def redeem_public_link(
         raise HTTPException(status_code=429, detail="Too many requests.",
                             headers={"Retry-After": str(_retry)})
 
-    def _audit(status, reason=None, link_id=None):
-        try:
-            AuditLogger(db).log_action(
-                action="public_link_redeem", status=status, resource_type="public_link",
-                resource_id=str(link_id) if link_id else None,
-                details={"reason": reason} if reason else None, ip_address=client_ip)
-        except Exception:
-            pass
+    _audit = _link_audit(db, "public_link_redeem", "public_link", client_ip)
 
     # Kill switch: turning the feature off stops already-minted links from serving too.
     if not note_link_policy.public_file_links_enabled(_global_settings_blob(db)):
@@ -19948,7 +19955,7 @@ async def redeem_public_link(
     if live is None:
         _audit("failure", reason="not_available", link_id=link.id)
         raise HTTPException(status_code=404, detail="This link is not available.")
-    vault, owner = live
+    vault, _owner = live
 
     if link.secret_kind != "none":
         try:
@@ -19959,7 +19966,7 @@ async def redeem_public_link(
             _audit("failure", reason="locked_out", link_id=link.id)
             raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
                                 headers={"Retry-After": str(_PUBLINK_FAIL_WINDOW)})
-        raw = (payload.secret if payload else None) or ""
+        raw = secret or ""
         if not raw.strip():
             raise HTTPException(status_code=401,
                                 detail={"error": "secret_required", "secret_kind": link.secret_kind})
@@ -19976,40 +19983,28 @@ async def redeem_public_link(
         _publiclink_clear_fails(token_hash)
 
     # The target must still exist (and, for a folder, resolve its children). A missing target → 404.
-    now = datetime.utcnow()
     if link.target_type == "file":
         # An expired target is gone: the link answers exactly as for a deleted file.
-        f = db.query(File).filter(File.id == link.target_file_id, File.vault_id == vault.id,
-                                  file_expiry.live_clause()).first()
-        if not f or f.password_hash:
+        found = db.query(File).filter(File.id == link.target_file_id, File.vault_id == vault.id,
+                                      file_expiry.live_clause()).first()
+        if not found or found.password_hash:
             _audit("failure", reason="not_available", link_id=link.id)
             raise HTTPException(status_code=404, detail="This link is not available.")
     else:  # folder
-        folder = db.query(Folder).filter(Folder.id == link.target_folder_id,
-                                         Folder.vault_id == vault.id).first()
-        if not folder or folder.password_hash:
+        found = db.query(Folder).filter(Folder.id == link.target_folder_id,
+                                        Folder.vault_id == vault.id).first()
+        if not found or found.password_hash:
             _audit("failure", reason="not_available", link_id=link.id)
             raise HTTPException(status_code=404, detail="This link is not available.")
+    return _OpenPublicLink(link, vault, found, client_ip, _audit)
 
-    # Build the response metadata now (no grant yet); a peek returns it without spending a use.
-    if link.target_type == "file":
-        meta = {"kind": "file", "name": f.name or "download", "size": f.size_bytes or 0,
-                "file_id": str(f.id)}
-    else:
-        child_files = db.query(File).filter(File.vault_id == vault.id,
-                                            File.folder_id == folder.id,
-                                            file_expiry.live_clause()).all()
-        child_dirs = db.query(Folder).filter(Folder.vault_id == vault.id,
-                                             Folder.parent_folder_id == folder.id).all()
-        entries = [{"id": str(d.id), "name": d.name or "", "size": 0, "is_folder": True} for d in child_dirs]
-        entries += [{"id": str(x.id), "name": x.name or "", "size": x.size_bytes or 0,
-                     "is_folder": False} for x in child_files]
-        meta = {"kind": "folder", "name": folder.name or "", "entries": entries}
 
-    if bool(getattr(payload, "peek", False)):
-        # A visit is not a download: return metadata only, consuming no use and minting no grant.
-        _audit("success", reason="peek", link_id=link.id)
-        return {**meta, "message": getattr(link, "message", None) or None, "brand": _brand_name(db), "grant": None}
+def _publiclink_spend(opened: _OpenPublicLink, db) -> str:
+    """Spend one use of a link the gates let through, and return the single-use download GRANT, bound to (link, client
+    IP), that delivers it."""
+    from sqlalchemy import update as _sa_update, or_ as _or
+    link, client_ip, _audit = opened.link, opened.client_ip, opened.audit
+    now = datetime.utcnow()
 
     # Mint the single-use download grant BEFORE consuming a use, so a Redis outage (→ 503) can never
     # burn a use: nothing is consumed until the grant is safely stored. Fail-closed — a grant that
@@ -20041,6 +20036,48 @@ async def redeem_public_link(
         _publiclink_discard_grant(grant)
         _audit("failure", reason="not_available", link_id=link.id)
         raise HTTPException(status_code=404, detail="This link is not available.")
+    return grant
+
+
+@app.post("/public-links/{token}/redeem")
+async def redeem_public_link(
+    token: str,
+    payload: PublicLinkRedeem,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """PUBLIC: redeem a public file/folder link. Rate-limited per IP AND per token (fail-closed); a
+    secret-gated link prompts for its PIN/password with a per-link lockout; expiry/max-uses/revocation
+    and the live vault/owner state are enforced; a missing or unusable link returns the SAME uniform
+    404 (no oracle). On success one use is atomically consumed and a short-lived, single-use download
+    GRANT bound to (link, client IP) is returned. Returns file metadata (file link) or the one-level
+    listing (folder link)."""
+    opened = await _publiclink_open(token, payload.secret if payload else None, request, db)
+    link, vault, _audit = opened.link, opened.vault, opened.audit
+
+    # Build the response metadata now (no grant yet); a peek returns it without spending a use.
+    if link.target_type == "file":
+        f = opened.target
+        meta = {"kind": "file", "name": f.name or "download", "size": f.size_bytes or 0,
+                "file_id": str(f.id)}
+    else:
+        folder = opened.target
+        child_files = db.query(File).filter(File.vault_id == vault.id,
+                                            File.folder_id == folder.id,
+                                            file_expiry.live_clause()).all()
+        child_dirs = db.query(Folder).filter(Folder.vault_id == vault.id,
+                                             Folder.parent_folder_id == folder.id).all()
+        entries = [{"id": str(d.id), "name": d.name or "", "size": 0, "is_folder": True} for d in child_dirs]
+        entries += [{"id": str(x.id), "name": x.name or "", "size": x.size_bytes or 0,
+                     "is_folder": False} for x in child_files]
+        meta = {"kind": "folder", "name": folder.name or "", "entries": entries}
+
+    if bool(getattr(payload, "peek", False)):
+        # A visit is not a download: return metadata only, consuming no use and minting no grant.
+        _audit("success", reason="peek", link_id=link.id)
+        return {**meta, "message": getattr(link, "message", None) or None, "brand": _brand_name(db), "grant": None}
+
+    grant = _publiclink_spend(opened, db)
 
     # Names are the Standard vault's in-memory-decrypted plaintext (the ORM load event restores it).
     _audit("success", link_id=link.id)
@@ -21563,23 +21600,25 @@ def _tell_receiver_owner(db, request, receiver, owner, vault, file) -> None:
         pass
 
 
-@app.post("/receivers/{token}/upload-session")
-async def open_receiver_upload_session(
-    token: str,
-    payload: ReceiverUploadOpen,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """PUBLIC: open an anonymous upload session against a receiver. Rate-limited per IP AND per token
-    (fail-closed); a secret-gated receiver prompts for its PIN/password with a per-link lockout; the
-    kill switch, paused / revoked / expired / exhausted states, per-file cap and file-type allowlist are
-    all enforced here; and the declared size is ATOMICALLY RESERVED against the receiver's total cap
-    BEFORE any bytes move (reserve-at-open). The minted chunked-upload session is BOUND to this receiver
-    (and client IP) so it can only ever be finalized into the receiver's own vault. A missing or
-    unusable receiver returns the uniform 404 (no oracle)."""
-    import time as _t
+class _AdmittedReceiver(NamedTuple):
+    """An upload link every gate let through (_receiver_admit): its row, its vault, the vault's owner, the stored proof
+    that the link's PIN or password was given (None for a link without one), the address that asked, and the audit of
+    the request."""
+    receiver: Any
+    vault: Any
+    owner: Any
+    secret_proof: Optional[str]
+    client_ip: str
+    audit: Any
+
+
+async def _receiver_admit(token: str, secret: Optional[str], request, db) -> _AdmittedReceiver:
+    """Every gate of an upload link that is asked before anything about the file is, in the order each way of using one
+    asks them; the one place that checks an upload link's PIN or password. Rate-limited per IP AND per token
+    (fail-closed); the kill switch; the link active; its live vault and owner; the secret, with its per-link lockout.
+    A missing or unusable link is the uniform 404 (no oracle). Reserves nothing."""
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
-    from app.core.security import verify_password, encrypt_object_field, name_blind_index
+    from app.core.security import verify_password
 
     client_ip = get_client_ip(request)
     if not token or len(token) > _PUBLINK_TOKEN_MAX_INPUT:
@@ -21600,14 +21639,7 @@ async def open_receiver_upload_session(
         raise HTTPException(status_code=429, detail="Too many requests.",
                             headers={"Retry-After": str(_retry)})
 
-    def _audit(status, reason=None, rid=None):
-        try:
-            AuditLogger(db).log_action(
-                action="receiver_upload_open", status=status, resource_type="receiver",
-                resource_id=str(rid) if rid else None,
-                details={"reason": reason} if reason else None, ip_address=client_ip)
-        except Exception:
-            pass
+    _audit = _link_audit(db, "receiver_upload_open", "receiver", client_ip)
 
     if not receiver_policy.public_receivers_enabled(_global_settings_blob(db)):
         _audit("failure", reason="feature_disabled")
@@ -21616,12 +21648,12 @@ async def open_receiver_upload_session(
     token_hash = _receiver_token_hash(token)
     receiver = db.query(Receiver).filter(Receiver.token_hash == token_hash).first()
     if not receiver or _receiver_status(receiver) != "active":
-        _audit("failure", reason="not_available", rid=(receiver.id if receiver else None))
+        _audit("failure", reason="not_available", link_id=(receiver.id if receiver else None))
         raise HTTPException(status_code=404, detail="This upload link is not available.")
 
     live = _receiver_resolve_live(db, receiver)
     if live is None:
-        _audit("failure", reason="not_available", rid=receiver.id)
+        _audit("failure", reason="not_available", link_id=receiver.id)
         raise HTTPException(status_code=404, detail="This upload link is not available.")
     vault, owner = live
 
@@ -21632,10 +21664,10 @@ async def open_receiver_upload_session(
         except Exception:
             raise HTTPException(status_code=503, detail="Service temporarily unavailable.")
         if locked:
-            _audit("failure", reason="locked_out", rid=receiver.id)
+            _audit("failure", reason="locked_out", link_id=receiver.id)
             raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
                                 headers={"Retry-After": str(_RECV_FAIL_WINDOW)})
-        raw = (payload.secret or "")
+        raw = secret or ""
         if not raw.strip():
             raise HTTPException(status_code=401,
                                 detail={"error": "secret_required", "secret_kind": receiver.secret_kind})
@@ -21643,7 +21675,7 @@ async def open_receiver_upload_session(
         if len(secret) > _PUBLINK_SECRET_MAX or not receiver.password_hash \
                 or not await _hash_off_the_loop(verify_password, secret, receiver.password_hash):
             n = _receiver_record_fail(token_hash)
-            _audit("failure", reason="wrong_secret", rid=receiver.id)
+            _audit("failure", reason="wrong_secret", link_id=receiver.id)
             if n >= _RECV_FAIL_MAX:
                 raise HTTPException(status_code=429, detail="Too many incorrect attempts. Try again later.",
                                     headers={"Retry-After": str(_RECV_FAIL_WINDOW)})
@@ -21653,10 +21685,20 @@ async def open_receiver_upload_session(
         secret_proof = _receiver_token_hash(secret)   # a stored proof the link secret was satisfied
     else:
         secret_proof = None
+    return _AdmittedReceiver(receiver, vault, owner, secret_proof, client_ip, _audit)
+
+
+def _receiver_open_session(admitted: _AdmittedReceiver, db, filename: Optional[str], size: int,
+                           chunks: int) -> ChunkedUploadSession:
+    """Open the upload session of one file on an upload link that let its sender through: the declared shape, the
+    file's name and type, the link's and the owner's largest file, the owner's storage, the deployment's quota and free
+    space, the number of uploads open on the link; then ``size`` is ATOMICALLY RESERVED against the link's total cap
+    BEFORE any bytes move (reserve-at-open), and the session is BOUND to this link and address, so it can only ever be
+    finished into the link's own vault. A refusal keeps nothing."""
+    from app.core.security import encrypt_object_field, name_blind_index
+    receiver, vault, owner, secret_proof, client_ip, _audit = admitted
 
     # Validate the declared upload shape (mirrors the authenticated init).
-    size = int(payload.total_size or 0)
-    chunks = int(payload.total_chunks or 0)
     if size <= 0 or chunks <= 0:
         raise HTTPException(status_code=400, detail="Invalid upload size")
     if chunks > size or chunks > 200_000:
@@ -21667,7 +21709,7 @@ async def open_receiver_upload_session(
                             detail=f"Too few chunks for a {size}-byte upload.")
 
     # Filename + type allowlist (a receiver vault is Standard, so plaintext-name rules apply).
-    fname = ''.join(c for c in (payload.filename or "") if ord(c) >= 32 and ord(c) != 127) or ""
+    fname = ''.join(c for c in (filename or "") if ord(c) >= 32 and ord(c) != 127) or ""
     if not fname:
         raise HTTPException(status_code=400, detail="A file name is required.")
     _allowed_exts, _deploy_max_file = _upload_policy(db)
@@ -21704,7 +21746,7 @@ async def open_receiver_upload_session(
     # GATE 2 — reserve the declared size against the receiver's total cap BEFORE any bytes move.
     stored = int(getattr(vault, "total_size_bytes", 0) or 0)
     if not _receiver_reserve_bytes(db, receiver.id, size, stored):
-        _audit("failure", reason="over_capacity", rid=receiver.id)
+        _audit("failure", reason="over_capacity", link_id=receiver.id)
         raise HTTPException(status_code=413, detail="This upload would exceed the link's remaining space.")
 
     # Mint the chunked-upload session owned by the RECEIVER'S OWNER (so the file lands owned by them),
@@ -21739,7 +21781,27 @@ async def open_receiver_upload_session(
         session.temp_file_path = str(sdir)
         db.commit()
 
-    _audit("success", rid=receiver.id)
+    _audit("success", link_id=receiver.id)
+    return session
+
+
+@app.post("/receivers/{token}/upload-session")
+async def open_receiver_upload_session(
+    token: str,
+    payload: ReceiverUploadOpen,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """PUBLIC: open an anonymous upload session against a receiver. Rate-limited per IP AND per token
+    (fail-closed); a secret-gated receiver prompts for its PIN/password with a per-link lockout; the
+    kill switch, paused / revoked / expired / exhausted states, per-file cap and file-type allowlist are
+    all enforced here; and the declared size is ATOMICALLY RESERVED against the receiver's total cap
+    BEFORE any bytes move (reserve-at-open). The minted chunked-upload session is BOUND to this receiver
+    (and client IP) so it can only ever be finalized into the receiver's own vault. A missing or
+    unusable receiver returns the uniform 404 (no oracle)."""
+    admitted = await _receiver_admit(token, payload.secret, request, db)
+    session = _receiver_open_session(admitted, db, payload.filename, int(payload.total_size or 0),
+                                     int(payload.total_chunks or 0))
     return {
         "session_id": str(session.id),
         "chunk_size": payload.chunk_size,
@@ -21748,7 +21810,7 @@ async def open_receiver_upload_session(
         "expires_at": session.expires_at.isoformat() if session.expires_at else None,
         # The owner's message, here behind the secret gate above: for a link with a code, this is where
         # the page learns it (GET .../page gives it only for a link without one).
-        "message": receiver.message or None,
+        "message": admitted.receiver.message or None,
     }
 
 
@@ -21794,18 +21856,12 @@ _CHUNK_BODY = {"requestBody": {"required": True, "content": {
     "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}}
 
 
-@app.put("/receivers/{token}/upload-session/{session_id}/chunks/{chunk_index}", openapi_extra=_CHUNK_BODY)
-async def receiver_upload_chunk(
-    token: str,
-    session_id: uuid.UUID,
-    chunk_index: int,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """PUBLIC: store one chunk of an anonymous upload. No principal — the session is resolved via its
-    receiver binding, and the chunk streams straight to the session's staging dir (bounded by the
-    per-chunk cap and the reserve-at-open allocation, so it holds nothing and needs no admission slot,
-    exactly like the authenticated chunk write). A bad token/session returns the uniform 404."""
+async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream, declared_len: Optional[str],
+                                db) -> dict:
+    """Store one piece of an anonymous upload, read from ``stream``. No principal: the session is resolved via its
+    receiver binding, and the piece streams straight to the session's staging dir, sealed (bounded by the per-chunk cap
+    and the reserve-at-open allocation, so it holds nothing and needs no admission slot, exactly like the authenticated
+    chunk write). A bad token/session returns the uniform 404."""
     resolved = _receiver_resolve_session(db, token, session_id)
     if resolved is None:
         raise HTTPException(status_code=404, detail="This upload is not available.")
@@ -21830,7 +21886,6 @@ async def receiver_upload_chunk(
     base_bytes = max(0, _bytes_before - existing_size)
     remaining = min(_total_size - base_bytes, _MAX_UPLOAD_CHUNK_BYTES)
 
-    declared_len = request.headers.get("content-length")
     if declared_len is not None:
         try:
             clen = int(declared_len)
@@ -21846,7 +21901,7 @@ async def receiver_upload_chunk(
     _release_db_before_streaming(db)
     try:
         _written, chunk_digest = await seal_stream_to_file(
-            request.stream(), tmp_path, remaining, _sid, chunk_index)
+            stream, tmp_path, remaining, _sid, chunk_index)
     except ChunkTooLarge:
         raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
     except EmptyBody:
@@ -21917,19 +21972,27 @@ async def receiver_upload_chunk(
             pass
 
 
-@app.post("/receivers/{token}/upload-session/{session_id}/complete")
-async def receiver_complete_upload(
+@app.put("/receivers/{token}/upload-session/{session_id}/chunks/{chunk_index}", openapi_extra=_CHUNK_BODY)
+async def receiver_upload_chunk(
     token: str,
     session_id: uuid.UUID,
+    chunk_index: int,
     request: Request,
     db: Session = Depends(get_db),
 ):
-    """PUBLIC: finalize an anonymous upload. Assembles the staged chunks through the SAME encryption
+    """PUBLIC: store one chunk of an anonymous upload (_receiver_store_piece). A bad token/session returns the uniform
+    404."""
+    return await _receiver_store_piece(token, session_id, chunk_index, request.stream(),
+                                       request.headers.get("content-length"), db)
+
+
+async def _receiver_finish(token: str, session_id, request, db) -> dict:
+    """Finish an anonymous upload. Assembles the staged chunks through the SAME encryption
     pipeline the authenticated upload uses, into the vault DERIVED FROM THE SESSION (never a
     client-supplied id — GATE 3), owned by the receiver's owner. Admitted under a SEPARATE anon-inbound
     transfer budget (GATE 1) so a flood of anonymous finalizes can never starve authenticated transfers.
     Reconciles the reserve-at-open allocation once the bytes are actually stored, and bumps the
-    receiver's upload counters."""
+    receiver's upload counters. Returns the uploader's receipt."""
     from app.core.security import ObjectChangedDuringRead  # noqa: F401 (parity import)
 
     resolved = _receiver_resolve_session(db, token, session_id)
@@ -22143,6 +22206,17 @@ async def receiver_complete_upload(
                 'received_at': datetime.utcnow().replace(microsecond=0).isoformat() + 'Z'}
     finally:
         receiver_transfer_admission.release(transfer_slot)
+
+
+@app.post("/receivers/{token}/upload-session/{session_id}/complete")
+async def receiver_complete_upload(
+    token: str,
+    session_id: uuid.UUID,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """PUBLIC: finalize an anonymous upload (_receiver_finish), into the vault its session names."""
+    return await _receiver_finish(token, session_id, request, db)
 
 
 @app.get("/u/{token}")
