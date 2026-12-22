@@ -1,0 +1,227 @@
+{
+  "about": "What each version brought, for What's new (static/js/whats-new.js draws it, app/core/whats_new.py decides who is shown which highlight). Newest first. tests/test_whats_new_file.py holds what an entry may be.",
+  "versions": [
+    {
+      "version": "0.41.0",
+      "name": "Photos, names and groups",
+      "highlights": [
+        {
+          "id": "profile-photo",
+          "short": "profile photos",
+          "title": "Add a photo of yourself",
+          "text": "Choose a picture, place it in the square and save. People who see your name then see your photo beside it.",
+          "picture": "photo",
+          "for": "everyone",
+          "needs": ["photos"],
+          "target": "my-photo"
+        },
+        {
+          "id": "person-card",
+          "short": "a card for each person",
+          "title": "See who somebody is",
+          "text": "Rest the pointer on a person's name, or press it, for a card with their photo, their full name and what else they let you see. You write your own full name in Your account.",
+          "picture": "person",
+          "for": "everyone",
+          "needs": ["directory"],
+          "target": "your-account"
+        },
+        {
+          "id": "vault-groups",
+          "short": "your own vault groups",
+          "title": "Put your vaults into groups",
+          "text": "Press the three dots on a vault's card and choose a group, or name a new one. Other people do not see your groups. Deleting a group leaves its vaults where they are.",
+          "picture": "groups",
+          "for": "everyone",
+          "target": "vault-groups"
+        },
+        {
+          "id": "shows-by-itself",
+          "short": "news without a reload",
+          "title": "What is new shows by itself",
+          "text": "A line on the page says what just came for you, such as a message or a share, and opens it. A soft sound plays with it. You turn the sound off under Notices and sounds.",
+          "picture": "news",
+          "for": "everyone",
+          "target": "notices"
+        },
+        {
+          "id": "call-comes-back",
+          "short": "calls that reconnect",
+          "title": "A lost call comes back by itself",
+          "text": "When the connection drops, the call says so and reconnects, also after a change of network. You choose the sounds of your calls in Your account.",
+          "picture": "call-back",
+          "tag": "Experimental",
+          "for": "everyone",
+          "needs": ["calls"],
+          "target": "your-account"
+        },
+        {
+          "id": "links-terminal",
+          "short": "links that work with curl",
+          "title": "Use your links from a terminal",
+          "text": "Upload links and file links also work with curl: one command, also for a link with a password. The page of the link shows it, ready to copy.",
+          "picture": "terminal",
+          "for": "everyone",
+          "needs": ["links"],
+          "target": "upload-links"
+        },
+        {
+          "id": "ssh-keys",
+          "short": "guarded SSH keys",
+          "title": "Your SSH keys are better guarded",
+          "text": "Adding a key to your account asks for your password again, and the vault tells you that a key was added. When a key is removed, its connection stops.",
+          "picture": "key",
+          "for": "everyone",
+          "needs": ["sftp"],
+          "target": "your-account"
+        },
+        {
+          "id": "session-cookie",
+          "short": "a safer sign-in",
+          "title": "Your sign-in is kept safer",
+          "text": "The web app keeps your session where no script on the page can read it. A browser now holds one account at a time.",
+          "picture": "lock",
+          "for": "everyone",
+          "by_itself": true
+        },
+        {
+          "id": "people-see",
+          "short": "what people see about each other",
+          "title": "Decide what people see about each other",
+          "text": "A person's card shows a full name and an email address, and no phone number, until you choose otherwise. The switch for photos stands beside them.",
+          "picture": "switches",
+          "for": "administrators",
+          "needs": ["directory"],
+          "target": "setting-people-see"
+        },
+        {
+          "id": "step-up-groups",
+          "short": "a step-up for groups",
+          "title": "Groups and permissions ask for the step-up",
+          "text": "Where you ask for a code or a password before an account is changed, changing groups and permissions now asks for the same.",
+          "picture": "shield",
+          "for": "administrators",
+          "target": "setting-step-up"
+        },
+        {
+          "id": "tell-people",
+          "short": "a switch for What's new",
+          "title": "Tell people about an update, or not",
+          "text": "After an update people see a card on their dashboard and a dot in the menu. You can turn both off. What's new itself stays in the menu.",
+          "picture": "bell",
+          "for": "administrators",
+          "target": "setting-tell"
+        }
+      ]
+    },
+    {
+      "version": "0.40.0",
+      "name": "Chats, rooms and calls",
+      "date": "2026-12-21",
+      "highlights": [
+        {
+          "id": "chats",
+          "short": "chats",
+          "title": "Chats, with files",
+          "text": "Write to other people here and send them files. A conversation can move into a small window that stays on every page.",
+          "picture": "chat",
+          "for": "everyone",
+          "needs": ["chats"],
+          "target": "chats"
+        },
+        {
+          "id": "rooms",
+          "short": "secure rooms",
+          "title": "Work with people from outside in a secure room",
+          "text": "A room has its own channels, files and people. Those you invite from outside see that room and nothing else of the vault.",
+          "picture": "room",
+          "for": "everyone",
+          "needs": ["rooms"],
+          "target": "rooms"
+        },
+        {
+          "id": "calls",
+          "short": "calls",
+          "title": "Call somebody from a chat",
+          "text": "Talk to one person, with video if you like, and show them your screen.",
+          "picture": "call",
+          "tag": "Experimental",
+          "for": "everyone",
+          "needs": ["calls"],
+          "target": "chats"
+        },
+        {
+          "id": "group-calls",
+          "short": "group calls",
+          "title": "Call together, up to six people",
+          "text": "Start a call in a group chat or in a channel of a room. On a slow connection it helps to turn video off.",
+          "picture": "group-call",
+          "tag": "Preview",
+          "for": "everyone",
+          "needs": ["group-calls"],
+          "target": "chats"
+        },
+        {
+          "id": "device-notices",
+          "short": "notices on your devices",
+          "title": "Notices while the page is closed",
+          "text": "Turn notices on for a phone or a computer, and it tells you about a call or a new message while the vault is closed there.",
+          "picture": "device",
+          "for": "everyone",
+          "needs": ["push"],
+          "target": "notices"
+        }
+      ]
+    },
+    {
+      "version": "0.39.1",
+      "name": "Web files you can check",
+      "date": "2026-12-18",
+      "highlights": [
+        {
+          "id": "integrity",
+          "short": "pages that check their files",
+          "title": "Each page checks the files it loads",
+          "text": "Every page names the fingerprint of each script and style sheet it loads, and your browser refuses one that differs.",
+          "picture": "check",
+          "for": "everyone",
+          "by_itself": true
+        },
+        {
+          "id": "web-file-list",
+          "short": "a signed list of web files",
+          "title": "A signed list of the vault's web files",
+          "text": "The DockVault Verify browser extension compares what a vault sends with the signed list of its version, and warns you when something differs.",
+          "picture": "list",
+          "for": "everyone"
+        },
+        {
+          "id": "own-device",
+          "short": "devices only you restore",
+          "title": "Only you can restore your device",
+          "text": "A suspended device comes back only when its owner restores it. An administrator can no longer do it.",
+          "picture": "devices",
+          "for": "everyone",
+          "by_itself": true
+        },
+        {
+          "id": "temporary-administrators",
+          "short": "temporary administrators",
+          "title": "An administrator for one session",
+          "text": "Make an administrator on the host for one run of the administration. The account is deleted when the run ends.",
+          "picture": "clock",
+          "for": "administrators",
+          "needs": ["administration-on-demand"]
+        },
+        {
+          "id": "leak-detection",
+          "short": "more from leak detection",
+          "title": "Leak detection shows you more",
+          "text": "The newest open alerts stand in one list, and you can mark one as expected.",
+          "picture": "radar",
+          "for": "administrators",
+          "target": "setting-decoys"
+        }
+      ]
+    }
+  ]
+}

@@ -61,6 +61,7 @@ from app.core import person_details, profile_photos
 from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum, Vault, File, Folder, Group, user_groups, ChunkedUploadSession, UserPreference, ShareTag, Share, ShareClaim, RetiredObjectId, VaultStorageGrant, SchemaStep, NoteLinkTag, NoteLink, PublicLink, ReceiverTag, Receiver, ReceiverUploadSession, SecondFactorEnrollment, SecondFactorRecoveryCode, SecondFactorAction, PendingLogin
 from app.core import sharing_policy
 from app.core import note_link_policy
+from app.core import whats_new
 from app.core import receiver_policy
 from app.core import upload_link_deadlines
 from app.core import emptied_link_vaults
@@ -1125,6 +1126,9 @@ from app.api.profile_photos_router import router as profile_photos_router  # noq
 app.include_router(profile_photos_router)
 from app.api.person_card_router import router as person_card_router  # noqa: E402
 app.include_router(person_card_router)
+# What a person has seen of What's new after an update (app/core/whats_new.py).
+from app.api.whats_new_router import router as whats_new_router  # noqa: E402
+app.include_router(whats_new_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():
@@ -5127,6 +5131,12 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # Whether people are told what is new after an update.
+    try:
+        whats_new.validate_settings(payload)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     # Receiver (upload-link) settings (feature toggle + the per-user active-receiver cap).
     try:
         receiver_policy.validate_settings(payload)
@@ -5452,6 +5462,8 @@ async def get_settings(
     data["public_file_links_enabled"] = note_link_policy.public_file_links_enabled(_blob)
     # Whether file links and upload links also answer curl and wget (default ON).
     data["link_terminal_enabled"] = note_link_policy.link_terminal_enabled(_blob)
+    # Whether people are told what is new after an update (default ON).
+    data["tell_whats_new"] = whats_new.told(_blob)
     # Receiver (upload-link) master switch (default OFF) + the per-user active-receiver cap.
     data["public_receivers_enabled"] = receiver_policy.public_receivers_enabled(_blob)
     data["public_receiver_user_cap"] = receiver_policy.public_receiver_user_cap(_blob)
@@ -13697,13 +13709,15 @@ _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size",
 # Preferences the app writes itself rather than picks from a list, each kept only when its value has the shape
 # given: the release at which an administrator last opened the Settings pages (written only by
 # POST /settings/catalogue/seen, app/api/settings_catalogue_router.py), when the account first closed the web
-# app's welcome tour (written only by POST /users/me/welcome-tour/seen, below), and whether the person's notices
+# app's welcome tour (written only by POST /users/me/welcome-tour/seen, below), whether the person's notices
 # on phones and computers leave names out (written only by PUT /push/settings, app/api/push_router.py, which
-# refuses what notices refuse). PUT /users/me/preferences sets none of them.
+# refuses what notices refuse), and the versions whose What's new was opened and whose card was dismissed (written only
+# by POST /users/me/whats-new, app/api/whats_new_router.py). PUT /users/me/preferences sets none of them.
 WELCOME_TOUR_SEEN = "welcome_tour_seen_at"
 _PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}"),
                   WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"),
-                  "push_hide_names": re.compile(r"on|off")}
+                  "push_hide_names": re.compile(r"on|off"),
+                  whats_new.SEEN: whats_new.VERSION_SHAPE, whats_new.DISMISSED: whats_new.VERSION_SHAPE}
 
 
 def _tables_preference_ok(value) -> bool:
@@ -15850,9 +15864,12 @@ async def get_my_preferences(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """The current user's saved UI preferences (empty object if none set yet)."""
+    """The current user's saved UI preferences (empty object if none set yet). ``whats_new`` beside them is no
+    preference: what is new to this person after an update (app/core/whats_new.py), told here because the web app reads
+    this at every start; absent for a temporary credential and for an account from outside."""
     row = db.query(UserPreference).filter(UserPreference.user_id == current_user.id).first()
-    return _sanitize_preferences(row.preferences if row else {})
+    kept = _sanitize_preferences(row.preferences if row else {})
+    return {**kept, **whats_new.beside_preferences(db, current_user, kept)}
 
 
 @app.put("/users/me/preferences")
@@ -33743,6 +33760,17 @@ def _assert_client_task_boot_contract():
         raise RuntimeError("Client task boot contract violated: " + "; ".join(problems) + ".")
 
 
+def _keep_this_versions_first_start():
+    """Keep when this version first started on this vault (app/core/whats_new.py): an account made since then is told
+    of nothing new in it. Best-effort: without it nobody without a record of their own is told anything."""
+    try:
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            whats_new.record_first_start(db)
+    except Exception as e:  # noqa: BLE001 -- never stops the start
+        print(f"⚠ The first start of this version was not kept ({type(e).__name__})")
+
+
 def _seed_default_share_tags(bootstrap_status=None):
     """Seed the starter share-tag set on a FRESH deployment so sharing works out of the box.
 
@@ -35766,6 +35794,7 @@ async def lifespan(app: FastAPI):
             _confirm_invited_addresses()        # once: addresses an invitation carried are confirmed for their accounts
             _settle_privileged_provider_only_accounts()   # an administrator flagged provider-only by an earlier release
             _add_name_uniqueness()  # after backfill so freshly-sealed name_bi values are indexed
+            _keep_this_versions_first_start()   # before the first administrator: an account made now is a new one
             _admin_bootstrap_status = _seed_admin_user()
             # The decoys (app/core/tripwire_decoys.py): the database's row put in place; never stops the start.
             from app.core import tripwire_decoys

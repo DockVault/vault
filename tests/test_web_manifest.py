@@ -387,6 +387,8 @@ def test_the_real_tree_names_the_kind_of_every_file():
     assert files["/static/css/tokens.css"]["kind"] == "style"
     assert files["/static/assets/fonts/plex-sans-400.woff2"]["kind"] == "font"
     assert files["/static/assets/logo.png"]["kind"] == "image"
+    assert files["/static/whats-new.json"]["kind"] == "script", "checked as code is, not left alone as a picture is"
+    # The browser extensions people have refuse a whole list for one kind that is none of these.
     for path, entry in files.items():
         assert entry["kind"] in {"page", "script", "service-worker", "style", "font", "image", "wasm"}, path
 

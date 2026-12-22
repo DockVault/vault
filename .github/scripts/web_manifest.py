@@ -16,6 +16,8 @@ JSON document, deterministic for the same input (sorted keys, LF, no time unless
     issued_at       when the list was issued (optional; omitted for a reproducible list)
     routes          the addresses that serve a listed file under another path (the pages and the service worker)
     files           URL path -> {"sha384": base64, "size": bytes, "kind": page|script|service-worker|style|...}
+                    (these seven are all there are: a browser extension that knows this format refuses a list that
+                    names another kind, the whole of it)
     pages           per page: its <script src> and stylesheet paths in document order, and its inline scripts
     csp_required    the Content-Security-Policy directives every page must carry, at least this strict
     documents       "listed-only": the vault serves no HTML document but the pages listed here, so any other
@@ -74,6 +76,8 @@ KINDS = {
     ".ico": "image",
     ".svg": "image",
     ".wasm": "wasm",
+    # Texts a script of the page reads (What's new). They count as a script, so that they are checked like one.
+    ".json": "script",
 }
 
 # The directives the app sends on every page (app/api/api_server.py, the security headers), each at least this

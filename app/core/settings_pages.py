@@ -26,6 +26,7 @@ E, A = registry.ESSENTIAL, registry.ADVANCED
 FIELDS: dict[str, tuple] = {
     "general": (
         ("update_check_interval", A, "0.7.0"),
+        ("tell_whats_new", A, "0.41.0"),
         ("app_name", E, "0.6.0"),
         ("app_description", A, "0.6.0"),
         ("allowed_file_types", A, "0.6.0"),

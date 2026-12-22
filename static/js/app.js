@@ -13815,6 +13815,8 @@ async function loadSettings() {
         if (pflEn) pflEn.checked = settings.public_file_links_enabled === true;
         const ltEn = document.getElementById('setting-link-terminal-enabled');
         if (ltEn) ltEn.checked = settings.link_terminal_enabled !== false;
+        const tellNew = document.getElementById('setting-tell-whats-new');
+        if (tellNew) tellNew.checked = settings.tell_whats_new !== false;
         const rcEn = document.getElementById('setting-public-receivers-enabled');
         if (rcEn) rcEn.checked = settings.public_receivers_enabled === true;
         const rcCap = document.getElementById('setting-public-receiver-user-cap');
@@ -13957,13 +13959,14 @@ function _settingsOnThePage() {
     settings.standard_vault_allowed_groups = standardVaultAllowedGroups.slice();
 
     // Sharing master switch (the per-tag policy lives in the Share Tags manager, not here), then the note-link, file
-    // link and upload-link switches, the one for links used from a terminal, and the caps (their tag policy lives in the
-    // tag managers).
+    // link and upload-link switches, the one for links used from a terminal, the one for What's new, and the caps
+    // (their tag policy lives in the tag managers).
     for (const [elId, key] of [['setting-sharing-enabled', 'sharing_enabled'],
                                ['setting-public-note-links-enabled', 'public_note_links_enabled'],
                                ['setting-public-file-links-enabled', 'public_file_links_enabled'],
                                ['setting-public-receivers-enabled', 'public_receivers_enabled'],
-                               ['setting-link-terminal-enabled', 'link_terminal_enabled']]) {
+                               ['setting-link-terminal-enabled', 'link_terminal_enabled'],
+                               ['setting-tell-whats-new', 'tell_whats_new']]) {
         const el = document.getElementById(elId);
         if (el) settings[key] = el.checked;
     }

@@ -60,7 +60,7 @@ STORED = {
     "show_name_beside_logo": False, "sftp_require_temp_cred_groups": ["g1"], "standard_vault_allowed_groups": ["g2"],
     "sharing_enabled": True, "public_note_links_enabled": False, "public_file_links_enabled": True,
     "public_receivers_enabled": False, "link_terminal_enabled": False, "public_note_link_user_cap": 11,
-    "public_receiver_user_cap": 12,
+    "public_receiver_user_cap": 12, "tell_whats_new": False,
     "receiver_max_open_days": 13, "receiver_keep_days_after_close": 14, "note_max_chars": 5000,
     "invite_enabled": True, "signup_enabled": False, "invite_ttl_hours": 48, "signup_email_domain_mode": "denylist",
     "email_requirement": "optional", "login_identifier": "either", "signup_email_domains": ["a.example"],

@@ -88,6 +88,8 @@ NOT_RECORDED = {
         "the person's own display preference: the release they last opened Settings at, for its New marks",
     ("app/api/api_server.py", "POST /users/me/welcome-tour/seen"):
         "the person's own display preference: when they first closed the welcome tour",
+    ("app/api/whats_new_router.py", "POST /users/me/whats-new"):
+        "the person's own display preferences: the versions whose What's new they opened and whose card they dismissed",
     ("app/api/api_server.py", "PUT /note-links/{link_id}/token-copy"):
         "stores the owner's sealed copy of a link address they already made; the link is recorded",
     ("app/api/api_server.py", "PUT /public-links/{link_id}/token-copy"):

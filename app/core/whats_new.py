@@ -1,0 +1,341 @@
+"""What's new after an update: what one person is told about the versions since their last visit.
+
+The texts are one file of the web app, ``static/whats-new.json``: for each version its highlights, each with who it is
+for (everyone, or administrators), the features it needs and where the page can show it. The page draws them; which of
+them a person is shown is decided here and nowhere else, and travels with an answer the page asks for anyway
+(GET /users/me/preferences, ``whats_new``). Nothing here leaves the vault: the file is part of the release, and nothing
+is fetched.
+
+**Who is told.** A person signed in with their own account. Not a temporary credential, and not an account from
+outside, which reaches its secure rooms alone (``refusal``).
+
+**Which highlights.** The administrators' only while administrator power applies to the account in this request
+(admin_power.acts_as_interactive_admin: with the administration on demand, only while it is open). One that needs a
+feature this person cannot use here is left out, except that an administrator is shown what is only switched off, and
+the page marks it "Off on this vault". On a personal deployment (app/core/deployment_profile.py) what is off does not
+exist, so there it is left out for administrators too. A feature whose state cannot be read counts as not there.
+
+**What is new.** The versions after the one the person last opened What's new at (``SEEN``), up to the running one.
+Without that record:
+- an account made at or after the first start of a version has seen everything up to it (``FIRST_STARTS``: when each
+  version first started on this vault), so a new account, which gets the welcome tour, is told of nothing;
+- nobody gets both: while the welcome tour is still to open for an account it is told of nothing, and one that closed
+  the tour has seen everything up to the version it closed it on;
+- everyone else was here before ``FIRST``, the first version that keeps the record: ``FIRST`` is new to them, and
+  nothing older.
+
+**The switch** ``tell_whats_new`` (general settings, on): off, nobody gets the dot in the menu or the card on the
+dashboard. The menu's entry stays.
+
+The record is two display preferences, ``SEEN`` and ``DISMISSED`` (the version whose card was put away), written only
+by POST /users/me/whats-new (app/api/whats_new_router.py). An earlier release does not read them.
+"""
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Optional
+
+from app.core import settings_registry as registry
+
+logger = logging.getLogger(__name__)
+
+FILE = Path(__file__).resolve().parents[2] / "static" / "whats-new.json"
+
+FIRST = "0.41.0"                            # the first version that keeps what a person has seen
+SEEN = "whats_new_seen"                     # in the display preferences: the version What's new was last opened at
+DISMISSED = "whats_new_dismissed"           # and the one whose card was dismissed
+TOUR_CLOSED = "welcome_tour_seen_at"        # beside them: when the welcome tour was first closed
+VERSION_SHAPE = re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}")
+
+FIRST_STARTS = "release_first_starts"       # the row of system_settings: {version: when it first started here}
+_TIME = "%Y-%m-%dT%H:%M:%SZ"
+
+SETTING = "tell_whats_new"
+
+EVERYONE, ADMINISTRATORS = "everyone", "administrators"
+ON, OFF, ABSENT = "on", "off", "absent"     # a feature for one person: theirs to use, switched off here, not there
+
+CARD_WORDS = 3                              # highlights the dashboard's card names
+
+NOT_FOR_TEMPORARY = "A temporary credential has no What's new."
+NOT_FOR_OUTSIDE = "What's new is for the people of this vault."
+
+
+# --------------------------------------------------------------------------- the file
+
+@functools.lru_cache(maxsize=1)
+def versions() -> tuple:
+    """The file's versions, newest first, or none when it cannot be read: then nobody is told anything, and the page's
+    entry leads to a page that says so."""
+    try:
+        listed = json.loads(FILE.read_text(encoding="utf-8"))["versions"]
+        if not all(registry.parse_version(v["version"]) for v in listed):
+            raise ValueError("a version that is none")
+        return tuple(sorted(listed, key=lambda v: registry.parse_version(v["version"]), reverse=True))
+    except Exception:  # noqa: BLE001 -- a broken file must not stop anything else
+        logger.warning("What's new: static/whats-new.json could not be read", exc_info=True)
+        return ()
+
+
+def running() -> Optional[str]:
+    """The running version, or None when it cannot be read as one."""
+    from app.core.data_requirements import running_version
+    current = running_version()
+    return current if registry.parse_version(current) is not None else None
+
+
+def writable(version) -> bool:
+    """Whether ``version`` may be kept as seen or dismissed: one this vault knows (the running one, or one of the
+    file), and none later than its own."""
+    current = running()
+    asked = registry.parse_version(version)
+    if current is None or asked is None or asked > registry.parse_version(current):
+        return False
+    return version == current or any(v["version"] == version for v in versions())
+
+
+def later(one: Optional[str], other: Optional[str]) -> Optional[str]:
+    """The later of two versions; one that is not a version counts as none."""
+    known = [v for v in (one, other) if registry.parse_version(v) is not None]
+    return max(known, key=registry.parse_version, default=None)
+
+
+# --------------------------------------------------------------------------- who, and which features
+
+def refusal(user) -> Optional[str]:
+    """Why ``user`` has no What's new, or None."""
+    from app.core import rooms
+    if getattr(user, "_is_temp_session", False):
+        return NOT_FOR_TEMPORARY
+    return NOT_FOR_OUTSIDE if rooms.is_external(user) else None
+
+
+def _on(value) -> str:
+    return ON if value else OFF
+
+
+def _photos(db, user, blob):
+    from app.core import profile_photo_settings
+    return _on(profile_photo_settings.enabled())
+
+
+def _directory(db, user, blob):
+    """People who find each other and see each other's details: a vault whose people know each other."""
+    from app.core import deployment_profile
+    return ABSENT if deployment_profile.is_personal() else ON
+
+
+def _chats(db, user, blob):
+    from app.core import chat, chat_settings as cs
+    if chat.refusal(user) is None:
+        return ON
+    return ABSENT if cs.value(cs.ENABLED) else OFF
+
+
+def _calls(db, user, blob):
+    from app.core import chat_settings as cs
+    chats = _chats(db, user, blob)
+    return _on(cs.value(cs.CALLS)) if chats == ON else chats
+
+
+def _group_calls(db, user, blob):
+    from app.core import chat_settings as cs, group_calls
+    if group_calls.refusal(user) is None:
+        return ON
+    calls = _calls(db, user, blob)
+    return calls if calls != ON else (ABSENT if cs.value(cs.GROUP_CALLS) else OFF)
+
+
+def _rooms(db, user, blob):
+    from app.core import room_settings as rs, rooms
+    if rooms.refusal(user) is None:
+        return ON
+    return ABSENT if rs.value(rs.ENABLED) else OFF
+
+
+def _push(db, user, blob):
+    from app.core import push_settings
+    return _on(push_settings.enabled())
+
+
+def _links(db, user, blob):
+    """Upload links or file links, answering a terminal, for somebody who may make them."""
+    from app.core import account_limits, note_link_policy, receiver_policy
+    offered = (receiver_policy.public_receivers_enabled(blob) or note_link_policy.public_file_links_enabled(blob))
+    if not (offered and note_link_policy.link_terminal_enabled(blob)):
+        return OFF
+    return ON if account_limits.entitled(db, user, account_limits.PUBLIC_LINKS, blob=blob) else ABSENT
+
+
+def _sftp(db, user, blob):
+    from app.core import deployment_profile, sftp_versions
+    return ABSENT if deployment_profile.sftp_closed() else _on(sftp_versions.deployment_runs_sftp())
+
+
+def _on_demand(db, user, blob):
+    from app.core import surfaces
+    return _on(surfaces.deployment_mode() == surfaces.ON_DEMAND)
+
+
+# Every name a highlight's ``needs`` may hold.
+FEATURES: dict[str, Callable] = {
+    "photos": _photos, "directory": _directory, "chats": _chats, "calls": _calls, "group-calls": _group_calls,
+    "rooms": _rooms, "push": _push, "links": _links, "sftp": _sftp, "administration-on-demand": _on_demand,
+}
+
+
+def feature_state(name: str, db, user, blob: dict) -> str:
+    from app.core import deployment_profile
+    try:
+        state = FEATURES[name](db, user, blob)
+        return ABSENT if state == OFF and deployment_profile.is_personal() else state
+    except Exception:  # noqa: BLE001 -- not known to be there: nothing is said about it
+        logger.warning("What's new: the state of %s could not be read", name, exc_info=True)
+        return ABSENT
+
+
+def _shown(highlight: dict, admin: bool, state: Callable[[str], str]) -> Optional[str]:
+    """ON when this person is shown ``highlight``, OFF when as one that is off here, None when not at all."""
+    if highlight.get("for") != EVERYONE and not admin:
+        return None
+    needed = [state(name) for name in highlight.get("needs", ())]
+    if ABSENT in needed:
+        return None
+    if OFF in needed:
+        return OFF if admin else None
+    return ON
+
+
+# --------------------------------------------------------------------------- since when
+
+def record_first_start(db) -> None:
+    """Keep when the running version first started on this vault. Called at the start, before the first administrator
+    is made, by the one process that does the start's work. Commits."""
+    from app.core import settings_store
+    current = running()
+    if current is None:
+        return
+    kept = first_starts(db)
+    if current in kept:
+        return
+    settings_store.write(db, FIRST_STARTS, {**kept, current: datetime.now(timezone.utc).strftime(_TIME)})
+    db.commit()
+
+
+def first_starts(db) -> dict:
+    from app.core.models import SystemSetting
+    value = db.query(SystemSetting.value).filter(SystemSetting.key == FIRST_STARTS).scalar()
+    return dict(value) if isinstance(value, dict) else {}
+
+
+def _started(when) -> Optional[datetime]:
+    """A time as the first starts and the closed tour are kept, or None."""
+    try:
+        return datetime.strptime(when, _TIME)
+    except (TypeError, ValueError):
+        return None
+
+
+def _began_on(db, user, preferences: dict, current: str) -> Optional[str]:
+    """The latest version that had started on this vault when ``user``'s account was made, or when they closed the
+    welcome tour if that was later; None for somebody who was here before the first of them. With no start on record
+    (it could not be written) nobody can be told apart: the running version, so that nothing is new to anyone."""
+    starts = {v: _started(at) for v, at in first_starts(db).items() if registry.parse_version(v) is not None}
+    made = getattr(user, "created_at", None)
+    if made is None or not any(starts.values()):
+        return current
+    if made.tzinfo is not None:
+        made = made.astimezone(timezone.utc).replace(tzinfo=None)
+    began = max(made, _started(preferences.get(TOUR_CLOSED)) or made)
+    return max((v for v, at in starts.items() if at is not None and began >= at),
+               key=registry.parse_version, default=None)
+
+
+def _tour_due(preferences: dict) -> bool:
+    """Whether the welcome tour opens for this account: it has not been closed yet, and this is not the administration
+    on demand, where it never opens (static/js/welcome-tour.js)."""
+    from app.core import surfaces
+    on_demand = surfaces.deployment_mode() == surfaces.ON_DEMAND and surfaces.current_surface() == surfaces.ADMIN
+    return not preferences.get(TOUR_CLOSED) and not on_demand
+
+
+def last_visit(db, user, preferences: dict, current: str) -> Optional[str]:
+    """The version ``user`` last opened What's new at, or counts as having seen; None for somebody who was here before
+    the record began."""
+    seen = preferences.get(SEEN)
+    if registry.parse_version(seen) is not None:
+        return seen
+    return current if _tour_due(preferences) else _began_on(db, user, preferences, current)
+
+
+# --------------------------------------------------------------------------- the answer
+
+def told(blob) -> bool:
+    """Whether people are told what is new after an update (the switch)."""
+    return (blob or {}).get(SETTING, True) is not False
+
+
+def validate_settings(payload: dict) -> None:
+    if SETTING in payload and not isinstance(payload[SETTING], bool):
+        raise ValueError(f"{SETTING} must be true or false")
+
+
+def for_person(db, user, preferences: dict) -> Optional[dict]:
+    """What the page needs for ``user``, or None for somebody who has no What's new:
+
+    ``version``  the running version
+    ``since``    the version of their last visit, or null when they were here before that was kept
+    ``items``    per version, newest first, the ids of the highlights they are shown; versions without any left out
+    ``off``      those of the ids that are off on this vault (administrators only)
+    ``new``      the versions that are new to them
+    ``dot``      whether the menu says so
+    ``card``     null, or what the dashboard's card names: {words, more}
+    """
+    from app.core import settings_store
+    from app.core.admin_power import acts_as_interactive_admin
+    current = running()
+    if current is None or refusal(user) is not None:
+        return None
+    blob = settings_store.global_settings(db)
+    admin = acts_as_interactive_admin(user)
+    state = functools.lru_cache(maxsize=None)(lambda name: feature_state(name, db, user, blob))
+    now = registry.parse_version(current)
+    items, off, words = {}, [], {}
+    for version in versions():
+        if registry.parse_version(version["version"]) > now:
+            continue                        # the file may name a version that is still being prepared
+        mine = [(h, _shown(h, admin, state)) for h in version["highlights"]]
+        mine = [(h, how) for h, how in mine if how]
+        if mine:
+            items[version["version"]] = [h["id"] for h, _how in mine]
+            # What is off here has no place on the card, which cannot mark it as off.
+            words[version["version"]] = [h["short"] for h, how in mine if how == ON]
+            off += [h["id"] for h, how in mine if how == OFF]
+    since = last_visit(db, user, preferences, current)
+    after = registry.parse_version(since)
+    new = [v for v in items
+           if (registry.parse_version(v) > after if after else
+               registry.parse_version(v) >= registry.parse_version(FIRST))]
+    tell = bool(new) and told(blob)
+    put_away = registry.parse_version(preferences.get(DISMISSED))
+    card = None
+    if tell and words[new[0]] and not (put_away and put_away >= registry.parse_version(new[0])):
+        first = words[new[0]]
+        card = {"words": first[:CARD_WORDS], "more": len(first) > CARD_WORDS}
+    return {"version": current, "since": since, "items": items, "off": off, "new": new, "dot": tell, "card": card}
+
+
+def beside_preferences(db, user, preferences: dict) -> dict:
+    """``{"whats_new": ...}`` for GET /users/me/preferences, or nothing: also when it could not be worked out, since the
+    look of the page must not wait for it."""
+    try:
+        block = for_person(db, user, preferences)
+    except Exception:  # noqa: BLE001
+        logger.warning("What's new could not be worked out for an account", exc_info=True)
+        return {}
+    return {"whats_new": block} if block is not None else {}

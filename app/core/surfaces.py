@@ -82,6 +82,7 @@ ROUTES = {
     "GET /users/me/preferences": BOTH,
     "PUT /users/me/preferences": BOTH,
     "POST /users/me/welcome-tour/seen": BOTH,
+    "POST /users/me/whats-new": BOTH,           # what they have seen of What's new (app/core/whats_new.py)
     "POST /users/me/request-email-change": BOTH,
     "DELETE /users/me/second-factor": BOTH,
     "GET /users/me/second-factor": BOTH,

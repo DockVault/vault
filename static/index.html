@@ -2096,6 +2096,13 @@
                                     </div>
                                     <small class="text-secondary" style="display:block;margin-top:.35rem;">All admins see a banner when a newer release is found. Minimum 15 minutes; the check makes at most one request per interval.</small>
                                 </div>
+                                <div data-setting="tell_whats_new" class="form-group">
+                                    <label class="flex items-center gap-sm">
+                                        <input type="checkbox" id="setting-tell-whats-new">
+                                        <span>Tell people what is new after an update</span>
+                                    </label>
+                                    <small class="text-secondary">A card on the dashboard and a dot in the menu, until each person has looked. Off: neither shows. What's new stays in the menu.</small>
+                                </div>
                                 <div data-setting="app_name" class="form-group">
                                     <label for="setting-app-name">Application Name</label>
                                     <input type="text" id="setting-app-name" class="form-control" placeholder="e.g. Secure Vault">
@@ -4821,7 +4828,7 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-nDC8udnydmS3Dwmte+HaABzC8BANjH8iPxWo6CZWzq+aRCFkS27ay/TGiY0gqeAb"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-WH4qIcr/04A4EeoPzk3OzH5/u+SHfId2Y2UrkJXyREp0slgRdej41+RfJEB2kGW7"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-6f8L5+SuI9FhbF4vLKvh69ZQz56qAK3xE73QSPSnF99izQa6mMNS9vrBBlc3CrJ/"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-Hq0r1nL6t1lJNMO5A0Rf8XS9/a36/NtAEysENjRc2IMPT5V3TtYRDnOGMfmhoRjo"></script>
