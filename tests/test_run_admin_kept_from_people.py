@@ -247,10 +247,16 @@ def test_a_department_that_opens_a_vault_takes_nobody_from_it(personal, monkeypa
     JSON for the shares too, which this database has not: the step after it answers here in its place.)"""
     from app.core import access_notices
     w = personal.w
-    bob, carol = _person(w, "bob"), _person(w, "carol")
+    # The vault's owner gains nothing by joining, and the database lists her before the others (by id, and as she was
+    # added): the answer for her must not be taken as the answer for everyone in the request.
+    owner = uuid.UUID(int=1)
+    with w.factory() as s:
+        s.add(m.User(id=owner, username="abe", password_hash="x", role=m.RoleEnum.USER, is_active=True,
+                     is_locked=False))
+        s.commit()
+    vault, bob, carol = _vault(w, owner, "Abe's"), _person(w, "bob"), _person(w, "carol")
     opening, shared, plain = _group(w, "Opening"), _group(w, "Shared"), _group(w, "Plain")
-    _insert(w, "vault_group_access", vault_id=personal.vault_of_ann, group_id=opening, permission="read",
-            added_at=datetime.utcnow())
+    _insert(w, "vault_group_access", vault_id=vault, group_id=opening, permission="read", added_at=datetime.utcnow())
     share = str(uuid.uuid4())
     past = (418, {"detail": "past the refusal"})
 
@@ -260,15 +266,14 @@ def test_a_department_that_opens_a_vault_takes_nobody_from_it(personal, monkeypa
     monkeypatch.setattr(api, "_shares_opened_by_joining",
                         lambda db, user, gid: [share] if gid == shared and user.id == bob else [])
     for group in (opening, shared):
-        # The owner of the vault may join it: she gains nothing by it.
-        body = {"user_ids": [str(personal.ann), str(carol), str(bob)]}
+        body = {"user_ids": [str(owner), str(carol), str(bob)]}
         answer = _call(w, personal.temporary, "POST", f"/groups/{group}/members", body)
         assert answer == (403, {"detail": run_admins.NO_WAY_INTO_VAULTS}), answer
         assert _rows(w, "user_groups", group_id=group) == []
     first, second = [r["details"] for r in _rows(w, "audit_logs", action="group_members_add_refused")]
-    assert (first["vault_ids"], first["share_ids"]) == ([str(personal.vault_of_ann)], [])
+    assert (first["vault_ids"], first["share_ids"]) == ([str(vault)], [])
     assert (second["vault_ids"], second["share_ids"]) == ([], [share])
-    for actor, group, who in ((personal.temporary, plain, bob), (personal.temporary, opening, personal.ann),
+    for actor, group, who in ((personal.temporary, plain, bob), (personal.temporary, opening, owner),
                               (personal.root, opening, bob), (personal.root, shared, bob)):
         assert _call(w, actor, "POST", f"/groups/{group}/members", {"user_ids": [str(who)]}) == past
     personal.standard()
@@ -318,6 +323,25 @@ def test_the_lists_of_links_do_not_show_it_what_people_wrote(personal):
     personal.standard()
     for path, (key, words) in LISTS.items():
         assert SECRET in repr(_call(w, personal.temporary, "GET", path)[1])
+
+
+def test_the_list_of_temporary_credentials_does_not_show_it_their_notes(personal):
+    """A personal deployment offers no temporary credentials, but those made before it became one are still listed: the
+    note somebody wrote on one is null for it. An administrator with an account of its own reads it, and so does a
+    temporary one on a standard deployment."""
+    w, now = personal.w, datetime.utcnow()
+    _insert(w, "temporary_credentials", user_id=personal.ann, temp_username="temp-ann", credential_hash="x",
+            created_at=now, expires_at=now + timedelta(days=1), deactivate_at=now + timedelta(days=1), is_active=True,
+            is_used=False, can_create_temp_credentials=False, vault_access_mode="selected", note=SECRET)
+
+    def note(actor):
+        status, (row,) = _call(w, actor, "GET", "/temp-creds/list")
+        assert status == 200 and row["username"] == "ann", row
+        return row["note"]
+    assert note(personal.root) == SECRET
+    assert note(personal.temporary) is None
+    personal.standard()
+    assert note(personal.temporary) == SECRET
 
 
 def test_the_client_tasks_page_names_vaults_by_their_ids_to_it(personal, monkeypatch):

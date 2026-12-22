@@ -11267,7 +11267,9 @@ async def list_temp_credentials(
     page = paging.asked(page)
     from app.core.models import TemporaryCredential, ActiveSession
     from datetime import datetime
-    from app.core import temp_cred_slot
+    from app.core import run_admins, temp_cred_slot
+    # What somebody wrote on theirs is not shown to a temporary administrator of a personal deployment.
+    notes_shown = not run_admins.kept_from_people(current_user)
 
     # A temp session (scoped OR legacy NULL-scope) sees only the credentials IT created —
     # never the whole deployment's, even though a NULL-scope temp cred keeps the admin role.
@@ -11351,7 +11353,7 @@ async def list_temp_credentials(
             'lifecycle': temp_cred_slot.display_lifecycle(cred, len(sessions_data), now),
             'active_sessions': sessions_data,
             'active_session_count': len(sessions_data),
-            'note': cred.note,
+            'note': cred.note if notes_shown else None,
             'can_create_temp_credentials': bool(getattr(cred, 'can_create_temp_credentials', False)),
             # A temp password is show-once at creation and never stored for re-reveal, so there is
             # never a retrievable password to fetch (the reveal endpoint always 404s).
