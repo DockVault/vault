@@ -10,8 +10,9 @@ that name an administrator are in tests/test_person_card_page.py.
 
 What the card shows follows the settings under What people see about each other and the person's own Who can find me;
 the whole rule is tests/test_person_card.py. Seen here is that a change of either reaches an open page's next card, that
-a person seen nowhere gives nothing away, and that a card reads in both interfaces and both themes on a desktop and a
-phone. PERSON_CARD_SHOTS names a folder for screenshots, when set.
+what is changed on the page itself is on the next card at once, that a list drawn anew as the pointer rests on a name
+leaves no card where no name is, that a person seen nowhere gives nothing away, and that a card reads in both interfaces
+and both themes on a desktop and a phone. PERSON_CARD_SHOTS names a folder for screenshots, when set.
 """
 import os
 import re
@@ -333,6 +334,48 @@ def test_a_conversation_names_its_people(page: Page, admin, details, errors):
         card.locator('[data-action="message"]').click()
         expect(card).to_have_count(0)
         expect(page.locator(".chat-head-title")).to_have_text(b["_username"], timeout=10000)
+        assert errors == []
+    finally:
+        admin.delete_user(third["id"])
+
+
+def test_a_message_that_comes_as_the_pointer_rests_leaves_no_card_in_the_corner(page: Page, admin, details, errors):
+    """A group chat draws all its messages anew with every one that comes: the name under the pointer is another one
+    then. A card for the old one stood in the window's corner, over the menu's button."""
+    a, b, ca, cb = details["a"], details["b"], details["ca"], details["cb"]
+    third = admin.create_user(username=unique("cleo"), role="user")
+    try:
+        group = _ok(ca.post("/chat/conversations", json={"people": [b["id"], third["id"]], "title": "Launch"}))
+        chat = f"/chat/conversations/{group['conversation']['id']}"
+        cb.post(f"{chat}/accept", json={})                               # where a group asks first
+        _ok(cb.post(f"{chat}/messages", json={"text": "The first one"}))
+        # The pointer's rest is 350 ms, too short for a message sent from here to come in it for certain.
+        page.add_init_script("""{ const real = window.setTimeout;
+            window.setTimeout = (run, ms, ...more) => real(run, ms === 350 ? 4000 : ms, ...more); }""")
+        _login(page, a["_username"], a["_password"])
+        page.click("#nav-chats")
+        page.locator(f'.chat-item[data-conversation-id="{group["conversation"]["id"]}"]').click()
+        name = page.locator(".chat-sender", has_text=b["_username"]).last
+        expect(name).to_have_attribute("data-card-ready", "1", timeout=15000)
+        page.wait_for_timeout(1000)
+        name.evaluate("(n) => { n.dataset.old = '1'; }")
+        box = name.bounding_box()
+        page.mouse.move(600, 60)
+        page.mouse.move(box["x"] + 6, box["y"] + 6, steps=3)
+        page.wait_for_timeout(100)
+        _ok(cb.post(f"{chat}/messages", json={"text": "One more"}))
+        expect(page.locator(".chat-row", has_text="One more").first).to_be_visible(timeout=3500)
+        expect(page.locator("[data-old]")).to_have_count(0)
+        page.evaluate("""() => { window.cards = 0; new MutationObserver(() => {
+            if (document.querySelector('.person-card')) window.cards += 1; })
+            .observe(document.body, { childList: true, subtree: true }); }""")
+        page.wait_for_timeout(5000)
+        assert page.evaluate("() => window.cards") == 0
+        # The name that stands there now opens its card as any does.
+        page.locator(".chat-sender", has_text=b["_username"]).last.click()
+        card = page.locator(CARD)
+        expect(card.locator(".person-card-name")).to_have_text("Bob Noyce", timeout=10000)
+        assert card.bounding_box()["x"] > 60, card.bounding_box()
         assert errors == []
     finally:
         admin.delete_user(third["id"])

@@ -3,10 +3,12 @@
 The shipped people.js and person-card.js are loaded into an empty page with the shipped styles; the server's answers are
 made up and every question to it is counted.
 
-  * it opens after a rest of the pointer, with a press or a tap, and from the keyboard; not for a pointer passing by;
+  * it opens after a rest of the pointer, with a press or a tap, and from the keyboard; not for a pointer passing by,
+    and not for a name that was gone by then;
   * it closes with Escape, a press elsewhere, with the page or the list its name is on, or (opened by the pointer) when
     the pointer leaves; one is open at a time;
-  * it never holds the keyboard: Tab leaves it at either end, and Escape gives the focus back to the name;
+  * it never holds the keyboard: Tab leaves it at either end, Escape gives the focus back to the name, and it leaves
+    the focus where somebody has gone on to before the answer came;
   * a name inside a button or a row keeps that control's own press; in a list to pick from the card stands beside the
     list, or only the keyboard opens it;
   * a press on a name closes an open menu, as any other press does;
@@ -175,6 +177,93 @@ def test_a_name_that_comes_under_a_pointer_lying_still_opens_with_its_next_move(
     expect(page.locator(CARD)).to_have_count(0)
     page.mouse.move(702, 600)
     expect(page.locator(CARD)).to_be_visible(timeout=2000)
+
+
+# What the page does with the list a name stands in, while a card for it is due or asked for.
+GONE = {
+    "drawn anew": """() => { const n = People.chip({ id: 'a1', username: 'ada.l' }, { small: true }); n.id = 'ada';
+        document.getElementById('row-ada').replaceChildren(n); }""",
+    "another person there": """() => { const n = People.chip({ id: 'b2', username: 'bob' }, { small: true });
+        n.id = 'ada'; document.getElementById('row-ada').replaceChildren(n); }""",
+    "the list gone": "() => { document.querySelector('ul').remove(); }",
+    "the list hidden": "() => { document.querySelector('ul').style.display = 'none'; }",
+}
+
+
+@pytest.mark.parametrize("what", list(GONE))
+@pytest.mark.parametrize("asked", [False, True], ids=["as the pointer rests", "as the answer is awaited"])
+def test_the_pointer_opens_no_card_for_a_name_that_is_gone(people, asked, what):
+    """A group chat draws its messages anew with every one that comes. A card for the old name would stand in the
+    window's corner, over the page's own controls."""
+    page = people
+    if asked:
+        page.evaluate("() => { window.wait = 200; }")
+    x, y = _middle(page, NAME)
+    page.mouse.move(x, y)
+    if asked:
+        page.wait_for_function("() => asked.length === 1")
+    else:
+        page.wait_for_timeout(120)
+    page.evaluate(GONE[what])
+    page.evaluate("""() => { window.cards = 0; new MutationObserver((all) => all.forEach((m) => m.addedNodes.forEach(
+        (n) => { if (n.classList && n.classList.contains('person-card')) window.cards += 1; })))
+        .observe(document.body, { childList: true }); }""")
+    page.wait_for_timeout(900)
+    assert page.evaluate("() => window.cards") == 0
+    if not asked:
+        assert _asked(page) == []
+    # The name that stands there now has a card with the pointer's next move.
+    if what in ("drawn anew", "another person there"):
+        page.mouse.move(x + 1, y)
+        expect(page.locator(f"{CARD} .person-card-name")).to_have_text(
+            "Ada Lovelace" if what == "drawn anew" else "bob", timeout=2000)
+
+
+def test_a_press_drops_a_card_the_pointer_asked_for(people):
+    """A row pressed before the answer came opens what it opens, and no card over it."""
+    page = people
+    page.evaluate("() => { window.wait = 200; }")
+    _rest_on(page, "#pick span")
+    page.wait_for_function("() => asked.length === 1")
+    page.mouse.down()
+    page.mouse.up()
+    assert page.evaluate("() => pressed") == ["pick", "row-pick"]
+    page.wait_for_timeout(900)
+    expect(page.locator(CARD)).to_have_count(0)
+    # On the name itself the press is what opens it.
+    page.mouse.move(850, 650)
+    page.evaluate("() => PersonCard.forget()")
+    _rest_on(page, NAME)
+    page.wait_for_function("() => asked.length === 2")
+    page.mouse.down()
+    page.mouse.up()
+    expect(page.locator(CARD)).to_have_class(re.compile("is-pinned"))
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada Lovelace")
+    assert len(_asked(page)) == 2
+
+
+@pytest.mark.parametrize("wait", [200, 600], ids=["an answer soon", "a slow one, after Loading"])
+def test_whoever_went_on_before_the_answer_came_keeps_the_focus(people, wait):
+    page = people
+    page.evaluate("""(wait) => { const i = document.createElement('input'); i.id = 'field';
+        i.style.cssText = 'position:fixed;left:600px;top:20px'; document.body.appendChild(i); window.wait = wait; }""",
+                  wait)
+    name = page.locator(f"{CARD} .person-card-name")
+    # From the keyboard: Enter on a name, then Tab to the next one.
+    page.focus(NAME)
+    page.keyboard.press("Enter")
+    page.keyboard.press("Tab")
+    assert _active(page) == "bob"
+    expect(name).to_have_text("Ada Lovelace", timeout=3000)
+    assert _active(page) == "bob"
+    page.evaluate("() => PersonCard.reset()")
+    # A name pressed, and then a field, with something typed there: the card that was pressed for still comes.
+    page.click(NAME)
+    page.evaluate("""() => { const i = document.getElementById('field');
+        i.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); i.focus(); }""")
+    page.keyboard.type("abcdefgh", delay=100)
+    expect(name).to_have_text("Ada Lovelace", timeout=3000)
+    assert (_active(page), page.input_value("#field")) == ("field", "abcdefgh")
 
 
 def test_an_answer_is_kept_and_a_long_list_of_names_asks_nothing(people):

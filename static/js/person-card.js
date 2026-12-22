@@ -288,12 +288,14 @@
             was: anchor && anchor.getBoundingClientRect(),
             dialog: anchor && anchor.closest('.modal.active'),
             page: anchor && (anchor.closest('[class*="tab-content"], .content-section, .modal') || document.body),
+            from: document.activeElement,
         };
         coming = card;
         const mine = turn;
         const wanted = () => mine === turn && (coming === card || shown === card);
         const show = (answer, failed) => {
             if (!wanted()) return;
+            if (shown !== card && !card.pinned && !stands(anchor)) { coming = null; return; }
             if (shown !== card) put(card);
             draw(card, answer, failed);
             place(card);
@@ -326,11 +328,12 @@
     }
 
     // A card opened by a press or a key takes the focus itself, so that the key pressed again does nothing with the
-    // person. Where the page offers what may be started with them (the search does), the keyboard goes there.
+    // person. Where the page offers what may be started with them (the search does), the keyboard goes there. Whoever
+    // went on meanwhile, to another name or into a field, keeps the focus there.
     function settle(card) {
         if (shown !== card || !card.pinned) return;
-        const inside = card.node.contains(document.activeElement);
-        if (inside && document.activeElement !== card.node) return;
+        const at = document.activeElement;
+        if (at && ![document.body, card.node, card.anchor, card.back, card.from].includes(at)) return;
         const first = card.options.keyboard && card.options.can ? card.node.querySelector('[data-action]') : null;
         (first || card.node).focus({ preventScroll: true });
     }
@@ -460,6 +463,9 @@
 
     // ------------------------------------------------------------------ the pointer
 
+    // A name still on the page and drawn: a list drawn anew has another in its place, and one that is hidden has none.
+    const stands = (name) => name.isConnected && name.getClientRects().length > 0;
+
     function unrest() {
         if (resting) clearTimeout(resting.timer);
         resting = null;
@@ -467,7 +473,7 @@
 
     function rest(name, x, y) {
         unrest();
-        const timer = setTimeout(() => { resting = null; openFrom(name, { hover: true }); }, REST_MS);
+        const timer = setTimeout(() => { resting = null; if (stands(name)) openFrom(name, { hover: true }); }, REST_MS);
         resting = { name, x, y, timer };
     }
 
@@ -512,10 +518,12 @@
         if (shown && !shown.pinned && !leaving) leaving = setTimeout(() => close(false), LEAVE_MS);
     });
 
-    // A press elsewhere closes the card. One on its own name is the click's, below.
+    // A press elsewhere closes the card, and drops one the pointer asked for that is still on its way. One on its own
+    // name is the click's, below.
     document.addEventListener('pointerdown', (e) => {
         unrest();
         under = null;
+        if (coming && !coming.pinned) coming = null;
         if (!shown || inCard(e.target)) return;
         const name = nameAt(e.target);
         if (name && name === shown.anchor && name.hasAttribute('tabindex')) return;
