@@ -4,10 +4,14 @@ The shipped people.js and person-card.js are loaded into an empty page with the 
 made up and every question to it is counted.
 
   * it opens after a rest of the pointer, with a press or a tap, and from the keyboard; not for a pointer passing by;
-  * it closes with Escape, a press elsewhere, or (opened by the pointer) when the pointer leaves; one is open at a time;
+  * it closes with Escape, a press elsewhere, with the page or the list its name is on, or (opened by the pointer) when
+    the pointer leaves; one is open at a time;
   * it never holds the keyboard: Tab leaves it at either end, and Escape gives the focus back to the name;
-  * a name inside a button or a row keeps that control's own press;
-  * the server is asked once per person, when a card opens, and never for a list of names;
+  * a name inside a button or a row keeps that control's own press; in a list to pick from the card stands beside the
+    list, or only the keyboard opens it;
+  * a press on a name closes an open menu, as any other press does;
+  * the server is asked once per person, when a card opens, and never for a list of names; after it said that too much
+    was asked, nothing is asked for some seconds;
   * a field the server left out is not mentioned, a refusal says one thing whatever its reason, and what the server
     said is shown as text;
   * nobody's card opens in a temporary credential's session, and a sign-out forgets every answer.
@@ -26,6 +30,8 @@ pytestmark = pytest.mark.ui
 STATIC = Path(__file__).resolve().parent.parent / "static"
 CARD = ".person-card"
 NAME = "#ada"
+NOT_LOADED = "The details could not be loaded. Try again in a minute."
+LATER = "(ms) => { const now = Date.now; Date.now = () => now() + ms; }"
 
 SETUP = r"""() => {
     window.asked = [];
@@ -228,13 +234,18 @@ def test_the_keyboard_opens_it_never_stays_in_it_and_comes_back(people):
     page.keyboard.press("Enter")
     card = page.locator(CARD)
     expect(card).to_be_visible()
-    expect(card.locator('[aria-label="Copy email address"]')).to_be_focused()
+    expect(card).to_be_focused()
+    page.keyboard.press("Enter")                                         # pressed twice: nothing on it was pressed
+    expect(card).to_be_visible()
+    assert page.evaluate("() => [toasts, started]") == [[], []]
     page.keyboard.press("Escape")
     expect(card).to_have_count(0)
     expect(page.locator(NAME)).to_be_focused()
     # Every control is reached, and Tab past the last one goes on to what follows the name.
     page.keyboard.press("Space")
     expect(card).to_be_visible()
+    expect(card).to_be_focused()
+    page.keyboard.press("Tab")
     seen = []
     for _ in range(12):
         seen.append(page.evaluate(
@@ -247,7 +258,7 @@ def test_the_keyboard_opens_it_never_stays_in_it_and_comes_back(people):
     # Shift+Tab before the first one goes back to the name itself.
     page.focus(NAME)
     page.keyboard.press("Enter")
-    expect(card.locator('[aria-label="Copy email address"]')).to_be_focused()
+    expect(card).to_be_focused()
     page.keyboard.press("Shift+Tab")
     expect(card).to_have_count(0)
     expect(page.locator(NAME)).to_be_focused()
@@ -270,6 +281,216 @@ def test_escape_keeps_a_card_closed_until_the_pointer_has_left_the_name(people):
     page.mouse.move(850, 650)
     _rest_on(page, NAME)
     expect(page.locator(CARD)).to_be_visible(timeout=2000)
+
+
+def test_a_card_that_was_pressed_open_gives_way_to_no_rest_of_the_pointer(people):
+    page = people
+    page.click(NAME)
+    expect(page.locator(CARD)).to_be_visible()
+    _rest_on(page, "#bob")
+    page.wait_for_timeout(900)
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada Lovelace")
+    assert _asked(page) == ["/people/a1/card"]
+
+
+def test_nothing_opens_while_something_is_dragged(people):
+    page = people
+    page.mouse.move(850, 650)
+    page.mouse.down()
+    x, y = _middle(page, NAME)
+    page.mouse.move(x, y, steps=8)
+    page.wait_for_timeout(900)
+    expect(page.locator(CARD)).to_have_count(0)
+    page.mouse.up()
+    assert _asked(page) == []
+
+
+def test_a_pointer_that_left_the_window_opens_nothing_when_the_answer_comes(people):
+    page = people
+    page.evaluate("() => { window.wait = 900; }")
+    _rest_on(page, NAME)
+    page.wait_for_function("() => asked.length === 1")
+    page.evaluate("() => document.documentElement.dispatchEvent(new PointerEvent('pointerleave', "
+                  "{ pointerType: 'mouse' }))")
+    page.wait_for_timeout(1300)
+    expect(page.locator(CARD)).to_have_count(0)
+
+
+def test_the_page_or_the_list_under_it_goes_and_the_card_goes_with_it(people):
+    page = people
+    page.evaluate("""() => {
+        const section = document.createElement('div');
+        section.className = 'content-section active';
+        section.id = 'section';
+        section.style.cssText = 'position:fixed;left:40px;top:420px';
+        section.innerHTML = '<div id="part"></div>';
+        document.body.appendChild(section);
+        const n = People.chip({ id: 'a1', username: 'ada.l' }); n.id = 'there';
+        section.firstChild.appendChild(n);
+        const words = People.name('ada.l', 'a1'); words.id = 'said';
+        section.firstChild.append(' by ', words);
+    }""")
+    card = page.locator(CARD)
+    for name in ("#there", "#said"):
+        for hidden in ("#section", "#part"):
+            page.click(name)
+            expect(card).to_be_visible()
+            page.evaluate("(hidden) => { document.querySelector(hidden).style.display = 'none'; }", hidden)
+            expect(card).to_have_count(0, timeout=2000)
+            page.evaluate("(hidden) => { document.querySelector(hidden).style.display = ''; }", hidden)
+    # Drawn anew, the list leaves the card open; it still goes with its page.
+    page.click("#there")
+    page.evaluate("() => { document.getElementById('there').remove(); }")
+    page.wait_for_timeout(200)
+    expect(card).to_be_visible()
+    page.evaluate("() => { document.getElementById('section').style.display = 'none'; }")
+    expect(card).to_have_count(0, timeout=2000)
+    # The browser's own Back.
+    page.evaluate("() => history.pushState({}, '')")
+    page.click(NAME)
+    expect(card).to_be_visible()
+    page.evaluate("() => history.back()")
+    expect(card).to_have_count(0, timeout=2000)
+
+
+def test_a_press_on_a_name_closes_an_open_menu_and_is_still_not_the_rows(people):
+    """The page closes its menus when the document hears a press outside them (static/js/app.js, activity.js)."""
+    page = people
+    page.evaluate("""() => {
+        window.menus = [];
+        const menu = document.createElement('div');
+        menu.id = 'menu';
+        menu.appendChild(Object.assign(People.chip({ id: 'b2', username: 'bob' }), { id: 'in-menu' }));
+        menu.style.cssText = 'position:fixed;left:40px;top:560px';
+        document.body.appendChild(menu);
+        document.addEventListener('click', (e) => { if (!menu.contains(e.target)) menus.push(e.target.id); });
+    }""")
+    page.click(NAME)
+    expect(page.locator(CARD)).to_be_visible()
+    assert page.evaluate("() => [menus, pressed]") == [["ada"], []]
+    page.keyboard.press("Escape")
+    page.focus(NAME)
+    page.keyboard.press("Enter")
+    expect(page.locator(CARD)).to_be_visible()
+    assert page.evaluate("() => [menus, pressed]") == [["ada", "ada"], []]
+    page.keyboard.press("Escape")
+    # A name in the menu itself leaves it open.
+    page.click("#in-menu")
+    expect(page.locator(CARD)).to_be_visible()
+    assert page.evaluate("() => menus") == ["ada", "ada"]
+
+
+PICKER = """([left, width]) => {
+    const list = document.createElement('div');
+    list.id = 'picker';
+    list.style.cssText = `position:fixed;left:${left}px;top:300px;width:${width}px;background:#fff`;
+    for (const [id, username] of [['a1', 'ada.l'], ['b2', 'bob'], ['c3', 'carol'], ['d4', 'dan'], ['e5', 'eve']]) {
+        const row = document.createElement('label');
+        row.className = 'pick-row';
+        row.style.cssText = 'display:flex;height:32px';
+        const tick = document.createElement('input');
+        tick.type = 'checkbox';
+        tick.id = 'tick-' + username.slice(0, 3);
+        const name = People.card(document.createElement('span'), { id, username });
+        name.id = 'pick-' + username.slice(0, 3);
+        name.textContent = username;
+        row.append(tick, name);
+        list.appendChild(row);
+    }
+    document.body.appendChild(list);
+}"""
+
+
+@pytest.mark.parametrize("left,side", [(40, "right"), (560, "left")])
+def test_in_a_list_to_pick_from_it_stands_beside_the_list(people, left, side):
+    page = people
+    page.evaluate(PICKER, [left, 300])
+    _rest_on(page, "#pick-ada")
+    card = page.locator(CARD)
+    expect(card).to_be_visible(timeout=2000)
+    box, rows = card.bounding_box(), page.locator("#picker").bounding_box()
+    if side == "right":
+        assert box["x"] >= rows["x"] + rows["width"]
+    else:
+        assert box["x"] + box["width"] <= rows["x"]
+    assert box["x"] >= 0 and box["x"] + box["width"] <= 900
+    # Along the row to the card: it stays open, and can be used.
+    y = _middle(page, "#pick-ada")[1]
+    edge = rows["x"] + (rows["width"] - 3 if side == "right" else 3)
+    page.mouse.move(edge, y, steps=4)
+    page.wait_for_timeout(500)
+    expect(card).to_be_visible()
+    page.mouse.move(box["x"] + 60, y + 6, steps=4)
+    page.wait_for_timeout(500)
+    expect(card).to_be_visible()
+    # Down the list instead: the next name is there to be pressed, and its press is the row's.
+    _rest_on(page, "#pick-ada")
+    page.click("#pick-car")
+    assert page.is_checked("#tick-car")
+    page.mouse.move(850, 690)
+    expect(card).to_have_count(0, timeout=2000)
+
+
+def test_a_list_to_pick_from_with_no_room_beside_it_opens_a_card_from_the_keyboard_alone(people):
+    page = people
+    page.evaluate(PICKER, [250, 400])
+    _rest_on(page, "#pick-ada")
+    page.wait_for_timeout(900)
+    expect(page.locator(CARD)).to_have_count(0)
+    assert _asked(page) == []
+    page.click("#pick-ada")
+    assert page.is_checked("#tick-ada")
+    page.keyboard.press("Alt+Enter")
+    card = page.locator(CARD)
+    expect(card).to_be_visible()
+    box = card.bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= 900
+    page.keyboard.press("Escape")
+    expect(page.locator("#tick-ada")).to_be_focused()
+
+
+def test_a_list_of_rows_keeps_its_one_stop_for_tab(people):
+    """A row of Activity takes the focus itself, a note's card has its title, a chat's message its place among the
+    messages: a name in one is no stop of its own, and Alt+Enter on the row opens it."""
+    page = people
+    page.evaluate("""() => {
+        const at = document.createElement('div');
+        at.style.cssText = 'position:fixed;left:40px;top:420px';
+        at.innerHTML = '<table><tbody><tr class="act-row" id="event" tabindex="0"><td>Signed in</td><td></td></tr>'
+            + '</tbody></table><div class="note-card"><button class="note-open-title" id="note">A note</button><p></p>'
+            + '</div><div class="chat-row" id="message" tabindex="-1"><p></p></div>';
+        document.body.appendChild(at);
+        const put = (into, id, options) => { const n = People.chip({ id: 'a1', username: 'ada.l' }, options);
+            n.id = id; into.appendChild(n); };
+        put(at.querySelector('.act-row').lastChild, 'event-name', { small: true, row: true });
+        put(at.querySelector('.note-card p'), 'note-name', { small: true, row: true });
+        put(at.querySelector('.chat-row p'), 'message-name');
+        at.querySelector('.act-row').addEventListener('click', () => pressed.push('event'));
+        at.querySelector('.act-row').addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') pressed.push('key'); });
+        at.querySelector('.note-card').addEventListener('click', () => pressed.push('note'));
+    }""")
+    expect(page.locator("#message-name")).to_have_attribute("tabindex", "-1")
+    card = page.locator(CARD)
+    for row, name in (("#event", "#event-name"), ("#note", "#note-name"), ("#message", "#message-name")):
+        expect(page.locator(row)).to_have_attribute("aria-keyshortcuts", "Alt+Enter")
+        if row != "#message":
+            assert page.locator(name).get_attribute("tabindex") is None
+        page.focus(row)
+        page.keyboard.press("Alt+Enter")
+        expect(card).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(card).to_have_count(0)
+        expect(page.locator(row)).to_be_focused()
+    assert page.evaluate("() => pressed.filter((p) => p === 'key').length") == 0
+    # The press is the row's; a message has none, so there it opens the card.
+    page.evaluate("() => { window.pressed = []; }")
+    page.click("#event-name")
+    page.click("#note-name")
+    assert page.evaluate("() => window.pressed") == ["event", "note"]
+    expect(card).to_have_count(0)
+    page.click("#message-name")
+    expect(card).to_be_visible()
 
 
 def test_near_the_edges_it_is_whole_and_covers_no_name(people):
@@ -317,14 +538,19 @@ def test_a_name_inside_a_button_keeps_the_buttons_press_and_opens_with_alt_enter
 
 @pytest.mark.parametrize("key", ["Enter", "Space"])
 def test_a_key_held_down_opens_the_card_and_presses_nothing_on_it(people, key):
-    """The focus is on the card's first control when the held key repeats: that is no press of it, and no closing."""
+    """Also not where the focus is on what the page offers with the person when the held key repeats, as in the
+    search."""
     page = people
-    page.focus(NAME)
+    page.evaluate("""() => { const box = document.createElement('input'); box.id = 'box';
+        document.body.appendChild(box);
+        box.addEventListener('keydown', (e) => { if (e.repeat || PersonCard.isOpen()) return;
+            e.preventDefault(); PersonCard.open({ id: 'a1', username: 'ada.l' }, { anchor: box, back: box,
+                keyboard: true, can: ['message', 'call'] }); }); }""")
+    page.focus("#box")
     page.keyboard.down(key)
     card = page.locator(CARD)
     expect(card).to_be_visible()
-    first = card.locator("button").first
-    expect(first).to_be_focused()
+    expect(card.locator("[data-action=message]")).to_be_focused()
     page.evaluate("""() => { window.held = 0;
         document.querySelector('.person-card').addEventListener('click', () => { window.held += 1; }, true); }""")
     for _ in range(4):
@@ -375,7 +601,7 @@ def test_every_card_without_an_answer_says_one_thing_and_only_an_account_is_aske
     page.click("#gone")
     expect(card.locator(".person-card-note")).to_have_text("This account was deleted.")
     page.click("#typed")
-    expect(card.locator(".person-card-note")).to_have_text("There is no account with this name.")
+    expect(card.locator(".person-card-note")).to_have_text("This entry does not say which account it was.")
     assert _asked(page) == ["/people/c3/card"]
     assert card.locator("[data-action]").count() == 0
     # A name that opens no card is left as it is.
@@ -383,17 +609,53 @@ def test_every_card_without_an_answer_says_one_thing_and_only_an_account_is_aske
     assert only.get_attribute("tabindex") is None and only.get_attribute("data-card-name") is None
 
 
-@pytest.mark.parametrize("status", [429, 500, 503])
-def test_an_answer_that_did_not_come_is_said_and_asked_for_again(people, status):
+def test_an_answer_that_did_not_come_is_said_and_asked_for_again(people):
     page = people
-    page.evaluate("(status) => { window.kept = answers.a1; answers.a1 = { status }; }", status)
+    page.evaluate("() => { window.kept = answers.a1; answers.a1 = { status: 500 }; }")
     page.click(NAME)
     note = page.locator(f"{CARD} .person-card-note")
-    expect(note).to_have_text("The details could not be loaded. Try again in a minute.")
+    expect(note).to_have_text(NOT_LOADED)
     page.click(NAME)
     page.evaluate("() => { answers.a1 = window.kept; }")
     page.click(NAME)
     expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada Lovelace")
+    assert len(_asked(page)) == 2
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_after_too_much_was_asked_nothing_is_asked_for_some_seconds(people, status):
+    page = people
+    page.click("#bob")                                                   # an answer kept from before
+    page.evaluate("(status) => { window.kept = answers.a1; answers.a1 = { status }; }", status)
+    page.click(NAME)
+    note = page.locator(f"{CARD} .person-card-note")
+    expect(note).to_have_text(NOT_LOADED)
+    page.evaluate("() => { answers.a1 = window.kept; }")
+    for name in (NAME, NAME, "#stranger"):                               # closed, and open again; anybody else's too
+        page.click(name)
+    expect(note).to_have_text(NOT_LOADED)
+    page.click("#bob")
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text("bob")
+    expect(note).to_have_count(0)
+    assert _asked(page) == ["/people/b2/card", "/people/a1/card"]
+    page.evaluate(LATER, 11_000)
+    page.click(NAME)
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada Lovelace")
+    assert len(_asked(page)) == 3
+
+
+def test_an_answer_is_kept_for_a_minute_and_no_longer(people):
+    page = people
+    page.click(NAME)
+    page.click(NAME)
+    page.evaluate("() => { answers.a1 = { id: 'a1', username: 'ada.l', full_name: 'Ada King' }; }")
+    page.evaluate(LATER, 50_000)
+    page.click(NAME)
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada Lovelace")
+    page.click(NAME)
+    page.evaluate(LATER, 11_000)
+    page.click(NAME)
+    expect(page.locator(f"{CARD} .person-card-name")).to_have_text("Ada King")
     assert len(_asked(page)) == 2
 
 
@@ -578,6 +840,11 @@ def test_scrolled_away_it_closes_and_a_list_drawn_anew_keeps_it(people):
     # The list behind it is drawn again (a page that refreshes itself): the card stays, and Escape finds the new name.
     page.evaluate("""() => { const li = document.getElementById('row-ada'); li.replaceChildren();
         const n = People.chip({ id: 'a1', username: 'ada.l' }, { small: true }); n.id = 'ada'; li.appendChild(n); }""")
+    # The same person is named elsewhere too, before it: on a page not shown, and in the window's far corner.
+    page.evaluate("""() => { for (const style of ['display:none', 'position:fixed;right:0;bottom:0']) {
+        const other = document.createElement('div'); other.style.cssText = style;
+        other.append(People.chip({ id: 'a1', username: 'ada.l' }, { small: true }));
+        document.body.prepend(other); } }""")
     page.wait_for_timeout(200)
     expect(page.locator(CARD)).to_be_visible()
     page.keyboard.press("Escape")
@@ -587,3 +854,24 @@ def test_scrolled_away_it_closes_and_a_list_drawn_anew_keeps_it(people):
     page.mouse.move(700, 500)
     page.mouse.wheel(0, 1500)
     expect(page.locator(CARD)).to_have_count(0)
+
+
+def test_a_list_drawn_anew_before_the_answer_still_shows_the_card_where_the_name_was(people):
+    """A page that reads its list twice in a row draws the name anew right after the press."""
+    page = people
+    page.evaluate("""() => { window.wait = 100;
+        window.again = () => { const li = document.getElementById('row-ada'), strong = document.createElement('strong');
+            const n = People.chip({ id: 'a1', username: 'ada.l' }, { small: true });
+            n.id = 'ada'; strong.appendChild(n); li.replaceChildren(strong); };
+        again(); }""")
+    expect(page.locator(NAME)).to_have_attribute("role", "button")
+    was = page.locator(NAME).bounding_box()
+    page.evaluate("() => { document.querySelector('#ada').click(); again(); }")
+    card = page.locator(CARD)
+    expect(card).to_be_visible()
+    page.wait_for_timeout(200)
+    expect(card).to_be_visible()
+    box = card.bounding_box()
+    assert abs(box["x"] - was["x"]) < 2 and 0 < box["y"] - was["y"] < 60, (box, was)
+    page.keyboard.press("Escape")
+    expect(page.locator(NAME)).to_be_focused()

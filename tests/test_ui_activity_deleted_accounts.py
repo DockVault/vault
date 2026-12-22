@@ -25,4 +25,4 @@ def test_a_deleted_accounts_rows_draw_a_greyed_chip(page: Page, admin, activity_
     expect(chip).to_have_count(1)
     expect(chip).to_have_class(re.compile(r"\bperson-deleted\b"))
     expect(chip.locator(".person-name")).to_have_text(gone["_username"])
-    assert "no account" in (chip.get_attribute("title") or ""), chip.get_attribute("title")
+    assert "account not recorded" in (chip.get_attribute("title") or ""), chip.get_attribute("title")

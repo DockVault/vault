@@ -1164,14 +1164,15 @@
         const whoTd = el('td', 'act-c-who');
         const who = whoText(ev);
         const whoWrap = el('div', 'act-who');
-        // An account's name as the chip every list uses (static/js/people.js), coloured by the account. A name
-        // with no account behind it now (a deleted account's) is the same chip, greyed as people.js greys a
-        // deleted account, and its tooltip says there is no account.
+        // An account's name as the chip every list uses (static/js/people.js), coloured by the account. Where the
+        // entry holds a name alone (a deleted account's, or one typed at a sign-in that failed, whether somebody has
+        // it or not) it is the same chip, grey, and its tooltip and its card say that the account was not recorded.
+        // A press on it is the row's, which opens the event.
         let name;
         if (!who.quiet && window.People && ev.user_id) {
-            name = People.chip({ id: ev.user_id, username: who.text }, { small: true });
+            name = People.chip({ id: ev.user_id, username: who.text }, { small: true, row: true });
         } else if (!who.quiet && window.People) {
-            name = People.chip({ username: who.text }, { small: true });
+            name = People.chip({ username: who.text }, { small: true, row: true });
             name.classList.add('person-deleted');
         } else {
             name = el('span', 'act-who-name' + (who.quiet ? ' is-quiet' : ''), who.text);

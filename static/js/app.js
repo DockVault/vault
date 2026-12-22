@@ -8056,7 +8056,7 @@ function renderTempCredRow(cred) {
         <tr class="exp-row cred-row${open ? ' open' : ''}" data-id="${uname}" data-status="${dataStatus}">
             <td class="col-toggle"><button class="exp-toggle" aria-label="Toggle details">${iconSvg('chevron-right', 'icon-sm')}</button></td>
             <td><span class="mono cred-name">${uname}</span></td>
-            <td>${People.placeholder({ id: cred.user_id, username: cred.username })}</td>
+            <td>${People.placeholder({ id: cred.user_id, username: cred.username }, { row: true })}</td>
             <td><span class="badge badge-${statusBadge}">${status}</span></td>
             <td><span class="mono cred-expires" id="countdown-${uname}">${formatServerTime(cred.expires_at)}</span></td>
         </tr>
@@ -26314,7 +26314,7 @@ function _noteCard(n, received) {
 
     if (received && n.sent_from) {
         const from = _el('div', 'text-secondary text-sm note-sent-from', 'Sent from ');
-        from.appendChild(People.chip({ id: n.sent_from_user_id, username: n.sent_from }, { small: true }));
+        from.appendChild(People.chip({ id: n.sent_from_user_id, username: n.sent_from }, { small: true, row: true }));
         bodyWrap.appendChild(from);
     }
 

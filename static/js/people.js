@@ -88,7 +88,7 @@
         if (display && username && display !== username) parts.push(display + ' (' + username + ')');
         else parts.push(shown);
         if (p.deleted) parts.push('account deleted');
-        else if (!p.id) parts.push('no account');
+        else if (!p.id) parts.push('account not recorded');
         wrap.title = parts.join(' · ');
         if (o.nameless) { wrap.setAttribute('role', 'img'); wrap.setAttribute('aria-label', wrap.title); }
         else if (o.card !== false) card(wrap, p, o);
@@ -163,6 +163,7 @@
             + (o.nameless ? ' data-person-nameless="1"' : '')
             + (o.small ? ' data-person-small="1"' : '')
             + (o.card === false ? ' data-person-no-card="1"' : '')
+            + (o.row ? ' data-person-row="1"' : '')
             + (o.className ? ' class="' + attr(o.className) + '"' : '')
             + '></span>';
     }
@@ -185,7 +186,7 @@
                 deleted: ph.hasAttribute('data-person-deleted'),
                 photo: ph.getAttribute('data-person-photo') || null,
             }, { nameless: ph.hasAttribute('data-person-nameless'), small: ph.hasAttribute('data-person-small'),
-                 card: !ph.hasAttribute('data-person-no-card') });
+                 card: !ph.hasAttribute('data-person-no-card'), row: ph.hasAttribute('data-person-row') });
             if (ph.className) ph.classList.forEach((c) => node.classList.add(c));
             ph.replaceWith(node);
         });

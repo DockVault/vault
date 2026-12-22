@@ -16,11 +16,14 @@
  * A name is an element People.chip or People.card marked (data-card-name, with data-card-id for an account). It opens
  * after a short rest of the pointer, with a press or a tap, and from the keyboard with Enter on the name. Where the
  * name is part of a button, a tick box's words or a row that opens, the press stays theirs, and Alt+Enter on them opens
- * the card.
+ * the card. In a list to pick from the card stands beside the list, so that it covers nobody else's name; where there
+ * is no room beside it, only Alt+Enter opens it. In a chat, whose messages are one stop for Tab, Alt+Enter on a message
+ * that names its sender opens theirs.
  *
  * The card is no modal dialog: Tab leaves it at either end, back to the name and on from there, and Escape, a press
  * elsewhere, or (for one the pointer opened) moving away closes it. One is open at a time. The server is asked when a
- * card opens and never for a list of names, and its answer, a refusal too, is kept for a minute.
+ * card opens and never for a list of names, and its answer, a refusal too, is kept for a minute. After it said that too
+ * much was asked, or that it cannot answer now, nothing is asked for some seconds.
  *
  * Built with createElement and textContent only: nothing the server sends is parsed as markup.
  */
@@ -33,11 +36,16 @@
     const PATIENCE_MS = 250;              // the card waits this long for its answer, then opens with what the page has
     const KEPT_MS = 60 * 1000;            // an answer is good for this long
     const KEPT = 200;                     // answers held; the oldest go first
+    const TOO_MANY_MS = 10 * 1000;        // nothing is asked for this long after a 429 or a 503
     const MARGIN = 8;                     // px between the card and the name, and the edges of the window
+    const WIDTH = 320;                    // px, the card's width on a window with room beside a list (people.css)
     const NAME = '[data-card-name]';
     // A name inside one of these is part of it: its press is the control's.
     const CONTROL = 'button, a[href], label, summary, select, option, input, textarea, [role="button"], '
         + '[role="option"], [role="menuitem"], [role="tab"], [role="link"], [role="checkbox"], [role="radio"]';
+    // A row that names somebody, and the control in it that opens it; a row without one takes the focus itself.
+    const ROW = '.exp-row, .act-row, .note-card, .chat-row';
+    const ROW_CONTROL = '.exp-toggle, .note-open-title';
     const ROLES = { admin: 'Administrator', user: 'User', external: 'From outside', guest: 'Guest' };
 
     let turn = 0;                         // counts sign-outs: an answer asked for before one is dropped
@@ -50,6 +58,7 @@
     let quiet = null;                     // the name whose card Escape closed, until the pointer has left it
     const answers = new Map();            // account id -> {at, answer} (answer null: refused)
     const asking = new Map();             // account id -> the promise of its answer
+    let tooMany = null;                   // {until, err}: the server asked for some peace
 
     // ------------------------------------------------------------------ small helpers
 
@@ -118,6 +127,7 @@
         const kept = answers.get(id);
         if (kept && Date.now() - kept.at < KEPT_MS) return Promise.resolve(kept.answer);
         if (asking.has(id)) return asking.get(id);
+        if (tooMany && Date.now() < tooMany.until) return Promise.reject(tooMany.err);
         const mine = turn;
         const keep = (answer) => {
             if (mine !== turn) return null;
@@ -127,7 +137,14 @@
             return answer;
         };
         const asked = apiRequest(`/people/${encodeURIComponent(id)}/card`, { silent: true })
-            .then(keep, (err) => { if (err && err.status === 404) return keep(null); throw err; })
+            .then(keep, (err) => {
+                const status = err && err.status;
+                if (status === 404) return keep(null);
+                if (mine === turn && (status === 429 || status === 503)) {
+                    tooMany = { until: Date.now() + TOO_MANY_MS, err };
+                }
+                throw err;
+            })
             .finally(() => { if (asking.get(id) === asked) asking.delete(id); });
         asking.set(id, asked);
         return asked;
@@ -195,7 +212,7 @@
         }
         let words = '';
         if (person.deleted) words = 'This account was deleted.';
-        else if (!person.id) words = 'There is no account with this name.';
+        else if (!person.id) words = 'This entry does not say which account it was.';
         else if (failed) words = 'The details could not be loaded. Try again in a minute.';
         else if (answer === undefined) words = 'Loading…';
         else if (answer === null) words = 'There is nothing more to show.';
@@ -257,9 +274,13 @@
         const who = person || {};
         if (temporary() || !(who.username || '').trim()) return false;
         close(false);
+        // Where the name stands is noted now: its list may be drawn anew before the answer arrives.
+        const anchor = options.anchor || null;
         const card = {
-            person: who, options, anchor: options.anchor || null, back: options.back || options.anchor || null,
-            pinned: !options.hover, node: null,
+            person: who, options, anchor, back: options.back || anchor, pinned: !options.hover, node: null,
+            was: anchor && anchor.getBoundingClientRect(),
+            dialog: anchor && anchor.closest('.modal.active'),
+            page: anchor && (anchor.closest('[class*="tab-content"], .content-section, .modal') || document.body),
         };
         coming = card;
         const mine = turn;
@@ -286,9 +307,9 @@
         coming = null;
         shown = card;
         node.classList.toggle('is-pinned', card.pinned);
+        watchPage(card);
         // Inside an open dialog it is part of the dialog, for its Tab and for a screen reader.
-        const dialog = card.anchor && card.anchor.closest('.modal.active');
-        (dialog || document.body).appendChild(node);
+        (card.dialog || document.body).appendChild(node);
         if (card.anchor) {
             if (card.anchor.hasAttribute('aria-haspopup')) card.anchor.setAttribute('aria-expanded', 'true');
             // The name's own tooltip would cover the card.
@@ -297,33 +318,50 @@
         }
     }
 
-    // A card opened by a press or a key takes the focus: on the card, or, when it was the keyboard, on its first
-    // control (on what may be started with the person where the page offers that itself, as the search does).
+    // A card opened by a press or a key takes the focus itself, so that the key pressed again does nothing with the
+    // person. Where the page offers what may be started with them (the search does), the keyboard goes there.
     function settle(card) {
         if (shown !== card || !card.pinned) return;
         const inside = card.node.contains(document.activeElement);
         if (inside && document.activeElement !== card.node) return;
-        const first = !card.options.keyboard ? null
-            : (card.options.can && card.node.querySelector('[data-action]'))
-                || card.node.querySelector('[data-action], .person-card-copy');
+        const first = card.options.keyboard && card.options.can ? card.node.querySelector('[data-action]') : null;
         (first || card.node).focus({ preventScroll: true });
     }
 
-    // Under the name, or above it where there is more room, and always whole inside the window. A name that has gone
-    // from the page (a list drawn anew) leaves the card where it is.
+    // The row a name is part of, or is, where the row is what one picks (a button, a tick box's words, an option), or
+    // null.
+    function pickOf(name) {
+        if (!name || !name.parentElement) return null;
+        return name.matches('[role="option"]') ? name : name.parentElement.closest(CONTROL);
+    }
+
+    // Where a card ``width`` wide stands beside the list ``pick`` is a row of: its left edge, or null without room.
+    function besideList(pick, width) {
+        const list = (pick.closest('[role="listbox"]') || pick.parentElement || pick).getBoundingClientRect();
+        if (list.right + MARGIN + width <= document.documentElement.clientWidth - MARGIN) return list.right + MARGIN;
+        const left = list.left - MARGIN - width;
+        return left >= MARGIN ? left : null;
+    }
+
+    // Under the name, or above it where there is more room, and always whole inside the window; in a list to pick from,
+    // beside the list. A name that has gone from the page (a list drawn anew) leaves the card where it is, or puts it
+    // where the name was when it was pressed.
     function place(card) {
         const { node, anchor } = card;
         if (anchor && !anchor.isConnected && node.style.left) return;
+        const pick = pickOf(anchor);
         node.style.left = '0px';
         node.style.top = '0px';
         const box = node.getBoundingClientRect();
         const at = anchor && anchor.isConnected ? anchor.getBoundingClientRect()
-            : { left: (window.innerWidth - box.width) / 2,
-                top: window.innerHeight / 3, bottom: window.innerHeight / 3 };
+            : card.was || { left: (window.innerWidth - box.width) / 2,
+                            top: window.innerHeight / 3, bottom: window.innerHeight / 3 };
         const right = document.documentElement.clientWidth - MARGIN - box.width;
-        const left = Math.max(MARGIN, Math.min(at.left, right));
-        let top = at.bottom + MARGIN;
-        if (top + box.height > window.innerHeight - MARGIN && at.top - MARGIN - box.height >= MARGIN) {
+        const beside = pick && pick.isConnected ? besideList(pick, box.width) : null;
+        if (pick && beside === null && !card.pinned) { close(false); return; }      // the window became too narrow
+        const left = beside !== null ? beside : Math.max(MARGIN, Math.min(at.left, right));
+        let top = beside !== null ? at.top : at.bottom + MARGIN;
+        if (beside === null && top + box.height > window.innerHeight - MARGIN && at.top - MARGIN - box.height >= MARGIN) {
             top = at.top - MARGIN - box.height;
         }
         top = Math.max(MARGIN, Math.min(top, window.innerHeight - MARGIN - box.height));
@@ -341,6 +379,7 @@
         const card = shown;
         if (!card) return;
         shown = null;
+        if (card.watch) card.watch.disconnect();
         if (card.anchor) {
             if (card.anchor.hasAttribute('aria-expanded') && card.anchor.hasAttribute('aria-haspopup')) {
                 card.anchor.setAttribute('aria-expanded', 'false');
@@ -353,12 +392,19 @@
         if (card.options.onClose) card.options.onClose(!!refocus);
     }
 
-    // The focus goes back to the name, or to the same person's name where the list was drawn anew.
+    // The focus goes back to the name. Where the list was drawn anew meanwhile, to the same person's name that stands
+    // nearest to where it was: the page may name them in several places, and in some that are not shown.
     function focusBack(card) {
         let to = card.back;
         if (to && !to.isConnected && card.person.id) {
-            to = Array.from(document.querySelectorAll(NAME)).find((n) => n.dataset.cardId === String(card.person.id)
-                && n.hasAttribute('tabindex')) || null;
+            const was = card.at || { left: 0, top: 0 };
+            const from = (name) => {
+                const now = name.getBoundingClientRect();
+                return Math.abs(now.left - was.left) + Math.abs(now.top - was.top);
+            };
+            to = Array.from(document.querySelectorAll(NAME)).filter((name) => name.hasAttribute('tabindex')
+                && name.dataset.cardId === String(card.person.id) && name.getClientRects().length)
+                .sort((a, b) => from(a) - from(b))[0] || null;
         }
         if (to && to.isConnected) to.focus({ preventScroll: true });
     }
@@ -372,6 +418,8 @@
     }
 
     function openFrom(name, how) {
+        const pick = how.hover ? pickOf(name) : null;
+        if (pick && besideList(pick, WIDTH) === null) return;
         open(personOf(name), Object.assign({ anchor: name, plain: name.dataset.cardPlain === '1' }, how));
     }
 
@@ -382,16 +430,18 @@
         if (root.matches && root.matches(fresh)) names.push(root);
         names.forEach((name) => {
             name.dataset.cardReady = '1';
-            const around = name.parentElement && name.parentElement.closest(CONTROL);
-            if (around || name.dataset.cardRow) {
-                const row = !around && name.closest('.exp-row');
-                const control = around ? around.control || around : row && row.querySelector('.exp-toggle');
+            const around = pickOf(name);
+            const row = name.closest(ROW);
+            const inChat = !!(row && row.matches('.chat-row'));
+            if (around || name.dataset.cardRow || inChat) {
+                const control = around ? around.control || around : row && (row.querySelector(ROW_CONTROL) || row);
                 if (control && !control.hasAttribute('aria-keyshortcuts')) {
                     control.setAttribute('aria-keyshortcuts', 'Alt+Enter');
                 }
-                return;
+                if (around || name.dataset.cardRow) return;
             }
-            name.tabIndex = 0;
+            // A press opens it in a chat too, but Tab does not stop there: the arrow keys move between its messages.
+            name.tabIndex = inChat ? -1 : 0;
             name.setAttribute('role', 'button');
             name.setAttribute('aria-haspopup', 'dialog');
             name.setAttribute('aria-expanded', 'false');
@@ -419,8 +469,10 @@
         const name = nameAt(e.target);
         const still = !!pointer && pointer.x === e.clientX && pointer.y === e.clientY;
         under = null;
+        // The rest of a row to pick leads to the card beside the list.
+        const picked = shown && pickOf(shown.anchor);
         const mine = (shown && (inCard(e.target) || (name && name === shown.anchor)))
-            || (coming && name && name === coming.anchor);
+            || (picked && picked.contains(e.target)) || (coming && name && name === coming.anchor);
         if (mine) { clearTimeout(leaving); leaving = null; unrest(); return; }
         if (!name) unrest();
         if (name !== quiet) quiet = null;
@@ -449,6 +501,7 @@
     document.documentElement.addEventListener('pointerleave', () => {
         unrest();
         under = null;
+        if (coming && !coming.pinned) coming = null;            // its answer is still on the way
         if (shown && !shown.pinned && !leaving) leaving = setTimeout(() => close(false), LEAVE_MS);
     });
 
@@ -462,6 +515,7 @@
         close(false);
     }, true);
     document.addEventListener('click', (e) => {
+        if (telling) return;
         const name = nameAt(e.target);
         if (!name || !name.hasAttribute('tabindex') || inCard(e.target)) return;
         // The name's own press, and nothing else's: not the row's it stands in.
@@ -470,8 +524,19 @@
         press(name, false);
     }, true);
 
+    // The page closes an open menu when the document hears a press outside it, and a name's own press stops before that,
+    // for the row's sake. So the document alone is told of it, as a press on the name.
+    let telling = false;
+    function tellPage(name) {
+        const heard = new MouseEvent('click', { cancelable: true });
+        Object.defineProperty(heard, 'target', { value: name });
+        telling = true;
+        try { document.dispatchEvent(heard); } finally { telling = false; }
+    }
+
     function press(name, keyboard) {
         unrest();
+        tellPage(name);
         if (!shown || shown.anchor !== name) { openFrom(name, { keyboard }); return; }
         if (shown.pinned) { close(true); return; }
         // The pointer had opened it: it stays now.
@@ -505,8 +570,8 @@
         let name = null;
         if (!e.altKey) name = at.matches(NAME + '[data-card-ready][tabindex]') ? at : null;
         else if (e.key === 'Enter') {
-            const part = at.closest('label, .exp-row') || at;       // a tick box's own words, a row's own button
-            name = nameAt(at) || (at.matches(CONTROL + ', [tabindex="0"]')
+            const part = at.closest('label, ' + ROW) || at;         // a tick box's own words, a row's own button
+            name = nameAt(at) || (at.matches(CONTROL + ', [tabindex="0"], ' + ROW)
                 ? part.querySelector(NAME + '[data-card-ready]') : null);
         }
         if (!name) return;
@@ -545,12 +610,26 @@
     document.addEventListener('scroll', (e) => { if (!inCard(e.target)) follow(); }, { capture: true, passive: true });
     window.addEventListener('resize', () => { if (shown) { shown.at = null; follow(); } });
 
+    // The list or the page the name is on is hidden, or its dialog closes, without a press: the card goes with it. A
+    // name that has gone because its list was drawn anew leaves the card, as long as the page stands.
+    function watchPage(card) {
+        const { anchor, page } = card;
+        if (!anchor || !window.ResizeObserver) return;
+        card.watch = new ResizeObserver(() => {
+            const seen = anchor.isConnected ? anchor : page;
+            if (shown === card && !seen.getClientRects().length) close(false);
+        });
+        [anchor, anchor.parentElement, page].forEach((node) => { if (node) card.watch.observe(node); });
+    }
+    window.addEventListener('popstate', () => close(false));
+
     function reset() {
         turn += 1;
         unrest();
         close(false);
         answers.clear();
         asking.clear();
+        tooMany = null;
     }
     window.addEventListener('dockvault:signed-in', reset);
 
