@@ -310,9 +310,21 @@ Keys cross this interface as the platform's key handles, never as bytes, and eve
 extractability and usages its caller asked for. Nothing here is random by choice: the page's one
 random source stays the crypto module's own gate, and there is no hook to pass one in.
 
+**Points are checked by the provider.** Engines differ in what they check when a public key is imported:
+WebKit on Linux (26.5) imports a P-384 point that is not on the curve, or one whose x is not reduced, and agrees
+a key with it. An agreement with such a point can give away the private key used in it. So the provider checks
+every public point itself, before the platform is given it, in the three places one comes in: `publicFromRaw` (a
+wrap's one-time key), `publicFromSpki` (a person's, a team's or the server's public key) and `publicOfPrivate` (the
+public half a private key came with). A point is 97 bytes: `04`, then x and y below the field's prime, on the
+curve. The point at infinity, a compressed point and any other length are refused, and an SPKI key has the one
+encoding every client writes: the named curve and an uncompressed point. The platform is given a copy of the bytes
+that were checked. The arithmetic is BigInt, and works on public values only. Tests give a platform that accepts
+any point each of these forms and hold that it is asked to import none (`tests/test_crypto_providers_js.py`), and
+run the page's files in Chromium, Firefox and WebKit (`tests/test_ui_crypto_engines.py`).
+
 **Self-tests.** A family checks itself the first time it is used, against published answers:
 NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, the PKCS#8 and SPKI round
-trips, a point off the curve refused), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914 section 11's
+trips, a point off the curve refused by the provider's own check, as raw bytes and as SPKI), RFC 5869 Test Case 1 (as bytes and as a key), RFC 7914 section 11's
 two PBKDF2-HMAC-SHA256 vectors (the first, c = 1, as bytes and as a key; the second, c = 80,000, as bytes, so a
 platform that ignores the iteration count is caught), RFC 4231 Test Case 2, GCM Test Cases 14 and 16 (sealed,
 opened, a changed tag refused as an authentication failure; 16 with associated data, and refused when that

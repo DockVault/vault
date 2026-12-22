@@ -141,7 +141,6 @@ def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
     "PBKDF2 gives other bits",
     "PBKDF2 gives another key",
     "ECDH gives another secret",
-    "a point off the curve is accepted",
     "a private key gives another public key",
     "SPKI carries another key",
     "AES-GCM seals to other bytes",
@@ -166,7 +165,27 @@ def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(see
 
 def test_every_family_has_a_wrong_answer_its_self_test_catches(seen):
     assert {result["family"] for result in seen["lies"].values()} == set(FAMILIES)
-    assert len(seen["lies"]) == 20
+    assert len(seen["lies"]) == 19
+
+
+def test_no_point_off_the_curve_reaches_the_platform_in_any_form(seen):
+    """One engine takes a point that is not on the curve and agrees a key with it, so the provider checks every point
+    itself. The engine here takes any point: the family still passes, and it is never asked to import a bad one.
+
+    (mutation: drop checkPoint from publicFromRaw, checkSpki from publicFromSpki or checkJwk from publicOfPrivate;
+    drop the bound on x or on y, the equation, the length, the first byte or the SPKI head's comparison -> red.)
+    """
+    p = seen["points"]
+    assert p["families"] == {f: "passed" for f in FAMILIES}
+    assert (len(p["raw"]), len(p["spki"]), len(p["jwk"])) == (12, 14, 5)
+    for form in ("raw", "spki", "jwk"):
+        for name, seen_here in p[form].items():
+            assert seen_here["answer"].startswith("uncoded TypeError"), (form, name, seen_here)
+            assert seen_here["imports"] == 0, (form, name)
+    assert set(p["good"]) == {"raw", "raw_as_a_buffer", "raw_inside_a_buffer", "raw_with_x_of_zero",
+                              "raw_with_y_of_one", "spki", "jwk"}
+    assert all(g == {"answer": "accepted", "imports": 1} for g in p["good"].values()), p["good"]
+    assert p["head"] is True
 
 
 def test_any_refusal_of_a_changed_ciphertext_passes_the_aead_self_test_and_an_opening_fails_it(seen):

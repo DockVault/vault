@@ -125,13 +125,6 @@ const LIES = {
     'ECDH gives another secret': {
         family: 'kem',
         change: { deriveBits: flipWhen('ECDH') } },
-    'a point off the curve is accepted': {
-        family: 'kem',
-        change: { importKey: (f, fmt, data, alg, ext, uses) => {
-            const go = () => f(fmt, data, alg, ext, uses);
-            if (fmt !== 'raw' || named(alg) !== 'ECDH') return go();
-            return go().catch(() => f(fmt, peer, alg, ext, uses));
-        } } },
     'a private key gives another public key': {
         family: 'kem',
         change: { exportKey: async (f, fmt, key) => (fmt === 'jwk'
@@ -237,6 +230,98 @@ async function lies() {
             others,
         };
     }
+    return out;
+}
+
+// Points that are not public keys, in each form a public key comes in. `x is the prime` and `y is one above the
+// prime` are on the curve once reduced ((0, root of b), and a point whose y is 1), so only the bounds refuse them.
+const FIELD = (1n << 384n) - (1n << 128n) - (1n << 96n) + (1n << 32n) - 1n;
+const B = BigInt('0xb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef');
+const power = (base, exponent) => {
+    let out = 1n;
+    for (let b = base % FIELD, e = exponent; e > 0n; e >>= 1n, b = (b * b) % FIELD) if (e & 1n) out = (out * b) % FIELD;
+    return out;
+};
+const wide = n => hex(n.toString(16).padStart(96, '0'));
+const joined = (...parts) => Uint8Array.from(parts.flatMap(p => Array.from(p)));
+const rootOfB = power(B, (FIELD + 1n) / 4n);
+const SPKI_HEAD = hex('3076301006072a8648ce3d020106052b81040022036200');
+const yIsOne = hex('2261b2bf605c22f2f3aef6338719b2c486388ad5240719a5257315969ef01ba27f0a104c89704773a81fdabee6ab5c78');
+const compressed = joined([2 + (peer[96] & 1)], peer.subarray(1, 49));
+const BAD_POINTS = {
+    'off the curve': new Uint8Array(flip(peer)),
+    'x is the prime': joined([4], wide(FIELD), wide(rootOfB)),
+    'y is one above the prime': joined([4], yIsOne, wide(FIELD + 1n)),
+    'both coordinates all ones': joined([4], new Uint8Array(96).fill(255)),
+    'both coordinates zero': joined([4], new Uint8Array(96)),
+    'the point at infinity': new Uint8Array(1),
+    'compressed': compressed,
+    'compressed and filled': joined(compressed, new Uint8Array(48)),
+    'one byte short': peer.slice(0, 96),
+    'one byte long': joined(peer, [0]),
+    'a hybrid encoding': joined([6 + (peer[96] & 1)], peer.subarray(1)),
+    'no bytes': new Uint8Array(0),
+};
+
+// An engine that takes any point, as some do: a point it would refuse becomes one it knows. No bad point may get
+// as far as the engine, so what it was asked to import is counted.
+async function points() {
+    const imports = [];
+    const alg = { name: 'ECDH', namedCurve: 'P-384' };
+    let jwkOf = null;
+    const lax = new Proxy(real, {
+        get(target, prop) {
+            const value = target[prop];
+            if (typeof value !== 'function') return value;
+            if (prop === 'exportKey') {
+                return async (fmt, key) => (fmt === 'jwk' && jwkOf
+                    ? Object.assign(await real.exportKey(fmt, key), jwkOf) : real.exportKey(fmt, key));
+            }
+            if (prop !== 'importKey') return value.bind(target);
+            return (fmt, data, a, ...rest) => {
+                if (named(a) === 'ECDH' && fmt !== 'pkcs8') imports.push(fmt);
+                return real.importKey(fmt, data, a, ...rest).catch((err) => {
+                    if (named(a) !== 'ECDH' || fmt === 'pkcs8') throw err;
+                    return real.importKey('raw', peer, alg, true, []);
+                });
+            };
+        },
+    });
+    const set = CryptoProviders.createSet({ subtle: () => lax });
+    const out = { families: results(await set.report()), raw: {}, spki: {}, jwk: {}, good: {} };
+    const kem = await set.kem('key').ready();
+    const pair = await real.generateKey(alg, true, ['deriveBits']);
+    const tried = async (fn) => {
+        const before = imports.length;
+        return { answer: await settle(fn), imports: imports.length - before };
+    };
+    for (const [name, point] of Object.entries(BAD_POINTS)) {
+        out.raw[name] = await tried(() => kem.publicFromRaw(point));
+        // The lengths in the head are the uncompressed point's; a bad length is also tried with a head of its own.
+        const own = Uint8Array.from(SPKI_HEAD);
+        own[1] = 0x15 + point.length;
+        own[21] = point.length + 1;
+        out.spki[name] = await tried(() => kem.publicFromSpki(joined(point.length === 97 ? SPKI_HEAD : own, point)));
+        if (point.length !== 97 || point[0] !== 4) continue;
+        jwkOf = { x: b64url(point.subarray(1, 49)), y: b64url(point.subarray(49, 97)) };
+        out.jwk[name] = await tried(() => kem.publicOfPrivate(pair.privateKey));
+        jwkOf = null;
+    }
+    // A good point under another head: another curve's name, and a bit string said to have an unused bit.
+    for (const [name, at] of [['named as another curve', 19], ['with an unused bit', 22]]) {
+        const other = joined(SPKI_HEAD, peer);
+        other[at] ^= 1;
+        out.spki[name] = await tried(() => kem.publicFromSpki(other));
+    }
+    out.good.raw_with_y_of_one = await tried(() => kem.publicFromRaw(joined([4], yIsOne, wide(1n))));
+    out.good.raw_with_x_of_zero = await tried(() => kem.publicFromRaw(joined([4], wide(0n), wide(rootOfB))));
+    out.good.raw = await tried(() => kem.publicFromRaw(peer));
+    out.good.raw_as_a_buffer = await tried(() => kem.publicFromRaw(peer.slice().buffer));
+    out.good.raw_inside_a_buffer = await tried(() => kem.publicFromRaw(joined([9, 9], peer, [9]).subarray(2, 99)));
+    out.good.spki = await tried(() => kem.publicFromSpki(joined(SPKI_HEAD, peer)));
+    out.good.jwk = await tried(() => kem.publicOfPrivate(pair.privateKey));
+    // The platform writes the one form the check takes.
+    out.head = toHex((await real.exportKey('spki', pair.publicKey)).slice(0, 23)) === toHex(SPKI_HEAD);
     return out;
 }
 
@@ -577,6 +662,7 @@ async function section(fn) {
         report: await section(() => set.report()),
         effects: await section(effects),
         lies: await section(lies),
+        points: await section(points),
         refusals: await section(refusals),
         platform: await section(platform),
         selection: await section(selection),

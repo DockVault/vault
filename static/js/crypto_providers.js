@@ -204,8 +204,18 @@ const CryptoProviders = (() => {
         if (!ok) throw new SelfTestFailed(what);
     };
 
-    // The algorithms the WebCrypto provider implements, as the registry names them.
-    const CURVES = Object.freeze({ 'ECDH P-384': Object.freeze({ namedCurve: 'P-384', bits: 384, point: 97 }) });
+    // The algorithms the WebCrypto provider implements, as the registry names them. `p` and `b` are the curve's
+    // field and coefficient (FIPS 186-4, D.1.2.4; the other coefficient is -3): y^2 = x^3 - 3x + b.
+    const CURVES = Object.freeze({
+        'ECDH P-384': Object.freeze({
+            namedCurve: 'P-384', bits: 384, point: 97, coordinate: 48,
+            spki: '3076301006072a8648ce3d020106052b81040022036200',
+            p: 'fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe'
+                + 'ffffffff0000000000000000ffffffff',
+            b: 'b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875a'
+                + 'c656398d8a2ed19d2a85c8edd3ec2aef',
+        }),
+    });
     const KDFS = Object.freeze({
         'HKDF-SHA256': Object.freeze({ name: 'HKDF', hash: 'SHA-256' }),
         'PBKDF2-HMAC-SHA256': Object.freeze({ name: 'PBKDF2', hash: 'SHA-256' }),
@@ -223,6 +233,56 @@ const CryptoProviders = (() => {
         if (KEY_WRAPS[as]) return { name: KEY_WRAPS[as].name, length: KEY_WRAPS[as].length };
         if (MACS[as]) return { name: MACS[as].name, hash: MACS[as].hash, length: 256 };
         throw new TypeError(`no key algorithm ${as}`);
+    }
+
+    const octets = value => (ArrayBuffer.isView(value)
+        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value));
+    const unb64url = value => Uint8Array.from(
+        atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+
+    // Every public point is checked here before the platform is given it: 0x04, then two whole coordinates below
+    // the field's prime that satisfy the curve's equation. Not every engine checks this at import: one takes a
+    // point off the curve and agrees a key with it, which can give away the private key it is used with. The
+    // point at infinity has no such encoding, and a compressed point is refused. The curve's cofactor is 1, so a
+    // point on it is in the group. Points are public, so arithmetic whose time depends on them gives nothing away.
+    function checkPoint(curve, bytes) {
+        if (bytes.length !== curve.point || bytes[0] !== 0x04) {
+            throw new TypeError(`a ${curve.namedCurve} point is ${curve.point} bytes, uncompressed`);
+        }
+        // BigInt is called here, never written as a literal: a browser without it then loses this family alone, and
+        // does not fail to read the file.
+        const number = digits => BigInt(`0x${digits}`);
+        const coordinate = from => number(Array.from(bytes.subarray(from, from + curve.coordinate),
+            byte => byte.toString(16).padStart(2, '0')).join(''));
+        const p = number(curve.p);
+        const x = coordinate(1);
+        const y = coordinate(1 + curve.coordinate);
+        if (x >= p || y >= p || (y * y - (x * x - BigInt(3)) * x - number(curve.b)) % p !== BigInt(0)) {
+            throw new TypeError(`this point is not on ${curve.namedCurve}`);
+        }
+    }
+
+    // A SubjectPublicKeyInfo of a named curve and an uncompressed point has one encoding: these bytes, then the
+    // point. Every other form is refused, so that the point checked is the point the platform reads.
+    function checkSpki(curve, bytes) {
+        const head = hex(curve.spki);
+        if (bytes.length !== head.length + curve.point || !same(bytes.subarray(0, head.length), head)) {
+            throw new TypeError(`not a ${curve.namedCurve} public key with an uncompressed point`);
+        }
+        checkPoint(curve, bytes.subarray(head.length));
+    }
+
+    // The public half of a private key, as the platform writes it out: the point the key came with, which an
+    // engine may have taken from the key's encoding without a check.
+    function checkJwk(curve, jwk) {
+        const point = new Uint8Array(curve.point);
+        point[0] = 0x04;
+        [jwk.x, jwk.y].forEach((value, i) => {
+            const raw = unb64url(value);
+            if (raw.length > curve.coordinate) throw new TypeError('a coordinate is too long');
+            point.set(raw, 1 + (i + 1) * curve.coordinate - raw.length);
+        });
+        checkPoint(curve, point);
     }
 
     function known(table, alg) {
@@ -256,9 +316,18 @@ const CryptoProviders = (() => {
             decapsulate: (suite, privateKey, kemOutputKey) => subtle().deriveBits(
                 { name: 'ECDH', public: kemOutputKey }, privateKey, curveOf(suite).bits),
             kemOutputLength: suite => curveOf(suite).point,
-            publicFromRaw: (suite, raw) => subtle().importKey('raw', raw, ecdh(suite), true, []),
+            // The two ways a public key comes in from outside. Each is checked, then handed over as a copy.
+            async publicFromRaw(suite, raw) {
+                const bytes = octets(raw).slice();
+                checkPoint(curveOf(suite), bytes);
+                return subtle().importKey('raw', bytes, ecdh(suite), true, []);
+            },
             publicToRaw: (suite, key) => subtle().exportKey('raw', key),
-            publicFromSpki: (suite, der) => subtle().importKey('spki', der, ecdh(suite), true, []),
+            async publicFromSpki(suite, der) {
+                const bytes = octets(der).slice();
+                checkSpki(curveOf(suite), bytes);
+                return subtle().importKey('spki', bytes, ecdh(suite), true, []);
+            },
             publicToSpki: (suite, key) => subtle().exportKey('spki', key),
             privateFromPkcs8: (suite, der, extractable, usages) =>
                 subtle().importKey('pkcs8', der, ecdh(suite), extractable, usages),
@@ -267,6 +336,7 @@ const CryptoProviders = (() => {
             // be extractable, and its public half is carried over as a JWK.
             async publicOfPrivate(suite, privateKey) {
                 const jwk = await subtle().exportKey('jwk', privateKey);
+                checkJwk(curveOf(suite), jwk);
                 return subtle().importKey(
                     'jwk', { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, ecdh(suite), true, []);
             },
@@ -287,15 +357,20 @@ const CryptoProviders = (() => {
                 expect(same(await kem.publicToRaw(suite, own), point), 'P-384 public point');
                 const viaSpki = await kem.publicFromSpki(suite, await kem.publicToSpki(suite, own));
                 expect(same(await kem.publicToRaw(suite, viaSpki), point), 'P-384 SPKI round trip');
+                // What the uses rely on is this provider's own check, not the engine's: some engines have none.
                 const offCurve = hex(k.peerPoint);
                 offCurve[96] ^= 0x01;
-                let refused = false;
-                try {
-                    await kem.publicFromRaw(suite, offCurve);
-                } catch (error) {
-                    refused = true;
+                const offCurveSpki = new Uint8Array([...hex(curveOf(suite).spki), ...offCurve]);
+                for (const take of [() => kem.publicFromRaw(suite, offCurve),
+                    () => kem.publicFromSpki(suite, offCurveSpki)]) {
+                    let refused = false;
+                    try {
+                        await take();
+                    } catch (error) {
+                        refused = true;
+                    }
+                    expect(refused, 'a point off the P-384 curve');
                 }
-                expect(refused, 'a point off the P-384 curve');
             },
         };
 
