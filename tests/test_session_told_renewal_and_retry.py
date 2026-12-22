@@ -458,7 +458,8 @@ out(got);
     }
     # The name is read back as three plain facts, and a sign-out the person asked for never looks for a message.
     assert "note = { code, told: said.t === true, unsent: said.u === true };" in APP
-    assert "if (!asked && window.Chat && typeof window.Chat.unsent === 'function') {" in APP
+    assert ("if (!asked && window.Chat && typeof window.Chat.unsent === 'function') {\n"
+            "        try { unsent = window.Chat.unsent(); } catch (_) {}\n") in APP
 
 
 def test_without_the_warnings_module_a_refusal_signs_out_with_the_same_sentences():
