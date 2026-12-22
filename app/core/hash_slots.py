@@ -19,8 +19,10 @@ on a vault limited to 512 MiB, its SFTP server beside it, at rest at 318 MiB: wi
 signing in at the same moment got the web server ended by the system; with two, 25 people were all in, but files
 sent and previewed at the same time got it ended; with one, four transfers and eight previews beside them peaked at
 469 MiB, and 25 people alone were in within 2.5 to 3.7 seconds, about as fast as with two. So such a vault hashes one
-at a time in 512 MiB, and eight from 958 MiB. A container with less than the vault at rest and one hash (least_to_sign_in) may lose its web server at a single
-sign-in: one is let in all the same, as nobody could sign in otherwise, and the start's line and the busy line say so.
+at a time in 512 MiB, and eight from 958 MiB. A container with less than the vault at rest and one hash
+(least_to_sign_in) may lose its web server at a single sign-in: one is let in all the same, as nobody could sign in
+otherwise, and the start's line and the busy line say so. They also say it when the administration on demand would not
+fit beside the vault.
 
 The web server, the SFTP server and the administration's own process run in one container and share its memory, so
 they share the turns: each turn is an exclusive lock (flock) on a file of its own in a directory in the temporary
@@ -117,9 +119,10 @@ def at_rest(environ=None, *, administration: bool = True) -> int:
     return used
 
 
-def least_to_sign_in() -> int:
-    """The least this vault needs to sign anyone in: itself at rest, and one hash."""
-    return at_rest(administration=False) + PER_HASH_BYTES
+def least_to_sign_in(*, administration: bool = False) -> int:
+    """The least this vault needs to sign anyone in: itself at rest, and one hash. ``administration``: to have the
+    administration on demand open beside it as well, somebody signed in there."""
+    return at_rest(administration=False) + (admin_on_demand.OPENING_BYTES if administration else PER_HASH_BYTES)
 
 
 def turns_for(limit: Optional[int], used_at_rest: Optional[int] = None) -> int:
@@ -226,6 +229,12 @@ class _Turns:
             self._running[index] = (times + 1, now)
             return index
         return None
+
+    def in_use(self) -> bool:
+        """Whether this process runs a hash now, or one waits for a turn."""
+        with self._lock:
+            self._this_process()
+            return bool(self._held or self._line)
 
     def _wake_the_first(self) -> None:
         """Under self._lock."""
@@ -358,6 +367,9 @@ def as_said(counted: Optional[_Turns] = None) -> str:
     if counted.limit < least_to_sign_in():
         said += (f", less than the about {memory_limit.describe(least_to_sign_in())} a vault needs to sign "
                  f"anyone in")
+    elif admin_on_demand.on_demand(os.environ) and counted.limit < least_to_sign_in(administration=True):
+        said += (f", less than the about {memory_limit.describe(least_to_sign_in(administration=True))} it needs with "
+                 f"the administration on demand open")
     return said
 
 

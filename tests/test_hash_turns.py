@@ -240,6 +240,26 @@ def test_below_what_a_sign_in_needs_the_start_says_so(tmp_path, monkeypatch, cap
         "needs to sign anyone in, counted from its container's limit. A sign-in may get the web server ended by the system\n")
 
 
+@pytest.mark.parametrize("sftp,mib,least,said", [
+    ("on", 512, 566, True), ("on", 566, 566, False), ("off", 384, 452, True), ("off", 452, 452, False)])
+def test_where_the_administration_would_not_fit_beside_it_the_start_says_so(tmp_path, monkeypatch, capsys, sftp, mib,
+                                                                         least, said):
+    """People sign in all the same. Mutations: the administration left out; said where it is never opened: caught."""
+    monkeypatch.setenv("VAULT_COMBINED_SFTP", sftp)
+    root = _system(tmp_path, max=f"{mib * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
+    real = M.for_the_vault
+    monkeypatch.setattr(M, "for_the_vault", lambda: real(root))
+    for on in ("on_demand", "combined"):
+        monkeypatch.setenv("ADMIN_SURFACE", on)
+        monkeypatch.setattr(H, "_turns", None)
+        H.say_the_count()
+        line = capsys.readouterr().out
+        assert (f", less than the about {least} MiB it needs with the administration on demand open, counted" in line
+                ) is (said and on == "on_demand"), line
+        assert "A sign-in may" not in line
+    assert H.least_to_sign_in(administration=True) == least * MiB
+
+
 def test_a_server_says_the_count_as_it_starts(monkeypatch, capsys):
     from _async_run import run_coroutine
     from _bare_api_env import set_bare_api_env
