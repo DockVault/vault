@@ -399,6 +399,26 @@ def test_each_viewer_sees_exactly_the_fields_the_switches_and_he_allow(square, k
         assert _shown(answer) == set(allowed) & on, (kind, choice, full, email, phone, outside)
 
 
+@pytest.mark.parametrize("personal", [False, True], ids=["an organization's vault", "personal accounts"])
+def test_ones_own_privacy_names_the_fields_a_card_shows_here(square, monkeypatch, personal):
+    """The page where he chooses who finds him says what that shows of him: what a contact's card then holds."""
+    w = square
+    if personal:
+        monkeypatch.setattr(settings, "deployment_profile", profile.PERSONAL)
+        monkeypatch.setattr(settings, "admin_surface", "on_demand")
+    _change(w, "users", {"id": w.bob}, findable_by="anyone")
+    _befriend(w, w.ada, w.bob)
+    seen = []
+    for full, email, phone, outside in SWITCHES:
+        w.show(full, email, phone, outside)
+        with _as(w, w.bob):
+            status, own = _json("GET", "/account/privacy")
+        assert status == 200, own
+        assert own["others_see"] == [f for f in EVERY if f in _shown(_card(w, w.ada, w.bob))]
+        seen.append(own["others_see"])
+    assert max(seen, key=len) == (["full_name"] if personal else list(EVERY)) and [] in seen
+
+
 @pytest.mark.parametrize("way", ["a contact", "who shared with her", "a member of her room", "himself"])
 def test_a_temporary_credential_sees_no_card_at_all(square, way):
     w = square

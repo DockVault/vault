@@ -325,7 +325,18 @@
             // Who finds and messages them in the chat whatever they choose here (the chat's own setting), or null.
             chat: privacy.chat_finds_you === 'everyone' || privacy.chat_finds_you === 'department'
                 ? privacy.chat_finds_you : null,
+            seen: [['full_name', 'full name'], ['email', 'email address'], ['phone', 'phone number']]
+                .filter(([field]) => (privacy.others_see || []).includes(field)).map(([, words]) => words),
         };
+    }
+
+    // What the choice shows of the person beside their username and photo: only what this vault shows to others, and
+    // null where that is nothing.
+    function seenByOthers(seen) {
+        if (!seen.length) return null;
+        const all = seen.slice(0, -2).concat(seen.slice(-2).join(' and ')).join(', ');
+        return `This also decides what others may see of you: your ${all}. With the switch off, only your contacts `
+            + `see ${seen.length > 1 ? 'them' : 'it'}; hidden from your contacts too, only administrators do.`;
     }
 
     const GROUP_CHOICES = [[FIND.ANYONE, 'Anyone who can message me'], [FIND.CONTACTS, 'Only my contacts'],
@@ -394,8 +405,9 @@
         }
         if (view.off) {
             out.push(el('p', 'account-page-note', (view.chat ? 'Outside the chat, nobody' : 'Nobody')
-                + ' can look people up on this vault, so nobody finds you. Your choices still decide who sees your '
-                + 'details, and who finds you once that changes.'));
+                + ' can look people up on this vault, so nobody finds you. Your choices '
+                + (view.seen.length ? 'still decide what others may see of you, and ' : 'decide ')
+                + 'who finds you once that changes.'));
         }
         const findSet = el('fieldset', 'privacy-group');
         findSet.appendChild(el('legend', null, 'Who can find you'));
@@ -413,10 +425,9 @@
             'On: nobody can find you, your contacts included: they no longer see you in a search or when they choose '
             + 'people to share with. They stay your contacts and may still share with you. Turns the switch above '
             + 'off.');
-        const details = el('p', 'text-secondary text-sm', 'This also decides who sees your full name, email address '
-            + 'and phone number. With the switch off, only your contacts do; hidden from your contacts too, only '
-            + 'administrators do.');
-        details.id = 'privacy-details-note';
+        const seen = seenByOthers(view.seen);
+        const details = seen && el('p', 'text-secondary text-sm', seen);
+        if (details) details.id = 'privacy-details-note';
         hide.input.checked = view.hidden;
         const syncHidden = () => {
             sw.input.disabled = hide.input.checked;

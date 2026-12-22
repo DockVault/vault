@@ -74,3 +74,8 @@ def is_on(key: str) -> bool:
 def in_force() -> Switches:
     """The four values in force."""
     return Switches(*(is_on(key) for key in KEYS))
+
+
+def others_see() -> list:
+    """The fields the card shows to other people here, as GET /account/privacy tells the person whose they are."""
+    return [field for field, on in in_force()._asdict().items() if on and field != "outside"]

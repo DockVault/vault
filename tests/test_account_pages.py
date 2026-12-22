@@ -264,6 +264,7 @@ const privacy = (over) => Object.assign({
     in_force: { findable_by: 'contacts', reachable_by: 'contacts' },
     directory_discovery: 'exact_username', share_with_contacts_only: true,
     choices: { findable_by: ['anyone', 'contacts', 'nobody'], reachable_by: ['anyone', 'contacts'] },
+    others_see: ['full_name', 'email'],
 }, over || {});
 const page = () => {
     const b = document.getElementById('find-me-modal-body'), foot = document.getElementById('find-me-modal-footer');
@@ -339,8 +340,27 @@ out({
     assert got["reach"] == {"reachable_by": "contacts"}
 
 
-DETAILS_SEEN = ("This also decides who sees your full name, email address and phone number. With the switch off, only "
-                "your contacts do; hidden from your contacts too, only administrators do.")
+DETAILS_SEEN = ("This also decides what others may see of you: your full name and email address. With the switch off, "
+                "only your contacts see them; hidden from your contacts too, only administrators do.")
+
+
+def test_the_page_names_only_what_the_vault_shows_of_a_person():
+    got = _privacy("""
+P.sessionKnown({ is_temp_session: false });
+const seen = {};
+for (const [name, fields] of [['all', ['full_name', 'email', 'phone']], ['one', ['full_name']], ['none', []]]) {
+    answers = { 'GET /account/privacy': privacy({ others_see: fields, directory_discovery: 'off' }) };
+    await P.openPrivacy();
+    seen[name] = page().text;
+}
+out(seen);
+""")
+    assert ("This also decides what others may see of you: your full name, email address and phone number. With the "
+            "switch off, only your contacts see them;") in got["all"]
+    assert ("what others may see of you: your full name. With the switch off, only your contacts see it; hidden from "
+            "your contacts too, only administrators do.") in got["one"]
+    assert not re.search("full name|email address and|phone number|may see of you", got["none"])
+    assert "Your choices decide who finds you once that changes." in got["none"]
 
 
 def test_the_page_says_plainly_what_each_choice_does_and_saves_what_changed():
@@ -400,8 +420,8 @@ out(page());
 """)
     assert got["radios"] == [["anyone", True, "Anyone who can find me"], ["contacts", False, "Only my contacts"]]
     # Who finds the person is moot, and who sees their details is not: the choice decides that in every mode.
-    assert ("Nobody can look people up on this vault, so nobody finds you. Your choices still decide who sees your "
-            "details, and who finds you once that changes.") in got["text"]
+    assert ("Nobody can look people up on this vault, so nobody finds you. Your choices still decide what others may "
+            "see of you, and who finds you once that changes.") in got["text"]
     assert "whatever you choose here" not in got["text"] and DETAILS_SEEN in got["text"]
 
 

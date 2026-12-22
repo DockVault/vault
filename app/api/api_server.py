@@ -24513,7 +24513,8 @@ async def account_privacy(
     ``group_addable_by``: who, of those who may message the person, adds them to a group chat without asking them
     first (``anyone``, ``contacts``, ``nobody``; app/core/group_invites.py), null while they never chose: one they
     picked is their own also when it is the ``default``; ``group_chats``: whether the deployment has group chats at
-    all."""
+    all. ``others_see``: which of the person's details the deployment shows to other people, as their choice lets it
+    (``full_name``, ``email``, ``phone``; app/core/person_card.py)."""
     _privacy_refusal(current_user)
     return _privacy_answer(db, current_user)
 
@@ -24568,8 +24569,9 @@ async def update_account_privacy(
 
 def _privacy_answer(db, user) -> dict:
     """GET /account/privacy's answer: the person's choices under the policy, and what the chat makes of them."""
-    from app.core import chat as chat_core, chat_settings, group_invites
+    from app.core import chat as chat_core, chat_settings, group_invites, person_card_settings
     answer = contacts.privacy_answer(user, contacts.policy(db))
+    answer["others_see"] = person_card_settings.others_see()
     answer["chat_finds_you"] = chat_core.who_finds(db, user)
     column, own = group_invites.COLUMN, getattr(user, group_invites.COLUMN, None)
     answer[column] = own
