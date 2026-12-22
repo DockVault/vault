@@ -346,6 +346,72 @@ def test_backfill_never_reseals_a_marked_value_it_cannot_decrypt(_pg, capsys):
         s.close()
 
 
+def _long_notes(session, count, length, sealed):
+    """``count`` notes whose texts are ``length`` characters long at rest, written past the seal event."""
+    import uuid
+    from sqlalchemy import text
+    from app.core.security import encrypt_note_field
+    owner, ids = _a_user(session), [uuid.uuid4() for _ in range(count)]
+    for nid in ids:
+        body = encrypt_note_field(nid, "b" * (length * 3 // 4), "body") if sealed else "b" * length
+        session.execute(text("INSERT INTO notes (id, owner_id, title, body, is_favorite, adopted, "
+                             "created_at, updated_at) VALUES (:i,:o,'',:b,false,true,now(),now())"),
+                        {"i": str(nid), "o": str(owner.id), "b": body})
+    session.commit()
+    return ids
+
+
+@pytest.mark.docker
+@pytest.mark.parametrize("sealed", [True, False])
+def test_the_start_reads_long_notes_a_few_at_a_time(_pg, sealed):
+    """It runs at every start and read a thousand rows together: ninety-six long notes ended a vault of 448 MiB at each
+    one. Mutations: all of them read together; those to seal kept until the end: caught."""
+    import tracemalloc
+    from sqlalchemy import text
+    from app.core.note_migrations import backfill_note_content
+    s = _session(_pg)
+    try:
+        ids = _long_notes(s, 40, 1024 * 1024, sealed)
+        tracemalloc.start()
+        try:
+            changed = backfill_note_content(s)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        s.commit()
+        assert changed == (0 if sealed else 40)
+        assert peak < 20 * 1024 * 1024, "%d MiB of 40" % (peak // 1024 ** 2)
+        assert s.execute(text("SELECT count(*) FROM notes WHERE id = ANY(:ids) AND body LIKE 'nenc1:%'"),
+                         {"ids": ids}).scalar() == 40
+        s.execute(text("DELETE FROM notes WHERE id = ANY(:ids)"), {"ids": ids})
+        s.commit()
+    finally:
+        s.close()
+
+
+@pytest.mark.docker
+def test_every_note_is_in_one_of_the_groups_the_start_reads(_pg, monkeypatch):
+    """Mutations: the last group left out; the count of rows not bounded; one that is longer than a group left out:
+    caught."""
+    from sqlalchemy import text
+    from app.core import note_migrations as nm
+    from app.core.models import Note
+    s = _session(_pg)
+    try:
+        ids = _long_notes(s, 7, 40, False) + _long_notes(s, 5, 600, False) + _long_notes(s, 1, 5000, False)
+        monkeypatch.setattr(nm, "BYTES_TOGETHER", 1300)
+        monkeypatch.setattr(nm, "ROWS_TOGETHER", 5)
+        groups = list(nm._a_few_at_a_time(s, Note, [Note.title, Note.body]))
+        assert sorted(n for g in groups for n in g if n in ids) == sorted(ids)
+        assert max(map(len, groups)) <= 5
+        length = dict(s.execute(text("SELECT id, octet_length(body) + octet_length(title) FROM notes")).all())
+        assert all(len(g) == 1 or sum(length[n] for n in g) <= 1300 for g in groups)
+        s.execute(text("DELETE FROM notes WHERE id = ANY(:ids)"), {"ids": ids})
+        s.commit()
+    finally:
+        s.close()
+
+
 def test_wrong_row_decrypt_raises():
     if not _load_fernet_ok():
         pytest.skip("cryptography not available")

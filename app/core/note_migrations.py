@@ -9,8 +9,30 @@ already-sealed value is seen as its ciphertext, not the decrypted plaintext) and
 UPDATE (direct SQL, so it does NOT re-enter the before-flush seal event and double-seal). A value
 that already carries the seal marker is left untouched whether or not it decrypts -- never
 re-sealed -- so a boot on a MISMATCHED ENCRYPTION_KEY cannot double-encrypt it into permanent loss;
-only genuinely unmarked plaintext is sealed. This is a no-op after the first run and on a fresh DB.
+only genuinely unmarked plaintext is sealed. After the first run, and on a fresh DB, it changes nothing.
+
+It runs at every start and reads every note, so only a few at a time (_a_few_at_a_time): a thousand rows were fetched
+together, and with ninety-six long notes a vault of 448 MiB was ended by the system at every start, for good.
 """
+# What of them is read together at most, unless one alone is longer.
+BYTES_TOGETHER = 4 * 1024 * 1024
+ROWS_TOGETHER = 500
+
+
+def _a_few_at_a_time(db, model, columns):
+    """The ids of all rows, so many together that their ``columns`` stay within BYTES_TOGETHER. PostgreSQL tells the
+    length of a value without reading it."""
+    from sqlalchemy import func
+    length = sum(func.coalesce(func.octet_length(column), 0) for column in columns)
+    ids, together = [], 0
+    for row_id, size in db.query(model.id, length).yield_per(1000):
+        if ids and (together + size > BYTES_TOGETHER or len(ids) >= ROWS_TOGETHER):
+            yield ids
+            ids, together = [], 0
+        ids.append(row_id)
+        together += size
+    if ids:
+        yield ids
 
 
 def backfill_note_content(db) -> int:
@@ -22,13 +44,11 @@ def backfill_note_content(db) -> int:
     rows_updated = 0
     skipped_undecryptable = 0
     for model, fields in ((Note, ("title", "body")), (NoteLink, ("title_snapshot", "body_snapshot"))):
-        columns = [model.id] + [getattr(model, f) for f in fields]
-        # Column query -> raw tuples, no entity load, so sealed values stay ciphertext here. Stream it
-        # (yield_per) rather than materialize the whole table, and collect only the rows that actually
-        # need sealing before issuing the bulk UPDATEs -- so a run over an already-sealed table (the
-        # common case after the first boot) holds nothing.
-        pending = []
-        for row in db.query(*columns).yield_per(1000):
+        columns = [getattr(model, f) for f in fields]
+        # Column query -> raw tuples, no entity load, so sealed values stay ciphertext here.
+        rows = (row for ids in _a_few_at_a_time(db, model, columns)
+                for row in db.query(model.id, *columns).filter(model.id.in_(ids)))
+        for row in rows:
             row_id = row[0]
             updates = {}
             for i, field in enumerate(fields):
@@ -52,11 +72,9 @@ def backfill_note_content(db) -> int:
                     continue
                 updates[getattr(model, field)] = encrypt_note_field(row_id, value, field)
             if updates:
-                pending.append((row_id, updates))
-        for row_id, updates in pending:
-            # Bulk UPDATE: direct SQL, does not re-enter the before-flush seal event.
-            db.query(model).filter(model.id == row_id).update(updates, synchronize_session=False)
-            rows_updated += 1
+                # Bulk UPDATE: direct SQL, does not re-enter the before-flush seal event.
+                db.query(model).filter(model.id == row_id).update(updates, synchronize_session=False)
+                rows_updated += 1
     if skipped_undecryptable:
         # Loud on purpose: a marked-but-undecryptable value almost always means the configured
         # ENCRYPTION_KEY does not match the data that sealed these rows. Leaving them untouched is
