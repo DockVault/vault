@@ -114,7 +114,7 @@ def classify_api_rate_limit(method: str, path: str) -> str:
     if method == "GET" and path in POLL_GET_PATHS:
         return "poll"
     if method == "GET" and len(parts) == 4 and parts[0] == "people" and parts[2] == "photo":
-        return "poll"   # a person's photo: a list of people asks for one each, once, and the browser keeps them
+        return "poll"   # a person's photo: each page load asks once for each person it shows (mostly a 304)
     if (method == "POST" and len(parts) == 4 and parts[0] == "chat" and parts[1] in CALL_POST_KINDS
             and parts[2] and parts[3] in CALL_POST_ACTIONS):
         return "call"

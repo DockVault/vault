@@ -257,7 +257,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "api",
         "API poll requests",
         "Reads the page repeats on a timer (security events, notifications, audit, monitor), and people's "
-        "profile photos, one request for each person shown the first time. Kept lenient so normal use never "
+        "profile photos, one request for each person a page shows. Kept lenient so normal use never "
         "trips the shared default bucket.",
         "Triggers if a client makes these reads far above the normal rate.",
     ),

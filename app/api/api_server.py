@@ -794,9 +794,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             response.headers['Pragma'] = 'no-cache'
             response.headers['Expires'] = '0'
         
-        # A person's photo keeps the rule of its own route (app/api/profile_photos_router.py): its address changes with
-        # the photo, so the browser may keep it. Only the picture itself: a refusal is never kept.
-        elif path.startswith('/people/') and response.status_code == 200 and content_type == 'image/png':
+        # A person's photo keeps the rule of its own route (app/api/profile_photos_router.py): the browser may keep it
+        # and asks before each use. Only the picture and the word that it has not changed, whose headers the browser
+        # writes over the kept ones (no-store there would make it drop the picture). A refusal is never kept.
+        elif path.startswith('/people/') and (
+                response.status_code == 304 or response.status_code == 200 and content_type == 'image/png'):
             pass
 
         # Prevent caching of API responses and non-static content

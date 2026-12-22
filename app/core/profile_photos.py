@@ -90,14 +90,26 @@ def own(db, user_id) -> Optional[str]:
     return row[0] if row else None
 
 
-def picture(db, viewer, user_id, version: str) -> Optional[bytes]:
-    """The PNG of that person at that version, or None: no such photo, another version, photos turned off, or a
-    temporary credential asking. One answer for all of them."""
+def _of(db, viewer, user_id, version: str, column: str):
+    """``column`` of that person's photo at that version, or None: no such photo, another version, photos turned off,
+    or a temporary credential asking. One answer for all of them, and the one place that decides it."""
     if temporary(viewer) or not profile_photo_settings.enabled() or not _VERSION.fullmatch(version or ""):
         return None
     from app.core.models import PersonPhoto
-    row = db.query(PersonPhoto.png).filter(PersonPhoto.user_id == user_id, PersonPhoto.version == version).first()
-    return bytes(row[0]) if row else None
+    row = db.query(getattr(PersonPhoto, column)).filter(
+        PersonPhoto.user_id == user_id, PersonPhoto.version == version).first()
+    return row[0] if row else None
+
+
+def given(db, viewer, user_id, version: str) -> bool:
+    """Whether ``viewer`` is given the picture at that address, without reading the picture."""
+    return _of(db, viewer, user_id, version, "version") is not None
+
+
+def picture(db, viewer, user_id, version: str) -> Optional[bytes]:
+    """The PNG at that address, or None where ``given`` says no."""
+    png = _of(db, viewer, user_id, version, "png")
+    return None if png is None else bytes(png)
 
 
 def put(db, user_id, raw: bytes) -> str:

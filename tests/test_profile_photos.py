@@ -84,16 +84,17 @@ def _as(w, user_id, *, temp=False):
             api.app.dependency_overrides.pop(dep, None)
 
 
-def _send(method, path, body=b"", *, kind=b"image/png", query=b""):
-    """One request through the whole app: (status, headers, body)."""
+def _send(method, path, body=b"", *, kind=b"image/png", query=b"", kept=None):
+    """One request through the whole app: (status, headers, body). ``kept``: the ETag of what the browser kept."""
     sent = []
+    asks = [(b"if-none-match", kept.encode())] if kept else []
 
     async def drive():
         scope = {"type": "http", "http_version": "1.1", "method": method, "path": path, "raw_path": path.encode(),
                  "query_string": query, "root_path": "", "client": ("192.0.2.10", 1234),
                  "server": ("testserver", 80), "scheme": "https",
                  "headers": [(b"host", b"testserver"), (b"content-type", kind),
-                             (b"authorization", b"Bearer t"), (b"x-requested-with", b"XMLHttpRequest")]}
+                             (b"authorization", b"Bearer t"), (b"x-requested-with", b"XMLHttpRequest"), *asks]}
 
         async def receive():
             return {"type": "http.request", "body": body, "more_body": False}
@@ -290,7 +291,7 @@ def test_the_picture_answers_only_to_its_own_version(town, switch):
     assert len(answers) == 1 and answers.pop()[0] == 404
 
 
-def test_the_pictures_answer_can_be_nothing_but_a_picture_and_a_browser_keeps_it(town, switch):
+def test_the_pictures_answer_can_be_nothing_but_a_picture_and_a_browser_asks_before_it_uses_a_kept_one(town, switch):
     w = town
     version = _photo(w, w.ada)
     with _as(w, w.bob):
@@ -300,11 +301,52 @@ def test_the_pictures_answer_can_be_nothing_but_a_picture_and_a_browser_keeps_it
         assert headers["x-content-type-options"] == "nosniff"
         assert headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'none'; sandbox"
         assert headers["cross-origin-resource-policy"] == "same-origin"
-        assert headers["cache-control"] == "private, max-age=31536000, immutable"
+        assert headers["cache-control"] == "private, no-cache" and headers["etag"] == f'"{version}"'
         assert "pragma" not in headers
         status, headers, _body = _send("GET", f"/people/{w.ada}/photo/{'0' * 32}")
         assert status == 404 and "no-store" in headers["cache-control"]
         assert "no-store" in _send("GET", "/account/photo")[1]["cache-control"]
+
+
+def test_a_kept_picture_is_confirmed_without_sending_it_again(town, switch, monkeypatch):
+    w = town
+    version = _photo(w, w.ada)
+    path, kept = f"/people/{w.ada}/photo/{version}", f'"{version}"'
+    monkeypatch.setattr(pp, "picture", lambda *a: pytest.fail("the picture was read to say it has not changed"))
+    with _as(w, w.bob):
+        for tag in (kept, f"W/{kept}", f'"another", {kept}'):
+            status, headers, body = _send("GET", path, kept=tag)
+            assert (status, body) == (304, b""), tag
+            assert headers["cache-control"] == "private, no-cache" and headers["etag"] == kept
+
+
+@pytest.mark.parametrize("why", ["signed out", "a temporary credential", "photos turned off", "removed", "changed",
+                                 "another person's address"])
+def test_a_kept_picture_is_refused_as_the_picture_itself_would_be(town, switch, why):
+    """The ETag a browser kept opens nothing: who is asking, and for what, is settled before the 304."""
+    w = town
+    version = _photo(w, w.ada)
+    path, kept, refused = f"/people/{w.ada}/photo/{version}", f'"{version}"', 404
+    with _as(w, w.bob):
+        assert _send("GET", path, kept=kept)[0] == 304
+    if why == "photos turned off":
+        switch(False)
+    elif why == "removed":
+        with _as(w, w.ada):
+            assert _send("DELETE", "/account/photo")[0] == 200
+    elif why == "changed":
+        _photo(w, w.ada, 20)
+    elif why == "another person's address":
+        path = f"/people/{w.dee}/photo/{version}"
+    if why == "signed out":
+        refused = 401
+        answers = [_send("GET", path, kept=tag) for tag in (kept, "*", None)]
+    else:
+        with _as(w, w.bob, temp=why == "a temporary credential"):
+            answers = [_send("GET", path, kept=tag) for tag in (kept, "*", None)]
+    for status, headers, body in answers:
+        assert status == refused and b"PNG" not in body
+        assert "etag" not in headers and "no-store" in headers["cache-control"]
 
 
 def _chat_of(w, me, other):
@@ -456,7 +498,7 @@ def test_the_switch_is_on_under_the_personal_profile_and_off_when_it_cannot_be_r
 
 @pytest.mark.parametrize("who", ["its owner", "an administrator"])
 def test_a_removed_photos_address_answers_nobody_at_once_and_is_named_nowhere(town, switch, who):
-    """A browser may keep the picture it was shown for a year, so the address must never be used again: nothing names
+    """A browser may keep the picture it was shown, so the address must never be used again: nothing names
     it once the photo is gone, it answers 404, and the same picture added again has another."""
     w = town
     root = _person(w, "root", role=m.RoleEnum.ADMIN, email="root@example.com")

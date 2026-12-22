@@ -55,14 +55,20 @@ def test_a_photo_from_adding_it_to_an_administrators_removal(admin, people):
     got = bob_c.get(f"/people/{ada['id']}/photo/{version}")
     assert got.status_code == 200 and got.content.startswith(b"\x89PNG") and len(got.content) <= 100 * 1024
     assert got.headers["Content-Type"] == "image/png" and got.headers["X-Content-Type-Options"] == "nosniff"
-    assert got.headers["Cache-Control"] == "private, max-age=31536000, immutable"
+    assert got.headers["Cache-Control"] == "private, no-cache"
+    # What a browser kept is asked for with its ETag: 304 and no picture while the answer is still yes.
+    kept = {"If-None-Match": got.headers["ETag"]}
+    again = bob_c.get(f"/people/{ada['id']}/photo/{version}", headers=kept)
+    assert again.status_code == 304 and again.content == b"" and again.headers["Cache-Control"] == "private, no-cache"
     assert got.headers["Content-Security-Policy"] == "default-src 'none'; frame-ancestors 'none'; sandbox"
     assert bob_c.get(f"/people/{ada['id']}/photo/{'0' * 32}").status_code == 404
-    assert requests.get(f"{BASE_URL}/people/{ada['id']}/photo/{version}", timeout=15).status_code in (401, 403)
+    signed_out = requests.get(f"{BASE_URL}/people/{ada['id']}/photo/{version}", headers=kept, timeout=15)
+    assert signed_out.status_code in (401, 403)
     assert bob_c.delete(f"/users/{ada['id']}/photo").status_code == 403
 
     assert admin.delete(f"/users/{ada['id']}/photo").status_code == 200
     assert bob_c.get(f"/people/{ada['id']}/photo/{version}").status_code == 404
+    assert bob_c.get(f"/people/{ada['id']}/photo/{version}", headers=kept).status_code == 404
     assert ada_c.get("/account/photo").json()["photo"] is None
 
 

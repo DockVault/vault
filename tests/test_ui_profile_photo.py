@@ -280,6 +280,36 @@ def test_who_sees_the_name_in_a_chat_sees_the_photo_and_a_sign_out_leaves_none(p
     expect(page.locator("img.person-photo")).to_have_count(0)
 
 
+def test_the_browser_asks_before_it_shows_a_kept_photo_and_is_refused_after_a_sign_out(page: Page, pair):
+    """What the browser itself does with the answer's headers: on the next load it asks with what it kept and is told
+    304, and signed out the same address is refused, although the picture is still on its disk."""
+    ada, bob = pair
+    version = send_photo(_client(ada), picture(200, 30, 30)).json()["photo"]
+    path = f"/people/{ada['id']}/photo/{version}"
+    wire, urls = [], {}
+    cdp = page.context.new_cdp_session(page)
+    cdp.send("Network.enable")
+    cdp.on("Network.requestWillBeSent", lambda e: urls.__setitem__(e["requestId"], e["request"]["url"]))
+    # The answer as it came over the network: to the page, a 304 is the kept picture with a 200.
+    cdp.on("Network.responseReceivedExtraInfo", lambda e: urls.get(e["requestId"], "").endswith(path)
+           and wire.append(e["statusCode"]))
+    ask = """async ([path, signedIn]) => {
+        const r = await fetch(`${API_BASE}${path}`,
+            signedIn ? { headers: { 'Authorization': `Bearer ${authToken}` } } : {});
+        return [r.status, (await r.blob()).type];
+    }"""
+    _login(page, bob["_username"], bob["_password"])
+    assert page.evaluate(ask, [path, True]) == [200, "image/png"]
+    page.reload()
+    page.wait_for_selector("#dashboard-screen.active", timeout=15000)
+    assert page.evaluate(ask, [path, True]) == [200, "image/png"]
+    page.wait_for_timeout(300)
+    assert wire == [200, 304]
+    page.context.clear_cookies()
+    status, kind = page.evaluate(ask, [path, False])
+    assert status in (401, 403) and kind != "image/png"
+
+
 def _switch(page: Page, admin_creds, on):
     row = page.locator('#people-settings-groups [data-setting="profile_photos_enabled"]')
     expect(row).to_be_visible(timeout=10000)

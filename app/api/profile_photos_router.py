@@ -5,7 +5,7 @@
   it and writes the one that is kept). Recorded.
 - ``DELETE /account/photo``: remove the caller's own, also while photos are turned off. Recorded.
 - ``GET /people/{user_id}/photo/{version}``: the picture, to a signed-in person who was given that version beside the
-  person's name. Kept by the browser: a new photo has a new address.
+  person's name. The browser keeps it and asks before each use: 304 while the answer is still yes.
 - ``DELETE /users/{user_id}/photo``: an administrator removes one person's photo. Recorded.
 
 A temporary credential is refused all of them.
@@ -27,14 +27,16 @@ from app.core import profile_photos
 from app.core.database import get_db
 from app.core.endpoint_permissions import require_endpoint_permission
 from app.core.models import User
+from app.core.response_hash_utils import check_if_none_match
 
 router = APIRouter(tags=["Profile photos"])
 
-# A photo's address changes with the photo, so a browser may keep what it got for as long as it likes. Private: no
-# cache between the vault and the person may. The browser keeps it after a sign-out and after the photo is removed or
-# photos are turned off: the page then asks for that address no more, the file stays until the browser drops it.
+# Private: no cache between the vault and the person may keep a photo. no-cache: the browser may, and asks the vault
+# each time before it uses what it kept. So after a sign-out, a photo's removal or the switch turned off, the answer
+# is a refusal and never the kept picture; while it is still yes, it is a 304 without the picture. The file itself
+# stays on the disk until the browser drops it.
 PICTURE_HEADERS = {
-    "Cache-Control": "private, max-age=31536000, immutable",
+    "Cache-Control": "private, no-cache",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
     "Cross-Origin-Resource-Policy": "same-origin",
@@ -136,12 +138,19 @@ def remove_my_photo(request: Request, current_user: User = Depends(get_current_u
 
 
 @router.get("/people/{user_id}/photo/{version}")
-def person_photo(user_id: uuid.UUID, version: str, current_user: User = Depends(get_current_user),
+def person_photo(user_id: uuid.UUID, version: str, request: Request, current_user: User = Depends(get_current_user),
                  db: Session = Depends(get_db)):
-    png = profile_photos.picture(db, current_user, user_id, version)
-    if png is None:
+    """Whether this caller is given the picture is settled first, and the same way for both answers: a 304 says no
+    less than the picture itself. The version is new with every photo, so it is the ETag."""
+    if not profile_photos.given(db, current_user, user_id, version):
         raise HTTPException(status_code=404, detail="Not found")
-    return Response(content=png, media_type="image/png", headers=dict(PICTURE_HEADERS))
+    headers = {**PICTURE_HEADERS, "ETag": f'"{version}"'}
+    if check_if_none_match(request, version):
+        return Response(status_code=304, headers=headers)
+    png = profile_photos.picture(db, current_user, user_id, version)
+    if png is None:                                             # changed or removed since the line above
+        raise HTTPException(status_code=404, detail="Not found")
+    return Response(content=png, media_type="image/png", headers=headers)
 
 
 @router.delete("/users/{user_id}/photo")

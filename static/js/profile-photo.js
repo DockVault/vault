@@ -24,7 +24,7 @@
 
     const VERSION = /^[0-9a-f]{32}$/;
     const ABREAST = 4;                    // photos fetched at once
-    const HELD = 300;                     // photos kept in memory; the oldest go first (the browser's cache has them)
+    const HELD = 300;                     // photos kept in memory; the oldest go first
     const AGAIN_MS = 60 * 1000;           // a photo that did not come is not asked for again before this
 
     // ---- drawing ----------------------------------------------------------------------------------------------------
