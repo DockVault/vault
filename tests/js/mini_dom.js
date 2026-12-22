@@ -52,6 +52,7 @@ class Element extends Node {
     get placeholder() { return this.attrs.placeholder || ''; } set placeholder(v) { this.attrs.placeholder = v; }
     get autocomplete() { return this.attrs.autocomplete || ''; } set autocomplete(v) { this.attrs.autocomplete = v; }
     get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+    get childElementCount() { return this.children.length; }
     get firstChild() { return this.childNodes[0] || null; }
     get firstElementChild() { return this.children[0] || null; }
     get nextElementSibling() { if (!this.parentNode) return null; const s = this.parentNode.children; return s[s.indexOf(this) + 1] || null; }
@@ -89,10 +90,21 @@ class Element extends Node {
     focus() { this.ownerDocument.activeElement = this; }
     matches(sel) { return sel.split(',').some((part) => matchCompound(this, part.trim())); }
     closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }
+    get isConnected() { return this.ownerDocument.documentElement.contains(this); }
+    isEqualNode(other) { return same(this, other); }
     contains(other) { let n = other; while (n) { if (n === this) return true; n = n.parentNode; } return false; }
     querySelectorAll(sel) { return select(this, sel); }
     querySelector(sel) { return select(this, sel)[0] || null; }
     getBoundingClientRect() { return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }; }
+}
+
+// Whether two nodes are alike in kind, text, attributes and all they hold, as Node.isEqualNode says.
+function same(a, b) {
+    if (a.nodeName !== b.nodeName || a._text !== b._text || a.childNodes.length !== b.childNodes.length) return false;
+    const names = Object.keys(a.attrs || {});
+    if (names.length !== Object.keys(b.attrs || {}).length) return false;
+    if (names.some((k) => a.attrs[k] !== b.attrs[k])) return false;
+    return a.childNodes.every((c, i) => same(c, b.childNodes[i]));
 }
 
 // One compound selector (tag, classes, id, attributes, :not) against one element.

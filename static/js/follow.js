@@ -1,0 +1,355 @@
+// Pages that follow their notices (plain <script>, after app.js).
+//
+// A notice names the page it is about (its target). When one comes (app.js, handleSocketFrame) while that page shows,
+// the page is read again; after a connection that was lost (app.js, appSocketCatchUp) the page that shows is, whatever
+// it is. It is done quietly:
+//
+// - nothing opens, no tab, filter, search or "Show more" changes, and no spinner is drawn;
+// - what did not change stays the very same element, so an open part of it stays open, and the keyboard and the scroll
+//   stay where they are;
+// - while someone is writing in the list, it waits until they are done;
+// - a read that fails leaves the page as it is, and every number shown is one the server gave.
+//
+// Notices that keep coming read a page at once and then ever more seldom, down to every eight seconds, never once for
+// each. The last of them is always followed.
+//
+//   Follow.notice(target)        a notice with this target came: the bell, and its page when it shows
+//   Follow.signedIn()            an administrator's requests are read, for the number on the menu's Users
+//   Follow.all()                 notices may have been lost: the bell, and the page that shows
+//   Follow.bell(draw)            the bell's list is drawn (draw), and the dashboard's "What's waiting for you" with it
+//   Follow.redraw(view, same, draw)   draws a list again and puts back what stayed the same (see below)
+//   Follow.requests(kind, shown, mine)   the Users page drew its requests (what it drew them from, how many of them
+//                                wait for this administrator): the number on the menu's Users
+//   Follow.reset()               signed out: nothing read for the account that left stays
+(function () {
+    'use strict';
+
+    const byId = (id) => document.getElementById(id);
+    const shows = (section) => { const s = byId(section + '-section'); return !!s && s.classList.contains('active'); };
+    const ask = (path) => apiRequest(path, { silent: true });
+    const text = (value) => JSON.stringify(value === undefined ? null : value);
+    const list = (value) => (Array.isArray(value) ? value : []);
+
+    function administrator() {
+        return !!currentUser && currentUser.role === 'admin' && !isScopedTemp
+            && !(sessionAccess && sessionAccess.is_temp_session);
+    }
+
+    // What a page answers when it cannot be drawn now: it is asked again a little later.
+    const LATER = 'later';
+
+    // ---- drawing a list again ---------------------------------------------------------------------------------
+    // A view says where a list is: `boxes` (the elements it is drawn in, or their ids), `row` (a selector of its rows)
+    // and `id` (a row's own id, from the element).
+
+    const CONTROLS = 'button, a[href], input, select, textarea, summary, [tabindex]';
+    const FIELD = 'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select';
+    // A table's own search and filters (static/js/tables.js), which are drawn with it.
+    const NARROWED = 'input[type="search"][id], select.table-facet[id]';
+
+    const boxesOf = (view) => view.boxes.map((b) => (typeof b === 'string' ? byId(b) : b)).filter(Boolean);
+    const equal = (id, was, now) => was.isEqualNode(now);
+
+    // Whether something is being written in `box`: a field has the keyboard, or holds text nobody has sent yet.
+    function writing(box) {
+        const at = document.activeElement;
+        if (at && box.contains(at) && at.matches(FIELD)) return true;
+        return Array.from(box.querySelectorAll('input, textarea')).some((f) => f.value !== f.defaultValue
+            && !/^(search|checkbox|radio|hidden|button|submit|file)$/.test(f.type));
+    }
+
+    // What scrolls the list: itself or the nearest element around it that does, else the page. A list in a layer over
+    // the page (the bell's) does not move with the page, so nothing scrolls it (null).
+    function scroller(box) {
+        for (let p = box; p; p = p.parentElement) {
+            const css = getComputedStyle(p);
+            if (p.scrollHeight > p.clientHeight && /auto|scroll/.test(css.overflowY)) return p;
+            if (/fixed|absolute/.test(css.position)) return null;
+        }
+        return document.scrollingElement;
+    }
+
+    // The first row the reader sees, and where it stands.
+    function firstSeen(view, rows, pane) {
+        const edge = Math.max(0, pane.getBoundingClientRect().top);
+        const top = rows.find((r) => { const y = r.getBoundingClientRect(); return y.height > 0 && y.bottom > edge; });
+        return top && { id: view.id(top), y: top.getBoundingClientRect().top, pane };
+    }
+
+    // The controls of a row, or those of the list that stand in no row.
+    function controls(view, box, row) {
+        return Array.from((row || box).querySelectorAll(CONTROLS)).filter((c) => row || !c.closest(view.row));
+    }
+
+    // Draws a view again (`draw`, the page's own function), then puts back every row that `same(id, was, now)` says did
+    // not change, what a table was narrowed to, the keyboard on the control that had it, and the list where it was
+    // scrolled to.
+    function redraw(view, same, draw) {
+        const held = boxesOf(view).map((box) => {
+            const rows = Array.from(box.querySelectorAll(view.row));
+            const at = box.contains(document.activeElement) ? document.activeElement : null;
+            const row = at && at.closest(view.row);
+            const pane = scroller(box);
+            return {
+                box, rows, at,
+                focus: at && { id: row ? view.id(row) : null, nth: controls(view, box, row).indexOf(at) },
+                top: pane && pane.scrollTop > 0 && firstSeen(view, rows, pane),
+                narrowed: Array.from(box.querySelectorAll(NARROWED)).map((f) => [f.id, f.value]),
+            };
+        });
+        draw();
+        held.forEach((h) => {
+            const find = (id) => Array.from(h.box.querySelectorAll(view.row)).find((r) => view.id(r) === id);
+            h.rows.forEach((was) => {
+                const now = was.isConnected ? null : find(view.id(was));
+                if (now && same(view.id(was), was, now)) now.replaceWith(was);
+                else if (now && view.carry) view.carry(was, now);
+            });
+            h.narrowed.forEach(([id, value]) => {
+                const field = byId(id);
+                if (!field || field.value === value) return;
+                field.value = value;
+                field.dispatchEvent(new Event(field.matches('select') ? 'change' : 'input'));
+            });
+            if (h.at && document.activeElement !== h.at) {
+                const row = h.focus.id === null ? null : find(h.focus.id);
+                const again = h.focus.id === null || row ? controls(view, h.box, row)[h.focus.nth] : null;
+                const to = h.at.isConnected ? h.at : (again || row);
+                if (to) to.focus({ preventScroll: true });
+            }
+            const row = h.top && find(h.top.id);
+            if (row) h.top.pane.scrollTop += row.getBoundingClientRect().top - h.top.y;
+        });
+    }
+
+    // Reads a view's list again and draws it when it changed. `have`: what the page drew it from; `draw`: draws it from
+    // a new answer; `items`: the items of either, each with an `id` (or `key`); `of`: the id of a row's item; `rest`:
+    // what every row is drawn from besides its item.
+    async function refresh(view) {
+        const boxes = boxesOf(view);
+        // Its own first read is under way, or someone is writing there.
+        const busy = () => boxes.some((b) => b.querySelector(':scope > .spinner') || writing(b));
+        if (!view.shows()) return undefined;
+        if (busy()) return LATER;
+        const had = text(view.have());
+        const now = await view.read();
+        if (!view.shows()) return undefined;
+        // Something was done on the page meanwhile: what came may be older than what it shows.
+        if (now === LATER || busy() || text(view.have()) !== had) return LATER;
+        if (text(now) === had && !boxes.some((b) => b.querySelector(':scope > .alert-error'))) return undefined;
+        const items = view.items || list;
+        const key = view.key || ((it) => it.id);
+        const known = (all) => new Map(items(all).map((it) => [String(key(it)), text(it)]));
+        const before = known(JSON.parse(had) || []);
+        const after = known(now);
+        const rest = !view.rest || text(view.rest(JSON.parse(had))) === text(view.rest(now));
+        const of = view.of || view.id;
+        const same = (id, was) => rest && before.has(of(was)) && before.get(of(was)) === after.get(of(was));
+        redraw(view, view.same || same, () => view.draw(now));
+        return undefined;
+    }
+
+    // ---- the pages --------------------------------------------------------------------------------------------
+
+    const data = (name) => (el) => el.dataset[name];
+    const pair = (el) => (el.matches('.exp-detail') ? 'detail ' : 'row ') + el.dataset.id;    // a row and its details
+
+    const SHARED_WITH_ME = {
+        shows: () => shows('shared'), boxes: ['shared-list'], row: '[data-share-id]', id: data('shareId'),
+        have: () => state.sharedWithMe, read: async () => list(await ask('/shares/shared-with-me')),
+        key: (it) => it.share_id,
+        draw: (now) => { state.sharedWithMe = now; renderShared(); },
+    };
+    const SHARED_BY_ME = {
+        shows: () => shows('shared') && byId('shared-tab-by-me').style.display !== 'none',
+        boxes: ['shared-by-me-list'], row: '[data-share-id]', id: data('shareId'),
+        have: () => state.sharedByMe, read: async () => list(await ask('/shares')),
+        draw: (now) => { state.sharedByMe = now; renderSharedByMe(); },
+        // The recipients of a card that shows them stay shown, and are read again.
+        carry: (was, now) => {
+            const [shown, next] = [was, now].map((card) => card.querySelector('.share-recipients'));
+            if (!shown || !next || shown.style.display === 'none') return;
+            const id = now.dataset.shareId;
+            next.style.display = '';
+            next.replaceChildren(...shown.childNodes);
+            ask('/shares/' + id + '/claims').then((claims) => renderShareClaims(id, claims, next)).catch(() => {});
+        },
+    };
+    const UPLOAD_LINKS = {
+        shows: () => shows('uploadlinks'), boxes: ['receivers-list', 'receivers-vaults'], row: '[data-receiver-id]',
+        id: data('receiverId'), have: () => state.myReceivers,
+        read: async () => list(((await ask('/receivers')) || {}).receivers),
+        draw: (now) => { renderMyReceivers(now); renderReceiverVaults(now); },
+    };
+    const TEMP_CREDS = {
+        shows: () => shows('temp-creds') && !tempCredsNotOffered(), boxes: ['active-temp-creds'],
+        row: '.cred-row, .exp-detail', id: pair,
+        have: () => tempCredsAll, read: async () => tempCredsNewestFirst(await ask('/temp-creds/list')),
+        // A row's countdown looks for the row it was started for, so none of the old ones is put back.
+        same: () => false, draw: (now) => { tempCredsAll = now; renderTempCreds(); },
+    };
+    const NOTES = {
+        shows: () => shows('notes') && !!state.noteLinks,
+        boxes: ['notes-list', 'notes-received-list', 'notes-shared-list'], row: '[data-note-id], [data-link-id]',
+        id: (el) => el.dataset.noteId || el.dataset.linkId,
+        have: () => ({ mine: state.notes, received: state.notesReceived, links: state.noteLinks }),
+        read: async () => {
+            const [mine, received, links] = await Promise.all([ask('/notes'), ask('/notes/received'),
+                ask('/note-links').catch(() => null)]);
+            return { mine: list(mine && mine.notes), received: list(received && received.notes),
+                links: links ? list(links.links) : state.noteLinks };
+        },
+        items: (all) => [].concat(list(all.mine), list(all.received), list(all.links)),
+        draw: (now) => {
+            state.notes = now.mine; state.notesReceived = now.received; state.noteLinks = now.links;
+            renderNotes();
+        },
+    };
+    const VAULTS = {
+        shows: () => shows('vaults'), boxes: ['vaults-list'], row: '.vault-card', id: data('vaultId'),
+        have: () => state.allVaults,
+        read: async () => {
+            const now = list(await ask('/vaults')).filter((v) => !v.is_receiver);
+            try { await zkDecryptVaultNames(now); } catch (_) { /* their labels stay */ }
+            return now;
+        },
+        draw: (now) => { state.allVaults = now; renderVaults(); },
+    };
+    const USERS = {
+        shows: () => shows('users') && administrator(), boxes: ['users-list'], row: '.exp-row, .exp-detail', id: pair,
+        of: data('id'),
+        have: () => ({ users: usersView.users, total: usersView.total, groups: usersView.groups }),
+        read: async () => {
+            const asked = usersView.asked;
+            const query = usersPageQuery().path;
+            const [page, groups] = await Promise.all([ask(query), ask('/groups')]);
+            // Another page or filter was asked for meanwhile, or this page is past the end now.
+            if (asked !== usersView.asked || query !== usersPageQuery().path) return LATER;
+            if (!page.users.length && page.total && usersView.skip) { loadUsers(); return LATER; }
+            return { users: page.users, total: page.total, groups: list(groups) };
+        },
+        items: (all) => list(all.users), rest: (all) => all.groups,
+        draw: (now) => {
+            Object.assign(usersView, now);
+            populateUsersGroupFilter();
+            renderUsersTable();
+        },
+    };
+    // The requests an administrator decides, above the accounts on the Users page. Read for every administrator, on
+    // any page: their number stands on the menu's Users.
+    const drawn = {};
+    const waits = {};
+    const CHANGES = {
+        shows: administrator, boxes: ['credential-requests-list'], row: '[data-request-id]', id: data('requestId'),
+        have: () => drawn.changes,
+        read: async () => list(((await ask('/admin/credential-requests')) || {}).requests),
+        draw: (now) => renderCredentialRequests(now),
+    };
+    const ADMINISTRATORS = {
+        shows: administrator, boxes: ['sso-admin-requests-list', 'sso-admin-requests-decided-list'],
+        row: '[data-request-id]', id: data('requestId'), have: () => drawn.administrators,
+        read: async () => (await ask('/admin/sso/admin-requests')) || {},
+        items: (all) => [].concat(list(all.held), list(all.decided)),
+        draw: (now) => renderSsoAdminRequests(now),
+    };
+    // The dashboard's "What's waiting for you": unread notices, then what was shared with this person.
+    const LANE = { boxes: ['lane-waiting'], row: '[data-lane-id]', id: data('laneId') };
+    const laneShows = () => shows('dashboard') && Array.isArray(state.dashboardShared);
+    const DASHBOARD = Object.assign({
+        shows: laneShows, have: () => state.dashboardShared,
+        read: async () => list(await ask('/shares/shared-with-me')),
+        same: equal, draw: (now) => { state.dashboardShared = now; renderWaitingLane(now); },
+    }, LANE);
+
+    // The pages by what a target begins with; what stands after that names a part of the page. Each is a list of what
+    // is read again, and none of it asks for anything while its page does not show.
+    const PAGES = {
+        '#shared': [SHARED_WITH_ME, DASHBOARD],
+        '#shared/by-me': [SHARED_BY_ME],
+        '#uploadlinks': [UPLOAD_LINKS],
+        '#temp-creds': [TEMP_CREDS],
+        '#notes': [NOTES],
+        '#vaults': [VAULTS],
+        '#vault': [VAULTS],
+        '#contacts': [{ run: () => AccountPages.followContacts() }],
+        '#compliance': [{ run: () => followCompliance() }],
+        '#users': [USERS, CHANGES, ADMINISTRATORS],
+    };
+    const BELL = { run: () => loadNotifications() };
+
+    function viewsOf(target) {
+        const parts = String(target || '').split('/');
+        const known = (n) => Object.prototype.hasOwnProperty.call(PAGES, n);
+        const name = [parts.slice(0, 2).join('/'), parts[0]].find(known);
+        return name ? PAGES[name] : [];
+    }
+
+    // ---- when ------------------------------------------------------------------------------------------------
+
+    const FIRST_MS = 1000;
+    const LONGEST_MS = 8000;
+
+    // Each view's reads: `due` (it is to be read), `busy` (it is being read, or waits after a read), when the last one
+    // ended (`at`) and how long it waited after it (`pause`). A sign-out ends them all: an answer for the account that
+    // left never comes (app.js, _sessionsEnded), and the next one begins afresh.
+    let reads = new Map();
+    let session = null;
+
+    async function follow(view) {
+        if (session !== _sessionsEnded) { session = _sessionsEnded; reads = new Map(); }
+        const all = reads;
+        if (!all.has(view)) all.set(view, { due: false, busy: false, at: 0, pause: 0 });
+        const mine = all.get(view);
+        mine.due = true;
+        if (mine.busy) return;
+        mine.busy = true;
+        await null;               // those that come in one go are one
+        if (Date.now() - mine.at > LONGEST_MS) mine.pause = 0;
+        while (mine.due && all === reads && session === _sessionsEnded) {
+            mine.due = false;
+            try {
+                if (await (view.run ? view.run() : refresh(view)) === LATER) mine.due = true;
+            } catch (_) { /* the page stays as it is */ }
+            mine.at = Date.now();
+            mine.pause = Math.min(mine.pause * 2 || FIRST_MS, LONGEST_MS);
+            await new Promise((done) => { setTimeout(done, mine.pause); });
+        }
+        mine.busy = false;
+    }
+
+    function notice(target) {
+        follow(BELL);
+        viewsOf(target).forEach(follow);
+    }
+
+    function all() {
+        follow(BELL);
+        new Set([].concat(...Object.values(PAGES))).forEach(follow);
+    }
+
+    function bell(draw) {
+        redraw({ boxes: ['notif-list'], row: '.notif-item', id: data('id') }, equal, draw);
+        if (laneShows()) redraw(LANE, equal, () => renderWaitingLane(state.dashboardShared));
+    }
+
+    // ---- the number on the menu's Users ------------------------------------------------------------------------
+
+    function requests(kind, shown, mine) {
+        drawn[kind] = shown;
+        waits[kind] = mine;
+        const n = (waits.changes || 0) + (waits.administrators || 0);
+        if (window.Live) window.Live.setCount('users', n,
+            n + (n === 1 ? ' request waits' : ' requests wait') + ' for your approval');
+    }
+
+    function signedIn() { [CHANGES, ADMINISTRATORS].forEach(follow); }
+
+    // The requests are drawn for an administrator on any page, so the page a sign-out leaves holds them too.
+    function reset() {
+        renderCredentialRequests([]);
+        renderSsoAdminRequests({});
+        [drawn, waits].forEach((kept) => Object.keys(kept).forEach((k) => { delete kept[k]; }));
+    }
+
+    window.Follow = { notice, signedIn, all, bell, redraw, requests, reset, LATER };
+})();

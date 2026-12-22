@@ -551,8 +551,9 @@
         return b;
     }
 
-    function personRow(name, detail, buttons) {
+    function personRow(id, name, detail, buttons) {
         const item = el('li', 'contact-row');
+        item.setAttribute('data-id', id);
         const who = el('div', 'contact-who');
         who.appendChild(el('span', 'contact-name', name));
         if (detail) who.appendChild(el('span', 'contact-detail text-secondary text-sm', detail));
@@ -580,23 +581,47 @@
     }
 
     // The page as opened: `holder` the lists are drawn into, `status` its line, `drawing` how many times it was drawn
-    // (an answer for an earlier drawing of the same page draws nothing over a later one), `busy` while an answer to
-    // Send is awaited, and after Accept, Decline, Withdraw or Remove until the lists are drawn again (a second press
-    // then does nothing).
-    function drawContactLists(page) {
-        page.drawing += 1;
-        return drawLists(page, page.drawing);
+    // (an answer for an earlier drawing of the same page draws nothing over a later one), `drawn` the answers it was
+    // drawn from (null while they are awaited), `busy` while an answer to Send is awaited, and after Accept, Decline,
+    // Withdraw or Remove until the lists are drawn again (a second press then does nothing).
+    let contactsPage = null;
+
+    function readContactLists() {
+        return Promise.all([request('/contacts'), request('/contacts/requests')]);
     }
 
-    async function drawLists(page, drawing) {
-        let lists = null;
-        let requests = null;
-        try {
-            const answers = await Promise.all([request('/contacts'), request('/contacts/requests')]);
-            lists = answers[0];
-            requests = answers[1];
-        } catch (_) { lists = null; }
+    async function drawContactLists(page) {
+        page.drawing += 1;
+        const drawing = page.drawing;
+        page.drawn = null;
+        let answers = [];
+        try { answers = await readContactLists(); } catch (_) { answers = []; }
         if (page.asked !== turn || drawing !== page.drawing) return;
+        drawLists(page, answers);
+    }
+
+    // A notice about this person's contacts came (static/js/follow.js): the pickers read them again, and so does the
+    // page when it is open. It is drawn again only when something changed, and says nothing of a read that failed.
+    async function followContacts() {
+        contactsRead = null;
+        const page = contactsPage;
+        const box = document.getElementById('contacts-modal');
+        if (!page || page.asked !== turn || !box || !box.classList.contains('active')) return undefined;
+        const drawing = page.drawing;
+        if (page.busy || !page.drawn) return window.Follow.LATER;
+        const answers = await readContactLists();
+        if (page.asked !== turn || page !== contactsPage) return undefined;
+        if (page.busy || drawing !== page.drawing) return window.Follow.LATER;      // something was done meanwhile
+        if (JSON.stringify(answers) === page.drawn) return undefined;
+        const view = { boxes: [page.holder], row: '.contact-row', id: (el) => el.dataset.id };
+        window.Follow.redraw(view, (id, was, now) => was.isEqualNode(now), () => drawLists(page, answers));
+        return undefined;
+    }
+
+    function drawLists(page, answers) {
+        const lists = answers[0];
+        const requests = answers[1];
+        page.drawn = JSON.stringify(answers);
         if (!lists || !requests) {
             page.holder.replaceChildren(el('p', 'text-secondary', 'Your contacts could not be loaded. Try again in a '
                 + 'moment.'));
@@ -628,7 +653,7 @@
         const contacts = Array.isArray(lists.contacts) ? lists.contacts : [];
         page.holder.replaceChildren(
             listSection('incoming', 'Asking to add you', 'Nobody is asking to add you.',
-                incoming.reduce((rows, r) => rows.concat([personRow(r.from.username,
+                incoming.reduce((rows, r) => rows.concat([personRow(r.id, r.from.username,
                     'asked ' + shortDate(r.created_at), [
                     actionButton('Accept', 'btn-primary', 'Accept ' + r.from.username + ' as a contact',
                         () => act('/contacts/requests/' + encodeURIComponent(r.id) + '/accept', 'POST',
@@ -638,12 +663,14 @@
                             'Declined. ' + r.from.username + ' is not told.')),
                 ])]), [])),
             listSection('outgoing', 'Waiting for an answer', 'You are not waiting for anyone to answer.',
-                outgoing.reduce((rows, r) => rows.concat([personRow(r.to.username, 'asked ' + shortDate(r.created_at), [
-                    actionButton('Withdraw', 'btn-secondary', 'Withdraw your request to ' + r.to.username,
-                        () => act('/contacts/requests/' + encodeURIComponent(r.id), 'DELETE', 'Request withdrawn.')),
-                ])]), [])),
+                outgoing.reduce((rows, r) => rows.concat([personRow(r.id, r.to.username,
+                    'asked ' + shortDate(r.created_at), [
+                        actionButton('Withdraw', 'btn-secondary', 'Withdraw your request to ' + r.to.username,
+                            () => act('/contacts/requests/' + encodeURIComponent(r.id), 'DELETE',
+                                'Request withdrawn.')),
+                    ])]), [])),
             listSection('contacts', 'Your contacts', 'You have no contacts yet.',
-                contacts.reduce((rows, c) => rows.concat([personRow(c.username,
+                contacts.reduce((rows, c) => rows.concat([personRow(c.id, c.username,
                     c.since ? 'since ' + shortDate(c.since) : '', [
                         actionButton('Remove', 'btn-secondary', 'Remove ' + c.username + ' from your contacts',
                             async () => {
@@ -685,7 +712,7 @@
         const holder = el('div', 'contact-lists');
         holder.appendChild(el('p', 'text-secondary', 'Loading…'));
         const page = {
-            asked: turn, holder, line, drawing: 0, busy: false,
+            asked: turn, holder, line, drawing: 0, drawn: null, busy: false,
             // The line is emptied first, so the same words said again are read out again.
             say(text, failed) {
                 line.textContent = '';
@@ -721,6 +748,7 @@
         });
         box.body.replaceChildren(intro, row, line, holder);
         box.modal.classList.add('active');
+        contactsPage = page;
         await drawContactLists(page);
     }
 
@@ -811,7 +839,7 @@
     }
 
     window.AccountPages = { sessionKnown, openMyPlan, planRows, bytes, openPrivacy, privacyView, privacyChanges,
-        findableOf, openContacts, pickable, contactsOnly, oneByOne, discoveryPolicy };
+        findableOf, openContacts, followContacts, pickable, contactsOnly, oneByOne, discoveryPolicy };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();

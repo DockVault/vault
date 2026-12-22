@@ -26425,9 +26425,13 @@ async def grant_vault_permission(
                              {"user_id": str(permission.user_id), "username": user.username,
                               "level": permission.level, "already_member": bool(_already_member)})
 
-        # Optionally email a genuinely-new member that they were added to a vault (opt-in). Best-effort;
-        # the default template uses {{vault.name}}/{{vault.url}}, so no action_context is required.
+        # A genuinely-new member is told in the bell, with a way into the vault but not its name, and optionally by
+        # email (opt-in; the default template uses {{vault.name}}/{{vault.url}}, so no action_context is required).
+        # Best-effort, both.
         if not _already_member:
+            if user.id != current_user.id:
+                _notify_users([user.id], "vault_access_received",
+                              title=f"{current_user.username} gave you access to a vault", target=f"#vault/{vault_id}")
             _fire_action_email(db, "vault_member_added", email=user.email, username=user.username)
 
         # The answer names nobody: the caller sent the id, and granting an id is not finding its account (the member

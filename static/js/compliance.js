@@ -463,7 +463,7 @@
         admin: false, me: null, live: false, shownActivity: false,
         tab: 'cases', filter: 'all', screen: 'list',
         cases: null, accessEnabled: true, holds: null, grants: null, grantInfo: null,
-        caseId: null, seq: 0,
+        caseId: null, seq: 0, drawn: null,
     };
     // Receipts of password vaults unlocked in a case: case id -> vault id -> {receipt, expires}. In memory only, for
     // this page; sent back in X-Case-Unlock by the workspace and by the Activity page with that case selected.
@@ -822,15 +822,42 @@
         window.Live.setCount('compliance', n, plural(n, 'step waits', 'steps wait') + ' for your approval');
     }
 
-    async function refreshCount() {
+    // `read`: how a list is asked for (followCompliance asks once for what it needs twice).
+    async function refreshCount(read = cmp) {
         let n = 0;
         try {
-            const [cases, grants] = await Promise.all([cmp('/compliance/cases'), cmp('/compliance/auditors')]);
+            const [cases, grants] = await Promise.all([read('/compliance/cases'), read('/compliance/auditors')]);
             n += ((cases && cases.cases) || []).filter((c) => c.you_may_approve).length;
             n += ((grants && grants.grants) || []).filter((g) => g.status === 'proposed' && g.you_may_approve).length;
-        } catch (_) { /* the count is a hint */ }
+        } catch (_) { return; }        // the number of the last answer stays
         setCount(n);
     }
+
+    // A notice about cases, holds or the auditor right came (static/js/follow.js): the number for administrators, and
+    // the list the page shows, which is drawn again when it changed. An open case is left as it is.
+    async function followCompliance() {
+        const asked = {};
+        const read = (path) => asked[path] || (asked[path] = cmp(path));
+        const tab = LISTS[CP.tab];
+        const page = document.getElementById('compliance-section');
+        const body = document.getElementById('cmp-body');
+        const listed = !!page && page.classList.contains('active') && !!body;        // not while a case is open
+        const seq = CP.seq;
+        const shown = CP.drawn;
+        await Promise.all([
+            CP.admin && signedInUser() ? refreshCount(read) : null,
+            listed && shown !== null ? tab.read(read).then((data) => {
+                if (seq !== CP.seq || JSON.stringify(data) === shown) return;
+                const view = { boxes: [body], row: tab.row, id: (el) => el.dataset.caseId || el.dataset.grantId };
+                window.Follow.redraw(view, () => false, () => drawList(tab, body, data));
+            }) : null,
+        ]);
+        // Its first read is under way, and may have begun before the notice: asked again a little later. (A list opened
+        // since then was read after it.)
+        return listed && shown === null ? window.Follow.LATER : undefined;
+    }
+
+    window.followCompliance = followCompliance;
 
     // ---- the page ------------------------------------------------------------------------------------------------
 
@@ -879,10 +906,7 @@
         const body = el('div', 'cmp-body');
         body.id = 'cmp-body';
         r.replaceChildren(head, tabs, body);
-        if (CP.tab === 'cases') renderCasesTab(body);
-        else if (CP.tab === 'holds') renderHoldsTab(body);
-        else if (CP.tab === 'auditors') renderAuditorsTab(body);
-        else renderMyRight(body);
+        openList(LISTS[CP.tab], body);
     }
 
     function offNotice(enabled) {
@@ -904,15 +928,40 @@
         return true;
     }
 
-    async function renderCasesTab(body) {
+    // The tabs of the page: what each is read from (`read`, given how to ask), a row of it, and how it is drawn.
+    const LISTS = {
+        cases: { loading: 'Loading cases…', row: '.cmp-case-row', read: (ask) => ask('/compliance/cases'),
+            draw: (body, data) => {
+                CP.cases = data.cases || [];
+                CP.accessEnabled = data.access_enabled;
+                drawCases(body);
+            } },
+        holds: { loading: 'Loading legal holds…', row: '.cmp-hold', read: (ask) => ask('/compliance/holds'),
+            draw: drawHolds },
+        auditors: { loading: 'Loading auditors…', row: '.cmp-grant-row', draw: drawAuditors,
+            // With the cases this administrator may see, for how many each auditor has open.
+            read: (ask) => Promise.all([ask('/compliance/auditors'),
+                ask('/compliance/cases').then((out) => out.cases || []).catch(() => [])]) },
+        me: { loading: 'Loading your auditor right…', row: '.cmp-my-right', read: (ask) => ask('/compliance/me'),
+            draw: drawMyRight },
+    };
+
+    async function openList(tab, body) {
         const seq = ++CP.seq;
-        body.replaceChildren(el('p', 'text-secondary', 'Loading cases…'));
+        CP.drawn = null;
+        body.replaceChildren(el('p', 'text-secondary', tab.loading));
         let data;
-        try { data = await cmp('/compliance/cases'); } catch (e) { if (seq === CP.seq) fail(e, body); return; }
-        if (seq !== CP.seq) return;
-        CP.cases = data.cases || [];
-        CP.accessEnabled = data.access_enabled;
-        drawCases(body);
+        try { data = await tab.read(cmp); } catch (e) {
+            if (seq === CP.seq) { CP.drawn = ''; fail(e, body); }
+            return;
+        }
+        if (seq === CP.seq) drawList(tab, body, data);
+    }
+
+    // CP.drawn is what the tab on the page was drawn from: null while it is awaited, '' when it did not come.
+    function drawList(tab, body, data) {
+        CP.drawn = JSON.stringify(data);
+        tab.draw(body, data);
     }
 
     function drawCases(body) {
@@ -1561,12 +1610,7 @@
         return card;
     }
 
-    async function renderHoldsTab(body) {
-        const seq = ++CP.seq;
-        body.replaceChildren(el('p', 'text-secondary', 'Loading legal holds…'));
-        let data;
-        try { data = await cmp('/compliance/holds'); } catch (e) { if (seq === CP.seq) fail(e, body); return; }
-        if (seq !== CP.seq) return;
+    function drawHolds(body, data) {
         CP.holds = data;
         const out = [];
         const off = offNotice(data.access_enabled);
@@ -1576,7 +1620,7 @@
         bar.appendChild(button('Place a hold', 'btn-primary cmp-place-hold', () => openPlaceHold(data)));
         out.push(bar);
         if (!(data.cases || []).length) out.push(el('p', 'text-secondary cmp-empty', 'No legal holds.'));
-        (data.cases || []).forEach((h) => out.push(holdCard(h, () => renderHoldsTab(body))));
+        (data.cases || []).forEach((h) => out.push(holdCard(h, () => openList(LISTS.holds, body))));
         body.replaceChildren(...out);
     }
 
@@ -1630,15 +1674,7 @@
 
     // ---- the auditor right -------------------------------------------------------------------------------------------
 
-    async function renderAuditorsTab(body) {
-        const seq = ++CP.seq;
-        body.replaceChildren(el('p', 'text-secondary', 'Loading auditors…'));
-        let data, cases = [];
-        try {
-            [data, cases] = await Promise.all([cmp('/compliance/auditors'),
-                cmp('/compliance/cases').then((out) => out.cases || []).catch(() => [])]);
-        } catch (e) { if (seq === CP.seq) fail(e, body); return; }
-        if (seq !== CP.seq) return;
+    function drawAuditors(body, [data, cases]) {
         CP.grants = data.grants || [];
         // The open cases of each auditor (by username), from the cases this administrator may see.
         const open = {};
@@ -1677,7 +1713,7 @@
                             if (reason === null) return;
                             await cmp('/users/' + g.user_id + '/auditor', { method: 'DELETE', json: { reason: reason || null } });
                             ok('Done.');
-                            renderAuditorsTab(body);
+                            openList(LISTS.auditors, body);
                         } catch (e) { fail(e); }
                     }));
                 }
@@ -1769,9 +1805,7 @@
         s.foot.appendChild(button('Close', 'btn-secondary', s.close));
     }
 
-    async function renderMyRight(body) {
-        let me;
-        try { me = await cmp('/compliance/me'); } catch (e) { fail(e, body); return; }
+    function drawMyRight(body, me) {
         const g = me && me.grant;
         CP.me = g || null;
         if (!g) { body.replaceChildren(el('p', 'text-secondary', 'You do not hold the auditor right.')); return; }

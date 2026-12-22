@@ -354,15 +354,7 @@ CATCH_UP_HARNESS = r"""
 const calls = [];
 global.CustomEvent = class { constructor(type) { this.type = type; } };
 global.window = { dispatchEvent(e) { calls.push(e.type); return true; } };
-let notesOpen = false;
-global.document = {
-    getElementById(id) {
-        return id === 'notes-section' ? { classList: { contains: (c) => c === 'active' && notesOpen } } : null;
-    },
-};
-function refreshNotifUnread() { calls.push('bell'); }
-function loadNotes() { calls.push('notes'); }
-function refreshUsersAfterApprovalNotice() { calls.push('users'); }
+const Follow = { all() { calls.push('the bell and the page that shows'); } };
 let currentUser = null;
 let isScopedTemp = false;
 let sessionAccess = null;
@@ -373,9 +365,7 @@ const out = {};
 appSocketCatchUp(); out.signed_out = calls.splice(0);
 currentUser = { id: 'u1' };
 appSocketCatchUp(); out.signed_in = calls.splice(0);
-notesOpen = true;
-appSocketCatchUp(); out.on_notes = calls.splice(0);
-notesOpen = false; isScopedTemp = true;
+isScopedTemp = true;
 appSocketCatchUp(); out.scoped = calls.splice(0);
 isScopedTemp = false; sessionAccess = { is_temp_session: true };
 appSocketCatchUp(); out.legacy_temporary = calls.splice(0);
@@ -514,9 +504,9 @@ def test_a_catch_up_fetches_again_what_lost_notification_frames_would_have_refre
     banners = ["dockvault:recording-levels", "dockvault:compliance-access", "dockvault:auditor-right"]
     # Signed out: nothing.
     assert out["signed_out"] == [], out
-    # The bell, the Users page (it reads again only when open), the banners, and the Activity page's own read.
-    assert out["signed_in"] == ["bell", "users"] + banners + ["dockvault:catch-up"], out
-    assert out["on_notes"] == ["bell", "notes", "users"] + banners + ["dockvault:catch-up"], out
+    # The bell and the page that shows (tests/test_page_follows_its_notice.py), the banners, and the Activity page's
+    # own read.
+    assert out["signed_in"] == ["the bell and the page that shows"] + banners + ["dockvault:catch-up"], out
     # A temporary credential's session refreshes nothing, as with the notification frames it is never sent.
     assert out["scoped"] == [], out
     assert out["legacy_temporary"] == [], "a temporary credential without a scope is sent nothing to catch up either"

@@ -419,6 +419,8 @@ async function loadSessionAccess() {
         // session only.
         if (window.AccountPages) AccountPages.sessionKnown(sessionAccess);
         if (window.ProfilePhoto) ProfilePhoto.sessionKnown(sessionAccess);
+        // An administrator's number of requests to decide, on the menu's Users (static/js/follow.js).
+        if (window.Follow) Follow.signedIn();
     }
     // Now that the credential's caps are known, re-gate the action buttons (the
     // earlier pass in updateUIForPermissions ran before this fetch resolved).
@@ -4787,6 +4789,7 @@ function logout(how, reason) {
     if (window.DashboardActions && typeof DashboardActions.reset === 'function') {
         try { DashboardActions.reset(); } catch (_) {}
     }
+    if (window.Follow) { try { Follow.reset(); } catch (_) {} }    // the requests that waited for this administrator
     // Upload-link and public-link URLs are bearer credentials. The ones minted in this session are
     // held in memory for the drop-vault card's Copy button and sit in the result field of three
     // dialogs, and the server cannot produce them again — so the next person on this tab must not
@@ -5116,6 +5119,7 @@ function _laneVaultRow(v) {
 function _laneNotifRow(n) {
     const row = _el('button', 'dashboard-lane-item' + (n.is_read ? '' : ' unread'));
     row.type = 'button';
+    row.dataset.laneId = 'notice ' + n.id;
     const icon = _el('span', 'dashboard-lane-icon');
     icon.appendChild(_svgIcon('bell', 'icon-sm'));
     row.appendChild(icon);
@@ -5131,6 +5135,7 @@ function _laneNotifRow(n) {
 function _laneSharedRow(s) {
     const row = _el('button', 'dashboard-lane-item');
     row.type = 'button';
+    row.dataset.laneId = 'share ' + s.share_id;
     const icon = _el('span', 'dashboard-lane-icon');
     icon.appendChild(_svgIcon(s.target_type === 'file' ? 'file' : (s.target_type === 'folder' ? 'folder' : 'vault'), 'icon-sm'));
     row.appendChild(icon);
@@ -6014,7 +6019,7 @@ function _sharedByMeCard(sh) {
     }
     let recipWrap = null;
     if ((sh.claim_count || 0) > 0) {
-        recipWrap = _el('div'); recipWrap.style.display = 'none';
+        recipWrap = _el('div', 'share-recipients'); recipWrap.style.display = 'none';
         const recipBtn = _el('button', 'btn btn-secondary btn-sm', 'Recipients (' + sh.claim_count + ')'); recipBtn.type = 'button';
         recipBtn.addEventListener('click', () => {
             if (recipWrap.style.display === 'none') { recipWrap.style.display = ''; loadShareClaims(sh.id, recipWrap); }
@@ -7799,6 +7804,10 @@ function credStatus(cred) {
 
 let tempCredsLimit = 50; // how many temp-cred rows to render before "Show more"
 
+function tempCredsNewestFirst(creds) {
+    return (creds || []).sort((a, b) => parseServerTime(b.created_at) - parseServerTime(a.created_at));
+}
+
 async function loadTempCreds() {
     const container = document.getElementById('active-temp-creds');
     if (!container) return;
@@ -7809,8 +7818,7 @@ async function loadTempCreds() {
         const creds = await apiRequest('/temp-creds/list');
         Object.values(tempCredTimers).forEach(timer => clearInterval(timer));
         tempCredTimers = {};
-        tempCredsAll = creds || [];
-        tempCredsAll.sort((a, b) => parseServerTime(b.created_at) - parseServerTime(a.created_at));
+        tempCredsAll = tempCredsNewestFirst(creds);
         tempCredsLimit = 50;
         renderTempCreds();
     } catch (error) {
@@ -8623,18 +8631,6 @@ function showHeldChange(r) {
     loadCredentialRequests();
 }
 
-// A change waiting for approval was asked for, approved, denied, withdrawn or expired (the notices of
-// those point at the Users page): an open Users page shows it at once, rather than a Withdraw that
-// then fails or a request nobody sees until a reload. The whole list is read again, so each account's
-// note is current too, unless someone is typing in it (an SSH key, a search): then only the block.
-function refreshUsersAfterApprovalNotice() {
-    const section = document.getElementById('users-section');
-    if (!section || !section.classList.contains('active')) return;
-    const a = document.activeElement;
-    const typing = a && section.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
-    if (typing) loadCredentialRequests(); else loadUsers();
-}
-
 async function loadCredentialRequests() {
     const block = document.getElementById('credential-requests-block');
     const list = document.getElementById('credential-requests-list');
@@ -8654,6 +8650,7 @@ async function loadCredentialRequests() {
 function renderCredentialRequests(requests) {
     const block = document.getElementById('credential-requests-block');
     const list = document.getElementById('credential-requests-list');
+    if (window.Follow) Follow.requests('changes', requests, requests.filter(req => req.can_approve).length);
     list.replaceChildren();
     if (!requests.length) {
         block.style.display = 'none';
@@ -8770,6 +8767,7 @@ function renderSsoAdminRequests(data) {
     if (!block || !list) return;
     const held = Array.isArray(data && data.held) ? data.held : [];
     const decided = Array.isArray(data && data.decided) ? data.decided : [];
+    if (window.Follow) Follow.requests('administrators', data, held.filter(req => req.you_may_decide).length);
     list.replaceChildren();
     if (decidedList) decidedList.replaceChildren();
     if (!held.length && !decided.length) {
@@ -11595,17 +11593,11 @@ function handleSocketFrame(data) {
         return;
     }
 
-    // A notification was written for me: refresh the bell (and an open Notes list) without a reload.
-    // It carries no content; the lists are re-fetched through their own authenticated calls.
+    // A notification was written for me: the bell and the page it is about, when that shows, follow it without a
+    // reload (static/js/follow.js). It carries no content: they are read again through their own authenticated calls.
     if (ev.type === 'notification') {
         if (currentUser && String(ev.owner_user_id) === String(currentUser.id) && !isScopedTemp) {
-            try { refreshNotifUnread(); } catch (_) {}
-            if (ev.target === '#notes' && typeof loadNotes === 'function') {
-                try { loadNotes(); } catch (_) {}
-            }
-            if (ev.target === '#users') {
-                try { refreshUsersAfterApprovalNotice(); } catch (_) {}
-            }
+            Follow.notice(ev.target);
             // Someone invited me to a group chat: the Chats page reads its invitations again (static/js/chat.js).
             if (ev.notification_type === 'chat_invitation') {
                 try { window.dispatchEvent(new CustomEvent('dockvault:chat-invitation')); } catch (_) {}
@@ -11666,19 +11658,14 @@ function ensureAppSocket() {
 }
 
 // What a catch-up frame fetches again (appSocketCatchUpSoon): what a lost notification frame would have
-// refreshed. The bell; the Notes list and the Users page when open; the notice banners, which check again;
+// refreshed. The bell and the page that shows (static/js/follow.js); the notice banners, which check again;
 // and the Activity page, which reads what it missed (static/js/activity.js, on "dockvault:catch-up").
 // A temporary credential's session, scoped or not, is sent no notification frame and no catch-up, and refreshes
 // nothing here, after a catch-up frame or a socket that opened again alike.
 function appSocketCatchUp() {
     if (!currentUser || isScopedTemp) return;
     if (typeof sessionAccess !== 'undefined' && sessionAccess && sessionAccess.is_temp_session) return;
-    try { refreshNotifUnread(); } catch (_) {}
-    const notes = document.getElementById('notes-section');
-    if (notes && notes.classList.contains('active') && typeof loadNotes === 'function') {
-        try { loadNotes(); } catch (_) {}
-    }
-    try { refreshUsersAfterApprovalNotice(); } catch (_) {}
+    Follow.all();
     ['dockvault:recording-levels', 'dockvault:compliance-access', 'dockvault:auditor-right',
         'dockvault:catch-up'].forEach((name) => {
         try { window.dispatchEvent(new CustomEvent(name)); } catch (_) { /* a listener's fault is not ours */ }
@@ -11853,7 +11840,7 @@ async function refreshNotifUnread() {
 // Something given to me, and an approval that waits for me, come with the sound; every other notice without it.
 // ``true``, or the one title of its kind that is such an approval.
 const _NOTIF_SOUNDS = {
-    share_received: true, note_received: true, vault_access_granted: true, room_role: true, contact_request: true,
+    share_received: true, note_received: true, vault_access_received: true, room_role: true, contact_request: true,
     chat_invitation: true,
     credential_change_approval_needed: true, sso_admin_request: 'An administrator request is waiting',
     compliance_case: 'A case waits for approval',
@@ -11898,10 +11885,8 @@ function renderNotifications() {
     const list = document.getElementById('notif-list');
     const empty = document.getElementById('notif-empty');
     if (!list) return;
-    list.replaceChildren();
-    if (!notifItems.length) { if (empty) empty.style.display = ''; return; }
-    if (empty) empty.style.display = 'none';
-    notifItems.forEach(n => list.appendChild(buildNotifRow(n)));
+    if (empty) empty.style.display = notifItems.length ? 'none' : '';
+    Follow.bell(() => list.replaceChildren(...notifItems.map(buildNotifRow)));
 }
 
 function buildNotifRow(n) {
@@ -26216,6 +26201,7 @@ function setupNotesSearch() {
 function _noteCard(n, received) {
     const source = received ? 'received' : 'mine';
     const card = _el('div', 'card note-card');
+    card.dataset.noteId = n.id;
     // The whole tile opens the note. Ignore clicks that land on an inner control (the action
     // buttons / star / eye) so those keep their own behaviour.
     card.addEventListener('click', (e) => {
@@ -27619,6 +27605,7 @@ function _rcExpiryText(r) { return r.expires_at ? (typeof _fmtLinkExpiry === 'fu
 
 function renderMyReceivers(receivers) {
     const host = _rcEl('receivers-list'); if (!host) return;
+    state.myReceivers = receivers;
     if (!receivers.length) { host.replaceChildren(_el('p', 'text-tertiary text-sm', "You haven't created any upload links yet.")); return; }
     const table = _el('table', 'data-table');
     const thead = _el('thead'); const hr = _el('tr');
@@ -27627,6 +27614,7 @@ function renderMyReceivers(receivers) {
     const tb = _el('tbody');
     receivers.forEach(r => {
         const tr = _el('tr');
+        tr.setAttribute('data-receiver-id', r.id);
         tr.appendChild(_el('td', '', r.label || '—'));
         const typeTd = _el('td', 'nl-tag-cell');
         const hex = (typeof noteLinkColorHex === 'function') ? noteLinkColorHex(r.tag_border_color) : '';

@@ -5,7 +5,7 @@
 //
 // Every element the script asks for by id exists: an <input> is made the first time (no style, no layout), so a form
 // is filled and read back as in the browser. A <select> made this way takes any value. `options.scripts` names more of
-// the page's scripts to load after app.js, `options.missing` ids the page does not have.
+// the page's scripts to load after app.js, `options.missing` ids that are not made so.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -14,6 +14,11 @@ const dom = require('./mini_dom.js');
 function load(options) {
     const { document } = dom.install();
     document.readyState = 'loading';                       // the page's own start does not run
+    // An element taken out of the document has lost the focus, as in a browser.
+    let focused = null;
+    Object.defineProperty(document, 'activeElement', {
+        get: () => (focused && focused.isConnected ? focused : document.body), set: (el) => { focused = el; },
+    });
     const quiet = () => {};
     const store = {};
     const define = (name, value) => Object.defineProperty(global, name, { value, configurable: true, writable: true });
@@ -38,9 +43,8 @@ function load(options) {
     const byId = document.getElementById.bind(document);
     const missing = new Set((options && options.missing) || []);
     document.getElementById = (id) => {
-        if (missing.has(id)) return null;
         const there = byId(id) || made[id];
-        if (there) return there;
+        if (there || missing.has(id)) return there || null;
         const el = document.createElement('input');
         el.id = id;
         el.value = '';
