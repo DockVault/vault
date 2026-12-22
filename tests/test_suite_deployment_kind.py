@@ -905,6 +905,19 @@ def test_a_listed_file_or_test_skips_with_the_setting_named_and_nothing_else_doe
     assert personal_skip_reason(_Item("tests\\test_a.py::test_x")) == "ADMIN_SURFACE=on_demand: a"
 
 
+def test_a_listed_test_skips_before_anything_is_set_up_for_its_file(kind, monkeypatch):
+    monkeypatch.setattr(conftest, "PERSONAL_SKIPS", {"tests/test_a.py": "ADMIN_SURFACE=on_demand: a"})
+    monkeypatch.setattr(conftest, "_RUNNING", {})
+    kind(PERSONAL)
+    with pytest.raises(pytest.skip.Exception, match="ADMIN_SURFACE=on_demand: a"):
+        conftest.pytest_runtest_setup(_Item("tests/test_a.py::test_x"))
+    assert conftest._RUNNING == {"file": "tests/test_a.py", "test": "tests/test_a.py::test_x"}
+    conftest.pytest_runtest_setup(_Item("tests/test_b.py::test_x"))
+    conftest.pytest_runtest_setup(_Item("tests/test_a.py::test_x", "unit"))      # asks no stack for anything
+    kind(DEFAULT)
+    conftest.pytest_runtest_setup(_Item("tests/test_a.py::test_x"))
+
+
 def test_every_listed_reason_names_the_setting_and_every_entry_names_a_test_that_exists():
     import os
     tests = os.path.dirname(os.path.abspath(__file__))

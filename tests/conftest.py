@@ -3596,9 +3596,6 @@ def _require_running_container(request):
     if _uses_the_stack_under_test(request.node):
         _stack_was_healthy = True
     if deployment_kind() == PERSONAL:
-        why = personal_skip_reason(request.node)
-        if why:
-            pytest.skip(why)
         place_the_browser(request.node, request.addfinalizer)
         if _listed(SETTINGS_PUT_BACK, request.node):
             put_back_settings(request.node, request.getfixturevalue("admin"), request.addfinalizer)
@@ -3648,9 +3645,15 @@ def pytest_runtest_makereport(item, call):
 
 
 def pytest_runtest_setup(item):
-    """Note the test file and the test that run, before its fixtures are set up (make_contacts)."""
+    """Note the test file and the test that run, before its fixtures are set up (make_contacts). A test that has
+    nothing to test on a personal deployment (PERSONAL_SKIPS) skips here, before what its file sets up for all of its
+    tests: a room, say, which cannot be made there."""
     _RUNNING["file"] = item.nodeid.split("::", 1)[0]
     _RUNNING["test"] = item.nodeid
+    if item.get_closest_marker("unit") is None and deployment_kind() == PERSONAL:
+        why = personal_skip_reason(item)
+        if why:
+            pytest.skip(why)
 
 
 @pytest.hookimpl(wrapper=True)
