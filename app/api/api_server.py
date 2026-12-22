@@ -23826,6 +23826,7 @@ class PrivacyUpdate(BaseModel):
     # Only the fields sent change; null (or "default") puts the deployment's default back.
     findable_by: Optional[str] = None
     reachable_by: Optional[str] = None
+    group_addable_by: Optional[str] = None
 
 
 class ContactRequestCreate(BaseModel):
@@ -23887,7 +23888,10 @@ async def account_privacy(
     administrator placed them in, and what is shared with that department, or a vault it is given, reaches them as
     it reaches every member. Someone who already shares a vault with them keeps what that vault lets them do (their
     level changed, their pending key, the vault's next key). ``chat_finds_you``: who may find and message them in the
-    chat whatever they chose (``everyone``, ``department``), or null where their choices count there too."""
+    chat whatever they chose (``everyone``, ``department``), or null where their choices count there too.
+    ``group_addable_by``: who, of those who may message the person, adds them to a group chat without asking them
+    first (``anyone``, ``contacts``, ``nobody``; app/core/group_invites.py); ``group_chats``: whether the deployment
+    has group chats at all."""
     _privacy_refusal(current_user)
     return _privacy_answer(db, current_user)
 
@@ -23899,7 +23903,8 @@ async def update_account_privacy(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Set the current account's own ``findable_by`` and ``reachable_by`` (a field left out keeps its value; null
+    """Set the current account's own ``findable_by``, ``reachable_by`` and ``group_addable_by`` (a field left out keeps
+    its value; null
     or "default" puts the deployment's default back). Any of the choices may be saved: the deployment's policy
     stays their ceiling, and a choice above it waits for the policy to allow it. Recorded as ``privacy_changed``.
     ``reachable_by`` contacts does not take the person out of a department an administrator placed them in: what is
@@ -23910,7 +23915,7 @@ async def update_account_privacy(
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
     changes = {}
-    for column in (contacts.FINDABLE_COLUMN, contacts.REACHABLE_COLUMN):
+    for column in contacts.PERSON_CHOICES:
         if column not in payload.model_fields_set:
             continue
         try:
@@ -23925,6 +23930,8 @@ async def update_account_privacy(
         user.findable_by = changes["findable_by"]["new"]
     if "reachable_by" in changes:
         user.reachable_by = changes["reachable_by"]["new"]
+    if "group_addable_by" in changes:
+        user.group_addable_by = changes["group_addable_by"]["new"]
     if changes:
         db.commit()
         try:
@@ -23939,9 +23946,16 @@ async def update_account_privacy(
 
 def _privacy_answer(db, user) -> dict:
     """GET /account/privacy's answer: the person's choices under the policy, and what the chat makes of them."""
-    from app.core import chat as chat_core
+    from app.core import chat as chat_core, chat_settings, group_invites
     answer = contacts.privacy_answer(user, contacts.policy(db))
     answer["chat_finds_you"] = chat_core.who_finds(db, user)
+    column, own = group_invites.COLUMN, getattr(user, group_invites.COLUMN, None)
+    answer[column] = own
+    answer["default"][column] = group_invites.default()
+    answer["in_force"][column] = group_invites.in_force(own)
+    answer["choices"][column] = list(group_invites.ADDABLE)
+    answer["group_chats"] = bool(chat_settings.value(chat_settings.ENABLED)
+                                 and chat_settings.value(chat_settings.GROUPS))
     return answer
 
 
@@ -33873,6 +33887,9 @@ END $$;""",
             "CREATE INDEX IF NOT EXISTS ix_users_admin_run_id ON users (admin_run_id) WHERE admin_run_id IS NOT NULL",
             # Whether others in the chat see when the person is online (NULL: yes; app/core/chat_presence.py).
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS chat_show_online BOOLEAN",
+            # Who may add the person to a group chat without asking first (NULL: the deployment's default;
+            # app/core/group_invites.py). Nullable, so an earlier release writes its rows without naming it.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS group_addable_by VARCHAR(16)",
             # A secure room's channels are chats of the room (app/core/rooms.py); a database made by an earlier build
             # of the chat has the table without these. Nullable: NULL is a chat of the Chats page.
             # Secure rooms (app/core/rooms.py): an account a room's invitation made, and a room's second-factor rule.

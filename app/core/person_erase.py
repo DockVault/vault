@@ -710,7 +710,7 @@ COVERAGE: Dict[str, str] = {
     # the attachment rows they hold and the record of who sent them each file go with the account; a conversation
     # holds no name but a group's sealed title, and the sender's id on a received file is emptied.
     "chat_conversations": "a group's name, sealed at rest; no person's name. Deleted when its last member leaves",
-    "chat_members": DELETED, "chat_messages": DELETED, "chat_message_hides": DELETED,
+    "chat_group_invites": DELETED, "chat_members": DELETED, "chat_messages": DELETED, "chat_message_hides": DELETED,
     "chat_attachments": DELETED, "shared_items": DELETED, "chat_calls": DELETED,
     "chat_group_calls": "the id of who started it, cleared with the account; no name",
     "chat_group_call_participants": DELETED,

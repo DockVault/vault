@@ -275,6 +275,7 @@ def test_an_administrator_on_a_personal_deployment_messages_only_their_contacts_
         assert search.strangers_looked_up(db, root) is False
         assert chat_presence.partners(db, root) == []
     _befriend(w, w.root, w.ada)
+    _set(w, w.ada, group_addable_by="contacts")       # added without being asked first (test_group_invites.py)
     gid = _group(w, w.root, "Plans", [w.ada, w.bob])
     with _db(w) as db:
         assert {str(i) for i in chat.member_ids(db, gid)} == {str(w.root), str(w.ada)}

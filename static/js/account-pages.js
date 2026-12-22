@@ -299,6 +299,8 @@
             hidden: findable === FIND.NOBODY,
             reachable: reachable === FIND.CONTACTS ? FIND.CONTACTS : FIND.ANYONE,
             contactsOnly: privacy.share_with_contacts_only === true,
+            // Who adds them to a group chat without asking first; null where there are no group chats.
+            groups: privacy.group_chats === true ? chosen(privacy, 'group_addable_by') : null,
             defaults: privacy.default || {},
             // Who finds and messages them in the chat whatever they choose here (the chat's own setting), or null.
             chat: privacy.chat_finds_you === 'everyone' || privacy.chat_finds_you === 'department'
@@ -316,7 +318,7 @@
     // is sent as null, the default.
     function privacyChanges(privacy, wanted) {
         const body = {};
-        ['findable_by', 'reachable_by'].forEach((column) => {
+        ['findable_by', 'reachable_by', 'group_addable_by'].forEach((column) => {
             if (!(column in wanted) || wanted[column] === chosen(privacy, column)) return;
             const dflt = privacy.default ? privacy.default[column] : undefined;
             body[column] = wanted[column] === dflt ? null : wanted[column];
@@ -409,6 +411,24 @@
             'A department an administrator put you in still reaches you: what is shared with it reaches you too.'));
         out.push(reachSet);
 
+        const groupChoices = {};
+        if (view.groups) {
+            const groupSet = el('fieldset', 'privacy-group');
+            groupSet.appendChild(el('legend', null, 'Who can add you to a group chat'));
+            groupSet.appendChild(el('p', 'text-secondary text-sm',
+                'Everyone in a group sees who is in it. Whoever may message you but may not add you sends you an '
+                + 'invitation instead: you see the group\'s name and who asks, and join only if you accept.'));
+            [[FIND.ANYONE, 'Anyone who can message me'], [FIND.CONTACTS, 'Only my contacts'],
+                [FIND.NOBODY, 'Nobody: always ask me first']].forEach(([value, words]) => {
+                const c = choice('radio', 'privacy-groups', 'privacy-groups-' + value, words);
+                c.input.value = value;
+                c.input.checked = view.groups === value;
+                groupChoices[value] = c;
+                groupSet.appendChild(c.row);
+            });
+            out.push(groupSet);
+        }
+
         // The page stays as it is while it saves: Save keeps the focus (it is marked busy, never disabled, so a
         // keyboard stays where it was); what the server answers is what is kept.
         let current = privacy;
@@ -425,6 +445,8 @@
             if (busy) return;
             const wanted = { findable_by: findableOf(sw.input.checked, hide.input.checked) };
             if (reachAnyone) wanted.reachable_by = reachAnyone.input.checked ? FIND.ANYONE : FIND.CONTACTS;
+            const groups = Object.keys(groupChoices).find((value) => groupChoices[value].input.checked);
+            if (groups) wanted.group_addable_by = groups;
             const changes = privacyChanges(current, wanted);
             if (!changes) { say('Nothing to save: these are your choices already.'); return; }
             busy = true;
@@ -441,6 +463,9 @@
                     syncHidden();
                     if (reachAnyone) reachAnyone.input.checked = kept.reachable === FIND.ANYONE;
                     if (reachContacts) reachContacts.input.checked = kept.reachable === FIND.CONTACTS;
+                    Object.keys(groupChoices).forEach((value) => {
+                        groupChoices[value].input.checked = kept.groups === value;
+                    });
                 }
                 say('Saved.');
             } catch (e) {

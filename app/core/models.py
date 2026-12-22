@@ -311,6 +311,10 @@ class User(Base):
     admin_run_id = Column(String(32), nullable=True)
     # Whether others in the chat see when this person is online (app/core/chat_presence.py). NULL: yes.
     chat_show_online = Column(Boolean, nullable=True)
+    # Who may add this person to a group chat without asking them first (app/core/group_invites.py): anyone who may
+    # message them, contacts, or nobody. NULL: the deployment's default. Set by the person (PUT /account/privacy).
+    # Added to existing deployments by the lightweight migrations; a release that does not know it adds them as before.
+    group_addable_by = Column(String(16), nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -2118,6 +2122,25 @@ class ChatMember(Base):
     __table_args__ = (
         CheckConstraint("place IN ('owner', 'member')", name='ck_chat_member_place'),
         Index('idx_chat_member_user', 'user_id'),
+    )
+
+
+class ChatGroupInvite(Base):
+    """An invitation to a group chat waiting for its answer (app/core/group_invites.py): the person ``user_id`` may
+    join the group, and ``invited_by`` asked them. Deleted once it is accepted, declined or withdrawn, and with the
+    group or either account. A whole new table, created by create_all(), so it needs no lightweight-migration
+    entry; an earlier release does not read it."""
+    __tablename__ = 'chat_group_invites'
+
+    conversation_id = Column(UUID(as_uuid=True), ForeignKey('chat_conversations.id', ondelete='CASCADE'),
+                             primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
+    invited_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (
+        Index('idx_chat_group_invite_user', 'user_id'),
+        Index('idx_chat_group_invite_by', 'invited_by'),
     )
 
 

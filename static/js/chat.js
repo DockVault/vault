@@ -33,6 +33,7 @@
         config: null,
         me: null,
         conversations: [],
+        invitations: [],         // group chats this person is invited to and has not answered
         byId: new Map(),
         threads: new Map(),      // conversation id -> {messages: [], hasOlder, loaded, loading}
         typing: new Map(),       // conversation id -> Map(user id -> timer)
@@ -246,7 +247,7 @@
     }
 
     function updateBadge() {
-        const n = S.conversations.reduce((sum, c) => sum + (c.muted ? 0 : (c.unread || 0)), 0);
+        const n = S.conversations.reduce((sum, c) => sum + (c.muted ? 0 : (c.unread || 0)), 0) + S.invitations.length;
         const badge = document.getElementById('nav-chats-count');
         if (badge) {
             badge.hidden = !n;
@@ -258,6 +259,7 @@
     async function loadConversations() {
         try {
             const out = await api('/chat/conversations');
+            S.invitations = out.invitations || [];
             setConversations(out.conversations || []);
         } catch (e) {
             if (e && e.status === 403) return;
@@ -1281,7 +1283,9 @@
             const text = {
                 created: `${who} started the group “${s.title || ''}”`,
                 renamed: `${who} named the group “${s.title || ''}”`,
-                added: `${who} added ${names}`,
+                // Someone who accepted an invitation came in themselves.
+                added: (s.targets || []).some((p) => String(p.id) === String(s.actor))
+                    ? `${who} joined` : `${who} added ${names}`,
                 removed: s.actor ? `${who} removed ${names}` : `${names} was taken out`,
                 left: `${who} left`,
                 room_closed: `${who} closed the room. Nothing more can be added to it.`,
@@ -2553,6 +2557,11 @@
         const active = document.activeElement;
         const focusedId = active && list.contains(active) && active.dataset ? active.dataset.conversationId : null;
         list.replaceChildren();
+        if (S.invitations.length && !S.search.trim()) {
+            list.appendChild(el('div', 'chat-list-label', 'Invitations'));
+            S.invitations.forEach((i) => list.appendChild(invitationItem(i)));
+            if (convs.length) list.appendChild(el('div', 'chat-list-label', 'Conversations'));
+        }
         convs.forEach((c) => list.appendChild(listItem(c)));
         if (focusedId) {
             const again = Array.from(list.querySelectorAll('.chat-item')).find((n) => n.dataset.conversationId === focusedId);
@@ -2623,6 +2632,52 @@
         item.addEventListener('click', go);
         item.addEventListener('keydown', (e) => listItemKeys(e, go));
         return item;
+    }
+
+    // A group chat someone asks this person to join: its name and who asks, all there is to know of it before they do.
+    function invitationItem(i) {
+        const item = el('div', 'chat-invitation');
+        item.setAttribute('role', 'group');
+        const by = (i.invited_by && i.invited_by.username) || 'Someone';
+        const title = i.title || 'Group chat';
+        item.setAttribute('aria-label', `Invitation to ${title} from ${by}`);
+        item.appendChild(el('div', 'chat-item-title', title));
+        item.appendChild(el('div', 'chat-invitation-by', `${by} invites you to this group chat.`));
+        const row = el('div', 'chat-invitation-actions');
+        const yes = button('btn btn-primary btn-sm', 'Join');
+        const no = button('btn btn-outline btn-sm', 'Decline');
+        const answer = async (how) => {
+            yes.disabled = true;
+            no.disabled = true;
+            try {
+                const out = await api(`/chat/invitations/${encodeURIComponent(i.conversation_id)}/${how}`,
+                    { method: 'POST' });
+                S.invitations = S.invitations.filter((x) => x !== i);
+                if (out.conversation) {
+                    putConversation(out.conversation);
+                    openConversation(out.conversation.id);
+                }
+                updateBadge();
+                renderList();
+            } catch (e) {
+                showToast((e && e.message) || 'Not answered', 'error');
+                await loadConversations();       // it may be gone: the list says what there is now
+            }
+        };
+        yes.addEventListener('click', () => answer('accept'));
+        no.addEventListener('click', () => answer('decline'));
+        row.append(yes, no);
+        item.appendChild(row);
+        return item;
+    }
+
+    // What happened to the people a group's owner chose, where some ask to be asked first: they are invited.
+    function sayInvited(out, chosen) {
+        const ids = new Set((out.invited || []).map(String));
+        if (!ids.size) return;
+        const names = chosen.filter((p) => ids.has(String(p.id))).map((p) => p.username);
+        showToast(ids.size === 1 ? `${names[0] || 'One person'} was invited, and joins by accepting.`
+            : `${ids.size} people were invited, and join by accepting.`, 'info');
     }
 
     function listItemKeys(e, go) {
@@ -2756,6 +2811,7 @@
             });
             putConversation(out.conversation);
             openConversation(out.conversation.id);
+            sayInvited(out, chosen.people);
         } catch (e) {
             showToast((e && e.message) || 'The group could not be created', 'error');
         }
@@ -3049,7 +3105,7 @@
     }
 
     async function addPeople(c) {
-        const ids = (c.members || []).map((p) => p.id);
+        const ids = (c.members || []).concat(c.invited || []).map((p) => p.id);
         const chosen = await choosePeople({ title: 'Add people', action: 'Add', exclude: ids, present: ids.length - 1 });
         if (!chosen) return;
         try {
@@ -3059,6 +3115,7 @@
             putConversation(out.conversation);
             renderDetail();
             renderHead();
+            sayInvited(out, chosen.people);
         } catch (e) { showToast(e.message || 'Nobody was added', 'error'); }
     }
 
@@ -3260,6 +3317,30 @@
                 });
                 li.appendChild(rm);
             }
+            ul.appendChild(li);
+        });
+        // Whom the owner invited and who has not answered: told to the owner only.
+        (c.invited || []).forEach((p) => {
+            const li = el('li', 'chat-member is-invited');
+            const chip = el('span', 'chat-member-chip');
+            chip.appendChild(People.chip({ id: p.id, username: p.username }, { small: true }));
+            li.appendChild(chip);
+            const tags = el('span', 'chat-member-tags');
+            tags.appendChild(el('span', 'chat-tag is-muted', 'Invited'));
+            li.appendChild(tags);
+            const back = button('chat-tool', null, 'x', `Withdraw the invitation of ${p.username}`);
+            back.addEventListener('click', async () => {
+                back.disabled = true;
+                try {
+                    await api(`/chat/conversations/${encodeURIComponent(c.id)}/members/${encodeURIComponent(p.id)}`,
+                        { method: 'DELETE' });
+                } catch (e) { showToast(e.message || 'The invitation was not withdrawn', 'error'); }
+                try {
+                    putConversation((await api(`/chat/conversations/${encodeURIComponent(c.id)}`)).conversation);
+                } catch (_) { /* the list says what there is */ refreshListSoon(); }
+                renderDetail();
+            });
+            li.appendChild(back);
             ul.appendChild(li);
         });
         people.appendChild(ul);
@@ -3492,6 +3573,7 @@
         S.config = null;
         S.me = null;
         S.conversations = [];
+        S.invitations = [];
         S.byId = new Map();
         S.threads = new Map();
         S.typing.forEach((m) => m.forEach((t) => clearTimeout(t)));
@@ -3526,6 +3608,7 @@
         updateBadge();
     }
 
+    window.addEventListener('dockvault:chat-invitation', () => { if (S.ready) refreshListSoon(); });
     window.addEventListener('dockvault:chat', (e) => { onNudge(e.detail).catch(() => {}); });
     function catchUpThreads() {
         if (!S.ready) return;

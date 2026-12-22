@@ -109,6 +109,12 @@
     content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px;
     border-radius: 0 3px 3px 0; background: var(--brand-secondary);
 }
+/* An invitation to a group chat: its name, who asks, and the two answers. */
+.chat-invitation {
+    padding: 10px; margin-bottom: 6px; border-radius: var(--chat-r-sm); background: var(--chat-panel);
+}
+.chat-invitation-by { margin-top: 2px; font-size: 12.5px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.chat-invitation-actions { display: flex; gap: 8px; margin-top: 8px; }
 .chat-item-avatar { flex: none; display: flex; }
 .chat-item-text { min-width: 0; flex: 1; }
 .chat-item-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -166,7 +172,8 @@
 /* The list folded to its pictures. */
 .chat-shell.rail-collapsed .chat-rail-title, .chat-shell.rail-collapsed .chat-rail-tools,
 .chat-shell.rail-collapsed .chat-search, .chat-shell.rail-collapsed .chat-item-text,
-.chat-shell.rail-collapsed .chat-list-label, .chat-shell.rail-collapsed .chat-list-empty,
+.chat-shell.rail-collapsed .chat-invitation, .chat-shell.rail-collapsed .chat-list-label,
+.chat-shell.rail-collapsed .chat-list-empty,
 .chat-shell.rail-collapsed .chat-person { display: none; }
 .chat-shell.rail-collapsed .chat-rail-head { justify-content: center; padding: 12px 0 8px; }
 .chat-shell.rail-collapsed .chat-item { justify-content: center; padding: 8px 0; }

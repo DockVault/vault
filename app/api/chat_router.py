@@ -119,6 +119,29 @@ def _named_by_an_administrator(user, ids) -> dict:
     return {"user_ids": sorted(str(i) for i in ids)} if holds_admin_role(user) else {}
 
 
+def _invited_count(invited) -> dict:
+    """``{"invited": n}`` for the audit row of people added where some were invited instead."""
+    return {"invited": len(invited)} if invited else {}
+
+
+def _tell_invited(user, conversation_id, invited) -> None:
+    """The notice in the bell of each person ``user`` invited to a group: who asks, never the group's name, which is
+    kept sealed. Given once for a group, whatever becomes of the invitation (group_invites)."""
+    from app.api.api_server import _notify_users
+    from app.core import group_invites
+    if invited:
+        _notify_users(invited, group_invites.NOTICE, title=f"{user.username} invited you to a group chat",
+                      body="Open Chats to accept or decline.", target=group_invites.NOTICE_TARGET,
+                      dedup_prefix=f"{group_invites.NOTICE}:{conversation_id}", once=True)
+
+
+def _forget_invitation(user_id, conversation_id) -> None:
+    """An invitation answered or withdrawn leaves no notice in the bell."""
+    from app.api.api_server import _forget_notice
+    from app.core import group_invites
+    _forget_notice(user_id, f"{group_invites.NOTICE}:{conversation_id}:{user_id}")
+
+
 def _members(db, conversation_id) -> list:
     return chat.member_ids(db, conversation_id)
 
@@ -264,9 +287,12 @@ def _names_answered(usernames):
 
 @router.get("/chat/conversations")
 def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """The caller's conversations, newest first, each with its members, last message and unread count."""
+    """The caller's conversations, newest first, each with its members, last message and unread count; and the groups
+    they are invited to (``invitations``: the group's name and who asked, nothing more of it)."""
+    from app.core import group_invites
     _ready(current_user)
-    return {"conversations": chat.list_for(db, current_user)}
+    return {"conversations": chat.list_for(db, current_user),
+            "invitations": group_invites.waiting_for(db, current_user)}
 
 
 @router.post("/chat/conversations")
@@ -275,29 +301,34 @@ def start_conversation(body: NewConversation, request: Request, current_user: Us
     """One person and no title: the direct conversation with them (the one already there, or a new one). A title,
     or more than one person: a new group. People are given by account id (``people``) or by their exact username
     (``usernames``); under the directory's rules an id whose name the caller could not find counts as nobody
-    (chat._given). Only people the caller may message are added; a direct conversation with one they may not is
-    answered as nobody by that name (404). A request that names usernames is answered no sooner than the lookup's
+    (chat._given). Only people the caller may message are added, or invited where they ask to be asked first
+    (``invited``: their ids); a direct conversation with one the caller may not message is answered as nobody by that
+    name (404). A request that names usernames is answered no sooner than the lookup's
     least time, whatever they name (_names_answered)."""
     with _names_answered(body.usernames):
         _ready(current_user)
         _charge(current_user, chat.CREATE_LIMIT)
         _charge_names(db, current_user, request, body.usernames)
+        invited: list = []
         try:
             if len(body.people) + len(body.usernames) == 1 and not (body.title or "").strip():
                 conv, made = chat.open_direct(db, current_user, (body.people or [None])[0],
                                               username=(body.usernames or [None])[0])
             else:
-                conv, made = chat.create_group(db, current_user, body.title, body.people, body.usernames), True
+                conv, made = chat.create_group(db, current_user, body.title, body.people, body.usernames,
+                                               invited=invited), True
         except chat.ChatError as exc:
             _raise(exc)
     if made:
         _audit(db, request, current_user, "chat_conversation_started", resource_id=conv.id,
-               details={"kind": conv.kind, "people": len(chat.member_ids(db, conv.id)),
-                        **_named_by_an_administrator(current_user, _others(db, conv.id, current_user.id))})
+               details={"kind": conv.kind, "people": len(chat.member_ids(db, conv.id)), **_invited_count(invited),
+                        **_named_by_an_administrator(current_user,
+                                                     [*_others(db, conv.id, current_user.id), *invited])})
         chat.nudge(_others(db, conv.id, current_user.id), conv.id, "members", seq=conv.last_seq,
                    actor=current_user.id, db=db)
+        _tell_invited(current_user, conv.id, invited)
     _, member = chat.membership(db, conv.id, current_user.id)
-    return {"conversation": chat.conversation_dict(db, current_user, conv, member), "made": made}
+    return {"conversation": chat.conversation_dict(db, current_user, conv, member), "made": made, "invited": invited}
 
 
 @router.get("/chat/conversations/{conversation_id}")
@@ -333,34 +364,81 @@ def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, re
 def add_people(conversation_id: uuid.UUID, body: People, request: Request,
                current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Add people the caller may message, given by account id (chat._given) or by their exact username, to a group
-    the caller owns; answered no sooner than the lookup's least time when it names usernames (_names_answered)."""
+    the caller owns; answered no sooner than the lookup's least time when it names usernames (_names_answered). Those
+    who ask to be asked first are invited instead (``invited``: their ids; app/core/group_invites.py)."""
     with _names_answered(body.usernames):
         _ready_in(current_user)
         _charge(current_user, chat.CREATE_LIMIT)
         _charge_names(db, current_user, request, body.usernames)
+        invited: list = []
         try:
-            added = chat.add_members(db, current_user, conversation_id, body.people, body.usernames)
+            added = chat.add_members(db, current_user, conversation_id, body.people, body.usernames, invited=invited)
             conv, member = chat.membership(db, conversation_id, current_user.id)
         except chat.ChatError as exc:
             _raise(exc)
     _audit(db, request, current_user, "chat_people_added", resource_id=conv.id,
-           details={"added": len(added), **_named_by_an_administrator(current_user, added)})
+           details={"added": len(added), **_invited_count(invited),
+                    **_named_by_an_administrator(current_user, [*added, *invited])})
+    if added:
+        chat.nudge(_members(db, conv.id), conv.id, "members", seq=conv.last_seq, actor=current_user.id, db=db)
+    _tell_invited(current_user, conv.id, invited)
+    return {"conversation": chat.conversation_dict(db, current_user, conv, member), "added": added,
+            "invited": invited}
+
+
+@router.post("/chat/invitations/{conversation_id}/accept")
+def accept_invitation(conversation_id: uuid.UUID, request: Request, current_user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """Join the group the caller was invited to."""
+    from app.core import group_invites
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    try:
+        conv = group_invites.accept(db, current_user, conversation_id)
+        conv, member = chat.membership(db, conv.id, current_user.id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "chat_invitation_accepted", resource_id=conv.id)
+    _forget_invitation(current_user.id, conv.id)
     chat.nudge(_members(db, conv.id), conv.id, "members", seq=conv.last_seq, actor=current_user.id, db=db)
-    return {"conversation": chat.conversation_dict(db, current_user, conv, member), "added": added}
+    return {"conversation": chat.conversation_dict(db, current_user, conv, member)}
+
+
+@router.post("/chat/invitations/{conversation_id}/decline")
+def decline_invitation(conversation_id: uuid.UUID, request: Request, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """Decline an invitation to a group: it is deleted, and only who sent it is told that their list changed."""
+    from app.core import group_invites
+    _ready(current_user)
+    _charge(current_user, chat.CHANGE_LIMIT)
+    try:
+        sender = group_invites.decline(db, current_user, conversation_id)
+    except chat.ChatError as exc:
+        _raise(exc)
+    _audit(db, request, current_user, "chat_invitation_declined", resource_id=conversation_id)
+    _forget_invitation(current_user.id, conversation_id)
+    chat.nudge([sender], conversation_id, "members", db=db)
+    return {"status": "declined"}
 
 
 @router.delete("/chat/conversations/{conversation_id}/members/{user_id}")
 def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Request,
                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Remove someone from a group the caller owns (or leave it, for the caller's own id)."""
+    """Remove someone from a group the caller owns (or leave it, for the caller's own id), or withdraw their
+    invitation to it."""
     _ready_in(current_user)
     _charge(current_user, chat.CHANGE_LIMIT)
     try:
         chat.membership(db, conversation_id, current_user.id)     # 404 for a conversation the caller is not in
         before = chat.member_ids(db, conversation_id)             # the removed person is told too
-        chat.remove_member(db, current_user, conversation_id, user_id)
+        was_in = chat.remove_member(db, current_user, conversation_id, user_id)
     except chat.ChatError as exc:
         _raise(exc)
+    if not was_in:
+        _audit(db, request, current_user, "chat_invitation_withdrawn", resource_id=conversation_id,
+               details={"target_user_id": str(user_id)})
+        _forget_invitation(user_id, conversation_id)
+        return {"status": "withdrawn"}
     _audit(db, request, current_user, "chat_person_removed", resource_id=conversation_id,
            details={"target_user_id": str(user_id)})
     chat.nudge(before, conversation_id, "members", actor=current_user.id, db=db)

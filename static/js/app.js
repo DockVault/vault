@@ -11516,6 +11516,10 @@ function handleSocketFrame(data) {
             if (ev.target === '#users') {
                 try { refreshUsersAfterApprovalNotice(); } catch (_) {}
             }
+            // Someone invited me to a group chat: the Chats page reads its invitations again (static/js/chat.js).
+            if (ev.notification_type === 'chat_invitation') {
+                try { window.dispatchEvent(new CustomEvent('dockvault:chat-invitation')); } catch (_) {}
+            }
             // What the vault records changed: the notice banner checks again (static/js/notice-banner.js).
             if (ev.notification_type === 'recording_levels_changed') {
                 try { window.dispatchEvent(new CustomEvent('dockvault:recording-levels')); } catch (_) {}
@@ -11602,7 +11606,9 @@ let notifUnread = 0;
 
 // Map a server-supplied notification target to an in-app section. Targets are short server-controlled
 // tokens, and we only ever navigate to a KNOWN sidebar section — never inject an arbitrary href.
-const _NOTIF_TARGET_SECTION = { '#shared': 'shared', '#temp-creds': 'temp-creds', '#vaults': 'vaults', '#notes': 'notes', '#users': 'users', '#uploadlinks': 'uploadlinks', '#settings': 'settings' };
+const _NOTIF_TARGET_SECTION = {
+    '#chats': 'chats', '#shared': 'shared', '#temp-creds': 'temp-creds', '#vaults': 'vaults', '#notes': 'notes',
+    '#users': 'users', '#uploadlinks': 'uploadlinks', '#settings': 'settings' };
 // (the expiry reminders use these targets too: #shared, #vaults, #notes, #uploadlinks; the administrators'
 // notices about settings and single sign-on providers use #settings)
 // Targets that open a dialog rather than a page: a notice about the reader's own account (a password,

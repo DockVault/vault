@@ -106,7 +106,9 @@ SHIPPED = {DISCOVERY_KEY: PREFIX, CONTACTS_ONLY_KEY: False, FINDABLE_KEY: ANYONE
 # The columns of users that hold a person's own choices, and the choices each takes.
 FINDABLE_COLUMN = "findable_by"
 REACHABLE_COLUMN = "reachable_by"
-PERSON_CHOICES = {FINDABLE_COLUMN: FINDABLE, REACHABLE_COLUMN: REACHABLE}
+# Who may add the person to a group chat without asking them first: the chat's own (app/core/group_invites.py).
+GROUP_ADD_COLUMN = "group_addable_by"
+PERSON_CHOICES = {FINDABLE_COLUMN: FINDABLE, REACHABLE_COLUMN: REACHABLE, GROUP_ADD_COLUMN: (ANYONE, CONTACTS, NOBODY)}
 
 # The shortest text a prefix search or a contact suggestion takes, as GET /users/search always required.
 MIN_PREFIX = 2
@@ -304,7 +306,7 @@ def reachable_in_force(own, pol: Policy) -> str:
 
 
 def read_choice(column: str, value) -> Optional[str]:
-    """A person's ``findable_by`` or ``reachable_by`` as they send it -> what the column holds: one of the choices,
+    """A person's choice for ``column`` (PERSON_CHOICES) as they send it -> what the column holds: one of the choices,
     or None (also "default") for the deployment's default. Raises ValueError, in words, for anything else."""
     if value is None or (isinstance(value, str) and value.strip().lower() == "default"):
         return None

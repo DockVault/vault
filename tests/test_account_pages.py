@@ -412,6 +412,48 @@ out(seen);
     assert "In the chat" not in got["none"] and "Nobody can look people up on this vault" in got["none"]
 
 
+def test_who_may_add_a_person_to_a_group_chat_is_a_choice_where_there_are_group_chats():
+    """Mutations: the default not drawn as chosen; the choice not sent; offered where there are no group chats:
+    caught."""
+    got = _privacy("""
+P.sessionKnown({ is_temp_session: false });
+const groups = (over) => privacy(Object.assign({ group_chats: true, group_addable_by: null,
+    default: { findable_by: 'contacts', reachable_by: 'contacts', group_addable_by: 'nobody' } }, over || {}));
+answers = { 'GET /account/privacy': groups() };
+await P.openPrivacy();
+const first = page();
+const sent = [];
+const real = global.apiRequest;
+global.apiRequest = async (path, options) => {
+    if ((options || {}).method === 'PUT') sent.push(JSON.parse(options.body));
+    return real(path, options);
+};
+const choose = async (value, answer) => {
+    ['anyone', 'contacts', 'nobody'].forEach((v) => {
+        document.getElementById('privacy-groups-' + v).checked = v === value;
+    });
+    answers['PUT /account/privacy'] = groups({ group_addable_by: answer });
+    click('.privacy-actions .btn-primary');
+    await tick(); await tick();
+};
+await choose('contacts', 'contacts');
+const saved = page();
+await choose('nobody', null);
+answers['GET /account/privacy'] = groups({ group_chats: false });
+await P.openPrivacy();
+out({ first, saved, sent, none: page() });
+""")
+    words = ["Anyone who can message me", "Only my contacts", "Nobody: always ask me first"]
+    assert got["first"]["legends"] == ["Who can find you", "Who can share with you", "Who can add you to a group chat"]
+    assert got["first"]["radios"] == [["anyone", False, words[0]], ["contacts", False, words[1]],
+                                      ["nobody", True, words[2]]], "the deployment's default is what counts now"
+    assert "you see the group's name and who asks, and join only if you accept" in got["first"]["text"]
+    assert got["sent"] == [{"group_addable_by": "contacts"}, {"group_addable_by": None}], \
+        "the deployment's default is saved as the default"
+    assert [r[1] for r in got["saved"]["radios"]] == [False, True, False] and got["saved"]["status"] == "Saved."
+    assert got["none"]["radios"] == [] and "Who can add you to a group chat" not in got["none"]["legends"]
+
+
 def test_a_temporary_credential_is_not_offered_the_page_and_sign_out_empties_it():
     got = _privacy("""
 P.sessionKnown({ is_temp_session: true });

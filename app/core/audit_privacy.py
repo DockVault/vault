@@ -341,6 +341,8 @@ DETAIL_KEYS.update({
     # how many open invitations into a secure room went with a person's place there (removed, left, or given a role
     # that does not give them)
     "invitations_withdrawn": COUNT,
+    # how many people a group chat's owner invited where they ask to be asked first
+    "invited": COUNT,
     # what changed on a settings save or an account: the setting's or field's name, then its old and new
     # value; an account's email address is an email address
     "changes": NESTED,
