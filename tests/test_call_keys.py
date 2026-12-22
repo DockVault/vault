@@ -358,9 +358,11 @@ def test_an_offer_heard_twice_at_once_has_one_answer(page):
     ada, ben = page.join("ada"), page.join("ben")
     step = {"do": "offered", "tab": "ben", "to": ada.public_key, "kind": "direct", "message": ada.offer(ben),
             **ben.mine("direct")}
-    first, second = page.do("together", steps=[step, step])
-    assert (first["result"], second["result"]) == ("new", "same")
-    assert first["answer"] == second["answer"]
+    heard = page.do("together", steps=[step, step])
+    # Whichever of the two was worked on first: nothing promises that it is the first of them.
+    assert sorted(one["result"] for one in heard) == ["new", "same"]
+    assert heard[0]["answer"] == heard[1]["answer"]
+    assert ben.do("count") == 1
 
 
 def test_a_number_has_one_half(page):
