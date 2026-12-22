@@ -88,6 +88,10 @@ window.apiRequest = async (path, options) => {
   return page;
 };
 """ % json.dumps(OVERVIEW)
+# The headers a request of the session sends, from the app itself (static/js/app.js).
+_APP = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+_HEADERS = _APP.index("function authHeaders(token) {")
+STAND += _APP[_HEADERS:_APP.index("\n}\n", _HEADERS) + 3]
 
 
 class Stand:
