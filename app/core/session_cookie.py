@@ -36,6 +36,13 @@ Signing out ends the session on the server (POST /auth/sign-out, POST /api/logou
 working as well, and the answer removes the cookie from the browser, by its name: this vault's own and no other, so
 never by Clear-Site-Data (app/core/site_data.py).
 
+The cookie has two names, the second with "_b" at its end, and a browser holds one of them at a time. A browser
+removes a cookie by its name, whatever it holds, and answers do not arrive in the order they were made: the answer
+of a sign-out that is still on its way, in another tab or with its page already closed, would take away a session
+opened since. So a sign-in puts its cookie under the name the browser did not send, and removes the one it sent
+(_other_name), and a sign-out removes the name its own session came under and never the other. A browser that sends
+no cookie has no such answer on its way, and gets the first name. A renewal keeps the name it came under.
+
 A refusal removes no cookie. A browser removes a cookie by its name, whatever it holds, so a refusal of the earlier
 session that arrives after a renewal's or a sign-in's answer would take the new session out of the browser. What a
 refused session leaves there opens nothing; the page's sign-out, which follows the refusal, names that session, ended
@@ -67,6 +74,8 @@ COOKIE_BASE = "dv_session"
 # Over HTTPS the name has the __Host- prefix: a browser keeps such a cookie only when it is Secure, has Path=/ and
 # no Domain. Over plain HTTP a browser refuses a Secure cookie, and so a __Host- one.
 SECURE_PREFIX = "__Host-"
+# What the second of the cookie's two names ends with (the module's notes). Never a port's digits.
+SECOND_NAME = "_b"
 
 # The header by which the web app's page says it is one, and the one value that says so. The vault's own, never
 # X-Requested-With: a library that adds that one to every request would get a cookie where its script wants a token.
@@ -221,20 +230,50 @@ def _base_name(conn: HTTPConnection) -> str:
 
 
 def cookie_name(conn: HTTPConnection) -> str:
+    """The first of the cookie's two names."""
     base, secure = _plan(conn)
     return SECURE_PREFIX + base if secure else base
 
 
-def cookie_token(conn: HTTPConnection) -> Optional[str]:
-    """The session token this vault's cookie carries on a request or a socket, or None. Only this vault's own
-    cookie: another vault on the same host and another port has one of another name. Over HTTPS only the cookie
-    named with the __Host- prefix is read: a browser keeps that one only as this host set it (Secure, Path=/, no
-    Domain), while a cookie of the plain name can be set for this host by a page of a neighbouring name or by
-    anything that answers on it over plain HTTP."""
+def _held(conn: HTTPConnection) -> List[Tuple[str, str]]:
+    """This vault's session cookies on a request or a socket, as (which of the two names, the token): one, or none.
+    Two only after answers that crossed (a renewal's that arrived after a sign-in's in another tab).
+
+    Only this vault's own: another vault on the same host and another port has cookies of other names. Over HTTPS
+    only a cookie named with the __Host- prefix is read: a browser keeps that one only as this host set it (Secure,
+    Path=/, no Domain), while a cookie of the plain name can be set for this host by a page of a neighbouring name or
+    by anything that answers on it over plain HTTP."""
     base, secure = _plan(conn)
     cookies = conn.cookies
-    names = (SECURE_PREFIX + base,) if secure else (SECURE_PREFIX + base, base)
-    return next((cookies[name] for name in names if cookies.get(name)), None)
+    held = []
+    for suffix in ("", SECOND_NAME):
+        names = (SECURE_PREFIX + base + suffix,) if secure else (SECURE_PREFIX + base + suffix, base + suffix)
+        token = next((cookies[name] for name in names if cookies.get(name)), None)
+        if token:
+            held.append((suffix, token))
+    return held
+
+
+def _of_the_request(conn: HTTPConnection, named: Optional[str] = None) -> Optional[Tuple[str, str]]:
+    """The one of _held the request is about: the only one; of two, the one of the session the request names
+    (`named`, else SESSION_HEADER), and the first when it names neither."""
+    held = _held(conn)
+    if len(held) > 1:
+        named = named or conn.headers.get(SESSION_HEADER)
+        held = [one for one in held if names_this_session(named, one[1])] or held
+    return held[0] if held else None
+
+
+def cookie_token(conn: HTTPConnection, named: Optional[str] = None) -> Optional[str]:
+    """The session token this vault's cookie carries on a request or a socket, or None (_held, _of_the_request)."""
+    held = _of_the_request(conn, named)
+    return held[1] if held else None
+
+
+def _other_name(conn: HTTPConnection) -> str:
+    """Which of the two names a sign-in's cookie goes under: the one the browser did not send. With both sent, the
+    second."""
+    return SECOND_NAME if any(suffix == "" for suffix, _token in _held(conn)) else ""
 
 
 def named_cookie_token_of_scope(scope) -> Optional[str]:
@@ -272,7 +311,7 @@ def is_cookie_token(token: Optional[str]) -> bool:
 _unsecured_warned = threading.Event()
 
 
-def _is_this_computer(host: str) -> bool:
+def is_this_computer(host: str) -> bool:
     """Whether a browser treats plain HTTP to this host as secure: localhost, a name under .localhost, a loopback
     address."""
     import ipaddress
@@ -291,7 +330,7 @@ def _note_a_cookie_without_secure(conn: HTTPConnection) -> None:
     if _unsecured_warned.is_set():
         return
     host = _host_and_port(conn)[0]
-    if _is_this_computer(host):
+    if is_this_computer(host):
         return
     _unsecured_warned.set()
     peer = conn.client.host if conn.client else "an unknown address"
@@ -306,20 +345,27 @@ def _note_a_cookie_without_secure(conn: HTTPConnection) -> None:
           file=sys.stderr, flush=True)
 
 
-def set_session_cookie(response, request: Request, token: str, claims: Mapping) -> None:
+def set_session_cookie(response, request: Request, token: str, claims: Mapping, suffix: str = "") -> None:
     exp = claims.get("exp")
     left = int(exp - time.time()) if isinstance(exp, (int, float)) else 0
     base, secure = _plan(request)
     if not secure:
         _note_a_cookie_without_secure(request)
-    response.set_cookie(SECURE_PREFIX + base if secure else base, token,
+    response.set_cookie((SECURE_PREFIX if secure else "") + base + suffix, token,
                         max_age=max(left, 0) + SIGN_OUT_GRACE_SECONDS, path="/",
                         secure=secure, httponly=True, samesite="strict")
 
 
 def clear_session_cookie(response, request: Request) -> None:
-    """Remove this vault's session cookie from the browser, under either of its names."""
+    """Remove the cookie of the session this request came with, with the prefix and without it, and never the other
+    of the two names: a session opened since is under that one."""
+    held = _of_the_request(request)
+    _remove(response, request, held[0] if held else "")
+
+
+def _remove(response, request: Request, suffix: str) -> None:
     base, secure = _plan(request)
+    base += suffix
     response.delete_cookie(SECURE_PREFIX + base, path="/", secure=True, httponly=True, samesite="strict")
     response.delete_cookie(base, path="/", secure=secure, httponly=True, samesite="strict")
 
@@ -410,7 +456,7 @@ class SessionBearer(HTTPBearer):
 def socket_token(websocket: HTTPConnection, named: Optional[str]) -> Optional[str]:
     """The session token for a WebSocket whose first message carries no token: the cookie's, only when the message
     names the session the cookie holds."""
-    token = cookie_token(websocket)
+    token = cookie_token(websocket, named)
     if not token or not names_this_session(named, token):
         return None
     return token
@@ -432,13 +478,15 @@ def _end_the_session_replaced(request: Request, new_session_token: str) -> None:
     """End the session the request's cookie named before this sign-in, unless it is the new one. A failure is
     reported and the sign-in goes on: the earlier session then stays until it runs out, as before."""
     end = _end_replaced_session
-    previous = cookie_token(request)
-    if end is None or not previous or not is_cookie_token(previous):
+    if end is None:
         return
-    try:
-        end(request, previous, new_session_token)
-    except Exception as exc:  # noqa: BLE001
-        print(f"Could not end the session a sign-in replaced: {type(exc).__name__}", file=sys.stderr, flush=True)
+    for _suffix, previous in _held(request):
+        if not is_cookie_token(previous):
+            continue
+        try:
+            end(request, previous, new_session_token)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Could not end the session a sign-in replaced: {type(exc).__name__}", file=sys.stderr, flush=True)
 
 
 def session_answer(request: Request, body: dict, access_token: str, status_code: int = 200,
@@ -463,7 +511,14 @@ def session_answer(request: Request, body: dict, access_token: str, status_code:
     content = {key: value for key, value in body.items() if key not in dropped}
     content["session"] = marker_for(claims)
     response = JSONResponse(status_code=status_code, content=content)
-    set_session_cookie(response, request, for_the_cookie(claims), claims)
     if cookie is None:
+        suffix = _other_name(request)
+        for sent, _token in _held(request):
+            if sent != suffix:
+                _remove(response, request, sent)
+        set_session_cookie(response, request, for_the_cookie(claims), claims, suffix)
         _end_the_session_replaced(request, claims["session_token"])
+    else:
+        held = _of_the_request(request)
+        set_session_cookie(response, request, for_the_cookie(claims), claims, held[0] if held else "")
     return response

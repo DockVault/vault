@@ -106,16 +106,16 @@ class _Vault:
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
-    def sign_in(self, request):
+    def sign_in(self, request, cookie=None):
         token = create_access_token({"sub": "u-1", "username": "ann", "session_token": uuid.uuid4().hex,
                                      "is_temporary": False, "auth_time": 1700000000, "sign_in_id": "si-1",
                                      "amr": ["pwd"]})
-        return sc.session_answer(request, {"user": {"id": "u-1"}}, token)
+        return sc.session_answer(request, {"user": {"id": "u-1"}}, token, cookie=cookie)
 
     def renew(self, request):
         """A renewal: the session the cookie holds is over, and the answer sets the next one's cookie."""
         self.ended.add(verify_access_token(sc.cookie_token(request))["session_token"])
-        return self.sign_in(request)
+        return self.sign_in(request, cookie=True)
 
     def sign_out(self, request):
         """The admission and the removal POST /auth/sign-out makes: a session that has ended may sign out too."""

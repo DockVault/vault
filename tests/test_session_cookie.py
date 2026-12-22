@@ -178,8 +178,55 @@ def test_a_sign_in_from_the_page_ends_the_session_its_cookie_replaces(replaced):
     earlier = _cookie_token("st-earlier")
     answer = sc.session_answer(_request("POST", {"X-DV-Client": "page"}, cookies={_NAME: earlier}),
                                {}, _token("st-new"))
-    assert len(_set_cookies(answer)) == 1
+    assert _named_and_removed(answer) == ([_NAME + "_b"], ["__Host-dv_session", "dv_session"])
     assert replaced == [(earlier, "st-new")]
+
+
+def _named_and_removed(answer):
+    """The names of the cookies an answer sets, and of those it removes."""
+    lines = _set_cookies(answer)
+    return ([line.split("=")[0] for line in lines if "Max-Age=0" not in line],
+            [line.split("=")[0] for line in lines if "Max-Age=0" in line])
+
+
+def test_a_late_sign_out_removes_only_the_cookie_of_the_session_it_ended(replaced):
+    """A browser removes a cookie by its name, and a sign-out's answer may arrive after another tab's sign-in: that
+    sign-in's cookie is under the other name, each time, so the late answer takes away nothing but its own."""
+    from starlette.responses import Response
+    page, name = {"X-DV-Client": "page"}, _NAME
+    for turn, other in enumerate((_NAME + "_b", _NAME, _NAME + "_b")):
+        held = _cookie_token(f"st-{turn}")
+        sign_out = Response()
+        sc.clear_session_cookie(sign_out, _request("POST", _named(f"st-{turn}"), cookies={name: held}))
+        signed_in = sc.session_answer(_request("POST", page, cookies={name: held}), {}, _token(f"st-{turn + 1}"))
+        set_, removed = _named_and_removed(signed_in)
+        assert set_ == [other] and name in removed and other not in removed
+        assert name in _named_and_removed(sign_out)[1] and other not in _named_and_removed(sign_out)[1]
+        name = other
+
+
+def test_a_browser_without_a_cookie_gets_the_first_name_and_a_renewal_keeps_its_own(replaced):
+    page = {"X-DV-Client": "page"}
+    assert _named_and_removed(sc.session_answer(_request("POST", page), {}, _token("st-new"))) == ([_NAME], [])
+    for name in (_NAME, _NAME + "_b"):
+        renewal = _request("POST", {**page, **_named("st-1")}, cookies={name: _cookie_token("st-1")})
+        assert _named_and_removed(sc.session_answer(renewal, {}, _token("st-2"), cookie=True)) == ([name], [])
+
+
+def test_of_two_cookies_the_request_s_own_is_read(replaced):
+    """A renewal's answer that arrived after another tab's sign-in leaves the browser with two."""
+    both = {_NAME: _cookie_token("st-old"), _NAME + "_b": _cookie_token("st-new")}
+    for session in ("st-old", "st-new"):
+        request = _request("GET", _named(session), cookies=both)
+        assert sc._sid_of_token(_read(request).credentials) == sc.session_id(session)
+        assert sc._sid_of_token(sc.socket_token(_request("GET", cookies=both), sc.session_id(session))) \
+            == sc.session_id(session)
+    with pytest.raises(HTTPException) as refused:
+        _read(_request("GET", _named("st-other"), cookies=both))
+    assert refused.value.status_code == 401
+    answer = sc.session_answer(_request("POST", {"X-DV-Client": "page"}, cookies=both), {}, _token("st-newer"))
+    assert len(_named_and_removed(answer)[0]) == 1
+    assert {sc._sid_of_token(held) for held, _new in replaced} == {sc.session_id("st-old"), sc.session_id("st-new")}
 
 
 def test_nothing_is_ended_without_a_cookie_of_this_vaults_session_or_for_a_renewal_or_a_script(replaced):
@@ -202,10 +249,10 @@ def test_a_failure_to_end_the_replaced_session_does_not_refuse_the_sign_in(monke
     monkeypatch.setattr(sc, "_end_replaced_session", fails)
     answer = sc.session_answer(_request("POST", {"X-DV-Client": "page"},
                                         cookies={_NAME: _cookie_token("st-earlier")}), {}, _token("st-new"))
-    assert answer.status_code == 200 and len(_set_cookies(answer)) == 1
+    assert answer.status_code == 200 and _named_and_removed(answer)[0] == [_NAME + "_b"]
 
 
-def test_clearing_removes_the_cookie_under_both_names():
+def test_clearing_removes_the_cookie_with_the_prefix_and_without_it():
     from starlette.responses import Response
     response = Response()
     sc.clear_session_cookie(response, _request("POST"))
