@@ -181,6 +181,7 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
         border-bottom: 1px solid var(--surface-3);
     }
     .rooms-people.table td { grid-column: 1 / -1; padding: 0; border: 0; overflow-wrap: anywhere; }
+    .rooms-people.table tbody tr:last-child td { border: 0; }       /* ui-v2.css draws a line under the last row's */
     .rooms-people.table td:first-child { grid-column: 1; }
     .rooms-people.table td:last-child { grid-column: 2; grid-row: 1; }
     .rooms-people.table td:empty { display: none; }

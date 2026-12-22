@@ -679,7 +679,8 @@ def test_a_channel_the_count_no_longer_names_goes(page: Page, people, errors):  
 
 def test_the_people_page_fits_a_phone(page: Page, people, errors):  # noqa: F811
     """At 375 px: nothing wider than the window, the role readable, Remove in sight, and a table to a screen reader.
-    Mutation: the rows' layout for a phone taken out (rooms.css): caught."""
+    Mutations: the rows' layout for a phone taken out (rooms.css); the last person's row with a line under each of
+    its lines (`tr:last-child td`): caught."""
     ada, bob_u, room = _admin_of(people, "Egret deal")
     dom = _domain()
     for d in (dom, _domain()):
@@ -706,6 +707,8 @@ def test_the_people_page_fits_a_phone(page: Page, people, errors):  # noqa: F811
             box = part.bounding_box()
             assert box["x"] >= 0 and box["x"] + box["width"] <= 375, box
         assert choice.bounding_box()["width"] >= 120
+    lines = page.locator(f"{ROW} td").evaluate_all("(cells) => cells.map((c) => getComputedStyle(c).borderBottomWidth)")
+    assert set(lines) == {"0px"}, lines                             # one line under a person, not one under each cell
     table = page.get_by_role("table")
     assert table.get_by_role("row").count() == 5
     assert table.get_by_role("columnheader").count() == 5
