@@ -324,19 +324,20 @@ const { webcrypto } = require('crypto');
 global.window = { crypto: webcrypto };
 console.log = () => {};  // the lib logs progress to stdout; keep stdout to our JSON result only
 const ECC = require(process.env.ECC_JS);
+const LegacyWriters = require(process.env.LEGACY_JS);
 (async () => {
   const lib = new ECC();
   const member = await lib.generateKeypair();
   const team = await lib.generateKeypair();
   const dek = await lib.generateVaultDEK();
-  const dekWrap = await lib.wrapVaultDEK(dek, team.publicKey);                       // DEK -> team pubkey
-  const privWrap = await lib.wrapPrivateKeyToPublic(team.privateKey, member.publicKey); // team priv -> member
+  const dekWrap = await LegacyWriters.wrapVaultDEK(dek, team.publicKey);                       // DEK -> team pubkey
+  const privWrap = await LegacyWriters.wrapPrivateKeyToPublic(team.privateKey, member.publicKey); // team priv -> member
   const recoveredTeamPriv = await lib.unwrapPrivateKeyFromWrapped(
       privWrap.wrappedKey, privWrap.ephemeralPublicKey, member.privateKey, false);
   const recoveredDek = await lib.unwrapVaultDEK(
       dekWrap.wrappedDEK, dekWrap.ephemeralPublicKey, recoveredTeamPriv);
   const msg = new TextEncoder().encode('hierarchical round-trip ok');
-  const ct = await lib.encryptFile(msg, dek);
+  const ct = await LegacyWriters.encryptFile(msg, dek);
   const pt = await lib.decryptFile(ct, recoveredDek);
   const roundtrip = Buffer.from(new Uint8Array(pt)).toString() === 'hierarchical round-trip ok';
   // Domain separation — each must REJECT the other's blob (different HKDF info / AES-KW vs GCM).
@@ -358,8 +359,10 @@ def test_hierarchical_browser_crypto_roundtrip():
     node = _shutil.which("node")
     assert node, "Node is required: this crypto round-trip must not be skipped into passing"
     ecc_js = str((_Path(__file__).resolve().parent.parent / "static" / "js" / "ecc_crypto.js")).replace("\\", "/")
+    legacy_js = str(_Path(__file__).resolve().parent / "js" / "legacy_writers.js").replace("\\", "/")
     proc = subprocess.run([node, "-"], input=_NODE_HIER, capture_output=True, text=True,
-                          encoding="utf-8", env={**os.environ, "ECC_JS": ecc_js}, timeout=30)
+                          encoding="utf-8", timeout=30,
+                          env={**os.environ, "ECC_JS": ecc_js, "LEGACY_JS": legacy_js})
     assert proc.returncode == 0, f"node hierarchical script failed: {proc.stderr}"
     import json as _json
     out = _json.loads(proc.stdout)

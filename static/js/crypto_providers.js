@@ -48,6 +48,14 @@ const CryptoProviders = (() => {
     });
     // Methods that answer a fixed fact about the algorithm, without the platform: not awaited.
     const CONSTANTS = Object.freeze(['kemOutputLength']);
+    // Methods that make something new under a suite. All others read what is already there.
+    const WRITES = Object.freeze({
+        kem: Object.freeze(['generate', 'encapsulate']),
+        aead: Object.freeze(['generate', 'seal']),
+        'key-wrap': Object.freeze(['wrap']),
+    });
+    // The registry statuses under which this build reads a suite and writes nothing under it.
+    const READ_ONLY_STATUSES = Object.freeze(['legacy-read-only', 'disabled']);
 
     // The suite of each place the browser's crypto module uses a provider. A use names its suite
     // here, once; the module names uses, never suites.
@@ -666,10 +674,19 @@ const CryptoProviders = (() => {
             return keySuite.name;
         }
 
+        // A use is written under when neither its suite nor the key suite it names is one this build
+        // only reads. The server refuses the same writes (app/core/crypto_providers/provider_set.py).
+        function writable(name) {
+            const { suite } = useOf(name);
+            const named = suite.kind !== 'key' && suite.key_suite ? [registry().byName(suite.key_suite)] : [];
+            return ![suite, ...named].some(s => READ_ONLY_STATUSES.includes(s.status));
+        }
+
         // A provider bound to one algorithm or key suite: the same methods, less their first argument.
         // Each waits for the family's self-test; ready() waits for it alone, so a caller can learn
         // that a provider is missing before it starts anything whose failure means something else.
-        function bound(family, first, claims) {
+        // A method that writes is refused, before anything runs, for a use this build only reads.
+        function bound(use, family, first, claims) {
             const p = providers[family];
             if (!p || !claims(p).includes(first)) throw unavailable('provider.' + family);
             const out = { algorithm: first };
@@ -679,7 +696,9 @@ const CryptoProviders = (() => {
                     out[method] = () => p[method](first);
                     continue;
                 }
+                const writes = (WRITES[family] || []).includes(method);
                 out[method] = async (...args) => {
+                    if (writes && !writable(use)) throw unavailable('provider.readOnly');
                     await ready(family);
                     return p[method](first, ...args);
                 };
@@ -692,12 +711,12 @@ const CryptoProviders = (() => {
         }
 
         const set = {
-            kem: use => bound('kem', keySuiteFor(use), p => p.suites()),
-            kdf: use => bound('kdf', algorithmFor(use, 'kdf'), p => p.algorithms()),
-            mac: use => bound('mac', algorithmFor(use, 'mac'), p => p.algorithms()),
-            aead: use => bound('aead', algorithmFor(use, 'aead'), p => p.algorithms()),
-            keyWrap: use => bound('key-wrap', algorithmFor(use, 'key-wrap'), p => p.algorithms()),
-            hash: use => bound('hash', algorithmFor(use, 'hash'), p => p.algorithms()),
+            kem: use => bound(use, 'kem', keySuiteFor(use), p => p.suites()),
+            kdf: use => bound(use, 'kdf', algorithmFor(use, 'kdf'), p => p.algorithms()),
+            mac: use => bound(use, 'mac', algorithmFor(use, 'mac'), p => p.algorithms()),
+            aead: use => bound(use, 'aead', algorithmFor(use, 'aead'), p => p.algorithms()),
+            keyWrap: use => bound(use, 'key-wrap', algorithmFor(use, 'key-wrap'), p => p.algorithms()),
+            hash: use => bound(use, 'hash', algorithmFor(use, 'hash'), p => p.algorithms()),
             // Run every family's self-test now, and say how each went. Never throws.
             async report() {
                 const out = [];
@@ -718,7 +737,9 @@ const CryptoProviders = (() => {
         return Object.freeze(set);
     }
 
-    return Object.freeze({ INTERFACES, USES, KNOWN_ANSWERS, SelfTestFailed, webCrypto, createSet });
+    return Object.freeze({
+        INTERFACES, WRITES, READ_ONLY_STATUSES, USES, KNOWN_ANSWERS, SelfTestFailed, webCrypto, createSet,
+    });
 })();
 
 if (typeof module !== 'undefined' && module.exports) {

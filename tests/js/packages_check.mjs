@@ -48,7 +48,6 @@ const modes = {
             encryptPrivateKey: () => crypto.encryptPrivateKey(pem, 'a passphrase'),
             encryptPrivateKeyV1: () => crypto.encryptPrivateKeyV1(pem, 'a passphrase'),
             wrapVaultDEKV2: () => crypto.wrapVaultDEKV2(dek, publicKey, { vaultId, recipientUserId, dekEpoch }),
-            encryptFile: () => crypto.encryptFile(bytes, dek),
             encryptFileV2: () => sealed,
             encryptBlobV2: () => crypto.encryptBlobV2(new Blob([bytes]), dek, context),
             decryptFile: () => crypto.decryptFile(sealed.bytes, dek, context),

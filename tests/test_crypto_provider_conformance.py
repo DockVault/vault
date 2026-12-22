@@ -43,6 +43,7 @@ from app.core import crypto_suites
 from app.core.crypto_providers import interfaces
 from app.core.crypto_providers.kem_dem import KemDemWrap
 from app.core.crypto_providers.pyca import PycaAead, PycaKdf, PycaKem, PycaMac
+from app.core.crypto_providers.provider_set import READ_ONLY_STATUSES
 
 pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
 
@@ -642,6 +643,14 @@ def _browser_inputs(item: tuple, inputs: dict) -> dict:
     return inputs
 
 
+READ_ONLY = "CRYPTO_UNAVAILABLE @ provider.readOnly"
+
+
+def _read_only(name: str) -> bool:
+    """The browser writes nothing under this suite: a sealing or a wrapping under it is refused."""
+    return REG.by_name(name).status in READ_ONLY_STATUSES
+
+
 def _browser_plan(table: dict, providers: dict, files: dict):
     """The operations to run, and what each must give: every case for every use and family it serves, then
     the random inputs for each algorithm the lane computes, once per family that claims it."""
@@ -658,7 +667,11 @@ def _browser_plan(table: dict, providers: dict, files: dict):
             for c in cases.get(item, ()):
                 operations.append({"use": use, "family": family, "inputs": _browser_inputs(item, c.inputs)})
                 run = Run("browser", providers[family]["name"], family, entry["suite"], bound, c.vector, c.id)
-                expectations.append({"run": run, "use": use, "bound": bound, "expected": c.expected})
+                expected = dict(c.expected)
+                if _read_only(entry["suite"]):
+                    # The reading half gives the file's answer; the writing half is refused.
+                    expected.update({name: READ_ONLY for name in ("sealed", "wrapped") if name in expected})
+                expectations.append({"run": run, "use": use, "bound": bound, "expected": expected})
     for family in BROWSER_FAMILIES:
         for alg in providers[family]["claims"]:
             if alg not in lane.ALGORITHMS:

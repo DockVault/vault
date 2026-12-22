@@ -73,7 +73,7 @@ const reports = await CryptoProviders.createSet({
 const passed: boolean = reports.every(report => report.result === 'passed') && CryptoSuites.registry.suites.length > 0;
 const same: boolean | null = await crypto.compareTeamPrivateKeyToPublic(new Uint8Array(1), 'pem');
 crypto.refuseNewerContent(new Uint8Array(8));
-await crypto.encryptFile(new DataView(new ArrayBuffer(1)), dek);
+await crypto.encryptFileV2(new DataView(new ArrayBuffer(1)), dek, { vaultId: 'v', objectId: 'o', dekEpoch: 1 });
 const envelope = crypto.parsePrivateEnvelope('{}');
 if (envelope.format === 'v2') envelope.binary; else envelope.salt;
 

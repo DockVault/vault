@@ -42,6 +42,7 @@ global.window = {{ crypto: webcrypto }};
 global.btoa = s => Buffer.from(s, 'binary').toString('base64');
 global.atob = s => Buffer.from(s, 'base64').toString('binary');
 const ECCCryptoLibrary = require({json.dumps(str(CRYPTO_JS))});
+const LegacyWriters = require({json.dumps(str(ROOT / "tests" / "js" / "legacy_writers.js"))});
 console.error = () => {{}};
 const codeOf = async fn => {{
   try {{ await fn(); return null; }} catch (e) {{ return e && e.code ? e.code : 'UNCODED'; }}
@@ -268,24 +269,9 @@ def test_structural_faults_are_not_reported_as_tampering():
 # Legacy must keep working, byte for byte
 # =================================================================================================
 
-def test_the_legacy_team_pair_is_untouched():
-    """These two write the shipped format and their bytes must not move.
-
-    Both are reached from the choke points whenever the newer writer is off, and every existing
-    stored wrap depends on the reader half continuing to behave exactly as it does.
-    """
-    source = CRYPTO_JS.read_text(encoding="utf-8")
-    for name in ("wrapPrivateKeyToPublic", "unwrapPrivateKeyFromWrapped", "wrapVaultDEK"):
-        assert f"async {name}(" in source, f"{name} disappeared"
-    after = source.split("    async wrapPrivateKeyToPublic(", 1)[1]
-    body = after.split("\n    }", 1)[0]
-    assert 0 < len(body) < 2000, "the slice did not land on a single method body"
-    assert "V2_" not in body, "the legacy team writer grew a version-2 branch"
-
-
 def test_a_legacy_team_private_wrap_still_opens():
     out = _node("""
-  const w = await lib.wrapPrivateKeyToPublic(teamKp.privateKey, memberKp.publicKey);
+  const w = await LegacyWriters.wrapPrivateKeyToPublic(teamKp.privateKey, memberKp.publicKey);
   const back = await lib.unwrapPrivateKeyFromWrapped(
       w.wrappedKey, w.ephemeralPublicKey, memberKp.privateKey, false, privCtx);
   console.log(JSON.stringify({ ok: !!back, usages: back.usages }));
@@ -298,16 +284,17 @@ def test_a_legacy_team_private_wrap_still_opens():
 # The call sites
 # =================================================================================================
 
-def test_one_place_decides_each_format():
-    """Three constructions, three choke points, each consulting the gate exactly once.
+def test_one_place_writes_each_construction():
+    """Three constructions, three functions, each calling its writer once and nothing else calling it.
 
-    A fourth write site added later inherits the decision instead of having to remember it — and
-    forgetting is not a visible bug, it just quietly keeps writing the old format.
+    A fourth write site added later inherits the format instead of having to remember it.
     """
     source = APP_JS.read_text(encoding="utf-8")
-    assert source.count("lib.ZK_WRAP_WRITE_V2") == 3
-    for fn in ("zkWrapDekForRecipient", "zkWrapTeamDek", "zkWrapTeamPrivateKey"):
-        assert f"async function {fn}(" in source
+    for fn, writer in (("zkWrapDekForRecipient", "wrapVaultDEKV2"), ("zkWrapTeamDek", "wrapTeamDEKV2"),
+                       ("zkWrapTeamPrivateKey", "wrapTeamPrivateKeyV2")):
+        body = source.split(f"async function {fn}(", 1)[1].split("\n}", 1)[0]
+        assert f".{writer}(" in body, fn
+        assert source.count(f".{writer}(") == 1, f"{writer} is called outside {fn}"
 
 
 def test_the_share_path_uses_the_right_account_at_each_end():
@@ -338,7 +325,7 @@ def test_the_share_path_uses_the_right_account_at_each_end():
 
 
 def test_every_team_write_site_binds_the_right_values():
-    """The gated team sites -- the VALUES, exactly, not a substring of them.
+    """The team write sites -- the VALUES, exactly, not a substring of them.
 
     This test was written after four wrong values passed the whole suite. It caught those four and
     then let their near neighbours through, because it asked whether the call CONTAINED the right
@@ -347,8 +334,7 @@ def test_every_team_write_site_binds_the_right_values():
     same flaw was found in the direct wrap's equivalent by review and fixed there; this is the
     sibling, fixed the same way and sharing the same reader so the two cannot drift.
 
-    What makes these worth checking at all: none of these lines runs while the writer is gated off,
-    so a wrong value ships quietly and produces a vault that opens for nobody.
+    What makes these worth checking at all: a wrong value produces a vault that opens for nobody.
     """
     source = APP_JS.read_text(encoding="utf-8")
 

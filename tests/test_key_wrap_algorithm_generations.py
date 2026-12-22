@@ -34,13 +34,11 @@ from conftest import unique, ensure_ecc_keypair
 from app.core.key_wrap_algorithms import (
     DIRECT_DEK_ALGO,
     DIRECT_DEK_ALGO_LEGACY,
-    DIRECT_DEK_ALGO_V1,
     DIRECT_DEK_ALGO_V2,
     DIRECT_DEK_ALGOS,
     NAME_INDEX_ALGO,
     NAME_INDEX_ALGOS,
     TEAMPRIV_ALGO,
-    TEAMPRIV_ALGO_V1,
     TEAMPRIV_ALGO_V2,
     TEAMPRIV_ALGOS,
     classify,
@@ -152,48 +150,26 @@ def test_registering_a_label_is_a_claim_about_epochs_not_just_a_name():
     assert TEAMPRIV_ALGO == TEAMPRIV_ALGO_V2
 
 
-def _wrap_writer_flag_on() -> bool:
-    """The client's version-2 WRAP-writer flag, read from the shipped browser source.
-
-    Parsed rather than imported because it lives in a browser module. The value the browser ships
-    is the one that has to agree with the label the server stamps.
-    """
-    with open(_CRYPTO_JS, encoding="utf-8") as fh:
-        src = fh.read()
-    m = re.search(r"this\.ZK_WRAP_WRITE_V2\s*=\s*(true|false)\s*;", src)
-    assert m, "could not find the ZK_WRAP_WRITE_V2 assignment in ecc_crypto.js"
-    return m.group(1) == "true"
-
-
 @pytest.mark.unit
-def test_the_wrap_writer_flag_and_the_canonical_label_agree():
-    """A v2 wrap must never be stamped with a v1 label, nor a v1 wrap with a v2 label.
+def test_the_client_writes_the_generation_the_canonical_label_names():
+    """Version-2 bytes must never be stamped with a version-1 label, nor the other way round.
 
-    The client flag decides which wrap FORMAT the browser writes; the server's canonical
-    ``DIRECT_DEK_ALGO`` / ``TEAMPRIV_ALGO`` decide the LABEL every new row is stamped with. They are
-    one switch spread over two files, and either half alone is a lie the row carries forever: the
-    flag on with a v1 label stores v2 bytes under a name that says v1, and a filter keyed on the
-    label then misfiles the row -- the prune and ``_team_rotation_owed`` failures this whole module
-    exists to prevent. So the two are pinned to move together, in the same change.
+    The browser decides a wrap's FORMAT; the server's canonical ``DIRECT_DEK_ALGO`` / ``TEAMPRIV_ALGO``
+    decide the LABEL every new row is stamped with, and a filter keyed on the label misfiles a row whose
+    label lies -- the prune and ``_team_rotation_owed`` failures this whole module exists to prevent. The
+    client writes version 2 and nothing else: what it writes goes through the three functions below, and
+    it has no switch and no first-generation writer to go back to.
 
-    (mutation: set ``ZK_WRAP_WRITE_V2`` back to false without reverting the label, or revert the
-    canonical label to generation 1 without the flag -> this reds.)
+    (mutation: point one of the three at another writer, or revert the canonical label to generation 1
+    -> this reds.)
     """
-    flag_on = _wrap_writer_flag_on()
-    label_is_v2 = (DIRECT_DEK_ALGO == DIRECT_DEK_ALGO_V2
-                   and TEAMPRIV_ALGO == TEAMPRIV_ALGO_V2)
-    label_is_v1 = (DIRECT_DEK_ALGO == DIRECT_DEK_ALGO_V1
-                   and TEAMPRIV_ALGO == TEAMPRIV_ALGO_V1)
-    # One generation is selected for writing, never a mix -- a v2 direct label beside a v1 team
-    # label would get one kind right and mislabel the other.
-    assert label_is_v2 or label_is_v1, (
-        f"the canonical write labels are a mixed generation: direct={DIRECT_DEK_ALGO!r}, "
-        f"team={TEAMPRIV_ALGO!r}")
-    assert flag_on == label_is_v2, (
-        "the client v2 wrap-writer flag and the server's canonical wrap label disagree: "
-        f"ZK_WRAP_WRITE_V2={flag_on}, canonical label is generation "
-        f"{'2' if label_is_v2 else '1'} -- a wrap would be written in one format and stamped with "
-        "the other")
+    assert DIRECT_DEK_ALGO == DIRECT_DEK_ALGO_V2 and TEAMPRIV_ALGO == TEAMPRIV_ALGO_V2
+    with open(os.path.join(os.path.dirname(_CRYPTO_JS), "app.js"), encoding="utf-8") as fh:
+        app = fh.read()
+    for helper, writer in (("zkWrapDekForRecipient", "wrapVaultDEKV2"), ("zkWrapTeamDek", "wrapTeamDEKV2"),
+                           ("zkWrapTeamPrivateKey", "wrapTeamPrivateKeyV2")):
+        body = app.split(f"async function {helper}(", 1)[1].split("\n}", 1)[0]
+        assert re.findall(r"\.(wrap\w+)\(", body) == [writer], helper
 
 
 # =================================================================================================

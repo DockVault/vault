@@ -54,16 +54,14 @@ const zkGetCurrentDekVersion = async () => 1;
 const zkGetVaultDek = async () => 'dek';
 const zkGetWriteDek = async () => 'dek';
 const zkNewObjId = () => 'obj-' + (zkNewObjId.n = (zkNewObjId.n || 0) + 1);
-const zkNewBlobId = () => 'blob';
 const zkUploadNameCandidates = async () => ['bi'];
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const zkWriteFailureMessage = (e) => (e && e.zkKeyMismatch) ? e.message
     : (isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'Zero-knowledge encryption failed.');
 const sealed = [];                                 // every name the library was asked to seal
-const lib = { ZK_CONTENT_WRITE_V2: true,
+const lib = {
     nameBlindIndex: async (name) => 'bi:' + name,
-    encryptName: async (name) => { sealed.push(name); return 'enc:' + name; },
-    encryptFile: async () => new Uint8Array(1) };
+    encryptName: async (name) => { sealed.push(name); return 'enc:' + name; } };
 const eccLib = () => lib;
 let answer = { action: 'skip' };                  // the user's answer to a same-name question
 const resolveUploadConflict = async () => answer;
@@ -77,7 +75,7 @@ const file = (name, size) => ({ name, size, type: '', arrayBuffer: async () => n
 %s
 const drop = async (files, setup) => {
     said.length = 0; enqueued.length = 0; sealed.length = 0; answer = { action: 'skip' };
-    state.downloadSink = 'buffered'; state.currentFiles = []; lib.ZK_CONTENT_WRITE_V2 = true;
+    state.downloadSink = 'buffered'; state.currentFiles = [];
     if (setup) setup();
     await uploadFiles(files);
     return { said: said.slice(), enqueued: enqueued.slice(), sealed: sealed.slice() };

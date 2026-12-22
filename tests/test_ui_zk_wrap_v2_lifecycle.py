@@ -1,29 +1,25 @@
-"""The version-2 key wraps, in a real browser, with the writer switched on.
+"""The version-2 key wraps, in a real browser.
 
 Everything else about this format is proven by vectors and by source-text pins. What none of that
-can show is that the application's own paths produce a usable vault when the writer is enabled:
-`wrapVaultDEKV2` has never executed in a page. The three call sites that would use it are dead
-while the gate is off, so a wrong argument at any of them ships silently and surfaces for whoever
-turns it on first, as a vault that opens for nobody.
+can show is that the application's own paths produce a usable vault: a wrong argument at one of the
+three places that write a wrap makes a vault that opens for nobody.
 
 Three properties are load-bearing here and each is easy to lose:
 
-  * **Legacy reads first.** With the writer now on by default, the owner's page turns it OFF and
-    creates the vault before re-enabling, so a pre-switch legacy wrap exists to read. A format
-    change that stranded existing members would otherwise look like a pass, because every wrap in
-    the test would be new.
-  * **The stored bytes are checked.** A lifecycle that "works" proves nothing if the gate never
-    took effect -- the legacy writer produces a working vault too. Every wrap this test causes is
+  * **Legacy reads first.** The page writes version 2 and nothing else, so the owner's page is given
+    the first-generation writers of tests/js/legacy_writers.js before it creates the vault, and its own
+    writers back before the step under test: a pre-switch legacy wrap exists to read. A format change
+    that stranded existing members would otherwise look like a pass, because every wrap in the test
+    would be new.
+  * **The stored bytes are checked.** A lifecycle that "works" proves nothing if the page still had the
+    old writers -- they produce a working vault too. Every wrap this test causes is
     fetched from the server and asserted to be a 68-byte version-2 direct wrap.
   * **The recipient actually reads.** Not `has_access`, which is a server-side row. A wrap built
     with the wrong vault, recipient or epoch is well formed, is stored happily, and fails only
     when someone tries to open it.
 
-The gate is driven per page, in the page, exactly as the content format's live test does -- off to
-arrange the pre-switch legacy wrap, then on for the v2 one. A test that edited the source constant
-would prove the format works and prove nothing about the gate. One flag drives all three wrap
-constructions -- direct, team DEK, team private key -- so it moves them together; there is no
-per-purpose gate.
+The writers are swapped per page, in the page, and all three together -- direct, team DEK, team private
+key -- because a vault from before the switch has no version-2 wrap of any kind.
 
 Deliberately NOT in test_ui_e2e.py: user creation there is being changed by that workstream, and
 this file has no reason to collide with it.
@@ -32,6 +28,7 @@ this file has no reason to collide with it.
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
@@ -41,21 +38,24 @@ from test_ui_e2e import _create_zk_vault_via_ui, _login, _u
 
 pytestmark = pytest.mark.ui
 
-ENABLE_V2_WRAPS = """() => {
+# The page's own writers back in place: what it has when nobody touched it.
+WRITE_VERSION_2 = """() => {
     const lib = eccLib();
-    lib.ZK_WRAP_WRITE_V2 = true;
-    return lib.ZK_WRAP_WRITE_V2;
+    for (const name of ['wrapVaultDEKV2', 'wrapTeamDEKV2', 'wrapTeamPrivateKeyV2']) delete lib[name];
+    return !Object.keys(lib).some(name => name.startsWith('wrap'));
 }"""
 
-# The wrap writer now ships ON, so a legacy wrap -- the state every pre-switch deployment is in --
-# only exists if a page turns the writer OFF before it creates one. These tests do that on the
-# owner's page before the pre-switch vault, then re-enable, so "legacy first" is an arranged fact
-# rather than an accident of where the flip happens to sit.
-DISABLE_V2_WRAPS = """() => {
-    const lib = eccLib();
-    lib.ZK_WRAP_WRITE_V2 = false;
-    return lib.ZK_WRAP_WRITE_V2;
-}"""
+# A legacy wrap -- the state every deployment from before the switch is in -- is written by nothing the
+# page has. These tests put the old writers over the page's three before the pre-switch vault, so
+# "legacy first" is an arranged fact.
+_LEGACY_JS = (Path(__file__).resolve().parent / "js" / "legacy_writers.js").read_text(encoding="utf-8")
+
+
+def _write_legacy_wraps(page) -> None:
+    page.evaluate(_LEGACY_JS + "\nundefined;")
+    page.evaluate("""() => { Object.assign(eccLib(), { wrapVaultDEKV2: LegacyWriters.wrapVaultDEK,
+        wrapTeamDEKV2: LegacyWriters.wrapVaultDEK, wrapTeamPrivateKeyV2: LegacyWriters.wrapPrivateKeyToPublic }); }""")
+
 
 V2_DIRECT_HEADER = b"DVZ2\x02\x01"
 V2_WRAP_BYTES = 68
@@ -70,8 +70,8 @@ def _wrap_for(client, vault_id: str) -> bytes:
 
 def _assert_v2_direct(wrap: bytes, what: str) -> None:
     assert len(wrap) == V2_WRAP_BYTES, (
-        f"{what}: {len(wrap)} bytes, so this is not a version-2 wrap -- the gate did not take "
-        "effect, and everything else in this test passed on the legacy writer")
+        f"{what}: {len(wrap)} bytes, so this is not a version-2 wrap -- the page still had "
+        "the first-generation writer, and everything else in this test passed on it")
     assert wrap[:6] == V2_DIRECT_HEADER, (
         f"{what}: header {wrap[:8]!r} is not a version-2 direct wrap")
     # The reserved pair is the format's breaking-change channel: a reader treats any non-zero value
@@ -182,9 +182,9 @@ def test_a_share_written_by_the_version_2_writer_opens_for_its_recipient(browser
     member_page = member_ctx.new_page()
     try:
         _login(owner_page, owner_user["_username"], owner_user["_password"])
-        # Writer OFF on this page first, so the owner's creation wrap is the legacy form every
+        # The old writers on this page first, so the owner's creation wrap is the legacy form every
         # pre-switch deployment holds. Re-enabled below, before the share.
-        assert owner_page.evaluate(DISABLE_V2_WRAPS) is False
+        _write_legacy_wraps(owner_page)
         owner_vid = _create_zk_vault_via_ui(owner_page, owner, "passphrase-owner-123")
         _open_vault(owner_page, owner_vid)
         owner_page.set_input_files("#file-upload-input", files=[
@@ -196,7 +196,7 @@ def test_a_share_written_by_the_version_2_writer_opens_for_its_recipient(browser
             owner_page.wait_for_timeout(500)
         file_id = next(i["id"] for i in items if i["type"] == "file")
 
-        # Created with the gate OFF: the owner's own wrap is legacy, which is the state every
+        # Created with the old writers: the owner's own wrap is legacy, which is the state every
         # existing deployment is in and has to keep working after the switch.
         _assert_legacy(_wrap_for(owner, owner_vid), "the owner's wrap at creation")
 
@@ -204,7 +204,7 @@ def test_a_share_written_by_the_version_2_writer_opens_for_its_recipient(browser
         _login(member_page, member_user["_username"], member_user["_password"])
         member_vid = _create_zk_vault_via_ui(member_page, member, "passphrase-member-123")
 
-        assert owner_page.evaluate(ENABLE_V2_WRAPS) is True, "the gate did not flip"
+        assert owner_page.evaluate(WRITE_VERSION_2) is True, "the page kept an old writer"
         _grant_via_ui(owner_page, member_user)
 
         keys = _wait_for_access(member, owner_vid, owner_page)
@@ -255,9 +255,9 @@ def test_a_revocation_rewraps_the_survivors_under_version_2_at_the_new_epoch(bro
     leaver_page = leaver_ctx.new_page()
     try:
         _login(owner_page, owner_user["_username"], owner_user["_password"])
-        # Writer OFF on this page first, so the share below writes the legacy wrap the rotation will
+        # The old writers on this page first, so the share below writes the legacy wrap the rotation will
         # replace. Re-enabled before the revoke.
-        assert owner_page.evaluate(DISABLE_V2_WRAPS) is False
+        _write_legacy_wraps(owner_page)
         owner_vid = _create_zk_vault_via_ui(owner_page, owner, "passphrase-owner-456")
         _open_vault(owner_page, owner_vid)
         owner_page.set_input_files("#file-upload-input", files=[
@@ -272,14 +272,14 @@ def test_a_revocation_rewraps_the_survivors_under_version_2_at_the_new_epoch(bro
         _login(leaver_page, leaver_user["_username"], leaver_user["_password"])
         leaver_vid = _create_zk_vault_via_ui(leaver_page, leaver, "passphrase-leaver-456")
 
-        # Shared while the gate is OFF, so the rotation has a legacy wrap to replace.
+        # Shared with the old writers, so the rotation has a legacy wrap to replace.
         _grant_via_ui(owner_page, leaver_user)
         assert _wait_for_access(leaver, owner_vid, owner_page).get("has_access")
         _assert_legacy(_wrap_for(leaver, owner_vid), "the member's wrap before the switch")
         epoch_before = owner.get(f"/ecc/vaults/{owner_vid}/keys").json().get(
             "current_dek_version") or 1
 
-        assert owner_page.evaluate(ENABLE_V2_WRAPS) is True
+        assert owner_page.evaluate(WRITE_VERSION_2) is True
         owner_page.click(
             f'button[data-action="revoke-permission"][data-user-id="{leaver_user["id"]}"]')
         expect(owner_page.locator("#confirm-modal")).to_be_visible(timeout=5000)
@@ -358,12 +358,10 @@ def test_a_revocation_rewraps_the_survivors_under_version_2_at_the_new_epoch(bro
 
 
 @pytest.mark.ui
-def test_a_version_2_wrap_still_opens_in_a_page_that_never_enabled_the_writer(browser, admin):
-    """A wrap written on one page has to be readable by a fresh page at the shipped default.
+def test_a_version_2_wrap_opens_in_another_page_as_it_is_served(browser, admin):
+    """A wrap written on one page has to be readable by a fresh page nothing was changed in.
 
-    The writer now ships on, so the fresh page reads at that default rather than with the gate off;
-    the reader is what this proves, and the gate is per page, so a single-context test cannot see
-    this at all.
+    The writers are swapped per page, so a test with one page cannot see this at all.
     """
     admin.put("/settings", json={"zero_knowledge_enabled": True})
     owner_user = admin.create_user(role="admin")
@@ -380,9 +378,9 @@ def test_a_version_2_wrap_still_opens_in_a_page_that_never_enabled_the_writer(br
     member_page = member_ctx.new_page()
     try:
         _login(owner_page, owner_user["_username"], owner_user["_password"])
-        # Writer OFF on this page first, so the owner's creation wrap is legacy; re-enabled before
+        # The old writers on this page first, so the owner's creation wrap is legacy; re-enabled before
         # the share so the member receives a v2 wrap the fresh default page then reads.
-        assert owner_page.evaluate(DISABLE_V2_WRAPS) is False
+        _write_legacy_wraps(owner_page)
         owner_vid = _create_zk_vault_via_ui(owner_page, owner, "passphrase-owner-789")
         _open_vault(owner_page, owner_vid)
         owner_page.set_input_files("#file-upload-input", files=[
@@ -397,25 +395,22 @@ def test_a_version_2_wrap_still_opens_in_a_page_that_never_enabled_the_writer(br
         _login(member_page, member_user["_username"], member_user["_password"])
         member_vid = _create_zk_vault_via_ui(member_page, member, "passphrase-member-789")
 
-        # Created before the flip, and asserted so: without this the "legacy first" ordering is a
-        # property of where the line happens to sit, and moving the flip above the vault creation
-        # leaves the test passing while proving something weaker.
+        # Created with the old writers, and asserted so: without this the "legacy first" ordering is a
+        # property of where the line happens to sit, and giving the page its own writers back above the
+        # vault creation leaves the test passing while proving something weaker.
         _assert_legacy(_wrap_for(owner, owner_vid), "the owner's wrap at creation")
 
-        assert owner_page.evaluate(ENABLE_V2_WRAPS) is True
+        assert owner_page.evaluate(WRITE_VERSION_2) is True
         _grant_via_ui(owner_page, member_user)
         keys = _wait_for_access(member, owner_vid, owner_page)
         _assert_v2_direct(base64.b64decode(keys["wrapped_dek"]), "the member's v2 wrap")
         member_ctx.close()
 
-        # A completely fresh context: new page, new login, writer at its shipped default (now on).
-        # The point is the READER: this page never manually enabled the writer -- it runs the
-        # default -- and still opens a v2 wrap written elsewhere.
+        # A completely fresh context: new page, new login, nothing touched. The point is the READER:
+        # this page opens a v2 wrap written elsewhere.
         fresh_ctx = browser.new_context(base_url=BASE_URL)
         fresh = fresh_ctx.new_page()
         _login(fresh, member_user["_username"], member_user["_password"])
-        assert fresh.evaluate("() => eccLib().ZK_WRAP_WRITE_V2") is True, (
-            "a fresh page is not at the shipped-on default, so this no longer tests the default path")
 
         # Opening a zero-knowledge vault in a locked page asks for the passphrase first. The
         # vault list renders before that, so the prompt arrives on the open, not on the login.

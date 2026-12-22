@@ -19961,23 +19961,6 @@ function zkNewObjId() {
     return `${h[0]}${h[1]}${h[2]}${h[3]}-${h[4]}${h[5]}-${h[6]}${h[7]}-${h[8]}${h[9]}-${h[10]}${h[11]}${h[12]}${h[13]}${h[14]}${h[15]}`;
 }
 
-// 16 random bytes naming ONE encryption attempt, as 32 lowercase hex characters.
-//
-// Distinct from the object id above, and needed alongside it. The object id stays the same when an
-// interrupted upload resumes -- it has to, because the file's name is sealed against it -- so it
-// cannot tell two ATTEMPTS at the same file apart. This can. Two encryptions of one file are not
-// interchangeable, and a stored object built from a chunk of each will never decrypt.
-function zkNewBlobId() {
-    if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
-        // The same availability failure the library reports, reported the same way.
-        throw new (eccLib().constructor.CryptoError)(
-            eccLib().constructor.CODES.CRYPTO_UNAVAILABLE, 'zkNewBlobId');
-    }
-    const b = new Uint8Array(16);
-    window.crypto.getRandomValues(b);
-    return [...b].map(x => x.toString(16).padStart(2, '0')).join('');
-}
-
 // Decrypt the browser-encrypted names/MIME in a zero-knowledge listing IN PLACE, so the
 // rest of the UI keeps using item.name / item.mime_type unchanged. Rows still holding a
 // plaintext name (legacy, not yet sealed) are left as-is (and later sealed). A row whose
@@ -20326,33 +20309,19 @@ async function zkSealLegacyNames(vault, items) {
     } catch (_) { /* best effort; retried on the next vault open */ }
 }
 
-// The ONE place that decides which format to write for a DEK wrapped to a TEAM key.
+// The ONE place each wrap kind is written: a DEK to a TEAM key, the team PRIVATE key to one member, and a
+// DEK to one person. A write site added later inherits the format these write instead of having to
+// remember it, and the transcript is required, so a caller cannot supply half of it.
 async function zkWrapTeamDek(dek, teamPub, transcript) {
-    const lib = eccLib();
-    return lib.ZK_WRAP_WRITE_V2
-        ? lib.wrapTeamDEKV2(dek, teamPub, transcript)
-        : lib.wrapVaultDEK(dek, teamPub);
+    return eccLib().wrapTeamDEKV2(dek, teamPub, transcript);
 }
 
-// And for the team PRIVATE key wrapped to one member.
 async function zkWrapTeamPrivateKey(teamPriv, recipientPub, transcript) {
-    const lib = eccLib();
-    return lib.ZK_WRAP_WRITE_V2
-        ? lib.wrapTeamPrivateKeyV2(teamPriv, recipientPub, transcript)
-        : lib.wrapPrivateKeyToPublic(teamPriv, recipientPub);
+    return eccLib().wrapTeamPrivateKeyV2(teamPriv, recipientPub, transcript);
 }
 
-// The ONE place that decides which DEK-wrap format to write.
-//
-// A single choke point rather than the gate being consulted at each call site: a third write
-// site added later inherits the decision instead of having to remember it, and forgetting is
-// not a visible bug -- it just quietly keeps writing the old format while everything else
-// moves on. The transcript is required either way, so a caller cannot supply half of it.
 async function zkWrapDekForRecipient(dek, recipientPub, transcript) {
-    const lib = eccLib();
-    return lib.ZK_WRAP_WRITE_V2
-        ? lib.wrapVaultDEKV2(dek, recipientPub, transcript)
-        : lib.wrapVaultDEK(dek, recipientPub);
+    return eccLib().wrapVaultDEKV2(dek, recipientPub, transcript);
 }
 
 // Share a zero-knowledge vault with another user: unwrap the DEK locally, re-wrap
@@ -24662,72 +24631,47 @@ async function uploadFiles(files) {
                     // server uses it as the row id — keeping the sealed id == the final row id.
                     const clientFileId = zkNewObjId();
                     entry.clientFileId = clientFileId;
-                    // Minted HERE, in the same iteration as the encryption below, so the token and
-                    // the bytes it names are produced together and cannot drift apart. A resumed
-                    // upload replays these same bytes and re-declares this same token; only a fresh
-                    // encryption gets a new one, which is exactly what the server refuses to merge.
-                    let enc;
-                    if (lib.ZK_CONTENT_WRITE_V2) {
-                        // The streaming writer can seal a file of any size, but a file that could
-                        // not be DOWNLOADED here should not be created here. The pure decision
-                        // (zkUploadDecision) refuses when this uploader's context cannot stream a
-                        // download and the file is over the in-memory ceiling -- refuse it BEFORE
-                        // any encryption; a streaming sink leaves the v2 branch unrestricted. This
-                        // bounds the UPLOADER's context, which covers the fleet-wide cases (the
-                        // server resolves plain HTTP as buffered for everyone, and an org 'buffered'
-                        // policy applies to all) but not a per-member browser that cannot register
-                        // the helper, nor a member whose own preference is buffered under user_choice
-                        // (recoverable by changing it) -- an accepted residual, not a guarantee.
-                        if (zkUploadDecision(entry.file.size, state.downloadSink, MAX_BUFFERED_DOWNLOAD_BYTES) === 'refuse') {
-                            const _sz = formatBytes ? formatBytes(entry.file.size) : entry.file.size + ' B';
-                            if (state.downloadSink === undefined) {
-                                // The boot policy read failed or has not landed -- not a browser
-                                // limit; ask for a retry rather than blaming the context.
-                                showError(`"${entry.name}" (${_sz}) can't be uploaded until the download `
-                                    + `policy is known -- it could not be read; reload and try again.`);
-                            } else {
-                                showError(`"${entry.name}" (${_sz}) is too large to download in this `
-                                    + `context, so it cannot be uploaded here: a download this large needs a `
-                                    + `streaming sink (a secure https context with a service worker). Open the `
-                                    + `vault from a context that can stream downloads, or ask an administrator `
-                                    + `to enable streaming downloads.`);
-                            }
-                            // Per-entry refusal: RECORD this file and skip it -- the guard never
-                            // touches toUpload itself (splicing the array this for-of walks would
-                            // skip the next entry and leave it unsealed in the batch). It is removed
-                            // once, after the loop, together with its overwrite delete and its
-                            // in-flight cancel, before anything destructive runs, so the others still
-                            // upload and this one never reaches the uploader unsealed.
-                            refused.add(entry);
-                            continue;
+                    // The streaming writer can seal a file of any size, but a file that could
+                    // not be DOWNLOADED here should not be created here. The pure decision
+                    // (zkUploadDecision) refuses when this uploader's context cannot stream a
+                    // download and the file is over the in-memory ceiling -- refuse it BEFORE
+                    // any encryption; a streaming sink leaves the upload unrestricted. This
+                    // bounds the UPLOADER's context, which covers the fleet-wide cases (the
+                    // server resolves plain HTTP as buffered for everyone, and an org 'buffered'
+                    // policy applies to all) but not a per-member browser that cannot register
+                    // the helper, nor a member whose own preference is buffered under user_choice
+                    // (recoverable by changing it) -- an accepted residual, not a guarantee.
+                    if (zkUploadDecision(entry.file.size, state.downloadSink, MAX_BUFFERED_DOWNLOAD_BYTES) === 'refuse') {
+                        const _sz = formatBytes ? formatBytes(entry.file.size) : entry.file.size + ' B';
+                        if (state.downloadSink === undefined) {
+                            // The boot policy read failed or has not landed -- not a browser
+                            // limit; ask for a retry rather than blaming the context.
+                            showError(`"${entry.name}" (${_sz}) can't be uploaded until the download `
+                                + `policy is known -- it could not be read; reload and try again.`);
+                        } else {
+                            showError(`"${entry.name}" (${_sz}) is too large to download in this `
+                                + `context, so it cannot be uploaded here: a download this large needs a `
+                                + `streaming sink (a secure https context with a service worker). Open the `
+                                + `vault from a context that can stream downloads, or ask an administrator `
+                                + `to enable streaming downloads.`);
                         }
-                        // NOTHING is read or sealed here. Sealing the whole batch up front made memory
-                        // scale with the drop, and even one file's ciphertext was materialised whole
-                        // before its first byte went out. The uploader opens ONE writer session for
-                        // this entry when its transfer starts, seals a frame, sends it, and forgets
-                        // it -- so the entry carries the plaintext handle and what the transcript
-                        // binds, and no attempt token yet: the token is minted by that session, and
-                        // the value declared to the server is read from it, never minted out here.
-                        entry.zkPlain = { file: entry.file, objectId: clientFileId, dekEpoch: keyVersion };
-                    } else {
-                        // The legacy writer takes the whole plaintext and has no chunked form, so
-                        // this branch still reads the file. No silent whole-file read for a large
-                        // file: refuse above the in-memory threshold rather than pull gigabytes into
-                        // the tab (a client with the v2 chunked writer streams from the File above
-                        // and is exempt).
-                        if (entry.file.size > MAX_BUFFERED_DOWNLOAD_BYTES) {
-                            showError(`"${entry.name}" is too large to encrypt in this browser `
-                                + `(${formatBytes ? formatBytes(entry.file.size) : entry.file.size + ' B'}); `
-                                + `update the app to the streaming encryptor to handle files this large.`);
-                            return;
-                        }
-                        entry.blobId = zkNewBlobId();
-                        enc = await lib.encryptFile(await entry.file.arrayBuffer(), dek);
-                        // The one place a whole ciphertext is materialised, and it is this branch's
-                        // alone: the legacy writer has no framed form, which is why it keeps its
-                        // ceiling above.
-                        entry.file = new File([enc], entry.name, { type: mime });
+                        // Per-entry refusal: RECORD this file and skip it -- the guard never
+                        // touches toUpload itself (splicing the array this for-of walks would
+                        // skip the next entry and leave it unsealed in the batch). It is removed
+                        // once, after the loop, together with its overwrite delete and its
+                        // in-flight cancel, before anything destructive runs, so the others still
+                        // upload and this one never reaches the uploader unsealed.
+                        refused.add(entry);
+                        continue;
                     }
+                    // NOTHING is read or sealed here. Sealing the whole batch up front made memory
+                    // scale with the drop, and even one file's ciphertext was materialised whole
+                    // before its first byte went out. The uploader opens ONE writer session for
+                    // this entry when its transfer starts, seals a frame, sends it, and forgets
+                    // it -- so the entry carries the plaintext handle and what the transcript
+                    // binds, and no attempt token yet: the token is minted by that session, and
+                    // the value declared to the server is read from it, never minted out here.
+                    entry.zkPlain = { file: entry.file, objectId: clientFileId, dekEpoch: keyVersion };
                     entry.keyVersion = keyVersion;
                     entry.encName = await lib.encryptName(entry.name, dek, vid, 'name', keyVersion, clientFileId);
                     entry.nameBi = await lib.nameBlindIndex(entry.name, dek, vid, keyVersion);

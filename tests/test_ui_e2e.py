@@ -8,6 +8,7 @@ Watch the browser: pytest -m ui --headed
 """
 import json
 import uuid
+from pathlib import Path
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -1165,7 +1166,7 @@ def test_zk_content_v2_survives_a_real_upload_and_download(page: Page, admin):
 
     Everything else about this format is proven offline against fixtures, which says the bytes are
     right and says nothing about whether they survive the trip. This uploads a real file into a
-    real zero-knowledge vault with the writer switched on, and reads it back through the same
+    real zero-knowledge vault, and reads it back through the same
     decrypt seam a download uses.
 
     Three things have to hold and only this test covers all three at once: the server stores the new
@@ -1202,21 +1203,16 @@ def test_zk_content_v2_survives_a_real_upload_and_download(page: Page, admin):
                 page.wait_for_timeout(500)
             raise AssertionError(f"only {len(rows)} file(s) landed, expected {count}")
 
-        # The writer ships ON, so to keep a legacy-format file to read beside a v2 one, turn it OFF
-        # on this page before the first upload. Editing the source constant would prove the format
-        # works and prove nothing about the gate; flipping it in the page is what the gate does.
-        page.evaluate("() => { eccLib().ZK_CONTENT_WRITE_V2 = false; }")
+        # A file in the first format to read beside a version-2 one: sealed with the test's own writer,
+        # because the page has none, and sent through the server's ordinary upload calls.
         legacy_name = _u("legacy") + ".txt"
-        legacy_body = b"written with the writer turned off for this page\n" * 40
-        page.set_input_files("#file-upload-input", files=[
-            {"name": legacy_name, "mimeType": "text/plain", "buffer": legacy_body}])
+        legacy_body = b"written before the version-2 writer\n" * 40
+        _zk_upload_first_format(page, vid, legacy_name, legacy_body)
         _wait_for_files(1)
 
-        # Switch the writer back on for this page. A source constant is the ship-time control; a
-        # test that edited the source would prove the format works and prove nothing about the gate.
+        # Small chunks for this page, so a short file still spans several.
         page.evaluate("""() => {
             const lib = eccLib();
-            lib.ZK_CONTENT_WRITE_V2 = true;
             lib.V2_CONTENT_CHUNK_DEFAULT = lib.V2_CONTENT_CHUNK_MIN;
         }""")
 
@@ -1358,7 +1354,6 @@ def test_zk_content_v2_written_after_a_rekey_binds_the_new_epoch(browser, admin)
         page_a.click('[data-vault-tab="files"]')
         page_a.evaluate("""() => {
             const lib = eccLib();
-            lib.ZK_CONTENT_WRITE_V2 = true;
             lib.V2_CONTENT_CHUNK_DEFAULT = lib.V2_CONTENT_CHUNK_MIN;
         }""")
         name = _u("epoch2") + ".txt"
@@ -1378,7 +1373,7 @@ def test_zk_content_v2_written_after_a_rekey_binds_the_new_epoch(browser, admin)
 
         stored = ca.get(f"/vaults/{vid_a}/files/{row['id']}/download").content
         assert stored[:6] == b"DVZ2\x02\x04", (
-            f"the gate was on but the file is not chunk-framed: {stored[:8]!r}")
+            f"the file is not chunk-framed: {stored[:8]!r}")
 
         plain = page_a.evaluate(
             """async ({ id }) => {
@@ -1407,6 +1402,44 @@ def test_zk_content_v2_written_after_a_rekey_binds_the_new_epoch(browser, admin)
         ctx_b.close()
 
 
+_LEGACY_JS = (Path(__file__).resolve().parent / "js" / "legacy_writers.js").read_text(encoding="utf-8")
+
+
+def _first_format_writer(page: Page) -> None:
+    """Give the page the first-format writer the client no longer has, as the global LegacyWriters."""
+    page.evaluate(_LEGACY_JS + "\nundefined;")
+
+
+def _zk_upload_first_format(page: Page, vid: str, fname: str, body: bytes) -> None:
+    """Store a file in the first content format in the open vault, as a page from before version 2 did."""
+    _first_format_writer(page)
+    status = page.evaluate(
+        """async ({ vid, fname, body }) => {
+            const kv = await zkGetCurrentDekVersion(vid);
+            const dek = await zkGetVaultDek(vid, kv);
+            const cipher = await LegacyWriters.encryptFile(new Uint8Array(body), dek);
+            const fileId = zkNewObjId();
+            const headers = authHeaders(authToken);
+            const json = { ...headers, 'Content-Type': 'application/json' };
+            const base = `${API_BASE}/vaults/${vid}/uploads`;
+            const init = await fetch(base, { method: 'POST', headers: json, body: JSON.stringify({
+                total_size: cipher.byteLength, total_chunks: 1, chunk_size: cipher.byteLength,
+                folder_id: null, zk_key_version: kv,
+                enc_name: await eccLib().encryptName(fname, dek, vid, 'name', kv, fileId),
+                enc_mime: await eccLib().encryptName('text/plain', dek, vid, 'mime', kv, fileId),
+                name_bi: await eccLib().nameBlindIndex(fname, dek, vid, kv),
+                file_id: fileId, blob_id: zkNewObjId().replaceAll('-', '') }) });
+            const sid = (await init.json()).session_id;
+            const put = await fetch(`${base}/${sid}/chunks/0`, { method: 'PUT',
+                headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: cipher });
+            const done = await fetch(`${base}/${sid}/complete`, { method: 'POST', headers: json,
+                body: JSON.stringify({ file_id: fileId }) });
+            return [init.status, put.status, done.status];
+        }""",
+        {"vid": vid, "fname": fname, "body": list(body)})
+    assert all(200 <= s < 300 for s in status), status
+
+
 def _zk_start_partial_upload(page: Page, vid: str, fname: str, marker: str,
                              chunk_size: int = 64, persist: bool = True):
     """In-browser: encrypt a known plaintext under the vault DEK, start a chunked upload,
@@ -1414,13 +1447,14 @@ def _zk_start_partial_upload(page: Page, vid: str, fname: str, marker: str,
     live uploader does — i.e. the exact on-disk + in-browser state of an interrupted ZK
     upload. Returns {sid, totalChunks, cipherB64, plainText}. Assumes the vault is open so
     the unlocked key + DEK are in memory."""
+    _first_format_writer(page)
     return page.evaluate(
         """async ({ vid, fname, marker, chunkSize, persist }) => {
             const enc = new TextEncoder();
             const plain = enc.encode(('ZK-RESUME-PAYLOAD ' + marker + ' ').repeat(20));
             const kv = await zkGetCurrentDekVersion(vid);
             const dek = await zkGetVaultDek(vid, kv);
-            const cipher = new Uint8Array(await eccLib().encryptFile(plain.buffer, dek));
+            const cipher = new Uint8Array(await LegacyWriters.encryptFile(plain.buffer, dek));
             const total = cipher.byteLength;
             const totalChunks = Math.ceil(total / chunkSize);
             // Zero-knowledge: client-generate the file id and SEAL the name/MIME BOUND to it (v2),
@@ -1429,7 +1463,7 @@ def _zk_start_partial_upload(page: Page, vid: str, fname: str, marker: str,
             const clientFileId = zkNewObjId();
             // Which encryption attempt these bytes are from. Persisted with the ciphertext so a
             // resume re-declares the same one -- the server refuses a resume that does not.
-            const blobId = zkNewBlobId();
+            const blobId = zkNewObjId().replaceAll('-', '');
             const encName = await eccLib().encryptName(fname, dek, vid, 'name', kv, clientFileId);
             const encMime = await eccLib().encryptName('text/plain', dek, vid, 'mime', kv, clientFileId);
             const nameBi = await eccLib().nameBlindIndex(fname, dek, vid, kv);
@@ -1535,6 +1569,7 @@ def test_zero_knowledge_upload_init_persists_client_file_id(page: Page, admin):
         page.click(f'.open-vault-btn[data-vault-id="{vid}"]')
         expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
 
+        _first_format_writer(page)
         out = page.evaluate(
             """async ({ vid, fname }) => {
                 const kv = await zkGetCurrentDekVersion(vid);
@@ -1542,8 +1577,8 @@ def test_zero_knowledge_upload_init_persists_client_file_id(page: Page, admin):
                 // Build the item exactly as the ZK seal loop + enqueueNamed do: a client-generated
                 // id, a per-attempt token, and a name/MIME SEALED bound to the id (v2).
                 const clientFileId = zkNewObjId();
-                const blobId = zkNewBlobId();
-                const cipher = new Uint8Array(await eccLib().encryptFile(
+                const blobId = zkNewObjId().replaceAll('-', '');
+                const cipher = new Uint8Array(await LegacyWriters.encryptFile(
                     new TextEncoder().encode('INIT-PERSIST ' + fname + ' ').buffer, dek));
                 // Watch the wire. Persisting the right value proves nothing on its own -- the
                 // record is written from the same object the request is built from, so a client
@@ -1816,15 +1851,16 @@ def test_zero_knowledge_upload_quota_fallback_completes_and_warns(page: Page, ad
         page.click(f'.open-vault-btn[data-vault-id="{vid}"]')
         expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
 
+        _first_format_writer(page)
         out = page.evaluate(
             """async ({ vid, fname }) => {
                 const kv = await zkGetCurrentDekVersion(vid);
                 const dek = await zkGetVaultDek(vid, kv);
                 const enc = new TextEncoder();
                 const plain = enc.encode(('QUOTA-FALLBACK ' + fname + ' ').repeat(25));
-                const cipher = new Uint8Array(await eccLib().encryptFile(plain.buffer, dek));
+                const cipher = new Uint8Array(await LegacyWriters.encryptFile(plain.buffer, dek));
                 const clientFileId = zkNewObjId();
-                const blobId = zkNewBlobId();
+                const blobId = zkNewObjId().replaceAll('-', '');
                 const encName = await eccLib().encryptName(fname, dek, vid, 'name', kv, clientFileId);
                 const encMime = await eccLib().encryptName('text/plain', dek, vid, 'mime', kv, clientFileId);
                 const nameBi = await eccLib().nameBlindIndex(fname, dek, vid, kv);

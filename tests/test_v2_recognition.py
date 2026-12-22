@@ -30,6 +30,7 @@ global.window = {{ crypto: webcrypto }};
 global.btoa = s => Buffer.from(s, 'binary').toString('base64');
 global.atob = s => Buffer.from(s, 'base64').toString('binary');
 const ECCCryptoLibrary = require({json.dumps(str(CRYPTO_JS))});
+const LegacyWriters = require({json.dumps(str(ROOT / "tests" / "js" / "legacy_writers.js"))});
 const out = console.log.bind(console);
 console.error = () => {{}};
 const codeOf = async fn => {{
@@ -123,7 +124,7 @@ def test_legacy_payloads_are_untouched_by_the_check() -> None:
     """
     out = _node("""
   const dek = await lib.generateVaultDEK();
-  const enc = await lib.encryptFile(new TextEncoder().encode('legacy content'), dek);
+  const enc = await LegacyWriters.encryptFile(new TextEncoder().encode('legacy content'), dek);
   const round = await lib.decryptFile(enc, dek);
 
   const tampered = new Uint8Array(enc.slice(0));

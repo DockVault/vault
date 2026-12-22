@@ -31,6 +31,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.keywrap import aes_key_unwrap, aes_key_wrap
 
 from app.core import crypto_suites
+from app.core.crypto_providers.provider_set import READ_ONLY_STATUSES
 from app.core.crypto_providers import known_answers as server
 
 pytestmark = pytest.mark.unit
@@ -304,17 +305,57 @@ def _usages_sorted(keys):
             for name, key in keys.items()}
 
 
+READ_ONLY = "CRYPTO_UNAVAILABLE @ provider.readOnly"
+
+
+def _read_only(entry) -> bool:
+    """A use this build only reads: its suite, or the key suite that names, has a read-only status."""
+    suite = crypto_suites.REGISTRY.by_name(entry["suite"])
+    named = [suite] + ([crypto_suites.REGISTRY.by_name(suite.key_suite)] if suite.key_suite else [])
+    return any(s.status in READ_ONLY_STATUSES for s in named)
+
+
+def test_nothing_is_written_under_a_suite_this_build_only_reads(seen):
+    """The statuses and the direction are the server's own. A refused write asks the platform for nothing, not even
+    the family's self-test, and every other write of every use is let through.
+
+    (mutation: leave `disabled` out of the statuses, look at the use's suite and not at its key suite, take `wrap`
+    out of the writes, or refuse after the self-test -> red.)
+    """
+    d = seen["direction"]
+    assert set(d["statuses"]) == READ_ONLY_STATUSES
+    assert d["writes"] == {"kem": ["generate", "encapsulate"], "aead": ["generate", "seal"], "key-wrap": ["wrap"]}
+    table = seen["selection"]["table"]
+    read_only = {use for use, entry in table.items() if _read_only(entry)}
+    assert read_only == {"wrap.direct.legacy", "wrap.team.legacy", "wrap.teampriv.legacy", "content.legacy",
+                         "name.legacy"}
+    assert read_only < set(d["shipped"]["uses"])
+    for use, answers in d["shipped"]["uses"].items():
+        assert set(answers.values()) == {"refused" if use in read_only else "let through"}, (use, answers)
+    assert d["shipped"]["askedByRefused"] == 0
+    for status in ("legacy-read-only", "disabled"):
+        assert set(d[status].values()) == {"refused"}, status
+    for status in ("deprecated", "allowed"):
+        assert set(d[status].values()) == {"let through"}, status
+    assert set(d["key_suite"].values()) == {"refused"}
+
+
 def test_every_use_of_aes_gcm_takes_a_twelve_byte_nonce_and_no_other(seen):
     """The platform takes any non-empty IV; the provider refuses every length but 12, sealing and opening, for
-    every use whose suite has an AES-GCM component, legacy uses included."""
+    every use whose suite has an AES-GCM component. A use this build only reads opens by the same rule, and its
+    sealing is refused before the nonce is looked at."""
     n = seen["nonces"]
     aead_uses = [use for use, bound in seen["selection"]["uses"].items() if bound["aead"] == "AES-256-GCM"]
     assert sorted(n) == sorted(aead_uses) and len(n) >= 10
     for use, row in n.items():
+        read_only = _read_only(seen["selection"]["table"][use])
+        wrong_length = "uncoded TypeError: AES-256-GCM takes a 12-byte nonce"
         for length in (0, 1, 8, 11, 13, 16, 32):
             for op in (f"seal {length}", f"open {length}", f"open {length} as a buffer"):
-                assert row[op].startswith("uncoded TypeError: AES-256-GCM takes a 12-byte nonce"), (use, op, row[op])
-        assert row["seal 12"] == row["open 12"] == row["open 12 as a buffer"] == "accepted", (use, row)
+                want = READ_ONLY if read_only and op.startswith("seal") else wrong_length
+                assert row[op].startswith(want), (use, op, row[op])
+        assert row["seal 12"] == (READ_ONLY if read_only else "accepted"), (use, row)
+        assert row["open 12"] == row["open 12 as a buffer"] == "accepted", (use, row)
 
     gcm = {"name": "AES-GCM", "length": 256}
     ecdh = {"name": "ECDH", "namedCurve": "P-384"}

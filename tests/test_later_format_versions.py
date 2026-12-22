@@ -62,6 +62,7 @@ global.window = {{ crypto: webcrypto }};
 global.btoa = s => Buffer.from(s, 'binary').toString('base64');
 global.atob = s => Buffer.from(s, 'base64').toString('binary');
 const ECCCryptoLibrary = require({json.dumps(str(CRYPTO_JS))});
+const LegacyWriters = require({json.dumps(str(ROOT / "tests" / "js" / "legacy_writers.js"))});
 const out = console.log.bind(console);
 console.error = () => {{}};
 // The code AND the guard that raised it. The code alone cannot tell the new guard from an old check
@@ -147,7 +148,7 @@ def test_forty_bytes_stay_the_legacy_readers_whatever_they_begin_with() -> None:
     that spells a later header still reaches the legacy reader -- which fails it as an
     authentication failure, not as a format from the future -- and an untouched one still opens."""
     out = _node("""
-  const legacy = await lib.wrapVaultDEK(dek, kp.publicKey);
+  const legacy = await LegacyWriters.wrapVaultDEK(dek, kp.publicKey);
   const raw = Buffer.from(legacy.wrappedDEK, 'base64');
   const spelled = Buffer.from(raw); Buffer.from('DVZ2\\x03\\x01\\x00\\x51', 'binary').copy(spelled, 0);
   const back = await lib.unwrapVaultDEK(legacy.wrappedDEK, legacy.ephemeralPublicKey, kp.privateKey);
@@ -379,7 +380,7 @@ def test_content_that_is_not_a_later_version_is_read_as_before() -> None:
     read version 2 and still calls any other header malformed."""
     out = _node("""
   const ctx = %s;
-  const legacy = new Uint8Array(await lib.encryptFile(new TextEncoder().encode('legacy'), dek));
+  const legacy = new Uint8Array(await LegacyWriters.encryptFile(new TextEncoder().encode('legacy'), dek));
   const v2 = (await lib.encryptFileV2(new TextEncoder().encode('v2'), dek, ctx)).bytes;
   const relabelled = v2.slice(); relabelled[4] = 0x03;
   const b = s => new Uint8Array(Buffer.from(s, 'base64'));

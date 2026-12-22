@@ -308,12 +308,14 @@ any non-empty IV and hashes one of another length into the counter, so without t
 value under a nonce no format of the vault writes. Every AES-GCM format the vault has written, from the first
 public release on, server and browser, legacy formats included, uses 12 bytes, so no stored value is refused.
 
-**Direction: not yet.** The browser's providers do not yet refuse a write through a use whose suite is
-`legacy-read-only`, as the server's do (section 4): the client's first-generation writers (the direct and team
-AES-KW wraps, the version-1 team private wrap, the legacy whole-file content), reachable only with the
-version-2 writer switches off, still write through their legacy uses, and the tests make their legacy inputs
-with those writers. The refusal comes with a change that takes those writers out of the client and gives the
-tests a writer of their own.
+**Direction.** The rule of section 4, with the same two statuses. The writes are `generate` and `encapsulate` of the
+KEM, `generate` and `seal` of the AEAD, and `wrap` of the key wrap (`WRITES`); everything else reads. A write through
+a use whose suite, or the key suite that names, is `legacy-read-only` or `disabled` fails closed with
+`CRYPTO_UNAVAILABLE @ provider.readOnly`, before the family checks itself and before the platform is asked for
+anything; reading through the same use goes on. The client has no writer of a first-generation format to refuse: the
+direct and team AES-KW wraps, the team private-key wrap without a header and the whole-file content are read for
+good, and no function, switch or setting writes them. The tests make those inputs with `tests/js/legacy_writers.js`,
+which nothing serves; the frozen file of the client's outputs holds its bytes to those the client wrote.
 
 Keys cross this interface as the platform's key handles, never as bytes, and every handle keeps the
 extractability and usages its caller asked for. Nothing here is random by choice: the page's one
@@ -376,7 +378,8 @@ that answer a question rather than read an input keep their answers when crypto 
 `privateKeyMatchesRegisteredPublicKey` and `verifyKeyLineageTag` answer false and
 `compareTeamPrivateKeyToPublic` answers null, as they did before.
 
-**Tests.** `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every known
+**Tests.** `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every write of every use,
+let through or refused as its suites' statuses say, a refused one asking the platform for nothing; every known
 answer recomputed in Python, and equal to the server's copy where both hold one; every family passes
 on Node's WebCrypto, making no key and drawing nothing; twenty wrong platforms, each a Proxy that
 changes one answer of the real one, each losing its family and no other; a page without crypto; every

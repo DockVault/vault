@@ -31,6 +31,9 @@ const realSubtle = nodeCrypto.webcrypto.subtle;
 const out = process.stdout;
 global.console = { ...console, log() {}, error() {}, warn() {}, info() {}, debug() {} };
 const ECCCryptoLibrary = require(path.resolve(__dirname, '../../static/js/ecc_crypto.js'));
+// The first-generation formats the client no longer writes. Their frozen bytes hold this writer, so the readers'
+// tests everywhere read what the client did write.
+const LegacyWriters = require(path.resolve(__dirname, 'legacy_writers.js'));
 
 const b64 = bytes => Buffer.from(bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes)
     .toString('base64');
@@ -291,14 +294,14 @@ function writers(m) {
         }),
         encryptPrivateKey: async () => lib().encryptPrivateKey(m.alice.privatePem, PASSWORD),
         encryptPrivateKeyV1: async () => lib().encryptPrivateKeyV1(m.alice.privatePem, PASSWORD),
-        wrapVaultDEK: async () => lib().wrapVaultDEK(m.dek1, m.alice.publicKey),
+        wrapVaultDEK: async () => LegacyWriters.wrapVaultDEK(m.dek1, m.alice.publicKey),
         wrapVaultDEKV2: async () => lib().wrapVaultDEKV2(
             m.dek1, m.alice.publicKey, { vaultId: IDS.vault, recipientUserId: IDS.user, dekEpoch: 3 }),
         wrapTeamDEKV2: async () => lib().wrapTeamDEKV2(
             m.dek1, m.team.publicKey, { vaultId: IDS.vault, dekEpoch: 3 }),
         wrapTeamPrivateKeyV2: async () => lib().wrapTeamPrivateKeyV2(
             m.team.privateKey, m.alice.publicKey, { vaultId: IDS.vault, recipientUserId: IDS.user }),
-        wrapPrivateKeyToPublic: async () => lib().wrapPrivateKeyToPublic(m.team.privateKey, m.alice.publicKey),
+        wrapPrivateKeyToPublic: async () => LegacyWriters.wrapPrivateKeyToPublic(m.team.privateKey, m.alice.publicKey),
         wrapNameIndexKeyV2: async () => lib().wrapNameIndexKeyV2(
             m.indexKey, m.alice.publicKey, { vaultId: IDS.vault, recipientUserId: IDS.user }),
         wrapLinkTokenV2: async () => ({
@@ -386,7 +389,7 @@ function writers(m) {
             other: await lib().privateKeyMatchesRegisteredPublicKey(m.alice.privatePem, m.bob.publicPem),
             unreadable: await lib().privateKeyMatchesRegisteredPublicKey('not a key', m.alice.publicPem),
         }),
-        encryptFile: async () => ({ bytes: b64(await lib().encryptFile(m.small, m.dek1)) }),
+        encryptFile: async () => ({ bytes: b64(await LegacyWriters.encryptFile(m.small, m.dek1)) }),
         encryptFileV2: async () => {
             const w = await lib().encryptFileV2(m.plain, m.dek1, CONTENT_CTX, { chunkSize: CHUNK });
             return { bytes: b64(w.bytes), blobId: w.blobId };

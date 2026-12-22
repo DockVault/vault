@@ -57,17 +57,6 @@ def test_the_lock_refusal_is_fail_open_and_member_grade():
     assert 'getattr(_u, "username"' not in helper
 
 
-def test_the_client_refuses_a_legacy_zk_whole_file_encrypt_above_the_threshold():
-    js = APPJS.read_text(encoding="utf-8")
-    # The legacy-ZK branch (no chunked writer) guards the whole-file read with the in-memory
-    # threshold. (mutation: drop the size guard -> a multi-GB legacy-ZK upload reads the whole file.)
-    legacy = js[js.index("The legacy writer takes the whole plaintext"):]
-    legacy = legacy[:legacy.index("encryptFile(await entry.file.arrayBuffer()") + 60]
-    assert "entry.file.size > MAX_BUFFERED_DOWNLOAD_BYTES" in legacy
-    assert "too large to encrypt in this browser" in legacy
-    assert "return;" in legacy   # refuses, does not proceed to the whole-file read
-
-
 def _strip_line_comments(s: str) -> str:
     # Assert on CODE, not comments: the guard and closure carry comments that themselves discuss the
     # streaming sink and SFTP, so a raw search would pass on the prose even if the code regressed.
@@ -77,7 +66,7 @@ def _strip_line_comments(s: str) -> str:
 
 
 def _zk_upload_block(js: str) -> str:
-    start = js.index("if (lib.ZK_CONTENT_WRITE_V2) {")
+    start = js.index("entry.clientFileId = clientFileId;")
     return js[start:js.index("entry.keyVersion = keyVersion;", start)]
 
 
@@ -110,20 +99,16 @@ def _upload_files_src(js: str) -> str:
 
 
 def test_the_v2_zk_upload_refuses_over_threshold_before_encrypting_when_buffered():
-    # With the v2 content writer on, a file that could not be DOWNLOADED here must not be created
+    # A file that could not be DOWNLOADED here must not be created
     # here: the pure decision refuses when the uploader's context cannot stream and the file is over
     # the ceiling, it refuses BEFORE any encryption, and it does so PER ENTRY without abandoning the
     # batch.
     js = APPJS.read_text(encoding="utf-8")
-    start = js.index("if (lib.ZK_CONTENT_WRITE_V2) {")
-    # Cut at the legacy branch's OWN comment, before stripping comments, so the legacy refusal is not
-    # inside the v2 slice and cannot satisfy this pin for it.
-    end = js.index("// The legacy writer takes the whole plaintext", start)
-    v2 = _strip_line_comments(js[start:end])
+    v2 = _strip_line_comments(_zk_upload_block(js))
     # The exact guard call, exactly once (an inverted comparison, a swapped arg order, a shadow
     # threshold or an inlined literal is no longer this string), and only one call to the helper.
     assert v2.count(_UPLOAD_GUARD_CALL) == 1, "the exact over-threshold guard call is not present exactly once"
-    assert v2.count("zkUploadDecision(") == 1, "more than one call to the decision helper in the v2 branch"
+    assert v2.count("zkUploadDecision(") == 1, "more than one call to the decision helper in the upload path"
     guard_at = v2.index(_UPLOAD_GUARD_CALL)
     guard_end = guard_at + len(_UPLOAD_GUARD_CALL)
     # Refuses BEFORE encryption. The file is now sealed as it uploads, so this branch seals NOTHING:
@@ -132,7 +117,7 @@ def test_the_v2_zk_upload_refuses_over_threshold_before_encrypting_when_buffered
     # the hand-off to the uploader, which must come after the refusal's exit.
     for never in ("encryptBlobV2(", "startContentV2Encryption(", "encryptFile(", ".arrayBuffer(",
                   "new File(", "zkNewBlobId(", "entry.blobId"):
-        assert never not in v2, f"the v2 upload branch still does work up front: {never}"
+        assert never not in v2, f"the upload path still does work up front: {never}"
     # The per-entry exit is `continue;`, NOT `return;` (a return abandons the whole batch), and it
     # comes before the entry is handed to the uploader.
     continue_at = v2.index("continue;", guard_end)
@@ -417,7 +402,7 @@ const resolveUploadConflict = async (name, autoName, by) => { asked.push(name); 
     if (wander) state.currentFolderId = wander; return { action: answer, name: autoName }; };
 const zkGetCurrentDekVersion = async () => 2, zkGetVaultDek = async () => 'dek';
 const zkGetWriteDek = async () => 'dek';
-const eccLib = () => ({ ZK_CONTENT_WRITE_V2: true, nameBlindIndex: async (n) => { derived++; return 'bi:' + n; },
+const eccLib = () => ({ nameBlindIndex: async (n) => { derived++; return 'bi:' + n; },
                         encryptName: async () => 'sealed' });
 const zkUploadNameCandidates = async (lib, n) => ['bi-old:' + n, 'bi:' + n];
 const zkNewObjId = () => 'obj', zkUploadDecision = () => 'seal', MAX_BUFFERED_DOWNLOAD_BYTES = 1, formatBytes = null;
@@ -750,9 +735,8 @@ def test_no_zero_knowledge_refusal_path_names_the_sftp_sync_path():
 
 def test_the_buffered_download_threshold_is_one_declaration_pinned_to_256_mib():
     # One number governs every bounded-memory refusal: the v2 upload guard, the download pre-fetch
-    # refusal, the two post-streaming-failure refusals, the final backstop and the legacy encrypt
-    # refusal all read MAX_BUFFERED_DOWNLOAD_BYTES. Raising it reopens uploads-that-cannot-be-
-    # downloaded and lets a buffered download pull gigabytes into the tab, and no other test notices.
+    # refusal, the two post-streaming-failure refusals and the final backstop all read
+    # MAX_BUFFERED_DOWNLOAD_BYTES. Raising it reopens uploads-that-cannot-be-downloaded and lets a buffered download pull gigabytes into the tab, and no other test notices.
     code = _strip_line_comments(APPJS.read_text(encoding="utf-8"))
     # Exactly one declaration -- a second, shadowing one inside a function could feed the guards a
     # different value. (mutation: add a shadow `const MAX_BUFFERED_DOWNLOAD_BYTES = ...` inside

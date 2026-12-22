@@ -12,6 +12,7 @@ const realSubtle = nodeCrypto.webcrypto.subtle;
 const quietConsole = { ...console, log() {}, error() {}, warn() {} };
 global.console = quietConsole;
 const ECCCryptoLibrary = require(path.resolve(__dirname, '../../static/js/ecc_crypto.js'));
+const LegacyWriters = require(path.resolve(__dirname, 'legacy_writers.js'));
 
 function load(dir, name) {
     return JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
@@ -127,7 +128,7 @@ async function contentResults(vector) {
     const expected = fromB64(vector.encoded_b64);
     const dek = await aesGcmKey(inputs.dek_hex);
     installDeterministicCrypto({ randomHex: [inputs.iv_hex] });
-    const written = Buffer.from(await lib.encryptFile(fromB64(inputs.plaintext_b64), dek));
+    const written = Buffer.from(await LegacyWriters.encryptFile(fromB64(inputs.plaintext_b64), dek));
     installDeterministicCrypto();
     const read = Buffer.from(await lib.decryptFile(expected, dek));
     const wrong = await aesGcmKey('ff'.repeat(32));
@@ -193,7 +194,7 @@ async function directWrapResults(vector, teamVector) {
     const ephemeral = await fixedP384KeyPair(i.ephemeral_private_scalar_hex);
     const dek = await aesGcmKey(i.dek_hex);
     installDeterministicCrypto({ generatedPairs: [ephemeral] });
-    const written = await lib.wrapVaultDEK(dek, recipient.publicKey);
+    const written = await LegacyWriters.wrapVaultDEK(dek, recipient.publicKey);
     installDeterministicCrypto();
     const unwrapped = await lib.unwrapVaultDEK(
         vector.expected.wrapped_dek_b64,
@@ -240,7 +241,7 @@ async function teamWrapResults(vector, directVector) {
     const team = await fixedP384KeyPair(i.team_private_scalar_hex);
     const expectedPkcs8 = await realSubtle.exportKey('pkcs8', team.privateKey);
     installDeterministicCrypto({ randomHex: [i.iv_hex], generatedPairs: [ephemeral] });
-    const written = await lib.wrapPrivateKeyToPublic(team.privateKey, member.publicKey);
+    const written = await LegacyWriters.wrapPrivateKeyToPublic(team.privateKey, member.publicKey);
     installDeterministicCrypto();
     const unwrapped = await lib.unwrapPrivateKeyFromWrapped(
         vector.expected.wrapped_key_b64,

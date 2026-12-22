@@ -136,8 +136,6 @@ export class ECCCryptoLibrary {
 
     // A vault's key, and its wraps to people and to a team.
     generateVaultDEK(): Promise<CryptoKey>;
-    /** The first format of a wrap. Write wrapVaultDEKV2. */
-    wrapVaultDEK(vaultDEK: CryptoKey, recipientPublicKey: CryptoKey): Promise<WrappedDek>;
     wrapVaultDEKV2(vaultDEK: CryptoKey, recipientPublicKey: CryptoKey, context: DirectWrapContext): Promise<WrappedDek>;
     wrapTeamDEKV2(vaultDEK: CryptoKey, teamPublicKey: CryptoKey, context: TeamDekContext): Promise<WrappedDek>;
     /**
@@ -147,8 +145,6 @@ export class ECCCryptoLibrary {
      */
     unwrapVaultDEK(wrappedDEKBase64: Base64, ephemeralPublicKeyBase64: Base64, userPrivateKey: CryptoKey,
         context?: DirectWrapContext | TeamDekOpenContext): Promise<CryptoKey>;
-    /** The first format of a team key's wrap. Write wrapTeamPrivateKeyV2. */
-    wrapPrivateKeyToPublic(teamPrivateKey: CryptoKey, recipientPublicKey: CryptoKey): Promise<WrappedKey>;
     wrapTeamPrivateKeyV2(teamPrivateKey: CryptoKey, recipientPublicKey: CryptoKey,
         context: TeamKeyContext): Promise<WrappedKey>;
     /** Refuses a compressed point as unwrapVaultDEK does. */
@@ -183,8 +179,6 @@ export class ECCCryptoLibrary {
         keys: { identityKey: CryptoKey; currentKey?: CryptoKey | null; newKey?: CryptoKey | null }): Promise<string>;
 
     // A file's content.
-    /** The first format of content. Write one of the version-2 methods. */
-    encryptFile(fileContent: Bytes, vaultDEK: CryptoKey): Promise<ArrayBuffer>;
     encryptFileV2(fileContent: Bytes, vaultDEK: CryptoKey, context: ContentContext, options?: ContentOptions):
         Promise<{ bytes: Uint8Array; blobId: string }>;
     encryptBlobV2(blob: Blob, vaultDEK: CryptoKey, context: ContentContext, options?: ContentOptions):
@@ -257,6 +251,8 @@ export interface ProviderReport {
 /** The providers behind the library. An app needs `createSet(...).report()` at most: the library uses the rest. */
 export const CryptoProviders: {
     readonly INTERFACES: { readonly [Family in CryptoFamily]: readonly string[] };
+    readonly WRITES: { readonly [Family in CryptoFamily]?: readonly string[] };
+    readonly READ_ONLY_STATUSES: readonly string[];
     readonly USES: { readonly [use: string]: { readonly suite: string } };
     readonly KNOWN_ANSWERS: object;
     readonly SelfTestFailed: new (...args: never[]) => Error;

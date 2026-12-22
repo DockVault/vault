@@ -1,30 +1,16 @@
-"""The version-2 direct DEK wrap: reader shipped, writer gated off.
+"""The version-2 direct DEK wrap, the only direct wrap this build writes.
 
-A DEK wrap is minted by one member's browser and read by every other member. That asymmetry is why
-the writer is off by default: one person on a build that writes v2, performing one rekey, re-wraps
-the key for everybody -- and any member still on an older cached bundle could no longer open the
-vault, with nothing on the server able to re-wrap for them. So the reader ships first and alone,
-and enabling the writer is a deliberate, reviewable source change.
-
-The round-trips below therefore call the v2 writer DIRECTLY, bypassing the gate rather than
-flipping it. Be precise about what that does and does not leave uncovered, because an earlier
-version of this note got it wrong in both directions.
-
-The create path IS executed: a browser test drives the real page and creates zero-knowledge
-vaults through it, so a name that does not resolve there fails loudly. What no test reaches is
-the transcript itself -- with the gate off it is built and then discarded, so a wrong value
-inside it is invisible everywhere. A wrong VARIABLE now fails; a wrong VALUE does not.
-
-That distinction matters because the failure it leaves open is the quiet one: a lock stamped
-with the wrong thing is not detectably wrong until someone tries to open it, by which time the
-key it was made from is gone. Driving the browser lane once with the gate on is what closes
-it, and it is worth doing before the gate is ever flipped.
+A DEK wrap is minted by one member's browser and read by every other member. The round-trips below
+call the writer directly. The page's own paths are driven in a browser by
+tests/test_ui_zk_wrap_v2_lifecycle.py; the values each write site binds are read from the source
+here, because a wrap bound to a wrong value is not detectably wrong until someone tries to open it.
 
 Everything here runs the REAL shipped `ecc_crypto.js` under Node's Web Crypto, so what is under
 test is the file the browser is served rather than a reimplementation of it.
 """
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -46,6 +32,7 @@ global.window = {{ crypto: webcrypto }};
 global.btoa = s => Buffer.from(s, 'binary').toString('base64');
 global.atob = s => Buffer.from(s, 'base64').toString('binary');
 const ECCCryptoLibrary = require({json.dumps(str(CRYPTO_JS))});
+const LegacyWriters = require({json.dumps(str(ROOT / "tests" / "js" / "legacy_writers.js"))});
 console.error = () => {{}};
 const codeOf = async fn => {{
   try {{ await fn(); return null; }} catch (e) {{ return e && e.code ? e.code : 'UNCODED'; }}
@@ -70,35 +57,33 @@ const codeOf = async fn => {{
 
 
 # =================================================================================================
-# The gate
+# No other writer
 # =================================================================================================
 
-def test_the_v2_writer_is_on_in_source():
-    """Pinned as literal source text, matching how the private-key envelope's gate is pinned.
+FIRST_GENERATION_WRITERS = ("wrapVaultDEK", "wrapPrivateKeyToPublic", "encryptFile")
 
-    A runtime read would pass equally against a build that had NOT flipped it. The wrap writer now
-    ships on; the state that matters -- and that a mislabel would betray -- is that this flag and the
-    server's canonical wrap label move together, which `test_key_wrap_algorithm_generations` pins.
+
+def test_the_client_has_no_first_generation_writer_and_no_switch_to_one():
+    """The first-generation formats are read for good and written by nothing.
+
+    A writer left behind is a way back: one call, or one switch set from a page, and new rows go into a
+    format with no context in them. The readers' tests make their inputs with `tests/js/legacy_writers.js`.
+
+    (mutation: put one of the three back, or a `ZK_..._WRITE` switch -> red.)
     """
-    assert "this.ZK_WRAP_WRITE_V2 = true;" in CRYPTO_JS.read_text(encoding="utf-8")
-
-
-def test_the_writer_is_a_new_method_not_a_change_to_the_shared_one():
-    """The legacy helper also writes the hierarchical team-DEK wraps every existing vault holds.
-
-    Editing it would move bytes on a path this change must leave byte-identical, so the writer
-    has to be separate. Pinned because the separation is invisible once the diff is old.
-    """
-    source = CRYPTO_JS.read_text(encoding="utf-8")
-    assert "async wrapVaultDEKV2(" in source
-    # Slice the legacy method's OWN body. Splitting forward to `wrapVaultDEKV2` would find
-    # nothing, because the v2 method is defined earlier in the file -- the slice would run to
-    # the end and the assertion below would be satisfied by unrelated helpers.
-    after = source.split("    async wrapVaultDEK(", 1)[1]
-    legacy = after.split("\n    }", 1)[0]
-    assert 0 < len(legacy) < 2000, "the slice did not land on a single method body"
-    assert "AES-KW" in legacy and "_deriveWrappingKey(" in legacy
-    assert "V2_" not in legacy, "the legacy writer must not have grown a v2 branch"
+    out = _node("""
+  const own = Object.getOwnPropertyNames(ECCCryptoLibrary.prototype);
+  console.log(JSON.stringify({ own, fields: Object.keys(lib) }));
+""")
+    assert "wrapVaultDEKV2" in out["own"] and "unwrapVaultDEK" in out["own"], "the wrong class was read"
+    assert not set(FIRST_GENERATION_WRITERS) & set(out["own"])
+    # The two that are left choose no first-generation format: the version-1 envelope's own, and a format number.
+    assert sorted(name for name in out["fields"] if "WRITE" in name.upper()) == [
+        "PRIV_ENVELOPE_WRITE_V1", "ZK_KEY_PROOF_WRITE_FORMAT"]
+    for source in (CRYPTO_JS, APP_JS):
+        text = source.read_text(encoding="utf-8")
+        for name in FIRST_GENERATION_WRITERS:
+            assert not re.search(rf"\b{name}\s*\(", text), f"{source.name} still calls {name}"
 
 
 def test_the_new_writer_is_registered_with_the_error_boundary():
@@ -292,7 +277,7 @@ def test_the_legacy_wrap_still_round_trips_untouched():
     supplies it unconditionally and cannot know which format it is about to meet.
     """
     out = _node("""
-  const w = await lib.wrapVaultDEK(dek, kp.publicKey);
+  const w = await LegacyWriters.wrapVaultDEK(dek, kp.publicKey);
   const bytes = Buffer.from(w.wrappedDEK, 'base64');
   const back = await lib.unwrapVaultDEK(w.wrappedDEK, w.ephemeralPublicKey, kp.privateKey, ctx);
   const raw = Buffer.from(await webcrypto.subtle.exportKey('raw', back));
@@ -345,11 +330,10 @@ def test_the_create_path_chooses_the_id_before_it_locks_the_key():
     )
 
 
-def test_both_gated_write_sites_pass_a_complete_transcript():
+def test_every_write_site_passes_a_complete_transcript():
     """Every field, at every site -- an omitted one mints a wrap that will never open.
 
-    The gate means these lines do not execute in a normal test run, so a missing or misnamed
-    identifier here would ship silently and only fire for whoever enabled v2 first.
+    A missing or misnamed identifier here binds `undefined`, and the vault then opens for nobody.
     """
     source = APP_JS.read_text(encoding="utf-8")
     calls = [ln.strip() for ln in source.splitlines()
@@ -359,14 +343,13 @@ def test_both_gated_write_sites_pass_a_complete_transcript():
         f"writes -- but found {len(calls)}:\n  " + "\n  ".join(calls))
     for call in calls:
         assert "vaultId" in call, f"transcript site missing the vault: {call}"
-    # One choke point per construction -- direct, team DEK, team private -- so a new write
-    # site inherits the decision rather than having to remember it. `test_v2_team_wraps`
-    # names them individually; this only pins that the count has not grown by accident.
-    assert source.count("lib.ZK_WRAP_WRITE_V2") == 3
+    # One place writes each construction, so a new write site inherits the format rather than
+    # having to remember it. `test_v2_team_wraps` names the three.
+    assert source.count("wrapVaultDEKV2(") == 1
 
 
 def test_every_direct_write_site_binds_the_right_values():
-    """The gated direct sites -- the VALUES, exactly, not a substring of them.
+    """The direct sites -- the VALUES, exactly, not a substring of them.
 
     The site test this replaces collected source lines carrying both `recipientUserId:` and
     `dekEpoch:`, counted four, and asserted each mentioned `vaultId`. It never separated a read
@@ -375,9 +358,7 @@ def test_every_direct_write_site_binds_the_right_values():
     compared prefixes -- it had been calibrated to the mutations its author thought of, which is a
     test shaped by the bugs someone imagined rather than by the values that are correct.
 
-    Each of these produces a wrap that is perfectly well formed and opens for nobody, and none of
-    these lines runs while the writer is gated off, so a wrong value ships quietly and surfaces for
-    whoever enables version 2 first.
+    Each of these produces a wrap that is perfectly well formed and opens for nobody.
     """
     source = APP_JS.read_text(encoding="utf-8")
 

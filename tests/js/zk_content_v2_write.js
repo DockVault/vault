@@ -140,7 +140,6 @@ async function main() {
         defaulted.bytes.buffer, defaulted.bytes.byteOffset, defaulted.bytes.byteLength)
         .getUint32(8, false);
     out.checks.declared_default = lib.V2_CONTENT_CHUNK_DEFAULT;
-    out.checks.write_gate_default = lib.ZK_CONTENT_WRITE_V2;
 
     // Input types. Every offline vector above passes a Uint8Array; the SHIPPED caller passes an
     // ArrayBuffer, so until this block existed the branch that actually runs was the one branch

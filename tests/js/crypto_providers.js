@@ -16,6 +16,8 @@
 //                  role, and no registry at all
 //   keys           the keys the providers return, as asked for
 //   interfaces     a provider that lacks a method, and a set that lacks a family
+//   direction      what each write of each use answers, what the platform was asked for by the writes that
+//                  were refused, and the same with a suite or its key suite made read-only or disabled
 //
 // The platform is Node's WebCrypto. A wrong platform is the real one behind a Proxy that changes one
 // answer; the module's code is never changed.
@@ -198,9 +200,10 @@ async function useOf(set, family) {
     if (family === 'mac') return set.mac('check.dek').importRaw(raw);
     if (family === 'aead') return set.aead('name').importRaw(raw, true, ['encrypt']);
     if (family === 'hash') return set.hash('fingerprint').digest(raw);
-    const kek = await real.importKey('raw', raw, { name: 'AES-KW' }, false, ['wrapKey']);
+    const kek = await real.importKey('raw', raw, { name: 'AES-KW' }, false, ['wrapKey', 'unwrapKey']);
     const key = await real.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt']);
-    return set.keyWrap('wrap.direct.legacy').wrap(key, kek);
+    const wrapped = await real.wrapKey('raw', key, kek, { name: 'AES-KW' });
+    return set.keyWrap('wrap.direct.legacy').unwrap(wrapped, kek, 'AES-256-GCM', true, ['encrypt']);
 }
 const FAMILIES = ['kem', 'kdf', 'mac', 'aead', 'key-wrap', 'hash'];
 
@@ -531,7 +534,9 @@ async function keys() {
     const wrap = set.keyWrap('wrap.direct.legacy');
     const kek = await hkdf.deriveKey(raw, params, 'AES-256 key wrap', false, ['wrapKey', 'unwrapKey']);
     const dek = await aead.importRaw(raw, true, ['encrypt', 'decrypt']);
-    out.key_unwrap = describe(await wrap.unwrap(await wrap.wrap(dek, kek), kek, 'AES-256-GCM', true,
+    // Wrapped by the platform: the provider writes under no suite that is only read.
+    const wrapped = await real.wrapKey('raw', dek, kek, { name: 'AES-KW' });
+    out.key_unwrap = describe(await wrap.unwrap(wrapped, kek, 'AES-256-GCM', true,
         ['encrypt', 'decrypt']));
     return out;
 }
@@ -559,6 +564,14 @@ async function interfaces() {
 // One operation of each family, from its inputs, through the bound provider. Keys go in as the platform's
 // key handles; a wrapping key, which no provider reads in, is read in by the platform.
 const METHODS = { kem: 'kem', kdf: 'kdf', mac: 'mac', aead: 'aead', 'key-wrap': 'keyWrap', hash: 'hash' };
+// What a write gave, in hex, or how it was refused: the reads of the same operation go on either way.
+async function written(write) {
+    try {
+        return toHex(await write());
+    } catch (err) {
+        return refusal(err);
+    }
+}
 const OPERATIONS = {
     async kem(b, i) {
         const own = await b.privateFromPkcs8(hex(i.pkcs8), true, ['deriveBits']);
@@ -580,7 +593,7 @@ const OPERATIONS = {
     async aead(b, i) {
         const key = await b.importRaw(hex(i.key), false, ['encrypt', 'decrypt']);
         return {
-            sealed: toHex(await b.seal(key, hex(i.nonce), hex(i.plaintext), hex(i.aad))),
+            sealed: await written(() => b.seal(key, hex(i.nonce), hex(i.plaintext), hex(i.aad))),
             opened: toHex(await b.open(key, hex(i.nonce), hex(i.sealed), hex(i.aad))),
         };
     },
@@ -588,7 +601,7 @@ const OPERATIONS = {
         const kek = await real.importKey('raw', hex(i.kek), { name: 'AES-KW' }, false, ['wrapKey', 'unwrapKey']);
         const key = await real.importKey('raw', hex(i.key), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
         const back = await b.unwrap(hex(i.wrapped), kek, 'AES-256-GCM', true, ['encrypt', 'decrypt']);
-        return { wrapped: toHex(await b.wrap(key, kek)), unwrapped: toHex(await real.exportKey('raw', back)) };
+        return { wrapped: await written(() => b.wrap(key, kek)), unwrapped: toHex(await real.exportKey('raw', back)) };
     },
     async hash(b, i) {
         return { output: toHex(await b.digest(hex(i.message))) };
@@ -617,6 +630,53 @@ async function conformance(file) {
 }
 
 // For every use whose suite has an AES-GCM component: a seal and an open under a nonce of each length.
+// Every write of every use, called with nothing: a refused one answers before it looks at what it was given.
+async function writesOf(P) {
+    const calls = [];
+    const counting = new Proxy(real, {
+        get(target, prop) {
+            const value = target[prop];
+            if (typeof value !== 'function') return value;
+            return (...args) => { calls.push(prop); return value.apply(target, args); };
+        },
+    });
+    const refusedAt = 'CRYPTO_UNAVAILABLE @ provider.readOnly';
+    const uses = {};
+    let askedByRefused = 0;
+    for (const use of Object.keys(P.USES)) {
+        for (const [family, methods] of Object.entries(P.WRITES)) {
+            // A set of its own, so a refusal that came after the family's self-test would be seen.
+            const set = P.createSet({ subtle: () => counting });
+            let bound;
+            try {
+                bound = set[METHODS[family]](use);
+            } catch (err) {
+                continue;
+            }
+            for (const method of methods) {
+                const before = calls.length;
+                const answer = await settle(() => bound[method]());
+                if (answer === refusedAt) askedByRefused += calls.length - before;
+                (uses[use] = uses[use] || {})[`${family}.${method}`] = answer === refusedAt ? 'refused' : 'let through';
+            }
+        }
+    }
+    return { uses, askedByRefused };
+}
+
+async function direction() {
+    const status = (name, value) => loadWith(tweaked(s => (s.name === name ? Object.assign(s, { status: value }) : s)));
+    const direct = CryptoProviders.USES['wrap.direct'].suite;
+    const out = { writes: CryptoProviders.WRITES, statuses: CryptoProviders.READ_ONLY_STATUSES,
+        shipped: await writesOf(CryptoProviders) };
+    for (const value of ['legacy-read-only', 'disabled', 'deprecated', 'allowed']) {
+        out[value] = (await writesOf(status(direct, value))).uses['wrap.direct'];
+    }
+    // The key suite alone: the wrap's KEM and AEAD both write under it.
+    out.key_suite = (await writesOf(status(CryptoProviders.USES.key.suite, 'legacy-read-only'))).uses['wrap.direct'];
+    return out;
+}
+
 async function nonces() {
     const out = {};
     const raw = new Uint8Array(32).fill(5);
@@ -670,6 +730,7 @@ async function section(fn) {
         keys: await section(keys),
         interfaces: await section(interfaces),
         nonces: await section(nonces),
+        direction: await section(direction),
     };
     process.stdout.write(JSON.stringify(out));
 })().catch(err => {

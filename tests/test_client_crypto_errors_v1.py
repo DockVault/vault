@@ -37,6 +37,7 @@ global.window = {window};
 global.btoa = s => Buffer.from(s, 'binary').toString('base64');
 global.atob = s => Buffer.from(s, 'base64').toString('binary');
 const ECCCryptoLibrary = require({json.dumps(str(CRYPTO_JS))});
+const LegacyWriters = require({json.dumps(str(ROOT / "tests" / "js" / "legacy_writers.js"))});
 const out = console.log.bind(console);
 // Capture rather than silence. Both existing harnesses replace console with a stub, and a
 // diagnostics test that reused one would pass without ever looking at what was written.
@@ -143,7 +144,7 @@ def test_content_decryption_never_reports_as_a_passphrase_failure() -> None:
     nothing, so a damaged file must not be reported as though a secret were wrong."""
     out = _node("""
   const dek = await lib.generateVaultDEK();
-  const enc = await lib.encryptFile(new TextEncoder().encode('hello'), dek);
+  const enc = await LegacyWriters.encryptFile(new TextEncoder().encode('hello'), dek);
   const bytes = new Uint8Array(enc instanceof ArrayBuffer ? enc : (enc.buffer || enc));
   bytes[bytes.length - 1] ^= 0xff;
   out(JSON.stringify({ content: await codeOf(() => lib.decryptFile(bytes, dek)) }));

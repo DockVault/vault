@@ -292,50 +292,15 @@ class ECCCryptoLibrary {
         // shifts every boundary, so crypto chunks and transport chunks never line up anyway.
         this.V2_CONTENT_CHUNK_DEFAULT = 1048576;
 
-        // The v2 WRAP writer, now shipped ON. A DEK wrap is minted by one member's browser and
-        // read by others, so this was the larger commitment of the two writers: a reader from a
-        // bundle that predates the v2 wrap reader cannot open a v2 wrap, and the server holds
-        // nothing it could re-wrap from. That reader has shipped in every bundle since long before
-        // this switch and the minimum supported release is newer still, so a browser loading the
-        // app fresh understands v2 -- which is why the readers went first. The residual exposure is
-        // a TAB left open since before the v2 reader shipped: it keeps running the old code until it
-        // is reloaded, and no cache header or version buster changes what an already-open tab runs
-        // (the page is served `no-store`, but nothing forces a reload). Such a tab reports a v2 wrap
-        // as unreadable.
+        // What this build WRITES has no switch. Vault-key wraps, team-key wraps and file content are
+        // written in version 2 and in no other format; their first-generation formats are read for
+        // good and never written again, and the providers refuse a write under a suite the registry
+        // keeps for reading. The tests make their first-generation inputs with a writer of their own
+        // (tests/js/legacy_writers.js).
         //
-        // What is one-way is a wrap ALREADY MINTED: a rekey on a v2-writing build converts the
-        // vault, and neither the flag going back nor a rollback turns those bytes into a form an
-        // older reader opens, because the server cannot re-wrap them. The flag itself is a ternary
-        // with a legacy fallback at each choke point, so flipping it off returns the writer to the
-        // old form for NEW wraps -- it just cannot undo wraps already written. The canonical
-        // algorithm label the SERVER stamps moves in lockstep with this flag -- the write constant
-        // in app/core/key_wrap_algorithms.py is the generation-2 label -- because v2 bytes under a
-        // v1 label (or the reverse) is a mislabelled row a filter would misfile; a test asserts the
-        // two agree.
-        this.ZK_WRAP_WRITE_V2 = true;
-
-        // The v2 CONTENT writer, now shipped ON, and one-way only for what it writes.
-        //
-        // A wrap is read by other members; content is read by whoever can already open the vault,
-        // and every reader that can open a vault at all has understood this format since the v2
-        // reader shipped -- so the exposure was never other people, only other TABS. A tab loaded
-        // from a bundle that predates the v2 reader, left open, and used to download a file written
-        // here reports the file as damaged: a pre-reader build takes the first twelve bytes as an
-        // IV and the rest as ciphertext, and AES-GCM refuses the tag, so the symptom is an intact
-        // file reported as damaged rather than silent garbage. Nothing forces a live tab to reload
-        // -- the page is served `no-store`, but that only governs the NEXT load, and no version
-        // buster changes what an already-open tab is running -- so a tab open since before the v2
-        // reader shipped is the case that bites, until it is reloaded. A rollback to an image older
-        // than the v2 reader is the same exposure fleet-wide; nothing is lost, and rolling forward
-        // (or reloading the tab) reads the files again.
-        //
-        // Files written BEFORE this switch stay in the legacy whole-file format and keep reading
-        // unchanged, and a restore of a pre-switch backup is readable for the same reason. Unlike a
-        // wrap already minted, content has a way back for anything not yet written: returning this
-        // flag to the legacy form writes new files the old way -- which then refuses any file over
-        // the in-memory limit (256 MiB) in the browser, because the whole-file encryptor cannot
-        // stream -- without stranding any v2 file already written.
-        this.ZK_CONTENT_WRITE_V2 = true;
+        // A tab left open since before the version-2 readers shipped still runs its old code and
+        // reports what is written here as unreadable until it is reloaded: the page is served
+        // `no-store`, which governs only the next load.
 
         // Raw platform exceptions are diagnostics, not user-facing detail. Off in production;
         // a source constant rather than anything a deployment can flip at runtime, so turning
@@ -688,12 +653,7 @@ class ECCCryptoLibrary {
     /**
      * Wrap a vault DEK to a recipient in the version-2 format.
      *
-     * A NEW method rather than a change to wrapVaultDEK, and that is not tidiness: the legacy
-     * helper's own output is pinned byte-for-byte by the frozen DIRECT-wrap vector, and it is
-     * also the writer that every hierarchical vault still holds wraps from, because the newer
-     * team writers are gated off. (Those team wraps have no pinned vector of their own -- the
-     * team fixture covers a different function -- so that second reason rests on the stored
-     * data, not on a test.)
+     * The only direct wrap this build writes; unwrapVaultDEK still reads the first generation.
      */
     async wrapVaultDEKV2(vaultDEK, recipientPublicKey, context) {
         const { vaultId, recipientUserId, dekEpoch } = context || {};
@@ -1203,8 +1163,7 @@ class ECCCryptoLibrary {
     /**
      * Wrap a vault DEK to the vault's TEAM public key, version 2.
      *
-     * A new method, not a change to wrapVaultDEK. That helper writes the legacy form of both this
-     * and the direct wrap, and its bytes are pinned.
+     * The only team wrap this build writes; unwrapVaultDEK still reads the first generation.
      */
     async wrapTeamDEKV2(vaultDEK, teamPublicKey, context) {
         const { vaultId, dekEpoch } = context || {};
@@ -2135,32 +2094,6 @@ class ECCCryptoLibrary {
     }
 
     /**
-     * Wrap a vault DEK FOR ANOTHER MEMBER using their public key (client-side
-     * re-share). The inverse of unwrapVaultDEK: a fresh ephemeral ECDH keypair
-     * agrees with the recipient's public key, HKDF derives the AES-KW key, and
-     * the DEK is wrapped (RFC 3394). The ephemeral public key is exported
-     * UNCOMPRESSED (97 bytes for P-384) so the recipient imports it directly.
-     *
-     * @param {CryptoKey} vaultDEK - the (extractable) AES-GCM vault DEK
-     * @param {CryptoKey} recipientPublicKey - recipient's ECDH public key
-     * @returns {Promise<{wrappedDEK: string, ephemeralPublicKey: string}>} base64
-     */
-    async wrapVaultDEK(vaultDEK, recipientPublicKey) {
-        // Writes the direct and the team legacy wrap alike, and is not told which: the two are
-        // the same bytes, so it names the direct one.
-        const use = 'wrap.direct.legacy';
-        // The KEM output is the ephemeral public point, uncompressed.
-        const { kemOutput, shared } = await this._crypto().kem(use).encapsulate(recipientPublicKey);
-        const wrappingKey = await this._deriveWrappingKey(use, shared);
-        // AES-KW (RFC 3394), which the server's aes_key_wrap reads.
-        const wrapped = await this._crypto().keyWrap(use).wrap(vaultDEK, wrappingKey);
-        return {
-            wrappedDEK: this._arrayBufferToBase64(wrapped),
-            ephemeralPublicKey: this._arrayBufferToBase64(kemOutput),
-        };
-    }
-
-    /**
      * Registration proof-of-possession (ECDH key-confirmation). Proves to the server that
      * this client holds the PRIVATE key for the public key being registered, so a
      * substituted / not-held key can't be registered. Does ECDH(userPrivateKey,
@@ -2641,7 +2574,7 @@ class ECCCryptoLibrary {
     // =========================================================================
     // HIERARCHICAL MODE — wrap/unwrap a TEAM PRIVATE KEY to/from a member pubkey
     // =========================================================================
-    // wrapVaultDEK above uses wrapKey('raw',…)+AES-KW, which exports SYMMETRIC keys only and
+    // The AES-KW wrap of a vault key takes wrapKey('raw',…), which exports SYMMETRIC keys only and
     // THROWS on an ECC private key. The team private key must therefore be carried as pkcs8
     // under AES-GCM, with a DISTINCT HKDF info ('team-privkey-wrapping-v1') so a team-priv blob
     // can never be unwrapped by — or confused with — the AES-KW DEK path (domain separation).
@@ -2654,39 +2587,12 @@ class ECCCryptoLibrary {
             { salt: new Uint8Array(), info: new TextEncoder().encode('team-privkey-wrapping-v1') },
             this._crypto().aead(use).algorithm,
             false,
-            ['encrypt', 'decrypt']
+            ['decrypt']
         );
     }
 
     /**
-     * Wrap a per-vault TEAM PRIVATE key to a recipient's public key (hierarchical sharing).
-     * MINTS A FRESH ephemeral ECDH keypair (and therefore a fresh AES-GCM key) on EVERY call —
-     * one per recipient. Ephemerals/derived keys MUST NEVER be reused across recipients (the
-     * random 12-byte GCM IV is only safe under per-call key freshness).
-     *
-     * @param {CryptoKey} teamPrivateKey - the EXTRACTABLE team ECDH private key
-     * @param {CryptoKey} recipientPublicKey - recipient's ECDH public key
-     * @returns {Promise<{wrappedKey: string, ephemeralPublicKey: string}>} base64 (wrappedKey = iv||ct)
-     */
-    async wrapPrivateKeyToPublic(teamPrivateKey, recipientPublicKey) {
-        const use = 'wrap.teampriv.legacy';
-        // The KEM output is the ephemeral public point, uncompressed.
-        const { kemOutput, shared } = await this._crypto().kem(use).encapsulate(recipientPublicKey);
-        const wrappingKey = await this._deriveTeamPrivWrappingKey(use, shared);
-        const pkcs8 = await this._crypto().kem('key').privateToPkcs8(teamPrivateKey);
-        const iv = this._randomBytes((this.AES_IV_LENGTH));
-        const ct = await this._crypto().aead(use).seal(wrappingKey, iv, pkcs8);
-        const combined = new Uint8Array(iv.length + ct.byteLength);
-        combined.set(iv, 0);
-        combined.set(new Uint8Array(ct), iv.length);
-        return {
-            wrappedKey: this._arrayBufferToBase64(combined.buffer),
-            ephemeralPublicKey: this._arrayBufferToBase64(kemOutput),
-        };
-    }
-
-    /**
-     * Inverse of wrapPrivateKeyToPublic. Returns the team private key as a NON-EXTRACTABLE
+     * Opens a team private key wrapped to a member. Returns the team private key as a NON-EXTRACTABLE
      * ECDH CryptoKey (deriveBits only) so it can unwrap the vault DEK but can't be re-exported.
      *
      * @param {string} wrappedKeyBase64 - base64 of iv||ciphertext+tag
@@ -2776,30 +2682,6 @@ class ECCCryptoLibrary {
     // =========================================================================
     // FILE ENCRYPTION/DECRYPTION
     // =========================================================================
-    
-    /**
-     * Encrypt file content with vault DEK.
-     * 
-     * @param {ArrayBuffer|Uint8Array} fileContent - File content to encrypt
-     * @param {CryptoKey} vaultDEK - Vault Data Encryption Key
-     * @returns {Promise<ArrayBuffer>} Encrypted file content (IV + ciphertext)
-     */
-    async encryptFile(fileContent, vaultDEK) {
-        try {
-            const iv = this._randomBytes((this.AES_IV_LENGTH));
-            
-            const encrypted = await this._crypto().aead('content.legacy').seal(vaultDEK, iv, fileContent);
-            
-            // Combine IV + ciphertext
-            const combined = new Uint8Array(iv.length + encrypted.byteLength);
-            combined.set(iv, 0);
-            combined.set(new Uint8Array(encrypted), iv.length);
-            
-            return combined.buffer;
-        } catch (error) {
-            throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, 'encryptFile');
-        }
-    }
     
     /**
      * Decrypt file content with vault DEK.
@@ -3945,7 +3827,7 @@ class ECCCryptoLibrary {
             { salt: new Uint8Array(), info: this.HKDF_INFO },
             this._crypto().keyWrap(use).algorithm,
             false,
-            ['wrapKey', 'unwrapKey']
+            ['unwrapKey']
         );
     }
     
@@ -4144,13 +4026,11 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
 
     // Data-key wrapping.
     unwrapVaultDEK: CRYPTO_ERROR_CODES.WRAP_FAILED,
-    wrapVaultDEK: CRYPTO_ERROR_CODES.WRAP_FAILED,
     wrapVaultDEKV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
     wrapTeamDEKV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
     wrapTeamPrivateKeyV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
     wrapLinkTokenV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
     unwrapLinkTokenV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
-    wrapPrivateKeyToPublic: CRYPTO_ERROR_CODES.WRAP_FAILED,
     unwrapPrivateKeyFromWrapped: CRYPTO_ERROR_CODES.WRAP_FAILED,
     unwrapTeamPrivateKeyWithCheck: CRYPTO_ERROR_CODES.WRAP_FAILED,
 
@@ -4179,7 +4059,6 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     encryptPrivateKeyV1: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     computeRegistrationPoP: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     computeKeyUpdatePoP: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
-    encryptFile: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     encryptName: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     nameBlindIndex: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     nameBlindIndexCandidates: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,

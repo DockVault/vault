@@ -17,7 +17,7 @@ APP = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
 
 # The calls that encrypt under a key (the name blind index is a MAC, not an encryption, and never
 # decides what a member can read).
-_ENCRYPT = re.compile(r"\b(encryptName|encryptFile|startContentV2Encryption|resumeContentV2Encryption)\(")
+_ENCRYPT = re.compile(r"\b(encryptName|startContentV2Encryption|resumeContentV2Encryption)\(")
 _DECL = re.compile(r"^(?:async )?function [A-Za-z_$][\w$]*\(|^    (?:async )?_?[A-Za-z_$][\w$]*\([^)]*\) \{$", re.M)
 
 

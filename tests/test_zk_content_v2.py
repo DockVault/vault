@@ -238,29 +238,16 @@ def test_the_writer_shipped_on_after_its_reader():
     without the server's help, and the server holds nothing it could re-derive. The reader has to be
     in every bundle first.
 
-    It was, and this test used to assert no writer existed at all, then that the writer was gated
-    off. The writer now ships ON -- the reader has been in every bundle since long before this
-    switch and the minimum supported release is newer still -- so the assertion that still means
-    something is that the gate is the sole condition on the write branch (so the on-path has offline
-    coverage), checked here as well as in the writer's own file because this is where someone comes
-    to ask whether the ordering held.
+    It was, and the writer followed. The version-2 writer is now the only one: the upload path hands
+    every file to the uploader's writer session and has no branch that seals a file any other way.
     """
     src = CRYPTO_JS.read_text(encoding="utf-8")
-    assert "this.ZK_CONTENT_WRITE_V2 = true;" in src, (
-        "the version-2 content writer is not enabled at the source")
+    assert "async startContentV2Encryption(" in src
     app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    # Exactly one place decides whether a file is written in the new format. A second would mean an
-    # upload path that ignores the gate, which is how the two branches drift apart by accident.
-    assert app.count("lib.ZK_CONTENT_WRITE_V2") == 1, (
-        "the content writer has more than one choke point")
-    # And the gate is the WHOLE condition. A count alone is satisfied by `false && lib.GATE`, which
-    # a review mutation confirmed passes every offline test -- so the branch is guarded by the flag
-    # alone, which is what lets the flag turn the legacy path back on for new files.
-    assert "if (lib.ZK_CONTENT_WRITE_V2) {" in app, (
-        "the gate is no longer the sole condition on the writer branch")
-
-    # And the wrap gate shipped on in the same change: its own tests count the choke points.
-    assert "this.ZK_WRAP_WRITE_V2 = true;" in src
+    upload = app[app.index("async function uploadFiles(files) {"):app.index("function setupFileDragDrop(")]
+    # One hand-over. What it hands over is tested by running it (tests/test_upload_guards_driven.py).
+    assert upload.count("entry.zkPlain = {") == 1
+    assert "blobId" not in upload, "the upload path names an encryption attempt of its own"
 
 
 def test_the_specification_still_says_what_this_implements():

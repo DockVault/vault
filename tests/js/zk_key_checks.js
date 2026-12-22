@@ -21,6 +21,7 @@ console.error = () => {};
 console.warn = () => {};
 const ECCCryptoLibrary = require(path.resolve(__dirname, '../../static/js/ecc_crypto.js'));
 const Checks = require(path.resolve(__dirname, '../../static/js/zk_key_checks.js'));
+const LegacyWriters = require(path.resolve(__dirname, 'legacy_writers.js'));
 
 let failures = 0;
 const note = (ok, msg) => {
@@ -78,7 +79,7 @@ async function main() {
     const ctx = { vaultId: VAULT, recipientUserId: MEMBER };
     for (const [label, wrap] of [
         ['v2', await lib.wrapTeamPrivateKeyV2(teamB.privateKey, member.publicKey, ctx)],
-        ['legacy', await lib.wrapPrivateKeyToPublic(teamB.privateKey, member.publicKey)],
+        ['legacy', await LegacyWriters.wrapPrivateKeyToPublic(teamB.privateKey, member.publicKey)],
     ]) {
         const right = await lib.unwrapTeamPrivateKeyWithCheck(
             wrap.wrappedKey, wrap.ephemeralPublicKey, member.privateKey, ctx, pemB);

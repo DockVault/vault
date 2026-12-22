@@ -18,6 +18,7 @@ const nodeCrypto = require('crypto');
 
 global.window = { crypto: nodeCrypto.webcrypto };
 const ECCCryptoLibrary = require(path.resolve(__dirname, '../../static/js/ecc_crypto.js'));
+const LegacyWriters = require(path.resolve(__dirname, 'legacy_writers.js'));
 
 const CHUNK = 4096;
 const CTX = {
@@ -130,7 +131,7 @@ async function main() {
     // caller checks the header before choosing a reader: the two formats are not interchangeable,
     // and the older one cannot be streamed at all -- its tag covers everything, so nothing can be
     // released until all of it has arrived.
-    const legacy = await lib.encryptFile(body, dek, CTX);
+    const legacy = await LegacyWriters.encryptFile(body, dek);
     let legacyResolved = false;
     let legacyCode = null;
     try {
