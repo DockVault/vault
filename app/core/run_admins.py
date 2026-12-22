@@ -442,23 +442,24 @@ _OPEN = frozenset(chain.from_iterable(SETTINGS_OPEN.values()))
 # Of the others, the ones that decide how people sign in or where messages and links lead: the refusal of one of these
 # says so (NO_SETTINGS) and names the commands of the host. That of any other says "this setting" (NO_THIS_SETTING).
 SIGN_IN_AND_LINKS = frozenset((
-    "smtp_server", "smtp_port", "smtp_username", "smtp_password", "smtp_allow_insecure_tls", "from_email", "from_name",
-    "email", "email_profiles", "email_templates", "email_actions", "password_reset_enabled",
+    "smtp_server", "smtp_port", "smtp_username", "smtp_password", "smtp_allow_insecure_tls", "from_email",
+    "from_name", "email", "email_profiles", "email_templates", "email_actions", "password_reset_enabled",
     "password_reset_ttl_minutes", "password_reset_link_lifetime", "email_requirement",
     "email_change_requires_verification", "email_change_otp_ttl_minutes", "email_change_code_lifetime",
     "invite_enabled", "invite_ttl_hours", "signup_enabled", "signup_email_domain_mode", "signup_email_domains",
     "signup_domain_mode", "signup_domains", "login_identifier", "password_min_length", "password_requirements",
     "require_uppercase", "require_lowercase", "require_numbers", "require_special", "session_timeout",
     "session_renewal_max_hours", "sftp_require_temp_cred_groups", "sftp_temp_credential_departments", "sso",
-    "mfa_mode", "mfa_allowed_methods", "mfa_required_user_ids", "mfa_required_group_ids", "mfa_email_code_ttl_minutes",
-    "mfa_email_ttl", "mfa_sftp_policy", "step_up_actions", "webauthn_mode", "webauthn_sign_in",
-    "webauthn_required_roles", "webauthn_enrollment_grace_days", "webauthn_require_uv", "webauthn_allowed_algs",
-    "webauthn_attestation", "webauthn_allowed_aaguids", "webauthn_device_bound_roles", "max_login_attempts",
-    "rate_limit_login_window_seconds", "lockout_duration", "lockout_backstop_multiplier", "rate_limit_vault_attempts",
-    "rate_limit_vault_attempts_admin", "rate_limit_vault_window_seconds", "rate_limit_sftp_key_attempts",
-    "rate_limit_device_sync_attempts", "rate_limit_device_sync_window_seconds", "rate_limit_api_auth",
-    "rate_limit_api_auth_window", "support_email", "company_url", "website_url", "docs_url", "privacy_policy_url",
-    "brand_support_email", "brand_company_url", "brand_website_url", "brand_docs_url", "brand_privacy_policy_url"))
+    "mfa_mode", "mfa_allowed_methods", "mfa_required_user_ids", "mfa_required_group_ids", "mfa_required_departments",
+    "mfa_email_code_ttl_minutes", "mfa_email_ttl", "mfa_sftp_policy", "step_up_actions", "webauthn_mode",
+    "webauthn_sign_in", "webauthn_required_roles", "webauthn_enrollment_grace_days", "webauthn_require_uv",
+    "webauthn_allowed_algs", "webauthn_attestation", "webauthn_allowed_aaguids", "webauthn_device_bound_roles",
+    "max_login_attempts", "rate_limit_login_window_seconds", "lockout_duration", "lockout_backstop_multiplier",
+    "rate_limit_vault_attempts", "rate_limit_vault_attempts_admin", "rate_limit_vault_window_seconds",
+    "rate_limit_sftp_key_attempts", "rate_limit_device_sync_attempts", "rate_limit_device_sync_window_seconds",
+    "rate_limit_api_auth", "rate_limit_api_auth_window", "support_email", "company_url", "website_url", "docs_url",
+    "privacy_policy_url", "brand_support_email", "brand_company_url", "brand_website_url", "brand_docs_url",
+    "brand_privacy_policy_url"))
 
 
 def may_set(actor, key) -> bool:

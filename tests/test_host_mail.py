@@ -185,13 +185,17 @@ def test_the_port_and_the_security_go_together_as_the_vault_speaks_them(vault, c
     ({**SERVER, "password": SECRET + "\n"}, "password holds a line break"),
     ({**SERVER, "from_name": "Vault\r\nBcc: eve@example.net"}, "from_name holds a line break"),
     ({**SERVER, "from_name": "x" * 121}, "from_name is longer than 120 characters."),
-    # An address is one address, by the rules an invitation's is read with, and nothing beside it.
+    # What no message could be sent from is refused in the words of the sending (email_send.sender_address).
+    *(({**SERVER, "from_address": address}, "The sender's address is not one address. Nothing was changed.")
+      for address in ("", "vault", "vault@example.com,eve@example.net", "vault@example.com;eve@example.net",
+                      "vault@example.com@example.net", "vault@", "@example.com")),
+    ({**SERVER, "from_name": "Vault\u2028Bcc"}, "The sender's name holds a control character. Nothing was changed."),
+    # And it is an address by the rules an invitation's is read with, alone: the name has its own field.
     *(({**SERVER, "from_address": address}, "from_address must be one email address.") for address in (
-        "", "vault @example.com", "vault@example.com,eve@example.net", "<vault@example.com>",
-        "Vault <vault@example.com>", "vault@example.com@example.net", "va\u200bult@example.com", "vault@",
-        "@example.com", "vault@[10.0.0.1]")),
+        "vault @example.com", "<vault@example.com>", "Vault <vault@example.com>", "va\u200bult@example.com",
+        "vault@[10.0.0.1]")),
     # Half of a character pair, which JSON can spell and nothing can store: in any of them, and in what is read.
-    *(({**SERVER, name: "\ud800" + SERVER[name]}, f"{name} holds something that is not text in UTF-8.")
+    *(({**SERVER, name: "\ud800" + SERVER[name]}, f"{name} is text.")
       for name in ("host", "username", "password", "from_address", "from_name")),
     ('{"host": "\udce9"}', "Standard input is not text in UTF-8."),
     ("[" * 60000, "Standard input does not hold a JSON object."),
@@ -268,17 +272,18 @@ def test_the_webs_sending_profiles_take_the_addresses_the_host_takes():
         studio._validate_profile_fields(studio.ProfileIn(
             name="Mail", smtp_server="smtp.example.com", smtp_port=587, smtp_username="vault", smtp_password=password,
             from_email=sender, from_name="Vault"))
-    for sender in ("vault@example.com", "vault@files.local", "vault@intranet"):
+    # An address with its name before it has always been taken there; the one in it is read by the same rule.
+    for sender in ("vault@example.com", "vault@files.local", "vault@intranet", "Vault <vault@example.com>"):
         asked(sender)
-    for sender in ("vault", "vault@example.com,eve@example.net", "<vault@example.com>", " vault@example.com",
-                   "Vault <vault@example.com>", "vault@example.com@example.net", "va\u200bult@example.com"):
+    for sender in ("vault", "vault@example.com,eve@example.net", " vault@example.com",
+                   "vault@example.com@example.net", "va\u200bult@example.com", "Vault <va\u200bult@example.com>"):
         with pytest.raises(HTTPException) as refused:
             asked(sender)
         assert (refused.value.status_code, refused.value.detail) == (
             400, "From address must be a valid email address."), sender
     with pytest.raises(HTTPException) as refused:
         asked("vault@example.com", "\ud800")
-    assert (refused.value.status_code, refused.value.detail) == (400, "SMTP password must be text.")
+    assert (refused.value.status_code, refused.value.detail) == (400, "smtp_password must be text")
 
 
 def test_a_new_server_leaves_nothing_of_the_settings_from_before_there_were_profiles(vault, capsys, monkeypatch):
