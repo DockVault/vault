@@ -158,6 +158,33 @@ out([checked, joined, call(ada)]);""")
                    "Checked at 10:02. You heard everyone's number."]
 
 
+def test_a_check_after_everyone_heard_has_left_begins_anew():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+await check(ada);
+await press(ada, 'ben', 'same');
+const checked = ada.sign.node.dataset.state;
+vault.leaves(ben);
+await vault.quiet();
+const alone = ada.sign.boxes.size;
+await join('maria', 'tom');
+await check(ada);
+await press(ada, 'maria', 'same');
+out([checked, alone, call(ada)]);""")
+    assert got == ["checked", 0, "Checked with maria. Not with tom."]
+
+
+def test_a_round_told_twice_changes_nothing():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+await check(ada);
+const before = [note(ada), numbers(ada, 'ben')];
+await ada.sign.hear({ kind: 'round', round: vault.round, from: ben.mesh.tab.name });
+await vault.quiet();
+out([before[0][0], JSON.stringify(before) === JSON.stringify([note(ada), numbers(ada, 'ben')])]);""")
+    assert got == ["read", True]
+
+
 def test_the_last_one_not_heard_leaves():
     got = run("""
 const [ada, ben, tom] = await join('ada', 'ben', 'tom');
@@ -313,10 +340,28 @@ for (const [from, name] of [['x', b], [a, 'x'], [t, a], [a, a]]) {
     await tom.sign.hear({ kind: 'different', round, from, name });
 }
 await tom.sign.hear({ kind: 'different', round: round + 1, from: b, name: a });
-out([said, green, lines(tom)]);""")
+const kept = [lines(tom), tom.sign.theirWords.size];
+// With new numbers it is no longer about what is on the screen. "Same" for somebody who was wrong is told to nobody.
+await click(tom.sign.renew);
+await rest(HOLD);
+const fresh = lines(tom);
+const heard = await press(ada, 'ben', 'same');
+await rest(HOLD);
+out([said, green, kept, fresh, heard, lines(tom), lines(ben), tile(ada, 'ben')[0]]);""")
     said = "ada says that ben's number is different."
     assert got == [[[said], ["ada says that your number is different."], "not-checked", "not-checked"], "checked",
-                   [said]]
+                   [[said], 1], [], True, [], [], "wrong"]
+
+
+def test_a_round_is_over_the_list_with_the_changes_on_their_way():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const both = ada.sign.people;
+ada.sign.people = both.filter((one) => one.person === ada.id);          // ben's coming is still being taken in
+await click(ben.sign.button);
+await until(() => ada.sign.rounds.view && ada.sign.rounds.view.is === 'numbers', 2000);
+out([both.length, ada.sign.rounds.view.people.length, ada.sign.rounds.view.is]);""")
+    assert got == [2, 2, "numbers"]
 
 
 # ---- a round that gives no numbers

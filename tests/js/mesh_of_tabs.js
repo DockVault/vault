@@ -121,6 +121,8 @@ class Link {
     async flow() { if (this.has && !this.over) this.flows = true; }
     put(kind, track, source) {
         this.wants[kind] = track ? `${track} as ${source}` : null;
+        const it = this.carried.get(kind);
+        if (it) it.transceiver.sender.track = track || null;
         return Promise.resolve();
     }
     quiet() { this.over = true; }

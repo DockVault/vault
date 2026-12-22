@@ -37,6 +37,7 @@ window.MediaStream = Stream;
 
 const made = [];            // the connections this page made
 const direct = [];          // the tracks it put on a sender itself
+let late = 0;               // how long this browser takes to say that its own text stands (ms)
 
 class PageConnection extends Connection {
     constructor(config) {
@@ -68,6 +69,7 @@ class PageConnection extends Connection {
     async setLocalDescription(d) {
         await super.setLocalDescription(d);
         this.onicecandidate({ candidate: { toJSON: () => ({ candidate: this.fingerprint, sdpMid: '0' }) } });
+        await rest(late);
     }
 }
 window.RTCPeerConnection = PageConnection;
@@ -75,6 +77,7 @@ window.RTCPeerConnection = PageConnection;
 async function page(vault, who) {
     const it = {
         who, id: vault.idOf(who), device: null, kind: 'sealed', line: Promise.resolve(), stopped: null,
+        config: { available: true, video: true, screen_share: true, ice_servers: [] }, slow: (ms) => { late = ms; },
         asked: [], toasts: [], opened: 0, made, direct, media: (body) => body.media, before: null,
         get call() { return window.GroupCalls._state.call; },
         get mesh() { return it.last.mesh; },
@@ -124,9 +127,7 @@ async function page(vault, who) {
         const body = options && options.body ? JSON.parse(options.body) : null;
         it.asked.push([path.split('/').pop().split('?')[0], body]);
         await rest(1);
-        if (path.endsWith('/calls/config')) {
-            return { available: true, video: true, screen_share: true, ice_servers: [] };
-        }
+        if (path.endsWith('/calls/config')) return { ...it.config };
         if (path.endsWith('/join') || (path.endsWith('/group-call') && body)) {
             it.last = it.call;
             it.device = body.device;

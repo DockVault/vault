@@ -61,9 +61,10 @@ const sent = ada.asked.find(([path]) => path === 'join')[1];
 out([done, sent.media, sent.key === ada.mesh.tab.publicKey, ada.direct, ada.toasts,
      ada.made.map((pc) => [pc.config.encodedInsertableStreams, pc.config.certificates.length, pc.lines.length]),
      ['ben', 'tom'].map((who) => ada.to(who).link.wants),
-     ['ben', 'tom', 'ada'].map((who) => ada.tile(who).querySelectorAll('.group-call-check').length)]);""")
+     ['ben', 'tom', 'ada'].map((who) => ada.tile(who).querySelectorAll('.group-call-check').length),
+     ada.call.stage.textContent.includes('Browser to browser')]);""")
     wants = {"audio": "microphone 1 as microphone", "video": "camera as camera"}
-    assert got == [True, {"v": 1}, True, [], [], [[True, 1, 2]] * 2, [wants, wants], [1, 1, 1]]
+    assert got == [True, {"v": 1}, True, [], [], [[True, 1, 2]] * 2, [wants, wants], [1, 1, 1], False]
 
 
 def test_who_began_the_call_answers_and_shows_everybody_on_the_list():
@@ -106,8 +107,40 @@ def test_what_is_told_while_the_join_is_on_its_way_is_not_lost():
 const ada = await page(vault, 'ada');
 ada.before = async () => { ada.before = null; await vault.tab('ben'); await rest(60); };
 await ada.joins();
-out([await until(() => vault.complete), ada.call.grid.dataset.count]);""")
-    assert got == [True, "2"]
+const reads = vault.log.filter(([what, who]) => what === 'read' && who === 'ada').length;
+out([await until(() => vault.complete), ada.call.grid.dataset.count, reads]);""")
+    # The change itself was kept: the list did not have to be read again.
+    assert got == [True, "2", 0]
+
+
+def test_candidates_go_after_the_message_that_has_the_number_of_their_connection():
+    got = run("""
+await join('ben');
+const ada = await page(vault, 'ada');
+ada.slow(400);                                  // longer than candidates are gathered before they go
+await ada.joins();
+await until(() => vault.complete);
+await rest(300);
+out(ada.asked.filter(([path]) => path === 'signal').map(([, body]) => body.data.type));""")
+    assert got == ["offer", "candidates"]
+
+
+def test_pictures_turned_off_during_the_call_come_off_through_the_encrypted_side():
+    got = run("""
+const [ben] = await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins('video');
+await until(() => vault.complete);
+await vault.quiet();
+const peer = ada.to('ben');
+const before = peer.link.wants.video;
+Object.assign(ada.config, { video: false, screen_share: false });
+await rest(300);
+ben.sends(ben.to('ada'), { type: 'restart' });
+const off = await until(() => !peer.link.wants.video, 2000);
+await vault.quiet();
+out([before, off, ada.to('ben') === peer, peer.pc.lines[1].direction, peer.link.wants.audio, ada.direct]);""")
+    assert got == ["camera as camera", True, True, "recvonly", "microphone 1 as microphone", []]
 
 
 def test_another_picture_and_another_microphone_go_through_the_encrypted_side():
