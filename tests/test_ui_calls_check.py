@@ -99,6 +99,9 @@ def test_a_number_that_is_different_is_read_again_and_then_said_and_never_forgot
     a.locator("#call-check-different").click(timeout=6000)
     _stands(a, "wrong", LISTENING)
     expect(a.locator("#call-was-wrong")).to_have_text("A number was different earlier in this call.")
+    # The page no longer says between whom the call is encrypted.
+    expect(a.locator("#call-sign")).to_be_hidden()
+    expect(b.locator("#call-sign")).to_be_visible()
     # The other one is told what this one said; nothing of theirs turns by it.
     expect(b.locator("#call-check-note")).to_have_text(f"{two.ada} says that your number is different.", timeout=10000)
     _stands(b, "not-checked")

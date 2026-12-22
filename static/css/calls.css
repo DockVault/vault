@@ -346,8 +346,8 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
     padding: .3rem .75rem; border-radius: 14px; font-size: var(--text-xs, .75rem); line-height: 1.4;
     background: rgba(11, 17, 24, .85); border: 1px solid var(--call-line);
 }
-.call-strip[hidden], .call-strip [hidden], .call-check-panel[hidden], .call-check-panel [hidden] { display: none; }
 .call-strip .call-top-secure { display: inline-flex; padding: 0; border: 0; color: var(--call-text); }
+.call-strip[hidden], .call-strip [hidden], .call-check-panel[hidden], .call-check-panel [hidden] { display: none; }
 .call-checked { color: var(--call-dim); }
 .call-checked[data-state="checked"] { color: #86efac; }
 .call-checked[data-state="wrong"], .call-checked[data-state="unfinished"] {

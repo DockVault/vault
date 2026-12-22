@@ -319,6 +319,8 @@
             const encrypted = this.made === 'encrypted';
             this.strip.hidden = this.made === 'none';
             this.sign.dataset.state = this.made;
+            // Between whom it is encrypted is just what a different number puts in doubt.
+            this.sign.hidden = is === 'wrong';
             say(this.signText, encrypted ? 'Encrypted between the people in this call' : 'Setting up encryption');
             this.checked.hidden = !encrypted && is !== 'wrong';
             this.checked.dataset.state = is;
