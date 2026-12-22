@@ -889,12 +889,6 @@ def send_action_email(db: Session, key: str, *, recipient: dict,
     else:
         subject_tpl = spec.get("default_subject", "")
         body_tpl = spec.get("default_body_html", "")
-    # A stored template that puts the one-time link or the code into another address (saved before it was refused, or
-    # written another way) is not sent: the built-in wording is, so the message still arrives and leads nowhere else.
-    if email_sanitize.secret_misplaced(subject_tpl, body_tpl):
-        print(f"[email] action '{key}': its template puts the link or the code into another address; the built-in "
-              "wording is sent instead")
-        subject_tpl, body_tpl = spec.get("default_subject", ""), spec.get("default_body_html", "")
     if not (subject_tpl or body_tpl):
         return False
 
@@ -918,6 +912,15 @@ def send_action_email(db: Session, key: str, *, recipient: dict,
             recipient=recipient, brand_name=brand_name(db), vault_url=vault_url(),
             sender={"from_name": cfg.get("from_name") or "", "from_email": cfg.get("from_email") or ""},
             action=action_context or {})
+        # A stored template that puts the one-time link or the code into another address (saved before it was refused,
+        # or by what a name in it holds now) is not sent: the built-in wording is, so the message still arrives and
+        # leads nowhere else.
+        if email_sanitize.secret_misplaced(subject_tpl, body_tpl, ctx):
+            print(f"[email] action '{key}': its template puts the link or the code into another address; the built-in "
+                  "wording is sent instead")
+            subject_tpl, body_tpl = spec.get("default_subject", ""), spec.get("default_body_html", "")
+            if not (subject_tpl or body_tpl):
+                return False
         subject = email_sanitize.render_subject(subject_prefix + subject_tpl, ctx)
         html, inline = email_sanitize.render_for_send(
             body_tpl, context=ctx, load_resource=lambda rid: _load_resource(db, rid))

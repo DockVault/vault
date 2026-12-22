@@ -199,10 +199,13 @@ dropped the required `{{action.code}}`/`{{action.link}}`, so an admin edit can n
 with no reset link.
 
 Whoever has that link or that code can open the reader's account, so neither may be written into another
-address: `email_sanitize.secret_misplaced` lets each stand only as the whole `href` of a link or on its own
-in the text. A template that does otherwise is refused when it is saved and when it is bound to a message,
-and one stored before that rule is sent with the built-in wording instead. The audit rows of a template and
-of a message name the fields that changed, never what they hold.
+address: `email_sanitize.secret_misplaced` lets each stand only as the whole `href` of a link (or its whole
+`title`, or an image's whole `alt`) or on its own in the text. Two cells of a table, a quotation and what
+follows it, or two paragraphs are apart. The text part of a message joins some of them, so there the rule
+asks whether what is joined leads to another server, with the other placeholders filled in. A template that
+breaks the rule is refused when it is saved and when it is bound to a message. One stored before that rule
+is sent with the built-in wording instead, and the page's list marks it and says why (`not_sent`). The
+audit rows of a template and of a message name the fields that changed, never what they hold.
 
 Call sites in `api_server.py` fire the optional triggers through thin `_fire_action_email` /
 `_fire_action_email_bulk` helpers: they do a cheap enabled-check on the request path, then fan the

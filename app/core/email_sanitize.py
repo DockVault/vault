@@ -301,8 +301,9 @@ def substitute_tokens_plain(text: str, context: dict[str, str]) -> str:
     return _TOKEN_RE.sub(repl, text)
 
 
-# Control characters that must never reach an email header (CR/LF are the header-injection vector).
-_CONTROL_RE = re.compile(r"[\r\n\x00-\x1f\x7f]")
+# Control characters that must never reach an email header (CR/LF are the header-injection vector). U+0085, U+2028 and
+# U+2029 begin a new line too: a message with one of them in its subject is refused when it is built, so never sent.
+_CONTROL_RE = re.compile("[\r\n\x00-\x1f\x7f\x85\u2028\u2029]")
 
 
 def render_subject(subject: Optional[str], context: dict[str, str]) -> str:
@@ -332,43 +333,125 @@ def unknown_tokens(raw_or_sanitized: str) -> list[str]:
 # Whoever has the link or the code of an automated email has what it opens: the account of the person who asked for a
 # new password, say. Written into another address (href="https://example.net/?t={{action.link}}", or the same as text,
 # which a mail program turns into a link), it would be sent to that address by whoever clicks it. So each stands only
-# as the whole address of a link, or in the text on its own.
+# as the whole address of a link (or as the whole of its title, or of an image's description, which lead nowhere), or
+# in the text on its own.
 _SECRET_RE = re.compile(r"\{\{\s*action\.(?:link|code)\s*\}\}")
 
 # What may stand right against it in the text, with no space between: letters, digits, dashes, brackets and quotation
-# marks, and the punctuation below. Nothing an address is made of or joined with (a dot, a slash, an @, a %, a ?, an =).
+# marks, arrows, emoji and other signs of that kind, and the punctuation below. Nothing an address is made of or joined
+# with (a dot, a slash, an @, a %, a ?, an =).
 _BESIDE_KINDS = ("L", "M", "Nd", "Pd", "Ps", "Pe", "Pi", "Pf")
-_BEFORE_IT = ":;,!'\"*|\uff1a\uff1b\uff0c\u3001"
+_BEFORE_IT = ":;,!'\"*|\u2022\uff1a\uff1b\uff0c\u3001"
 # After it a sentence may also end: these close the run, and nothing follows them but one another.
 _AFTER_IT = _BEFORE_IT + ".?\u2026\u3002\uff01\uff1f"
+# Inside an emoji that is made of several characters: what joins them, and the tones of the skin.
+_IN_AN_EMOJI = "\u200d\U0001f3fb\U0001f3fc\U0001f3fd\U0001f3fe\U0001f3ff"
+
+# The elements a page sets apart from what stands beside them: a cell of a table, a quotation, a paragraph. The text
+# part of a message begins a new line after some of them only, and joins what the others hold.
+_SET_APART_RE = re.compile(r"(?i)</?\s*(?:p|div|h[1-6]|ul|ol|li|table|caption|thead|tbody|tfoot|tr|td|th|blockquote|"
+                           r"pre|hr)\b[^>]*>")
+_JOINED = "\x00"         # where it joins them; no text holds this character once it is cleaned
+
+# The placeholders that stand for an address, whatever they are filled with.
+_ADDRESS_TOKENS = ("vault.url", "user.email", "sender.from_email")
 
 SECRET_MISPLACED = ("{{action.link}} and {{action.code}} can open the reader's account, so a message may not put them "
                     "into another address. Use {{action.link}} as the whole address of a link, or write either in the "
                     "text with a space before and after it.")
+NOT_SENT = ("Automated emails do not use this template: it puts {{action.link}} or {{action.code}} into another "
+            "address, which could then open the reader's account. The built-in wording is sent instead until you "
+            "correct it.")
 
 
 def _is_kind(char: str, kinds: tuple[str, ...]) -> bool:
     return unicodedata.category(char).startswith(kinds)
 
 
+def _is_sign(char: str) -> bool:
+    """An arrow, an emoji or another sign that is no part of an address, nor stands for one (as a small "c/o" does)."""
+    if char in _IN_AN_EMOJI:
+        return True
+    return (unicodedata.normalize("NFKC", char) == char
+            and (_is_kind(char, ("So",)) or "ARROW" in unicodedata.name(char, "")))
+
+
+def _parts_words(char: str) -> bool:
+    """Whether ``char`` ends an address. Python also counts U+001C to U+001F and U+0085 as spaces; a mail program may
+    not, and would read the address on through them."""
+    return char.isspace() and char not in "\x1c\x1d\x1e\x1f\x85"
+
+
+def _last_word(text: str) -> str:
+    at = len(text)
+    while at and not _parts_words(text[at - 1]):
+        at -= 1
+    return text[at:]
+
+
+def _first_word(text: str) -> str:
+    return text[:next((at for at, char in enumerate(text) if _parts_words(char)), len(text))]
+
+
+def _fits_before(run: str) -> bool:
+    return all(c in _BEFORE_IT or _is_kind(c, _BESIDE_KINDS) or _is_sign(c) for c in run)
+
+
+def _fits_after(run: str) -> bool:
+    word = next((at for at, char in enumerate(run) if not _is_kind(char, ("L", "M", "Nd", "Pd"))), len(run))
+    return all(c in _AFTER_IT or _is_kind(c, ("Pe", "Pi", "Pf")) or _is_sign(c) for c in run[word:])
+
+
+def _beside_secrets(pieces: list[str]):
+    """What stands right before and right after each link and code of a text, given the text between them. None when
+    that is another of them: the two are one word."""
+    for at in range(len(pieces) - 1):
+        before, after = _last_word(pieces[at]), _first_word(pieces[at + 1])
+        alone = (at == 0 or before != pieces[at]) and (at + 2 == len(pieces) or after != pieces[at + 1])
+        yield (before, after) if alone else None
+
+
 def _misplaced_in_text(text: str) -> bool:
-    for found in _SECRET_RE.finditer(text):
-        before = re.search(r"\S*\Z", text[:found.start()]).group(0)
-        if not all(c in _BEFORE_IT or _is_kind(c, _BESIDE_KINDS) for c in before):
+    return any(beside is None or not _fits_before(beside[0]) or not _fits_after(beside[1])
+               for beside in _beside_secrets(_SECRET_RE.split(text)))
+
+
+def _leads_elsewhere(run: str) -> bool:
+    """Whether an address that ends in ``run`` would go on with what follows it. To take that anywhere, it needs the
+    name of a server and something that ends the name: two of a dot, a colon, and a sign such as / or ?."""
+    plain = unicodedata.normalize("NFKC", run)
+    dot, colon = any(c in ".\u3002" for c in plain), ":" in plain
+    sign = any(c not in ".\u3002" and not _fits_before(c) for c in plain)
+    return dot + colon + sign > 1
+
+
+def _misplaced_where_joined(text: str, values: dict[str, str]) -> bool:
+    """The same for a text part, which joins what the page sets apart (``_JOINED`` says where): two cells of a table are
+    one word there. The other placeholders are read as what they are filled with: ``values``, as far as it is known, or
+    else a word, an address for those that are always one."""
+    def filled(match: "re.Match[str]") -> str:
+        key = match.group(1)
+        if key in values or key not in _KNOWN_TOKENS:
+            return values.get(key, match.group(0))
+        return "x@x.x" if key in _ADDRESS_TOKENS else "x"
+
+    for beside in _beside_secrets([_TOKEN_RE.sub(filled, piece) for piece in _SECRET_RE.split(text)]):
+        if beside is None:
             return True
-        after = re.match(r"\S*", text[found.end():]).group(0)
-        word = len(after)
-        for at, char in enumerate(after):
-            if not _is_kind(char, ("L", "M", "Nd", "Pd")):
-                word = at
-                break
-        if not all(c in _AFTER_IT or _is_kind(c, ("Pe", "Pi", "Pf")) for c in after[word:]):
+        before, after = beside
+        if _JOINED in before and _leads_elsewhere(before.replace(_JOINED, "")):
+            return True
+        # What follows in the next cell may open with a bracket or a quotation mark, which an address does not go past.
+        after = after.partition(_JOINED)[2].replace(_JOINED, "")
+        starts = (at for at, c in enumerate(after) if c not in "'\"" and not _is_kind(c, ("Ps", "Pi")))
+        if not _fits_after(after[next(starts, len(after)):]):
             return True
     return False
 
 
 class _SecretsInAttributes(HTMLParser):
-    """Whether an attribute holds the link or the code any other way than as the whole address of a link."""
+    """Whether an attribute holds the link or the code any other way than as the whole address of a link, or as the
+    whole of a title or a description."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -376,20 +459,31 @@ class _SecretsInAttributes(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         for name, value in attrs:
-            if value and _SECRET_RE.search(value) and not (name == "href" and _SECRET_RE.fullmatch(value.strip())):
+            if value and _SECRET_RE.search(value) and not (
+                    name in ("href", "title", "alt") and _SECRET_RE.fullmatch(value.strip())):
                 self.misplaced = True
 
 
-def secret_misplaced(subject: Optional[str], body: Optional[str]) -> bool:
+def secret_misplaced(subject: Optional[str], body: Optional[str],
+                     values: Optional[dict[str, str]] = None) -> bool:
     """Whether a message's subject or body puts the one-time link or the code into another address. The body is asked
-    as it is sent: cleaned, its attributes, and its text both as the page shows it and as a text-only reader gets it."""
+    as it is sent: cleaned, its attributes, and its text both as the page shows it and as a text-only reader gets it.
+    ``values``: what the other placeholders are filled with, as far as the caller knows."""
     clean = sanitize_email_html(body)
-    if _misplaced_in_text(_CONTROL_RE.sub("", subject or "")) or _misplaced_in_text(render_plaintext_fallback(clean)):
+    if (_misplaced_in_text(_CONTROL_RE.sub("", subject or ""))
+            or _misplaced_in_text(render_plaintext_fallback(clean, set_apart="\n"))
+            or _misplaced_where_joined(render_plaintext_fallback(clean, set_apart=_JOINED), values or {})):
         return True
     reader = _SecretsInAttributes()
     reader.feed(clean)
     reader.close()
     return reader.misplaced
+
+
+def not_sent(subject: Optional[str], body: Optional[str], values: Optional[dict[str, str]] = None) -> Optional[str]:
+    """Why the vault does not send its automated emails with this subject and body, for the page's list; None when it
+    does."""
+    return NOT_SENT if secret_misplaced(subject, body, values) else None
 
 
 # --------------------------------------------------------------------------------------------------
@@ -546,18 +640,21 @@ def _drop_empty_links(html: str) -> str:
     return _EMPTY_LINK_RE.sub(r"\1", html)
 
 
-def render_plaintext_fallback(final_html: str) -> str:
+def render_plaintext_fallback(final_html: str, set_apart: str = "") -> str:
     """A crude text/plain alternative: drop tags, unescape entities, collapse blank runs.
 
     Not a full HTML-to-text conversion — just enough that a text-only client sees readable content
-    instead of raw markup.
+    instead of raw markup. ``set_apart`` is for the check of the one-time link (secret_misplaced) and never sent: it is
+    put where the page sets apart two things this text joins.
     """
     if not final_html:
         return ""
     text = re.sub(r"(?i)<\s*br\s*/?>", "\n", final_html)
     text = re.sub(r"(?i)</\s*(p|div|h[1-6]|li|tr)\s*>", "\n", text)
+    if set_apart:
+        text = _SET_APART_RE.sub(set_apart, text)
     text = re.sub(r"<[^>]+>", "", text)
     text = _html.unescape(text)
-    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"(?<![ \t])[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()

@@ -570,7 +570,13 @@ def _template_action_map(db: Session) -> dict:
     return out
 
 
-def _template_out(t: EmailTemplate, *, include_body: bool = False, action_map: Optional[dict] = None) -> dict:
+def _known_values(db: Session) -> dict:
+    """What placeholders are filled with in every message, whoever reads it (email_sanitize.secret_misplaced)."""
+    return {"vault.name": _brand_name(db), "vault.url": _vault_url()}
+
+
+def _template_out(t: EmailTemplate, *, include_body: bool = False, action_map: Optional[dict] = None,
+                  values: Optional[dict] = None) -> dict:
     d = {
         "id": str(t.id),
         "name": t.name,
@@ -590,6 +596,8 @@ def _template_out(t: EmailTemplate, *, include_body: bool = False, action_map: O
                      "from_name": t.profile.from_name} if t.profile else None)
     # Which automated email this template is bound to (protected / non-removable when 'system').
     d["bound_action"] = (action_map or {}).get(str(t.id))
+    # Why its text does not go out, for one stored before a save refused it. None for one that does.
+    d["not_sent"] = email_sanitize.not_sent(t.subject, t.body_html, values)
     if include_body:
         d["body_html"] = t.body_html
         d["referenced_resource_ids"] = email_sanitize.extract_resource_ids(t.body_html or "")
@@ -618,12 +626,12 @@ def _guard_template_input(db: Session, request: Request, admin: User, payload: T
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="The template contains content that is not allowed (for example scripts or event handlers) and was blocked.")
-    _refuse_misplaced_secret(payload.subject, payload.body_html)
+    _refuse_misplaced_secret(db, payload.subject, payload.body_html)
 
 
-def _refuse_misplaced_secret(subject: Optional[str], body: Optional[str]) -> None:
+def _refuse_misplaced_secret(db: Session, subject: Optional[str], body: Optional[str]) -> None:
     """400 when a message puts the one-time link or the code into another address (email_sanitize)."""
-    if email_sanitize.secret_misplaced(subject, body):
+    if email_sanitize.secret_misplaced(subject, body, _known_values(db)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=email_sanitize.SECRET_MISPLACED)
 
 
@@ -647,8 +655,8 @@ async def list_templates(db: Session = Depends(get_db)):
     rows = (db.query(EmailTemplate)
             .options(joinedload(EmailTemplate.profile))   # avoid an N+1 for each card's profile
             .order_by(EmailTemplate.updated_at.desc()).all())
-    amap = _template_action_map(db)
-    return {"templates": [_template_out(t, action_map=amap) for t in rows]}
+    amap, values = _template_action_map(db), _known_values(db)
+    return {"templates": [_template_out(t, action_map=amap, values=values) for t in rows]}
 
 
 @router.get("/templates/{template_id}")
@@ -656,7 +664,7 @@ async def get_template(template_id: uuid.UUID, db: Session = Depends(get_db)):
     t = db.get(EmailTemplate, template_id)
     if t is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found.")
-    return _template_out(t, include_body=True, action_map=_template_action_map(db))
+    return _template_out(t, include_body=True, action_map=_template_action_map(db), values=_known_values(db))
 
 
 @router.post("/templates", status_code=status.HTTP_201_CREATED)
@@ -677,7 +685,7 @@ async def create_template(payload: TemplateIn, request: Request,
     db.commit()
     db.refresh(t)
     _audit(db, request, admin, "email_template_created", template_id=str(t.id), name=t.name)
-    return _template_out(t, include_body=True)
+    return _template_out(t, include_body=True, values=_known_values(db))
 
 
 @router.put("/templates/{template_id}")
@@ -699,7 +707,7 @@ async def update_template(template_id: uuid.UUID, payload: TemplateIn, request: 
     db.commit()
     db.refresh(t)
     _audit(db, request, admin, "email_template_updated", template_id=str(t.id), name=t.name, fields=fields)
-    return _template_out(t, include_body=True)
+    return _template_out(t, include_body=True, values=_known_values(db))
 
 
 @router.delete("/templates/{template_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -849,7 +857,7 @@ async def update_action(key: str, payload: ActionUpdateIn, request: Request,
         tpl = db.get(EmailTemplate, payload.template_id)
         if tpl is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Template not found.")
-        _refuse_misplaced_secret(tpl.subject, tpl.body_html)     # one saved before a save refused it
+        _refuse_misplaced_secret(db, tpl.subject, tpl.body_html)     # one saved before a save refused it
         action.template_id = tpl.id
     elif "template_id" in payload.model_fields_set:      # explicit null = revert to the built-in default
         action.template_id = None                        # (a system action then sends its built-in body)
