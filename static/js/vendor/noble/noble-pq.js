@@ -1,4 +1,4 @@
-/*! Built by scripts/vendor_noble.py with esbuild 0.28.2 from @noble/post-quantum 0.8.0, @noble/hashes 2.5.0, @noble/curves 2.5.0.
+/*! Built by scripts/vendor_noble.py with esbuild 0.28.2 from @noble/post-quantum 0.8.0, @noble/hashes 2.5.0.
 
 @noble/post-quantum:
 
@@ -24,7 +24,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-@noble/hashes, @noble/curves:
+@noble/hashes:
 
 The MIT License (MIT)
 

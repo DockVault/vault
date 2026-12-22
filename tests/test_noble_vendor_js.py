@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -80,16 +81,46 @@ def test_the_committed_bundles_are_the_ones_the_record_names():
         assert bundle["sha384"] == "sha384-" + digest, bundle["path"]
     assert record["bundler"]["name"] == "esbuild" and record["bundler"]["version"] == "0.28.2"
     assert record["bundler"]["flags"] == "--bundle --format=iife --target=es2020 --legal-comments=inline --charset=utf8"
+    # The bundler is a program that runs here, so each platform's copy is pinned like the packages it bundles.
+    script = (ROOT / "scripts" / "vendor_noble.py").read_text(encoding="utf-8")
+    pins = record["bundler"]["integrity"]
+    assert set(pins) == {"linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64"}
+    for platform, pin in pins.items():
+        assert re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", pin) and pin in script, platform
+    assert "npx" not in script
     # Only the bundle is served: every file under static/ is listed in the signed list of web files.
     assert sorted(p.name for p in VENDOR.iterdir()) == ["noble-pq.js"]
-    assert sorted(p.name for p in RECORD.iterdir()) == sorted(["vendor.json", *(
-        p["licence_file"] for p in record["packages"])])
+    served = _packages_of(record["bundles"][0])
+    assert served == ["@noble/post-quantum", "@noble/hashes"]
+    assert sorted(p.relative_to(RECORD).as_posix() for p in RECORD.rglob("*") if p.is_file()) == sorted([
+        "vendor.json", *(p["licence_file"] for p in record["packages"]),
+        *(name.removeprefix("@noble/") + "/package.json" for name in served)])
+
+
+def _packages_of(bundle: dict) -> list:
+    """The packages whose files a bundle was made from."""
+    return [p["name"] for p in _record()["packages"]
+            if any(file.startswith(p["name"] + "/") for file in bundle["made_from"])]
+
+
+def test_a_bill_of_materials_made_from_the_image_can_name_the_served_packages():
+    """It finds a JavaScript package by its package.json. The image's build leaves out tests/ and the package.json at
+    the top level, so these sit in docs/, each in a folder of its own."""
+    record = {p["name"]: p["version"] for p in _record()["packages"]}
+    for name in _packages_of(_record()["bundles"][0]):
+        manifest = json.loads((RECORD / name.removeprefix("@noble/") / "package.json").read_text(encoding="utf-8"))
+        assert (manifest["name"], manifest["version"], manifest["license"]) == (name, record[name], "MIT")
+    ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert "package.json" in ignored
+    assert not [line for line in ignored if line.startswith(("docs", "**/package", "*.json", "**/*.json"))]
 
 
 def test_each_package_is_pinned_and_ships_its_licence():
     script = (ROOT / "scripts" / "vendor_noble.py").read_text(encoding="utf-8")
-    served = (ROOT / WEB_BUNDLE).read_text(encoding="utf-8")
-    notice = served[:served.index("*/") + 2]
+    notices = {}
+    for bundle in _record()["bundles"]:
+        source = (ROOT / bundle["path"]).read_text(encoding="utf-8")
+        notices[bundle["path"]] = source[:source.index("*/") + 2], _packages_of(bundle)
     for package in _record()["packages"]:
         assert re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", package["integrity"]), package["name"]
         assert package["integrity"] in script and package["version"] in script
@@ -97,9 +128,11 @@ def test_each_package_is_pinned_and_ships_its_licence():
         assert package["licence"] == "MIT"
         text = (RECORD / package["licence_file"]).read_text(encoding="utf-8")
         assert text.startswith("The MIT License (MIT)") and "Paul Miller" in text
-        # The served file carries the licence text itself, as the licence asks of every copy.
-        assert f"{package['name']} {package['version']}" in notice.splitlines()[0]
-        assert text.strip() in notice, package["name"]
+        # A bundle carries the licence text itself, as the licence asks of every copy, and names what it holds.
+        for path, (notice, held) in notices.items():
+            named = f"{package['name']} {package['version']}" in notice.splitlines()[0]
+            assert named == (package["name"] in held), (path, package["name"])
+            assert text.strip() in notice or package["name"] not in held, (path, package["name"])
 
 
 def test_the_served_bundle_defines_one_global_and_loads_nothing_more():
@@ -197,3 +230,93 @@ def test_the_browsers_composition_and_the_servers_library_agree_both_ways(tmp_pa
         assert ref.decapsulate(key, bytes.fromhex(result["enc"]))["shared_secret"] == bytes.fromhex(
             result["shared_secret"])
     assert [bytes.fromhex(r["plaintext"]) for r in out["open"]] == plaintexts
+
+
+# --------------------------------------------------------------------------- the scripts that made the files
+
+
+def _script(name: str):
+    spec = importlib.util.spec_from_file_location(f"{name}_under_test", ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_record_and_the_vectors_manifest_are_what_the_scripts_own_tables_say():
+    """The record is read by people and by the release's audit; the tables are what is fetched."""
+    made, record = _script("vendor_noble"), _record()
+    assert {p["name"]: (p["version"], p["integrity"], p["upstream_tag_commit"], p["licence_file"])
+            for p in record["packages"]} == {
+        name: (p["version"], p["integrity"], p["tag_commit"], made.LICENCES[name]) for name, p in made.PACKAGES.items()}
+    assert record["bundler"]["version"] == made.ESBUILD and record["bundler"]["flags"] == made.FLAGS
+    assert record["bundler"]["integrity"] == made.ESBUILD_INTEGRITY
+    assert [(b["path"], b["global"], b["entry"]) for b in record["bundles"]] == [
+        (b["out"].relative_to(ROOT).as_posix(), b["global"], b["entry"].splitlines()) for b in made.BUNDLES.values()]
+    vectors = _script("pq_vectors")
+    manifest = json.loads((vectors.OUT / "manifest.json").read_text(encoding="utf-8"))
+    assert [(f["path"], f["source"], f["licence"], f["extract"], f["gzip"]) for f in manifest["files"]] == [
+        (path, {k: vectors.SOURCES[source][k] for k in ("repo", "commit", "tag", "path", "sha256")},
+         vectors.SOURCES[source]["licence"], rule, packed)
+        for path, (source, rule, _extract, packed) in vectors.OUTPUTS.items()]
+
+
+def test_each_script_refuses_a_file_that_is_not_the_pinned_one(tmp_path, monkeypatch):
+    """One byte more than the pinned file, and nothing is written."""
+    made, vectors = _script("vendor_noble"), _script("pq_vectors")
+    name = "@noble/hashes"
+    file = tmp_path / made.tarball_name(name, made.PACKAGES[name]["version"])
+    good = b"a package"
+    pin = "sha512-" + base64.b64encode(hashlib.sha512(good).digest()).decode("ascii")
+    file.write_bytes(good)
+    assert made.fetch(name, made.PACKAGES[name]["version"], pin, tmp_path) == good
+    file.write_bytes(good + b"!")
+    with pytest.raises(SystemExit, match="refused: noble-hashes-.* has integrity"):
+        made.fetch(name, made.PACKAGES[name]["version"], pin, tmp_path)
+    monkeypatch.setattr(vectors, "OUT", tmp_path / "out")
+    for source in vectors.SOURCES:
+        (tmp_path / source).write_bytes(b"[]")
+    with pytest.raises(SystemExit, match="refused: hpke-pq has SHA-256"):
+        vectors.main(["--from", str(tmp_path)])
+    assert not (tmp_path / "out").exists()
+
+
+RANDOM = r"""
+const vm = require('vm');
+const text = require('fs').readFileSync(process.argv[1], 'utf8');
+const load = crypto => {
+    const page = vm.createContext(crypto === undefined ? { TextEncoder } : { TextEncoder, crypto });
+    vm.runInContext(text, page);
+    return page.DockVaultNoble.ml_kem1024;
+};
+const hex = bytes => Buffer.from(bytes).toString('hex');
+const kem = load(require('crypto').webcrypto);
+const { publicKey } = kem.keygen();
+const refused = crypto => ['keygen', 'encapsulate'].map(step => {
+    try { load(crypto)[step](...(step === 'keygen' ? [] : [publicKey])); } catch (e) { return 'refused'; }
+    return 'answered';
+});
+console.log(JSON.stringify({
+    keys: [hex(kem.keygen().publicKey), hex(kem.keygen().publicKey)],
+    secrets: [hex(kem.encapsulate(publicKey).sharedSecret), hex(kem.encapsulate(publicKey).sharedSecret)],
+    none: refused(undefined),
+    throws: refused({ getRandomValues() { throw new Error('no source'); } }),
+}));
+"""
+
+
+def test_the_librarys_own_random_source_is_the_platforms_or_none():
+    """The page never uses it: it hands in the seed and the message from its own source. Should a call ever leave
+    them out, the library must draw from the platform's, and fail where there is none."""
+    done = subprocess.run([shutil.which("node"), "-e", RANDOM, str(ROOT / WEB_BUNDLE)], capture_output=True, text=True,
+                          encoding="utf-8", timeout=120, cwd=ROOT, check=False)
+    assert done.returncode == 0, done.stderr[-2000:]
+    out = json.loads(done.stdout)
+    assert len(set(out["keys"])) == 2 and len(set(out["secrets"])) == 2
+    assert out["none"] == out["throws"] == ["refused", "refused"]
+
+
+def test_no_page_loads_the_library_yet():
+    """It comes with the change that lets the page ask for it."""
+    pages = [*(ROOT / "static").rglob("*.html"), ROOT / "static" / "js" / "app.js"]
+    assert len(pages) > 3
+    assert [p.name for p in pages if "vendor/noble" in p.read_text(encoding="utf-8")] == []

@@ -1,10 +1,17 @@
 {
   "schema": "dockvault-vendored-v1",
-  "purpose": "ML-KEM-1024 and SHA-3 for the browser, which WebCrypto does not offer",
+  "purpose": "ML-KEM-1024 and SHA-3 for the browser, which not every browser's WebCrypto offers",
   "made_by": "scripts/vendor_noble.py",
   "bundler": {
     "name": "esbuild",
     "version": "0.28.2",
+    "integrity": {
+      "linux-x64": "sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==",
+      "linux-arm64": "sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==",
+      "darwin-x64": "sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==",
+      "darwin-arm64": "sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==",
+      "win32-x64": "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g=="
+    },
     "flags": "--bundle --format=iife --target=es2020 --legal-comments=inline --charset=utf8",
     "then": "the notice comment with the licence texts, put before the built file"
   },
@@ -42,7 +49,13 @@
         "export { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';",
         "export { shake256, sha3_256 } from '@noble/hashes/sha3.js';"
       ],
-      "sha384": "sha384-rPmFti6N+KLDytX5+79PqG+ziyFs2XE+panMDY49FY6pvYuSTQQjb6nxzUm4wV4g"
+      "made_from": [
+        "@noble/hashes/sha3.js",
+        "@noble/hashes/utils.js",
+        "@noble/post-quantum/ml-kem.js",
+        "@noble/post-quantum/utils.js"
+      ],
+      "sha384": "sha384-RNGevq2ZfYLggnzFlGi5r7XG0WpH+2Lpd1b2SYhySG9z5zt9Mb2V4PMLBW92z9W5"
     },
     {
       "path": "tests/js/vendor/noble-hybrid-test.js",
@@ -51,6 +64,23 @@
         "export { ml_kem1024_p384 } from '@noble/post-quantum/hybrid.js';",
         "export { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';",
         "export { shake256, sha3_256 } from '@noble/hashes/sha3.js';"
+      ],
+      "made_from": [
+        "@noble/curves/abstract/curve.js",
+        "@noble/curves/abstract/der.js",
+        "@noble/curves/abstract/modular.js",
+        "@noble/curves/abstract/weierstrass.js",
+        "@noble/curves/nist.js",
+        "@noble/curves/utils.js",
+        "@noble/hashes/_md.js",
+        "@noble/hashes/_u64.js",
+        "@noble/hashes/hmac.js",
+        "@noble/hashes/sha2.js",
+        "@noble/hashes/sha3.js",
+        "@noble/hashes/utils.js",
+        "@noble/post-quantum/hybrid.js",
+        "@noble/post-quantum/ml-kem.js",
+        "@noble/post-quantum/utils.js"
       ],
       "sha384": "sha384-h7fo1ADz/VCUQzhDSNsJ69/N/V0xoJ3OvdWEKpLPomd32r+XN3zU/Aqu1wMaxx6v"
     }
