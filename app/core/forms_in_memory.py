@@ -22,14 +22,16 @@ So each of them takes a place here before its body is read. It counts as its bod
   * a **tiny** one (a logo up to 1.7 MiB: TINY with what it takes beside its body) needs no more than its own room, and
     stands behind nobody but others like it;
   * what does not fit yet waits, its body unread, at most WAIT_SECONDS. Then it is answered 503 with Retry-After:
-    nothing was stored. One that did not fit with nothing else here is told what would (``TooMuch``, 413): waiting
-    again would not help it;
+    nothing was stored. One that would not fit with everything here given back is told what would (``TooMuch``, 413),
+    unless a password is being checked just then or it would have fitted a moment before: waiting again would not
+    help it;
   * the next is the one whose account holds no place, or held one the longest ago; among equals, the first to come.
     So nobody keeps the others out by sending one file after the other, and one account has at most
     MOST_WAITING_OF_ONE in a line. One that would not fit with every place given back stands behind the others: it is
     never served, so it would stand first for good;
-  * small ones go in beside large ones, but not for ever before them: once a large one has waited LARGE_FIRST_SECONDS,
-    an account that had a turn since that one's last holds its next small ones back;
+  * smaller ones go in beside larger ones, but not for ever before them: once a larger one has waited
+    LARGER_FIRST_SECONDS, an account whose last turn was after that one's holds its next smaller ones back, until the
+    end of their own wait. Not for one whose own account has something here: it waits for itself;
   * a body of which nothing comes for STILL_SECONDS gives its place up (408), whoever waits, also nobody: its sender may
     be gone without a word (a laptop put to sleep, a line cut), and its own account could send nothing any more;
   * a body that comes slower than SLOW_BYTES_A_SECOND over the last SLOW_WINDOW_SECONDS, after SLOW_AFTER_SECONDS,
@@ -94,6 +96,7 @@ TINY = 8 * MiB
 TINY_TOGETHER = 16 * MiB
 QUIET_SECONDS = 1.0
 LARGE_ONES, SMALL_ONES, TINY_ONES = "large", "small", "tiny"
+LARGER_THAN = {LARGE_ONES: (), SMALL_ONES: (LARGE_ONES,), TINY_ONES: (LARGE_ONES, SMALL_ONES)}
 # How much more than right after its start a vault takes once it has worked for a while: measured, up to 25 MiB.
 GROWN_SINCE_THE_START = 28 * MiB
 SMALLEST_CAP = 8 * MiB
@@ -108,7 +111,7 @@ STILL_SECONDS = 60.0
 # Of one wait for the sender at most this much counts: the body is looked at more often, so one that took longer was
 # held up by the server.
 COUNTED_AT_ONCE = 2.0
-LARGE_FIRST_SECONDS = 5.0
+LARGER_FIRST_SECONDS = 5.0
 # How many accounts are remembered as served, the latest: more than can wait at once.
 _REMEMBERED = 256
 _LOOK_AGAIN_SECONDS = 0.25
@@ -140,7 +143,8 @@ class TooMuch(NoRoom):
 
 class _Waiting:
     """One request that waits, in the ``line`` of its size. ``could``: whether it would fit with every place given back,
-    as it was when it last looked."""
+    as it was when it last looked; ``could_once``: at any of its looks, since a password check or a preview takes memory
+    for a moment only."""
 
     def __init__(self, account: str, line: str = LARGE_ONES, size: int = 0):
         self.account = account
@@ -148,6 +152,7 @@ class _Waiting:
         self.size = size
         self.since = _clock()
         self.could = True
+        self.could_once = False
         self.woken = asyncio.Event()
 
 
@@ -165,6 +170,7 @@ class Place:
         self.before = before
         self.limit = limit
         self.arrived = 0
+        self._whole = False
         self._longest = SLOW_AFTER_SECONDS + body / SLOW_BYTES_A_SECOND
         self._waited = 0.0                                    # the seconds its sender was waited for,
         self._silent = 0.0                                    # and those since something of it came
@@ -184,6 +190,10 @@ class Place:
         self.arrived += count
         self._mark()
 
+    def whole(self) -> None:
+        """Its body has come: from now on it may take all of its place."""
+        self._whole = True
+
     def _mark(self) -> None:
         now = self._waited
         while len(self._marks) > 1 and self._marks[1][0] <= now - SLOW_WINDOW_SECONDS:
@@ -194,6 +204,10 @@ class Place:
     def to_come(self) -> int:
         """What of it does not show in the memory in use yet."""
         return max(0, self.size - self.arrived)
+
+    def given_back(self) -> int:
+        """What is free again once it is let go, at most."""
+        return self.size if self._whole else min(self.arrived, self.size)
 
     def too_slow(self) -> bool:
         """Whether it keeps somebody waiting with a body that hardly comes."""
@@ -249,28 +263,36 @@ class FormsInMemory:
         free = self._free()
         return None if free is None else free - sum(p.to_come() for p in self._held)
 
+    def _given_back(self) -> int:
+        return sum(p.given_back() for p in self._held)
+
     def _could(self, me: _Waiting) -> bool:
         """Whether it would fit with every place here given back."""
         free = self._free()
         spare = SPARE_ALONE if me.line == LARGE_ONES else 0
-        return free is None or me.size + spare <= free + sum(min(p.arrived, p.size) for p in self._held)
+        return free is None or me.size + spare <= free + self._given_back()
 
     def _large(self) -> list:
         return [p for p in self._held if p.line == LARGE_ONES]
 
-    def _after_a_large_one(self, me: _Waiting) -> bool:
-        """Whether a small one lets a large one go first, which small ones alone would keep out for ever. A tiny one
-        does while its account has another one here."""
-        large = None if me.line == LARGE_ONES or self._large() else self._next(LARGE_ONES)
-        if large is None or not large.could or _clock() - large.since < LARGE_FIRST_SECONDS:
-            return False
-        if self._served.get(me.account, 0) <= self._served.get(large.account, 0):
-            return False
-        return me.line == SMALL_ONES or any(p.account == me.account for p in self._held)
+    def _lets_a_larger_one_go_first(self, me: _Waiting) -> bool:
+        """Smaller ones, one after the other, would keep it out for ever."""
+        for line in LARGER_THAN[me.line]:
+            other = self._next(line)
+            if (other is not None and other.could_once and _clock() - other.since >= LARGER_FIRST_SECONDS
+                    and self._served.get(me.account, 0) > self._served.get(other.account, 0)
+                    and not (line == LARGE_ONES and self._large())
+                    and not any(p.account == other.account for p in self._held)):
+                return True
+        return False
 
-    def _fits(self, me: _Waiting) -> bool:
+    def _look(self, me: _Waiting) -> None:
+        me.could = self._could(me)
+        me.could_once = me.could_once or me.could
+
+    def _fits(self, me: _Waiting, at_the_end: bool = False) -> bool:
         size, line = me.size, me.line
-        if self._after_a_large_one(me):
+        if not at_the_end and self._lets_a_larger_one_go_first(me):
             return False
         if line == LARGE_ONES:
             large = self._large()
@@ -279,7 +301,9 @@ class FormsInMemory:
         left = self._left()
         if left is None or size + hash_slots.PER_HASH_BYTES <= left:
             return True
-        if line == LARGE_ONES or size > left:
+        if line == LARGE_ONES:
+            return at_the_end and not self._large() and size + SPARE_ALONE <= left
+        if size > left:
             return False
         alike = sum(p.size for p in self._held if p.line == line)
         if line == TINY_ONES:
@@ -298,13 +322,13 @@ class FormsInMemory:
         than TooMuch it gets the room there is (Place.limit)."""
         size = kind.with_its_body(body)
         line = LARGE_ONES if body > SMALLEST_CAP else SMALL_ONES if size > TINY else TINY_ONES
-        if self.budget is None and kind is not TEXT:
+        if self.budget is None and kind is FILE:
             return self._give(size - body, account, body, line)       # its body goes to the disk
         waiting = [w.account for w in self._line if w.line == line]
         if len(waiting) >= MOST_WAITING or waiting.count(account) >= MOST_WAITING_OF_ONE:
             raise NoRoom()
         me = _Waiting(account, line, size)
-        me.could = self._could(me)
+        self._look(me)
         self._line.append(me)
         try:
             while True:
@@ -312,8 +336,7 @@ class FormsInMemory:
                 mine = self._next(line) is me
                 if mine and self._fits(me):
                     return self._give(size, account, body, line)
-                if mine or not me.could:
-                    me.could = self._could(me)
+                self._look(me)
                 left = me.since + WAIT_SECONDS - _clock()
                 if left <= 0:
                     if not mine:
@@ -326,18 +349,23 @@ class FormsInMemory:
 
     def _at_the_end(self, me: _Waiting, body: int, kind: Kind, declared: bool) -> Place:
         """The last look of the next in its line."""
+        if self._fits(me, at_the_end=True):
+            return self._give(me.size, me.account, body, me.line)
         left = self._left()
-        if me.line == LARGE_ONES and not self._large() and (left is None or me.size + SPARE_ALONE <= left):
-            return self._give(me.size, me.account, body)
-        if left is None or self._held or self._hashing():
+        if left is None or self._hashing() or (not declared and self._large()):
+            raise NoRoom()
+        if declared and me.could_once:
             raise NoRoom()                                    # it may fit once these are done
-        # Nothing here takes the memory: this much is what the vault has room for.
-        fits = max(kind.body_in(left - SPARE_ALONE), min(SMALLEST_CAP, kind.body_in(left))) // MiB * MiB
+        # What there is with everything here given back; one that declared no length takes what there is beside it.
+        room = left + sum(p.to_come() + p.given_back() for p in self._held) if declared else left
+        fits = kind.body_in(room - SPARE_ALONE)
+        if declared or not self._held:
+            fits = max(fits, min(SMALLEST_CAP, kind.body_in(room)))
+        fits = min(fits // MiB * MiB, body)
         if not fits:
             raise NoRoom()
         if declared:
             raise TooMuch(fits)
-        fits = min(fits, body)
         return self._give(kind.with_its_body(fits), me.account, fits,
                           LARGE_ONES if fits > SMALLEST_CAP else SMALL_ONES, limit=fits)
 

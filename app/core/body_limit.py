@@ -552,7 +552,9 @@ class BodyLimitMiddleware:
                     limit, rule = place.limit, _for_want_of_memory(rule)
             if place is not None:
                 place.came(count)
-                if message.get("more_body", False) and place.too_slow():
+                if not message.get("more_body", False):
+                    place.whole()
+                elif place.too_slow():
                     await _answer(send, 408, _too_slow_body(rule))
                     return
             if received > limit:
@@ -610,7 +612,9 @@ class BodyLimitMiddleware:
                     raise trip(partial(BodyTooLarge, limit, rule.hint))
                 if place is not None:
                     place.came(count)
-                    if not state["whole"] and place.too_slow():
+                    if state["whole"]:
+                        place.whole()
+                    elif place.too_slow():
                         raise trip(partial(BodyTooSlow, rule.slow_hint))
             return message
 

@@ -555,7 +555,7 @@ def test_a_large_one_that_waits_holds_back_only_those_who_had_a_turn_since(clock
     async def go():
         forms._give(1, "had one").let_go()
         large = asyncio.ensure_future(forms.take(60 * MiB, "a"))
-        while clock[0] < 1000 + fm.LARGE_FIRST_SECONDS + 1:
+        while clock[0] < 1000 + fm.LARGER_FIRST_SECONDS + 1:
             await asyncio.sleep(0.001)
         assert not large.done()
         (await forms.take(1100 * KIB, "new", fm.TEXT)).let_go()
@@ -607,7 +607,7 @@ def test_small_ones_of_one_account_do_not_keep_a_large_one_out_for_ever(clock, b
         flood = [asyncio.ensure_future(again()) for _ in range(12)]
         await asyncio.sleep(0.005)
         large = asyncio.ensure_future(forms.take(60 * MiB, "a"))
-        while clock[0] < 1000 + fm.LARGE_FIRST_SECONDS + 1 and not large.done():
+        while clock[0] < 1000 + fm.LARGER_FIRST_SECONDS + 1 and not large.done():
             await asyncio.sleep(0.001)
         (await forms.take(100 * KIB, "new")).let_go()
         stored.append(await large)
@@ -615,6 +615,205 @@ def test_small_ones_of_one_account_do_not_keep_a_large_one_out_for_ever(clock, b
             one.cancel()
     run_coroutine(go(), timeout=30)
     assert stored
+
+
+def _sent_again_and_again(forms, body, account, kind=fm.FILE, stays=4):
+    """Sends ``body`` bytes, and again once they were stored, until it is cancelled."""
+    async def again():
+        while True:
+            try:
+                place = await forms.take(body, account, kind)
+            except fm.NoRoom:
+                continue
+            place.came(body)
+            place.whole()
+            for _ in range(stays):
+                await asyncio.sleep(0.001)
+            place.let_go()
+    return asyncio.ensure_future(again())
+
+
+@pytest.mark.parametrize("free,budget,body,kind,at_once", [
+    (84, 134, 34 * MiB, fm.FILE, 2),                              # 50 MiB and 32 to spare: 82 of 84
+    (40, 0, 3 * MiB, fm.IMAGE, 4),                                # 35 of 40
+])
+def test_logos_sent_one_after_the_other_keep_nothing_larger_out(clock, free, budget, body, kind, at_once):
+    """In a vault that has little to spare. Mutations: one of an account always goes in; only the large ones are waited
+    for; whether it could fit asked at the last look alone: caught."""
+    forms = fm.FormsInMemory(budget * MiB)
+    forms._free = lambda: free * MiB - sum(p.size for p in forms._held)       # with what they take beside their bodies
+
+    async def go():
+        flood = [_sent_again_and_again(forms, MiB, "many") for _ in range(at_once)]
+        await asyncio.sleep(0.01)
+        for _ in range(3):
+            (await forms.take(body, "b", kind)).let_go()
+        for one in flood:
+            assert not one.done()
+            one.cancel()
+    run_coroutine(go(), timeout=60)
+
+
+def test_a_small_one_that_waited_for_a_large_one_is_not_told_that_it_is_too_large(clock):
+    """A note of 5 MiB was told that the limit is 8. Mutation: what fits at its last look told a limit: caught."""
+    forms = fm.FormsInMemory(134 * MiB, free=lambda: 84 * MiB)
+
+    async def go():
+        forms._give(1, "a").let_go()
+        beside = forms._give(47 * MiB, "c", 7 * MiB, fm.SMALL_ONES)
+        note = asyncio.ensure_future(forms.take(5 * MiB, "a", fm.TEXT))
+        await asyncio.sleep(0.005)
+        large = asyncio.ensure_future(forms.take(20 * MiB, "b"))
+        while clock[0] < 1009:
+            await asyncio.sleep(0.001)
+        assert not note.done() and not large.done()
+        beside.let_go()
+        assert (await note).size == fm.TEXT.with_its_body(5 * MiB)
+        large.cancel()
+    run_coroutine(go(), timeout=30)
+
+
+def _large_one_waits(clock, forms, account="b", body=60 * MiB, seconds=6):
+    async def go():
+        waiting = asyncio.ensure_future(forms.take(body, account))
+        since = clock[0]
+        while clock[0] < since + seconds:
+            await asyncio.sleep(0.001)
+        assert not waiting.done()
+        return waiting
+    return go()
+
+
+@pytest.mark.parametrize("why", ["it blocks itself", "it can never fit", "another large one is on its way", "just came",
+                                 None])
+def test_for_whom_small_ones_are_held_back(clock, why):
+    """Mutations: each of these left out: caught."""
+    forms = _small(free=60 * MiB if why == "it can never fit" else 110 * MiB)
+    if why == "another large one is on its way":
+        forms = _small(free=300 * MiB)
+
+    async def go():
+        forms._give(1, "a").let_go()
+        if why == "it blocks itself":
+            forms._give(30 * MiB, "b", line=fm.SMALL_ONES)
+            forms._give(1, "a").let_go()
+        if why == "another large one is on its way":
+            forms._give(76 * MiB, "c")
+        waiting = await _large_one_waits(clock, forms, seconds=3 if why == "just came" else 6)
+        asked = clock[0]
+        note = asyncio.ensure_future(forms.take(1100 * KIB, "a", fm.TEXT))
+        await asyncio.sleep(0.004)
+        assert note.done() is (why is not None or clock[0] - asked > 10)
+        for one in (note, waiting):
+            one.cancel()
+    run_coroutine(go(), timeout=30)
+
+
+def test_what_a_place_is_that_got_the_room_there_was(clock):
+    """Mutations: counted as asked; its line that of what it asked for; more than the route allows: caught."""
+    forms = fm.FormsInMemory(134 * MiB, free=lambda: 84 * MiB)
+
+    async def go():
+        place = await forms.take(65 * MiB, "a", declared=False)
+        assert (place.limit, place.size, place.line) == (36 * MiB, 52 * MiB, fm.LARGE_ONES)
+        place.let_go()
+        forms._free = lambda: 30 * MiB
+        place = await forms.take(65 * MiB, "a", declared=False)
+        assert (place.limit, place.size, place.line) == (8 * MiB, 24 * MiB, fm.SMALL_ONES)
+        place.let_go()
+        forms._free = lambda: 84 * MiB
+        beside = forms._give(20 * MiB, "b", line=fm.SMALL_ONES)
+        place = await forms.take(65 * MiB, "a", declared=False)
+        assert (place.limit, place.size) == (16 * MiB, 32 * MiB), "32 MiB stay free beside the other one, too"
+        with pytest.raises(fm.NoRoom) as said:
+            await forms.take(65 * MiB, "c", declared=False)
+        assert type(said.value) is fm.NoRoom and beside in forms._held
+        place.let_go()
+        forms._free = lambda: 50 * MiB
+        with pytest.raises(fm.NoRoom):                        # 30 beside the other one: not without the 32 to spare
+            await forms.take(65 * MiB, "a", declared=False)
+        forms._free = lambda: 80 * MiB
+        place = await forms.take(5 * MiB, "a", declared=False)
+        assert (place.limit, place.line) == (5 * MiB, fm.SMALL_ONES)
+        place.let_go()
+        beside.let_go()
+        forms._free = lambda: 120 * MiB
+        forms._give(40 * MiB, "b")
+        with pytest.raises(fm.NoRoom):                        # two large ones only with a hash's worth to spare
+            await forms.take(65 * MiB, "a", declared=False)
+    run_coroutine(go(), timeout=30)
+
+
+def test_a_file_that_would_fit_but_for_a_moments_work_is_not_told_that_it_is_too_large(clock):
+    """A preview took the memory just at its last look. Mutation: what would fit at that look told: caught."""
+    forms = fm.FormsInMemory(134 * MiB, free=lambda: (84 if clock[0] < 1015 else 60) * MiB)
+
+    async def go():
+        with pytest.raises(fm.NoRoom) as said:
+            await forms.take(34 * MiB, "a")
+        assert type(said.value) is fm.NoRoom
+    run_coroutine(go(), timeout=30)
+
+
+def test_one_that_can_never_fit_is_told_so_also_while_others_send(clock):
+    """It was told to try again for as long as anybody sent anything. Mutation: only with nothing here: caught."""
+    forms = _least(free=40)
+    held = forms._give(5 * MiB, "b", line=fm.TINY_ONES)
+    held.came(5 * MiB)
+    forms._free = lambda: 35 * MiB
+
+    async def go():
+        with pytest.raises(fm.TooMuch) as said:
+            await forms.take(5 * MiB, "a", fm.IMAGE)
+        assert said.value.limit == 3 * MiB
+    run_coroutine(go())
+
+
+def test_what_came_counts_no_more_than_its_place():
+    """Mutation: all that came given back: caught."""
+    forms = _small(free=20 * MiB)
+    forms._give(10 * MiB, "a").came(500 * MiB)
+    assert not forms._could(fm._Waiting("b", fm.SMALL_ONES, 31 * MiB)) and forms._could(
+        fm._Waiting("b", fm.SMALL_ONES, 30 * MiB))
+
+
+@pytest.mark.parametrize("path", [FILES, "/notes"])
+def test_a_body_that_has_come_may_take_all_of_its_place(path):
+    """What it takes beside its body is free again after it, too: one that waited beside it was told that it is too
+    large. Mutations: not said of a form; not said of a text; said before it is whole: caught."""
+    forms, seen = _small(free=194 * MiB), []
+
+    def look():
+        seen.append([place.given_back() == place.size for place in forms._held])
+
+    async def app(scope, receive, send):
+        while (await receive()).get("more_body", False):
+            pass
+        look()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"stored"})
+    _post(forms, [b"x" * MiB] * 3, declared=3 * MiB, path=path, app=app, on_piece=look)
+    assert seen == [[False], [False], [False], [True]]
+
+
+def test_who_leaves_the_line_wakes_the_next(monkeypatch):
+    """Mutation: nobody woken: caught."""
+    async def only_woken(woken, seconds):
+        await woken.wait()
+    monkeypatch.setattr(fm, "_wait_for", only_woken)
+    forms = _small(free=194 * MiB)
+    held = forms._give(50 * MiB, "x")
+
+    async def go():
+        first = asyncio.ensure_future(forms.take(60 * MiB, "a"))
+        await asyncio.sleep(0.01)
+        second = asyncio.ensure_future(forms.take(20 * MiB, "b"))
+        await asyncio.sleep(0.01)
+        assert not second.done()
+        first.cancel()
+        await asyncio.wait_for(second, 5)
+        held.let_go()
+    run_coroutine(go(), timeout=20)
 
 
 def test_a_small_one_too_large_for_the_vault_is_told_what_fits_its_kind(clock):
@@ -654,6 +853,8 @@ def test_files_on_their_way_to_a_disk_take_only_what_they_take_beside_themselves
         files = [await forms.take(60 * MiB, str(n)) for n in range(8)]
         assert {f.size for f in files} == {16 * MiB}
         await forms.take(2 * MiB, "a", fm.TEXT)
+        image = await forms.take(5 * MiB, "a", fm.IMAGE)
+        assert image.size == 57 * MiB, "it goes into the database in one piece all the same"
     run_coroutine(go())
     assert clock[0] == 1000.0
 
@@ -708,7 +909,9 @@ def test_the_times_as_they_are_told():
     assert (fm.WAIT_SECONDS, fm.STILL_SECONDS, fm.SLOW_AFTER_SECONDS, fm.SLOW_WINDOW_SECONDS) == (20, 60, 30, 10)
     assert (fm.SLOW_BYTES_A_SECOND, fm.MOST_WAITING, fm.MOST_WAITING_OF_ONE) == (64 * KIB, 64, 16)
     assert (fm.TINY, fm.TINY_TOGETHER, fm.SPARE_ALONE) == (8 * MiB, 16 * MiB, 32 * MiB)
-    assert bl._SLOW_LOOK_SECONDS < fm.COUNTED_AT_ONCE
+    assert (bl._SLOW_LOOK_SECONDS, fm.COUNTED_AT_ONCE) == (1, 2)
+    assert (fm.QUIET_SECONDS, H.JUST_NOW_SECONDS) == (1, 1)
+    assert fm.LARGER_FIRST_SECONDS == 5
 
 
 # ---- the request -------------------------------------------------------------------------------------------------
@@ -947,6 +1150,10 @@ def test_a_text_that_declares_no_length_takes_a_place_once_it_is_long(clock):
     assert status == 200 and seen == [[]] and clock[0] == 1000.0
     (status, _, _), _ = _post(forms, [b"x" * MiB] * 3, declared=None, path="/notes", app=app)
     assert status == 200 and len(seen[1]) == 1 and seen[1][0][1] == 3 * MiB and not forms._held
+    forms._free = lambda: 20 * MiB                                # 8 MiB would take 52; 2 take 16
+    (status, body, _), read = _post(forms, [b"x" * MiB] * 5, declared=None, path="/notes", app=app)
+    assert (status, read) == (413, 3) and b"is 2 MiB. This server's memory has room for no more" in body
+    forms._free = lambda: 66 * MiB
     another = forms._give(60 * MiB, "another")
     (status, body, _), read = _post(forms, [b"x" * MiB] * 3, declared=None, path="/notes", app=app)
     assert (status, read) == (503, 2) and b"no memory for this" in body and forms._held == {another}
@@ -978,7 +1185,7 @@ def test_a_long_text_takes_a_place_and_a_short_one_none(clock, monkeypatch):
     forms._free = lambda: 20 * MiB
     (status, body, _), read = _post(forms, [b"x"], declared=7 * MiB, app=app, path="/notes")
     assert (status, read) == (413, 0) and b"is 2 MiB. This server's memory" in body and b"file" not in body
-    forms._give(1, "another")
+    forms._give(40 * MiB, "another").came(40 * MiB)
     (status, body, headers), read = _post(forms, [b"x"], declared=7 * MiB, app=app, path="/notes")
     assert (status, read) == (503, 0) and headers[b"retry-after"] == b"5" and b"file" not in body
 
