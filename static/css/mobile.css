@@ -70,8 +70,18 @@
 @media (max-width: 640px) {
     /* The same 16px page margin in both skins (Classic kept 24px, which a phone cannot spare). */
     .main-content { padding: var(--space-md); }
-    /* The top bar's buttons reach the edge of a narrow phone in Classic and no further. */
-    .notif-menu { margin-right: var(--space-sm); }
+    /* The top bar: its buttons keep their width and stand closer, and a name too long for what is left ends in an
+       ellipsis. Classic's bar was wider than a small phone, and its last button was cut. */
+    .navbar { gap: var(--space-xs); padding: 0 var(--space-sm); }
+    .navbar-brand { flex: 1 1 0; min-width: 0; gap: var(--space-xs); }
+    .navbar-brand > *, .navbar .topsearch, .navbar-menu, .navbar-menu > * { flex: none; }
+    .navbar-brand > [data-brand-name] {
+        flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .navbar-brand > .brand-logo-alone { flex: 0 1 auto; min-width: 0; object-fit: contain; }
+    .navbar .topsearch { margin: 0; }
+    .navbar-menu { gap: var(--space-xs); }
+    .navbar-menu > .theme-toggle, .notif-menu { margin-right: 0; }
 
     /* Section headers (a title, then a group of actions) wrap instead of squeezing the title and
        pushing the actions past the right edge; the actions then wrap among themselves. */

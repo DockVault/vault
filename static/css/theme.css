@@ -95,6 +95,10 @@
     --navbar-height: 4rem;
     --sidebar-width: 16rem;
     --content-max-width: 1280px;
+
+    /* The hairline under the names components.css, search.css and others ask for: the look's own border colour. */
+    --border-color: var(--surface-3);
+    --border: var(--surface-3);
 }
 
 /* ============================================================================

@@ -48,7 +48,7 @@
 
     --text-primary:   #0b1220;
     --text-secondary: #46505f;
-    --text-tertiary:  #5f6a80;
+    --text-tertiary:  #5b667b;   /* 4.5:1 or better on every surface text stands on */
     --text-disabled:  #9aa4b2;
     --text-inverse:   #ffffff;
 
@@ -102,7 +102,7 @@
 
     --text-primary:   #f1f5fb;
     --text-secondary: #aab6c8;
-    --text-tertiary:  #7a8699;
+    --text-tertiary:  #8592a5;   /* 4.5:1 or better on every surface text stands on */
     --text-disabled:  #586478;
     --text-inverse:   #0a0f18;
 

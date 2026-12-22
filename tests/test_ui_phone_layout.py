@@ -345,6 +345,29 @@ def test_no_section_is_wider_than_the_phone(page: Page, phone_admin, skin):
 
 @pytest.mark.ui
 @pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_nothing_of_the_top_bar_is_cut_on_a_small_phone(page: Page, phone_admin, skin):
+    """The bar is as wide as the phone and clips nothing itself, so the page's width does not tell: each of its
+    controls is on the screen, none lies over another, and only the name gives way, to an ellipsis."""
+    _login(page, phone_admin, skin)
+    controls = ("#mobile-nav-toggle", ".navbar-brand img", "[data-brand-name]", "#topsearch-open", "#theme-toggle",
+                "#notif-btn", "#profile-btn")
+    page.evaluate("() => { document.getElementById('topsearch').hidden = false; }")      # as with chats on
+    for width in (375, 320):
+        page.set_viewport_size({"width": width, "height": 700})
+        for name in ("DockVault", "Papadopoulos & Sons Shipping Company"):
+            page.evaluate("(n) => { document.querySelector('.navbar [data-brand-name]').textContent = n; }", name)
+            boxes = [page.locator(f".navbar {c}").first.bounding_box() for c in controls]
+            at = [(c, round(b["x"]), round(b["x"] + b["width"])) for c, b in zip(controls, boxes)]
+            assert at[0][1] >= 0 and at[-1][2] <= width, (skin, width, name, at)
+            assert all(a[2] <= b[1] for a, b in zip(at, at[1:])), (skin, width, name, at)
+            assert all(b["width"] >= 20 for c, b in zip(controls, boxes) if c != "[data-brand-name]"), at
+        cut = page.evaluate("""() => { const n = document.querySelector('.navbar [data-brand-name]');
+            n.textContent = 'DockVault'; return n.scrollWidth > n.clientWidth + 1; }""")
+        assert width < 375 or not cut, (skin, at)                        # the usual name stands whole at 375
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
 def test_a_file_row_shows_its_actions_on_the_phone(page: Page, phone_admin, skin):
     from conftest import ApiClient
 
