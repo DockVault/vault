@@ -1242,6 +1242,8 @@ async function _apiRequestNow(endpoint, options = {}) {
     if (sentToken) {
         Object.assign(headers, authHeaders(sentToken));
     }
+    // What this page opens of the newer key formats: the server gives them to nobody who does not say so.
+    if (endpoint.startsWith('/ecc/') && typeof ZkHybridKeys !== 'undefined') headers['X-DV-Crypto'] = ZkHybridKeys.READS;
     // How many sessions had ended on the page when it was sent: a refused request is never sent again with a token
     // held after one more has ended (_mayResendWith).
     const sentEnded = _sessionsEnded;
@@ -1379,6 +1381,8 @@ async function _apiRequestNow(endpoint, options = {}) {
                 err.reason = (data && typeof data.reason === 'string') ? data.reason : undefined;
                 // A structured refusal carries its reason inside the detail.
                 if (err.reason === undefined && refusalReason !== undefined) err.reason = refusalReason;
+                // The name of a stored key envelope the server holds back (zk-envelope-hold).
+                if (data && typeof data.envelope_sha256 === 'string') err.envelopeSha256 = data.envelope_sha256;
                 throw err;
             }
         }
@@ -1417,6 +1421,7 @@ async function _apiRequestNow(endpoint, options = {}) {
                     })
                     .join(', ');
                 const failed = new Error(errorMsg || 'Validation failed');
+                failed.invalid = true;
                 // Where the server refused each value in a sentence of its own, the sentences without the field's
                 // name in the request, each once: a form says them as they are.
                 const own = data.detail.map(err => /^Value error, ([^]+)$/.exec((err && err.msg) || ''));
@@ -1424,7 +1429,7 @@ async function _apiRequestNow(endpoint, options = {}) {
                 throw failed;
             } else {
                 // Simple validation error
-                throw new Error(data.detail);
+                throw Object.assign(new Error(data.detail), { invalid: true });
             }
         }
         
@@ -1453,6 +1458,7 @@ async function _apiRequestNow(endpoint, options = {}) {
             }
             const err = new Error(errorMsg);
             err.status = response.status;  // let callers branch on e.g. 409 conflict
+            if (response.status === 503) err.retryAfterMs = _retryAfterMs(response.headers.get('Retry-After'));
             err.reason = (data && typeof data.reason === 'string') ? data.reason : undefined;
             // A structured refusal carries its reason inside the detail.
             if (err.reason === undefined && detail && typeof detail === 'object' && typeof detail.reason === 'string') {
@@ -17874,7 +17880,7 @@ function loadPqLibrary() {
 // teamKeyMatches: vaultId -> { [team_epoch]: {pem, matches} } whether the unwrapped team key is the pair of
 // the vault's team public key, compared while it was unwrapped (true, false, or null: it could not be compared)
 const zkState = { privateKey: null, vaultDeks: {}, teamKeys: {}, pinnedHier: {}, vaultIndexKeys: {}, keyProofKeys: {}, keyChecks: {}, teamKeyMatches: {} };
-function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkState.teamKeys = {}; zkState.pinnedHier = {}; zkState.vaultIndexKeys = {}; zkState.keyProofKeys = {}; zkState.keyChecks = {}; zkState.teamKeyMatches = {}; }
+function zkResetKeys() { zkState.privateKey = null; zkState.vaultDeks = {}; zkState.teamKeys = {}; zkState.pinnedHier = {}; zkState.vaultIndexKeys = {}; zkState.keyProofKeys = {}; zkState.keyChecks = {}; zkState.teamKeyMatches = {}; if (typeof zkHybridForget === 'function') zkHybridForget(); }
 
 // --- ZK idle auto-lock -------------------------------------------------------------------------
 // Optional org policy (zk_idle_lock_minutes, from /zk-enabled): drop the in-memory ZK key after N
@@ -18265,8 +18271,7 @@ async function _zkUnlockOnce() {
     try {
         // A version-2 envelope is read with the registered key, which picks the account key out of
         // its records; without it the read fails closed.
-        pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, pass,
-                                                               pub && pub.public_key));
+        pem = await step(() => zkHybridOpen(priv.encrypted_private_key, pass, pub && pub.public_key));
     } catch (e) {
         // A wrong passphrase and tampered ciphertext are one outcome to AES-GCM. Everything
         // else -- an unsupported envelope, an unusable key, no WebCrypto at all -- is NOT, and
@@ -18292,6 +18297,7 @@ async function _zkUnlockOnce() {
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));  // non-extractable runtime key
     zkArmIdleLock();  // start the inactivity auto-lock countdown now a key is in memory
     try { zkAfterUnlock(); } catch (_) { /* background work only (static/js/zk-background.js) */ }
+    zkHybridAfterUnlock();   // in the background too (static/js/zk-hybrid-page.js)
     clientTasksAt('unlock');
     zkNudgeWeakPassphrase(pass);
     return zkState.privateKey;
@@ -18364,6 +18370,7 @@ async function zkRegisterNewKeypair() {
     // so we could export + password-encrypt it above).
     zkState.privateKey = await step(() => lib.importPrivateKeyPEM(privatePem, false));
     zkArmIdleLock();
+    await step(() => zkHybridSetUp(pass));   // a post-quantum key beside it, where the server makes one now
 }
 
 // Change the encryption passphrase: unlock the private key with the CURRENT passphrase,
@@ -18375,6 +18382,7 @@ async function zkChangePassphrase() {
     // A sign-out meanwhile ends the change at its next step: no prompt of it is shown to the next person, nothing is
     // sent or stored with their session, and no key is kept (see _zkSignOuts).
     const step = _zkSteps();
+    if (await step(() => zkHybridConcerns())) return step(() => zkHybridChange());
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) {
         throw new Error('No encryption key is set up for your account.');
@@ -18385,8 +18393,8 @@ async function zkChangePassphrase() {
     } catch (e) {
         throw new Error(safeMessageForCode(e && e.code, 'change'));
     }
-    // This page reads a version-2 envelope and writes none: rewritten in an older format, it would
-    // lose every record this page cannot write. Refused before the prompt, as before this page read it.
+    // A version-2 envelope is written by zkHybridChange() alone, for a server that knows it: rewritten in an
+    // older format, it would lose the records that format has no place for. Refused before the prompt.
     if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'change'));
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase.', 'Change passphrase', { password: true }));
     if (current === null) throw new Error('Cancelled.');
@@ -18434,6 +18442,7 @@ async function zkExportRecoveryKey() {
     // A sign-out meanwhile ends the export: no kit is downloaded after the person has gone, and nothing is sent
     // with the next person's session (see _zkSignOuts). Each of its two derivations takes up to several seconds.
     const step = _zkSteps();
+    if (await step(() => zkHybridConcerns())) return step(() => zkHybridExport());
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) throw new Error('No encryption key is set up for your account.');
     let format;
@@ -18442,8 +18451,8 @@ async function zkExportRecoveryKey() {
     } catch (e) {
         throw new Error(safeMessageForCode(e && e.code, 'export'));
     }
-    // A kit this page writes holds the key in an older format, without the records of a version-2
-    // envelope it cannot write. Refused before the prompt, as before this page read version 2.
+    // A kit written here holds the key in an older format, without the other records of a version-2
+    // envelope (zkHybridExport() writes those). Refused before the prompt.
     if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'export'));
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key', { password: true }));
     if (current === null) throw new Error('Cancelled.');
@@ -18516,9 +18525,9 @@ async function zkRestoreFromRecoveryKey(kitText) {
         // it invalid invites the user to discard the only copy of their key.
         throw new Error(safeMessageForCode(e && e.code, 'restore'));
     }
-    // This page reads a kit of version 2 and a version-2 envelope in any kit, and writes neither: a
-    // restore stores the key in an older format, without every record it cannot write. Such a kit is
-    // refused before its passphrase is asked for, with the answer this page gave before it read them.
+    if (await step(() => zkHybridConcerns(format))) return step(() => zkHybridRestore(kit));
+    // From here the key is stored in an older format, as a server without version 2 wants it. A kit with
+    // more records than that format holds is refused before its passphrase is asked for.
     if (kit.version !== 1) throw new Error(safeMessageForCode('RECOVERY_KIT_UNSUPPORTED', 'restore'));
     if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'restore'));
     const pub = await step(() => apiRequest('/ecc/keys/public', { silent: true }));
@@ -18678,6 +18687,11 @@ async function refreshEncryptionKeyStatus() {
         if (setupBtn) setupBtn.style.display = 'none';
         if (changeBtn) changeBtn.style.display = '';    // offer a passphrase change
         if (recoveryEl) recoveryEl.style.display = '';  // offer recovery-key export / restore
+        const hybridRow = document.createElement('div');
+        hybridRow.className = 'text-tertiary text-sm';
+        hybridRow.style.marginTop = '8px';
+        statusEl.appendChild(hybridRow);
+        zkHybridStatus(hybridRow);
     } else {
         const note = document.createElement('div');
         note.className = 'alert alert-info';

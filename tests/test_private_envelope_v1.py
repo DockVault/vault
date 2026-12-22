@@ -442,7 +442,9 @@ def test_every_stored_envelope_read_goes_through_the_versioned_reader() -> None:
         "async function zkRestoreFromRecoveryKey(",
     ):
         body = _fn_body(app, signature)
-        assert "decryptPrivateEnvelope(" in body, f"{signature} does not use the v1-aware reader"
+        # The unlock's (static/js/zk-hybrid-page.js) gives the envelope to openPrivateEnvelope, which reads them all.
+        reader = "zkHybridOpen(" if "Unlock" in signature else "decryptPrivateEnvelope("
+        assert reader in body, f"{signature} does not use the v1-aware reader"
         assert "decryptPrivateKey(" not in body, f"{signature} still uses the legacy-only reader"
         # A leftover legacy shape assertion would reject a v1 envelope.
         assert ".encrypted || " not in body and "!bundle.encrypted" not in body, signature

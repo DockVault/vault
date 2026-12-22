@@ -1,0 +1,432 @@
+#!/usr/bin/env node
+'use strict';
+
+// The page's own code around a person's post-quantum key, run whole: the functions of static/js/app.js that unlock,
+// set up, change, export and restore the account key, lifted out as they are shipped, with static/js/zk-hybrid-page.js,
+// static/js/zk-hybrid-keys.js and the page's crypto library. The server is the one of zk_hybrid_keys.js, reached
+// through a fetch() that answers as the network does. The dialogs are answered by their titles.
+//
+// Reads {"run": [names]} on stdin and writes the outcome of each scenario below.
+
+const fs = require('fs');
+const path = require('path');
+const { Server, refusal, realLibrary, realChecks, USER } = require('./zk_hybrid_keys.js');
+
+const js = path.resolve(__dirname, '../../static/js');
+const app = fs.readFileSync(path.join(js, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+const glue = fs.readFileSync(path.join(js, 'zk-hybrid-page.js'), 'utf8');
+const ZkHybridKeys = require(path.join(js, 'zk-hybrid-keys.js'));
+
+/** A function of app.js, as it is shipped. */
+function shipped(name) {
+    const at = app.search(new RegExp(`^(async )?function ${name}\\(`, 'm'));
+    if (at < 0) throw new Error(`no function ${name}`);
+    const line = app.slice(at, app.indexOf('\n', at));
+    return line.endsWith('}') ? `${line}\n` : app.slice(at, app.indexOf('\n}\n', at) + 3);
+}
+
+/** A constant of app.js, as it is shipped. */
+function constant(name) {
+    const at = app.indexOf(`\nconst ${name} = `) + 1;
+    if (!at) throw new Error(`no constant ${name}`);
+    return `${app.slice(at, app.indexOf(';\n', at) + 1)}\n`;
+}
+
+const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'zkState'].map(constant).join('') + [
+    'authHeaders', 'apiRequest', '_apiRequestNow', '_zkLeftBehind', '_zkSteps', 'zkResetKeys', 'zkEnsureUnlocked',
+    'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
+    'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',
+    'safeMessageForCode', 'isCodedCryptoError',
+].map(shipped).join('');
+
+/** The server with the routes an account begins with. */
+class Account extends Server {
+    async answer(method, route, body, proof) {
+        const at = `${method} ${route}`;
+        if (at === 'GET /ecc/keys/public' && !this.pem) return { has_keypair: false };
+        if (at === 'GET /ecc/keys/private' && !this.pem) return { has_keypair: false };
+        if (at === 'POST /ecc/keys/register/challenge') return this.challenge('register');
+        if (at === 'POST /ecc/keys/register') {
+            const given = JSON.parse(body);
+            this.spend(given.pop.challenge_id, 'register');
+            this.pem = given.public_key;
+            this.text = given.encrypted_private_key;
+            return { ok: true };
+        }
+        return super.answer(method, route, body, proof);
+    }
+}
+
+/**
+ * One tab. `says` answers the dialogs: by title, an answer or a list of them in turn; a title it does not name ends
+ * the run, except where `stopAt` signs the person out first. `events` lists every dialog and request in order.
+ */
+function tab(server, says = {}, { lib = realLibrary(), stopAt = null, passphraseRule = () => null } = {}) {
+    const events = [];
+    const shown = [];
+    const files = [];
+    const headers = [];
+    const waits = [];
+    const alive = new Set();
+    const make = lib.hybridKeyOfEnvelope.bind(lib);
+    lib.hybridKeyOfEnvelope = async (...args) => { const key = await make(...args); alive.add(key); return key; };
+    const drop = lib.forgetHybridKey.bind(lib);
+    lib.forgetHybridKey = async (key) => { await drop(key); alive.delete(key); };
+    const left = {};
+    const p = {};
+    let stop;
+    p.stopped = new Promise((resolve) => { stop = resolve; });
+    const event = (name) => {
+        events.push(name);
+        if (stopAt === events.length) {
+            p.signOut();
+            stop();
+        }
+    };
+    const dialog = (kind, message, title) => {
+        shown.push([kind, title, message]);
+        event(`${kind}: ${title}`);
+        if (stopAt !== null && events.length >= stopAt) return Promise.resolve(kind === 'ask' ? null : false);
+        const given = says[title];
+        if (given === undefined) return Promise.reject(new Error(`nobody answers: ${title}`));
+        left[title] = left[title] || (Array.isArray(given) ? given.slice() : null);
+        const one = left[title] ? left[title].shift() : given;
+        return Promise.resolve(typeof one === 'function' ? one(p) : one);
+    };
+    const env = {
+        ECCCryptoLibrary: function none() {}, ZkHybridKeys, API_BASE: '', window: {}, state: { allVaults: [] },
+        console: { log() {}, warn() {}, error(...said) { shown.push(['console', said.join(' ')]); } },
+        eccLib: () => lib,
+        fetch: async (url, options) => {
+            headers.push([url, options.headers['X-DV-Crypto']]);
+            event(`${options.method || 'GET'} ${url.replace(/[0-9a-f-]{36}/, 'ID')}`);
+            let status = 200;
+            let body;
+            let wait = null;
+            try {
+                body = await server.request(url, options);
+            } catch (e) {
+                if (!e.status) throw e;
+                status = e.status;
+                body = { detail: e.message, reason: e.reason, envelope_sha256: e.envelopeSha256 };
+                wait = e.retryAfterMs ? String(e.retryAfterMs / 1000) : null;
+            }
+            return { ok: status < 400, status, text: async () => JSON.stringify(body), headers: {
+                get: name => ({ 'content-type': 'application/json', 'Retry-After': wait }[name] || null) } };
+        },
+        showPrompt: (message, title) => dialog('ask', message, title),
+        showConfirm: (message, title, typed, button) => dialog('confirm', message + (typed ? ` [${typed}]` : '')
+            + (button ? ` <${button}>` : ''), title),
+        showWarning: message => shown.push(['warning', message]),
+        showToast: message => shown.push(['warning', message]),
+        showPermissionDenied: message => shown.push(['denied', message]),
+        zkPassphraseProblem: passphraseRule, zkNudgeWeakPassphrase() {}, zkAfterUnlock() {}, clientTasksAt() {},
+        zkArmIdleLock() {},
+        zkReleaseEnvelopeHold: async () => { server.releases += 1; server.heldBack = false; },
+        _retryAfterMs: value => (value ? Number(value) * 1000 : null),
+        parseServerTime: text => new Date(text),
+        setTimeout: (work, ms) => { waits.push(ms); return setTimeout(work, 1); },
+        URL: { createObjectURL: blob => blob.parts.join(''), revokeObjectURL() {} },
+        Blob: function Blob(parts) { this.parts = parts; },
+        document: {
+            createElement: () => ({ remove() {}, click() { files.push([this.download, this.href]); } }),
+            body: { appendChild() {} },
+        },
+    };
+    const names = Object.keys(env);
+    Object.assign(p, new Function(...names, `
+        let authToken = 'session.x.y', _sessionsEnded = 0, _zkUnlockInFlight = null, _zkSignOuts = 0;
+        ${SHIPPED}
+        ${glue.replace("'use strict';", '')}
+        return {
+            zkState, zkEnsureUnlocked, zkRegisterNewKeypair, zkChangePassphrase, zkExportRecoveryKey,
+            zkRestoreFromRecoveryKey, zkHybridStatus, zkResetKeys, safeMessageForCode, isCodedCryptoError,
+            lock() { zkResetKeys(); },
+            signOut() { zkResetKeys(); _zkSignOuts += 1; _sessionsEnded += 1; _zkUnlockInFlight = null; },
+        };`)(...names.map(name => env[name])));
+    return Object.assign(p, { server, events, shown, files, headers, waits, alive, state: env.state, lib,
+        titles: () => events.filter(e => /^(ask|confirm): /.test(e)),
+        warned: () => shown.filter(([kind]) => kind === 'warning').map(([, text]) => text) });
+}
+
+const settled = () => new Promise((resolve) => { setTimeout(resolve, 60); });
+
+/** What a run came to, as the page's callers would say it. */
+async function run(p, flow, work) {
+    try {
+        await work();
+        return 'done';
+    } catch (e) {
+        return p.isCodedCryptoError(e) ? p.safeMessageForCode(e.code, flow) : e.message;
+    }
+}
+
+const NEW_KEY = {
+    'Zero-knowledge: your passphrase cannot be recovered': true, 'Set up encryption key': 'old',
+    'Confirm passphrase': 'old',
+};
+const SAVE_KIT = {
+    'Save a recovery key': true, 'Recovery passphrase': 'recovery', 'Confirm recovery passphrase': 'recovery',
+    'Check the file': true,
+};
+const UNLOCK = { 'Unlock encryption key': 'old' };
+const CHANGE = { 'Change passphrase': 'old', 'New passphrase': 'new', 'Confirm new passphrase': 'new' };
+const EXPORT = { 'Export recovery key': 'old', ...SAVE_KIT };
+const RESTORE = { 'Restore access': 'recovery', 'New passphrase': 'new', 'Confirm new passphrase': 'new' };
+
+const checks = realChecks(realLibrary());
+const rows = server => server.rows.map(r => `${r.generation} ${r.status}`);
+const formatOf = text => (JSON.parse(text).v === 2 ? 'v2' : 'earlier');
+
+/** An account with its key; `hybrid` with a post-quantum key too, and the recovery key files the person saved. */
+let made = null;
+function originals() {
+    made = made || (async () => {
+        const plain = new Account(checks, { older: true });
+        await tab(plain, NEW_KEY).zkRegisterNewKeypair();
+        const early = tab(plain, EXPORT);
+        await early.zkExportRecoveryKey();
+        const full = new Account(checks, { pem: plain.pem, text: plain.text });
+        const p = tab(full, { ...CHANGE, ...EXPORT });
+        // The key is made as a set-up does it.
+        const { create } = ZkHybridKeys;
+        await create({ lib: realLibrary(), request: (r, o) => full.request(r, o), pause() {}, release() {}, ask: {} })
+            .setUp('old');
+        await p.zkExportRecoveryKey();
+        return { plain, full, files: { early: early.files[0][1], newest: p.files[0][1] } };
+    })();
+    return made;
+}
+
+async function account({ hybrid = true, ...given } = {}) {
+    const { plain, full, files } = await originals();
+    const from = hybrid ? full : plain;
+    const server = new Account(checks, { pem: from.pem, text: from.text, last: hybrid ? 1 : 0,
+        rows: hybrid ? from.rows.map(r => ({ ...r })) : [], ...given });
+    return { server, files };
+}
+
+const scenarios = {
+    async setUp() {
+        const out = {};
+        const from = async (name, given, says, how = {}) => {
+            const server = new Account(checks, given);
+            const lib = realLibrary();
+            if (how.noLibrary) lib.pqLoader = async () => { throw new Error('blocked'); };
+            const p = tab(server, { ...NEW_KEY, ...says }, { lib });
+            const got = await run(p, 'unlock', () => p.zkRegisterNewKeypair());
+            out[name] = { got, titles: p.titles().slice(3), rows: rows(server), format: formatOf(server.text),
+                unlocked: !!p.zkState.privateKey, warned: p.warned(), left: p.alive.size, files: p.files.map(f => f[0]),
+                acknowledged: server.rows.some(r => !!r.kit),
+                kit: p.files.length ? lib.parseRecoveryKitFile(p.files[0][1]).kit.version : null,
+                named: p.headers.every(([url, reads]) => reads === (url.startsWith('/ecc/') ? '0x0503' : undefined)) };
+        };
+        const EARLY = 'Do you use DockVault only in the browser?';
+        await Promise.all([
+            from('made at once', {}, SAVE_KIT),
+            from('no recovery key now', {}, { 'Save a recovery key': false }),
+            from('file not found again', {}, { ...SAVE_KIT, 'Check the file': false }),
+            from('chosen early', { state: 'waiting', offered: true }, { [EARLY]: true, ...SAVE_KIT }),
+            from('not chosen', { state: 'waiting', offered: true }, { [EARLY]: false }),
+            from('off', { state: 'off' }, {}),
+            from('older server', { older: true }, {}),
+            from('without the library', {}, {}, { noLibrary: true }),
+            from('refused', { fault: (n, m, r) => (r === '/ecc/keys/hybrid' && m === 'POST'
+                ? refusal(409, 'pq-key-writes-off', 'Not made here now.') : null) }, {}),
+            from('the note of the file is lost', { fault: (n, m, r) => (r.endsWith('/statements') ? 'before' : null) },
+                SAVE_KIT),
+        ]);
+        return out;
+    },
+
+    async unlock() {
+        const out = {};
+        const from = async (name, given, says = UNLOCK) => {
+            const { server } = await account(given);
+            const p = tab(server, says);
+            const got = await run(p, 'unlock', () => p.zkEnsureUnlocked());
+            await settled();
+            out[name] = { got, unlocked: !!p.zkState.privateKey, warned: p.warned(), left: p.alive.size,
+                console: p.shown.filter(([k]) => k === 'console').length };
+        };
+        const { plain, full } = await originals();
+        const bare = plain.text;
+        await Promise.all([
+            from('held', {}),
+            from('no post-quantum key', { hybrid: false }),
+            from('older server', { hybrid: false, older: true }),
+            from('wrong passphrase', {}, { 'Unlock encryption key': 'x' }),
+            from('missing', { text: bare }),
+            from('missing, no file saved', { text: bare, rows: full.rows.map(r => ({ ...r, kit: null })) }),
+            from('the list does not come', { fault: (n, m, r) => (r === '/ecc/keys/hybrid' ? 'before' : null) }),
+        ]);
+        return out;
+    },
+
+    async change() {
+        const out = {};
+        const from = async (name, given, says = {}, how = {}) => {
+            const { server } = await account(given);
+            const before = server.text;
+            const p = tab(server, { ...CHANGE, ...says }, how);
+            const got = await run(p, 'change', () => p.zkChangePassphrase());
+            const again = tab(server, { 'Unlock encryption key': 'new' });
+            out[name] = { got, titles: p.titles(), same: server.text === before, format: formatOf(server.text),
+                left: p.alive.size, unlocked: !!p.zkState.privateKey, releases: server.releases,
+                waits: p.waits,
+                opensWithNew: await run(again, 'unlock', () => again.zkEnsureUnlocked()) === 'done' };
+            await settled();
+        };
+        let busy = 0;
+        await Promise.all([
+            from('changed', {}),
+            from('busy for a moment', { fault: (n, m) => (m === 'PUT' && !busy++
+                ? refusal(503, 'busy', 'Try again.', { retryAfterMs: 7000 }) : null) }),
+            from('no post-quantum key', { hybrid: false }),
+            from('no post-quantum key, older server', { hybrid: false, older: true }),
+            from('older server', { older: true }),
+            from('wrong passphrase', {}, { 'Change passphrase': 'x' }),
+            from('typed differently', {}, { 'Confirm new passphrase': 'newer' }),
+            from('refused by the rule', {}, {}, { passphraseRule: () => 'The passphrase is too short.' }),
+            from('cancelled', {}, { 'New passphrase': null }),
+            from('held back', { heldBack: true }),
+            from('locked meanwhile', { fault: (n, m) => (m === 'PUT' ? refusal(500, undefined, 'x') : null) },
+                { 'New passphrase': (p) => { p.lock(); return 'new'; } }),
+            from('a request it could not read', {
+                fault: (n, m) => (m === 'PUT' ? refusal(422, undefined, 'x') : null) }),
+        ]);
+        return out;
+    },
+
+    async restore() {
+        const out = {};
+        const KNOWN = 'Do you know your current passphrase?';
+        const NEWER = 'You have a newer recovery key';
+        const LOSS = 'Restore and lose access?';
+        const vaults = [{ vault_id: 'one', whole: true }, { vault_id: 'two', whole: false },
+            { vault_id: 'x', whole: true }];
+        const from = async (name, file, given, says = {}) => {
+            const { server, files } = await account(given);
+            const before = server.text;
+            const p = tab(server, { ...RESTORE, ...says });
+            p.state.allVaults.push({ id: 'one', name: 'Papers' }, { id: 'two', name: 'Photos' },
+                { id: 'x', name: null });
+            const got = await run(p, 'restore', () => p.zkRestoreFromRecoveryKey(files[file]));
+            const again = tab(server, { 'Unlock encryption key': 'new' });
+            out[name] = { got, titles: p.titles(), rows: rows(server), same: server.text === before,
+                format: formatOf(server.text), left: p.alive.size, warned: p.warned(), releases: server.releases,
+                asked: (p.shown.find(([, title]) => title === LOSS) || [])[2],
+                opensWithNew: await run(again, 'unlock', () => again.zkEnsureUnlocked()) === 'done' };
+            await settled();
+        };
+        const giveUp = { [NEWER]: true, [KNOWN]: true, [LOSS]: true };
+        const loss = { vaults, links_lost: 2 };
+        await Promise.all([
+            from('newest file', 'newest', {}),
+            from('while the stored key is held back', 'newest', { heldBack: true }),
+            from('stored key damaged', 'newest', { text: '{"v":0}' }),
+            from('early file, no post-quantum key', 'early', { hybrid: false }),
+            from('early file, older server', 'early', { hybrid: false, older: true }),
+            from('newest file, older server', 'newest', { hybrid: false, older: true }),
+            from('early file, given up', 'early', { loss }, { ...giveUp, ...SAVE_KIT }),
+            from('early file, newer one is there', 'early', { loss }, { [NEWER]: false }),
+            from('early file, passphrase known', 'early', { loss }, { [NEWER]: true, [KNOWN]: false }),
+            from('early file, not confirmed', 'early', { loss }, { ...giveUp, [LOSS]: false }),
+            from('one link alone', 'early', { loss: { vaults: [], links_lost: 1 } }, { ...giveUp, [LOSS]: false }),
+        ]);
+        return out;
+    },
+
+    async exported() {
+        const out = {};
+        const from = async (name, given, says = {}) => {
+            const { server } = await account(given);
+            for (const r of server.rows) r.kit = null;
+            const p = tab(server, { ...EXPORT, ...says });
+            const got = await run(p, 'export', () => p.zkExportRecoveryKey());
+            out[name] = { got, titles: p.titles(), files: p.files.length, warned: p.warned(), left: p.alive.size,
+                kit: p.files.length ? p.lib.parseRecoveryKitFile(p.files[0][1]).kit.version : null,
+                acknowledged: server.rows.some(r => !!r.kit) };
+        };
+        const { plain } = await originals();
+        await Promise.all([
+            from('saved', {}),
+            from('not saved', {}, { 'Check the file': false }),
+            from('no post-quantum key', { hybrid: false }),
+            from('older server', { hybrid: false, older: true }),
+            from('key in use missing', { text: plain.text }),
+        ]);
+        return out;
+    },
+
+    /** The person signs out at every dialog and every request of an operation. */
+    async signedOut(name) {
+        const LOSS = { 'You have a newer recovery key': true, 'Do you know your current passphrase?': true,
+            'Restore and lose access?': true };
+        const operations = {
+            setUp: [async () => ({ server: new Account(checks, { state: 'waiting', offered: true }) }),
+                { ...NEW_KEY, 'Do you use DockVault only in the browser?': true, ...SAVE_KIT },
+                p => p.zkRegisterNewKeypair()],
+            unlock: [account, UNLOCK, async (p) => { await p.zkEnsureUnlocked(); await settled(); }],
+            change: [account, CHANGE, p => p.zkChangePassphrase()],
+            exported: [account, EXPORT, p => p.zkExportRecoveryKey()],
+            restore: [() => account({ loss: { vaults: [{ vault_id: 'one', whole: true }], links_lost: 0 } }),
+                { ...RESTORE, ...LOSS, ...SAVE_KIT }, (p, files) => p.zkRestoreFromRecoveryKey(files.early)],
+        };
+        const [start, says, work] = operations[name];
+        const whole = await start();
+        const p = tab(whole.server, says);
+        await work(p, whole.files);
+        const steps = p.events;
+        const went = [];
+        const once = async (stopAt) => {
+            const { server, files } = await start();
+            const one = tab(server, says, { stopAt });
+            let got = 'never ends';
+            work(one, files).then(() => { got = 'ended'; }, (e) => { got = `said: ${e.message}`; });
+            await one.stopped;
+            await new Promise((resolve) => { setTimeout(resolve, 1500); });   // longer than a derivation on its way
+            went.push({ stopAt, at: steps[stopAt - 1], got, more: one.events.length - stopAt, left: one.alive.size,
+                key: !!one.zkState.privateKey, warned: one.warned().length, files: one.files.length });
+        };
+        for (let from = 1; from <= steps.length; from += 10) {
+            await Promise.all(Array.from({ length: Math.min(10, steps.length - from + 1) }, (_, i) => once(from + i)));
+        }
+        // The unlock is over before its last request, which looks at the keys in the background.
+        const over = w => w.got !== 'never ends' && !(name === 'unlock' && w.stopAt === steps.length);
+        const file = steps.indexOf('confirm: Check the file') + 1;
+        return { steps, wrong: went.filter(w => w.more || w.left || w.key || w.warned || over(w)
+            || w.files !== (file && w.stopAt >= file ? 1 : 0)) };
+    },
+
+    async window() {
+        const out = {};
+        const from = async (name, given) => {
+            const { server } = await account(given);
+            const p = tab(server);
+            let lines = [];
+            await p.zkHybridStatus({ replaceChildren(...all) { lines = all.map(l => l.textContent); } });
+            out[name] = lines;
+        };
+        const { full } = await originals();
+        await from('in use', {});
+        await from('no file saved', { rows: full.rows.map(r => ({ ...r, kit: null })) });
+        await from('waiting', { hybrid: false, state: 'waiting' });
+        await from('older server', { hybrid: false, older: true });
+        await from('no answer', { fault: () => 'before' });
+        return out;
+    },
+};
+
+(async () => {
+    const { run: names } = JSON.parse(fs.readFileSync(0, 'utf8'));
+    const out = { user: USER };
+    for (const name of names) {
+        const [scenario, of] = name.split(' ');
+        out[name] = await scenarios[scenario](of);
+    }
+    process.stdout.write(JSON.stringify(out));
+})().catch((e) => {
+    process.stderr.write(String(e && e.stack));
+    process.exit(1);
+});

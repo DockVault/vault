@@ -47,11 +47,13 @@ const apiRequest = held('public');
 const showPrompt = held('prompt');
 const lib = {
   parsePrivateEnvelope: () => ({}),
-  decryptPrivateEnvelope: held('derive'),
   privateKeyMatchesRegisteredPublicKey: held('match'),
   importPrivateKeyPEM: held('import'),
 };
 const eccLib = () => lib;
+const zkHybridOpen = held('derive');
+let looked = 0;
+const zkHybridAfterUnlock = () => { looked++; };
 const safeMessageForCode = () => 'could not unlock';
 let armed = 0;
 const zkArmIdleLock = () => { armed++; };
@@ -101,16 +103,16 @@ for (const name of STEPS) {{
   waiting[name].resolve(ANSWERS[name]);
 }}
 await tick();
-console.log(JSON.stringify({{ got: await outcome(p), key: zkState.privateKey, armed, begun, tasksAsked,
+console.log(JSON.stringify({{ got: await outcome(p), key: zkState.privateKey, armed, begun, tasksAsked, looked,
   inFlight: _zkUnlockInFlight === null ? null : 'kept' }}));
 """)
     if at is None:      # the control: no sign-out, the key is unlocked and kept, and the unlock's tasks are asked for
         assert out == {"got": "unlocked: THE-KEY", "key": "THE-KEY", "armed": 1, "begun": STEPS,
-                       "tasksAsked": ["unlock"], "inFlight": None}
+                       "tasksAsked": ["unlock"], "looked": 1, "inFlight": None}
     else:
         assert out["got"] == "pending" and out["key"] is None and out["armed"] == 0, out
         assert out["begun"] == STEPS[:STEPS.index(at) + 1], out
-        assert out["tasksAsked"] == [], out
+        assert out["tasksAsked"] == [] and out["looked"] == 0, out
         assert out["inFlight"] is None, out
 
 
@@ -275,6 +277,11 @@ const showPrompt = held('prompt');
 const zkFetchPrivateEnvelope = held('envelope');
 const zkPutPrivateEnvelope = held('put');
 const zkWrapPrivateKey = held('wrap');
+const zkHybridConcerns = held('concerns');
+const zkHybridSetUp = held('hybrid');
+const zkHybridChange = held('hybrid change');
+const zkHybridExport = held('hybrid export');
+const zkHybridRestore = held('hybrid restore');
 const apiRequest = (path) => held('api ' + path)();
 const lib = {
   parsePrivateEnvelope: () => ({}),
@@ -316,6 +323,7 @@ const ANSWER = {
   'export public': 'PUB',
   'export private': 'PEM',
   proof: 'MAC',
+  concerns: false,
 };
 const OPS = {
   setup: () => zkRegisterNewKeypair(),
@@ -323,7 +331,7 @@ const OPS = {
   export: () => zkExportRecoveryKey(),
   restore: () => zkRestoreFromRecoveryKey('{}'),
 };
-const signOut = () => { _zkSignOuts += 1; _zkUnlockInFlight = null; };
+const signOut = () => { zkState.privateKey = null; _zkSignOuts += 1; _zkUnlockInFlight = null; };
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const outcome = (p) => Promise.race([
   p.then(() => 'done', (e) => 'failed: ' + e.message),
@@ -334,11 +342,12 @@ const outcome = (p) => Promise.race([
 # What each operation asks for, in order, when nobody signs out.
 KEYOPS = {
     "setup": ["confirm", "prompt", "prompt", "generate", "export public", "export private", "wrap",
-              "api /ecc/keys/register/challenge", "proof", "api /ecc/keys/register", "import"],
-    "change": ["envelope", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt", "wrap", "import",
-               "put", "import"],
-    "export": ["envelope", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt", "wrap"],
-    "restore": ["api /ecc/keys/public", "prompt", "derive", "public from private", "match", "prompt", "prompt", "wrap",
+              "api /ecc/keys/register/challenge", "proof", "api /ecc/keys/register", "import", "hybrid"],
+    "change": ["concerns", "envelope", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
+               "wrap", "import", "put", "import"],
+    "export": ["concerns", "envelope", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
+               "wrap"],
+    "restore": ["concerns", "api /ecc/keys/public", "prompt", "derive", "public from private", "match", "prompt", "prompt", "wrap",
                 "import", "put", "import"],
 }
 
@@ -391,7 +400,8 @@ def test_a_key_operation_signed_out_of_at_any_step_ends_there(op, at):
     """A sign-out while a step is on its way ends the operation when that step comes back: no later step (no
     prompt, no request with the next person's session), no key kept, no recovery kit downloaded, nothing said."""
     out = _keyop(op, at)
-    assert out == {"got": "pending", "key": None, "armed": 0, "begun": KEYOPS[op][:at + 1], "downloads": 0}
+    armed = int(KEYOPS[op][at] == "hybrid")     # the account key stands by then, and went with the sign-out
+    assert out == {"got": "pending", "key": None, "armed": armed, "begun": KEYOPS[op][:at + 1], "downloads": 0}
 
 
 @pytest.mark.parametrize("op,at", [(op, at) for op in sorted(KEYOPS) for at in range(len(KEYOPS[op]))])
@@ -399,7 +409,8 @@ def test_a_key_operation_step_failing_after_a_sign_out_says_nothing(op, at):
     """A step that fails once the person has signed out (a read refused for want of a session, a prompt answered as
     cancelled by the sign-out) is not reported to the next person."""
     out = _keyop(op, at, fail=True)
-    assert out == {"got": "pending", "key": None, "armed": 0, "begun": KEYOPS[op][:at + 1], "downloads": 0}
+    armed = int(KEYOPS[op][at] == "hybrid")     # the account key stands by then, and went with the sign-out
+    assert out == {"got": "pending", "key": None, "armed": armed, "begun": KEYOPS[op][:at + 1], "downloads": 0}
 
 
 @pytest.mark.parametrize("op", sorted(KEYOPS))
