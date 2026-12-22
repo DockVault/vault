@@ -57,6 +57,9 @@ pytest-timeout>=2.4.0
 # serial command still works: without -n the tests run in one process, as before.
 pytest-xdist>=3.9.0
 websocket-client>=1.9.0
+# Runs the scripts the vault hands to Redis offline, in the language Redis runs them in (Lua 5.1): tests/_lua_redis.py.
+# Pinned exactly: it decides what those tests read.
+lupa==2.8
 
 # Static analysis. Pinned exactly: it runs in CI as a gate, so moving it changes what the
 # gate accepts. Only the undefined-name rule is enforced -- see the preflight step.
