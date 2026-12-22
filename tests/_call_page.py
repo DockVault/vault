@@ -207,6 +207,8 @@ def two(browser_of, engine, pair):
         a = open_page(browser_of, ada, errors, engine=engine, **(ada_has or {}))
         b = open_page(browser_of, bob, errors, engine=engine, **(bob_has or {}))
         return a, b, cid
+    # One more window of bob's.
+    pages.another_of_bobs = lambda **has: open_page(browser_of, bob, errors, engine=engine, **has)
     pages.errors, pages.ada, pages.bob = errors, ada["_username"], bob["_username"]
     yield pages
 

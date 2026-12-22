@@ -62,7 +62,7 @@
             Object.assign(this, {
                 name, made: 'none', connected: false, problem: null, cannot: false, timers: new Set(), over: false,
                 tab: null, me: null, peer: null, post: null, rounds: null,
-                open: false, asking: false, told: null, checkedAt: null, wasWrong: false, busy: false,
+                open: false, asking: false, told: null, checkedAt: null, wasWrong: false, busy: false, renewed: false,
                 holdFrom: 0, refusal: '',
             });
             this.node = el('div', 'call-seal');
@@ -126,9 +126,17 @@
             return this.post(Object.assign({ type: 'check' }, step)).catch(() => { /* the round ends by its time */ });
         }
 
+        /** Whether numbers stand here that this person has not answered yet. */
+        unanswered() {
+            const view = this.rounds && this.rounds.view;
+            return !!view && view.is === 'numbers' && this.pressed !== view.round;
+        }
+
+        /** A press that asks for the check. While numbers wait for an answer it only shows them: new ones would come
+         *  while somebody still reads the old ones aloud, and what is then different says nothing. */
         async begin() {
             this.open = true;
-            if (this.asking || !this.rounds) { this.draw(); return; }
+            if (this.asking || !this.rounds || this.unanswered()) { this.draw(); return; }
             this.asking = true;
             this.told = null;
             this.draw();
@@ -160,6 +168,8 @@
             const both = [this.me, this.peer];
             const fits = list.length === 2 && both.every((who) => (
                 list.some(([person, shown]) => person === who.person && shown === who.shown)));
+            // The other person asked for new numbers while this one was still comparing: that is said with them.
+            if (this.unanswered()) this.renewed = true;
             this.asking = false;
             this.told = null;
             this.open = true;
@@ -169,8 +179,11 @@
         /** The view of the round changed. */
         turned() {
             const { view } = this.rounds;
-            this.told = view.is === 'failed' ? view.why : view.is === 'numbers' ? 'read' : null;
-            if (view.is === 'numbers') this.hold(view.at);
+            this.told = view.is === 'failed' ? view.why : view.is !== 'numbers' ? null : this.renewed ? 'new' : 'read';
+            if (view.is === 'numbers') {
+                this.renewed = false;
+                this.hold(view.at);
+            }
             this.draw();
         }
 
@@ -194,7 +207,8 @@
                 if (heard.is === 'again') { this.hold(performance.now()); return; }
                 this.pressed = round;
                 if (heard.is === 'right') this.checkedAt = clock();
-                else this.send({ kind: 'different', round, name: this.peer.name });
+                // A wrong number stays wrong whatever is read later, but what this person said now was "Same".
+                else if (!fits) this.send({ kind: 'different', round, name: this.peer.name });
             } finally {
                 this.busy = false;
                 if (!this.over) this.draw();
@@ -279,6 +293,7 @@
             const { name } = this;
             return {
                 read: `Listen to ${name} read their number, and compare it with the one here.`,
+                new: `The numbers are new. Ask ${name} to read again from the start.`,
                 again: `Ask ${name} to read it again. Still different?`,
                 same: `You heard ${name}'s number. ${name} checks yours on their own screen.`,
                 different: 'Somebody may be listening. Leave this call and do not use it for anything private.',
