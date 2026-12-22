@@ -33887,6 +33887,27 @@ END $$;""",
 )
 
 
+# Which provider a person's full name and phone number came from (app/core/person_details.py). For a database whose
+# table an earlier build of this release made; create_all builds it with both columns everywhere else. Nullable, and
+# emptied by the database when the provider is deleted: the value stays, and the next provider may take it over.
+PERSON_DETAILS_PROVIDER_DDL = (
+    "ALTER TABLE person_details ADD COLUMN IF NOT EXISTS full_name_provider_id UUID",
+    "ALTER TABLE person_details ADD COLUMN IF NOT EXISTS phone_provider_id UUID",
+    """DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'person_details_full_name_provider_id_fkey'
+                 AND conrelid = 'person_details'::regclass) THEN
+    ALTER TABLE person_details ADD CONSTRAINT person_details_full_name_provider_id_fkey
+      FOREIGN KEY (full_name_provider_id) REFERENCES sso_providers(id) ON DELETE SET NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'person_details_phone_provider_id_fkey'
+                 AND conrelid = 'person_details'::regclass) THEN
+    ALTER TABLE person_details ADD CONSTRAINT person_details_phone_provider_id_fkey
+      FOREIGN KEY (phone_provider_id) REFERENCES sso_providers(id) ON DELETE SET NULL;
+  END IF;
+END $$;""",
+)
+
+
 # The recording levels' versions only grow: a version is never changed or deleted. Who set one is the exception.
 # Deleting that account sets created_by to NULL (its foreign key), and erasing the person replaces
 # created_by_name; refused as a change of the version, the account could not be deleted at all (an error, and the
@@ -34165,6 +34186,7 @@ END $$;""",
             # (app/core/person_details.py). Nullable.
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS full_name VARCHAR(100)",
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS phone VARCHAR(32)",
+            *PERSON_DETAILS_PROVIDER_DDL,
             # The indexes of the plan's places (the active accounts, the invitations not yet used) and of the
             # address an invitation waiting holds: create_all builds them on a fresh database, this on an existing
             # one. Idempotent.

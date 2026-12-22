@@ -2,9 +2,11 @@
 (person_details), so that nothing that reads accounts carries them by accident.
 
 - Who writes them: the person ("Your account"), an administrator (Users, an invitation), and a sign-in provider whose
-  switches say so (app/services/sso_sign_in.py). Each field keeps where its value came from (SOURCES): a provider fills
-  an empty field and renews its own value at each sign-in, and never replaces or refills one a person or an
-  administrator set or removed here.
+  switches say so (app/services/sso_sign_in.py). Each field keeps where its value came from (SOURCES), and a provider's
+  value which provider that was: a provider fills a field that was never set and renews its own value at each sign-in.
+  It never replaces or refills one a person or an administrator set or removed here, nor one another provider gave, so
+  somebody with two providers does not change names from one sign-in to the next. The value of a provider that was
+  deleted stays, and the next provider may take it over.
 - Who reads them: the person and the administrators, and anyone else only through app/core/person_card.py, which decides
   what one person may see of another.
 - A full name is shown as it was written, on one line: at most MAX_NAME characters, at least one letter, and none that
@@ -140,18 +142,25 @@ def onto(db, answer, user_id):
     return answer
 
 
-def _change(db, user_id, values: dict, source: str, *, over=SOURCES, wait: bool = True) -> list:
-    """Write ``values`` (cleaned) as ``source``'s, each field only where the vault holds nothing for it yet or what one
-    of ``over`` set or removed. The account's row is locked first and its details are read after it: one order, so a
-    change and a deletion of the account under way never wait for each other in a ring, and of two first changes the
-    second finds the first's row. ``wait`` False: nothing is written while another change holds the account."""
+def _row(db, user_id, *, again: bool = False):
+    """The account's row, or None; ``again``: as the database has it now, whatever this session read before."""
+    from app.core.models import PersonDetails as Row
+    asked = db.query(Row).filter(Row.user_id == user_id)
+    return (asked.populate_existing() if again else asked).first()
+
+
+def _change(db, user_id, values: dict, source: str, provider_id=None, *, wait: bool = True) -> list:
+    """Write ``values`` (cleaned) as ``source``'s (the provider ``provider_id``'s), each field only where that source
+    may (_news). The account's row is locked first and its details are read after it: one order, so a change and a
+    deletion of the account under way never wait for each other in a ring, and of two first changes the second finds the
+    first's row. ``wait`` False: nothing is written while another change holds the account."""
     from app.core.models import PersonDetails as Row
     from app.core.models import User
     account = db.query(User.id).filter(User.id == user_id)
     if account.with_for_update(key_share=True, skip_locked=not wait).first() is None:
         return []                                                # deleted a moment ago, or held by another change
-    row = db.query(Row).filter(Row.user_id == user_id).populate_existing().first()
-    values = _news(row if row is not None else NONE, values, over)
+    row = _row(db, user_id, again=True)
+    values = _news(row, values, source, provider_id)
     if not values:
         return []
     if row is None:
@@ -160,15 +169,22 @@ def _change(db, user_id, values: dict, source: str, *, over=SOURCES, wait: bool 
     for field, value in values.items():
         setattr(row, field, value)
         setattr(row, field + "_from", source)
+        setattr(row, field + "_provider_id", provider_id)
     row.updated_at = datetime.utcnow()
     db.flush()
     return list(values)
 
 
-def _news(held, values: dict, over) -> dict:
-    """The fields of ``values`` that change what is ``held``: only those never set, or set by one of ``over``."""
-    return {field: value for field, value in values.items()
-            if value != getattr(held, field) and getattr(held, field + "_from") in (None, *over)}
+def _news(row, values: dict, source: str, provider_id=None) -> dict:
+    """The fields of ``values`` that change what ``row`` (the account's, or None) holds, of those ``source`` may write:
+    the person and an administrator every one, the provider ``provider_id`` one that was never set, its own, and one of
+    a provider that is gone."""
+    def may(field: str) -> bool:
+        given_by = getattr(row, field + "_from", None)
+        if source != PROVIDER or given_by is None:
+            return True
+        return given_by == PROVIDER and getattr(row, field + "_provider_id") in (None, provider_id)
+    return {field: value for field, value in values.items() if value != getattr(row, field, None) and may(field)}
 
 
 def put(db, user_id, given: dict, source: str) -> list:
@@ -181,17 +197,18 @@ def put(db, user_id, given: dict, source: str) -> list:
     return _change(db, user_id, values, source) if values else []
 
 
-def renew(db, user_id, given: dict) -> list:
-    """What a provider's sign-in gives (``given``: {field: a value of_a_provider took}): a field that was never set, or
-    that holds a provider's value, takes it; one that a person or an administrator set or removed stays. A provider that
-    gives nothing removes nothing. Returns the fields that changed. The caller commits.
+def renew(db, user_id, given: dict, provider_id) -> list:
+    """What a sign-in through the provider ``provider_id`` gives (``given``: {field: a cleaned value}): a
+    field that was never set, that holds this provider's value, or one of a provider that is gone, takes it; one that a
+    person or an administrator set or removed, or that another provider gave, stays. A provider that gives nothing
+    removes nothing. Returns the fields that changed. The caller commits.
 
     Most sign-ins bring nothing new, and take no lock. One that does never waits for the account: while something else
     changes it, the value is left for the next sign-in."""
     values = {field: value for field, value in given.items() if field in FIELDS and value is not None}
-    if not values or not _news(one(db, user_id), values, (PROVIDER,)):
+    if not values or not _news(_row(db, user_id), values, PROVIDER, provider_id):
         return []
-    return _change(db, user_id, values, PROVIDER, over=(PROVIDER,), wait=False)
+    return _change(db, user_id, values, PROVIDER, provider_id, wait=False)
 
 
 def name_contains(db, account_id, text: str):

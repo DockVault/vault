@@ -1769,8 +1769,9 @@ class PersonPhoto(Base):
 
 class PersonDetails(Base):
     """A person's full name and phone number, both optional, with where each came from: the person, an administrator or
-    a sign-in provider (app/core/person_details.py). Read by the person, by administrators, and by the one rule that
-    decides what others see (app/core/person_card.py).
+    a sign-in provider, and which provider (app/core/person_details.py). Read by the person, by administrators, and by
+    the one rule that decides what others see (app/core/person_card.py). When a provider is deleted the value stays and
+    the database empties which one it was.
 
     A whole new table, so create_all builds it on fresh and upgraded databases alike, and no query of accounts carries
     the fields. The foreign key deletes in the database (ON DELETE CASCADE), so an earlier release that knows nothing of
@@ -1780,8 +1781,11 @@ class PersonDetails(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
     full_name = Column(String(100), nullable=True)
     full_name_from = Column(String(16), nullable=True)         # who set or removed it: person_details.SOURCES
+    full_name_provider_id = Column(UUID(as_uuid=True), ForeignKey('sso_providers.id', ondelete='SET NULL'),
+                                   nullable=True)
     phone = Column(String(32), nullable=True)
     phone_from = Column(String(16), nullable=True)
+    phone_provider_id = Column(UUID(as_uuid=True), ForeignKey('sso_providers.id', ondelete='SET NULL'), nullable=True)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
 

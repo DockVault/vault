@@ -328,11 +328,12 @@ def details_in(row, claims: dict) -> tuple:
 
 def renew_details(db, row, user, answer) -> list:
     """Write what the provider said at this sign-in of the person's full name and phone number to ``user``, by the
-    provider's switches as they stand now: an empty field is filled and a provider's value renewed, never one a person
-    or an administrator wrote or removed. Returns the fields that changed; the caller commits, and records them."""
+    provider's switches as they stand now: an empty field is filled and this provider's own value renewed, never one a
+    person or an administrator wrote or removed, or another provider gave. Returns the fields that changed; the caller
+    commits, and records them."""
     policy = policy_of(row)
     return person_details.renew(db, user.id, {name: value for name, value in answer.details.items()
-                                              if name in TAKEN and policy[TAKEN[name][0]]})
+                                              if name in TAKEN and policy[TAKEN[name][0]]}, row.id)
 
 
 # --------------------------------------------------------------------------- the start

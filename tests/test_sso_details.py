@@ -27,18 +27,22 @@ def kept(monkeypatch):
     """What the accounts hold: {account id: {field: (value, from)}}, kept by the rule itself (person_details), its
     reading and writing of the table alone stood in."""
     from app.core import person_details as pd
-    rows = {}
+    rows, given_by = {}, {}
 
-    def one(db, user_id):
-        held = rows.get(str(user_id), {})
-        return pd.Details(**{name: value for field, (value, source) in held.items()
-                             for name, value in ((field, value), (field + "_from", source))})
+    def row(db, user_id, **_kw):
+        held = rows.get(str(user_id))
+        if held is None:
+            return None
+        return types.SimpleNamespace(**{name: value for field in pd.FIELDS for name, value in (
+            (field, held.get(field, (None, None))[0]), (field + "_from", held.get(field, (None, None))[1]),
+            (field + "_provider_id", given_by.get((str(user_id), field))))})
 
-    def change(db, user_id, values, source, *, over=pd.SOURCES, wait=True):
-        news = pd._news(one(db, user_id), values, over)
+    def change(db, user_id, values, source, provider_id=None, *, wait=True):
+        news = pd._news(row(db, user_id), values, source, provider_id)
         rows.setdefault(str(user_id), {}).update({field: (value, source) for field, value in news.items()})
+        given_by.update({(str(user_id), field): provider_id for field in news})
         return list(news)
-    monkeypatch.setattr(pd, "one", one)
+    monkeypatch.setattr(pd, "_row", row)
     monkeypatch.setattr(pd, "_change", change)
     return rows
 
@@ -91,6 +95,18 @@ def test_a_providers_value_is_renewed_at_each_sign_in_and_one_written_here_never
     pd.put(None, alice.id, {"phone": "112 112"}, pd.ADMINISTRATOR)
     _sign_in(h, p, phone_number=NUMBER)
     assert kept[str(alice.id)]["phone"] == ("112 112", "administrator")
+
+
+def test_somebody_with_two_providers_keeps_the_name_the_first_one_gave(monkeypatch, kept):
+    alice, first = _user(), _provider(policy=BOTH_ON)
+    second = _provider(policy=BOTH_ON, name="other", label="Other")
+    h = Resolving(monkeypatch, [alice], [first, second],
+                  identities=[_identity(alice, first), _identity(alice, second)])
+    _sign_in(h, first, name="Alice Example", phone_number=None)
+    _sign_in(h, second, name="A. Example", phone_number=NUMBER)
+    assert kept[str(alice.id)] == {"full_name": ("Alice Example", "provider"), "phone": (NUMBER, "provider")}
+    _sign_in(h, first, name="Alice Married", phone_number="+30 210 555 0199")
+    assert kept[str(alice.id)] == {"full_name": ("Alice Married", "provider"), "phone": (NUMBER, "provider")}
 
 
 # --------------------------------------------------------------------------- the scope and the claims

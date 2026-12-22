@@ -152,29 +152,61 @@ def world(server, tmp_path, monkeypatch):
             c.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
 
 
+def _provider(world):
+    """A provider an account signs in through: what it gives is kept as its own."""
+    with world.factory() as db:
+        row = m.SsoProvider(kind="oidc", name="Acme", state="enabled")
+        db.add(row)
+        db.commit()
+        return row.id
+
+
 def test_a_providers_sign_in_never_waits_for_an_account_that_is_being_changed(world):
-    ada = _person(world, "ada")
+    ada, acme = _person(world, "ada"), _provider(world)
     with world.factory() as other, world.factory() as db:
         assert pd.put(other, ada, {"full_name": "Ada L"}, pd.ADMINISTRATOR) == ["full_name"]      # not committed yet
         db.execute(text("SET LOCAL lock_timeout = '5s'"))               # one that waits fails, and does not hang
         started = time.monotonic()
-        assert pd.renew(db, ada, {"full_name": "Ada Lovelace", "phone": "112 112"}) == []
+        assert pd.renew(db, ada, {"full_name": "Ada Lovelace", "phone": "112 112"}, acme) == []
         assert time.monotonic() - started < 2
         db.commit()
         other.commit()
-        assert pd.renew(db, ada, {"full_name": "Ada Lovelace", "phone": "112 112"}) == ["phone"], "the next one does"
+        now = pd.renew(db, ada, {"full_name": "Ada Lovelace", "phone": "112 112"}, acme)
+        assert now == ["phone"], "the next one does"
         db.commit()
         assert pd.one(db, ada) == pd.Details("Ada L", "administrator", "112 112", "provider")
 
 
 def test_a_sign_in_with_nothing_new_takes_no_lock(world):
-    ada = _person(world, "ada")
+    ada, acme = _person(world, "ada"), _provider(world)
     with world.factory() as db:
-        assert pd.renew(db, ada, {"full_name": "Ada Lovelace"}) == ["full_name"]
+        assert pd.renew(db, ada, {"full_name": "Ada Lovelace"}, acme) == ["full_name"]
         db.commit()
-        assert pd.renew(db, ada, {"full_name": "Ada Lovelace"}) == []
+        assert pd.renew(db, ada, {"full_name": "Ada Lovelace"}, acme) == []
         with world.factory() as other:
             other.execute(text("SELECT 1 FROM users WHERE id = :id FOR UPDATE NOWAIT"), {"id": ada})
+
+
+def test_the_database_itself_empties_which_provider_it_was_when_that_one_is_deleted(world):
+    """And a database whose table an earlier build made gets the two columns at the start, with the same rule."""
+    ada, acme = _person(world, "ada"), _provider(world)
+    names = "SELECT count(*) FROM pg_constraint WHERE conrelid = 'person_details'::regclass AND contype = 'f'"
+    with world.engine.begin() as c:
+        before = c.execute(text(names)).scalar()
+        for column in ("full_name_provider_id", "phone_provider_id"):
+            c.execute(text(f"ALTER TABLE person_details DROP COLUMN {column}"))
+        for _twice in range(2):                     # every start runs them
+            for line in api.PERSON_DETAILS_PROVIDER_DDL:
+                c.execute(text(line))
+        assert c.execute(text(names)).scalar() == before
+    with world.factory() as db:
+        assert pd.renew(db, ada, {"full_name": "Ada L", "phone": "112 112"}, acme) == ["full_name", "phone"]
+        db.commit()
+        db.delete(db.get(m.SsoProvider, acme))
+        db.commit()
+        row = db.get(m.PersonDetails, ada)
+        assert (row.full_name, row.full_name_from, row.full_name_provider_id) == ("Ada L", "provider", None)
+        assert (row.phone, row.phone_provider_id) == ("112 112", None)
 
 
 def test_two_first_changes_at_once_keep_both(world):

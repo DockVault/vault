@@ -54,9 +54,14 @@ def _give(w, user_id, source=pd.PERSON, **values):
     return changed
 
 
-def _renew(w, user_id, **values):
+def _provider(w, name="Acme"):
+    return _insert(w, "sso_providers", kind="oidc", name=name, state="enabled")
+
+
+def _renew(w, user_id, by, **values):
+    """What a sign-in through the provider ``by`` brings."""
     with w.factory() as db:
-        changed = pd.renew(db, user_id, values)
+        changed = pd.renew(db, user_id, values, by)
         db.commit()
     return changed
 
@@ -267,24 +272,59 @@ def test_the_users_list_is_searched_by_the_full_name_and_never_by_the_phone(town
 
 def test_a_provider_fills_what_is_empty_and_renews_only_its_own(town):
     w = town
-    assert _renew(w, w.ada, full_name="Ada L", phone="+1 425") == ["full_name", "phone"]
+    acme = _provider(w)
+    assert _renew(w, w.ada, acme, full_name="Ada L", phone="+1 425") == ["full_name", "phone"]
     assert _held(w, w.ada) == ("Ada L", "provider", "+1 425", "provider")
-    assert _renew(w, w.ada, full_name=NAME, phone="+1 425") == ["full_name"], "renewed at the next sign-in"
-    assert _renew(w, w.ada, full_name=None) == [] and _held(w, w.ada).full_name == NAME, "nothing given removes nothing"
+    assert _renew(w, w.ada, acme, full_name=NAME, phone="+1 425") == ["full_name"], "renewed at the next sign-in"
+    assert _renew(w, w.ada, acme, full_name=None) == [], "nothing given"
+    assert _held(w, w.ada).full_name == NAME, "removes nothing"
     # Typed here, by the person or an administrator: the provider's no longer.
     assert _give(w, w.ada, full_name="Countess") == ["full_name"]
     assert _give(w, w.ada, pd.ADMINISTRATOR, phone="142") == ["phone"]
-    assert _renew(w, w.ada, full_name="Ada L", phone="+1 425") == []
+    assert _renew(w, w.ada, acme, full_name="Ada L", phone="+1 425") == []
     assert _held(w, w.ada) == ("Countess", "person", "142", "administrator")
+    assert _given_by(w) == (None, None)
     # Removed here: not filled again.
     assert _give(w, w.ada, full_name=None, phone="") == ["full_name", "phone"]
-    assert _renew(w, w.ada, full_name="Ada L", phone="+1 425") == []
+    assert _renew(w, w.ada, acme, full_name="Ada L", phone="+1 425") == []
     assert _held(w, w.ada)[::2] == (None, None)
+
+
+def _given_by(w):
+    """Which provider gave the full name and the phone number of the one account that has any."""
+    (row,) = _rows(w, "person_details")
+    return row["full_name_provider_id"], row["phone_provider_id"]
+
+
+def test_two_providers_do_not_change_a_name_back_and_forth(town):
+    """Ada signs in through both. Each renews what it gave itself, and fills only what nobody gave yet."""
+    w = town
+    acme, other = _provider(w), _provider(w, "Other")
+    _renew(w, w.ada, acme, full_name="Ada L")
+    assert _renew(w, w.ada, other, full_name="A. Lovelace", phone="+1 425") == ["phone"]
+    assert _held(w, w.ada) == ("Ada L", "provider", "+1 425", "provider") and _given_by(w) == (acme, other)
+    assert _renew(w, w.ada, acme, full_name=NAME, phone="142") == ["full_name"]
+    assert _renew(w, w.ada, other, full_name="A. Lovelace", phone="+1 425 555") == ["phone"]
+    assert _held(w, w.ada) == (NAME, "provider", "+1 425 555", "provider") and _given_by(w) == (acme, other)
+
+
+def test_what_a_deleted_provider_gave_stays_and_the_next_may_take_it_over(town):
+    w = town
+    acme, other = _provider(w), _provider(w, "Other")
+    _renew(w, w.ada, acme, full_name="Ada L")
+    _renew(w, w.ada, other, phone="+1 425")
+    with w.engine.begin() as c:
+        t = w.md.tables["sso_providers"]
+        c.execute(t.delete().where(t.c.id == acme))
+    assert _held(w, w.ada) == ("Ada L", "provider", "+1 425", "provider"), "the value stays"
+    assert _given_by(w) == (None, other)
+    assert _renew(w, w.ada, other, full_name="A. Lovelace") == ["full_name"] and _given_by(w) == (other, other)
+    assert _renew(w, w.ada, _provider(w, "Third"), full_name=NAME) == [], "and it is that one's now"
 
 
 def test_saving_the_providers_own_value_leaves_it_the_providers(town):
     w = town
-    _renew(w, w.ada, full_name=NAME)
+    _renew(w, w.ada, _provider(w), full_name=NAME)
     assert _give(w, w.ada, full_name=NAME) == [] and _held(w, w.ada).full_name_from == "provider"
 
 
