@@ -377,7 +377,7 @@ def rotation_case() -> dict:
 def cases() -> list:
     return [pop_case(), key_proof_case(), earlier_case(), lineage_case(V3_ONLY_CASE, None),
             lineage_case(DUAL_CASE, v2_team_wrap()), rotation_case(), *statement_cases(), *wrap_write_cases(),
-            *direct_cases(), *report_cases(), *amendment_cases()]
+            *direct_cases(), *report_cases(), *amendment_cases(), *components_first_cases()]
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -2276,6 +2276,46 @@ def replacing_vault(**changes) -> dict:
     return entry
 
 
+COMPONENTS_FIRST_CASE = "a wrap write: a team private-key row in the same write as its generation's components"
+
+
+def components_first_cases() -> list:
+    """A team private-key row of generation 2, which has no components yet, taken in the same write as them."""
+    components = team_components(2, "team generation 2", CLASSICAL_KEYS[2])
+    body = pr.wrap_write_body(VAULT, backfill_rows()[:1], components)
+    return [wrap_write_case(COMPONENTS_FIRST_CASE, "back-fill", body, [BACKFILL_LIST],
+                            proof_vault_entry(team_components=(3,), rows=[]))]
+
+
+def components_first_vectors(by_name: dict) -> list:
+    """The same team private-key row without the components, refused by the wrap write and by the store rule, also
+    once the generation's hybrid component is retired: no team private-key row of a generation is stored before its
+    components are."""
+    first = by_name[COMPONENTS_FIRST_CASE]
+    name = "a team private-key row of a generation that has no components, without them"
+    body = pr.wrap_write_body(VAULT, backfill_rows()[:1])
+    challenge, header = _signed_write(name, first, body)
+    retired = [{"generation": 2, "status": "retired"}, {"generation": 3, "status": "active"}]
+    return [
+        proof_refusal(name, first, pr.NO_ACTIVE_COMPONENTS, challenge=challenge, body=body, header=header),
+        backfill_store("a back-filled team private-key wrap at generation 2, which has no components",
+                       BACKFILL_LIST, _write("teampriv"), pr.NO_ACTIVE_COMPONENTS,
+                       backfill_vault(team_components=[{"generation": 3, "status": "active"}])),
+        backfill_store("a back-filled team private-key wrap at generation 2, whose hybrid component is retired",
+                       BACKFILL_LIST, _write("teampriv"), pr.NO_ACTIVE_COMPONENTS,
+                       backfill_vault(team_components=retired)),
+    ]
+
+
+def v3_only_mark_vectors() -> list:
+    """The lower of the two columns that is set decides an epoch born version-3 only: with ``retirement_epoch``
+    unset, ``v3_only_epoch`` alone does."""
+    entry = born_v3_only_vault(row=False)
+    del entry["retirement_epoch"]
+    return [lost_epoch("a team data-key row of an epoch at v3_only_epoch, with retirement_epoch unset, while its "
+                       "generation keeps its version-2 value", entry, 8, pr.BACKFILL_STORED)]
+
+
 def amendment_refusals(by_name: dict) -> list:
     close, failed, team = by_name[CLOSE_CASE], by_name[FAILURE_CASE], by_name[TEAM_REPORT_CASE]
     replacing, regrant, kit = by_name[REPLACING_WRITE_CASE], by_name[REGRANT_WRITE_CASE], by_name[KIT_CASE]
@@ -2410,11 +2450,12 @@ def registration_bodies() -> list:
 
 def later_refusals() -> list:
     by_name = {c["name"]: c for c in [*statement_cases(), *wrap_write_cases(), *direct_cases(), *report_cases(),
-                                      *amendment_cases()]}
+                                      *amendment_cases(), *components_first_cases()]}
     return [*later_stores(), *later_counts(), *kit_refusals(by_name), *failure_refusals(by_name),
             *protected_refusals(by_name), *index_refusals(by_name), *link_refusals(by_name), link_open(),
             *survivor_refusals(by_name), *counting_refusals(), *components_retirement(), *registration_bodies(),
-            *amendment_refusals(by_name), *report_step_vectors(), *replacement_vectors(), *lost_epoch_vectors()]
+            *amendment_refusals(by_name), *report_step_vectors(), *replacement_vectors(), *lost_epoch_vectors(),
+            *components_first_vectors(by_name), *v3_only_mark_vectors()]
 
 
 def proof_refusals() -> list:

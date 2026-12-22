@@ -653,8 +653,10 @@ COMPONENT_NOT_ACTIVE = "component-not-active"
 OTHER_GENERATION = "other-generation"
 NOT_HELD = "recipient-does-not-hold"
 VERIFIED_ROW_KEPT = "verified-row-kept"
+NO_ACTIVE_COMPONENTS = "generation-components-not-active"
 BACKFILL_ANSWERS = (BACKFILL_STORED, NOT_THE_SUITES_HEADER, WRITER_NOT_HOLDER, NO_SUCH_EPOCH,
-                    NOT_RECIPIENTS_COMPONENT, COMPONENT_NOT_ACTIVE, OTHER_GENERATION, NOT_HELD, VERIFIED_ROW_KEPT)
+                    NOT_RECIPIENTS_COMPONENT, COMPONENT_NOT_ACTIVE, OTHER_GENERATION, NOT_HELD, VERIFIED_ROW_KEPT,
+                    NO_ACTIVE_COMPONENTS)
 
 
 @dataclass(frozen=True)
@@ -706,8 +708,13 @@ def generation_store_decision(vault: GenerationVault, write: GenerationWrite) ->
     team-private row at T. In this order: the header and length of the kind's suite; the epoch or generation is one
     the vault had; the writer may manage the vault's keys and holds the generation; the component it is sealed to
     is the recipient's, ``active``, and (team data key) of the epoch's own generation; the recipient holds the
-    generation (team private key); no row whose verification counts is replaced. Only the header of the blob is
-    read. Which other stored row a write may replace is ``replacement_decision``'s."""
+    generation (team private key); the generation's hybrid team component is ``active`` (team private key; a team
+    data-key row already needs it as the component it is sealed to), stored or added by the same write
+    (``rows_store_decision`` reads the generations a write adds as ``active``), else
+    ``generation-components-not-active``: such a row would seal a seed of components that do not exist, and a
+    first write of the components would then have to name it and could not replace it; no row whose verification
+    counts is replaced. Only the header of the blob is read. Which other stored row a write may replace is
+    ``replacement_decision``'s."""
     wrap = v3.WRAPS[write.kind]
     blob = write.blob
     if blob[:v3.HEADER_BYTES] != v3.header(wrap.suite_id, wrap.purpose) or \
@@ -733,6 +740,8 @@ def generation_store_decision(vault: GenerationVault, write: GenerationWrite) ->
             return COMPONENT_NOT_ACTIVE
         if generation not in vault.holders.get(write.recipient_id, ()):
             return NOT_HELD
+        if vault.team_components.get(generation) != "active":
+            return NO_ACTIVE_COMPONENTS
     if (write.kind, write.epoch, write.recipient_id, write.component) in vault.verified:
         return VERIFIED_ROW_KEPT
     return BACKFILL_STORED
@@ -1675,8 +1684,9 @@ def rows_store_decision(vault: ProofVault, writer: str, rows: list, added: froze
     generations in ``added`` stored. A write of a generation's components names again every team data-key and team
     private-key row of that generation the vault holds, so none is left sealed to components that are gone (v3,
     3.2: the components together with their rows); else ``generation-rows-not-named``. Then each row by the store
-    rule of the generation back-fill (or of a name-index row), a team data-key row by ``lost_epoch_decision`` too,
-    and a row that is stored already by ``replacement_decision``. The first refusal refuses the write."""
+    rule of the generation back-fill (or of a name-index row), which takes a team private-key row only at a
+    generation whose components are ``active``, stored or added here, a team data-key row by ``lost_epoch_decision``
+    too, and a row that is stored already by ``replacement_decision``. The first refusal refuses the write."""
     if leaves_a_row_unnamed(vault, [r for r, _ in rows], added):
         return ROWS_NOT_NAMED
     keys = vault.keys

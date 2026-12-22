@@ -281,7 +281,16 @@ team data-key wrap or has no `0x0213` row, and no row of T counts (10.1), anothe
 not the one who wrote the components, may replace the components together with their rows, in one
 transaction of the same shape. A write of T's components, the first or a replacement, names again every
 `0x0213` and `0x0223` row of T the server holds, or it is refused, so no row is left sealed to
-components that are gone. An epoch born version-3 only (16.2) has no version-2 wrap, and its `0x0213` row
+components that are gone. No `0x0213` or `0x0223` row of T is stored before T's components: only while
+T's hybrid `wrap` component is `active`, stored already or written by the same request
+(`generation-components-not-active`), since a row sealed before them would seal a seed of components that
+do not exist, and the first write of the components would have to name it and could not replace it.
+Every write of such rows meets this: the generation back-fill and a team rotation write the components in
+the same request as the rows, a version-3-only data-key rotation seals to the current generation's
+component, which the back-fill made, a version-3-only creation or owner reset that makes a generation
+writes its components with its rows, a member added gets a `0x0223` of a generation only once it has
+components (before, the back-fill writes theirs with them), and a re-grant reaches only generations whose
+components retirement needed. An epoch born version-3 only (16.2) has no version-2 wrap, and its `0x0213` row
 could not be written again, so while it has that row its generation's components are never replaced. An
 epoch whose version-2 wrap was lost and that has no `0x0213` row (after a restore from an old backup)
 holds nothing the components could strand, and does not stop a replacement. That, and a row with an open
@@ -289,9 +298,6 @@ failure report (10.1), are the only cases in which another recipient's stored co
 replaced; after protection neither applies. Each row counts only once verified (10.1). T's two components count as
 confirmed only under the second-holder rule of 10.1: a holder of T other than the back-fill's writer has
 verified their own `0x0223` of T by rule 4, or the writer, who is T's only holder, has verified their own.
-
-Open in this revision: a `0x0213` or `0x0223` row of T stored before T's components would block the first
-write of them for good. The next revision refuses such a row until T's components are active.
 
 While a reporter's own version-2 row of T still keeps its version-2 value, their browser also derives the
 classical key from the team private key in that row and compares it with T's classical component; a
@@ -398,7 +404,7 @@ knowing nothing of these tables, leaves no row behind. `created_by` and `verifie
 `ON DELETE SET NULL`: deleting the account that sealed or verified a row leaves the row and its
 `verified_at`. A report whose `verified_by` is
 NULL no longer counts for the second-holder rule of 10.1, which reads the verifier's standing from the rows
-at retirement.
+now, at each check.
 
 **What the start deletes: the two floors.** At start the newer release deletes `key_wraps` rows whose
 subject or recipient is gone, and rows below a vault's two floors, each on its own kind. `key_wraps.epoch`
@@ -414,6 +420,19 @@ counts different things by kind, so one floor for all kinds would delete keys st
 
 A vault under a legal hold is skipped. Where a floor cannot be computed, nothing is deleted. A manager's
 retirement of a vault's old epochs uses the same two floors.
+
+So in a hierarchical vault whose `vaults.team_key` is NULL, after retirement, the team floor is the lowest
+generation of a `0x0213` row at or above the data floor; with neither such a row nor such an entry, no team
+private-key row, `0x0223` row or component is deleted. A data floor is never above the current epoch, even
+when the records name a higher one, so the current epoch's rows always stay. A manager's retirement of old
+epochs also deletes the vault's `vault_key_proofs` rows of epochs below the data floor, and no other: the
+row of every epoch at or above the data floor stays, the current epoch's always, because a direct epoch's
+key check (rule 2 of 10.1) and the lineage tags members check are read from them, and every key change of
+a direct vault proves against its current epoch's proof key (`docs/design/vault-zk-key-proof-v1.md`,
+sections 3.5, 3.6 and 5.5). The 0.40.0 route differs from these floors in three ways, which the release
+that ships version-3 rows changes: it reads the team floor from `vaults.team_key` entries alone, it takes
+the current generation as the team floor when no entry survives, and it knows no `key_wraps` row. What it
+does to a vault meanwhile is in section 13.
 
 **The version-3-only epoch.** `vaults` gains one column, `v3_only_epoch`: the data-key epoch made by a
 version-3-only rotation, creation or owner reset, written only by those three, in their own transaction
@@ -799,7 +818,8 @@ The server, when it stores a version-3 wrap:
   purpose, or whose length is outside the suite's bounds (section 9);
 - refuses a recipient component that is not `active` or is not the recipient's; for a team data-key
   wrap, a component that is not the hybrid `wrap` component of the epoch's own generation; and for a
-  team private-key wrap, a recipient who holds no active team private-key row at its generation (3.2);
+  team private-key wrap, a recipient who holds no active team private-key row at its generation, or a
+  generation whose hybrid `wrap` component is not `active`, stored or written by the same request (3.2);
 - refuses a write that does not carry the identity key proof, and, for a wrap of a vault, the current-key
   proof (`docs/design/vault-zk-key-proof-v1.md`, sections 5.4 and 14.4); a temporary credential is
   refused before the rate budget is charged. A link token's wrap is written only by the link's owner,
@@ -859,6 +879,9 @@ only when all of these hold, checked under the vault row lock:
   an active name-index row for a name-index wrap, or for a team data-key wrap, the component is the hybrid
   `wrap` component of the epoch's generation);
 - the recipient component is `active`;
+- for a team private-key (`0x0223`) wrap, its generation's hybrid `wrap` component is `active`, stored
+  already or written by the same request (`generation-components-not-active`, 3.2); a team data-key wrap
+  needs it already as the component it is sealed to;
 - no row with the same unique key counts as verified now (below), and another recipient's row is
   replaced only under the two exceptions of section 10. A row that counts is never replaced, by anyone; a
   row with an open failure report may be, while it keeps a version-2 form.
@@ -980,6 +1003,22 @@ removed since does not count. A vault waiting for this stays `moving`, and its
 settings say "waiting for another key holder to check". Nothing is a dead end: its version-2 forms simply
 stay.
 
+**Two holders acting together.** The second-holder rule protects against one dishonest holder, not two
+who act together. A person who may manage the vault's keys and another holder of the same generation can
+make a bad `0x0213` row count: the first writes it, the second verifies it. An honest holder's failure
+report on it is then only recorded: it raises the alert, naming the reporter, and holds nothing back, the
+row may not be written again, and the manager of the two may run retirement. Once retirement removes the
+version-2 form, the files, folder names and vault name of that epoch open through the vault for no holder
+of its generation, the honest ones included; only a copy of the data key someone kept outside the vault
+still opens them. The two cannot read anything they do not hold, make a row of a generation neither of
+them holds count, make an honest holder's own `0x0223`, direct or name-index row count, or confirm bad
+components while an honest holder of the generation is present, since that holder's own `0x0223` then
+never counts and retirement waits for it; a direct vault has no shared row. Removing the verifier before
+retirement runs leaves the row uncounted, so the vault stays on version 2 and every file keeps opening.
+No stronger rule, such as every other holder's verification of the row, is required: a manager can
+already delete the vault's files, so such a pair gains little, and a table of each row's verifiers can be
+added later without changing any stored form.
+
 **A generation left on version 2.** An epoch that lost its version-2 team data-key wrap, after a restore
 from an old backup, may still have the `0x0213` row written before. While its generation's components are
 bad, or their seed reaches no manager through a good `0x0223` row, nothing settles the generation: a
@@ -992,7 +1031,12 @@ retires the old epochs (`POST /ecc/vaults/{id}/retire-version`, 3.3): the epoch'
 data floor and goes, though the components it is sealed to cannot be used, and nothing goes with it but the
 rows of epochs below the same floor. The generation, which a later epoch still uses, keeps its components
 and its `0x0223` rows, since they are not below the team floor. The data floor is the lowest epoch in use,
-so while an older epoch is still in use its files are uploaded again (or deleted) too. Then a manager who
+so while an older epoch is still in use its files are uploaded again (or deleted) too. The lost epoch is
+never the current one, so the data floor's cap at the current epoch never keeps its row: `vaults.dek_version`
+and its entry of `vaults.team_key` are in one row and written together by every creation and rotation, and
+the retirement of old epochs keeps every entry from the data floor up, so any copy of a vault's row, a
+backup's included, holds its current epoch's entry, or a current epoch born version-3 only, which
+`v3_only_epoch` in the same row marks. Then a manager who
 holds the generation replaces its components with their rows, and the move goes on. No narrower way out is
 offered, such as deleting only the lost epoch's row while an older epoch is still in use: each kind of row
 is kept from its floor up, which the earlier-files grant and the re-grant read, and the start's deletion
@@ -1002,6 +1046,9 @@ and the retirement of old epochs keep agreeing on what goes.
 manager, so that the seed reaches them through nothing they can open, the way out is that the manager makes
 an honest holder of the generation a manager, who then writes the manager's `0x0223` row again. Where no
 such holder exists and the components cannot be replaced, the generation stays on version 2, as above.
+This works only once the person who withheld the seed no longer manages the vault's keys, removed or with
+that right taken away: while they manage them, they write the manager's `0x0223` row again after each
+failure report the manager makes, which ends the report that the promoted holder's write needs.
 
 Verification is required only for rows that still keep a version-2 form, which is what retirement
 removes: by epoch (direct or team data-key row) or generation (team private-key row), or by version for a
@@ -1206,18 +1253,28 @@ it writes the newer release must reconcile when it returns:
   ever sealed to it (section 3.2). The new generation gets a hybrid component by generation back-fill;
 - an account the older image deleted takes its components and the rows sealed to them with it, through
   the foreign keys of 3.3;
-- an older image's retirement of old epochs computes one floor for every kind, and takes the current
-  generation as the team floor when `vaults.team_key` is NULL. On a protected vault it so deletes every
-  older team private-key row. The newer release makes those rows again from the `0x0223` rows, with no
-  version-2 value, for each person whose row is missing (not switched off) and whose active row at the
-  current generation was written by the rotation, or the creation, that made that generation, and records
-  it in the audit log. That transaction, in either release, writes every row of the new generation with one
-  `granted_at`, the earliest of the generation's rows; a row written since, by a share or an addition,
-  carries a later one. A person whose current row was written later, such as one the older image removed
-  and added again, held in version 2 only the generations from their return on, and an older row would give
-  them more: the newer release makes none for them, records that it left them out, and a manager re-grants
-  (10.1) what they should hold. A row the older image wrote again for someone who never left is left out the
-  same way, and re-granted the same way. Its own start uses the two floors of 3.3.
+- an older image's retirement of old epochs (the route of 0.40.0, `POST /ecc/vaults/{id}/retire-version`)
+  deletes no `key_wraps` row: it does not know the table. It prunes the entries of `vaults.team_key`
+  below its data floor, which it computes as 3.3 does, capped at the current epoch; deletes the direct
+  rows below that floor and the `vault_key_proofs` rows below it; and deletes the version-2 team
+  private-key rows below its team floor, which it reads from the surviving `vaults.team_key` entries alone.
+  When no entry survives, it takes the current generation as the team floor and deletes the team
+  private-key row of every older generation. On a `retiring` vault that happens only once nothing uses an
+  epoch below the one born version-3 only, and costs nothing. On a protected vault, where
+  `vaults.team_key` is NULL, it happens at every call, whatever epochs are in use: those rows are what
+  membership and holding are read from (16.2), so the `0x0223` and `0x0213` rows of older generations whose
+  epochs are still in use are no longer served, and their files open for nobody until the newer release
+  returns. The newer release makes those rows again from the `0x0223` rows, with no version-2 value, for
+  each person whose row is missing (not switched off) and whose active row at the current generation was
+  written by the rotation, or the creation, that made that generation, and records it in the audit log.
+  That transaction, in either release, writes every row of the new generation with one `granted_at`, the
+  earliest of the generation's rows; a row written since, by a share or an addition, carries a later one.
+  A person whose current row was written later, such as one the older image removed and added again, held
+  in version 2 only the generations from their return on, and an older row would give them more: the newer
+  release makes none for them, records that it left them out, and a manager re-grants (10.1) what they
+  should hold. A row the older image wrote again for someone who never left is left out the same way, and
+  re-granted the same way. Its own start uses the two floors of 3.3, and deletes the `key_wraps` rows below
+  them that the older image left.
 
 Added by the amendment of 2026-12-22:
 

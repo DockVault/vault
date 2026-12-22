@@ -37,20 +37,30 @@ WORLDS = {
     "team, dishonest managing operator and no other holder":
         lambda: m.team_world(cheat_manages=True, holder=False),
 }
-# Worlds too large to walk to the end: walked to ``SHALLOW`` events (with ``PQ_ROW_LIFE_DEEP=1``, to 8 or the depth
-# ``DEEPER`` gives), where every safety property is still checked and a state found stuck is stuck (a state left
-# unexpanded counts as won).
+# Worlds too large to walk to the end: walked to ``SHALLOW`` events or the depth ``BY_DEFAULT`` gives (with
+# ``PQ_ROW_LIFE_DEEP=1``, to 8 or the depth ``DEEPER`` gives), where every safety property is still checked and a
+# state found stuck is stuck (a state left unexpanded counts as won).
 LARGE_WORLDS = {
     "team, dishonest managing operator": lambda: m.team_world(cheat_manages=True),
+    "team, dishonest managing operator whose right to manage may be taken away":
+        lambda: m.team_world(cheat_manages=True, demote=True),
     "direct, two epochs, dishonest managing operator": lambda: m.direct_world(cheat_manages=True, two_epochs=True),
     "team, two generations, dishonest holder": lambda: m.team_world(cheat_manages=False, two_generations=True),
     "team, two generations, dishonest managing operator and no other holder":
         lambda: m.team_world(cheat_manages=True, two_generations=True, holder=False),
 }
 SHALLOW = 5
+# The two worlds of the way to a withheld seed (a write, a verification, a report, a removal or the right taken away,
+# a holder made a manager and their write: six events) are walked past it by default.
+BY_DEFAULT = {"team, dishonest managing operator": 7,
+              "team, dishonest managing operator whose right to manage may be taken away": 7}
 # The world of a dishonest managing operator who stays, walked without the demotion: a state found stuck is stuck
 # whatever lies beyond the cut.
 WITHOUT_DEMOTION = {"max_depth": SHALLOW}
+# The same world with the demotion at any point.
+DEMOTE_DEPTH = 8
+# A restored world with a dishonest managing operator and an honest holder, walked by default.
+RESTORED_SHALLOW = 6
 DEEPER = {"team, two generations, dishonest managing operator and no other holder": 6}
 
 
@@ -72,7 +82,7 @@ def test_every_order_of_events_keeps_the_rules_and_never_gets_stuck(key):
 @pytest.mark.timeout(3600)
 @pytest.mark.parametrize("key", sorted(LARGE_WORLDS))
 def test_the_larger_worlds_keep_the_rules(key):
-    result = m.walk(LARGE_WORLDS[key](), max_depth=DEEPER.get(key, 8) if DEEP else SHALLOW)
+    result = m.walk(LARGE_WORLDS[key](), max_depth=DEEPER.get(key, 8) if DEEP else BY_DEFAULT.get(key, SHALLOW))
     assert not result.violations, "\n".join(str(v) for v in result.violations[:3])
     stuck = m.stuck_states(result)
     print(m.summary(result, stuck))
@@ -83,18 +93,32 @@ def test_the_larger_worlds_keep_the_rules(key):
 # A vault restored from an old backup, one of whose epochs has lost its version-2 team data-key wrap
 # ----------------------------------------------------------------------------------------------------------------
 
+# Each restored world, with the depth it is walked to by default and with ``PQ_ROW_LIFE_DEEP=1`` (None: to the end).
+# Its stuck states are at its start, and the way out of the next test is two events from it. The first test walks the
+# world of a dishonest holder alone to ``STUCK_ONLY_DEPTH`` by default, as checking that every stranded state of the
+# whole world is stuck replays each of its states; the second walks it to the end.
 RESTORED = {
-    "a dishonest holder": lambda: m.restored_world(holder=False, cheat_manages=False),
-    "a dishonest managing operator": lambda: m.restored_world(holder=False),
+    "a dishonest holder": (dict(holder=False, cheat_manages=False), None, None),
+    "a dishonest managing operator": (dict(holder=False), SHALLOW, 8),
+    "a dishonest holder and an honest holder": (dict(cheat_manages=False), 8, None),
+    "a dishonest managing operator and an honest holder": (dict(), RESTORED_SHALLOW, 8),
 }
-RESTORED_DEEP = {
-    "a dishonest holder and an honest holder": lambda: m.restored_world(cheat_manages=False),
-    "a dishonest managing operator and an honest holder": lambda: m.restored_world(),
-}
+
+
+STUCK_ONLY_DEPTH = {"a dishonest holder": 8}
+
+
+def _restored_walk(key: str, *, by_default=None, **changes) -> tuple:
+    shape, depth, deep = RESTORED[key]
+    world = m.restored_world(**shape, **changes)
+    depth = deep if DEEP else (by_default or {}).get(key, depth)
+    result = m.walk(world, **({} if depth is None else {"max_depth": depth}))
+    assert result.complete or depth is not None, m.summary(result)
+    return world, result
 
 
 @pytest.mark.timeout(3600)
-@pytest.mark.parametrize("key", sorted(RESTORED) + (sorted(RESTORED_DEEP) if DEEP else []))
+@pytest.mark.parametrize("key", sorted(RESTORED))
 def test_a_restored_vault_is_stuck_only_where_a_lost_epochs_row_keeps_unusable_components(key):
     """Where the epoch without its version-2 wrap has no team data-key row, the walk finds a way out from every
     state. Where it has one and its generation's components are bad (or their seed reaches the manager through no
@@ -102,10 +126,7 @@ def test_a_restored_vault_is_stuck_only_where_a_lost_epochs_row_keeps_unusable_c
     else settles the generation: the manager's replacement answers ``component-refused`` and retirement
     ``row-not-verified``. Those states, and only those, are stuck: without a retirement of old epochs (the next test)
     they have no way out."""
-    world = {**RESTORED, **RESTORED_DEEP}[key]()
-    whole = "managing" not in key
-    result = m.walk(world, **({} if whole else {"max_depth": 8 if DEEP else SHALLOW}))
-    assert result.complete or not whole, m.summary(result)
+    world, result = _restored_walk(key, by_default=STUCK_ONLY_DEPTH)
     assert not result.violations, "\n".join(str(v) for v in result.violations[:3])
     stuck = m.stuck_states(result)
     print(m.summary(result, stuck))
@@ -124,16 +145,12 @@ def test_a_restored_vault_is_stuck_only_where_a_lost_epochs_row_keeps_unusable_c
 
 
 @pytest.mark.timeout(3600)
-@pytest.mark.parametrize("key", sorted(RESTORED) + (sorted(RESTORED_DEEP) if DEEP else []))
+@pytest.mark.parametrize("key", sorted(RESTORED))
 def test_a_restored_vault_is_never_stuck_once_old_epochs_may_be_retired(key):
     """The same worlds, where the honest manager may also retire old epochs once nothing uses the epoch that lost its
     version-2 wrap (its files uploaded again by someone who can open them, or deleted): its ``0x0213`` row goes below
     the data floor, the generation's components may then be replaced, and no state is stuck."""
-    world = m.restored_world(holder=key.endswith("and an honest holder"), cheat_manages="managing" in key,
-                             retire_version=True)
-    whole = "managing" not in key
-    result = m.walk(world, **({} if whole else {"max_depth": 8 if DEEP else SHALLOW}))
-    assert result.complete or not whole, m.summary(result)
+    world, result = _restored_walk(key, retire_version=True)
     assert not result.violations, "\n".join(str(v) for v in result.violations[:3])
     stuck = m.stuck_states(result)
     print(m.summary(result, stuck))
@@ -236,6 +253,25 @@ def test_taking_a_managing_reporters_right_away_is_the_way_out():
                    for e in m.events(start, m.team_world(cheat_manages=True, cheat_stays=True)))
 
 
+@pytest.mark.timeout(3600)
+def test_a_dishonest_managing_operator_who_stays_and_may_be_demoted_at_any_point_is_never_stuck():
+    """The same world, where the honest manager may take the right away at any point, not only first. A team
+    private-key row is stored only once its generation has components, so the dishonest person cannot plant a row
+    before them that the first write of the components would have to name and could not replace: no state is
+    stuck, to ``DEMOTE_DEPTH`` events."""
+    world = m.team_world(cheat_manages=True, cheat_stays=True, demote=True)
+    start = world.starts[0]
+    planted = "the dishonest holder writes the manager's team private-key row of generation 2 (bad)"
+    assert _answer(start, world, planted) == (pr.NO_ACTIVE_COMPONENTS, None)
+    assert _answer(start, world, "the dishonest holder writes good components of generation 2 with the manager's "
+                                 "team private-key row of generation 2 alone")[0] == pr.PROOF_ACCEPTED
+    result = m.walk(world, max_depth=DEMOTE_DEPTH)
+    assert not result.violations, "\n".join(str(v) for v in result.violations[:3])
+    stuck = m.stuck_states(result)
+    print(m.summary(result, stuck))
+    assert not stuck, f"{m.summary(result, stuck)}\n{_show(result, stuck)}"
+
+
 def test_a_manager_whose_seed_a_dishonest_managing_operator_withheld_gets_it_from_a_holder_made_a_manager():
     """A dishonest managing operator back-fills good components but seals the manager's own team private-key row
     badly, and the honest holder verifies their own row, which confirms the components and counts: no row of the
@@ -264,6 +300,114 @@ def test_a_manager_whose_seed_a_dishonest_managing_operator_withheld_gets_it_fro
     assert m.has_seed(written, m.MANAGER, 2)
 
 
+def test_the_way_to_a_withheld_seed_opens_only_once_the_dishonest_person_no_longer_manages():
+    """The same vault, where the honest manager may also take the dishonest person's right to manage the keys away.
+    While that person manages them, they write the manager's team private-key row again, bad, after each failure
+    report the manager makes, which ends the report: the promoted holder's write of the row is then refused. Once
+    the right is taken away, the manager's next report stands, and the holder's write gives the manager the seed."""
+    world = m.team_world(cheat_manages=True, demote=True)
+    node = world.starts[0]
+    for text in ("the dishonest holder writes good components of generation 2 with every row, the manager's team "
+                 "private-key row of generation 2 bad",
+                 "the holder verifies the holder's team private-key row of generation 2",
+                 "the manager makes the holder a manager",
+                 "the manager reports the manager's team private-key row of generation 2 failed",
+                 "the dishonest holder writes the manager's team private-key row of generation 2 (bad)"):
+        node = _apply(node, world, text)
+    holder_writes = "the holder writes the manager's team private-key row of generation 2"
+    assert _answer(node, world, holder_writes) == (pr.ROW_KEPT, None)
+    assert not m.has_seed(node, m.MANAGER, 2)
+    for text in ("the manager reports the manager's team private-key row of generation 2 failed",
+                 "the dishonest holder writes the manager's team private-key row of generation 2 (bad)"):
+        node = _apply(node, world, text)
+    assert _answer(node, world, holder_writes) == (pr.ROW_KEPT, None)
+    for text in ("the manager stops the dishonest holder managing the vault's keys",
+                 "the manager reports the manager's team private-key row of generation 2 failed"):
+        node = _apply(node, world, text)
+    assert not any(e.label.startswith("the dishonest holder writes") for e in m.events(node, world))
+    written = _apply(node, world, holder_writes)
+    assert m.has_seed(written, m.MANAGER, 2)
+
+
+def test_two_dishonest_holders_acting_together_can_make_a_bad_team_data_key_row_count():
+    """The documented limit of the second-holder rule (v3, 10.1): it protects against one dishonest holder, not two
+    who act together. A dishonest managing operator writes the team data-key row badly and the holder, acting with
+    them, verifies it: the honest manager's failure report is then only recorded, the row may not be written again,
+    and retirement is allowed. Once it has run, the epoch opens through the vault for nobody who holds its
+    generation. With the holder honest, the same report stands open and holds retirement back; with the verifier
+    removed before retirement, the row no longer counts and the vault stays on version 2."""
+    world = m.team_world(cheat_manages=True)
+    node = world.starts[0]
+    for text in ("the dishonest holder writes good components of generation 2 with every row, the team data-key row "
+                 "of epoch 2 bad",
+                 "the manager verifies the manager's team private-key row of generation 2",
+                 "the dishonest holder verifies the dishonest holder's team private-key row of generation 2",
+                 "the holder verifies the holder's team private-key row of generation 2"):
+        node = _apply(node, world, text)
+    (team,) = [r.row_id for r in node.vault.rows.values() if r.kind == "team"]
+    assert m.row_is_bad(node, node.vault.rows[team])
+    assert m._statement(node, m.MANAGER, "failed", team)[0] == pr.PROOF_ACCEPTED
+    answer, node = m._statement(node, m.HOLDER, "verified", team)
+    assert answer == pr.PROOF_ACCEPTED and pr.counts_as_verified(node.vault, node.vault.rows[team])
+    answer, reported = m._statement(node, m.MANAGER, "failed", team)
+    assert answer == pr.ROW_VERIFIED and not pr.open_reporters(reported.vault, reported.vault.rows[team])
+    assert _answer(reported, world, "the manager writes the team data-key row of epoch 2")[1] is None
+    without = pr.remove_member(reported.vault, m.HOLDER)
+    assert pr.retirement_decision(without) != pr.RETIREMENT_ALLOWED
+    assert pr.retirement_decision(reported.vault) == pr.RETIREMENT_ALLOWED
+    node = _apply(reported, world, "the manager begins retirement (the version-3-only rotation)")
+    node = _apply(node, world, "the manager runs retirement's second step")
+    assert node.phase == "protected"
+    for person in (m.MANAGER, m.HOLDER):
+        assert ("epoch", 2) not in m.readable(node, person) and ("epoch", 3) in m.readable(node, person)
+
+
+def test_a_lost_epoch_is_never_the_current_one():
+    """A restore from an old backup takes the vault's row whole, and the current epoch's entry of
+    ``vaults.team_key`` is written in the same row as ``vaults.dek_version``: in every restored start the epoch that
+    lost its version-2 wrap is below the current one, which keeps its entry."""
+    for start in m.restored_world().starts:
+        vault = start.vault
+        lost = [e for e in vault.keys.epoch_generations if pr.epoch_lost_its_wrap(vault, e)]
+        assert lost and max(lost) < vault.dek_epoch, lost
+        assert vault.dek_epoch in vault.version_2_team_epochs
+
+
+def _floor_vault():
+    """A hierarchical vault after protection: no version-2 team data-key wrap is left, generations 1 and 2 have
+    their components, epoch 1 (generation 1) and epoch 2 (generation 2) their ``0x0213`` rows, and each holder a
+    ``0x0223`` row of both generations."""
+    vault = m.team_vault({m.MANAGER: {1, 2}, m.HOLDER: {1, 2}}, {m.MANAGER}, {1: 1, 2: 2})
+    node = m.Node(vault)
+    for generation in (1, 2):
+        answer, node = m._write(node, m.MANAGER, m.generation_slots(node.vault, generation),
+                                {generation: m.team_point(generation)})
+        assert answer == pr.PROOF_ACCEPTED
+    return replace(node.vault, version_2_team_epochs=frozenset())
+
+
+def test_the_two_floors_of_a_retirement_of_old_epochs():
+    """The floors of v3 section 3.3 where they differ from the 0.40.0 route: the team floor is read from the
+    surviving ``0x0213`` rows when ``vaults.team_key`` has no entry left; with no such row, nothing on that axis is
+    deleted, never the generations below the current one; and the data floor is capped at the current epoch."""
+    vault = _floor_vault()
+    ids = {(r.kind, r.epoch): set() for r in vault.rows.values()}
+    for r in vault.rows.values():
+        ids[(r.kind, r.epoch)].add(r.row_id)
+    assert len(ids[("teampriv", 1)]) == len(ids[("teampriv", 2)]) == 2
+    assert pr.epoch_floors(vault, 2) == (2, 2)
+    assert pr.retired_by_floors(vault, 2) == ids[("team", 1)] | ids[("teampriv", 1)]
+    after = pr.retire_old_epochs(vault, 2)
+    assert after.keys.team_components == {2: "active"} and after.keys.epoch_generations == {2: 2}
+    no_row = replace(vault, rows={i: r for i, r in vault.rows.items() if (r.kind, r.epoch) != ("team", 2)})
+    assert pr.epoch_floors(no_row, 2) == (2, None)
+    assert pr.retired_by_floors(no_row, 2) == ids[("team", 1)]
+    kept = pr.retire_old_epochs(no_row, 2)
+    assert kept.keys.team_components == vault.keys.team_components and kept.keys.holders == vault.keys.holders
+    assert pr.epoch_floors(vault, 5) == (2, 2) and pr.retired_by_floors(vault, 5) == pr.retired_by_floors(vault, 2)
+    assert pr.epoch_floors(vault, None) == (2, 2)
+
+
 def test_the_game_is_not_won_for_nothing():
     """With only statements to make, the honest side cannot bring a vault without rows to retirement: the solver
     finds those states stuck, so its finding none elsewhere means something."""
@@ -282,6 +426,11 @@ def _apply(node: m.Node, world: m.WorldSpec, text: str) -> m.Node:
     answer, after = event.run(node)
     assert after is not None, answer
     return after
+
+
+def _answer(node: m.Node, world: m.WorldSpec, text: str) -> tuple:
+    (event,) = [e for e in m.events(node, world) if e.label == text]
+    return event.run(node)
 
 
 def test_a_name_index_report_holds_back_only_its_recipients_own_row():
@@ -403,6 +552,26 @@ def test_mutant_a_close_of_a_managing_reporters_report(monkeypatch):
 
     monkeypatch.setattr(pr, "close_row_decision", mutant)
     assert _first_stuck(m.team_world(cheat_manages=True, holder=False)) == MUTANT_MANAGER_CLOSE
+
+
+def test_mutant_a_team_private_key_row_stored_before_its_generations_components(monkeypatch):
+    """Without the rule that a team private-key row is stored only once its generation has active components, a
+    dishonest managing operator who stays plants a bad row of the manager's before any components: the first write
+    of them must name it and may not replace it, so the honest manager can no longer back-fill the generation, and
+    the honest side is stuck even with the right to manage taken away."""
+    decide = pr.generation_store_decision
+
+    def mutant(vault, write):
+        answer = decide(vault, write)
+        if answer != pr.NO_ACTIVE_COMPONENTS:
+            return answer
+        key = (write.kind, write.epoch, write.recipient_id, write.component)
+        return pr.VERIFIED_ROW_KEPT if key in vault.verified else pr.BACKFILL_STORED
+
+    monkeypatch.setattr(pr, "generation_store_decision", mutant)
+    trace = _first_stuck(m.team_world(cheat_manages=True, cheat_stays=True, demote=True), max_depth=SHALLOW)
+    assert trace[0].startswith("the dishonest holder writes ") and \
+        trace[0].endswith("team private-key row of generation 2 (bad)"), trace
 
 
 def test_mutant_an_epoch_without_its_version_2_wrap_and_without_a_row_stops_a_replacement(monkeypatch):

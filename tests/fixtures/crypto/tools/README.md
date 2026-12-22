@@ -39,9 +39,10 @@ with the committed one, byte for byte.
   generation back-fill with both team components, a re-grant, and the earlier-files grant of a
   direct vault with its later re-grant), and the refusals of each check, with the store and count
   decisions of the generation back-fill. Its later cases are a failure report, a report once no
-  version-2 value of the team key is left, a name-index row and its report, and a link token's wrap
-  and its report; its later refusals hold which stored rows count as verified, whether a generation's
-  components are confirmed, retirement's check of the rows, and the body of operation 0x07. A KEM
+  version-2 value of the team key is left, a name-index row and its report, a link token's wrap and
+  its report, and a team private-key row written with its generation's components; its later
+  refusals hold which stored rows count as verified, whether a generation's components are
+  confirmed, retirement's check of the rows, and the body of operation 0x07. A KEM
   output is the ML-KEM-1024 ciphertext of a fixed message, encapsulated by the reference as FIPS 203
   does, and the point of a fixed one-time P-384 key. It reads only the committed wraps and keys of
   `hybrid-wrap-v3/`, `direct-wrap-v2/` and `team-wrap-v2/` that the cases and refusals carry.

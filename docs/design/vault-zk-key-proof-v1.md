@@ -1139,7 +1139,9 @@ gets exactly one hybrid and one classical component in the same write, or none; 
 the classical key must equal the vault's team public key. A vault not in Team mode takes no components and
 only `direct` and `index` rows; a vault in Team mode takes `team`, `teampriv` and `index` rows. An `index`
 row is stored only when the writer holds the name-index key (an active name-index row of their own) and
-the recipient has an active name-index row. An earlier-files grant writes one row per epoch when the
+the recipient has an active name-index row. A `teampriv` row is stored only while its generation's hybrid
+`wrap` component is `active`, stored already or written by the same write (`generation-components-not-active`,
+v3 design, section 3.2). An earlier-files grant writes one row per epoch when the
 person has an `active` component, and none when they are pending. A `team` row of an epoch that lost its
 version-2 wrap while its generation keeps its version-2 value is refused (`epoch-lost-its-version-2-wrap`, v3
 design, section 10.1); an epoch born version-3 only is not such an epoch.

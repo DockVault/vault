@@ -23964,6 +23964,554 @@
       },
       "epoch": 5,
       "answer": "accepted"
+    },
+    {
+      "name": "a team private-key row of a generation that has no components, without them",
+      "kind": "wrap-write",
+      "case": "a wrap write: a team private-key row in the same write as its generation's components",
+      "route": "0x09",
+      "challenge": {
+        "challenge_id": "ce6cb455-37be-4b86-8619-ef42f1accc8e",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x09",
+        "nonce_b64": "cvJv6OSOdJssqgFnX6ALHGOWTQ7Ioa8WWBhqHwMtdGw=",
+        "server_scalar": [
+          "4d250d6a46a8185c8d30e93465298710119ebf195270f2bab249167adc0de179",
+          "c74eeee35540ca08176ed0d2298ea98d"
+        ],
+        "server_public_point": [
+          "04e3e2e43450dbc3e00e2ee849635223f830283f2434a348e9dd9cf9fff118a6",
+          "0525775562078caee4f66b71f2d97b2a814e4162519443d91ae409f1fa8759a6",
+          "4ae869a7c4781fc081eea7ce2732ccc90d145496fe449a570d813c58ec0e0c77",
+          "e5"
+        ],
+        "expiry": 1798761600,
+        "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+        "dek_epoch": 7,
+        "team_epoch": 3
+      },
+      "body": [
+        "7b227661756c745f6964223a2236663163326139652d336234642d346535662d",
+        "386137622d396330643165326633613462222c22636f6d706f6e656e7473223a",
+        "5b5d2c22726f7773223a5b7b22726f775f6964223a2230646463303036392d37",
+        "3063362d343663612d623330642d633761333032363237613632222c226b696e",
+        "64223a227465616d70726976222c2265706f6368223a322c2272656369706965",
+        "6e745f6964223a2230643965386637612d366235632d346433652d396632612d",
+        "316230633964386537663661222c22636f6d706f6e656e74223a226237633864",
+        "3965302d663161322d346233632d386434652d35663661376238633964306522",
+        "2c22626c6f62223a2252465a614d674d4441694d4532435672784850336a5468",
+        "557346417577745633794c52467271736c517a744f694b44734e326f66756565",
+        "7464586e5432644d57313271764336446b45394a484e78415a774e625a714c4a",
+        "7246502b716d787142376b6c6a784543546e47776d584a547147736869504150",
+        "4e38375956593152675a4546573041577766542b50746d4233376e396d51516d",
+        "41536b4c724d42437338425a62767979642f495446372b7a5653365331736f78",
+        "62497265496772416a4552594d6579504f44704e4e7274392b6a6a436737332f",
+        "42414f6470613678496c437a4c6d4a566a6e32684e464a2b6143396e5938562b",
+        "6d6e6378623770333531616c5a482b447379317333316e584e3954432f4e2f46",
+        "2b774b4f792f5537764a777769396f3245507738724d3754524a49415168436b",
+        "6f6c61635664586e6447714a566b74726a325931713574614848643768793768",
+        "6b51424d4a4a4749416f464f516c485077795857506572354f6843795053794c",
+        "4a306f53596f645459625961306e64655869654432793147387a46667267592f",
+        "72587276336c54497761344b76495a3141496474527178735a70485777486936",
+        "546f436d74524f6c6f516c765666557865726c45524c4e6d45554f3954686264",
+        "536e4f7478597249677364614b49554659374234674439447a77754141743359",
+        "48376d794e376444526956443853464f50496c6c587873505a79562f412f6e2b",
+        "776563436d396b6d4e48754b55794c354c456c3473697a494d573161785a6736",
+        "5a7a7166344a76504e6131754344364433454a6b7a3752735374364152703076",
+        "557a5247426a433078463231636d617138352f6d6c756a4c7035385a67683571",
+        "56342b4c774f7a4f6b62786273703930377a70336e624e30534c43627a524e59",
+        "39384b5251724241666d6a6f684a5764496a62512f5654684e326a5378656d33",
+        "333773507a304c795242556b6a33542f64535052443266464166523765317231",
+        "64795768716665424e48595044676d526a324d72743937456a3261375a324651",
+        "6c483958746e57626c4a4e5451685a2f616950356c6d57764453494b7a533469",
+        "31513152334673796c6d4e63634f57724f75664d53637849594646786d734d31",
+        "6c35794537654e414833714449684575324d6d2b6f55504e4550727a74613643",
+        "352f7143577746594337554358473873557479663341415048547377566a344f",
+        "4978597571377054384f424d74613972393872624f42334a6271555068386b66",
+        "64573152654c4c537377716e2f43683670683466374d6a7264332f66517a2b57",
+        "7267594c4b773031485833334f50492b696139644b5870334963367a754a5644",
+        "59782b5648504965386a484e654c66395a736f53415155383371724d7558314f",
+        "4f7a5453516f584a396857725271352b7352645a70414d6c7378637446326e67",
+        "487345534f326e587556594936736d716d4a617666356b63714d72336a58354f",
+        "64447471557775536a584a4d4c363135445072546f575a615258634a706b2f58",
+        "6e58794b4c64366c357257337639322f4c712b39416f74786b736a653459344d",
+        "52677048483278626c382f4c7958787a79656e434d666e56482b6e592f74554e",
+        "357a613455426d4c32706a567a52664d43764c4a6c2b7734506f35372f514177",
+        "755037746267504c7536342b367355553648627a657336515069322b546b6f58",
+        "423749376d7366444958616538757367456e7064747a7669624972633631354a",
+        "396164445637426a393367654645746457472b797131726a4a3459506b534942",
+        "3974324a6f625077575530433271586d536e3731364832575630475441792b31",
+        "6c4370564b433043586c513274327370496d763630726d702f386f4643323762",
+        "4b696446325945716d484b642b38346e4e74414837414b36664b515555514946",
+        "72386270486c4b6f50586559484178356f50564f4167394c6246766f51726e72",
+        "7759697170582b65764867556a49523867326f3530483245446d36683641474a",
+        "6c3377575965304531437a3053636e79514f30396543766c52546f5850585135",
+        "48566876314e2f47616d4241513442585174737a6a726b547a32382b32692f48",
+        "373876334147704d707462706e3875316d30336e776e6b36644f686c48434974",
+        "4979346c4e63534d415054555a5069305434474b6a774e4942746b5a47636133",
+        "42425777744d6d6b632f302b6738687a2f4f586d564c4873334733692b393055",
+        "374a6b514241444d565356346e785971794a593535673332755a6f3375326d64",
+        "4a474469394e784b6a426e4a584c4b2b596d393950674b494f3262357a586431",
+        "625059616b5763417970355666774d495a4133457276736575436d6d79415a72",
+        "66486656316a6b4a42496b2b46484935466b6b4a625874767159725162316f56",
+        "76534e37594d623155304d7657765642486741454b33644c7662315364396d67",
+        "5965684938475a4f34427976554a44446b4737446f743077766b6d3278305968",
+        "302f696b6b41737733727762502f57765078785255304c442b494d614e2b7570",
+        "42306237562f6e74316a7a486a336a44516c4c58647834766374577575366146",
+        "726e796a637835784e62583875517273562b2b634f766b667762756270464c39",
+        "6d724e692b4c686a422f6e714e6841596a344e385662466c7176712f76356c51",
+        "506e594b427138754a4e423137616d6c763255654159512b706e6c446b446f43",
+        "5a6132753453624c6b4b484838364659332b6d3877624234726f514738794c59",
+        "533738614b31647649416d3831382b364e5a4f59434c6965356d414f512b6b71",
+        "4c76556a7a646e75767430392b595a4a32353161646143337337315250567236",
+        "52356478544d64616d5541486c4a71655439324a796d6f46364f6f7564616754",
+        "657547514d713447576e4b4867784d41316345787261476c5064326130753643",
+        "774841673471474a6d614872464c703446544b706c6835764a65494a435a6a4c",
+        "57326c587351435445503238356d7a647678352f744e3233705636686c35725a",
+        "785455492b3761696462654b7a6a4d555354565748795a785866473363567761",
+        "6632376a716e37397538376f6b42374b694b3153384e73346542552f46355575",
+        "6976646b62525362764a303269584a7652555956615942356e44423271513045",
+        "754d2f6e6d514a6452785667425468466d48766b2f7a48565276384961586d68",
+        "645a6f766830714e70414b71534730506359754a6a304d6e7931636158355868",
+        "374a645344574f74732f2f4c744c7a6335654f6948306a4f2f47476130354f64",
+        "374b615875626f683572416d4d6e577a50785153786b5a66586a707653622b2f",
+        "5a4c6d544e63576d314770487141793472577333773677432b5351484c6e5744",
+        "484b7a652b31466d755a6a4338676b676b462b415253425831374f3965426a4f",
+        "4551797936555648596538366157396f6f5265756b473138774b424f30474764",
+        "6e7366576950535875526673366746644e54546651686449445249727a775539",
+        "494268572f4f7559464f734f4a6e4e7a5a227d5d7d"
+      ],
+      "header": [
+        "v1",
+        "ce6cb455-37be-4b86-8619-ef42f1accc8e",
+        "rc3XPgbZ0goic9Ns43ZPJ-v8rVViQ0W8koko-pJg4aA",
+        "ko9XVFIZgYcTmuJpk676ASmjsUpAXkWii8zF8hrFGq0",
+        "-"
+      ],
+      "answer": "generation-components-not-active"
+    },
+    {
+      "name": "a back-filled team private-key wrap at generation 2, which has no components",
+      "kind": "store-path",
+      "version": 3,
+      "path": "teampriv",
+      "from": "hybrid-wrap-v3/hybrid-wrap-v3.json, case \"team private key of an older generation, back-filled\"",
+      "blob": [
+        "44565a320303022304d8256bc473f78d3854b0502ec2d577c8b445aeab25433b",
+        "4e88a0ec376a1fb9e7ad7579d3d9d316d76aaf0ba0e413d247371019c0d6d9a8",
+        "b26b14ffaa9b1a81ee4963c440939c6c265c94ea1ac8623c03cdf3b615635460",
+        "644156d005b07d3f8fb66077ee7f664109804a42eb3010acf0165bbf2c9dfc84",
+        "c5efecd54ba4b5b28c5b22b78882b02311160c7b23ce0e934daedf7e8e30a0ef",
+        "7fc100e7696bac48942ccb9895639f684d149f9a0bd9d8f15fa69dcc5bee9df9",
+        "d5a9591fe0eccb5b37d675cdf530bf37f17ec0a3b2fd4eef270c22f68d843f0f",
+        "2b33b4d124801084292895a7157579dd1aa25592dae3d98d6ae6d6871ddee1cb",
+        "b864401309246200a053909473f0c9758f7abe4e842c8f4b22c9d28498a1d4d8",
+        "6d86b49dd79789e0f6cb51bccc57eb818feb5ebbf79532306b82af219d4021db",
+        "51ab1b19a475b01e2e93a029ad44e968425bd57d4c5eae51112cd98450ef5385",
+        "b7529ceb7162b220b1d68a214158ec1e200fd0f3c2e000b77607ee6c8dedd0d1",
+        "8950fc48538f225957c6c3d9c95fc0fe7fb079c0a6f6498d1ee294c8be4b125e",
+        "2c8b320c5b56b1660e99cea7f826f3cd6b5b820fa0f7109933ed1b12b7a011a7",
+        "4bd4cd11818c2d31176d5c99aabce7f9a5ba32e9e7c660879a95e3e2f03b33a4",
+        "6f16eca7dd3bce9de76cdd122c26f344d63df0a450ac101f9a3a212567488db4",
+        "3f55384dda34b17a6df7eec3f3d0bc91054923dd3fdd48f443d9f1407d1eded6",
+        "bd5dc9686a7de04d1d83c3826463d8caedf7b123d9aed9d854251fd5ed9d66e5",
+        "24d4d0859fda88fe65996bc34882b34b88b543547716cca598d71c396aceb9f3",
+        "12731218145c66b0cd65e7213b78d007dea0c8844bb6326fa850f3443ebced6b",
+        "a0b9fea096c05602ed40971bcb14b727f70003c74ecc158f8388c58baaee94fc",
+        "38132d6bdafdf2b6ce07725ba943e1f247dd5b545e2cb4acc2a9ff0a1ea98787",
+        "fb323adddff7d0cfe5ab8182cac34d475f7dce3c8fa26bd74a5e9dc873acee25",
+        "50d8c7e5473c87bc8c735e2dff59b28480414f37aab32e5f538ecd3490a1727d",
+        "856ad1ab9fac45d66900c96cc5cb45da7807b0448eda75ee55823ab26aa625ab",
+        "dfe6472a32bde35f939d0eda94c2e4a35c930beb5e433eb4e85996915dc26993",
+        "f5e75f228b77a979ad6deff76fcbabef40a2dc64b237b86383118291c7db16e5",
+        "f3f2f25f1cf27a708c7e7547fa763fb54379cdae140662f6a6357345f302bcb2",
+        "65fb0e0fa39eff400c2e3fbb5b80f2eeeb8fbab1453a1dbcdeb3a40f8b6f9392",
+        "85c1ec8ee6b1f0c85da7bcbac8049e976dcef89b22b73ad7927d69d0d5ec18fd",
+        "de078512d7561becaad6b8c9e183e448807db762686cfc165340b6a979929fbd",
+        "7a1f6595d064c0cbed650a954a0b4097950daddaca489afeb4ae6a7ff28142db",
+        "b6ca89d176604aa61ca77ef389cdb401fb00ae9f29051440816bf1ba4794aa0f",
+        "5de607031e683d538083d2db16fa10ae7af0622aa95fe7af1e0523211f20da8e",
+        "741f61039ba87a006265df05987b41350b3d12727c903b4f5e0af9514e85cf5d",
+        "0e47561bf537f19a981010e015d0b6cce3ae44f3dbcfb68bf1fbf2fdc01a9329",
+        "b5ba67f2ed66d379f09e4e9d3a1947088b48cb894d7123003d35193e2d13e062",
+        "a3c0d201b6464671adc1056c2d32691cff4fa0f21cff3979952c7b371b78bef7",
+        "453b264401003315495e27c58ab2258e79837dae668deeda67491838bd3712a3",
+        "0672572caf989bdf4f80a20ed9be735ddd5b3d86a459c032a7955fc0c2190371",
+        "2bbec7ae0a69b2019adf1df5758e4241224f851c8e4592425b5edbea62b41bd6",
+        "856f48ded831bd54d0cbd6bd504780010addd2ef6f549df668187a123c1993b8",
+        "072bd42430e41bb0e8b74c2f926db1d18874fe292402cc37af06cffd6bcfc714",
+        "54d0b0fe20c68dfaea41d1bed5fe7b758f31e3de30d094b5ddc78bdcb56baee9",
+        "a16b9f28dcc79c4d6d7f2e42bb15fbe70ebe47f06ee6e914bf66acd8be2e18c1",
+        "fe7a8d840623e0df156c596abeafefe6540f9d8281abcb89341d7b6a696fd947",
+        "80610fa99e50e40e80996b6bb849b2e42871fce85637fa6f306c1e2ba101bcc8",
+        "b612efc68ad5dbc8026f35f3ee8d64e6022e27b9980390fa4a8bbd48f3767baf",
+        "b74f7e619276e7569d682decef544f56be91e5dc5331d6a65001e526a793f762",
+        "729a817a3a8b9d6a04deb8640cab81969ca1e0c4c035704c6b68694f7766b4bb",
+        "a0b01c0838a86266687ac52e9e054caa65879bc97882426632d6da55ec4024c4",
+        "3f6f399b376fc79fed376de957a865e6b6714d423eeda89d6de2b38cc5124d55",
+        "87c99c577c6ddc57069fdbb8ea9fbf6ef3ba2407b2a22b54bc36ce1e054fc5e5",
+        "4ba2bdd91b4526ef274da25c9bd151855a601e670c1daa43412e33f9e6409751",
+        "c558014e11661ef93fcc7551bfc21a5e685d668be1d2a36900aa921b43dc62e2",
+        "63d0c9f2d5c697e5787b25d48358eb6cfff2ed2f373978e887d233bf1866b4e4",
+        "e77b29a5ee6e8879ac098c9d6ccfc504b19197d78e9bd26fefd92e64cd7169b5",
+        "1a91ea032e2b5acdf0eb00be4901cb9d60c72b37bed459ae6630bc82482417e0",
+        "114815f5ecef5e063384432cba5151d87bce9a5bda2845eba41b5f302813b418",
+        "6767b1f5a23d25ee45fb3a80574d4d37d085d203448af3c14f480615bf3ae605",
+        "3ac3899cdcd9"
+      ],
+      "vault": {
+        "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+        "epoch_generations": [
+          {
+            "epoch": 5,
+            "generation": 2
+          },
+          {
+            "epoch": 7,
+            "generation": 3
+          }
+        ],
+        "holders": [
+          {
+            "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+            "generations": [
+              2,
+              3
+            ]
+          },
+          {
+            "person_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+            "generations": [
+              2,
+              3
+            ]
+          }
+        ],
+        "managers": [
+          "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d"
+        ],
+        "team_components": [
+          {
+            "generation": 3,
+            "status": "active"
+          }
+        ],
+        "person_components": [
+          {
+            "component_id": "b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e",
+            "person_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+            "status": "active"
+          }
+        ],
+        "verified": []
+      },
+      "write": {
+        "kind": "teampriv",
+        "writer": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "epoch": 2,
+        "recipient_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+        "component": "b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e"
+      },
+      "answer": "generation-components-not-active"
+    },
+    {
+      "name": "a back-filled team private-key wrap at generation 2, whose hybrid component is retired",
+      "kind": "store-path",
+      "version": 3,
+      "path": "teampriv",
+      "from": "hybrid-wrap-v3/hybrid-wrap-v3.json, case \"team private key of an older generation, back-filled\"",
+      "blob": [
+        "44565a320303022304d8256bc473f78d3854b0502ec2d577c8b445aeab25433b",
+        "4e88a0ec376a1fb9e7ad7579d3d9d316d76aaf0ba0e413d247371019c0d6d9a8",
+        "b26b14ffaa9b1a81ee4963c440939c6c265c94ea1ac8623c03cdf3b615635460",
+        "644156d005b07d3f8fb66077ee7f664109804a42eb3010acf0165bbf2c9dfc84",
+        "c5efecd54ba4b5b28c5b22b78882b02311160c7b23ce0e934daedf7e8e30a0ef",
+        "7fc100e7696bac48942ccb9895639f684d149f9a0bd9d8f15fa69dcc5bee9df9",
+        "d5a9591fe0eccb5b37d675cdf530bf37f17ec0a3b2fd4eef270c22f68d843f0f",
+        "2b33b4d124801084292895a7157579dd1aa25592dae3d98d6ae6d6871ddee1cb",
+        "b864401309246200a053909473f0c9758f7abe4e842c8f4b22c9d28498a1d4d8",
+        "6d86b49dd79789e0f6cb51bccc57eb818feb5ebbf79532306b82af219d4021db",
+        "51ab1b19a475b01e2e93a029ad44e968425bd57d4c5eae51112cd98450ef5385",
+        "b7529ceb7162b220b1d68a214158ec1e200fd0f3c2e000b77607ee6c8dedd0d1",
+        "8950fc48538f225957c6c3d9c95fc0fe7fb079c0a6f6498d1ee294c8be4b125e",
+        "2c8b320c5b56b1660e99cea7f826f3cd6b5b820fa0f7109933ed1b12b7a011a7",
+        "4bd4cd11818c2d31176d5c99aabce7f9a5ba32e9e7c660879a95e3e2f03b33a4",
+        "6f16eca7dd3bce9de76cdd122c26f344d63df0a450ac101f9a3a212567488db4",
+        "3f55384dda34b17a6df7eec3f3d0bc91054923dd3fdd48f443d9f1407d1eded6",
+        "bd5dc9686a7de04d1d83c3826463d8caedf7b123d9aed9d854251fd5ed9d66e5",
+        "24d4d0859fda88fe65996bc34882b34b88b543547716cca598d71c396aceb9f3",
+        "12731218145c66b0cd65e7213b78d007dea0c8844bb6326fa850f3443ebced6b",
+        "a0b9fea096c05602ed40971bcb14b727f70003c74ecc158f8388c58baaee94fc",
+        "38132d6bdafdf2b6ce07725ba943e1f247dd5b545e2cb4acc2a9ff0a1ea98787",
+        "fb323adddff7d0cfe5ab8182cac34d475f7dce3c8fa26bd74a5e9dc873acee25",
+        "50d8c7e5473c87bc8c735e2dff59b28480414f37aab32e5f538ecd3490a1727d",
+        "856ad1ab9fac45d66900c96cc5cb45da7807b0448eda75ee55823ab26aa625ab",
+        "dfe6472a32bde35f939d0eda94c2e4a35c930beb5e433eb4e85996915dc26993",
+        "f5e75f228b77a979ad6deff76fcbabef40a2dc64b237b86383118291c7db16e5",
+        "f3f2f25f1cf27a708c7e7547fa763fb54379cdae140662f6a6357345f302bcb2",
+        "65fb0e0fa39eff400c2e3fbb5b80f2eeeb8fbab1453a1dbcdeb3a40f8b6f9392",
+        "85c1ec8ee6b1f0c85da7bcbac8049e976dcef89b22b73ad7927d69d0d5ec18fd",
+        "de078512d7561becaad6b8c9e183e448807db762686cfc165340b6a979929fbd",
+        "7a1f6595d064c0cbed650a954a0b4097950daddaca489afeb4ae6a7ff28142db",
+        "b6ca89d176604aa61ca77ef389cdb401fb00ae9f29051440816bf1ba4794aa0f",
+        "5de607031e683d538083d2db16fa10ae7af0622aa95fe7af1e0523211f20da8e",
+        "741f61039ba87a006265df05987b41350b3d12727c903b4f5e0af9514e85cf5d",
+        "0e47561bf537f19a981010e015d0b6cce3ae44f3dbcfb68bf1fbf2fdc01a9329",
+        "b5ba67f2ed66d379f09e4e9d3a1947088b48cb894d7123003d35193e2d13e062",
+        "a3c0d201b6464671adc1056c2d32691cff4fa0f21cff3979952c7b371b78bef7",
+        "453b264401003315495e27c58ab2258e79837dae668deeda67491838bd3712a3",
+        "0672572caf989bdf4f80a20ed9be735ddd5b3d86a459c032a7955fc0c2190371",
+        "2bbec7ae0a69b2019adf1df5758e4241224f851c8e4592425b5edbea62b41bd6",
+        "856f48ded831bd54d0cbd6bd504780010addd2ef6f549df668187a123c1993b8",
+        "072bd42430e41bb0e8b74c2f926db1d18874fe292402cc37af06cffd6bcfc714",
+        "54d0b0fe20c68dfaea41d1bed5fe7b758f31e3de30d094b5ddc78bdcb56baee9",
+        "a16b9f28dcc79c4d6d7f2e42bb15fbe70ebe47f06ee6e914bf66acd8be2e18c1",
+        "fe7a8d840623e0df156c596abeafefe6540f9d8281abcb89341d7b6a696fd947",
+        "80610fa99e50e40e80996b6bb849b2e42871fce85637fa6f306c1e2ba101bcc8",
+        "b612efc68ad5dbc8026f35f3ee8d64e6022e27b9980390fa4a8bbd48f3767baf",
+        "b74f7e619276e7569d682decef544f56be91e5dc5331d6a65001e526a793f762",
+        "729a817a3a8b9d6a04deb8640cab81969ca1e0c4c035704c6b68694f7766b4bb",
+        "a0b01c0838a86266687ac52e9e054caa65879bc97882426632d6da55ec4024c4",
+        "3f6f399b376fc79fed376de957a865e6b6714d423eeda89d6de2b38cc5124d55",
+        "87c99c577c6ddc57069fdbb8ea9fbf6ef3ba2407b2a22b54bc36ce1e054fc5e5",
+        "4ba2bdd91b4526ef274da25c9bd151855a601e670c1daa43412e33f9e6409751",
+        "c558014e11661ef93fcc7551bfc21a5e685d668be1d2a36900aa921b43dc62e2",
+        "63d0c9f2d5c697e5787b25d48358eb6cfff2ed2f373978e887d233bf1866b4e4",
+        "e77b29a5ee6e8879ac098c9d6ccfc504b19197d78e9bd26fefd92e64cd7169b5",
+        "1a91ea032e2b5acdf0eb00be4901cb9d60c72b37bed459ae6630bc82482417e0",
+        "114815f5ecef5e063384432cba5151d87bce9a5bda2845eba41b5f302813b418",
+        "6767b1f5a23d25ee45fb3a80574d4d37d085d203448af3c14f480615bf3ae605",
+        "3ac3899cdcd9"
+      ],
+      "vault": {
+        "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+        "epoch_generations": [
+          {
+            "epoch": 5,
+            "generation": 2
+          },
+          {
+            "epoch": 7,
+            "generation": 3
+          }
+        ],
+        "holders": [
+          {
+            "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+            "generations": [
+              2,
+              3
+            ]
+          },
+          {
+            "person_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+            "generations": [
+              2,
+              3
+            ]
+          }
+        ],
+        "managers": [
+          "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d"
+        ],
+        "team_components": [
+          {
+            "generation": 2,
+            "status": "retired"
+          },
+          {
+            "generation": 3,
+            "status": "active"
+          }
+        ],
+        "person_components": [
+          {
+            "component_id": "b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e",
+            "person_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+            "status": "active"
+          }
+        ],
+        "verified": []
+      },
+      "write": {
+        "kind": "teampriv",
+        "writer": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "epoch": 2,
+        "recipient_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+        "component": "b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e"
+      },
+      "answer": "generation-components-not-active"
+    },
+    {
+      "name": "a team data-key row of an epoch at v3_only_epoch, with retirement_epoch unset, while its generation keeps its version-2 value",
+      "kind": "lost-epoch",
+      "vault": {
+        "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+        "epoch_generations": [
+          {
+            "epoch": 5,
+            "generation": 2
+          },
+          {
+            "epoch": 7,
+            "generation": 3
+          },
+          {
+            "epoch": 8,
+            "generation": 3
+          }
+        ],
+        "holders": [
+          {
+            "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+            "generations": [
+              2,
+              3
+            ]
+          },
+          {
+            "person_id": "934a4c8e-d27a-4fde-a8b3-533a9ccaa3f8",
+            "generations": [
+              2,
+              3
+            ]
+          },
+          {
+            "person_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+            "generations": [
+              2,
+              3
+            ]
+          }
+        ],
+        "managers": [
+          "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d"
+        ],
+        "team_components": [
+          {
+            "generation": 2,
+            "status": "active"
+          },
+          {
+            "generation": 3,
+            "status": "active"
+          }
+        ],
+        "person_components": [
+          {
+            "component_id": "b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e",
+            "person_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+            "status": "active"
+          },
+          {
+            "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+            "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+            "status": "active"
+          },
+          {
+            "component_id": "8014c727-258b-4866-9261-cf0e1d094e53",
+            "person_id": "934a4c8e-d27a-4fde-a8b3-533a9ccaa3f8",
+            "status": "active"
+          }
+        ],
+        "verified": [],
+        "mode": "hierarchical",
+        "dek_epoch": 8,
+        "team_epoch": 3,
+        "verifier_key": "team classical",
+        "verifier_point": [
+          "042f2f7f6b52a2b845da8bb26e78321d84203506c843e72b70751b3fa3ef6505",
+          "1cdc1b0d969362fdc02b490c259ab064ee601c245721f922617358bf558f7933",
+          "56c9d48104fcc7c2a37a7fd51e80fb340b34cd67a97d6e0b8ea5a7f2ab6d20ad",
+          "21"
+        ],
+        "rows": [
+          {
+            "row_id": "0ddc0069-70c6-46ca-b30d-c7a302627a62",
+            "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+            "kind": "teampriv",
+            "epoch": 2,
+            "recipient_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+            "component": "b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e",
+            "wrap_case": "team private key of an older generation, back-filled",
+            "wrap_sha256": "74468e84fb72789ceb7ea3ba6008a2141d603249f5cb300d2f0ef7c93ae7764c",
+            "created_by": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+            "verified_by": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a"
+          },
+          {
+            "row_id": "05b4b14f-8440-4d7e-975c-66a33d8f890e",
+            "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+            "kind": "teampriv",
+            "epoch": 3,
+            "recipient_id": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a",
+            "component": "b7c8d9e0-f1a2-4b3c-8d4e-5f6a7b8c9d0e",
+            "wrap_case": "team private key, with the classical key",
+            "wrap_sha256": "5f68c5e626321cd0fd5c03a6a7bfc4bb5221f4921e0c47f6838b37e55129882f",
+            "created_by": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+            "verified_by": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a"
+          },
+          {
+            "row_id": "fba718a5-96f3-4236-a7ff-5958f2c9846f",
+            "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+            "kind": "team",
+            "epoch": 5,
+            "recipient_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+            "component": 2,
+            "wrap_case": "team data key of an older generation, back-filled",
+            "wrap_sha256": "4ec0463f299da6864127425988961a9c7d5299b817c7220fc7db6fbdb44d7660",
+            "created_by": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+            "verified_by": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a"
+          },
+          {
+            "row_id": "579f9153-e723-4ff8-84e6-e0bdacba9f40",
+            "vault_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+            "kind": "team",
+            "epoch": 7,
+            "recipient_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+            "component": 3,
+            "wrap_sha256": "b5724b9a96b7d979e5f0b117d1a3b45bf0c51e9008f66884343f4a5395ea7f62",
+            "created_by": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+            "verified_by": "0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a"
+          }
+        ],
+        "classical_components": [
+          {
+            "generation": 2,
+            "classical_key": "team classical generation 2"
+          },
+          {
+            "generation": 3,
+            "classical_key": "team classical"
+          }
+        ],
+        "version_2_team_keys": [
+          {
+            "generation": 2,
+            "classical_key": "team classical generation 2"
+          },
+          {
+            "generation": 3,
+            "classical_key": "team classical"
+          }
+        ],
+        "version_2_team_epochs": [
+          5,
+          7
+        ],
+        "component_writers": [
+          {
+            "generation": 2,
+            "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d"
+          },
+          {
+            "generation": 3,
+            "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d"
+          }
+        ],
+        "v3_only_epoch": 8
+      },
+      "epoch": 8,
+      "answer": "accepted"
     }
   ]
 }

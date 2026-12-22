@@ -168,19 +168,19 @@ def test_the_cases_and_refusals_are_the_ones_made():
                                                             *["wrap-write"] * 2, "account-statement",
                                                             *["wrap-write"] * 3, *["account-statement"] * 2,
                                                             "wrap-write", *["account-statement"] * 3,
-                                                            "account-statement", "wrap-write"]
+                                                            "account-statement", "wrap-write", "wrap-write"]
     names = [r["name"] for r in _load(REFUSALS)["cases"]]
-    assert len(names) == len(set(names)) == 211
+    assert len(names) == len(set(names)) == 215
     kinds = ("pop-check", "pop-open", "store-path", "wrap-epoch", "lineage", "lineage-rotation", "count",
              "account-statement", "wrap-write", "link-open", "second-holder", "components", "retirement",
              "registration-body", "report-step", "replacement", "lost-epoch")
     assert {r["kind"] for r in _load(REFUSALS)["cases"]} == set(kinds)
     counts = {k: len(_refusals(k)) for k in kinds}
-    assert counts == {"pop-check": 19, "pop-open": 3, "store-path": 15, "wrap-epoch": 1, "lineage": 3,
-                      "lineage-rotation": 3, "count": 5, "account-statement": 46, "wrap-write": 41, "link-open": 1,
+    assert counts == {"pop-check": 19, "pop-open": 3, "store-path": 17, "wrap-epoch": 1, "lineage": 3,
+                      "lineage-rotation": 3, "count": 5, "account-statement": 46, "wrap-write": 42, "link-open": 1,
                       "second-holder": 11, "components": 8, "retirement": 9, "registration-body": 5,
-                      "report-step": 18, "replacement": 18, "lost-epoch": 5}
-    assert len(_v2_stores()) == 7 and len(_v3_stores()) == 8
+                      "report-step": 18, "replacement": 18, "lost-epoch": 6}
+    assert len(_v2_stores()) == 7 and len(_v3_stores()) == 10
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -2205,13 +2205,31 @@ def test_the_store_refuses_a_team_data_key_row_of_an_epoch_that_lost_its_version
     assert entry["answer"] in ("accepted", "epoch-lost-its-version-2-wrap")
 
 
+def test_a_team_private_key_row_is_stored_only_once_its_generation_has_components():
+    """The rule of v3 section 3.2: the same team private-key row of generation 2, which has no components, is taken in
+    the same write as them and refused without them; at the store it is refused while the generation has no hybrid
+    component or a retired one."""
+    accepted = _case("a wrap write: a team private-key row in the same write as its generation's components")
+    refused = _proof_refusal("a team private-key row of a generation that has no components, without them")
+    assert accepted["kind"] == "wrap-write" and refused["case"] == accepted["name"]
+    assert refused["answer"] == pr.NO_ACTIVE_COMPONENTS == "generation-components-not-active"
+    with_them, without = json.loads(_bytes(accepted["body"])), json.loads(_bytes(refused["body"]))
+    assert with_them["rows"] == without["rows"] and [(r["kind"], r["epoch"]) for r in without["rows"]] == [
+        ("teampriv", 2)]
+    assert {c["generation"] for c in with_them["components"]} == {2} and without["components"] == []
+    stores = [r for r in _v3_stores() if r["answer"] == pr.NO_ACTIVE_COMPONENTS]
+    assert [r["write"]["kind"] for r in stores] == ["teampriv"] * 2
+    status = [{c["generation"]: c["status"] for c in r["vault"]["team_components"]}.get(2) for r in stores]
+    assert status == [None, "retired"]
+
+
 def test_the_lost_epoch_vectors_leave_out_every_epoch_without_a_version_2_wrap_by_design():
     """Refused only for an epoch that keeps no version-2 team data-key wrap while its generation keeps its version-2
     value; an epoch from the lower of ``retirement_epoch`` and ``v3_only_epoch`` on was born version-3 only, and
     once no version-2 value is left nothing is refused."""
     by_name = {e["name"]: e for e in _refusals("lost-epoch")}
     answers = {n: e["answer"] for n, e in by_name.items()}
-    assert sorted(answers.values()) == ["accepted"] * 4 + ["epoch-lost-its-version-2-wrap"]
+    assert sorted(answers.values()) == ["accepted"] * 5 + ["epoch-lost-its-version-2-wrap"]
     for name, entry in by_name.items():
         vault, epoch = entry["vault"], entry["epoch"]
         generation = {e["epoch"]: e["generation"] for e in vault["epoch_generations"]}[epoch]
@@ -2226,6 +2244,10 @@ def test_the_lost_epoch_vectors_leave_out_every_epoch_without_a_version_2_wrap_b
     assert born["retirement_epoch"] == born["v3_only_epoch"] == born["dek_epoch"] == 8
     later = by_name["a team data-key row of the epoch retirement made, after a later version-3-only rotation"]
     assert later["vault"]["retirement_epoch"] == later["epoch"] < later["vault"]["v3_only_epoch"]
+    alone = by_name["a team data-key row of an epoch at v3_only_epoch, with retirement_epoch unset, while its "
+                    "generation keeps its version-2 value"]
+    assert "retirement_epoch" not in alone["vault"] and alone["vault"]["v3_only_epoch"] == alone["epoch"] == 8
+    assert alone["epoch"] not in alone["vault"]["version_2_team_epochs"] and alone["answer"] == "accepted"
     refused = _proof_refusal("a generation back-fill with the team data-key row of an epoch that lost its version-2 "
                              "wrap, while its generation keeps its version-2 value")
     assert refused["answer"] == "epoch-lost-its-version-2-wrap" and refused["kind"] == "wrap-write"
@@ -2435,6 +2457,16 @@ PINS = {
         "holds nothing the components could strand, and does not stop a replacement. That, and a row with an open "
         "failure report (10.1), are the only cases in which another recipient's stored component or row is replaced; "
         "after protection neither applies.",
+        "No `0x0213` or `0x0223` row of T is stored before T's components: only while T's hybrid `wrap` component is "
+        "`active`, stored already or written by the same request (`generation-components-not-active`), since a row "
+        "sealed before them would seal a seed of components that do not exist, and the first write of the components "
+        "would have to name it and could not replace it.",
+        "Every write of such rows meets this: the generation back-fill and a team rotation write the components in "
+        "the same request as the rows, a version-3-only data-key rotation seals to the current generation's "
+        "component, which the back-fill made, a version-3-only creation or owner reset that makes a generation writes "
+        "its components with its rows, a member added gets a `0x0223` of a generation only once it has components "
+        "(before, the back-fill writes theirs with them), and a re-grant reaches only generations whose components "
+        "retirement needed.",
     ],
     (V3_DOC, "### 3.3 "): [
         "| `failed_at` | when a failure report on it took effect (10.1); whether one is open is read from its reports "
@@ -2456,12 +2488,68 @@ PINS = {
         "- no failure report on it is open (10.1). A row with an open failure report stays served, and only loses its "
         "count.",
     ],
+    (V3_DOC, "### 3.3 ") + ("the two floors",): [
+        "- **the data floor:** the lowest data-key epoch still in use by the vault's records (files, folder and vault "
+        "names, the epochs a hold kept), as the retirement of old epochs computes it today, capped at the current "
+        "epoch. It applies to direct and team data-key rows only;",
+        "- **the team floor:** the lowest team generation that a surviving `0x0213` row or `vaults.team_key` entry "
+        "belongs to. It applies to team private-key rows, `0x0223` rows and team components. It is never the current "
+        "generation merely because `vaults.team_key` is NULL, as it is after retirement;",
+        "A vault under a legal hold is skipped. Where a floor cannot be computed, nothing is deleted. A manager's "
+        "retirement of a vault's old epochs uses the same two floors.",
+        "So in a hierarchical vault whose `vaults.team_key` is NULL, after retirement, the team floor is the lowest "
+        "generation of a `0x0213` row at or above the data floor; with neither such a row nor such an entry, no team "
+        "private-key row, `0x0223` row or component is deleted. A data floor is never above the current epoch, even "
+        "when the records name a higher one, so the current epoch's rows always stay.",
+        "A manager's retirement of old epochs also deletes the vault's `vault_key_proofs` rows of epochs below the "
+        "data floor, and no other: the row of every epoch at or above the data floor stays, the current epoch's "
+        "always, because a direct epoch's key check (rule 2 of 10.1) and the lineage tags members check are read from "
+        "them, and every key change of a direct vault proves against its current epoch's proof key",
+        "The 0.40.0 route differs from these floors in three ways, which the release that ships version-3 rows "
+        "changes: it reads the team floor from `vaults.team_key` entries alone, it takes the current generation as the "
+        "team floor when no entry survives, and it knows no `key_wraps` row. What it does to a vault meanwhile is in "
+        "section 13.",
+        "which reads the verifier's standing from the rows now, at each check.",
+    ],
+    (V3_DOC, "## 13. "): [
+        "- an older image's retirement of old epochs (the route of 0.40.0, `POST /ecc/vaults/{id}/retire-version`) "
+        "deletes no `key_wraps` row: it does not know the table.",
+        "deletes the direct rows below that floor and the `vault_key_proofs` rows below it; and deletes the version-2 "
+        "team private-key rows below its team floor, which it reads from the surviving `vaults.team_key` entries "
+        "alone. When no entry survives, it takes the current generation as the team floor and deletes the team "
+        "private-key row of every older generation.",
+        "On a protected vault, where `vaults.team_key` is NULL, it happens at every call, whatever epochs are in use: "
+        "those rows are what membership and holding are read from (16.2), so the `0x0223` and `0x0213` rows of older "
+        "generations whose epochs are still in use are no longer served, and their files open for nobody until the "
+        "newer release returns.",
+    ],
     (V3_DOC, "## 10. "): [
         "There are two exceptions, both only while the row keeps a version-2 form (10.1): a generation back-fill no "
         "row of whose generation counts yet, which another manager who holds the generation may replace together with "
         "its components (3.2); and a row with an open failure report, which a manager settles by writing it again "
         "(10.1). After protection neither applies: no write replaces another recipient's row, and a re-grant goes to "
         "a member's new component (10.1). A row that counts is never replaced, by anyone;",
+        "and for a team private-key wrap, a recipient who holds no active team private-key row at its generation, or a "
+        "generation whose hybrid `wrap` component is not `active`, stored or written by the same request (3.2);",
+        "- for a team private-key (`0x0223`) wrap, its generation's hybrid `wrap` component is `active`, stored "
+        "already or written by the same request (`generation-components-not-active`, 3.2); a team data-key wrap "
+        "needs it already as the component it is sealed to;",
+        "**Two holders acting together.** The second-holder rule protects against one dishonest holder, not two who "
+        "act together. A person who may manage the vault's keys and another holder of the same generation can make a "
+        "bad `0x0213` row count: the first writes it, the second verifies it. An honest holder's failure report on it "
+        "is then only recorded: it raises the alert, naming the reporter, and holds nothing back, the row may not be "
+        "written again, and the manager of the two may run retirement. Once retirement removes the version-2 form, "
+        "the files, folder names and vault name of that epoch open through the vault for no holder of its "
+        "generation, the honest ones included; only a copy of the data key someone kept outside the vault still "
+        "opens them.",
+        "The two cannot read anything they do not hold, make a row of a generation neither of them holds count, make "
+        "an honest holder's own `0x0223`, direct or name-index row count, or confirm bad components while an honest "
+        "holder of the generation is present, since that holder's own `0x0223` then never counts and retirement "
+        "waits for it; a direct vault has no shared row. Removing the verifier before retirement runs leaves the row "
+        "uncounted, so the vault stays on version 2 and every file keeps opening. No stronger rule, such as every "
+        "other holder's verification of the row, is required: a manager can already delete the vault's files, so "
+        "such a pair gains little, and a table of each row's verifiers can be added later without changing any "
+        "stored form.",
     ],
     (V3_DOC, "### 10.1 "): [
         "- no row with the same unique key counts as verified now (below), and another recipient's row is replaced "
@@ -2552,15 +2640,25 @@ PINS = {
         "epoch still uses, keeps its components and its `0x0223` rows, since they are not below the team floor. The "
         "data floor is the lowest epoch in use, so while an older epoch is still in use its files are uploaded again "
         "(or deleted) too.",
+        "The lost epoch is never the current one, so the data floor's cap at the current epoch never keeps its row: "
+        "`vaults.dek_version` and its entry of `vaults.team_key` are in one row and written together by every "
+        "creation and rotation, and the retirement of old epochs keeps every entry from the data floor up, so any "
+        "copy of a vault's row, a backup's included, holds its current epoch's entry, or a current epoch born "
+        "version-3 only, which `v3_only_epoch` in the same row marks.",
         "**A manager's seed withheld.** When a generation's components were written with no good `0x0223` row for a "
         "manager, so that the seed reaches them through nothing they can open, the way out is that the manager makes "
         "an honest holder of the generation a manager, who then writes the manager's `0x0223` row again. Where no such "
-        "holder exists and the components cannot be replaced, the generation stays on version 2, as above.",
+        "holder exists and the components cannot be replaced, the generation stays on version 2, as above. This works "
+        "only once the person who withheld the seed no longer manages the vault's keys, removed or with that right "
+        "taken away: while they manage them, they write the manager's `0x0223` row again after each failure report "
+        "the manager makes, which ends the report that the promoted holder's write needs.",
     ],
     (KEY_PROOF_DOC, "### 14.4 "): [
         "A `team` row of an epoch that lost its version-2 wrap while its generation keeps its version-2 value is "
         "refused (`epoch-lost-its-version-2-wrap`, v3 design, section 10.1); an epoch born version-3 only is not such "
         "an epoch.",
+        "A `teampriv` row is stored only while its generation's hybrid `wrap` component is `active`, stored already or "
+        "written by the same write (`generation-components-not-active`, v3 design, section 3.2).",
     ],
     (KEY_PROOF_DOC, "### 3.5 "): [
         "0.33.2 writes the key check at create, rotation and setup; from 0.34.0 the member's browser reads it on the "
@@ -2647,7 +2745,8 @@ def test_the_documents_state_the_failure_report_rules_the_reference_models():
     for text in ("no failure was reported for it (`failed_at` is empty)", "row with `failed_at` set may be.",
                  "both when they report and at retirement", "no row of whose generation is verified yet",
                  "An `open` report is open only while its reporter still holds the row's key actively",
-                 "could not be written again, so its generation's components are never replaced"):
+                 "could not be written again, so its generation's components are never replaced",
+                 "the verifier's standing from the rows at retirement", "computes one floor for every kind"):
         assert text not in v3, text
     assert "counts as absent" not in _flat(REWRAP_DOC.read_text(encoding="utf-8"))
     # The member-side checks are specified (key proof, section 11), no longer promised for a later release.
