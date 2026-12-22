@@ -262,6 +262,7 @@ EXPECTED_CALLS = {
     "regranted-defaults": ([], [], [["regranted-defaults"]]),
     "release-key-hold": (NAMED, ["alice", "alice"],
                          [["lookup", "--username", "alice"], ["release-key-hold", *NAMED]]),
+    "restore-sftp": (NAMED, ["alice", "alice"], [["lookup", "--username", "alice"], ["restore-sftp", *NAMED]]),
 }
 ANSWERS = {
     "lookup": ACCOUNT,
@@ -277,6 +278,7 @@ ANSWERS = {
     "user-managers": {"ok": True, "accounts": []},
     "regranted-defaults": {"ok": True, "permissions": []},
     "release-key-hold": {"ok": True, "account": "alice", "released": True},
+    "restore-sftp": {"ok": True, "account": "alice", "turned_on": ["sftp_enabled"], "left_off": None},
 }
 MENU_KEYS = [k for k, _ in dv.ACCOUNT_ACTIONS]
 
@@ -369,6 +371,25 @@ def test_the_passkey_requirement_lifted_is_shown_said_and_put_back(app, monkeypa
         app.accounts(_args("--action", "clear-passkey-requirement", *NAMED, "--non-interactive"))
     said = capsys.readouterr()
     assert "there is nothing to lift" in said.err + said.out
+
+
+@pytest.mark.parametrize("turned_on, left_off, said, unsaid", [
+    (["sftp_enabled", "sftp_password_auth"], None, ["Turned on for alice: SFTP access and SFTP password sign-in. They "
+     "were told, and it is recorded as the host operator's."], ["nothing to turn on"]),
+    ([], None, ["No administrator turned off SFTP for alice: nothing to turn on. What they turned off themselves they "
+     "turn on under Your account."], ["Turned on for"]),
+    ([], "It stays off." + HOSTILE, ["It stays off."], ["Turned on for", "nothing to turn on"]),
+    (["sftp_enabled"], "It stays off.", ["Turned on for alice: SFTP access. They", "It stays off."],
+     ["nothing to turn on"])], ids=["both", "none", "no password", "access without the password"])
+def test_the_operator_reads_what_was_turned_on_of_sftp_and_what_stays_off(app, monkeypatch, capsys, turned_on,
+                                                                          left_off, said, unsaid):
+    """Mutations: nothing said where nothing was turned on; the reason left out; control characters of the answer
+    printed as they came: caught."""
+    answer = {"ok": True, "account": "alice", "turned_on": turned_on, "left_off": left_off}
+    monkeypatch.setattr(app, "_run_account_tool", _Tool(dict(ANSWERS, **{"restore-sftp": answer})))
+    app.accounts(_args("--action", "restore-sftp", *NAMED, "--non-interactive"))
+    out = capsys.readouterr().out
+    assert all(text in out for text in said) and not any(text in out for text in unsaid) and _no_control(out), out
 
 
 def test_an_account_that_signs_in_only_through_its_provider_is_shown_so_and_its_reset_is_refused_in_words(

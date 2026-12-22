@@ -57,7 +57,7 @@ def _auditor(w, user):
 # Every action on one account, with what it needs beside the account, and a word its answer holds when it is done.
 ACTIONS_ON_ONE = [("lookup", []), ("limits", []), ("reset-password", []), ("reset-second-factor", []), ("unlock", []),
                   ("release-key-hold", []), ("clear-passkey-requirement", []), ("restore-passkey-requirement", []),
-                  ("suspend", []), ("reactivate", []), ("set-limits", ["--vaults", "2"]),
+                  ("restore-sftp", []), ("suspend", []), ("reactivate", []), ("set-limits", ["--vaults", "2"]),
                   ("set-entitlements", ["--public-links", "off"]), ("delete-person", ["--with-data"])]
 
 

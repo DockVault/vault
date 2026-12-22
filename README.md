@@ -607,6 +607,16 @@ The requirement applies again when the account adds a passkey or its role change
 account, the tool shows it, and when its requirement was lifted if it is. It refuses an account whose
 role is not required to hold a passkey, or one whose requirement is already lifted.
 
+What an administrator turned off of a person's SFTP (its access, or signing in there with the password), the person
+cannot turn on. Another administrator can, on the Users page. Where there is none, `restore-sftp` turns it on:
+
+```bash
+python dockvault.py accounts --action restore-sftp --username alice --confirm-username alice
+```
+
+What the person turned off themselves it leaves as it is. A password stays refused over SFTP for an account that signs
+in only through its organisation's provider, which has none.
+
 Compliance access (the Compliance page: cases, legal holds and the auditor right; see the
 [hardening guide](docs/guides/hardening.md) and the [DPIA template](docs/guides/dpia-compliance-access.md)) has a
 host side too: an auditor right is granted by two people, and a case is approved by a second one. When no administrator is independent enough to be that second person, `python dockvault.py

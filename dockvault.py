@@ -12,7 +12,7 @@ Run with NO arguments for the interactive menu:
   Update           upgrade / downgrade the running image
   Logs             enable + pull the authenticated log endpoint
   Accounts         reset a user's password or second factor, approve a change held for approval,
-                   lift or put back a passkey requirement
+                   lift or put back a passkey requirement, turn on SFTP that an administrator turned off
   Administration   on a deployment that serves it on demand: start it for a set time, stop it, its
                    status, a temporary administrator for a run (made, listed, removed); where it may
                    be reached from, and clearing the narrowing set in Settings
@@ -61,7 +61,7 @@ MENU = [
     ("update",  "Update - upgrade / downgrade the running image"),
     ("logs",    "Logs - enable + pull the authenticated log endpoint"),
     ("accounts", "Accounts - reset a user's password or second factor, unlock, approve a held change, "
-                 "release a held encryption key, lift a passkey requirement"),
+                 "release a held encryption key, lift a passkey requirement, turn SFTP back on"),
     ("admin", "Administration - on demand: start it for a set time, stop it, its status, a temporary "
               "administrator for a run; where it may be reached from"),
     ("cases", "Cases - compliance access: approve an auditor right or a case when no administrator can"),
@@ -7436,6 +7436,7 @@ ACCOUNT_ACTIONS = (
     ("unlock", "Unlock an account: its automatic locks and an administrator's lock"),
     ("release-key-hold", "Let a user open their encryption key without the emailed code (after an "
                          "administrator's change)"),
+    ("restore-sftp", "Turn on an account's SFTP access or SFTP password sign-in that an administrator turned off"),
 )
 
 
@@ -14301,7 +14302,7 @@ class DockVault:
             return
 
         if action not in ("reset-password", "reset-second-factor", "unlock", "release-key-hold",
-                          "clear-passkey-requirement", "restore-passkey-requirement"):
+                          "clear-passkey-requirement", "restore-passkey-requirement", "restore-sftp"):
             self._fail("unknown action: %s" % action)
         username = (getattr(args, "username", None) if args else None) or (
             ask("Username", pal) if interactive else None)
@@ -14333,6 +14334,18 @@ class DockVault:
                                 "told, and it is recorded as the host operator's." % username, "green"))
             else:
                 print(pal.paint("  %s's encryption key is not held: nothing to release." % username, "yellow"))
+            return
+        if action == "restore-sftp":
+            names = {"sftp_enabled": "SFTP access", "sftp_password_auth": "SFTP password sign-in"}
+            turned_on = [names[s] for s in answer.get("turned_on") or () if s in names]
+            if turned_on:
+                print(pal.paint("  Turned on for %s: %s. They were told, and it is recorded as the host operator's."
+                                % (username, " and ".join(turned_on)), "green"))
+            elif not answer.get("left_off"):
+                print(pal.paint("  No administrator turned off SFTP for %s: nothing to turn on. What they turned off "
+                                "themselves they turn on under Your account." % username, "yellow"))
+            if answer.get("left_off"):
+                print(pal.paint("  " + server_text(answer["left_off"]), "yellow"))
             return
         if action == "reset-second-factor":
             how = ("at their next sign-in through their organisation's provider" if answer.get("sso_only")
@@ -15414,7 +15427,7 @@ def build_parser():
     ac.add_argument("--action", dest="account_action", choices=[k for k, _ in ACCOUNT_ACTIONS],
                     help="reset-password | reset-second-factor | clear-passkey-requirement | "
                          "restore-passkey-requirement | approve | list | user-managers | regranted-defaults | "
-                         "unlock | release-key-hold")
+                         "unlock | release-key-hold | restore-sftp")
     ac.add_argument("--username", dest="username", help="the account to act on")
     ac.add_argument("--confirm-username", dest="confirm_username",
                     help="the account's username typed again; nothing changes unless it matches")

@@ -603,6 +603,53 @@ def set_active(db, api, user, active: bool, *, not_a_manager: bool = False) -> b
     return True
 
 
+# --------------------------------------------------------------------------- SFTP, turned off by an administrator
+
+MADE_WITHOUT_SFTP = ("{name} is a temporary administrator, which is made without SFTP access. People sign in there "
+                     "with an account of their own." + NOTHING_CHANGED)
+
+
+def restore_sftp(db, api, user) -> dict:
+    """``restore-sftp``: turn on again what an administrator turned off of the account's SFTP, its access or signing in
+    there with the password (app/core/sftp_switches.py), for a person with nobody left to ask, the only administrator
+    among them. What the person turned off is left as it is, theirs to turn on. An account that signs in only through
+    its provider has no password to sign in with, so that switch stays off and ``left_off`` says why. Judged and
+    written in the account's turn, with one ``user_updated`` record as the server's operator's, and the person is told.
+    ``turned_on``: the switches, by their column; none writes and tells nothing."""
+    from datetime import datetime, timezone
+    from app.core import account_targets, sftp_switches, sso_only
+    from app.services.audit_logger import AuditLogger
+    if user.admin_run_id is not None:
+        raise Refused(MADE_WITHOUT_SFTP.format(name=user.username))
+    api._sessions_turn(db, user.id)
+    sftp_switches.read_again(db, user)
+    held = [switch for switch in sftp_switches.HELD if sftp_switches.is_held(user, switch)]
+    left_off = None
+    if user.sso_only and sftp_switches.PASSWORD in held:
+        held.remove(sftp_switches.PASSWORD)
+        left_off = ("SFTP password sign-in stays off: the account signs in only through its organisation's provider "
+                    f"and has no password. Use an SSH key, or {sso_only.password_remedy(db, user)} first.")
+    if held:
+        changes = {}
+        for switch in held:
+            sftp_switches.turn(user, switch, True, by_themselves=False)
+            changes[switch] = {"old": False, "new": True}
+            changes[sftp_switches.HELD[switch]] = {"old": True, "new": False}
+        user.updated_at = datetime.now(timezone.utc)
+        db.add(AuditLogger(db).build_row(
+            action="user_updated", status="success", user=HOST, resource_type="user", resource_id=str(user.id),
+            details={"updated_username": user.username, "changes": changes, "by": BY}))
+    db.commit()
+    if held:
+        what = sftp_switches.called(held)
+        api._notify_account_change(
+            db, user, ntype="account_changed",
+            title=f"{what} {'was' if len(held) == 1 else 'were'} turned on for your account",
+            change=f"The server's operator turned on {what}, which an administrator had turned off.",
+            by=api._actor_text(HOST_OPERATOR), target=account_targets.SFTP)
+    return {"account": user.username, "turned_on": held, "left_off": left_off}
+
+
 # --------------------------------------------------------------------------- a person's limits
 
 NO_LIMIT_NAMED = ("Name what to set: --storage-gb N|default, --vaults N|default or --file-size-mb N|default."

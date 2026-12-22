@@ -387,8 +387,9 @@
         const them = off.length > 1 ? 'them' : 'it';
         note.textContent = off.length ? `An administrator turned off ${off.join(' and ')} for your account. `
             + `Ask them to turn ${them} on.` + ((currentUser.held_role || currentUser.role) === 'admin'
-            ? ' If you are the only administrator, make another account an administrator, sign in with it and turn '
-            + `${them} on there.` : '') : '';
+            ? ` If you are the only administrator, the person who runs the server can turn ${them} on `
+            + '(python dockvault.py accounts), or you can as another account that you make an administrator.'
+            : '') : '';
         sftpSays('');
     }
 

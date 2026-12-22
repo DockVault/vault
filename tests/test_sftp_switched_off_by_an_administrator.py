@@ -106,8 +106,8 @@ def test_an_administrator_with_nobody_left_to_ask_is_told_the_way_out(team, own_
     w, boss = team.w, team.managers["administrator"]
     asked = dict.fromkeys(list(SWITCHES)[:1 + both], True)
     them = "them" if both else "it"
-    way_out = (f" If you are the only administrator, make another account an administrator, sign in with it and turn "
-               f"{them} on there.")
+    way_out = (f" If you are the only administrator, the person who runs the server can turn {them} on (python "
+               "dockvault.py accounts), or you can as another account that you make an administrator.")
     for uid, told in ((boss, True), (team.temporary, False), (_person(w, "ann"), False)):
         for switch in asked:
             _set(w, uid, **{switch: False, SWITCHES[switch][0]: True})

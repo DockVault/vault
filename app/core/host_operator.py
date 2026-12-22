@@ -18,6 +18,7 @@ network::
     python -m app.core.host_operator release-key-hold --username alice --confirm-username alice
     python -m app.core.host_operator clear-passkey-requirement --username alice --confirm-username alice
     python -m app.core.host_operator restore-passkey-requirement --username alice --confirm-username alice
+    python -m app.core.host_operator restore-sftp --username alice --confirm-username alice
     python -m app.core.host_operator passkey-addresses
     python -m app.core.host_operator admin-access
     python -m app.core.host_operator clear-admin-access --confirm clear-admin-access
@@ -74,6 +75,12 @@ switches, read without an account or a password and without changing anything (s
 that cannot make one). It applies again when the account adds a passkey or its role changes, or when
 ``restore-passkey-requirement`` puts it back (app/core/webauthn_settings.py). ``passkey-addresses`` is for
 dockvault.py: where the passkeys in use were made, read without changing anything (see passkey_addresses).
+
+``restore-sftp`` turns on again what an administrator turned off of an account's SFTP: its access, or signing in there
+with the password. The person cannot, and the only administrator has nobody to ask. ``turned_on`` names the switches
+(``sftp_enabled``, ``sftp_password_auth``; none when no administrator had turned one off: what the person turned off is
+theirs to turn on), and ``left_off`` says why the password's stays off for an account that has none, else null
+(app/core/host_accounts.py).
 
 ``admin-surface start --minutes N``, ``admin-surface stop`` and ``admin-surface status`` run the administration on
 demand, where the deployment serves it so (ADMIN_SURFACE=on_demand): ``start`` asks the vault's launcher to run it on
@@ -255,15 +262,15 @@ import uuid
 
 ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve", "user-managers",
            "regranted-defaults", "unlock", "zk-status", "downgrade-blockers", "release-key-hold",
-           "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
+           "clear-passkey-requirement", "restore-passkey-requirement", "restore-sftp", "passkey-addresses",
            "admin-access", "clear-admin-access", "admin-surface", "admin-account", "status",
            "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits",
            "set-entitlements", "mail-server", "password-reset", "settings", "crypto-inventory")
 
 # The actions on one account, which name it by its username or by its id (--account-id).
 ACCOUNT_ACTIONS = ("lookup", "limits", "reset-password", "reset-second-factor", "unlock", "release-key-hold",
-                   "clear-passkey-requirement", "restore-passkey-requirement", "suspend", "reactivate",
-                   "delete-person", "set-limits", "set-entitlements")
+                   "clear-passkey-requirement", "restore-passkey-requirement", "restore-sftp", "suspend",
+                   "reactivate", "delete-person", "set-limits", "set-entitlements")
 
 # The options that go with some actions only: (the option, its argparse name, the actions).
 SOME_ACTIONS_OPTIONS = (("--email", "email", ("invite", "revoke-invite")), ("--ttl-hours", "ttl_hours", ("invite",)),
@@ -317,7 +324,7 @@ BEFORE_THE_APP = ("admin-surface", "status", "crypto-inventory")
 # first, and answers when it cannot). An action with a second word is one action: its words that only read
 # (READING_WORDS) answer whenever they can, and the others wait.
 WRITING_ACTIONS = ("reset-password", "reset-second-factor", "approve", "unlock", "release-key-hold",
-                   "clear-passkey-requirement", "restore-passkey-requirement", "clear-admin-access",
+                   "clear-passkey-requirement", "restore-passkey-requirement", "restore-sftp", "clear-admin-access",
                    "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits",
                    "set-entitlements", "admin-account", "mail-server", "password-reset", "settings")
 READING_WORDS = (("admin-account", "list"), ("mail-server", "show"), ("password-reset", "status"), ("settings", "show"))
@@ -1401,6 +1408,13 @@ def _run(args, api) -> int:
                 return _answer({"ok": True, **host_accounts.set_entitlements(
                     db, user, zero_knowledge=args.zero_knowledge, public_links=args.public_links,
                     not_a_manager=args.not_a_manager)})
+            except host_accounts.Refused as refused:
+                return _answer(refused.answer, 2)
+
+        if args.action == "restore-sftp":
+            from app.core import host_accounts
+            try:
+                return _answer({"ok": True, **host_accounts.restore_sftp(db, api, user)})
             except host_accounts.Refused as refused:
                 return _answer(refused.answer, 2)
 

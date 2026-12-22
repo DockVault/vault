@@ -125,6 +125,31 @@ def test_nothing_changes_unless_the_username_is_typed_again(admin, temp_user):
     assert psql(f"SELECT count(*) FROM credential_changes WHERE target_user_id='{uid}'") == "0"
 
 
+def test_the_host_turns_on_the_sftp_an_administrator_turned_off(admin, temp_user):
+    """The person's own save is refused and names this command; after it they sign in over SFTP again, read who did it,
+    and the switches are theirs."""
+    from test_sftp_roundtrip import sftp_session
+    uid, name, password = temp_user["id"], temp_user["_username"], temp_user["_password"]
+    mine = signed_in(temp_user)
+    assert admin.patch(f"/users/{uid}", json={"sftp_enabled": False, "sftp_password_auth": False}).status_code == 200
+    assert mine.patch("/users/me", json={"sftp_enabled": True}).status_code == 403
+    with pytest.raises(Exception, match="Authentication"):
+        with sftp_session(name, password):
+            pass
+    answer = tool("restore-sftp", "--username", name, "--confirm-username", name)
+    assert answer == {"ok": True, "account": name, "turned_on": ["sftp_enabled", "sftp_password_auth"],
+                      "left_off": None}
+    with sftp_session(name, password) as sftp:
+        sftp.listdir("/")
+    row = _audit(admin, "user_updated", uid)[0]
+    assert row["username"] == HOST and row["details"]["changes"]["sftp_enabled"] == {"old": False, "new": True}
+    assert psql(f"SELECT target FROM notifications WHERE user_id='{uid}' AND title LIKE 'SFTP access and SFTP "
+                "password sign-in were turned on%'") == "#profile/sftp"
+    for on in (False, True):
+        assert mine.patch("/users/me", json={"sftp_enabled": on}).status_code == 200
+    assert tool("restore-sftp", "--username", name, "--confirm-username", name)["turned_on"] == []
+
+
 def test_a_reset_for_an_account_that_signs_in_only_through_its_provider_is_refused_in_words(admin, temp_user):
     """Such an account holds no password: a reset link made for it would be refused when it is used. The tool
     says so before anything is written, and shows that the account is provider-only where it is looked up."""

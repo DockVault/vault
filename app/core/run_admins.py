@@ -153,7 +153,8 @@ NO_SESSIONS = (f"A temporary administrator cannot end the sessions of {MANAGERS}
 NO_SIGN_INS = (f"A temporary administrator cannot end the sign-ins of {MANAGERS}. An administrator with an account "
                "of its own can.")
 NO_SFTP_ACCESS = (f"A temporary administrator cannot change the SFTP access of {MANAGERS}. The person can, under "
-                  "Your account, or an administrator with an account of its own.")
+                  "Your account, or an administrator with an account of its own. What an administrator turned off, "
+                  "the server's operator can turn on again on the host (restore-sftp).")
 NO_SSH_KEY_REMOVAL = (f"A temporary administrator cannot remove an SSH key of {MANAGERS}. The person can, under Your "
                       "account, or an administrator with an account of its own.")
 NO_SSH_KEY = "A temporary administrator cannot add an SSH key. The person can, under Your account."

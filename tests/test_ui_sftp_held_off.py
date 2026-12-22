@@ -64,8 +64,8 @@ def test_an_administrator_reads_what_to_do_with_nobody_left_to_ask(page: Page, a
         page.evaluate("() => openUserSettingsModal('sftp')")
         expect(page.locator(SAID)).to_have_text(
             "An administrator turned off SFTP access and SFTP password sign-in for your account. Ask them to turn them "
-            "on. If you are the only administrator, make another account an administrator, sign in with it and turn "
-            "them on there.", timeout=10000)
+            "on. If you are the only administrator, the person who runs the server can turn them on (python "
+            "dockvault.py accounts), or you can as another account that you make an administrator.", timeout=10000)
         for box in (ACCESS, PASSWORD):
             expect(page.locator(box)).to_be_disabled()
         page.locator(SAID).scroll_into_view_if_needed()
