@@ -70,7 +70,7 @@ SSO_JS = ROOT / "static" / "js" / "sso.js"
 _SHIPPED = ("_el", "_showReasonNote", "_showLoginError", "_signInOriginElsewhere", "_addressFixable", "_noteSignInOrigin",
             "_ssoReturnTo", "_signInHold", "_signInHoldEnd", "_ssoSignInCameBack", "_ssoProviderLabel",
             "_initSsoSignIn", "_ssoStartHandOut", "_takeSsoFinishing", "_ssoReloadedNote", "_ssoOnSignInScreen",
-            "_ssoSignInBackToASignedInPage", "_ssoResume")
+            "_ssoSignInBackToASignedInPage", "_ssoResume", "_signInFetch")
 _STATE = ("_hashForSignIn", "_passwordStage", "_replacing", "_pageGoing")
 _CONSTANTS = ("SSO_BACK_SIGNED_OUT", "SSO_BACK_NOT_CHECKED", "_SSO_BACK_OF_A_SESSION", "SSO_FINISHING_KEY",
               "SSO_BUTTONS_IN_VIEW")
@@ -116,6 +116,10 @@ global.history = { replaceState: () => { global.location.hash = ''; } };
 var API_BASE = '/api';
 var authToken = null;
 var currentUser = null;
+// What a sign-in waits for (_signInFetch): here no sign-out is on its way.
+const SIGN_IN_WAIT_MS = 3000;
+const _signOutCalls = new Set();
+let _signInsSending = 0;
 const sent = [];
 let answers = {};                     // 'METHOD url' -> {status, json}: what the server answers
 global.fetch = async (url, options) => {
@@ -460,7 +464,7 @@ def test_an_invitation_accepted_through_a_provider_where_the_stored_session_was_
     sign-in this tab started is finished there with this tab's proof, as on the sign-in screen, so the invited account
     is made. A refusal the provider's answer brought back is said in the server's words."""
     got = _node(_START_HERE.replace("INVITED", "true") + r"""
-answers['POST /api/auth/finish'] = { status: 200, json: { access_token: 'new-token' } };
+answers['POST /api/auth/finish'] = { status: 200, json: { session: 'new-token' } };
 // The stored session was refused at the load: its sign-out leaves the sign-in screen up, and no session.
 authToken = null; currentUser = null;
 await _ssoResume(arrive('#sso=code-1'));
@@ -608,7 +612,7 @@ out({ flow, startBody: start.body, during: during.filter((d) => d.url === '/api/
 ])
 def test_what_follows_a_providers_answer_ends_the_hold_or_keeps_it_while_the_page_goes(then, kept):
     got = _held(_STARTED + r"""
-answers['POST /api/auth/finish'] = { status: 200, json: { access_token: 'new-token' } };
+answers['POST /api/auth/finish'] = { status: 200, json: { session: 'new-token' } };
 _passkeySignInAnswer = async () => {
     if (THEN === 'app') authToken = 'new-token';
     if (THEN === 'new page') { authToken = null; _replacing = true; }

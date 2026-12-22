@@ -235,7 +235,7 @@ def test_the_later_choice_stays_on_the_account_when_the_first_save_is_answered_l
     _until(page, lambda: len(answered) >= 2, "both choices were not saved")
 
     saved = page.evaluate("""async () => (await fetch(`${API_BASE}/users/me/preferences`,
-        { headers: { 'Authorization': `Bearer ${authToken}` } })).json()""")
+        { headers: authHeaders(authToken) })).json()""")
     assert (saved.get("vault_sort"), saved.get("vault_sort_dir")) == ("created", "desc"), \
         f"the account kept the first choice: {saved}"
     assert held["sent_meanwhile"] == 0, "a later save went out while the first was still on its way"

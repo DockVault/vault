@@ -508,7 +508,7 @@ def test_a_providers_answer_goes_from_the_hold_to_the_app_without_the_password_f
     _watch(page, skin, DESKTOP)
     page.add_init_script(_FLOW_KEPT)
     _stand_in_session_holds(page, "stand.in.token")
-    page.route("**/auth/finish", lambda route: route.fulfill(status=200, json={"access_token": "stand.in.token"}))
+    page.route("**/auth/finish", lambda route: route.fulfill(status=200, json={"session": "stand.in.token"}))
     page.route("**/users/me", lambda route: route.fulfill(status=200, json={
         "id": "u-1", "username": "alice", "role": "user", "is_active": True}))
     page.goto("/#sso=code-1")

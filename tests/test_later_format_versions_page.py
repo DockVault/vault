@@ -162,6 +162,7 @@ def _later_file(length: int) -> str:
 def downloads() -> dict:
     js = APP_JS.read_text(encoding="utf-8")
     functions = "\n".join(_fn(js, head) for head in (
+        "function authHeaders(token) {",
         "async function _downloadFile(fileId, fileName) {",
         "async function zkTryStreamedDownload(",
         "async function zkMaybeDecryptResponse(",

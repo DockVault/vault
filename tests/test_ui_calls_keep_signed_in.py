@@ -5,7 +5,7 @@ The session's end is brought to a minute and a half second away on the page (Ses
 point comes at once; the renewal itself is the server's own.
 
   * in a two-person call answered and connected: no dialog and no word, the session renewed (the old token refused,
-    the new one stored), and the call carries on: the vault takes its end, sent with the new token; once the call is
+    the new one in its cookie), and the call carries on: the vault takes its end, sent for the new one; once the call is
     over the dialog opens again as before;
   * a call that only rings, on either side: the dialog opens;
   * in a group call the tab has its place in, with someone else connected to it: renewed the same way, and the tab's
@@ -23,10 +23,10 @@ import re
 import time
 
 import pytest
-import requests
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
+from _sign_out_helpers import tab_session
 from _ui_hand_over import expect_reason, mark_old, still_old, tour_check_answered, wait_replaced
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
@@ -62,10 +62,6 @@ def _renewed(page: Page, old: str) -> str:
     return _stored(page)
 
 
-def _me(token: str) -> int:
-    return requests.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {token}"}, timeout=15).status_code
-
-
 def _errors(errors: list) -> list:
     # A request of the old session already on its way when the renewal ended that session is refused (a 401 the
     # browser writes to the console); the page then carries on with the new token (refusedSession).
@@ -92,24 +88,24 @@ def _call(media_browser, pair):
 
 def test_a_call_going_keeps_its_person_signed_in_with_no_dialog_and_carries_on(media_browser, pair):
     a, b, errors = _call(media_browser, pair)
-    old = _stored(a)
+    old = tab_session(a)                 # the session as the browser holds it now: its cookie too
     a.evaluate(WATCH)
     a.evaluate(WARN)
-    new = _renewed(a, old)
-    assert new and new != old
+    assert _renewed(a, old.marker)
     # No dialog and no word, past the warning point.
     a.wait_for_timeout(1500)
     assert a.evaluate("() => [window.__warned, window.__extends]") == [0, 1]
     expect(a.locator("#session-expiry-modal.active")).to_have_count(0)
     expect(a.locator("#toast-container")).not_to_contain_text("You stay signed in")
-    assert _me(old) == 401 and _me(new) == 200
+    new = tab_session(a)
+    assert old.answer() == 401 and new.answer() == 200
     # The call carries on, and its end, sent with the new token, reaches bob.
     a.wait_for_timeout(2000)
     assert a.evaluate("() => window.Calls.connected() && window.Calls._state.call.pc.connectionState") == "connected"
     assert b.evaluate("() => window.Calls._state.call.pc.connectionState") == "connected"
     with a.expect_response(lambda r: r.url.endswith("/end") and "/chat/calls/" in r.url, timeout=10000) as ended:
         a.locator(".call-stage").get_by_role("button", name="Leave").click()
-    assert ended.value.status == 200 and ended.value.request.headers["authorization"] == f"Bearer {new}"
+    assert ended.value.status == 200 and ended.value.request.headers.get("x-dv-session") == new.sid
     expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
     a.wait_for_function("() => !window.Calls.inCall()")
     # Out of the call the warning opens as before.
@@ -140,13 +136,13 @@ def test_a_call_that_only_rings_opens_the_warning_on_both_sides(media_browser, p
 
 def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_browser, pair):
     a, b, errors = _call(media_browser, pair)
-    old = _stored(a)
+    old = tab_session(a)
     # A second tab of ada's, on the same session, out of the call.
     a2 = a.context.new_page()
     with tour_check_answered(a2):
         a2.goto("/")
         expect(a2.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    assert _stored(a2) == old
+    assert _stored(a2) == old.marker
     # The vault refuses the renewal: the sign-in has gone on as long as it allows (a limit a test cannot reach).
     a.route(f"**{EXTEND}", lambda route: route.fulfill(
         status=403, content_type="application/json", body='{"detail": "' + LIMIT + '"}'))
@@ -181,7 +177,7 @@ def test_a_refusal_in_a_call_lets_the_call_carry_on_to_the_sessions_end(media_br
     expect(a2.locator("#session-call-notice")).to_be_hidden()
     assert still_old(a2)
     expect(a.locator("#session-expiry-modal.active")).to_have_count(0)
-    assert still_old(a) and _stored(a) == old and _me(old) == 200
+    assert still_old(a) and _stored(a) == old.marker and old.answer() == 200
     assert a.evaluate("() => window.Calls.connected() && window.Calls._state.call.pc.connectionState") == "connected"
     assert b.evaluate("() => window.Calls._state.call.pc.connectionState") == "connected"
     # The session runs to its own end. From that moment the vault refuses every request of the session, the call's
@@ -253,17 +249,18 @@ def test_a_group_call_keeps_its_tab_signed_in_while_someone_else_is_connected(me
     card.get_by_role("button", name="Join", exact=True).click()
     a.wait_for_function("() => window.GroupCalls.connected()", timeout=30000)
     call_id = a.evaluate("() => window.GroupCalls._state.call.id")
-    old = _stored(a)
+    old = tab_session(a)
     a.evaluate(WATCH)
     a.evaluate(WARN)
-    new = _renewed(a, old)
+    assert _renewed(a, old.marker)
     a.wait_for_timeout(1500)
     assert a.evaluate("() => [window.__warned, window.__extends]") == [0, 1]
     expect(a.locator("#session-expiry-modal.active")).to_have_count(0)
-    assert _me(old) == 401 and _me(new) == 200
+    new = tab_session(a)
+    assert old.answer() == 401 and new.answer() == 200
     # The tab's next word that it is still in the call is taken with the new token, and the call goes on.
     with a.expect_response(lambda r: r.url.endswith(f"/chat/group-calls/{call_id}/alive")
-                           and r.request.headers.get("authorization") == f"Bearer {new}", timeout=20000) as word:
+                           and r.request.headers.get("x-dv-session") == new.sid, timeout=20000) as word:
         pass
     assert word.value.status == 200, word.value.status
     assert a.evaluate("() => window.GroupCalls.connected() && window.GroupCalls._state.call.id") == call_id

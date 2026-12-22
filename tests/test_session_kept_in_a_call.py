@@ -52,7 +52,7 @@ const atWarning = async () => {
 };
 const shown = () => elementFor('session-expiry-modal').classList.contains('active');
 const extends_ = () => sent.filter((s) => s.url.endsWith('/auth/session/extend')).length;
-const ok = () => Promise.resolve(answer(200, { access_token: renewed, token_type: 'bearer' }));
+const ok = () => Promise.resolve(answer(200, { session: renewed }));
 """
 
 
@@ -401,7 +401,7 @@ def test_a_tab_opened_after_a_refusal_offers_no_stay(kept, in_call, offered):
 const LIMIT = {LIMIT!r};
 store.set('authRenewalRefused', JSON.stringify({kept}));
 window.Calls = spy('Calls', calls({'true' if in_call else 'false'}, {'true' if in_call else 'false'}));
-route = () => Promise.resolve(answer(200, {{ access_token: renewed, token_type: 'bearer' }}));
+route = () => Promise.resolve(answer(200, {{ session: renewed }}));
 await atWarning();
 const atWarningPoint = {{ shown: shown(), extends: extends_(), notice: !elementFor('session-call-notice').hidden,
                           text: elementFor('session-call-notice-text').textContent }};
