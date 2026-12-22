@@ -39,6 +39,11 @@ class RateLimitRule:
     window: int
 
 
+# People's profile photos, for each account, in a bucket of their own: a page asks for one for each person it shows, and
+# however many those are, they never use up what the page reads on a timer. Over it, a page keeps the initials.
+PHOTO_RULE = RateLimitRule(limit=600, window=60)
+
+
 # GET endpoints the UI POLLS on a timer (or fetches in bursts) — security events, notifications,
 # audit, and the Activity page's list and summary, which it re-reads as events arrive. They get their
 # own lenient bucket so normal polling + browsing never trips the shared "default" bucket. Matched
@@ -77,9 +82,10 @@ def classify_api_rate_limit(method: str, path: str) -> str:
     high-limit `upload_chunk` bucket (one upload is dozens–thousands of requests, so they must NOT
     share the small operation-level `upload` bucket used for init/complete — that throttled large
     files mid-transfer). Download covers the file-content GET. Poll covers the timer-polled read
-    endpoints and people's photos. Call covers a call's signalling and keep-alive (CALL_POST_ACTIONS),
-    counted so only for a signed-in request (RateLimitMiddleware.dispatch). Everything else is default;
-    method checks prevent lookalike paths changing class.
+    endpoints. Photo covers the picture of a person (PHOTO_RULE, a fixed budget). Call covers a
+    call's signalling and keep-alive (CALL_POST_ACTIONS), counted so only for a signed-in request
+    (RateLimitMiddleware.dispatch). Everything else is default; method checks prevent lookalike
+    paths changing class.
     """
     method = (method or "").upper()
     path = (path or "/").rstrip("/") or "/"
@@ -114,7 +120,7 @@ def classify_api_rate_limit(method: str, path: str) -> str:
     if method == "GET" and path in POLL_GET_PATHS:
         return "poll"
     if method == "GET" and len(parts) == 4 and parts[0] == "people" and parts[2] == "photo":
-        return "poll"   # a person's photo: each page load asks once for each person it shows (mostly a 304)
+        return "photo"
     if (method == "POST" and len(parts) == 4 and parts[0] == "chat" and parts[1] in CALL_POST_KINDS
             and parts[2] and parts[3] in CALL_POST_ACTIONS):
         return "call"
@@ -964,9 +970,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # its token names (_get_client_identifier).
         sign_out = category == "auth" and is_sign_out_request(request.method, path)
         identifier = self._get_client_identifier(request, sign_out=sign_out)
-        # The call class's larger budget is an account's: a request no valid token names (counted by address) is
-        # counted in the default class, so it never gets more than any other request without one.
-        if category == "call" and not identifier.startswith("user:"):
+        # The larger budgets of a call and of photos are an account's: a request no valid token names (counted by
+        # address) is counted in the default class, so it never gets more than any other request without one.
+        if category in ("call", "photo") and not identifier.startswith("user:"):
             category = "default"
         policy = self._static_policy
         if self.policy_provider is not None:
@@ -976,7 +982,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     policy = candidate
             except Exception:  # noqa: BLE001 - retain deployment defaults on provider failure
                 logger.warning("Could not resolve the live API rate-limit policy; using deployment defaults")
-        rule = policy.get(category, self._static_policy["default"])
+        rule = PHOTO_RULE if category == "photo" else policy.get(category, self._static_policy["default"])
         bucket = SIGN_OUT_BUCKET if sign_out else category
 
         # Class prefixes isolate budgets: traffic in one class cannot consume another.

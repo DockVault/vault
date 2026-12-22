@@ -358,6 +358,16 @@ by default), and the server then contacts no push service. With it off, the upda
 sign-in provider configured, a vault makes no outbound request. The hosts, and what a send refuses, are in the
 [README](../README.md); the cryptography is under the post-quantum section above.
 
+## Profile photos: the address is the permission
+
+A signed-in account is given a person's photo by its address, which holds 128 random bits and is new with every photo.
+The server hands that address out only beside the person's name, in the same row, so whoever is not shown the name is
+not given the address. The route itself asks for a signed-in account that is not a temporary credential, photos turned
+on, and an address that is the photo's current one; it does not check again whether this account is shown that name. So
+an account that had the address before it lost sight of the person can still open that photo, until the person changes or
+removes it. A wrong address is answered like the address of a person who has no photo. The browser keeps a photo for up
+to a day without asking.
+
 ## Credentials and repository history
 
 **Any credential value that appears anywhere in this repository's git history is a

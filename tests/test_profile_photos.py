@@ -291,7 +291,7 @@ def test_the_picture_answers_only_to_its_own_version(town, switch):
     assert len(answers) == 1 and answers.pop()[0] == 404
 
 
-def test_the_pictures_answer_can_be_nothing_but_a_picture_and_a_browser_asks_before_it_uses_a_kept_one(town, switch):
+def test_the_pictures_answer_can_be_nothing_but_a_picture_and_a_browser_keeps_it_for_a_day(town, switch):
     w = town
     version = _photo(w, w.ada)
     with _as(w, w.bob):
@@ -301,7 +301,7 @@ def test_the_pictures_answer_can_be_nothing_but_a_picture_and_a_browser_asks_bef
         assert headers["x-content-type-options"] == "nosniff"
         assert headers["content-security-policy"] == "default-src 'none'; frame-ancestors 'none'; sandbox"
         assert headers["cross-origin-resource-policy"] == "same-origin"
-        assert headers["cache-control"] == "private, no-cache" and headers["etag"] == f'"{version}"'
+        assert headers["cache-control"] == "private, max-age=86400" and headers["etag"] == f'"{version}"'
         assert "pragma" not in headers
         status, headers, _body = _send("GET", f"/people/{w.ada}/photo/{'0' * 32}")
         assert status == 404 and "no-store" in headers["cache-control"]
@@ -317,7 +317,7 @@ def test_a_kept_picture_is_confirmed_without_sending_it_again(town, switch, monk
         for tag in (kept, f"W/{kept}", f'"another", {kept}'):
             status, headers, body = _send("GET", path, kept=tag)
             assert (status, body) == (304, b""), tag
-            assert headers["cache-control"] == "private, no-cache" and headers["etag"] == kept
+            assert headers["cache-control"] == "private, max-age=86400" and headers["etag"] == kept
 
 
 @pytest.mark.parametrize("why", ["signed out", "a temporary credential", "photos turned off", "removed", "changed",

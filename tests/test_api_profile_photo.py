@@ -55,11 +55,12 @@ def test_a_photo_from_adding_it_to_an_administrators_removal(admin, people):
     got = bob_c.get(f"/people/{ada['id']}/photo/{version}")
     assert got.status_code == 200 and got.content.startswith(b"\x89PNG") and len(got.content) <= 100 * 1024
     assert got.headers["Content-Type"] == "image/png" and got.headers["X-Content-Type-Options"] == "nosniff"
-    assert got.headers["Cache-Control"] == "private, no-cache"
-    # What a browser kept is asked for with its ETag: 304 and no picture while the answer is still yes.
+    assert got.headers["Cache-Control"] == "private, max-age=86400"
+    # What a browser kept is asked for, after a day, with its ETag: 304 and no picture while the answer is still yes.
     kept = {"If-None-Match": got.headers["ETag"]}
     again = bob_c.get(f"/people/{ada['id']}/photo/{version}", headers=kept)
-    assert again.status_code == 304 and again.content == b"" and again.headers["Cache-Control"] == "private, no-cache"
+    assert again.status_code == 304 and again.content == b""
+    assert again.headers["Cache-Control"] == "private, max-age=86400"
     assert got.headers["Content-Security-Policy"] == "default-src 'none'; frame-ancestors 'none'; sandbox"
     assert bob_c.get(f"/people/{ada['id']}/photo/{'0' * 32}").status_code == 404
     signed_out = requests.get(f"{BASE_URL}/people/{ada['id']}/photo/{version}", headers=kept, timeout=15)

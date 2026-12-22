@@ -280,9 +280,9 @@ def test_who_sees_the_name_in_a_chat_sees_the_photo_and_a_sign_out_leaves_none(p
     expect(page.locator("img.person-photo")).to_have_count(0)
 
 
-def test_the_browser_asks_before_it_shows_a_kept_photo_and_is_refused_after_a_sign_out(page: Page, pair):
-    """What the browser itself does with the answer's headers: on the next load it asks with what it kept and is told
-    304, and signed out the same address is refused, although the picture is still on its disk."""
+def test_the_browser_keeps_a_photo_without_asking_and_when_it_asks_is_told_304_or_refused(page: Page, pair):
+    """What the browser itself does with the answer's headers: the next load asks nothing; made to ask, as it does
+    after a day, it is told 304, and signed out it is refused, although the picture is still on its disk."""
     ada, bob = pair
     version = send_photo(_client(ada), picture(200, 30, 30)).json()["photo"]
     path = f"/people/{ada['id']}/photo/{version}"
@@ -293,20 +293,24 @@ def test_the_browser_asks_before_it_shows_a_kept_photo_and_is_refused_after_a_si
     # The answer as it came over the network: to the page, a 304 is the kept picture with a 200.
     cdp.on("Network.responseReceivedExtraInfo", lambda e: urls.get(e["requestId"], "").endswith(path)
            and wire.append(e["statusCode"]))
-    ask = """async ([path, signedIn]) => {
+    ask = """async ([path, signedIn, cache]) => {
         const r = await fetch(`${API_BASE}${path}`,
-            signedIn ? { headers: { 'Authorization': `Bearer ${authToken}` } } : {});
+            Object.assign({ cache }, signedIn ? { headers: { 'Authorization': `Bearer ${authToken}` } } : {}));
         return [r.status, (await r.blob()).type];
     }"""
     _login(page, bob["_username"], bob["_password"])
-    assert page.evaluate(ask, [path, True]) == [200, "image/png"]
+    assert page.evaluate(ask, [path, True, "default"]) == [200, "image/png"]
     page.reload()
     page.wait_for_selector("#dashboard-screen.active", timeout=15000)
-    assert page.evaluate(ask, [path, True]) == [200, "image/png"]
+    assert page.evaluate(ask, [path, True, "default"]) == [200, "image/png"]
     page.wait_for_timeout(300)
-    assert wire == [200, 304]
+    assert wire == [200], "asked again within the day"
+    for _ in range(2):                                          # the 304 does not make the browser drop it
+        assert page.evaluate(ask, [path, True, "no-cache"]) == [200, "image/png"]
+    page.wait_for_timeout(300)
+    assert wire == [200, 304, 304]
     page.context.clear_cookies()
-    status, kind = page.evaluate(ask, [path, False])
+    status, kind = page.evaluate(ask, [path, False, "no-cache"])
     assert status in (401, 403) and kind != "image/png"
 
 

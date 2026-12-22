@@ -5,7 +5,7 @@
   it and writes the one that is kept). Recorded.
 - ``DELETE /account/photo``: remove the caller's own, also while photos are turned off. Recorded.
 - ``GET /people/{user_id}/photo/{version}``: the picture, to a signed-in person who was given that version beside the
-  person's name. The browser keeps it and asks before each use: 304 while the answer is still yes.
+  person's name. The browser keeps it for a day, then asks: 304 while the answer is still yes.
 - ``DELETE /users/{user_id}/photo``: an administrator removes one person's photo. Recorded.
 
 A temporary credential is refused all of them.
@@ -31,12 +31,13 @@ from app.core.response_hash_utils import check_if_none_match
 
 router = APIRouter(tags=["Profile photos"])
 
-# Private: no cache between the vault and the person may keep a photo. no-cache: the browser may, and asks the vault
-# each time before it uses what it kept. So after a sign-out, a photo's removal or the switch turned off, the answer
-# is a refusal and never the kept picture; while it is still yes, it is a 304 without the picture. The file itself
-# stays on the disk until the browser drops it.
+# Private: no cache between the vault and the person may keep a photo. The browser may, for a day without asking: a
+# question for each person at each page load made a page of a hundred people a second slower. After the day it asks,
+# and is told 304 without the picture, or refused. Its address changes with the photo, so a kept picture is never an
+# old one, and it is had only by its address. The browser keeps it after a sign-out, after the photo is removed and
+# after photos are turned off: the page then asks for that address no more.
 PICTURE_HEADERS = {
-    "Cache-Control": "private, no-cache",
+    "Cache-Control": "private, max-age=86400",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
     "Cross-Origin-Resource-Policy": "same-origin",
