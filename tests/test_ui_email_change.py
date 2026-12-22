@@ -2,12 +2,16 @@
 organization requires verification.
 
 The plaintext code only reaches the new mailbox, so the browser test proves the UI SWITCHES to the
-code-entry step (the confirm/apply itself is covered by the API tests). It drives the switch through
-the enumeration-safe path — a change to an already-in-use address returns the same 202 — so no real
-mail send is needed.
+code-entry step (the confirm/apply itself is covered by the API tests). The server tries its mail server
+before it answers, whatever the address, so the test has it send to the round's mail sink; without one, the page is
+given the answer the server gives once its mail server is reached (that answer is tested in
+test_email_change_answers.py).
 """
 import pytest
 from playwright.sync_api import Page, expect
+
+from _account_change_helpers import mail_sink
+from conftest import personal
 
 pytestmark = pytest.mark.ui
 
@@ -53,27 +57,28 @@ def test_direct_email_change_when_unrestricted(page: Page, admin, restore_settin
 
 
 def test_verification_required_switches_to_the_code_step(page: Page, admin, restore_settings):
-    # enable the policy (two PUTs: SMTP must be stored before the flag can be turned on)
-    admin.put("/settings", json={"smtp_server": "127.0.0.1", "from_email": "vault@example.com", "smtp_port": "1",
-                                 "smtp_password": ""})
-    admin.put("/settings", json={"email_change_requires_verification": True})
     in_use = admin.get("/users/me").json()["email"]            # the admin's address is definitely in use
-    u = admin.create_user(role="user")
-    try:
-        _login(page, u["_username"], u["_password"])
-        _open_account(page)
-        expect(page.locator("#us-email-code-row")).to_be_hidden()   # hidden until the flow starts
-        # Changing to an in-use address takes the same enumeration-safe path (202, no mail), so the UI
-        # reaches the code-entry step without needing a real send.
-        page.fill("#us-new-email", in_use)
-        page.fill("#us-email-cur-pw", u["_password"])
-        page.click("#us-email-form button[type=submit]")
-        expect(page.locator("#us-email-code-row")).to_be_visible(timeout=10000)  # switched to verification
-        expect(page.locator("#us-email-code")).to_be_visible()
-        # the email is NOT changed yet — it only applies after a valid code is confirmed
-        expect(page.locator("#us-email-display")).not_to_have_text(in_use)
-    finally:
-        admin.delete_user(u["id"])
+    with mail_sink(admin) as real:                             # the flag can be turned on only where mail works
+        on = admin.put("/settings", json={"email_change_requires_verification": True})
+        assert on.status_code == 200 or personal(), on.text    # a personal deployment has it on, and pins it
+        u = admin.create_user(role="user")
+        if not real:
+            page.route("**/users/me/request-email-change", lambda route: route.fulfill(
+                status=202, content_type="application/json", body='{"message": "sent"}'))
+        try:
+            _login(page, u["_username"], u["_password"])
+            _open_account(page)
+            expect(page.locator("#us-email-code-row")).to_be_hidden()   # hidden until the flow starts
+            # An address in use gets the same answer as a free one, and is sent nothing.
+            page.fill("#us-new-email", in_use)
+            page.fill("#us-email-cur-pw", u["_password"])
+            page.click("#us-email-form button[type=submit]")
+            expect(page.locator("#us-email-code-row")).to_be_visible(timeout=10000)  # switched to verification
+            expect(page.locator("#us-email-code")).to_be_visible()
+            # the email is NOT changed yet: it only applies after a valid code is confirmed
+            expect(page.locator("#us-email-display")).not_to_have_text(in_use)
+        finally:
+            admin.delete_user(u["id"])
 
 
 def test_no_console_errors_in_the_email_change_ui(page: Page, admin, restore_settings):
