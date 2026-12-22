@@ -392,6 +392,20 @@ def test_beside_another_one_a_hash_must_still_fit_and_what_is_to_come_is_counted
     run_coroutine(go())
 
 
+def test_a_small_one_needs_a_hash_beside_it_and_no_more(clock, monkeypatch):
+    """With as much as a large one leaves, somebody's two slow bodies kept every note out of a vault of 512 MiB.
+    Mutations: as much as beside a large one; less than a hash: caught."""
+    monkeypatch.setattr(fm, "WAIT_SECONDS", 0.0)
+    forms = fm.FormsInMemory(102 * MiB, free=lambda: 194 * MiB)
+
+    async def go():
+        forms._give(114 * MiB, "b", line=fm.SMALL_ONES)
+        (await forms.take(2 * MiB, "a", fm.TEXT)).let_go()        # 16 and 64: all of the 80 there are
+        with pytest.raises(fm.NoRoom):
+            await forms.take(2 * MiB + 1, "a", fm.TEXT)
+    run_coroutine(go())
+
+
 def test_memory_that_cannot_be_read_holds_nothing_back():
     forms = fm.FormsInMemory(None, free=lambda: pytest.fail("asked"))
 

@@ -12,7 +12,7 @@ So each of them takes a place here before its body is read. It counts as its bod
 
   * a **large** one (a body over SMALLEST_CAP): together they take at most what the vault has beyond itself at rest and
     its password hashes (``budget_for``), and a place is given only while that much is free now
-    (app/core/memory_limit.py, free_now) with one hash's worth to spare (BESIDE_ONE), so files that arrive do not cost
+    (app/core/memory_limit.py, free_now) with one hash's worth to spare (BESIDE_LARGE), so files that arrive do not cost
     somebody their sign-in. One that would be alone is let in at the end of its wait without a hash's worth, where
     SPARE_ALONE is left and no password is being checked: a vault that has grown for good would refuse everybody for
     ever;
@@ -91,9 +91,9 @@ TEXT = Kind(4 * MiB, 5)
 BESIDE_THE_BODY = FILE.most
 # A text up to this is not counted: every route takes that much.
 UNCOUNTED_TEXT = 1 * MiB
-# What stays free beside any other body: one hash, and 16 MiB for what asks nobody. With the hash alone, 4 files of
-# 20 MB and 25 people who signed in at once restarted a vault of 448 MiB that had grown to 344.
-BESIDE_ONE = hash_slots.PER_HASH_BYTES + 16 * MiB
+# What stays free beside a large body: one hash, and 16 MiB for what asks nobody. With the hash alone, 4 files of 20 MB
+# and 25 people who signed in at once restarted a vault of 448 MiB that had grown to 344.
+BESIDE_LARGE = hash_slots.PER_HASH_BYTES + 16 * MiB
 # What stays free beside a large body that is let in without a hash's worth: measured with the administration open,
 # one of 52 MiB ended the web server where 84 were free.
 SPARE_ALONE = 32 * MiB
@@ -305,7 +305,8 @@ class FormsInMemory:
             if large and self.budget is not None and sum(p.size for p in large) + size > self.budget:
                 return False
         left = self._left()
-        if left is None or size + BESIDE_ONE <= left:
+        beside = BESIDE_LARGE if line == LARGE_ONES else hash_slots.PER_HASH_BYTES
+        if left is None or size + beside <= left:
             return True
         if line == LARGE_ONES:
             return at_the_end and not self._large() and size + SPARE_ALONE <= left and not self._hashing()

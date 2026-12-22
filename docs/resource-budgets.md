@@ -608,9 +608,9 @@ only: four files of 60 MB sent at the same moment to a vault limited to 512 MiB,
 six times in a minute, and none was stored. Now each takes a place before its body is read:
 
 - Files over 8 MiB take together at most what the vault has beyond itself at rest, 28 MiB that it grows by as it
-  works, and its password hashes (Signing in, above), and one gets its place only while that much memory, and one
-  hash's more, is free at that moment. So in 512 MiB with the SFTP server one 60 MB file is received at a time, in 1
-  GiB two, in 4 GiB about forty.
+  works, and its password hashes (Signing in, above), and one gets its place only while that much memory, and 80 MiB
+  more (one hash, and 16 MiB for everything else), is free at that moment. So in 512 MiB with the SFTP server one 60
+  MB file is received at a time, in 1 GiB two, in 4 GiB about forty.
 - What a request takes beside its body is counted as it was measured, by its size and kind: for a file 2 MiB and two
   and a half times its body, at most 16 MiB; for an email image, which goes into the database in one piece, 2 MiB and
   ten times its body; for a long text, which is parsed whole, 4 MiB and five times.
@@ -628,9 +628,9 @@ six times in a minute, and none was stored. Now each takes a place before its bo
   answered `413` with the size that would fit, or `503` while a password is being checked, or if it would have fitted
   a moment before.
 - A large one that would be alone is let in at the end of its wait without the hash's share, if 32 MiB stay free
-  beside it. It does not where the vault holds more than usual, for example while the administration on demand is
-  open: in 544 MiB with it and the SFTP server, files of 34 and 36 MB were stored and files of 50 to 60 MB were told a
-  limit, mostly 34 to 36 MiB. In 30 such requests nothing was restarted.
+  beside it and nobody's password is being checked. It does not where the vault holds more than usual, for example
+  while the administration on demand is open: in 544 MiB with it and the SFTP server, files of 34 and 36 MB were
+  stored and files of 50 to 60 MB were told a limit, mostly 34 to 36 MiB. In 30 such requests nothing was restarted.
 - One that can never fit is refused at once with `413`, the limit and the reason: "This server's memory has room for no
   more in one request." That limit is below the cap on a small server alone:
 
