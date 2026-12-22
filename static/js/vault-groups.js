@@ -325,9 +325,10 @@ window.VaultGroups = (function () {
     }
 
     // The same after a question that changed nothing, where the list was drawn again meanwhile and what had the focus
-    // before the question is gone.
+    // before the question is gone. The question's own button may still count as focused, out of sight as it is.
     function landIfLost(vaultId, name) {
-        if (!document.activeElement || document.activeElement === document.body) land(vaultId, name);
+        const at = document.activeElement;
+        if (!at || at === document.body || !at.getClientRects().length) land(vaultId, name);
     }
 
     async function putInto(vaultId, name) {
