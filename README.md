@@ -726,6 +726,38 @@ docker exec vault python -m app.core.host_operator limits --username ada
 
 The account is named twice for each change, as above.
 
+The mail server and the self-service password reset can be set from the host too, on every deployment. With
+`DEPLOYMENT_PROFILE=personal` they are set here and nowhere else: a temporary administrator reads these settings there
+and changes none.
+
+```bash
+docker exec -i vault python -m app.core.host_operator mail-server set < mail.json
+docker exec vault python -m app.core.host_operator mail-server show
+docker exec vault python -m app.core.host_operator mail-server test --to ada@example.com
+docker exec vault python -m app.core.host_operator mail-server clear
+docker exec vault python -m app.core.host_operator password-reset on        # or off, or status
+```
+
+- `mail-server set` reads one JSON object from standard input, so the password is never in a command that others on the
+  host can read:
+
+  ```json
+  {"host": "smtp.example.com", "port": 587, "security": "starttls", "username": "vault", "password": "...",
+   "from_address": "vault@example.com", "from_name": "Our vault"}
+  ```
+
+  `host` and `from_address` are needed. `security` is `starttls` (port 587 unless you give another) or `tls` (port 465,
+  the only port on which the vault speaks TLS from the start). Leave out `username` and `password` for a server that
+  asks for none. `"allow_unverified_certificate": true` is for a mail server of your own whose certificate no authority
+  signed. What you set replaces the server before it whole, its password too. Delete the file afterwards.
+- `mail-server show` prints the server without its password (`has_password` says whether there is one), every other
+  sending profile and the messages that go through it instead (`others`, `sends`), and the address that links in emails
+  are built on (`public_address`, the first of `ALLOWED_HOSTS`; without one no link is emailed).
+- `mail-server test` sends one short message and says `sent`, or why it could not.
+- `mail-server clear` removes the server and every other sending profile. The vault then sends no email.
+- `password-reset on` lets a person ask for a reset link by email on the sign-in page. It is refused while no mail
+  server is set. `status` says whether it is on, and whether a person who asks is sent a link now (`works`).
+
 The same plan is the person's own to read, in the web app's API: `GET /account/plan` answers the signed-in
 account what `limits` answers, and an administrator (with the permission to view users) reads anyone's at
 `GET /users/{id}/plan`. An administrator's own plan tells the limits a vault's create holds them to where

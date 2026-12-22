@@ -45,6 +45,13 @@ network::
                                                 [--zero-knowledge on|off|default] [--public-links on|off|default]
     python -m app.core.host_operator limits --username alice
     python -m app.core.host_operator crypto-inventory
+    python -m app.core.host_operator mail-server set                  (one JSON object, on standard input)
+    python -m app.core.host_operator mail-server show
+    python -m app.core.host_operator mail-server clear
+    python -m app.core.host_operator mail-server test --to ada@example.com
+    python -m app.core.host_operator password-reset on
+    python -m app.core.host_operator password-reset off
+    python -m app.core.host_operator password-reset status
 
 Every action on one account takes ``--account-id ID`` in place of the names, or beside ``--username``. ``ID`` is the
 ``id`` that ``lookup`` answers: it stays the account's own when its username changes, and no later account gets it. With
@@ -169,6 +176,24 @@ reads only, and answers counts and names: never a value or anyone's identifier. 
 web app; when the database does not answer in time the counts are null, ``counts_unavailable`` says so, and the
 providers stand.
 
+``mail-server`` and ``password-reset`` are the vault's mail server and the self-service password reset
+(app/core/host_mail.py). They work on every deployment. On a personal one they are the only way to change either: a
+temporary administrator reads these settings there and changes none. ``mail-server set`` reads one JSON object from
+standard input: ``host`` and ``from_address``, and as needed ``port`` (587, or 465 with ``security`` ``tls``),
+``security`` (``starttls`` or ``tls``: the vault speaks TLS from the start on port 465 and STARTTLS on every other),
+``username`` with ``password``, ``from_name`` and ``allow_unverified_certificate`` (``true`` for a mail server of your
+own with a certificate nobody signed). It writes the default sending profile whole: nothing of the server before is
+kept, its password least of all. ``mail-server show`` answers ``mail_server`` (null while none is set) with everything
+but the password (``has_password`` says whether there is one, ``problem`` why it cannot be used), ``others`` (every
+other sending profile, with the keys of the messages that go through it instead in ``sends``) and ``public_address``
+(the address links in a message are built on, the first of ALLOWED_HOSTS: null, and none is sent). ``mail-server clear``
+removes every sending profile, so the vault sends no mail; it answers how many went (``profiles``) and
+``password_reset_on``. ``mail-server test --to ADDRESS`` sends one short message and answers ``sent``, or the reason it
+could not. ``password-reset on`` lets a person ask the sign-in page for a reset link by email, and is refused while no
+mail server is set; ``off`` ends it; ``status`` answers ``on``, ``works`` (whether a person who asks is sent a link
+now), what that needs (``mail_server``, ``public_address``) and ``link_minutes``. Each change is recorded under
+``operator@host``, as an administrator's is.
+
 ``admin-access`` shows where the administration can be reached from: ADMIN_ALLOWED_NETWORKS and
 ADMIN_ALLOWED_HOSTS, the narrowing administrators set in Settings, Security (app/core/admin_access_settings.py) as it
 is in force and as it is stored, whether SETTINGS_LOCKED_KEYS sets it aside, and what the start says about it, without
@@ -186,7 +211,9 @@ Safety:
   * the secrets it can produce (a password reset link, or a temporary password when reset links are
     not configured, and an invitation's token) are written only into the JSON answer on this process's
     standard output, which dockvault.py reads through the exec pipe and shows on the operator's terminal
-    alone. They are never logged, stored in plain text, or put in the audit log.
+    alone. They are never logged, stored in plain text, or put in the audit log. A secret it is given (an invitation's
+    token, the mail server's password) can come on standard input, which nobody else on the host can read; the mail
+    server's password comes no other way, is stored encrypted, and is never shown again.
 
 Answers are one JSON object on standard output; the exit status is 0 when it succeeded, 2 when it was
 refused (the answer's ``error`` says why; ``busy`` is true when another change held what it needed for
@@ -211,7 +238,7 @@ ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve",
            "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
            "admin-access", "clear-admin-access", "admin-surface", "admin-account", "status",
            "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits",
-           "set-entitlements", "crypto-inventory")
+           "set-entitlements", "crypto-inventory", "mail-server", "password-reset")
 
 # The actions on one account, which name it by its username or by its id (--account-id).
 ACCOUNT_ACTIONS = ("lookup", "limits", "reset-password", "reset-second-factor", "unlock", "release-key-hold",
@@ -232,18 +259,30 @@ SOME_ACTIONS_OPTIONS = (("--email", "email", ("invite", "revoke-invite")), ("--t
                         ("--zero-knowledge", "zero_knowledge", ("set-entitlements",)),
                         ("--public-links", "public_links", ("set-entitlements",)),
                         ("--operator", "operator", ("admin-account",)),
-                        ("--link-taken", "link_taken", ("admin-account",)))
+                        ("--link-taken", "link_taken", ("admin-account",)),
+                        ("--to", "to", ("mail-server",)))
 
 # What admin-surface does: run the administration on demand, stop it, or say whether it runs.
 ADMIN_SURFACE_ACTIONS = ("start", "stop", "status")
 # What admin-account does: make a temporary administrator for the open run of the administration on demand, remove
 # one, or list them (app/core/run_admins.py).
 ADMIN_ACCOUNT_ACTIONS = ("make", "remove", "list")
+# What mail-server and password-reset do (app/core/host_mail.py).
+MAIL_SERVER_ACTIONS = ("set", "show", "clear", "test")
+PASSWORD_RESET_ACTIONS = ("on", "off", "status")
+# Every action that takes a second word, with its words.
+SECOND_WORDS = {"admin-surface": ADMIN_SURFACE_ACTIONS, "admin-account": ADMIN_ACCOUNT_ACTIONS,
+                "mail-server": MAIL_SERVER_ACTIONS, "password-reset": PASSWORD_RESET_ACTIONS}
 # admin-account's options, each with its own word: (the option, its argparse name, the word). --username and
 # --confirm-username go with many actions, so admin-account checks them here.
 ADMIN_ACCOUNT_OPTIONS = (("--operator", "operator", "make"), ("--username", "username", "remove"),
                          ("--confirm-username", "confirm_username", "remove"), ("--link-taken", "link_taken", "remove"))
 ADMIN_ACCOUNT_WHAT = "Name what to do: admin-account make, remove or list. Nothing was done."
+MAIL_SERVER_WHAT = "Name what to do: mail-server set, show, clear or test. Nothing was done."
+PASSWORD_RESET_WHAT = "Name what to do: password-reset on, off or status. Nothing was done."
+# What an action that needs its second word says without it. admin-surface answers its own (WHAT_TO_DO).
+WITHOUT_ITS_WORD = {"admin-account": ADMIN_ACCOUNT_WHAT, "mail-server": MAIL_SERVER_WHAT,
+                    "password-reset": PASSWORD_RESET_WHAT}
 # The actions answered before the web app is loaded (app/core/admin_on_demand.py): they must answer within a short
 # alarm, and loading the web app alone takes seconds.
 BEFORE_THE_APP = ("admin-surface", "status", "crypto-inventory")
@@ -251,11 +290,13 @@ BEFORE_THE_APP = ("admin-surface", "status", "crypto-inventory")
 # schema is marked ready for this version (app/core/one_at_a_time.py), the first start of a new release may not have
 # added what they write yet, and each is refused (STILL_STARTING, exit 2) before it reads or writes anything. The
 # actions that only read answer whenever they can (downgrade-blockers brings the compliance records' marker in line
-# first, and answers when it cannot). admin-account is one action: its make and remove wait, its list only reads.
+# first, and answers when it cannot). An action with a second word is one action: its words that only read
+# (READING_WORDS) answer whenever they can, and the others wait.
 WRITING_ACTIONS = ("reset-password", "reset-second-factor", "approve", "unlock", "release-key-hold",
                    "clear-passkey-requirement", "restore-passkey-requirement", "clear-admin-access",
                    "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits",
-                   "set-entitlements", "admin-account")
+                   "set-entitlements", "admin-account", "mail-server", "password-reset")
+READING_WORDS = (("admin-account", "list"), ("mail-server", "show"), ("password-reset", "status"))
 READING_ACTIONS = ("lookup", "list", "user-managers", "regranted-defaults", "zk-status", "downgrade-blockers",
                    "passkey-addresses", "admin-access", "limits")
 STILL_STARTING = "The vault is still starting, so nothing was changed: run it again once the vault answers."
@@ -314,8 +355,9 @@ class _Parser(argparse.ArgumentParser):
 def build_parser():
     p = _Parser(prog="python -m app.core.host_operator")
     p.add_argument("action", choices=ACTIONS)
-    p.add_argument("what", nargs="?", choices=ADMIN_SURFACE_ACTIONS + ADMIN_ACCOUNT_ACTIONS,
-                   help="admin-surface: start, stop or status; admin-account: make, remove or list")
+    p.add_argument("what", nargs="?", choices=tuple(dict.fromkeys(w for words in SECOND_WORDS.values() for w in words)),
+                   help="admin-surface: start, stop or status; admin-account: make, remove or list; mail-server: set, "
+                        "show, clear or test; password-reset: on, off or status")
     p.add_argument("--minutes", type=int, help="admin-surface start: for how long, in minutes")
     p.add_argument("--username", help="the account to act on")
     p.add_argument("--confirm-username", dest="confirm_username",
@@ -365,6 +407,7 @@ def build_parser():
                         "the account's audit row")
     p.add_argument("--link-taken", dest="link_taken", action="store_true",
                    help="admin-account remove --username: the account's link was used by someone else")
+    p.add_argument("--to", help="mail-server test: the address the test email goes to")
     return p
 
 
@@ -822,11 +865,12 @@ def _parse(argv):
         code = done.code if isinstance(done.code, int) else 2
         return None, (({"ok": True} if code == 0 else {"ok": False, "error": "The arguments do not read."}), code)
     if args.what is not None:
-        takes = "admin-surface" if args.what in ADMIN_SURFACE_ACTIONS else "admin-account"
-        if args.action != takes:
-            return None, ({"ok": False, "error": f"{args.what} goes with {takes} only. Nothing was done."}, 2)
-    if args.action == "admin-account" and args.what is None:
-        return None, ({"ok": False, "error": ADMIN_ACCOUNT_WHAT}, 2)
+        takes = [action for action, words in SECOND_WORDS.items() if args.what in words]
+        if args.action not in takes:
+            return None, ({"ok": False,
+                           "error": f"{args.what} goes with {' or '.join(takes)} only. Nothing was done."}, 2)
+    if args.what is None and args.action in WITHOUT_ITS_WORD:
+        return None, ({"ok": False, "error": WITHOUT_ITS_WORD[args.action]}, 2)
     if args.minutes is not None and (args.action, args.what) != ("admin-surface", "start"):
         return None, ({"ok": False, "error": "--minutes goes with admin-surface start only. Nothing was done."}, 2)
     for option, name, actions in SOME_ACTIONS_OPTIONS:
@@ -842,6 +886,10 @@ def _parse(argv):
                                "error": f"{option} goes with admin-account {what} only. Nothing was done."}, 2)
         if args.link_taken and args.username is None:
             return None, ({"ok": False, "error": "--link-taken goes with --username only. Nothing was done."}, 2)
+    if args.action == "mail-server" and (args.to is not None) != (args.what == "test"):
+        return None, ({"ok": False, "error": (
+            "--to goes with mail-server test only. Nothing was done." if args.to is not None
+            else "Name the address the test goes to with --to. Nothing was sent.")}, 2)
     return args, None
 
 
@@ -1058,9 +1106,9 @@ def schema_ready(db) -> bool:
 
 
 def _changes(args) -> bool:
-    """Whether ``args`` asks for a change, which waits for the vault's start: a writing action, but admin-account's
-    list, which only reads."""
-    return args.action in WRITING_ACTIONS and (args.action, args.what) != ("admin-account", "list")
+    """Whether ``args`` asks for a change, which waits for the vault's start: a writing action, but for its words that
+    only read."""
+    return args.action in WRITING_ACTIONS and (args.action, args.what) not in READING_WORDS
 
 
 def _admin_account(db, api, args):
@@ -1086,6 +1134,39 @@ def _admin_account(db, api, args):
     return _answer({"ok": True, **made})
 
 
+def _mail_server(db, args):
+    """mail-server set, show, clear or test (app/core/host_mail.py)."""
+    from app.core import host_mail
+    try:
+        if args.what == "show":
+            return _answer({"ok": True, **host_mail.show(db)})
+        if args.what == "clear":
+            return _answer({"ok": True, **host_mail.clear(db)})
+        if args.what == "test":
+            left = _alarm_left()
+            seconds = host_mail.TEST_SECONDS if left is None else min(host_mail.TEST_SECONDS,
+                                                                      left - ALARM_MARGIN_SECONDS)
+            return _answer({"ok": True, **host_mail.send_test(db, args.to, seconds=seconds)})
+        try:
+            text = sys.stdin.read(host_mail.INPUT_BYTES + 1) if sys.stdin is not None else ""
+        except UnicodeDecodeError:
+            return _refuse("Standard input is not text in UTF-8. Nothing was changed.")
+        return _answer({"ok": True, **host_mail.set_server(db, text)})
+    except host_mail.Refused as refused:
+        return _answer(refused.answer, 2)
+
+
+def _password_reset(db, api, args):
+    """password-reset on, off or status (app/core/host_mail.py)."""
+    from app.core import host_mail
+    try:
+        state = (host_mail.reset_state(db, api) if args.what == "status"
+                 else host_mail.set_reset(db, api, args.what == "on"))
+    except host_mail.Refused as refused:
+        return _answer(refused.answer, 2)
+    return _answer({"ok": True, "password_reset": state})
+
+
 def _run(args, api) -> int:
     # The rows this tool writes are the deployment's own: they follow the recording levels in force.
     from app.core import audit_privacy
@@ -1100,6 +1181,10 @@ def _run(args, api) -> int:
 
         if args.action == "admin-account":
             return _admin_account(db, api, args)
+        if args.action == "mail-server":
+            return _mail_server(db, args)
+        if args.action == "password-reset":
+            return _password_reset(db, api, args)
 
         if args.action == "list":
             rows = cc.open_requests(db)

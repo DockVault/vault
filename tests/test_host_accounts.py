@@ -991,7 +991,8 @@ def test_an_action_that_writes_waits_for_the_start_and_one_that_reads_answers(wo
     refused = {"ok": False, "starting": True, "error": host_operator.STILL_STARTING}
     asked = {"invite": ["--email", "ada2@example.com", "--ttl-hours", "24"], "revoke-invite": ["--token", "t"],
              "delete-person": ["--with-data", *_named("ada")], "clear-admin-access": ["--confirm", "clear-admin-access"],
-             "approve": ["--request-id", str(uuid.uuid4()), "--confirm-username", "ada"], "admin-account": ["make"]}
+             "approve": ["--request-id", str(uuid.uuid4()), "--confirm-username", "ada"], "admin-account": ["make"],
+             "mail-server": ["clear"], "password-reset": ["on"]}
     for action in host_operator.WRITING_ACTIONS:
         answer, code, _err = _host(capsys, action, *asked.get(action, _named("ada")))
         assert (answer, code) == (refused, 2), action
