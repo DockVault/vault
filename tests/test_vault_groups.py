@@ -170,6 +170,54 @@ def test_a_group_of_vaults_no_longer_open_to_one_is_not_in_the_way(two):
     assert vaults[0] not in _groups(two, two.ann)
 
 
+def _taken_away(two, vault):
+    """Ann's access to ``vault`` ends; her word for it stays."""
+    with two.w.engine.begin() as c:
+        kept = two.w.md.tables["vault_members"]
+        c.execute(kept.delete().where(kept.c.vault_id == vault))
+
+
+def test_a_vault_no_longer_open_to_one_is_not_told_by_its_group(two):
+    """Whether it is still there would show in the answers to its old group's name: they are those to a group that
+    never was, before the vault is deleted and after, and the next change of any group forgets the word."""
+    _put(two, two.ann, two.shared, "Bob's")
+    _put(two, two.ann, two.one, "Travel")
+    _taken_away(two, two.shared)
+    never = _refused(404, _as, two, two.ann, routes.delete_vault_group, routes.GroupName(group="Never"))
+    word = {"user_id": two.ann, "vault_id": two.shared, "name": "Bob's"}
+    for route, asked in ((routes.rename_vault_group, routes.GroupRename(group="Bob's", to="Bob's")),
+                         (routes.rename_vault_group, routes.GroupRename(group="bob's", to="Mine")),
+                         (routes.delete_vault_group, routes.GroupName(group="Bob's"))):
+        assert _refused(404, _as, two, two.ann, route, asked) == never
+        assert _groups(two, two.ann) == {two.one: "Travel"}, "forgotten"
+        _insert(two.w, "personal_vault_groups", **word)
+    # A vault put into a group by that name makes the group anew, in the spelling typed.
+    assert _put(two, two.ann, two.two, "BOB'S") == "BOB'S"
+    assert _groups(two, two.ann) == {two.one: "Travel", two.two: "BOB'S"}
+    # In a group with one that is still open, only that one counts.
+    _insert(two.w, "personal_vault_groups", **{**word, "name": "BOB'S"})
+    said = _as(two, two.ann, routes.delete_vault_group, routes.GroupName(group="Bob's"))
+    assert said["vaults"] == 1
+
+
+def test_a_word_left_on_the_vault_that_became_the_main_one_counts_for_nothing(two):
+    """The page shows the main vault in no group, so its old word neither holds a name nor lends its spelling, and
+    goes with the next change."""
+    _put(two, two.ann, two.one, "Finance")
+    _put(two, two.ann, two.two, "Travel")
+    _insert(two.w, "default_vaults", user_id=two.ann, vault_id=two.one)
+
+    def rename(group, to):
+        return _as(two, two.ann, routes.rename_vault_group, routes.GroupRename(group=group, to=to))["group"]
+    assert rename("Travel", "finance") == "finance"
+    assert _groups(two, two.ann) == {two.two: "finance"}
+    _insert(two.w, "personal_vault_groups", user_id=two.ann, vault_id=two.one, name="Old")
+    assert "no group" in _refused(404, rename, "Old", "New")
+    _insert(two.w, "personal_vault_groups", user_id=two.ann, vault_id=two.one, name="Old")
+    assert _put(two, two.ann, two.two, "OLD") == "OLD"
+    assert _groups(two, two.ann) == {two.two: "OLD"}
+
+
 def test_a_vault_deleted_as_it_is_put_into_a_group_is_answered_as_gone(two, monkeypatch):
     _put(two, two.ann, two.one, "Finance")
     real = vault_groups._take_turn

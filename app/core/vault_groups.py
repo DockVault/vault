@@ -7,11 +7,18 @@ kept as they are typed, not sealed, so whoever can read the database can read th
 
 The person's main vault is in no group: it stands first, above them. A temporary credential is refused, and is told no
 group: it acts in the name of the person who made it, and the words are that person's own.
+
+A word may be left on a vault the person can no longer open, or on one that has become their main vault. Their page
+shows no group for it, so it counts for nothing here, and the person's next change forgets it.
+
+The deletion of a vault holds the vault's row while it waits for the rows here that go with it, and an account's holds
+the account's. So nothing here waits for a vault or an account while it holds a row of the table: the database would
+end one of the two.
 """
 from __future__ import annotations
 
 import unicodedata
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 MAX_GROUPS = 50
 MAX_NAME = 40
@@ -75,34 +82,66 @@ def of(db, user) -> Dict[object, str]:
     return dict(db.execute(select(kept.c.vault_id, kept.c.name).where(kept.c.user_id == user.id)).fetchall())
 
 
-def _names(db, user_id) -> List[str]:
-    from sqlalchemy import select
-    from app.core.models import personal_vault_groups as kept
-    return [r[0] for r in db.execute(select(kept.c.name).where(kept.c.user_id == user_id).distinct()).fetchall()]
-
-
-def _drop_unseen(db, user) -> None:
-    """Forget the person's words for vaults they can no longer open, or that are not in use: their page shows no such
-    group, so it may neither count against the limit nor hold its name. Asked for only where a change would be
-    refused."""
-    from sqlalchemy import delete, select
-    from app.core.models import Vault, VaultPermissionEnum, personal_vault_groups as kept
+def _words(db, user) -> Tuple[Dict[object, str], List[object]]:
+    """The person's words by vault, as their page groups them, and the vaults whose word stands for no group there:
+    those that are not in use or that they can no longer open, and their main vault."""
+    from app.core import default_vault
     from app.core.authorization import PermissionService
-    may = PermissionService(db)
-    ids = [r[0] for r in db.execute(select(kept.c.vault_id).where(kept.c.user_id == user.id)).fetchall()]
-    in_use = {r[0] for r in db.query(Vault.id).filter(Vault.id.in_(ids), Vault.is_active.is_(True)).all()}
-    gone = [i for i in ids if i not in in_use or not may.can_access_vault(user, i, VaultPermissionEnum.READ)]
-    if gone:
-        db.execute(delete(kept).where(kept.c.user_id == user.id, kept.c.vault_id.in_(gone)))
+    from app.core.models import Vault
+    words = of(db, user)
+    may = PermissionService(db).get_vault_permissions_many(user, words)
+    in_use = {r[0] for r in db.query(Vault.id).filter(Vault.id.in_(list(words)), Vault.is_active.is_(True)).all()}
+    main = default_vault.find(db, user.id)
+    shown = {i: word for i, word in words.items() if i in in_use and (may[i] or {}).get("read")
+             and (main is None or i != main.vault_id)}
+    return shown, [i for i in words if i not in shown]
+
+
+def _free(db, user, vault_ids):
+    """The condition for the person's rows of ``vault_ids``, locked here. A row somebody else holds is going with its
+    vault or with the account: it is left to that and not waited for."""
+    from sqlalchemy import and_, select
+    from app.core.models import personal_vault_groups as kept
+    asked = select(kept.c.vault_id).where(kept.c.user_id == user.id, kept.c.vault_id.in_(vault_ids))
+    free = [r[0] for r in db.execute(asked.with_for_update(skip_locked=True)).fetchall()]
+    return and_(kept.c.user_id == user.id, kept.c.vault_id.in_(free))
+
+
+def _forget(db, user, vault_ids) -> int:
+    """Delete the person's words for ``vault_ids``. Returns how many went."""
+    from sqlalchemy import delete
+    from app.core.models import personal_vault_groups as kept
+    if not vault_ids:
+        return 0
+    return int(db.execute(delete(kept).where(_free(db, user, vault_ids))).rowcount or 0)
+
+
+def _write(db, user, vault_id, word, has_row: bool) -> None:
+    """Keep ``word`` for the vault. A row that is there changes in place, for which the database asks for neither the
+    vault's row nor the account's. A new one asks for both, the vault's first, as whatever deletes them does."""
+    from sqlalchemy.dialects import postgresql, sqlite
+    from sqlalchemy.exc import IntegrityError
+    from app.core import contacts
+    from app.core.models import Vault, personal_vault_groups as kept
+    if not has_row and (db.query(Vault.id).filter(Vault.id == vault_id)
+                        .with_for_update(read=True, key_share=True).first() is None):
+        db.rollback()
+        raise Refused(404, NO_SUCH_VAULT)
+    insert = (postgresql if contacts._on_postgres(db) else sqlite).insert      # SQLite: the offline tests
+    row = insert(kept).values(user_id=user.id, vault_id=vault_id, name=word)
+    try:
+        db.execute(row.on_conflict_do_update(index_elements=[kept.c.user_id, kept.c.vault_id], set_={"name": word}))
+    except IntegrityError:
+        # The vault or the account was deleted since it was looked up.
+        db.rollback()
+        raise Refused(404, NO_SUCH_VAULT) from None
 
 
 def put(db, user, vault_id, name) -> Optional[str]:
     """Put a vault the person may open into the group ``name``, made when they have none by it, or take it out of its
     group (None). Returns the word kept: an existing group's own spelling. Commits."""
-    from sqlalchemy import delete, insert
-    from sqlalchemy.exc import IntegrityError
     from app.core import default_vault
-    from app.core.models import Vault, VaultPermissionEnum, personal_vault_groups as kept
+    from app.core.models import Vault, VaultPermissionEnum
     from app.core.authorization import PermissionService
     _refuse_temporary(user)
     word = None if name is None else clean(name)
@@ -115,26 +154,34 @@ def put(db, user, vault_id, name) -> Optional[str]:
         if main is not None and main.vault_id == vault_id:
             raise Refused(409, "Your main vault stays first, above the groups.")
     _take_turn(db, user.id)
-    mine = (kept.c.user_id == user.id) & (kept.c.vault_id == vault_id)
-    db.execute(delete(kept).where(mine))
-    if word is not None:
-        names = _names(db, user.id)
+    words, gone = _words(db, user)
+    if word is None:
+        gone.append(vault_id)
+    else:
+        names = {n for i, n in words.items() if i != vault_id}
         there = next((n for n in names if _same(n, word)), None)
-        if there is None and len({n.casefold() for n in names}) >= MAX_GROUPS:
-            _drop_unseen(db, user)
-            names = _names(db, user.id)
         if there is None and len({n.casefold() for n in names}) >= MAX_GROUPS:
             db.rollback()
             raise Refused(409, f"You have {MAX_GROUPS} groups already, the most there can be. Delete one first.")
         word = there or word
-        try:
-            db.execute(insert(kept).values(user_id=user.id, vault_id=vault_id, name=word))
-        except IntegrityError:
-            # The vault was deleted since it was looked up.
-            db.rollback()
-            raise Refused(404, NO_SUCH_VAULT) from None
+        _write(db, user, vault_id, word, has_row=vault_id in words)
+    # Last: _write waits for a deletion that is under way, and may hold no row meanwhile.
+    _forget(db, user, gone)
     db.commit()
     return word
+
+
+def _group(db, user, name) -> Tuple[Dict[object, str], List[object]]:
+    """In the person's turn: their words by vault, and the vaults of their group ``name``. A group their page does not
+    show is refused as one that never was, so nobody learns whether a vault they can no longer open is still there."""
+    _take_turn(db, user.id)
+    words, gone = _words(db, user)
+    _forget(db, user, gone)
+    here = [i for i, n in words.items() if isinstance(name, str) and _same(n, name)]
+    if not here:
+        db.commit()
+        raise Refused(404, NO_SUCH_GROUP)
+    return words, here
 
 
 def rename(db, user, name, to) -> str:
@@ -144,19 +191,11 @@ def rename(db, user, name, to) -> str:
     from app.core.models import personal_vault_groups as kept
     _refuse_temporary(user)
     word = clean(to)
-    _take_turn(db, user.id)
-    names = _names(db, user.id)
-    here = [n for n in names if isinstance(name, str) and _same(n, name)]
-    if not here:
-        db.rollback()
-        raise Refused(404, NO_SUCH_GROUP)
-    if any(_same(n, word) for n in names if n not in here):
-        _drop_unseen(db, user)
-        names = _names(db, user.id)
-    if any(_same(n, word) for n in names if n not in here):
-        db.rollback()
+    words, here = _group(db, user, name)
+    if any(_same(n, word) and not _same(n, name) for n in words.values()):
+        db.commit()
         raise Refused(409, "You have a group with that name already.")
-    db.execute(update(kept).where(kept.c.user_id == user.id, kept.c.name.in_(here)).values(name=word))
+    db.execute(update(kept).where(_free(db, user, here)).values(name=word))
     db.commit()
     return word
 
@@ -164,14 +203,8 @@ def rename(db, user, name, to) -> str:
 def remove(db, user, name) -> int:
     """Delete the person's group ``name``: its vaults are in no group then, and nothing else about them changes.
     Returns how many there were. Commits."""
-    from sqlalchemy import delete
-    from app.core.models import personal_vault_groups as kept
     _refuse_temporary(user)
-    _take_turn(db, user.id)
-    here = [n for n in _names(db, user.id) if isinstance(name, str) and _same(n, name)]
-    if not here:
-        db.rollback()
-        raise Refused(404, NO_SUCH_GROUP)
-    gone = db.execute(delete(kept).where(kept.c.user_id == user.id, kept.c.name.in_(here))).rowcount
+    _, here = _group(db, user, name)
+    gone = _forget(db, user, here)
     db.commit()
-    return int(gone or 0)
+    return gone
