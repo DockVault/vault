@@ -33235,7 +33235,7 @@ async def get_security_alerts(
     try:
         from app.services.security_monitor import get_security_monitor
         
-        from app.core.security_records import render_message as render_alert_message
+        from app.core.security_records import render_message as render_alert_message, shown_details
         monitor = get_security_monitor(db)
         alerts = monitor.get_recent_alerts(limit=limit, severity=severity)
 
@@ -33253,7 +33253,7 @@ async def get_security_alerts(
                     "resolved": alert.resolved,
                     "resolved_at": alert.resolved_at.isoformat() if alert.resolved_at is not None else None,
                     "resolved_by": alert.resolved_by,
-                    "details": alert.details
+                    "details": shown_details(alert)
                 }
                 for alert in alerts
             ]

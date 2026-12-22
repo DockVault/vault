@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import and_, desc
 
 from app.core.models import AuditLog, User, SecurityAlert, SecurityRecord
-from app.core.security_records import ADDRESS_TOKEN, LOGIN, NAME_TOKEN, render_message
+from app.core.security_records import ADDRESS_TOKEN, LOGIN, NAME_TOKEN, render_message, shown_details
 from app.core.database import redis_client
 from app.core.config import settings
 
@@ -647,7 +647,7 @@ class SecurityMonitor:
                 'username': alert.username,
                 'ip_address': alert.ip_address,
                 'timestamp': alert.timestamp.isoformat(),
-                'details': alert.details
+                'details': shown_details(alert)
             }
             
             # Behind the read-through cache guard, like the counter above: skip the socket when the

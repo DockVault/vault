@@ -450,7 +450,8 @@ hold also tells the owner). The purpose "Regulator or authority request" does no
   summary above the list counts all of these in the total, the category and the chart only, and says of none whether
   it failed. The number of events is the same for everyone who reads the page, so a person who counts them can tell
   that some case about them exists, even one not yet approved. The screen of an administrator or an auditor the case
-  does not concern shows the rows whole, and so does the database. These kinds of event belong to no case and stay as
+  does not concern shows the rows whole, and so does the database. Outside Activity the same rule holds for such an
+  administrator (0.41.0): the security alert about an email to a vault's owner that could not be sent names no case to anybody. These kinds of event belong to no case and stay as
   they are, for every reader of the page:
   - an auditor's look at the vault picker, with the id of the account whose vaults were listed;
   - a right given to or taken from an auditor;

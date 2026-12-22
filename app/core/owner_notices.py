@@ -638,9 +638,9 @@ def _attempt(db, row, now: datetime, send: Callable) -> str:
             event_type="owner_notice_email_failed", severity="warning",
             message=("The email telling a vault's owner about compliance access to their vaults could not be sent "
                      f"after {row.attempts} attempts. The notice stands in the app; check the email settings."),
-            user_id=row.user_id, details={"case_id": str(row.case_id) if row.case_id else None,
-                                          "case_number": getattr(case, "number", None), "kind": row.kind,
-                                          "error": failure[:64]},
+            # Never which case: every administrator reads the alerts, one the case concerns too. The audit row above
+            # names it, for those who may read that.
+            user_id=row.user_id, details={"kind": row.kind, "error": failure[:64]},
             timestamp=now, resolved=False))
     else:
         row.status, row.last_error_class = RETRYING, failure[:64]

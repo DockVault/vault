@@ -135,6 +135,19 @@ def render_message(alert) -> str:
     return text
 
 
+# What names a compliance case in the details of an alert written before 0.41.0 (owner_notice_email_failed).
+CASE_KEYS = ("case_id", "case_number")
+
+
+def shown_details(alert):
+    """An alert's details as given out: without the compliance case an older one names. Every administrator reads the
+    alerts, and one whom that case concerns may not know of it (app/core/cases.py, hidden_from)."""
+    details = alert.details
+    if not isinstance(details, dict):
+        return details
+    return {key: value for key, value in details.items() if key not in CASE_KEYS}
+
+
 def _scrubbed(message: Optional[str], name: Optional[str], address: Optional[str]) -> Optional[str]:
     """``message`` with the name and the address it spells out replaced by the placeholders (an alert
     written before the message held them)."""

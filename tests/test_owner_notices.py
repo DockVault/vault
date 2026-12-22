@@ -332,8 +332,9 @@ def test_failures_are_tried_again_after_1_5_and_15_minutes_then_raise_an_alert(m
     assert db.get(m.ComplianceCase, case.id).notice_email_status == "failed"
     (alert,) = db.query(m.SecurityAlert).all()
     assert alert.event_type == "owner_notice_email_failed" and alert.severity == "warning"
-    assert alert.user_id == people.olga.id and alert.details["case_number"] == case.number
-    assert "Payroll" not in alert.message
+    # Every administrator reads the alerts, one the case concerns too: which case it is stands in the audit row alone.
+    assert alert.user_id == people.olga.id and alert.details == {"kind": row.kind, "error": "transport"}
+    assert "Payroll" not in alert.message and case.number not in alert.message
     (failed,) = _rows(db, "owner_notice_email_failed")
     assert failed.status == "failure" and failed.case_id == case.id
     assert _pass(made, last + timedelta(days=1), sent) == [], "a failed row is not tried again"
