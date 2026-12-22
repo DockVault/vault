@@ -6162,7 +6162,8 @@ function renderShareClaims(shareId, claims, wrap) {
     wrap.replaceChildren(...claims.map(c => {
         const row = _el('div', 'flex items-center justify-between share-claim-row'); row.style.padding = '2px 0';
         const who = _el('span', 'text-sm flex items-center gap-sm');
-        who.appendChild(People.chip({ id: c.user_id, username: c.username }, { small: true }));
+        who.appendChild(c.username ? People.chip({ id: c.user_id, username: c.username }, { small: true })
+            : unnamedPerson(c.user_id, { small: true }));
         who.appendChild(_el('span', 'text-secondary', (c.revoked ? '(removed) · ' : '') + (c.download_count || 0) + ' downloads · '
             + (c.preview_count || 0) + ' previews'));
         row.appendChild(who);
@@ -6176,7 +6177,7 @@ function renderShareClaims(shareId, claims, wrap) {
 }
 
 async function kickShareRecipient(shareId, userId, username, wrap) {
-    const ok = await showConfirm('Remove ' + username + ' from this share? They lose access immediately.', 'Remove recipient');
+    const ok = await showConfirm('Remove ' + (username || 'this person') + ' from this share? They lose access immediately.', 'Remove recipient');
     if (!ok) return;
     try {
         await apiRequest('/shares/' + shareId + '/claims/' + userId + '/revoke', { method: 'POST' });
@@ -24806,6 +24807,20 @@ async function loadVaultInfo() {
     }
 }
 
+function notNamedTitle(id) {
+    return `Not named: you can't find this person in a search and they are not your contact. Account id: ${id}`;
+}
+
+// Whoever the server does not name, for a list made of elements: as vaultMemberPerson shows them.
+function unnamedPerson(id, options) {
+    const text = String(id || '');
+    const node = _el('span', 'member-unnamed');
+    node.title = notNamedTitle(text);
+    node.append(People.chip({ id, display_name: 'Name not shown' }, options), ' ',
+        _el('span', 'text-tertiary text-xs', text.slice(0, 8)));
+    return node;
+}
+
 // A person in a vault's member list, as a chip placeholder. The server leaves out the username of someone the viewer
 // could add by account id but cannot find in a search (and who is not their contact), so an id never turns into a
 // name there: that person is shown as "Name not shown" with the start of their account id, which is enough for
@@ -24813,8 +24828,7 @@ async function loadVaultInfo() {
 function vaultMemberPerson(id, username, options) {
     if (username) return People.placeholder({ id, username }, options);
     const text = String(id || '');
-    return `<span class="member-unnamed" title="${escapeHtml(`Not named: you can't find this person in a search and `
-        + `they are not your contact. Account id: ${text}`)}">`
+    return `<span class="member-unnamed" title="${escapeHtml(notNamedTitle(text))}">`
         + People.placeholder({ id, display_name: 'Name not shown' }, options)
         + ` <span class="text-tertiary text-xs">${escapeHtml(text.slice(0, 8))}</span></span>`;
 }
@@ -25540,7 +25554,8 @@ async function loadVaultStorageCard() {
                 const row = document.createElement('div');
                 row.className = 'flex justify-between';
                 const who = document.createElement('span');
-                who.append(People.card(_el('span', null, c.username), { id: c.user_id, username: c.username }),
+                who.append(c.username ? People.card(_el('span', null, c.username), { id: c.user_id, username: c.username })
+                    : unnamedPerson(c.user_id),
                     (c.is_owner ? ' (owner)' : '') + (c.is_you ? ' — you' : ''));
                 const much = document.createElement('span');
                 much.className = 'font-medium';

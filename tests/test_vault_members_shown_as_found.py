@@ -424,7 +424,7 @@ def _node(body: str) -> dict:
     code = ("const dom = require('./tests/js/mini_dom.js');\ndom.install();\n"
             "const fs = require('fs');\nconst vm = require('vm');\n"
             "vm.runInThisContext(fs.readFileSync('static/js/people.js', 'utf8'), { filename: 'people.js' });\n"
-            + _js("escapeHtml") + _js("vaultMemberPerson") + body)
+            + _js("escapeHtml") + _js("notNamedTitle") + _js("vaultMemberPerson") + body)
     done = subprocess.run([node, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
     assert done.returncode == 0, done.stdout + done.stderr

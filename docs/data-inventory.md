@@ -979,6 +979,12 @@ How people find each other, and contacts:
   of the members whom anyone may find, and no others. The address of a room's guest stays with that room's admins and
   managers, and auditors see the addresses that the activity log holds.
   Granting a vault's access answers the level and the id sent, never the person's username.
+  **From 0.41.0** the same rule for names holds in a person's own activity (the dashboard's recent events, and the
+  activity list of their account): an entry that holds an account id and its username, such as access they gave or a
+  person they removed from a share, is shown to them without the username of somebody the member list would not name to
+  them, or whose account is gone. The entry in the audit log keeps it, and administrators and auditors read it. It holds
+  too for who gave a vault its storage, and for who opened a share that was sent to their account id (one who came by
+  its link, or through a department, is named).
 - Notifications (see [`notifications`](#audit-and-security-records)): that someone wants to add the person as a
   contact, and that someone accepted their request, each naming only that someone's username. Emails (see
   [Email](#email)): "Contact request received", off until an administrator turns it on, naming only the username of

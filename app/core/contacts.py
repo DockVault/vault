@@ -706,6 +706,36 @@ def names_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = N
     return {str(i) for i in ids} - withheld
 
 
+# Where the details of an audit row name an account beside its id: {the id's key: the username's}.
+_NAMED_IN_ROWS = {"user_id": "username", "target_user_id": "target_username"}
+
+
+def details_of_own_rows(db, viewer, details) -> list:
+    """The ``details`` of audit rows that ``viewer`` reads as their own activity, in the same order, with no username
+    for an account a row holds the id of and a member list would not name to them (names_shown): giving an account id
+    access to a vault writes the name beside the id, and must not tell it. The id stays, and so does the row in the
+    log, for the administrators. An account that is gone is not named either: nobody can say any more whether
+    ``viewer`` could find it. Where a member list names everyone, every row as it is written."""
+    def named(row):
+        return [(str(row[key]), name) for key, name in _NAMED_IN_ROWS.items()
+                if row.get(key) and row.get(name)] if isinstance(row, dict) else []
+    accounts = {account for row in details for account, _name in named(row)}
+    if not accounts:
+        return list(details)
+    from app.core import policy_settings
+    from app.core.models import User
+    blob, ids = stored_settings(db), _read_ids(accounts)
+    shown = names_shown(db, viewer, ids, policy(blob=blob), scope=policy_settings.search_scope(blob))
+    if shown is None:
+        return list(details)
+    shown &= {str(r[0]) for r in db.query(User.id).filter(User.id.in_(ids)).all()}
+    out = []
+    for row in details:
+        held = {name: None for account, name in named(row) if account not in shown}
+        out.append({**row, **held} if held else row)
+    return out
+
+
 # --------------------------------------------------------------------------- the pair's turn
 
 def _on_postgres(db) -> bool:

@@ -1247,15 +1247,20 @@ async def get_user_activity(
     
     # Limit results
     logs = query.limit(limit).all()
-    
+    details = [log.details for log in logs]
+    if not acts_as_admin(current_user):
+        # Their own rows name nobody whom a vault's member list would not name to them.
+        from app.core import contacts
+        details = contacts.details_of_own_rows(db, current_user, details)
+
     # Build response
     result = []
-    for log in logs:
+    for log, told in zip(logs, details):
         # Use the username from the log (already stored)
         result.append(UserActivityItem(
             id=log.id,
             action=log.action,
-            details=log.details if isinstance(log.details, str) else str(log.details) if log.details else None,
+            details=told if isinstance(told, str) else str(told) if told else None,
             ip_address=log.ip_address,
             timestamp=log.timestamp,
             performed_by_username=log.username  # Use the username field from AuditLog

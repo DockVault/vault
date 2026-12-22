@@ -23177,7 +23177,9 @@ async def list_share_claims(
     """The recipients who have claimed a share, for the creator's (or an admin's) management view —
     so they can see usage and kick a specific recipient. Creator/admin only (via _load_manageable_share,
     which also blocks temp sessions). Returns per-recipient id/username + download usage + revoked flag;
-    no tokens. In the order they claimed it; with ``limit`` a page of them (app/core/paging.py):
+    no tokens. A recipient the share was sent to by their account id is named as a vault's member list would name
+    them (contacts.names_shown), so an id sent a share is not told as a name; one who came by the link or through a
+    department always. In the order they claimed it; with ``limit`` a page of them (app/core/paging.py):
     ``{"claims": [...], "total", "skip", "limit"}``."""
     page = paging.asked(page)
     share = _load_manageable_share(db, share_id, current_user)
@@ -23188,9 +23190,13 @@ async def list_share_claims(
         .order_by(ShareClaim.claimed_at.asc(), ShareClaim.id)
     )
     rows, total = paging.take(query, page) if page is not None else (query.all(), None)
+    sent_to = {str(i) for i in (share.audience_user_ids or [])} & {str(c.user_id) for c, _name in rows}
+    named = (contacts.names_shown(db, current_user, sent_to, contacts.policy(db), scope=_directory_search_scope(db))
+             if sent_to else None)
+    held = sent_to - named if named is not None else set()
     out = [{
         "user_id": str(c.user_id),
-        "username": username,
+        "username": None if str(c.user_id) in held else username,
         "download_count": c.download_count,
         "preview_count": c.preview_count or 0,
         "revoked": bool(c.revoked),
@@ -26278,16 +26284,18 @@ def _vault_storage_payload(db: Session, vault, current_user: User) -> dict:
         "can_contribute": manages and not getattr(current_user, "_is_temp_session", False),
     }
     if manages:
-        names = {u.id: u.username for u in db.query(User).filter(
-            User.id.in_(list(state["by_user"].keys()) or [vault.owner_id])).all()}
+        # Named as the vault's member list names them; whoever is held back keeps the account id, and comes after the
+        # named ones who gave as much, so the order does not tell the name either.
+        names = _names_found(db, current_user, vault, state["by_user"])
+        standing = {r[0] for r in db.query(User.id).filter(User.id.in_(list(state["by_user"]))).all()}
         payload["contributors"] = sorted(
             ({"user_id": str(uid),
-              "username": names.get(uid, "(removed account)"),
+              "username": names.get(uid) if uid in standing else "(removed account)",
               "granted_bytes": granted,
               "is_owner": uid == vault.owner_id,
               "is_you": uid == current_user.id}
              for uid, granted in state["by_user"].items()),
-            key=lambda c: (-c["granted_bytes"], c["username"]),
+            key=lambda c: (-c["granted_bytes"], c["username"] is None, c["username"] or c["user_id"]),
         )
     return payload
 

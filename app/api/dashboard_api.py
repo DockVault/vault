@@ -178,6 +178,11 @@ async def get_recent_events(
         query = hidden_from_their_own(query.filter(AuditLog.user_id == current_user.id))
 
     events = query.limit(limit).all()
+    details = [event.details for event in events]
+    if not acts_as_interactive_admin(current_user):
+        # Their own rows name nobody whom a vault's member list would not name to them.
+        from app.core import contacts
+        details = contacts.details_of_own_rows(db, current_user, details)
 
     # A case this administrator may not see: its rows say that there was a compliance event, and when
     # (activity_events.hidden_view).
@@ -195,10 +200,10 @@ async def get_recent_events(
             "username": event.username,
             "timestamp": event.timestamp.isoformat() if event.timestamp else None,
             "status": event.status,
-            "details": event.details,
+            "details": told,
             "ip_address": event.ip_address
         }
-        for event in events
+        for event, told in zip(events, details)
     ]
     
     # Use conditional response with ETag to reduce traffic. Rows only: the archived days' span, when there are
