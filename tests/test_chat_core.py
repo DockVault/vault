@@ -1304,6 +1304,29 @@ def test_reading_again_tells_nobody(room):
         assert chat.read_up_to(db, _me(db, w.bob), cid, 0) == (seq, False)
 
 
+def test_reading_as_one_is_taken_out_is_refused_as_for_anyone_outside(room, monkeypatch):
+    """Taken out between the look at the membership and the mark's own write: the usual refusal, not a server error."""
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "one")
+    real = chat.membership
+    calls = []
+
+    def then_out(db, conversation_id, user_id, *a, **k):
+        found = real(db, conversation_id, user_id, *a, **k)
+        calls.append(1)
+        db.expire_on_commit = False                                 # what was read stays read
+        db.commit()
+        with _db(w) as other:
+            other.query(m.ChatMember).filter(m.ChatMember.user_id == w.bob).delete()
+            other.commit()
+        return found
+    monkeypatch.setattr(chat, "membership", then_out)
+    with _db(w) as db:
+        assert _status(chat.read_up_to, db, _me(db, w.bob), cid, 1)[0] == 404
+    assert calls == [1]                                             # refused at the second look, not let through
+
+
 def test_reach_everyone_finds_hidden_people_by_username_never_by_their_email(room):
     w = room
     w.set(REACH=cs.REACH_EVERYONE)

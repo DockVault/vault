@@ -38,6 +38,8 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Iterable, NamedTuple, Optional
 
+from sqlalchemy.orm.exc import StaleDataError
+
 from app.core import chat_settings as cs
 from app.core import profile_photos
 
@@ -851,7 +853,12 @@ def read_up_to(db, me, conversation_id, seq) -> tuple:
     moved = seq > (member.last_read_seq or 0)
     if moved:
         member.last_read_seq = seq
-        db.commit()
+        try:
+            db.commit()
+        except StaleDataError:                                      # taken out of it since it was read
+            db.rollback()
+            membership(db, conversation_id, me.id)                  # refuses, as anyone who is not in it
+            raise
     return int(member.last_read_seq or 0), moved
 
 
