@@ -617,7 +617,8 @@ def check(db, me, call_id, device: str, data) -> Checked:
             raise chat.ChatError(409, "This check is over. Start a new one.")
         return Checked(call, {to_user: to_device}, {k: v for k, v in message.items() if k != "type"})
     now = datetime.utcnow()
-    if call.round_at is not None and now - call.round_at < timedelta(seconds=ROUND_SECONDS):
+    running = call.round_at is not None and now - call.round_at < timedelta(seconds=ROUND_SECONDS)
+    if running and message.get("after") != call.round:      # else that round is over for the one who presses again
         return Checked(call, {}, {"round": call.round})
     if (call.round or 0) >= MAX_ROUNDS:
         raise chat.ChatError(429, "This call cannot be checked any more.")

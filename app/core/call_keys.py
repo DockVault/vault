@@ -45,7 +45,7 @@ MAX_NUMBER = 2 ** 31 - 1
 MAX_SEALED = 49
 
 # Each message's size at most, as written in compact JSON (its fields' lengths added up, with their names).
-SIZES = {"pair": 5 * 1024, "secrets": 10 * 1024, "tag": 256, "no-secret": 256, "check": 256}
+SIZES = {"pair": 5 * 1024, "secrets": 10 * 1024, "tag": 256, "no-secret": 256, "stopped": 256, "check": 256}
 
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+")
 _BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
@@ -151,6 +151,11 @@ def _no_secret(data) -> dict:
     return dict(data)
 
 
+def _stopped(data) -> dict:
+    _fields(data)
+    return dict(data)
+
+
 # A step of the check that nobody is in the middle: its field beside the round, and that field's length.
 _STEPS = {"promise": ("promise", NAME), "value": ("value", VALUE), "different": ("name", NAME)}
 
@@ -158,7 +163,10 @@ _STEPS = {"promise": ("promise", NAME), "value": ("value", VALUE), "different": 
 def _check(data) -> dict:
     kind = data.get("kind")
     if kind == "begin":
-        _fields(data, "kind")
+        # "after": the last round this page took to its end, so that a press after it is not joined to that one.
+        _fields(data, "kind", *(["after"] if "after" in data else []))
+        if "after" in data and not number(data["after"]):
+            _refuse()
         return dict(data)
     if not isinstance(kind, str) or kind not in _STEPS:
         _refuse()
@@ -169,7 +177,8 @@ def _check(data) -> dict:
     return dict(data)
 
 
-_CLEAN = {"pair": _pair, "secrets": _secrets, "tag": _tag, "no-secret": _no_secret, "check": _check}
+_CLEAN = {"pair": _pair, "secrets": _secrets, "tag": _tag, "no-secret": _no_secret, "stopped": _stopped,
+          "check": _check}
 
 
 def clean(data) -> dict:

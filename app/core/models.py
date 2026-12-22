@@ -2402,8 +2402,8 @@ class ChatGroupCall(Base):
     ChatGroupCallParticipant. ``media``: the version of the calls' encryption its pages speak (none: pages from before
     it). The rest is the numbered list of an encrypted call (app/core/call_list.py): its number, which way the call
     goes, and only while it goes on the names of the keys last told, the keeper and the next in line (names of keys),
-    what the keeper sent and owes, and when it was last changed for an ask. Never a secret. Deleted with the
-    conversation and by the chat's retention job."""
+    what the keeper sent and owes, and when and how often it was last changed for an ask. Never a secret. Deleted with
+    the conversation and by the chat's retention job."""
     __tablename__ = 'chat_group_calls'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2427,6 +2427,7 @@ class ChatGroupCall(Base):
     confirmed = Column(Integer, nullable=True)
     secret_at = Column(DateTime, nullable=True)
     took_over_at = Column(DateTime, nullable=True)
+    turns = Column(Integer, nullable=True)
     lone_ask_at = Column(DateTime, nullable=True)
     round = Column(Integer, nullable=True)
     round_at = Column(DateTime, nullable=True)
@@ -2446,8 +2447,9 @@ class ChatGroupCallParticipant(Base):
     person at a time in a call; the share ends with the place) and when they left. In an encrypted call also, only while
     they are in it: the tab's public key, the key's name and when it came, the name shown on their tile, and what the
     vault needs to choose who makes the call's secret (app/core/call_list.py: when passed over, the mark of the last
-    secret and its number, the last number confirmed and the last asked for, under whom it was out of step); and until
-    the call ends how many checks they began. Deleted with the call and with the account."""
+    secret and its number, the last number confirmed and the last asked for, how many keepers its asks changed, whether
+    it has stopped, under whom it was out of step); and until the call ends how many checks they began. Deleted with
+    the call and with the account."""
     __tablename__ = 'chat_group_call_participants'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2467,6 +2469,8 @@ class ChatGroupCallParticipant(Base):
     tag = Column(String(22), nullable=True)
     confirmed = Column(Integer, nullable=True)
     asked = Column(Integer, nullable=True)
+    asks_spent = Column(Integer, nullable=True)
+    stopped = Column(Boolean, nullable=True)
     out_under = Column(String(64), nullable=True)
     out_cause = Column(Boolean, nullable=True)
     rounds_begun = Column(Integer, nullable=True)

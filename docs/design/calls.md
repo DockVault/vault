@@ -590,13 +590,22 @@ s, or while the server itself could not hear the tabs, changes nothing.
 **Who makes the secret.** In a call through a media server one page, the keeper, makes the secret of each list and
 seals it for the others, and one stands next in line. They stay until they leave, move to another window or are passed
 over. The order for a new one: who confirmed the last secret, then who has not yet, then who was passed over (the
-longest ago first); the longest in the call first in each. A next that has not confirmed a secret 5 s after the keeper
-did (a phone asleep) is replaced, if somebody else has. A page without the secret says so; the keeper is replaced
+longest ago first), then who has not been heard from for 20 s, last whose page says it has stopped; the longest in the
+call first in each. A keeper or next of the last two kinds is replaced as soon as somebody else can do it (a keeper
+only silent, once it owes a secret). A page stops when the vault was out of its reach for 75 s: it throws its secret
+away and waits for its person. It keeps its place meanwhile, since a call ends with its last one. A next that has not
+confirmed a secret 5 s after the keeper did (a phone asleep) is replaced, if somebody else has. A page without the
+secret says so; the keeper is replaced
 
 - on one page's word, when the keeper sent nothing for 2 s after a change (5 s while it is making a secret with
   someone);
 - on two pages' word, when it did send;
 - on one page's word alone once in 30 s in the whole call, and never twice for such words within 2 s.
+
+A keeper that sends is changed ever more slowly: 2.5 s after the change before, then 5, 10 and so on, until a minute
+went by without one. A page that has changed two such keepers and still has no secret is itself the cause: it is told
+so, and counts no more until it holds the right one, unless most of the call is without a secret too. A silent keeper
+has none of this protection, so a call where several people's phones sleep is not kept waiting.
 
 A page whose mark is not the keeper's is out of step: everyone is told, and the keeper is replaced once for it. Out of
 step under two keepers it is itself the cause, and nobody is replaced for it again. When more than half of the others,
@@ -611,7 +620,8 @@ newcomer's public key goes round with the change. `group_calls.fall_back` turns 
 one change for everyone and for good; what asks the media server whether it is gone comes with it.
 
 **The check that nobody is in the middle.** The vault numbers its rounds and passes the steps on; it keeps no result.
-A press while a round runs (10 s) joins it, and a round ends with the list it was begun on. In a group call of at most
+A press while a round runs (10 s) joins it, unless the page says that this round is over there (`after`), and a round
+ends with the list it was begun on. In a group call of at most
 six; each person begins five in one call, so nobody uses up the others', and leaving and joining again begins no new
 count. In a call between two, 30 in all.
 

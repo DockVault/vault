@@ -252,7 +252,7 @@ def _settle(db, call, now, **how) -> Optional[dict]:
     A call from before the encryption has no list, and one that ended needs none."""
     if call.media is None or call.state != ACTIVE:
         return None
-    return call_list.settle(call, _keyed(_live_places(db, call.id)), now, **how)
+    return call_list.settle(call, _keyed(_live_places(db, call.id)), now, since=_since(), **how)
 
 
 def _close(place, at) -> None:
@@ -882,19 +882,22 @@ def carry(db, me, call_id, device: str, data) -> Carried:
     - ``pair``: one side's half of a pair's secret, to one other tab, named by its key.
     - ``secrets``: the call's secret, sealed for each of the others; each tab gets its own. From the keeper only. One
       for somebody no longer on the list is left out.
-    - ``tag`` and ``no-secret``: what this tab holds; the keeper may change for it (call_list).
+    - ``tag`` and ``no-secret``: what this tab holds; the keeper may change for it (call_list). ``stopped``: it holds
+      nothing any more, and makes no secret for the others.
     - ``check``: a step of the check that nobody is in the middle. The vault numbers the rounds."""
     require(me)
     device = calls._device(device)
     message = call_keys.clean(data)
     kind = message["type"]
     begin = kind == "check" and message["kind"] == "begin"
-    call = _encrypted(db, me, call_id, lock="write" if begin or kind in ("secrets", "tag", "no-secret") else None)
+    changes = "write" if begin or kind in ("secrets", "tag", "no-secret", "stopped") else None
+    call = _encrypted(db, me, call_id, lock=changes)
     now = datetime.utcnow()
     present = _keyed(_present(db, call, now))
     mine = _from(present, me, device)
     if kind == "check":
-        return _begin_check(db, call, mine, present, now) if begin else _check(call, mine, present, message)
+        return (_begin_check(db, call, mine, present, now, message.get("after")) if begin
+                else _check(call, mine, present, message))
     if call.path != call_list.SERVER:
         raise chat.ChatError(409, "This call goes between the browsers.")
     if kind == "pair":
@@ -902,12 +905,14 @@ def carry(db, me, call_id, device: str, data) -> Carried:
     if kind == "secrets":
         return _secrets(call, mine, present, message, now)
     places = _keyed(_live_places(db, call.id))
+    if kind == "stopped":
+        return Carried(call, (), call_list.stopped(call, places, mine, now, _since()), {"n": call.number})
     if kind == "tag":
-        change, steps = call_list.tag(call, places, mine, message["n"], message["tag"], now)
-        return Carried(call, tuple(("step", None, {"n": call.number, "name": name, "step": step})
-                                   for name, step in steps), change, {"n": call.number})
-    change = call_list.ask(call, places, mine, message["n"], now)
-    return Carried(call, (), change, {"n": call.number})
+        change, steps = call_list.tag(call, places, mine, message["n"], message["tag"], now, _since())
+    else:
+        change, steps = call_list.ask(call, places, mine, message["n"], now, _since())
+    return Carried(call, tuple(("step", None, {"n": call.number, "name": name, "step": step})
+                               for name, step in steps), change, {"n": call.number})
 
 
 def _pair(db, call, mine, present, message, now) -> Carried:
@@ -938,14 +943,14 @@ def _secrets(call, mine, present, message, now) -> Carried:
     return Carried(call, (("secret", to, each),) if to else (), None, {"n": call.number})
 
 
-def _begin_check(db, call, mine, present, now) -> Carried:
+def _begin_check(db, call, mine, present, now, after) -> Carried:
     from sqlalchemy import func
     from app.core.models import ChatGroupCallParticipant as P
     if len(present) > call_list.CHECK_PEOPLE:
         raise chat.ChatError(409, TOO_LARGE)
     db.flush()
     begun = db.query(func.sum(P.rounds_begun)).filter(P.call_id == call.id, P.user_id == mine.user_id).scalar() or 0
-    number, now_begun = call_list.begin_round(call, mine, int(begun), now)
+    number, now_begun = call_list.begin_round(call, mine, int(begun), now, after)
     if number is None:
         raise chat.ChatError(429, ROUNDS_USED)
     told_all = (("check", None, {"kind": "round", "round": number, "from": mine.key_name}),) if now_begun else ()
@@ -973,7 +978,8 @@ def fall_back(db, call_id, now=None) -> Optional[Carried]:
     places = _keyed(_live_places(db, call.id))
     if len(places) > MAX_PEOPLE:
         return None
-    return Carried(call, (), call_list.settle(call, places, now or datetime.utcnow(), path=call_list.MESH))
+    return Carried(call, (), call_list.settle(call, places, now or datetime.utcnow(), path=call_list.MESH,
+                                             since=_since()))
 
 
 def _sharer(places):

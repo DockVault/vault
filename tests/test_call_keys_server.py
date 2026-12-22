@@ -45,7 +45,7 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[1]
 SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
 V1 = {"v": 1}
-PLACE_FIELDS = cl._PLACE + ("out_cause", "rounds_begun")
+PLACE_FIELDS = cl._PLACE + ("out_cause", "stopped", "rounds_begun")
 
 
 def value(length, seed=""):
@@ -81,7 +81,9 @@ GOOD = [
     {"type": "secrets", "n": 1, "sealed": [[kn(str(i)), sealed(i)] for i in range(49)]},
     {"type": "tag", "n": 1, "tag": TAG},
     {"type": "no-secret", "n": 1},
+    {"type": "stopped"},
     {"type": "check", "kind": "begin"},
+    {"type": "check", "kind": "begin", "after": 3},
     {"type": "check", "kind": "promise", "round": 1, "promise": value(64)},
     {"type": "check", "kind": "value", "round": 1, "value": value(43)},
     {"type": "check", "kind": "different", "round": 1, "name": kn("ada")},
@@ -94,7 +96,8 @@ def test_each_message_is_rebuilt_as_it_is_and_any_other_field_or_form_is_refused
     assert len(json.dumps(message, separators=(",", ":"))) <= ck.SIZES[message["type"]]
     bad = [dict(message, more="x"), [message], "x", None, dict(message, type="nothing"), dict(message, type=["pair"])]
     for field in message:
-        bad.append({k: v for k, v in message.items() if k != field})
+        if field != "after":                                             # the one field a message may do without
+            bad.append({k: v for k, v in message.items() if k != field})
         bad += [dict(message, **{field: v}) for v in (None, "", 0, -1, True, 1.0, 2 ** 31, [], {}, "x" * 3000)]
         if isinstance(message[field], str) and field not in ("type", "kind"):
             whole = message[field]
@@ -534,6 +537,36 @@ def test_the_keepers_pairing_is_noted_once_for_a_change_and_only_while_it_is_the
     assert net.changes() is not None                                     # and the next, silent, on one ask again
 
 
+def test_a_page_that_has_stopped_says_so_and_another_makes_the_secret(server):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy"):
+        net.join(who)
+    assert net.say("ada", type="stopped") == {"n": 4, "status": "sent"}
+    who, change = net.changes()
+    assert who == ["ada", "bob", "cy"] and change["left"] == []
+    assert (change["n"], change["keeper"], change["next"]) == (4, kn("bob"), kn("cy"))
+    assert net.say("cy", type="stopped") == {"n": 4, "status": "sent"} and net.changes() is None      # nobody else
+    net.say("bob", type="stopped")
+    assert net.got == [] and [p[2] for p in net.list("ada")["people"]] == [kn("ada"), kn("bob"), kn("cy")]
+
+
+def test_a_page_whose_asks_changed_two_keepers_is_told_that_it_is_the_cause(server):
+    net = server
+    net.start("ada")
+    for who in ("bob", "cy", "dee"):
+        net.join(who)
+    net.secret("bob", "cy")
+    with _db(net.w) as db:
+        db.query(m.ChatGroupCallParticipant).filter_by(user_id=net.ids["dee"]).update({"asks_spent": cl.ASKS_EACH})
+        db.commit()
+    net.wait(4)
+    net.say("dee", type="no-secret", n=4)
+    assert net.frames("step") == [(o, {"n": 4, "name": kn("dee"), "step": "cause"}, None)
+                                  for o in ("ada", "bob", "cy", "dee")] and net.changes() is None
+    assert net.list("ada")["out"] == [kn("dee")]
+
+
 def test_a_page_out_of_step_is_shown_to_everyone_until_its_next_right_mark(server):
     net = server
     net.start("ada")
@@ -642,6 +675,8 @@ def test_a_check_is_numbered_told_to_all_and_joined_by_a_second_press(net):
     assert refused(net.say, "cy", type="check", kind="different", round=1, name=kn("cy"))[0] == 409
     assert refused(net.say, "cy", type="check", kind="different", round=1, name=kn("gus"))[0] == 409
     assert net.say("cy", type="check", kind="begin")["round"] == 2
+    assert net.say("bob", type="check", kind="begin", after=1)["round"] == 2      # the one before is over there
+    assert net.say("bob", type="check", kind="begin", after=2)["round"] == 3      # this one is
 
 
 def test_nobody_uses_up_the_others_checks_not_even_by_joining_again(net):
@@ -827,7 +862,9 @@ def test_the_check_between_two_has_one_number_and_one_list_for_both(two):
     assert refused(two.say, "bob", type="check", kind="value", round=2, value=value(43))[0] == 409
     assert refused(two.say, "bob", type="tag", n=1, tag=TAG)[0] == 400
     assert refused(two.say, "cy", type="check", kind="begin")[0] == 404
-    for i in range(2, calls.MAX_ROUNDS + 1):
+    assert two.say("bob", type="check", kind="begin", after=1)["round"] == 2
+    assert two.say("ada", type="check", kind="begin", after=1)["round"] == 2
+    for i in range(3, calls.MAX_ROUNDS + 1):
         two.net.wait(11)
         two.alive("ada"), two.alive("bob")
         assert two.say("ada", type="check", kind="begin")["round"] == i
