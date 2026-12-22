@@ -1485,7 +1485,7 @@
         call.asked = false;
         if (other) useWire(call, wire);
         const { pc } = wire;
-        await pc.setRemoteDescription({ type: 'offer', sdp: window.CallCrypto.evenSound(data.sdp) });
+        await pc.setRemoteDescription({ type: 'offer', sdp: window.CallCrypto.taken(data.sdp) });
         if (!await wire.carry()) { stopFor(call, 'changed'); return; }
         for (const t of pc.getTransceivers()) {
             const picture = t.receiver.track.kind === 'video';
@@ -1522,7 +1522,7 @@
         if (heard.secret && !await wire.unlock(heard.secret, call.pair.name)) { stopFor(call, 'worker'); return; }
         // An answer to an offer replaced since is left: its addresses do not fit the one that stands.
         if (wire.pc.signalingState !== 'have-local-offer' || (data.try || 0) !== wire.tried) return;
-        await wire.pc.setRemoteDescription({ type: 'answer', sdp: window.CallCrypto.evenSound(data.sdp) });
+        await wire.pc.setRemoteDescription({ type: 'answer', sdp: window.CallCrypto.taken(data.sdp) });
         await flows(call, wire);
     }
 
@@ -1535,7 +1535,6 @@
             else if (one.gen > wire.theirs) call.pendingRemote.push(one);
         }
         await wire.flow();
-        await wire.renewed();
         showSign(call);
     }
 

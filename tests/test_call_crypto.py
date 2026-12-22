@@ -112,6 +112,22 @@ def test_the_other_sides_text_asks_for_sound_in_frames_of_one_size():
     assert ask("fits", *texts) == [True] * 3
 
 
+LOUD = ["a=extmap:1 urn:ietf:params:rtp-hdrext:ssrc-audio-level", "a=extmap:14 urn:ietf:params:rtp-hdrext:sdes:mid",
+        "a=extmap:2/sendonly urn:ietf:params:rtp-hdrext:csrc-audio-level level=1", "A=EXTMAP:3 URN:x:SSRC-AUDIO-LEVEL",
+        "a=extmap:4 urn:ietf:params:rtp-hdrext:encrypt urn:ietf:params:rtp-hdrext:ssrc-audio-level vad=on"]
+
+
+@pytest.mark.parametrize("end", ["\r\n", "\n"])
+def test_how_loud_a_person_speaks_is_taken_out_of_the_other_sides_text(end):
+    loud = text(TOP + LOUD, SOUND + LOUD, PICTURE + LOUD, DATA, end=end)
+    plain = text(TOP + LOUD[1:2], SOUND + LOUD[1:2], PICTURE + LOUD[1:2], DATA, end=end)
+    got, same = ask("taken", loud, plain)
+    # Every other line stays, and the sound is asked for in frames of one size as well.
+    assert got == same and "audio-level" not in got.lower() and got.count("sdes:mid") == 3
+    assert [same] == ask("evenSound", plain) and "cbr=1" in got
+    assert ask("fits", got) == [True]
+
+
 def test_whether_a_connection_says_even_sound_is_read_from_the_browser():
     even, other = (ask("evenSound", text(TOP, SOUND, PICTURE, DATA))[0], text(TOP, SOUND, PICTURE, DATA))
     assert ask("saysEven", {"currentRemoteDescription": {"sdp": even}}, {"remoteDescription": {"sdp": even}},
@@ -133,7 +149,8 @@ def test_which_kind_of_call_a_page_makes(without, mode):
     assert ask("mode", None, page={**ALL, **without}) == [mode]
 
 
-# One beat of the watch over a call, with what the browser says it sent and what the worker says it sealed at each look.
+# The watch over a call, beat by beat, with what the browser says it sent and what the worker says it sealed at each
+# look.
 BEAT = """
 const fs = require('fs');
 const vm = require('vm');
@@ -146,6 +163,7 @@ const { Seal } = window.CallCrypto;
 const seal = Object.create(Seal.prototype);
 const pc = { getStats: async () => {
     const [sent] = looks[0];
+    if (!sent) throw new Error('no numbers');
     return new Map([['a', { type: 'outbound-rtp', kind: 'audio', bytesSent: sent.bytes }],
         ['v', { type: 'outbound-rtp', kind: 'video', framesSent: sent.pictures }]]);
 } };
@@ -159,7 +177,12 @@ seal.frames = { tell: async () => {
         [link.stream('video', 'send')]: { bytes: 0, sealed: sealed.pictures, dropped: { late: sealed.dropped || 0 } },
     } };
 } };
-seal.beat().then(() => process.stdout.write(JSON.stringify([said, link.over])));
+(async () => {
+    // As many beats as there is something to look at; then what was said, and after how many looks.
+    const all = looks.length;
+    do await seal.beat(); while (looks.length > 1 && !said.length);
+    process.stdout.write(JSON.stringify([said, link.over, all - looks.length]));
+})();
 """
 
 
@@ -169,7 +192,8 @@ def _beat(*looks):
     done = subprocess.run([node, "-e", BEAT], input=json.dumps(looks), capture_output=True, text=True,
                           encoding="utf-8", cwd=ROOT, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout)
+    said, over, _beat.looks = json.loads(done.stdout)
+    return [said, over]
 
 
 def _at(sent, sealed):
@@ -189,3 +213,172 @@ def test_one_picture_or_a_little_sound_past_the_worker_is_an_alarm():
     alarm = [["alarm"], True]
     assert _beat(*[_at((900 + n, 8 + n), (900 + n, 7 + n)) for n in range(12)]) == alarm
     assert _beat(*[_at((901 + n, 7), (900 + n, 7)) for n in range(12)]) == alarm
+
+
+def _sound(seconds, past_every=None, from_second=0):
+    """A call's sound looked at ten times a second, 50 frames of 190 bytes each, up to two of them on their way from the
+    worker to the browser's count; and one in ``past_every`` that the worker never had."""
+    out = []
+    for n in range(seconds * 10):
+        frames = n * 5
+        past = max(0, frames - from_second * 50) // past_every if past_every else 0
+        out.append(_at((190 * (frames - n % 3), 0), (190 * (frames - past), 0)))
+    return out
+
+
+def test_the_counts_are_held_against_each_other_for_as_long_as_the_call_lasts():
+    assert _beat(*_sound(120)) == [[], False]
+    # A minute in which all fits, then nothing goes through the worker any more.
+    assert _beat(*_sound(60), *[_at((190 * (3000 + 5 * n), 0), (190 * 3000, 0)) for n in range(40)]) == \
+        [["alarm"], True]
+    assert 600 < _beat.looks < 620
+
+
+def test_one_frame_in_a_hundred_past_the_worker_is_found_also_late_in_a_call():
+    assert _beat(*_sound(60, past_every=100)) == [["alarm"], True]
+    assert _beat.looks < 10 * 10
+    assert _beat(*_sound(120, past_every=100, from_second=60)) == [["alarm"], True]
+    assert 60 * 10 < _beat.looks < 70 * 10
+
+
+def test_a_browser_that_does_not_say_what_it_sent_ends_the_call_in_the_end():
+    fits, silent = _at((900, 0), (900, 0)), _at((900, 0), (900, 0))
+    silent[0] = None
+    # Three times in a row is nothing yet, and one answer in between begins the count anew.
+    assert _beat(*[silent] * 3, fits, *[silent] * 3, fits, fits) == [[], False]
+    assert _beat(fits, *[silent] * 4, fits, fits) == [["worker"], True]
+
+
+# One connection with a browser that does what it is told, and a worker that leaves some messages without an answer. The
+# steps are run one after the other; what went on the senders, what the worker was told of each stream and what was said
+# of the call comes back.
+LINK = """
+const fs = require('fs');
+const vm = require('vm');
+const { steps, silent, after } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const out = { on: [], told: [], said: [], stands: [] };
+const window = {};
+const context = vm.createContext({
+    window, navigator: {}, performance, clearTimeout, setTimeout: (go) => setImmediate(go),
+    RTCRtpScriptTransform: class {}, RTCRtpReceiver: { getCapabilities: () => ({ codecs: [] }) },
+});
+vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
+const { Seal } = window.CallCrypto;
+const line = (kind) => ({
+    receiver: { track: { kind } }, setCodecPreferences() {},
+    sender: { track: null, async replaceTrack(track) { out.on.push([kind, track]); } },
+});
+const lines = [line('audio'), line('video')];
+const pc = { getTransceivers: () => lines, getStats: async () => new Map(), currentRemoteDescription: null };
+const seal = Object.create(Seal.prototype);
+Object.assign(seal, { on: { trouble: (why) => out.said.push(why) }, links: new Set(), over: false, missed: 0,
+    tab: { name: 'me' } });
+let count = 0;
+seal.frames = { worker: {}, tell: async (m) => {
+    if (m.op === 'alive') return { ok: true, streams: {} };
+    if (m.op !== 'stream' || m.side !== 'send') return { ok: true };
+    count += 1;
+    const answers = !silent.includes(count) && (after === null || count <= after);
+    out.told.push([m.media, m.source, m.even, answers]);
+    return answers ? { ok: true } : null;
+} };
+(async () => {
+    const link = seal.link(pc);
+    const doing = {
+        carry: () => link.carry(), flow: () => link.flow(), beat: () => seal.beat(),
+        unlock: () => link.unlock(new Uint8Array(32), 'them'), put: (...what) => link.put(...what),
+        even: (sdp) => { pc.currentRemoteDescription = { sdp }; },
+        // The second wish comes while the first is still being carried out.
+        twice: async (one, two) => {
+            const real = lines[1].sender.replaceTrack;
+            lines[1].sender.replaceTrack = async (track) => {
+                lines[1].sender.replaceTrack = real;
+                link.put(...two);
+                return real(track);
+            };
+            await link.put(...one);
+        },
+    };
+    for (const [what, ...more] of steps) {
+        await doing[what](...more);
+        await link.turns;
+        out.stands.push(link.stands('audio') && link.stands('video'));
+    }
+    process.stdout.write(JSON.stringify(out));
+})();
+"""
+READY = [["carry"], ["unlock"], ["put", "audio", "mic", "microphone"], ["put", "video", "cam", "camera"], ["flow"]]
+
+
+def _link(*steps, silent=(), after=None):
+    """``silent``: which of the messages about what is sent get no answer; ``after``: none after so many."""
+    node = shutil.which("node")
+    assert node, "these tests need Node"
+    given = {"steps": READY + list(steps), "silent": list(silent), "after": after}
+    done = subprocess.run([node, "-e", LINK], input=json.dumps(given), capture_output=True, text=True,
+                          encoding="utf-8", cwd=ROOT, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _last(out, media):
+    return [one for one in out["told"] if one[0] == media and one[3]][-1][1:3]
+
+
+def test_an_answer_of_the_worker_that_does_not_come_is_asked_for_again():
+    out = _link(["beat"])
+    assert out["told"][2:] == [["audio", "microphone", False, True], ["video", "camera", False, True]]
+    assert out["on"] == [["audio", "mic"], ["video", "cam"]] and out["stands"][-2:] == [True, True]
+
+    # Of the microphone: its track is on, and the next beat tells the worker again.
+    out = _link(["beat"], ["beat"], silent=[3])
+    assert out["stands"][-3:] == [False, True, True] and _last(out, "audio") == ["microphone", False]
+    assert out["on"].count(["audio", "mic"]) == 1 and out["said"] == []
+
+    # Between a camera and a screen: the screen goes on only once the worker has let go of the camera.
+    out = _link(["put", "video", "screen", "screen"], ["beat"], silent=[5])
+    assert out["told"][4:] == [["video", None, False, False], ["video", None, False, True],
+                               ["video", "screen", False, True]]
+    assert out["on"][-1] == ["video", "screen"] and out["on"].count(["video", "screen"]) == 1
+    assert out["stands"][-2:] == [False, True] and out["said"] == []
+
+
+def test_a_picture_that_is_to_end_comes_off_whether_or_not_the_worker_answers():
+    out = _link(["put", "video", None, None], silent=[5])
+    assert out["on"][-1] == ["video", None] and out["stands"][-1] is False
+
+
+def test_the_worker_is_told_again_when_the_sound_became_even():
+    even = ask("taken", text(TOP, SOUND, PICTURE, DATA))[0]
+    out = _link(["even", even], ["flow"], ["beat"], silent=[5])
+    assert out["told"][4:] == [["audio", "microphone", True, False], ["audio", "microphone", True, True]]
+    assert out["stands"][-3:] == [False, False, True]
+
+
+def test_a_track_is_never_named_as_what_the_page_wants_next():
+    out = _link(["twice", ["video", "cam 2", "camera"], ["video", "screen", "screen"]])
+    # The camera's track went on while the page came to want the screen: until that one is on, nothing is said of it.
+    assert out["on"][-2:] == [["video", "cam 2"], ["video", "screen"]]
+    assert [one[1] for one in out["told"][4:]] == [None, "screen"] and out["stands"][-1]
+
+
+def test_what_never_gets_on_its_way_ends_the_call_and_says_so():
+    beats = [["beat"]] * 3
+    assert _link(*beats, after=2)["said"] == []
+    assert _link(*beats, ["beat"], after=2)["said"] == ["worker"]
+
+
+def test_a_worker_that_takes_no_stream_ends_the_call_before_anything_is_on():
+    out = _link(after=0)
+    assert out["said"] == ["worker"] and {track for _, track in out["on"]} == {None}
+
+
+def test_today_a_page_without_the_cryptography_still_makes_calls_without_encryption():
+    """TO BE TURNED ROUND by the change that gives the pages window.CallPrimitives: from then on there is no 'plain'
+    call, a page without it makes none, and app/core/call_keys.py says REQUIRED = True."""
+    given = [path.name for path in (ROOT / "static").rglob("*.js")
+             if "window.CallPrimitives =" in path.read_text(encoding="utf-8")]
+    required = [line for line in (ROOT / "app/core/call_keys.py").read_text(encoding="utf-8").splitlines()
+                if line.startswith("REQUIRED")]
+    assert (given, required) == ([], ["REQUIRED = False"])
+    assert ask("mode", None, page={**ALL, "primitives": False}) == ["plain"]

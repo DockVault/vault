@@ -652,8 +652,10 @@ section 2, and say no more about themselves than they did. A page that has it ma
 in this order, all empty. Each sender and receiver gets the frame worker at once. A track goes on a sender through one
 function (`Link.put`), and only when the worker is on it, both browsers' texts stand, and the worker has the secret. A
 text with anything else in it (another line, another codec, a picture sent several times over) is refused before the
-browser sees it, the first one and every later one. The worker is a file of its own whose policy lets it load nothing
-and reach nobody (`default-src 'none'`).
+browser sees it, the first one and every later one. The line that offers a header with the loudness of each packet of
+sound (`ssrc-audio-level`, and `csrc-audio-level`) is taken out of every text before the browser gets it, on both
+sides: such a header is outside the seal and outside the connection's own encryption. The worker is a file of its own
+whose policy lets it load nothing and reach nobody (`default-src 'none'`).
 
 **The keys.** The caller's page waits for the answer, which brings the other page's public key, and sends its offer with
 its own key and its half of the secret; the answer brings the other half. Each half is bound to both certificates, so
@@ -668,8 +670,17 @@ most five times in a row.
 |---|---|
 | A key or a half is missing | "Ben's page sent no keys. Ask them to reload it, then call again." |
 | A text was changed; or another key or certificate was put in before anything flowed, and nothing right came within 5 s | "The connection to Ben was changed on the way. Call again." |
-| The worker did not load, broke, or gave no sign of life twice (asked every 2 s) | "The call stopped on this device. Join again." |
+| The worker did not load, broke, or gave no sign of life twice (asked every 2 s); a track that is wanted is not on its way after four such times, or the browser did not say for as long what it sent | "The call stopped on this device. Join again." |
 | The browser counts more sent than the worker sealed | "The call ended: something could have left this device without encryption. Call again." |
+
+The counts are compared every two seconds for as long as the call lasts, as totals, so one frame in many that went past
+the worker is found too. Firefox counts a picture as sent when it was made, a moment before the worker has it; so
+numbers that do not fit are looked at again eight times within about a second, and only a difference that stays ends
+the call. Frames the worker sealed and the browser then threw away (a network that is gone) leave room in the totals:
+as many frames could go past the worker before it shows.
+
+An answer of the worker that does not come in time does not leave somebody unheard: every two seconds the page goes on
+with whatever is wanted and does not stand yet.
 
 **Which browsers.** Chrome and Edge from 141, Firefox from 142, Safari from 15.4; the page asks the browser itself for
 what it needs, not for its name (but for Firefox before 142, which could freeze a call). One without it places no call
@@ -681,9 +692,11 @@ as a camera or a screen by what its seal says, not by a message beside it. Nothi
 
 **Check this call.** Each page shows two numbers of eight digits, one for each person. Each reads their own aloud and
 presses Same or Different for what they hear. Only one's own ears count: what the other pressed is shown as what they
-say. The buttons wait three seconds after a number changed; the first "Different" asks to have it read again; the second
-says that somebody may be listening, and that a number was different stays on the screen for as long as this tab is in
-the call. A round whose people are not exactly these two, under the names this page shows, gives no number.
+say. The buttons wait three seconds after a number changed; the first "Different" asks to have it read again, another
+one, also in a later round, says that somebody may be listening, and that stays on the screen for as long as this tab
+is in the call, whatever is read later. While numbers wait for an answer, the button only shows them again; new ones
+that the other person asked for in the meantime are said to be new. A key that was heard stays checked when a new round
+begins. A round whose people are not exactly these two, under the names this page shows, gives no number.
 
 ## 6. Not built, and why
 

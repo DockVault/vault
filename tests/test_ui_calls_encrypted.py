@@ -7,7 +7,9 @@ Firefox where the machine has it. The pages are given the cryptography their key
     another certificate gets no sound, and nothing is sent to it; both people are told;
   * the word "answered" lost: the call connects all the same;
   * another network: the same keys, the counters go on; a new connection: new keys on both sides;
-  * the worker stopped, or something sent past it: the tracks are off within six seconds, and it is said;
+  * the worker stopped, or something sent past it: the tracks are off within six seconds, and it is said; one frame in
+    every hundred sent past it is found too; an answer of the worker that does not come is asked for again;
+  * no header says how loud a person speaks, also after another network;
   * the page says "Encrypted between the people in this call" only once that is so;
   * a browser that cannot do it places no such call and offers no Accept, and the caller is told; a page from before
     the update is told to reload; without the cryptography a call goes on as before and says nothing more than before.
@@ -58,7 +60,11 @@ def test_whoever_keeps_every_frame_reads_none(two):  # noqa: F811
         expect(page.locator("#call-sign")).to_have_text("Encrypted between the people in this call")
         expect(page.locator("#call-checked")).to_have_text("Not checked")
         expect(page.locator("#call-remote-video")).to_be_visible(timeout=10000)
-    a.wait_for_timeout(4000)
+    # As many as are looked at below, however slow the machine is.
+    for page in (a, b):
+        page.wait_for_function("""() => Object.entries(window.__taps)
+            .every(([id, t]) => Math.min(t.in.length, t.out.length) > (id.endsWith('audio') ? 110 : 30))""",
+                               timeout=40000)
     for sender, receiver in ((a, b), (b, a)):
         _nothing_readable(sender, receiver, "audio", 100)
         _nothing_readable(sender, receiver, "video", 20)
@@ -289,6 +295,35 @@ def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F8
     assert _of_the_page(two.errors) == [], two.errors
 
 
+# The headers that this browser puts on its packets of sound, and those it reads from the other side's.
+HEADERS = """() => {
+    const { audio } = Object.fromEntries(window.Calls._state.call.pc.getTransceivers()
+        .map((t) => [t.receiver.track.kind, t]));
+    return [audio.sender, audio.receiver].map((end) => end.getParameters().headerExtensions.map((h) => h.uri));
+}"""
+
+
+def test_no_header_says_how_loud_a_person_speaks(two):  # noqa: F811
+    """It would go beside the seal and beside the connection's own encryption, for everybody on the way to read."""
+    a, b, cid = two()
+    _call(a, b, cid)
+    offered = [m["data"]["sdp"] for m in cp.posts(a, "signal") if m["data"]["type"] == "offer"]
+    assert "ssrc-audio-level" in offered[0], "this browser does not offer it: the test says nothing"
+
+    def look():
+        for page in (a, b):
+            for uris in page.evaluate(HEADERS):
+                assert not [uri for uri in uris if "audio-level" in uri], uris
+            # What else is agreed on stands: only that one line is taken out.
+            assert page.evaluate(HEADERS)[0], "no header at all: the browser does not say"
+    look()
+    a.evaluate("() => window.dispatchEvent(new Event('online'))")
+    a.wait_for_function("() => window.Calls._state.call.wire.tried > 0 && "
+                        "window.Calls._state.call.pc.signalingState === 'stable'", timeout=15000)
+    a.wait_for_timeout(1500)
+    look()
+
+
 @pytest.mark.parametrize("who", ["caller", "callee"])
 def test_a_side_that_opens_nothing_gets_a_new_connection_with_new_keys(two, who):  # noqa: F811
     a, b, cid = two()
@@ -345,6 +380,84 @@ def test_something_sent_past_the_worker_ends_the_call(two):  # noqa: F811
     }""")
     assert _tracks_off(a, since) < 6.0
     _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.")
+
+
+# A worker that does not hear the first (or any) message that says what the microphone's line carries.
+DEAF_TO_THE_MICROPHONE = """
+;(() => {
+    const real = self.onmessage;
+    let left = %d;
+    self.onmessage = (event) => {
+        const { op, side, source } = event.data;
+        if (op === 'stream' && side === 'send' && source === 'microphone' && left > 0) { left -= 1; return; }
+        real(event);
+    };
+})();
+"""
+
+
+def test_an_answer_of_the_worker_that_does_not_come_does_not_leave_a_person_unheard(two):  # noqa: F811
+    text = cp.WORKER.read_text(encoding="utf-8")
+    a, b, cid = two({"worker": text + DEAF_TO_THE_MICROPHONE % 1})
+    _call(a, b, cid)        # which waits for ada's sound to open at ben's
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+def test_a_microphone_that_never_gets_on_its_way_ends_the_call(two):  # noqa: F811
+    text = cp.WORKER.read_text(encoding="utf-8")
+    a, b, cid = two({"worker": text + DEAF_TO_THE_MICROPHONE % 1000})
+    cp.ring(a, cid)
+    cp.accept(b)
+    _ended(a, "worker", "The call stopped on this device. Join again.", timeout=40000)
+    _ended_by_the_other(b)
+
+
+# A worker that lets one frame of sound in every hundred by, as the microphone gave it, and says nothing of it.
+ONE_IN_A_HUNDRED = """
+;(() => {
+    const real = self.onrtctransform;
+    self.onrtctransform = (event) => {
+        const t = event.transformer;
+        if (!t.options.stream.endsWith(' send audio')) { real(event); return; }
+        const sealed = new TransformStream();
+        const writer = t.writable.getWriter();
+        let count = 0;
+        const reader = sealed.readable.getReader();
+        const go = () => reader.read().then(({ value, done }) => { if (!done) { writer.write(value); go(); } });
+        go();
+        const past = new TransformStream({ transform(frame, controller) {
+            count += 1;
+            if (count % 100) controller.enqueue(frame);
+            else { writer.write(frame); self.postMessage({ op: 'past' }); }
+        } });
+        const readable = t.readable.pipeThrough(past);
+        real({ transformer: { options: t.options, readable, writable: sealed.writable } });
+    };
+})();
+"""
+
+
+def test_one_frame_in_a_hundred_past_the_worker_ends_the_call(two):
+    a, b, cid = two({"worker": cp.WORKER.read_text(encoding="utf-8") + ONE_IN_A_HUNDRED})
+    a.evaluate("""() => {
+        window.__past = 0;
+        const Real = window.Worker;
+        window.Worker = class extends Real {
+            constructor(...args) {
+                super(...args);
+                this.addEventListener('message', ({ data }) => {
+                    if (data && data.op === 'past') window.__past += 1;
+                });
+            }
+        };
+    }""")
+    _call(a, b, cid)
+    _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.",
+           timeout=30000)
+    past = a.evaluate("() => window.__past")
+    print("frames past the worker when it was found:", past)
+    assert 0 < past < 12
+    _ended_by_the_other(b)
 
 
 NO_TRANSFORM = "delete window.RTCRtpScriptTransform;"

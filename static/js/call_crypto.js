@@ -10,6 +10,7 @@
  *   on a sender with that transform, and only once the worker has the connection's secret.
  * - A connection has one line of sound, one of pictures and one of data, in this order. A session text with anything
  *   else, another codec than Opus and VP8 included, is refused before the browser sees it (fits).
+ * - How loud a person speaks does not go along in a header that others on the way can read (taken).
  * - What arrives is played only once a frame of it opened, and is a camera or a screen by what its seal says.
  * - Every two seconds the browser's count of what it sent is held against the worker's count of what it sealed, and the
  *   worker is asked for a sign of life. If the browser sent more, or the worker is silent twice, every track comes off
@@ -33,13 +34,19 @@
     const BEAT_MS = 2000;
     const ANSWER_MS = 1500;
     const MISSED_AT_MOST = 2;
+    // What the page wants sent and does not get on its way is tried again at every beat, and the browser's count is
+    // asked for again. After so many beats in a row without it the call ends: nobody speaks for long to somebody who
+    // hears nothing, and no call goes on for long without its counts.
+    const BEHIND_AT_MOST = 4;
     // Firefox counts a picture as sent when it was made, a moment before the worker has it. So numbers that do not fit
     // are looked at again this many times: a picture on its way fits soon, one that went past the worker never does.
+    // Every beat compares again, for as long as the call lasts.
     const LOOKS = 8;
     const LOOK_MS = 150;
     // A timer this late was held up by a page that slept, and says nothing about the worker.
     const LATE_MS = 1000;
-    // The first answer waits for the file, over whatever network there is.
+    // The first answer waits for the file, over whatever network there is. While a connection is made nothing is sent
+    // yet, so there is time as well: a busy device is slowest then, and a worker that is gone is noticed by the beat.
     const TRY_MS = 8000;
 
     // A check whose other pages do not answer in this time is over, without a number.
@@ -129,6 +136,16 @@
             .join('\n');
     }
 
+    /** The other side's text without the header that says how loud each packet of sound is. Browsers offer it, and it
+     *  goes outside our seal and outside the encryption of the connection: whoever passes the packets on could read
+     *  from it who speaks when, and how. A browser sends only headers that the other side's text names. */
+    function withoutLoudness(sdp) {
+        return sdp.split('\n').filter((l) => !/^\s*a\s*=\s*extmap\b.*audio-level/i.test(l)).join('\n');
+    }
+
+    /** The other side's text, once it fits, as the browser is to get it: every one, also of a later offer or answer. */
+    function taken(sdp) { return evenSound(withoutLoudness(sdp)); }
+
     /** Whether the browser's own description of the connection still says frames of one size. */
     function saysEven(pc) {
         const said = pc.currentRemoteDescription || pc.remoteDescription;
@@ -217,12 +234,15 @@
             this.over = false;
             this.turns = Promise.resolve();
             this.heard = { opened: 0, dropped: 0, bad: 0 };
+            this.late = 0;                  // beats in a row at which something wanted was not on its way
+            this.blind = 0;                 // beats in a row at which the browser did not say what it sent
         }
 
         stream(kind, side) { return `${this.line} ${side} ${kind}`; }
 
         /** Puts the worker on both directions of every line the connection has. False when these are not one of sound
-         *  and one of pictures, or not the ones from before: then nothing may go over this connection. */
+         *  and one of pictures, or not the ones from before: then nothing may go over this connection. Also false when
+         *  the worker does not take them, and the call is told that itself. */
         async carry() {
             const all = this.pc.getTransceivers();
             const kinds = all.map((t) => t.receiver.track.kind);
@@ -243,33 +263,45 @@
                 sender.transform = out;
                 receiver.transform = into;
                 preferCodecs(transceiver, kind);
-                this.carried.set(kind, { transceiver, out, into, now: null, source: null });
-                waits.push(this.sends(kind, null), this.receives(kind));
+                // ``now``: what of ``wants`` its sender has. ``source`` and ``even``: what the worker goes by,
+                // undefined while that is not known.
+                this.carried.set(kind, { transceiver, out, into, now: null, source: undefined, even: undefined });
+                waits.push(this.sends(kind, null, TRY_MS), this.receives(kind));
             }
-            return (await Promise.all(waits)).every(Boolean) && !this.over;
+            const took = (await Promise.all(waits)).every(Boolean);
+            if (!took && !this.over) this.seal.trouble('worker');
+            return took && !this.over;
         }
 
         through({ transceiver, out, into }) {
             return transceiver.sender.transform === out && transceiver.receiver.transform === into;
         }
 
-        async told(message, move) {
-            const answer = await this.seal.frames.tell(message, ANSWER_MS, move);
+        async told(message, ms, move) {
+            const answer = await this.seal.frames.tell(message, ms, move);
             return !!answer && answer.ok;
         }
 
-        sends(kind, source) {
-            return this.told({
-                op: 'stream', stream: this.stream(kind, 'send'), side: 'send', media: kind, line: this.line, source,
-                even: kind === 'audio' && saysEven(this.pc),
-            });
+        /** Whether the browser agreed to sound in frames of one size. */
+        evenly(kind) { return kind === 'audio' && saysEven(this.pc); }
+
+        async sends(kind, source, ms = ANSWER_MS) {
+            const it = this.carried.get(kind);
+            const even = this.evenly(kind);
+            it.source = undefined;
+            const took = await this.told({
+                op: 'stream', stream: this.stream(kind, 'send'), side: 'send', media: kind, line: this.line,
+                source, even,
+            }, ms);
+            if (took) Object.assign(it, { source, even });
+            return took;
         }
 
         receives(kind) {
             return this.told({
                 op: 'stream', stream: this.stream(kind, 'receive'), side: 'receive', media: kind,
                 line: this.peer ? this.line : null, from: this.peer,
-            });
+            }, TRY_MS);
         }
 
         /** The secret of this connection, and the name of the tab it is shared with. False when the worker did not
@@ -279,7 +311,7 @@
             const told = await Promise.all(Array.from(this.carried.keys(), (kind) => this.receives(kind)));
             this.has = await this.told({
                 op: 'secret', kind: 'direct', line: this.line, secret, me: this.seal.tab.name, peer,
-            }, [secret.buffer]) && told.every(Boolean) && !this.over;
+            }, TRY_MS, [secret.buffer]) && told.every(Boolean) && !this.over;
             return this.has;
         }
 
@@ -297,32 +329,52 @@
             return this.settle(kind);
         }
 
+        /** Whether the page's last wish for this line is on its sender, and the worker goes by it. */
+        stands(kind) {
+            const want = this.wants[kind];
+            const it = this.carried.get(kind);
+            return !want || !it || (it.now === want && this.known(kind, want.source));
+        }
+
+        known(kind, source) {
+            const it = this.carried.get(kind);
+            return it.source === source && it.even === this.evenly(kind);
+        }
+
+        /** Takes one line to where the page wants it. An answer of the worker that does not come leaves it on the way
+         *  there: the next beat goes on from that point. */
         settle(kind) {
             const done = this.turns.then(async () => {
+                if (!this.flows || this.over || this.stands(kind)) return;
                 const want = this.wants[kind];
                 const it = this.carried.get(kind);
-                if (!this.flows || this.over || !it || !want || it.now === want) return;
                 const { sender } = it.transceiver;
                 if (!this.through(it)) { this.seal.trouble('alarm'); return; }
-                // Another source has another key: until the worker knows of it, nothing leaves.
-                if (it.source !== want.source) {
-                    if (!await this.sends(kind, null)) return;
-                    it.source = null;
+                if (it.now !== want) {
+                    // Another source has another key: until the worker knows of it, nothing leaves. What is to end ends
+                    // at once, whether or not the worker answers.
+                    const other = want.track && it.source !== null && it.source !== want.source;
+                    if (other && !await this.sends(kind, null)) return;
+                    if (this.over) return;
+                    await sender.replaceTrack(want.track);
+                    if (this.over) { sender.replaceTrack(null).catch(() => {}); return; }
+                    it.now = want;
                 }
-                if (this.over) return;
-                await sender.replaceTrack(want.track);
-                if (this.over) { sender.replaceTrack(null).catch(() => {}); return; }
-                it.now = want;
-                if (want.source && await this.sends(kind, want.source)) it.source = want.source;
+                // The source of the track that is on, also when the page wants another one by now.
+                if (!this.known(kind, want.source)) await this.sends(kind, want.source);
             });
             this.turns = done.catch(() => {});
             return done;
         }
 
-        /** The connection's texts changed: the sound may be told to be of another evenness. */
-        renewed() {
-            const it = this.carried.get('audio');
-            return it && it.source ? this.sends('audio', it.source) : Promise.resolve(true);
+        /** One beat: tries again whatever is wanted and is not on its way. True when that, or the browser's own count
+         *  (``sent``, null when it said none), has not come for too many beats. */
+        behind(sent) {
+            const late = this.flows ? Array.from(this.carried.keys()).filter((kind) => !this.stands(kind)) : [];
+            this.late = late.length ? this.late + 1 : 0;
+            this.blind = sent ? 0 : this.blind + 1;
+            late.forEach((kind) => { this.settle(kind).catch(() => {}); });
+            return Math.max(this.late, this.blind) >= BEHIND_AT_MOST;
         }
 
         /** Whether what the browser agreed to is what a call uses. A browser that does not say is not judged. */
@@ -335,11 +387,16 @@
                     .every((c) => CODECS[kind].includes(String(c.mimeType).split('/').pop().toLowerCase()))));
         }
 
-        /** What the browser says it sent: the bytes of the sound without what was sent again, and the pictures. */
+        /** What the browser says it sent: the bytes of the sound without what was sent again, and the pictures. Null
+         *  when it says nothing in time. */
         async sent() {
+            let timer = null;
+            const late = new Promise((done) => { timer = setTimeout(() => done(null), ANSWER_MS); });
+            const read = (async () => this.pc.getStats())().catch(() => null);
+            const report = await Promise.race([read, late]);
+            clearTimeout(timer);
+            if (!report) return null;
             const out = { bytes: 0, pictures: 0 };
-            let report = null;
-            try { report = await this.pc.getStats(); } catch (_) { return out; }
             report.forEach((s) => {
                 if (s.type !== 'outbound-rtp') return;
                 if (s.kind === 'audio') out.bytes += (s.bytesSent || 0) - (s.retransmittedBytesSent || 0);
@@ -462,7 +519,9 @@
                 if (!alive) return;
                 for (const [link, sent] of all) {
                     if (link.over) continue;
-                    if (link.leaks(sent, answer.streams) && await this.leaking(link)) { this.trouble('alarm'); return; }
+                    if (link.behind(sent)) { this.trouble('worker'); return; }
+                    const leaks = sent && link.leaks(sent, answer.streams);
+                    if (leaks && await this.leaking(link)) { this.trouble('alarm'); return; }
                     const times = link.deaf(answer.streams);
                     if (this.on.deaf) this.on.deaf(link, times);
                 }
@@ -477,8 +536,9 @@
                 await new Promise((go) => { setTimeout(go, LOOK_MS); });
                 const sent = await link.sent();
                 const answer = await this.frames.tell({ op: 'alive' });
-                // A worker that says nothing is the next beat's matter.
-                if (this.over || link.over || !answer || !answer.ok || !link.leaks(sent, answer.streams)) return false;
+                // A worker or a browser that says nothing is the next beat's matter.
+                if (this.over || link.over || !sent || !answer || !answer.ok) return false;
+                if (!link.leaks(sent, answer.streams)) return false;
             }
             return true;
         }
@@ -594,7 +654,7 @@
     }
 
     window.CallCrypto = Object.freeze({
-        VERSION, UNSUPPORTED, OLD_PAGE, NO_FILE, CannotCall, mode, primitives, whyNot, fits, evenSound, saysEven,
+        VERSION, UNSUPPORTED, OLD_PAGE, NO_FILE, CannotCall, mode, primitives, whyNot, fits, evenSound, taken, saysEven,
         Seal, Rounds,
     });
 })();
