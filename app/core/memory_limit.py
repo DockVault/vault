@@ -28,6 +28,7 @@ CGROUP_V1_STAT = "sys/fs/cgroup/memory/memory.stat"
 MEMINFO = "proc/meminfo"
 STATM = "proc/self/statm"
 MOUNTS = "proc/self/mounts"
+OWN_STATUS = "proc/self/status"
 _NO_LIMIT_FROM = 1 << 60
 
 
@@ -120,6 +121,11 @@ def free_now(root: str = "/") -> Optional[int]:
     if host is not None:
         left.append(host)
     return max(0, min(left)) if left else None
+
+
+def own_use(root: str = "/") -> int:
+    """What this process uses of its own (no shared libraries), 0 when it cannot be read."""
+    return _fields(_read(root, OWN_STATUS)).get("RssAnon", 0)
 
 
 def is_memory(path: str, root: str = "/") -> bool:

@@ -73,7 +73,7 @@ PER_HASH_BYTES = 64 * 1024 * 1024       # the hasher's memory_cost (65536 KiB); 
 # administration's own process 140 MiB more. Measure them again when much is added to what they import.
 WEB_AT_REST_BYTES = 204 * 1024 * 1024
 SFTP_AT_REST_BYTES = 114 * 1024 * 1024
-ADMIN_AT_REST_BYTES = 144 * 1024 * 1024
+ADMIN_AT_REST_BYTES = admin_on_demand.AT_REST_BYTES
 # And what is left to the rest of its work: files on their way, previews, the pages people load.
 ROOM_BYTES = 128 * 1024 * 1024
 LEAST = 1

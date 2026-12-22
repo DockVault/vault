@@ -14563,6 +14563,7 @@ class DockVault:
         username = getattr(args, "username", None) if args else None
         typed_name = getattr(args, "confirm_username", None) if args else None
         link_taken = bool(getattr(args, "link_taken", False)) if args else False
+        anyway = bool(getattr(args, "anyway", False)) if args else False
         if what == "clear" and action != "access":
             self._admin_refused("clear goes with admin access only (admin access clear). Nothing was done.")
         if what in ("remove", "list") and action != "account":
@@ -14572,6 +14573,8 @@ class DockVault:
             action = "%s-%s" % (action, what)
         if minutes is not None and action != "start":
             self._admin_refused("--minutes goes with admin start only. Nothing was done.")
+        if anyway and action != "start":
+            self._admin_refused("--anyway goes with admin start only. Nothing was done.")
         if typed is not None and action != "access-clear":
             self._admin_refused("--confirm goes with admin access clear only. Nothing was done.")
         if username is not None and action != "account-remove":
@@ -14601,7 +14604,7 @@ class DockVault:
                 return
             action = ADMIN_ACTIONS[choice - 1][0]
         if action == "start":
-            self._admin_start(minutes, interactive)
+            self._admin_start(minutes, interactive, anyway)
         elif action == "stop":
             self._admin_stop()
         elif action == "status":
@@ -14623,20 +14626,21 @@ class DockVault:
         else:
             self._fail("unknown action: %s" % action)
 
-    def _admin_refused(self, text):
+    def _admin_refused(self, text, code=2):
         """A refusal, the vault's or this tool's before the vault is asked: its sentence, and exit status 2, which is
-        the host command's own for a refusal."""
+        the host command's own for a refusal (3 for too little memory to start the administration)."""
         print(self.pal.paint("  " + text, "red"))
-        raise SystemExit(2)
+        raise SystemExit(code)
 
     def _admin_ask(self, *tool_args):
         """The host command's answer to ``tool_args``; a refusal stops with the vault's sentence."""
         answer = self._run_account_tool(*tool_args)
         if not answer.get("ok"):
-            self._admin_refused(server_text(answer.get("error")) or "The vault refused it and said no more.")
+            self._admin_refused(server_text(answer.get("error")) or "The vault refused it and said no more.",
+                                3 if answer.get("reason") == "not_enough_memory" else 2)
         return answer
 
-    def _admin_start(self, minutes, interactive):
+    def _admin_start(self, minutes, interactive, anyway=False):
         pal = self.pal
         env = self._admin_env()
         ceiling = admin_max_minutes(env)
@@ -14646,7 +14650,8 @@ class DockVault:
         count, problem = admin_minutes(minutes, ceiling)
         if problem:
             self._admin_refused(problem)
-        answer = self._admin_ask("admin-surface", "start", "--minutes", str(count))
+        answer = self._admin_ask("admin-surface", "start", "--minutes", str(count),
+                                 *(["--anyway"] if anyway else []))
         if answer.get("already_running"):
             print(pal.paint("  It was running already: the run is left as it is (a start does not lengthen it).",
                             "yellow"))
@@ -15448,6 +15453,9 @@ def build_parser():
                          "the temporary administrators; account remove: remove them")
     ad.add_argument("--minutes", dest="minutes",
                     help="start: for how long, 1 to ADMIN_ON_DEMAND_MAX_MINUTES as .env says (asked, 30 by default)")
+    ad.add_argument("--anyway", dest="anyway", action="store_true",
+                    help="start: start it also where the vault's memory may not be enough for it (the system may then "
+                         "end the administration, or the vault itself may restart)")
     ad.add_argument("--confirm", dest="confirm",
                     help="access clear: the word %s typed again; nothing is cleared unless it matches"
                          % CLEAR_ADMIN_ACCESS)

@@ -342,8 +342,11 @@ python dockvault.py admin access clear         # remove the narrowing set in Set
 is. `admin start` waits up to a minute for it to serve and then says how to reach it, as `admin status` does
 while it runs; both give the end in UTC and in the server's local time, with the minutes left. `admin status` also
 counts the temporary administrators (below): those of the run, and any an earlier run left. A refusal prints the
-vault's own sentence and exits with status 2. The menu (`python dockvault.py`) has the same entries under
-Administration, and `python dockvault.py status` says whether it runs.
+vault's own sentence and exits with status 2. The administration is a process of its own beside the vault, so
+`admin start` first looks whether the memory that is free is enough for it, for up to ten seconds; if not, nothing is
+started, it says how much is missing, and it exits with status 3. `--anyway` starts it all the same: then the system
+may end the administration, or the vault itself may restart and cut everybody off. The menu (`python dockvault.py`)
+has the same entries under Administration, and `python dockvault.py status` says whether it runs.
 
 **Reaching it.** The administration uses the web address's certificate, made for the vault's name
 (`SERVER_NAME`), and a certificate holds at any port, so open the administration at that name. A browser that

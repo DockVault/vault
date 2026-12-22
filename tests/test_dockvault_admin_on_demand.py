@@ -366,6 +366,7 @@ def test_minutes_outside_the_limit_are_refused_before_the_vault_is_asked(tmp_pat
 
 @pytest.mark.parametrize("argv, said", [
     (("stop", "--minutes", "5"), "--minutes goes with admin start only"),
+    (("stop", "--anyway"), "--anyway goes with admin start only"),
     (("status", "clear"), "clear goes with admin access only"),
     (("account", "clear"), "clear goes with admin access only"),
     (("start", "--confirm", "clear-admin-access"), "--confirm goes with admin access clear only"),
@@ -394,6 +395,21 @@ def test_a_start_that_serves_at_once_says_how_to_reach_it(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert tool.calls == [["admin-surface", "start", "--minutes", "45"]] and clock.slept == []
     assert "The administration is running until " in out and "ssh -L 8001:127.0.0.1:8001" in out
+
+
+def test_a_start_refused_for_want_of_memory_says_so_with_a_status_of_its_own(tmp_path, monkeypatch, capsys):
+    """Mutation: status 2 as for every refusal: caught."""
+    app, _tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface start": {
+        "ok": False, "reason": "not_enough_memory", "error": "Not enough memory: the administration needs more."}})
+    with pytest.raises(SystemExit) as stopped:
+        app.admin(_admin("start", "--minutes", "30"))
+    assert stopped.value.code == 3 and "Not enough memory" in capsys.readouterr().out
+
+
+def test_anyway_is_handed_to_the_vault(tmp_path, monkeypatch):
+    app, tool, _ = _app(tmp_path, monkeypatch, ON_DEMAND_ENV, {"admin-surface start": _running(30)})
+    app.admin(_admin("start", "--minutes", "30", "--anyway"))
+    assert tool.calls == [["admin-surface", "start", "--minutes", "30", "--anyway"]]
 
 
 def test_a_start_answered_starting_is_asked_again_until_it_runs(tmp_path, monkeypatch, capsys):

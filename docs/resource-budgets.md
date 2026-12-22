@@ -405,6 +405,14 @@ sign-in. Then the start's line ends `... 336 MiB this vault may use, less than t
 anyone in, counted from its container's limit. A sign-in may get the web server ended by the system`, and each busy
 line for a hash says the same, so an operator sees why.
 
+**The administration on demand** (`ADMIN_SURFACE=on_demand`) is a process of its own in the same container. Measured,
+it takes about 150 MiB at rest, 64 MiB more while somebody signs in there, and up to 32 MiB more for the first pages an
+administrator opens and an export of the log. Opened where that did not fit, it did harm: in 384 MiB without the SFTP
+server the vault's web server was ended and the container restarted, and in 512 MiB with it the administration was
+ended at its first sign-in. So `admin start` first looks whether 248 MiB are free, for up to ten seconds, and starts
+nothing if they are not; `--anyway` starts it all the same. In practice it needs a container of about 460 MiB, and of
+about 570 MiB with the SFTP server.
+
 **Up to 0.40.0 the SFTP server was not counted.** 256 MiB were set aside for the vault at rest, whatever ran in its
 container, and 512 MiB gave four hashes at once. With the SFTP server the vault rests at 315 to 322 MiB, so four hashes
 did not fit. Measured on two processor cores, no swap, each person trying again until they were in:

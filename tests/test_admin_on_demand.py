@@ -584,6 +584,7 @@ def host(tmp_path, monkeypatch):
     from app.core.config import Settings
     values = {"admin_surface": "on_demand", "admin_allowed_networks": "gateway", "admin_on_demand_max_minutes": 60}
     monkeypatch.setattr(host_operator, "_container_settings", lambda: Settings(**values))
+    monkeypatch.setattr(host_operator, "_free_memory", lambda: None)       # not this host's own
     clock = _Clock(time.time())
     spawned = []
     box = SimpleNamespace(serves=True, crashes=False, exits_on_stop=True)
@@ -738,6 +739,7 @@ def test_a_stop_while_it_is_off_writes_no_request(host):
     (["admin-surface", "start", "--minutes", "abc"], "The arguments do not read"),
     (["admin-surface", "restart"], "The arguments do not read"),
     (["admin-surface", "stop", "--minutes", "5"], "--minutes goes with admin-surface start only"),
+    (["admin-surface", "stop", "--anyway"], "--anyway goes with admin-surface start only"),
     (["lookup", "stop"], "stop goes with admin-surface only"),
 ])
 def test_what_cannot_be_done_is_refused_in_words_with_exit_2_and_nothing_started(host, argv, said):
@@ -828,6 +830,92 @@ _BEFORE_THE_APP = textwrap.dedent('''
     sys.stderr.write("LOADED " + json.dumps({{"codes": codes, "loaded": loaded, "with_status": with_status,
                                               "counted": counted}}) + "\\n")
 ''')
+
+
+def _free(host, monkeypatch, *figures):
+    """What is free at each look, the last one from then on; the clock moves by what each wait asks."""
+    now, seen = [0.0], []
+
+    def free():
+        seen.append(now[0])
+        return figures[min(len(seen), len(figures)) - 1]
+    args, _refused = host.host_operator._parse(["admin-surface", "start", "--minutes", "30"])
+
+    def ask(anyway=False):
+        args.anyway = anyway
+        real = host.host_operator.before_the_app
+
+        def sleep(seconds):
+            now[0] += seconds
+            time.sleep(0.01)
+        return real(args, clock=lambda: now[0], sleep=sleep, free=free)
+    return ask, seen
+
+
+NEEDS = aod.OPENING_BYTES
+
+
+def test_a_start_the_memory_is_too_small_for_is_refused_and_nothing_is_started(host, monkeypatch):
+    """Opening it in a vault of 384 MiB got the web server ended and the vault restarted. Mutations: the look left
+    out; exit status 2 as for every refusal: caught."""
+    host.start_launcher()
+    ask, seen = _free(host, monkeypatch, NEEDS - 30 * 1024 * 1024, NEEDS - 1024 * 1024, NEEDS - 60 * 1024 * 1024)
+    answer, code = ask()
+    assert code == 3 and not host.spawned
+    assert (answer["ok"], answer["reason"]) == (False, "not_enough_memory")
+    assert (answer["needs_mib"], answer["free_mib"]) == (NEEDS >> 20, (NEEDS >> 20) - 1), "the most it found free"
+    assert "Nothing was started" in answer["error"] and "--anyway" in answer["error"]
+    assert "the vault itself may restart and cut everybody off" in answer["error"]
+    assert seen[-1] == pytest.approx(host.host_operator.LOOK_FOR_MEMORY_SECONDS, abs=0.6), "a moment is no state"
+
+
+def test_a_start_waits_for_memory_that_was_taken_for_a_moment(host, monkeypatch):
+    """Mutation: refused at the first look: caught."""
+    host.start_launcher()
+    ask, seen = _free(host, monkeypatch, 0, 0, 0, NEEDS)
+    answer, code = ask()
+    assert code == 0 and answer["ok"] and len(seen) == 4 and len(host.spawned) == 1
+
+
+def test_anyway_and_memory_that_cannot_be_read_start_it(host, monkeypatch):
+    host.start_launcher()
+    ask, seen = _free(host, monkeypatch, 0)
+    assert ask(anyway=True)[1] == 0 and not seen and len(host.spawned) == 1
+    ask, seen = _free(host, monkeypatch, 0)
+    answer, code = ask()
+    assert code == 0 and answer["already_running"] and not seen, "one that runs already needs no more"
+
+
+def test_a_start_with_no_figure_for_the_memory_is_as_before(host, monkeypatch):
+    host.start_launcher()
+    ask, _seen = _free(host, monkeypatch, None)
+    assert ask()[1] == 0 and len(host.spawned) == 1
+
+
+@pytest.mark.parametrize("alarm,look", [(None, 10.0), (14, 6.0), (8, 0.0), (3, 0.0)])
+def test_the_look_for_memory_leaves_the_start_its_time_under_the_callers_alarm(host, monkeypatch, alarm, look):
+    monkeypatch.setattr(host.host_operator, "_alarm_left", lambda: alarm)
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+    refusal = host.host_operator._memory_problem(aod, lambda: now[0], sleep, lambda: 0)
+    assert refusal["reason"] == "not_enough_memory" and now[0] == pytest.approx(look, abs=0.5)
+
+
+def test_what_the_administration_takes_is_counted_the_same_everywhere():
+    from app.core import hash_slots
+    assert hash_slots.ADMIN_AT_REST_BYTES == aod.AT_REST_BYTES
+    assert aod.OPENING_BYTES == aod.AT_REST_BYTES + hash_slots.PER_HASH_BYTES + aod.FIRST_USE_BYTES
+
+
+def test_the_commands_own_memory_counts_as_free(monkeypatch):
+    from app.core import host_operator, memory_limit
+    monkeypatch.setattr(memory_limit, "free_now", lambda: 100)
+    monkeypatch.setattr(memory_limit, "own_use", lambda: 45)
+    assert host_operator._free_memory() == 145
+    monkeypatch.setattr(memory_limit, "free_now", lambda: None)
+    assert host_operator._free_memory() is None
 
 
 def test_the_actions_answer_before_the_web_app_is_loaded(tmp_path):

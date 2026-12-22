@@ -82,6 +82,13 @@ READY_PROBE_SECONDS = 1.0
 # A partial request older than this is left over from a host command that stopped while it wrote.
 PARTIAL_LIFETIME_SECONDS = 30.0
 
+# What an administration that is started takes: its process at rest, one password hash (its start and every sign-in
+# make one: 64 MiB, app/core/hash_slots.py), and what an administrator does first. Measured: the Users and Activity
+# pages take up to 14 MiB more, an export of 100,000 rows up to 32.
+AT_REST_BYTES = 144 * 1024 * 1024
+FIRST_USE_BYTES = 40 * 1024 * 1024
+OPENING_BYTES = AT_REST_BYTES + 64 * 1024 * 1024 + FIRST_USE_BYTES
+
 STARTING_SENTENCE = ("The vault is still starting, so the administration cannot be started yet: start it again once "
                      "the vault answers. Nothing was started.")
 CLOSING_SENTENCE = ("The administration is closing: start it again in a moment, once it has closed. Nothing was "

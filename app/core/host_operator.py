@@ -88,8 +88,10 @@ ADMIN_API_PORT for N minutes (at most ADMIN_ON_DEMAND_MAX_MINUTES; a start while
 ``stop`` ends it early, ``status`` says whether it runs and until when (app/core/admin_on_demand.py). Each answers
 ``running``, ``starting``, ``stopping`` (a stop was taken and it is still closing), ``until`` (ISO-8601 UTC) and
 ``port`` (inside the container); ``start`` answers within a few seconds, ``starting`` until the administration serves,
-so the caller asks ``status`` after it, and is refused when the process exited before it served. Its start, its stop and
-its end are each recorded in Activity, the first two as ``operator@host``. These three answer before the web app is
+so the caller asks ``status`` after it, and is refused when the process exited before it served. A start that finds too
+little memory free for it, also after ten seconds (less under a short alarm), is refused with exit status 3,
+``reason`` ``not_enough_memory``, ``needs_mib`` and ``free_mib``; ``--anyway`` starts it all the same. Its start, its
+stop and its end are each recorded in Activity, the first two as ``operator@host``. These three answer before the web app is
 loaded, and so within a short alarm.
 
 ``admin-account make``, ``admin-account remove`` and ``admin-account list`` are the temporary administrators of the
@@ -242,7 +244,7 @@ Safety:
     server's password comes no other way, is stored encrypted, and is never shown again.
 
 Answers are one JSON object on standard output; the exit status is 0 when it succeeded, 2 when it was
-refused (the answer's ``error`` says why; ``busy`` is true when another change held what it needed for
+refused (3 when there is too little memory to start the administration; the answer's ``error`` says why; ``busy`` is true when another change held what it needed for
 longer than it waits, which the web app answers busy too, and the operator tries again in a moment;
 ``starting`` is true when an action that changes something was asked before the vault's start was done for
 this version, and nothing was changed: the operator runs it again once the vault answers), and
@@ -429,6 +431,8 @@ def build_parser():
                    help="admin-surface: start, stop or status; admin-account: make, remove or list; mail-server: set, "
                         "show, clear or test; password-reset: on, off or status; settings: show or set")
     p.add_argument("--minutes", type=int, help="admin-surface start: for how long, in minutes")
+    p.add_argument("--anyway", action="store_true",
+                   help="admin-surface start: start it also where the vault's memory may not be enough for it")
     p.add_argument("--username", help="the account to act on")
     p.add_argument("--confirm-username", dest="confirm_username",
                    help="the same username again; nothing changes unless it matches")
@@ -958,6 +962,8 @@ def _parse(argv):
         return None, ({"ok": False, "error": WITHOUT_ITS_WORD[args.action]}, 2)
     if args.minutes is not None and (args.action, args.what) != ("admin-surface", "start"):
         return None, ({"ok": False, "error": "--minutes goes with admin-surface start only. Nothing was done."}, 2)
+    if args.anyway and (args.action, args.what) != ("admin-surface", "start"):
+        return None, ({"ok": False, "error": "--anyway goes with admin-surface start only. Nothing was done."}, 2)
     for option, name, actions in SOME_ACTIONS_OPTIONS:
         given = getattr(args, name)
         if given is not None and given is not False and args.action not in actions:
@@ -1060,6 +1066,10 @@ EXITED_AS_IT_STARTED = ("The administration's process exited as it started (exit
 # How long a start or a stop waits for the administration to serve, or to close, before it answers (the caller asks
 # status after): within the shortest alarm a managing operator's tooling gives the host command.
 SETTLE_SECONDS = 4.0
+# A start that finds too little memory free looks again for this long before it refuses: people signing in or a
+# transfer may hold it for a moment. Under the caller's alarm it leaves the request and the wait above their time.
+LOOK_FOR_MEMORY_SECONDS = 10.0
+NOT_ENOUGH_MEMORY_EXIT = 3
 POLL_SECONDS = 0.05
 
 
@@ -1077,15 +1087,47 @@ def _launcher_state(run_dir=None):
     return state if aod.launcher_alive(state) else None
 
 
+def _memory_problem(aod, clock, sleep, free):
+    """None where the administration fits into the memory that is free, or that cannot be read; else the refusal's
+    answer. ``free``: what answers the free memory."""
+    left = _alarm_left()
+    look = LOOK_FOR_MEMORY_SECONDS if left is None else max(0.0, min(
+        LOOK_FOR_MEMORY_SECONDS,
+        left - aod.REQUEST_LIFETIME_SECONDS - 0.5 - SETTLE_SECONDS - ALARM_MARGIN_SECONDS))
+    until, most = clock() + look, 0
+    while True:
+        now = free()
+        if now is None or now >= aod.OPENING_BYTES:
+            return None
+        most = max(most, now)
+        if clock() >= until:
+            break
+        sleep(0.5)
+    needs, has = aod.OPENING_BYTES >> 20, most >> 20
+    return {"ok": False, "reason": "not_enough_memory", "needs_mib": needs, "free_mib": has,
+            "error": f"Not enough memory: the administration needs about {needs} MiB and {has} MiB are free. Nothing "
+                     "was started. Give the vault's container more memory, or turn its SFTP server off (RUN_SFTP) "
+                     "while you need the administration. With --anyway it is started all the same: then the system "
+                     "may end the administration, or the vault itself may restart and cut everybody off."}
+
+
+def _free_memory():
+    """What the vault can still take now. What this command itself uses it gives back as it ends, so that is free."""
+    from app.core import memory_limit
+    free = memory_limit.free_now()
+    return None if free is None else free + memory_limit.own_use()
+
+
 def _surface_answer(view, port) -> dict:
     return {"ok": True, "running": view["running"], "starting": view["starting"], "stopping": view["stopping"],
             "until": view["until"], "port": int(port)}
 
 
-def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None):
+def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None, free=None):
     """``(answer, exit status)`` of ``status``, ``admin-surface`` and ``crypto-inventory``, worked out without loading
     the web app. ``counts``: what reads status's counts (host_accounts.counts_from_the_database by default), or
-    crypto-inventory's answer (crypto_inventory.from_the_database by default)."""
+    crypto-inventory's answer (crypto_inventory.from_the_database by default). ``free``: what answers the free memory
+    (_free_memory by default)."""
     import time
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
@@ -1143,6 +1185,10 @@ def before_the_app(args, *, run_dir=None, clock=None, sleep=None, counts=None):
             return _surface_answer(view, port), 0
         if args.what == "stop" and not (view["running"] or view["starting"]):
             return _surface_answer(view, port), 0                       # off already: nothing is asked or written
+        if args.what == "start" and not args.anyway and not (view["running"] or view["starting"]):
+            refusal = _memory_problem(aod, clock, sleep, free or _free_memory)
+            if refusal is not None:
+                return refusal, NOT_ENOUGH_MEMORY_EXIT
         began = clock()
         request = aod.new_request(args.what, minutes=args.minutes if args.what == "start" else None)
         if not aod.write_request(request, run_dir):
