@@ -51,19 +51,22 @@ Microsoft's for Edge on Windows).
   - Clicking a notice focuses a tab of the vault (or opens one) on the conversation.
 - **"In front of the person."** Messages and incoming calls are not pushed while a page of the vault is visible and
   has the focus on any of the person's devices, and (from 0.41.0) somebody used that page in the last three minutes,
-  with a key, a press, the wheel or the pointer; a page in a call counts for as long as it shows, also beside the
-  window the person works in. That page says so every 30 seconds (`POST /push/here`), and when it stops. Before, a vault
-  left open on an empty desk kept the phone silent for as long as the screen stayed on. When the page was last used
-  stays in the page (static/js/live.js): the server is told "here" or "no longer", never why, and the online status
-  does not hang on it. A conversation counts as read only on a page that is in front in this sense. A missed call is
-  pushed whatever the pages, as the person did not answer.
+  with a key, a press, a click, the wheel or the pointer (what the person did, never what a script does); a page in a
+  call counts for as long as it shows, also beside the window the person works in. That page says so every 30 seconds
+  (`POST /push/here`), and when it stops. Before, a vault left open on an empty desk kept the phone silent for as long
+  as the screen stayed on. When the page was last used stays in the page (static/js/live.js): the server is told "here"
+  or "no longer", never why, and the online status does not hang on it. A conversation counts as read only on a page
+  that is in front in this sense. A two-person call that rang on the page and that nobody answered says that nobody is
+  there: the page counts as unused at once, until the next key or pointer, so the line "Missed call" does not become
+  read on an empty desk. A missed call is pushed whatever the pages, as the person did not answer.
 - **Read on one device, gone from the others** (from 0.41.0). A page of the vault that is open in a browser closes the
-  notices of a conversation once it was read there or elsewhere, a missed call's too once the conversation is read to
-  its end. Where no page is open, a push has to say it, and a browser demands that a push shows something:
+  notice of a message once that message was read there or elsewhere; a newer message's notice stays. A missed call's
+  notice stays until the person opens the conversation on that device. Where no page is open, a push has to say what was
+  read, and a browser demands that a push shows something:
 
   | Browser (push service) | With no page of the vault open |
   |---|---|
-  | Chrome, Edge and other Chromium browsers that use these services (Google, Microsoft) | The notice goes within about half a minute, for at most three times a day on each device. These browsers let a site a person uses be told something now and then without showing it. |
+  | Chrome, Edge and other Chromium browsers that use these services (Google, Microsoft) | The notice of a message goes within about half a minute, once a day on each device. These browsers let a site be told something without showing it only as often as the person uses the site there; on a device where the vault is hardly ever opened, the browser may show a notice of its own instead ("This site has been updated in the background"). |
   | Firefox (Mozilla) | It stays until the vault is opened: after some pushes that show nothing Firefox ends the subscription. |
   | Safari, and every browser on an iPhone or iPad (Apple) | It stays until the vault is opened: the permission is taken back after a few. |
 
@@ -126,23 +129,33 @@ afterwards, in a second short session, and so is one whose address the rule refu
 
 **Read elsewhere** (from 0.41.0, `after_read`). Reading a conversation hands a `read` job to the messages' lane. It is
 put aside for 20 seconds for each person and sign-in, so that what is read in a row goes in one push, and a second
-reading meanwhile adds nothing. Then, for each other device of the person: the conversations it was sent a notice of
-(`push:told:<device>` in the cache, kept a day: the id and the number of the last message when the notice was sent)
-are compared with how far the person has read; those read that far go in one push of the kind `read`, with the
-addresses their notices open (`/#rooms` for the channels of secure rooms, once every channel the device was told of is
-read, since they share one notice). The worker closes the notices with those addresses that do not ring and are no
-newer than the push (`at`, the server's clock, which every notice carries), and shows nothing. Such a push goes only to
-Google's and Microsoft's services, only while the device's sign-in lives, at most three times a day for each device
-(`push:read:`; one that failed is not counted), and only when the page said at the subscribe that its worker closes
-notices (`closes`, kept as `push:closes:<device>`): a worker of an earlier release would show "New notice". Once the
-notice is closed, the conversation's next message is told at once, not held back by the once-a-minute mark. Without the
-cache nothing of this happens, and the notices go when the vault is opened there.
+reading meanwhile adds nothing. It waits outside the lane, so many people reading a busy group take no message's place
+there. Clearing a conversation, and answering in it, count as reading it. Then, for each other device of the person: the
+conversations it was sent a message's notice of (`push:told:<device>` in the cache, kept a day: the id and the number of
+the last message when the notice was sent) are compared with how far the person has read. A conversation is read for a
+device when the person has read the message the device was told of and nothing of others in it is left unread, so a
+notice never goes while there is still something new. Those go in one push of the kind `read`, with the tags of their
+notices (`chat-<id>`; `room-message` for the channels of secure rooms, once every channel the device was told of is
+read, since they share one notice). The worker closes the notices with those tags that are no newer than the push (`at`,
+the server's clock, which every notice carries), and shows nothing; a missed call has another tag and stays. A
+conversation leaves the device's list only if its number is still the one this push was made of, in one step in the
+cache, so the notice of a message that came meanwhile stays known. Such a push goes only to Google's and Microsoft's
+services, only while the device's sign-in lives, once a day for each device (`push:read:<device>`; one that failed is not counted), and
+only when the page said at the subscribe that its worker closes notices (`closes`, kept as `push:closes:<device>`): a
+worker of an earlier release would show "New notice". A reading gives the once-a-minute mark back at once, whether or
+not a push follows: the open page of a device may have closed the notice already, and the next message is news. Without
+the cache nothing of this happens, and the notices go when the vault is opened there. The marks of a device go with it.
+
+**Read, on an open page** (from 0.41.0, static/js/push.js). A chat's notice carries the number of the message it is of
+(`seq`; not where the notice names no conversation). A page closes it when the person has read that far, whichever
+device they read on, and leaves it when the page has not yet heard of that message. A missed call's notice it closes
+only when the person looks at the conversation on that page, never because it was read elsewhere.
 
 **The message** (app/core/web_push.py): RFC 8291 (aes128gcm: ECDH on P-256 with a new key for each message, HKDF with
 SHA-256, AES-128-GCM, one record) and RFC 8292 (VAPID: an ES256 JWT whose `aud` is the push service's origin, which
 ends within 12 hours, `sub` the vault's https address, the first entry of `ALLOWED_HOSTS`, as emailed links use; left
 out on a deployment without one). The notice is compact JSON (`v`, `kind`, `title`, `body`, `tag`, `url`, `ring`, and
-from 0.41.0 `at`, when it was made),
+from 0.41.0 `at`, when it was made, and `seq`, the number of the message a chat's notice is of),
 padded to the same 1024 bytes every time, so its size says nothing. Headers: `TTL`, `Urgency`, `Content-Encoding`,
 `Authorization`; no `Topic` (the service could otherwise group a person's notices by conversation). The suites are
 fixed by the standards (P-256, AES-128). What the notice protects, against whoever records it and later breaks
@@ -235,9 +248,10 @@ data inventory and the README name it, and an administrator can turn it off for 
   in order; this keeps the order in which the vault hands them over. The wait holds no lane's thread: the notice is
   put aside and goes back on its lane when the ring has been sent or the 10 seconds are up (one thread of the
   process watches those ends), so the lane's other notices go meanwhile.
-- A ring answered or declined elsewhere is not closed (a push that shows nothing works in some browsers only, and a few
-  times a day: Safari ends a subscription that receives one); its notice is replaced, under the same tag and without a
-  sound, by "Answered on another device" or "Declined on another device" (section 2).
+- A ring answered or declined elsewhere is not closed (a push that shows nothing works in some browsers only, and about
+  once a day: Safari ends a subscription that receives one); its notice is replaced, under the same tag and without a
+  sound, by "Answered on another device" or "Declined on another device" (section 2). That notice asks nothing of
+  anybody, so it stays until the vault is opened there and does not use up the device's one silent push of the day.
 - Kept as built: a guest of a secure room may turn notices on like anyone; the room's notices name nothing. An
   automatic lock after wrong passwords ends no session, so it ends no notices (otherwise anyone could silence a
   person's notices by typing wrong passwords).
@@ -249,8 +263,15 @@ data inventory and the README name it, and an administrator can turn it off for 
   nothing else changes.
 - The "in front" mark counts a page that is visible, has the focus and was used in the last three minutes, or is in a
   call; a page that goes to the background says so at once (and the mark ends 70 seconds after its last word if that
-  is lost). A preview (a PDF, a document) is a sealed frame, and the page does not see it scrolled: after three minutes
-  in one, or in front of a video, with no key and the pointer still, the phone gets its notices too.
+  is lost). A preview (a PDF, a document) is a sealed frame, and the page does not see it scrolled: while the keyboard
+  is in one, the page counts for five minutes after the last sign of life instead of three. After that, or after three
+  minutes in front of a video, with no key and the pointer still, the phone gets its notices too.
+- One silent push a day is what a browser of Google's or Microsoft's grants a site its owner uses a little: each push
+  that shows nothing costs a share of a budget that grows with the use of the site there. Three a day, as first built,
+  would have shown the browser's own notice on a phone where the vault is seldom opened, which is exactly the phone
+  this is for.
+- What is read while a device's sign-in is being renewed in those 20 seconds may be told to that device itself: its
+  own page has closed the notice already, and the push closes nothing more.
 - An iPhone, an iPad, Safari and Firefox keep the notice of a conversation read elsewhere until the vault is opened on
   them. A notice that shows something else instead ("Read on another device") was not built: it would tell the person of
   their own reading.
