@@ -18298,8 +18298,8 @@ async function _zkUnlockOnce() {
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));  // non-extractable runtime key
     zkArmIdleLock();  // start the inactivity auto-lock countdown now a key is in memory
     try { zkAfterUnlock(); } catch (_) { /* background work only (static/js/zk-background.js) */ }
-    zkHybridAfterUnlock();   // in the background too (static/js/zk-hybrid-page.js)
     clientTasksAt('unlock');
+    zkHybridAfterUnlock();   // in the background too (static/js/zk-hybrid-page.js)
     zkNudgeWeakPassphrase(pass);
     return zkState.privateKey;
 }

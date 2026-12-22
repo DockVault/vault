@@ -83,6 +83,7 @@ def test_a_saved_file_whose_note_is_lost_is_still_good(page):
 
 def test_the_page_says_which_formats_it_opens_to_the_key_routes_and_to_no_other(page):
     assert all(got["named"] for got in page["setUp"].values())
+    assert page["window"]["elsewhere"] == [["/vaults", True]]
 
 
 @pytest.mark.parametrize("name", ["held", "no post-quantum key", "older server"])
@@ -98,6 +99,11 @@ def test_an_unlock_without_the_key_in_use_unlocks_and_says_where_it_is(page, nam
     got = page["unlock"][name]
     assert got["got"] == "done" and got["unlocked"] and len(got["warned"]) == 1
     assert "no longer holds your post-quantum key" in got["warned"][0] and file in got["warned"][0]
+
+
+def test_the_next_unlock_after_a_lock_looks_again(page):
+    got = page["unlock"]["missing, after a lock"]
+    assert got["got"] == "done" and got["unlocked"] and len(got["warned"]) == 2 and got["left"] == 0
 
 
 def test_a_key_that_could_not_be_looked_for_is_not_said_to_be_missing(page):
@@ -153,7 +159,7 @@ def test_a_passphrase_that_is_not_changed(page, name, says, asked):
 def test_a_restore(page, name, titles, rows, fmt):
     got = page["restore"][name]
     assert (got["got"], got["titles"], got["rows"], got["format"]) == ("done", titles, rows, fmt)
-    assert got["opensWithNew"] and got["warned"] == [] and got["releases"] == 0
+    assert got["opensWithNew"] and got["unlocked"] and got["warned"] == [] and got["releases"] == 0
 
 
 @pytest.mark.parametrize("name, titles", [

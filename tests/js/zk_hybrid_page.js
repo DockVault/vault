@@ -163,7 +163,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             zkState, zkEnsureUnlocked, zkRegisterNewKeypair, zkChangePassphrase, zkExportRecoveryKey,
             zkRestoreFromRecoveryKey, zkHybridStatus, zkResetKeys, safeMessageForCode, isCodedCryptoError,
             lock() { zkResetKeys(); },
-            looked: () => looked,
+            looked: () => looked, apiRequest,
             signOut() { zkResetKeys(); _zkSignOuts += 1; _sessionsEnded += 1; _zkUnlockInFlight = null; },
         };`)(...names.map(name => env[name])));
     return Object.assign(p, { server, events, calls, shown, files, headers, waits, alive, state: env.state, lib,
@@ -263,9 +263,10 @@ const scenarios = {
 
     async unlock() {
         const out = {};
-        const from = async (name, given, says = UNLOCK) => {
+        const from = async (name, given, says = UNLOCK, first = null) => {
             const { server } = await account(given);
             const p = tab(server, says);
+            if (first) await first(p);
             const got = await run(p, 'unlock', () => p.zkEnsureUnlocked());
             await p.looked();
             await settled();
@@ -280,6 +281,11 @@ const scenarios = {
             from('older server', { hybrid: false, older: true }),
             from('wrong passphrase', {}, { 'Unlock encryption key': 'x' }),
             from('missing', { text: bare }),
+            from('missing, after a lock', { text: bare }, UNLOCK, async (p) => {
+                await p.zkEnsureUnlocked();
+                await p.looked();
+                p.lock();
+            }),
             from('missing, no file saved', { text: bare, rows: full.rows.map(r => ({ ...r, kit: null })) }),
             from('the list does not come', { fault: (n, m, r) => (r === '/ecc/keys/hybrid' ? 'before' : null) }),
         ]);
@@ -342,6 +348,7 @@ const scenarios = {
             out[name] = { got, titles: p.titles(), rows: rows(server), same: server.text === before,
                 format: formatOf(server.text), left: p.alive.size, warned: p.warned(), releases: server.releases,
                 asked: (p.shown.find(([, title]) => title === LOSS) || [])[2],
+                unlocked: !!p.zkState.privateKey,
                 opensWithNew: await run(again, 'unlock', () => again.zkEnsureUnlocked()) === 'done' };
             await settled();
         };
@@ -440,6 +447,9 @@ const scenarios = {
             out[name] = lines;
         };
         const { full } = await originals();
+        const other = tab((await account()).server);
+        await run(other, 'x', () => other.apiRequest('/vaults', { silent: true }));
+        out.elsewhere = other.headers.map(([url, reads]) => [url, reads === undefined]);
         await from('in use', {});
         await from('no file saved', { rows: full.rows.map(r => ({ ...r, kit: null })) });
         await from('waiting', { hybrid: false, state: 'waiting' });
