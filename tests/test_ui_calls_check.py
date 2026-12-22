@@ -20,7 +20,7 @@ import pytest
 from playwright.sync_api import expect
 
 import _call_page as cp
-from _call_page import browser_of, call, engine, two  # noqa: F401
+from _call_page import browser_of, call, engine, every_pair, two  # noqa: F401
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_ui_calls import _of_the_page, pair  # noqa: F401
 
@@ -53,6 +53,7 @@ def _stands(page, state, words=None):
         expect(checked).to_have_text(words)
 
 
+@every_pair
 def test_both_read_the_same_numbers_and_same_counts_for_the_one_who_pressed_it(two):  # noqa: F811
     a, b, cid = two()
     call(a, b, cid)

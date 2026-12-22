@@ -3,6 +3,7 @@ texts are taken, how the other side's text is made to ask for sound in frames of
 encrypted calls at all. In real browsers: tests/test_ui_calls_encrypted.py.
 """
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -126,6 +127,28 @@ def test_how_loud_a_person_speaks_is_taken_out_of_the_other_sides_text(end):
     assert got == same and "audio-level" not in got.lower() and got.count("sdes:mid") == 3
     assert [same] == ask("evenSound", plain) and "cbr=1" in got
     assert ask("fits", got) == [True]
+
+
+# As Firefox 153 writes the pictures of a call that takes VP8 only: the other codecs are out of its list, and still it
+# says what it could do with them. Chromium takes no such text.
+FIREFOX_PICTURE = [
+    "m=video 0 UDP/TLS/RTP/SAVPF 120 124", "c=IN IP4 0.0.0.0", "a=bundle-only", "a=sendrecv",
+    "a=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid", "a=fmtp:120 max-fs=12288;max-fr=60", "a=fmtp:124 apt=120",
+    "a=mid:1", *(f"a=rtcp-fb:{number} {can}" for number in (120, 121, 99, 123, 122)
+                 for can in ("nack", "nack pli", "ccm fir", "goog-remb", "transport-cc")),
+    "a=rtcp-mux", "a=rtcp-rsize", "a=rtpmap:120 VP8/90000", "a=rtpmap:124 rtx/90000", "a=setup:actpass"]
+
+
+@pytest.mark.parametrize("end", ["\r\n", "\n"])
+def test_lines_about_codecs_that_the_text_does_not_list_are_taken_out(end):
+    sent = text(TOP, SOUND, FIREFOX_PICTURE + ["a=rtcp-fb:* nack"], DATA + ["a=fmtp:5000 x=1"], end=end)
+    strays = [line for line in sent.split(end) if re.match("a=rtcp-fb:(121|99|123|122) ", line)]
+    assert len(strays) == 20 and ask("fits", sent) == [True]
+    got = ask("taken", sent)[0]
+    # Those lines and no others; and a number listed for the sound is not one listed for the pictures.
+    assert got == ask("evenSound", "".join(line + end for line in sent.split(end)[:-1] if line not in strays))[0]
+    other = ask("taken", text(TOP, SOUND, PICTURE + ["a=rtcp-fb:111 nack", "a=fmtp:111 a=1"], DATA, end=end))[0]
+    assert "rtcp-fb:111" not in other and "fmtp:111 a=1" not in other and "fmtp:111 minptime" in other
 
 
 def test_whether_a_connection_says_even_sound_is_read_from_the_browser():

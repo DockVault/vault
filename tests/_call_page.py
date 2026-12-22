@@ -8,7 +8,8 @@ passes on.
   of frames, by code put around the worker's; the worker itself is the app's file, unchanged.
 - ``MEDDLE`` lets a test change what the vault tells the page: ``window.__meddle(event)`` gets each call event before
   the page does, and may change it or, by answering false, keep it.
-- ``two`` is the fixture: two people in a conversation, each with a page, in Chromium and in Firefox.
+- ``two`` is the fixture: two people in a conversation, each with a page, in Chromium and in Firefox; with
+  ``every_pair`` on the test also with Firefox calling Chromium and Chromium calling Firefox.
 """
 import base64
 from pathlib import Path
@@ -141,7 +142,10 @@ def open_page(browser, user, errors, *, primitives=True, init=(), engine="chromi
         body=text, content_type="text/javascript", headers={"Content-Security-Policy": "default-src 'none'"}))
     page = ctx.new_page()
     who = user["_username"]
-    page.on("console", lambda m: errors.append(f"{who}: {m.text}") if m.type == "error" else None)
+    # Chromium says ERR_NETWORK_CHANGED when the machine itself gets or loses a network (a container beside the tests):
+    # nothing about the page.
+    page.on("console", lambda m: errors.append(f"{who}: {m.text}")
+            if m.type == "error" and "ERR_NETWORK_CHANGED" not in m.text else None)
     page.on("pageerror", lambda e: errors.append(f"{who}: {e}"))
     page.goto("/")
     page.fill("#username", user["_username"])
@@ -183,6 +187,13 @@ def sent(page: Page) -> int:
     return page.evaluate("() => window.__sent")
 
 
+# Which browser calls which. Most tests have the same browser on both sides; what the two of a call must agree on is
+# asked for in all four: ``@every_pair``.
+PAIRS = {"chromium": ("chromium", "chromium"), "firefox": ("firefox", "firefox"),
+         "firefox-calls-chromium": ("firefox", "chromium"), "chromium-calls-firefox": ("chromium", "firefox")}
+every_pair = pytest.mark.parametrize("engine", list(PAIRS), indirect=True)
+
+
 @pytest.fixture(params=["chromium", "firefox"])
 def engine(request):
     return request.param
@@ -190,29 +201,38 @@ def engine(request):
 
 @pytest.fixture
 def browser_of(playwright, engine, browser_type_launch_args):
+    """The browser of the one who calls and of the one who is called: the same one where the kind is the same."""
+    open_ones = {}
     try:
-        browser = launch(playwright, engine, browser_type_launch_args)
-    except Exception as e:  # noqa: BLE001
-        if engine == "firefox" and "Executable doesn't exist" in str(e):
-            pytest.skip("Firefox is not installed for Playwright on this machine")
-        raise
-    yield browser
-    browser.close()
+        for kind in PAIRS[engine]:
+            if kind in open_ones:
+                continue
+            try:
+                open_ones[kind] = launch(playwright, kind, browser_type_launch_args)
+            except Exception as e:  # noqa: BLE001
+                if kind == "firefox" and "Executable doesn't exist" in str(e):
+                    pytest.skip("Firefox is not installed for Playwright on this machine")
+                raise
+        yield [(open_ones[kind], kind) for kind in PAIRS[engine]]
+    finally:
+        for one in open_ones.values():
+            one.close()
 
 
 @pytest.fixture
-def two(browser_of, engine, pair):
+def two(browser_of, pair):
     """Opens the two pages: ``two()`` or ``two(ada={...}, bob={...})`` with what open_page takes."""
     ada, bob = pair
     cid = _conversation(bob, ada)
     errors = []
+    (adas, ada_kind), (bobs, bob_kind) = browser_of
 
     def pages(ada_has=None, bob_has=None):
-        a = open_page(browser_of, ada, errors, engine=engine, **(ada_has or {}))
-        b = open_page(browser_of, bob, errors, engine=engine, **(bob_has or {}))
+        a = open_page(adas, ada, errors, engine=ada_kind, **(ada_has or {}))
+        b = open_page(bobs, bob, errors, engine=bob_kind, **(bob_has or {}))
         return a, b, cid
     # One more window of bob's.
-    pages.another_of_bobs = lambda **has: open_page(browser_of, bob, errors, engine=engine, **has)
+    pages.another_of_bobs = lambda **has: open_page(bobs, bob, errors, engine=bob_kind, **has)
     pages.errors, pages.ada, pages.bob = errors, ada["_username"], bob["_username"]
     yield pages
 

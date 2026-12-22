@@ -487,6 +487,10 @@
         if (call.speech) { call.speech.stop(); call.speech = null; }
     }
 
+    function pcEnded(pc) {
+        return pc.getSenders().some((sender) => !!sender.transport && sender.transport.state === 'failed');
+    }
+
     function onConnection(call) {
         if (C.call !== call) return;
         const s = call.pc.connectionState;
@@ -500,6 +504,9 @@
             adaptPicture(call);
         } else if (call.state === 'connected' && (s === 'disconnected' || s === 'failed')) {
             lose(call);
+            // The connection's own encryption has ended, not only the way to the other side: no new address brings that
+            // back (Firefox called by Chromium, after another network), so a new connection does.
+            if (call.seal && pcEnded(call.pc)) inTurn(call, () => beginAnew(call));
         } else if (s === 'failed') {
             // Never connected so far: once more with new addresses, then given up.
             if (call.role === 'caller' && !call.restarted) {

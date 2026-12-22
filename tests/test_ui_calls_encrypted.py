@@ -6,7 +6,9 @@ Firefox where the machine has it. The pages are given the cryptography their key
   * a vault that takes away a key or a half, adds a line of sound (to the first offer or to a later one) or puts in
     another certificate gets no sound, and nothing is sent to it; both people are told;
   * the word "answered" lost: the call connects all the same;
-  * another network: the same keys, the counters go on; a new connection: new keys on both sides;
+  * all of that which two browsers must agree on also with Firefox calling Chromium and Chromium calling Firefox;
+  * another network: the sound comes back, with the same keys and the counters going on where the connection itself
+    lasted; a new connection: new keys on both sides;
   * the worker stopped, or something sent past it: the tracks are off within six seconds, and it is said; one frame in
     every hundred sent past it is found too; an answer of the worker that does not come is asked for again;
   * a screen shown after a camera, also over another network and a new connection; in Chromium nothing leaves on a line
@@ -24,7 +26,7 @@ import requests
 from playwright.sync_api import expect
 
 import _call_page as cp
-from _call_page import browser_of, call as _call, engine, two  # noqa: F401
+from _call_page import browser_of, call as _call, engine, every_pair, two  # noqa: F401
 from conftest import BASE_URL
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_ui_calls import _of_the_page, pair  # noqa: F401
@@ -54,6 +56,7 @@ def _nothing_readable(sender, receiver, media: str, least: int):
     assert any(one[i:i + 12] in pieces for one in opened for i in range(clear, max(clear, len(one) - 11)))
 
 
+@every_pair
 def test_whoever_keeps_every_frame_reads_none(two):  # noqa: F811
     a, b, cid = two()
     _call(a, b, cid, "video", "accept-video")
@@ -103,6 +106,7 @@ def _shows(page, source):
     page.wait_for_function("(source) => window.Calls._state.call.shows.video === source", arg=source, timeout=30000)
 
 
+@every_pair
 def test_a_screen_shown_after_a_camera_goes_the_same_way(two):  # noqa: F811
     a, b, cid = two({"init": [SCREEN]})
     _call(a, b, cid, "video", "accept-video")
@@ -111,8 +115,8 @@ def test_a_screen_shown_after_a_camera_goes_the_same_way(two):  # noqa: F811
     _shows(b, "screen")
     # Another network, then a new connection: the screen is still what is shown, and nothing else was sent.
     a.evaluate("() => window.dispatchEvent(new Event('online'))")
-    a.wait_for_function("() => window.Calls._state.call.wire.tried > 0 && "
-                        "window.Calls._state.call.pc.signalingState === 'stable'", timeout=15000)
+    a.wait_for_timeout(1500)
+    _sound_is_back(a, b)
     before = a.evaluate(WIRE)
     b.evaluate("""() => {
         const { seal, wire } = window.Calls._state.call;
@@ -181,10 +185,26 @@ LATE = """
 """
 
 
+# At each track put on a sender: whether the worker has the secret by then, and what the two texts have come to.
+ORDER = """(() => {
+    window.__order = [];
+    const put = RTCRtpSender.prototype.replaceTrack;
+    RTCRtpSender.prototype.replaceTrack = function (track) {
+        const { wire } = window.Calls._state.call || {};
+        if (track && wire) window.__order.push([wire.has, wire.pc.signalingState, !!wire.pc.remoteDescription]);
+        return put.call(this, track);
+    };
+})();"""
+
+
 def test_keys_that_come_late_let_nothing_out_before_them(two):  # noqa: F811
     worker = cp.WORKER.read_text(encoding="utf-8") + cp.TAPPED + LATE
-    a, b, cid = two({"worker": worker}, {"worker": worker})
+    has = {"worker": worker, "init": [ORDER]}
+    a, b, cid = two(has, has)
     _call(a, b, cid)
+    for page in (a, b):
+        order = page.evaluate("() => window.__order")
+        assert order and all(one == [True, "stable", True] for one in order), order
     a.wait_for_timeout(2500)
     _nothing_readable(a, b, "audio", 60)
     _nothing_readable(b, a, "audio", 60)
@@ -366,8 +386,44 @@ WIRE = """async () => {
 }"""
 
 
+def _sound_is_back(*pages, within=20):
+    """Each page opens sound again, a second's worth between two looks, and no longer says that it is connecting."""
+    last, back, end = {}, set(), time.monotonic() + within
+    while len(back) < len(pages):
+        assert time.monotonic() < end, f"no sound after {within} s: {last}"
+        pages[0].wait_for_timeout(1000)
+        for n, page in enumerate(pages):
+            # Nothing to read while a new connection is being made.
+            was, last[n] = last.get(n), page.evaluate(f"() => ({WIRE})().catch(() => null)")
+            quiet = page.evaluate("() => window.Calls._state.call.reconnecting")
+            same = was and last[n] and was["line"] == last[n]["line"]
+            if same and last[n]["opened"] > was["opened"] + 25 and not quiet:
+                back.add(n)
+
+
+@every_pair
+def test_the_sound_comes_back_on_another_network(two):  # noqa: F811
+    """Firefox called by Chromium ends the connection itself there; then a new one is made, with new keys."""
+    a, b, cid = two({"init": [SIGN]}, {"init": [SIGN]})
+    _call(a, b, cid)
+    a.wait_for_timeout(1500)
+    for _ in range(2):
+        a.evaluate("() => window.dispatchEvent(new Event('online'))")
+        a.wait_for_timeout(1500)
+        _sound_is_back(a, b)
+    for page in (a, b):
+        cp.encrypted(page)
+        assert set(page.evaluate("() => window.__puts")) == {"sealed"}
+        assert page.evaluate("() => window.__pcs.filter((pc) => pc.signalingState !== 'closed').length") == 1
+        expect(page.locator("#call-problem")).to_have_count(0)
+    _nothing_readable(a, b, "audio", 100)
+    _nothing_readable(b, a, "audio", 100)
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+@pytest.mark.parametrize("engine", [one for one in cp.PAIRS if one != "chromium-calls-firefox"], indirect=True)
 def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F811
-    a, b, cid = two()
+    a, b, cid = two({"init": [SIGN]}, {"init": [SIGN]})
     _call(a, b, cid)
     a.wait_for_timeout(1500)
     before = [page.evaluate(WIRE) for page in (a, b)]
@@ -388,6 +444,8 @@ def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F8
     # No frame left twice under one counter: each sealed frame begins with its own header.
     left = cp.frames(a, "send", "audio", "out")
     assert len(set(left)) == len(left) > 100
+    for page in (a, b):
+        assert [one[0] for one in page.evaluate("() => window.__sign")] == ["making", "encrypted"]
     assert _of_the_page(two.errors) == [], two.errors
 
 
@@ -420,9 +478,10 @@ def test_no_header_says_how_loud_a_person_speaks(two):  # noqa: F811
     look()
 
 
+@every_pair
 @pytest.mark.parametrize("who", ["caller", "callee"])
 def test_a_side_that_opens_nothing_gets_a_new_connection_with_new_keys(two, who):  # noqa: F811
-    a, b, cid = two()
+    a, b, cid = two({"init": [SIGN]}, {"init": [SIGN]})
     _call(a, b, cid)
     page, name = (a, two.bob) if who == "caller" else (b, two.ada)
     before = [p.evaluate(WIRE) for p in (a, b)]
@@ -440,6 +499,9 @@ def test_a_side_that_opens_nothing_gets_a_new_connection_with_new_keys(two, who)
     for p in (a, b):
         assert p.evaluate("() => window.__pcs.filter((pc) => pc.signalingState !== 'closed').length") == 1
         assert set(p.evaluate("() => window.__puts")) == {"sealed"}
+    # The new connection had to come up before the page said it again.
+    for p in (a, b):
+        assert [one[0] for one in p.evaluate("() => window.__sign")] == ["making", "encrypted"] * 2
     assert _of_the_page(two.errors) == [], two.errors
 
 

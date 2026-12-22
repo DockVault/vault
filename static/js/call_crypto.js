@@ -143,8 +143,19 @@
         return sdp.split('\n').filter((l) => !/^\s*a\s*=\s*extmap\b.*audio-level/i.test(l)).join('\n');
     }
 
+    /** The other side's text without lines about codecs it does not list. Firefox (seen in 153) leaves the codecs a
+     *  call does not use out of the list, but goes on saying what it can do with them; Chromium takes no such text. */
+    function withoutStrays(sdp) {
+        let listed = null;
+        return sdp.split('\n').filter((line) => {
+            if (line.startsWith('m=')) listed = /^m=(audio|video) /.test(line) && line.trim().split(' ').slice(3);
+            const about = listed && line.match(/^a=(?:rtpmap|fmtp|rtcp-fb):(\d+)\s/);
+            return !about || listed.includes(about[1]);
+        }).join('\n');
+    }
+
     /** The other side's text, once it fits, as the browser is to get it: every one, also of a later offer or answer. */
-    function taken(sdp) { return evenSound(withoutLoudness(sdp)); }
+    function taken(sdp) { return evenSound(withoutLoudness(withoutStrays(sdp))); }
 
     /** Whether the browser's own description of the connection still says frames of one size. */
     function saysEven(pc) {

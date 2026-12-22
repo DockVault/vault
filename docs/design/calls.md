@@ -655,15 +655,17 @@ text with anything else in it (another line, another codec, a picture sent sever
 browser sees it, the first one and every later one. In Chromium the browser itself sends nothing on a line without a
 transform (`encodedInsertableStreams`), a second net under the first. The line that offers a header with the loudness
 of each packet of sound (`ssrc-audio-level`, and `csrc-audio-level`) is taken out of every text before the browser gets
-it, on both sides: such a header is outside the seal and outside the connection's own encryption. The worker is a file
-of its own whose policy lets it load nothing and reach nobody (`default-src 'none'`).
+it, on both sides: such a header is outside the seal and outside the connection's own encryption. Lines about codecs
+that the text does not list are taken out too: Firefox (seen in 153) writes them and Chromium takes no such text. The
+worker is a file of its own whose policy lets it load nothing and reach nobody (`default-src 'none'`).
 
-**The keys.** The caller's page waits for the answer, which brings the other page's public key, and sends its offer with
-its own key and its half of the secret; the answer brings the other half. Each half is bound to both certificates, so
-one put in on the way opens nothing. A connection has a certificate and a number of its own. On another network the same
-connection goes on with the same keys, the same half is sent again, and the counters go on. When what arrives does not
-open for four seconds, or the other side answers one offer twice, the caller begins a new connection with new keys, at
-most five times in a row.
+**The keys.** The caller's page waits for the answer, which brings the other page's public key, and sends its offer
+with its own key and its half of the secret; the answer brings the other half. Each half is bound to both certificates,
+so one put in on the way opens nothing. A connection has a certificate and a number of its own. On another network the
+same connection goes on with the same keys, the same half is sent again, and the counters go on. When what arrives does
+not open for four seconds, or the browser says that the connection's own encryption has ended (Firefox does so after
+another network when Chromium called it), or the other side answers one offer twice, the caller begins a new connection
+with new keys, at most five times in a row.
 
 **When something is wrong**, the tracks come off first, then the call ends, and the page says why until it is closed:
 
