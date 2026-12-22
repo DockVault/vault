@@ -421,6 +421,30 @@ def test_the_sound_comes_back_on_another_network(two):  # noqa: F811
     assert _of_the_page(two.errors) == [], two.errors
 
 
+@pytest.mark.parametrize("who", ["caller", "callee"])
+def test_a_connection_that_ends_while_it_is_read_is_replaced(two, who):  # noqa: F811
+    """The browser says that the connection's own encryption has ended, and never answers what was asked of that
+    connection just before."""
+    a, b, cid = two()
+    _call(a, b, cid)
+    page = a if who == "caller" else b
+    before = page.evaluate(WIRE)
+    page.evaluate("() => { window.Calls._state.call.pc.getStats = () => new Promise(() => {}); }")
+    page.wait_for_timeout(1000)
+    page.evaluate("""() => {
+        const { pc } = window.Calls._state.call;
+        Object.defineProperty(pc, 'connectionState', { configurable: true, get: () => 'failed' });
+        pc.getSenders = () => [{ transport: { state: 'failed' }, track: null }];
+        pc.onconnectionstatechange();
+    }""")
+    _sound_is_back(a, b)
+    now = page.evaluate(WIRE)
+    assert all(now[k] != before[k] for k in ("line", "mine", "theirs", "fingerprint")), (before, now)
+    for one in (a, b):
+        cp.encrypted(one)
+        expect(one.locator("#call-problem")).to_have_count(0)
+
+
 @pytest.mark.parametrize("engine", [one for one in cp.PAIRS if one != "chromium-calls-firefox"], indirect=True)
 def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F811
     a, b, cid = two({"init": [SIGN]}, {"init": [SIGN]})
@@ -528,7 +552,8 @@ def test_a_worker_that_stops_takes_the_tracks_off_within_six_seconds(two):  # no
 def test_something_sent_past_the_worker_ends_the_call(two):  # noqa: F811
     """The transform taken off a sender that carries the microphone: what the browser then sends is more than the
     worker let out."""
-    a, b, cid = two()
+    # Without the word that has Chromium hold such frames back by itself: what the page then finds alone.
+    a, b, cid = two({"init": [WITHOUT_THE_WORD]})
     _call(a, b, cid)
     a.wait_for_timeout(500)
     since = time.monotonic()
