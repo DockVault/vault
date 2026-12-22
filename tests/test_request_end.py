@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from _async_run import run_coroutine
-from app.api.route import Route, api_router
+from app.api.route import Route, _in_pieces, api_router
 from app.core import database, request_end
 
 pytestmark = pytest.mark.unit
@@ -151,6 +151,61 @@ def test_an_answer_that_is_sent_in_pieces_may_go_on_with_the_session(served):
     assert _ask(served, "/streams") == (200, b"0")
 
 
+def _serve(served, path, body):
+    router = api_router()
+    router.get(path)(body)
+    served.include_router(router)
+
+
+def test_an_answer_in_pieces_waits_alone_and_lets_its_locks_go_at_its_end(served):
+    """A download writes to the audit log after its last piece. Mutations: the body handed on as it is; its locks kept
+    at its end."""
+    import greenlet
+    from app.core import lock_wait
+    kinds, seen = [], served.state.seen
+
+    async def pieces(db: Session = Depends(database.get_db)):
+        async def rows():
+            yield "one"
+            await asyncio.sleep(0)
+            kinds.append(type(greenlet.getcurrent()))
+            db.execute(text("INSERT INTO things VALUES ('late')"))
+            yield "two"
+            asyncio.get_running_loop().call_soon(lambda: seen.append(request_end.holds_a_lock(db)))
+        return StreamingResponse(rows())
+    _serve(served, "/pieces", pieces)
+    assert _ask(served, "/pieces") == (200, b"onetwo") and kinds == [lock_wait._Route] and seen == [False]
+
+
+def test_an_answer_in_pieces_that_is_given_up_is_closed(served):
+    """The client left, while the next piece was made or before it was asked for. Mutation: only the outer body
+    closed."""
+    ended = []
+
+    async def endless():
+        async def rows():
+            try:
+                yield "one"
+                await asyncio.sleep(60)
+            finally:
+                ended.append("closed")
+        return StreamingResponse(rows())
+    _serve(served, "/endless", endless)
+
+    async def go():
+        asked = asyncio.create_task(_get(served, "/endless"))
+        await asyncio.sleep(0.2)
+        asked.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asked
+        assert ended == ["closed"]
+        answer = _in_pieces((await endless()).body_iterator)
+        assert await anext(answer) == "one"
+        await answer.aclose()
+        assert ended == ["closed"] * 2
+    run_coroutine(go())
+
+
 def test_a_transaction_that_only_read_is_left_to_the_worker_thread(served):
     """It holds nothing anybody waits for, and ending it costs the loop a round trip."""
     assert _ask(served, "/reads")[0] == 200 and served.state.seen == [True]
@@ -255,3 +310,17 @@ def test_every_route_of_the_app_is_of_the_class_that_lets_go():
     in_threads = [r for r in routes if not inspect.iscoroutinefunction(inspect.unwrap(r.endpoint))]
     assert len(in_threads) > 150
     assert [r.path for r in in_threads if r.endpoint.__code__.co_filename != inspect.getfile(Route)] == []
+
+
+def test_a_route_that_waits_for_a_lock_waits_alone(served):
+    """app/core/lock_wait.py. Mutation: the route class awaits the route itself."""
+    import greenlet
+    from app.core import lock_wait
+    kinds, router = [], api_router()
+
+    @router.get("/kind")
+    async def kind():
+        kinds.append(type(greenlet.getcurrent()))
+        return {}
+    served.include_router(router)
+    assert _ask(served, "/kind")[0] == 200 and kinds == [lock_wait._Route]

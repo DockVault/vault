@@ -63,6 +63,7 @@ from app.core import account_targets
 from app.core import vault_attempt_throttle
 from app.core import link_terminal
 from app.core import page_files
+from app.core import lock_wait
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
 from app.core import zero_knowledge_rules as zk_rules
@@ -302,6 +303,15 @@ def _what_is_gone(error) -> dict:
     return {"reason": f"{gone}_gone"} if gone in ("folder", "vault", "account") else {}
 
 
+class DoneInPart(HTTPException):
+    """A 500 of a route that had already done something a second try would do again, or could only fail on. It stays a
+    500 when a wait that ran out is beneath it: the busy answer (503 with the wait) invites the same request once
+    more, and the web app sends some of them again by itself. Where it is raised says what was done."""
+
+    def __init__(self, detail: str):
+        super().__init__(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=detail)
+
+
 @app.exception_handler(StarletteHTTPException)
 async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPException):
     """Render HTTPExceptions with FastAPI's default behaviour, EXCEPT sanitize any 500 detail.
@@ -315,14 +325,16 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
     The log has the id, and the class and place of the 500 and of the error that led to it
     (app/core/safe_log.py, log_failure), never the detail: the same text the answer leaves out.
 
-    A 500 a route made of a wait that ran out (no turn for a password hash, no database connection free), caught
-    with every other error by an ``except Exception``, is the busy answer the wait itself gets: 503 with the wait. And
-    one made of encryption that could not run is the answer that gets (_encryption_unavailable_handler)."""
+    A 500 a route made of a wait that ran out (no turn for a password hash, no database connection free, a lock held
+    for longer than a request waits), caught with every other error by an ``except Exception``, is the busy answer the
+    wait itself gets: 503 with the wait. And one made of encryption that could not run is the answer that gets
+    (_encryption_unavailable_handler). Neither where the route says a second try would do harm (DoneInPart): a 503
+    asks for one."""
     if exc.status_code == 500:
-        waited_for = _what_ran_out_beneath(exc)
+        waited_for = None if isinstance(exc, DoneInPart) else _what_ran_out_beneath(exc)
         if waited_for is not None:
             return _busy_answer(request, waited_for)
-        if any(_encryption_could_not_run(error) for error in _beneath(exc)):
+        if not isinstance(exc, DoneInPart) and any(_encryption_could_not_run(error) for error in _beneath(exc)):
             return _encryption_unavailable_answer(exc)
         from app.core.safe_log import log_failure
         error_id = log_failure("Sanitized HTTP 500", exc)
@@ -342,6 +354,10 @@ def _what_was_short(exc: hash_slots.Busy) -> str:
     return exc.short_of or f"no turn for a password hash came within the wait; {hash_slots.as_said()}"
 
 
+def _is_lock_wait_ran_out(exc) -> bool:
+    return getattr(getattr(exc, "orig", None), "pgcode", None) == LOCK_WAIT_RAN_OUT
+
+
 def _what_ran_out_beneath(exc):
     """What a wait that ran out under ``exc`` was waiting for (its cause, its context, theirs, ten deep), said as the
     busy line says it; None where none ran out."""
@@ -350,6 +366,8 @@ def _what_ran_out_beneath(exc):
             return _what_was_short(beneath)
         if isinstance(beneath, _PoolTimeoutError):
             return "no database connection was free"
+        if _is_lock_wait_ran_out(beneath):
+            return "a lock was held for longer than a request waits"
     return None
 
 
@@ -23074,7 +23092,8 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
                 # Another finish of this upload stored it meanwhile and removed its parts, or it was cancelled.
                 raise HTTPException(status_code=409, detail="This upload has already ended.") from None
             await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
-            raise HTTPException(status_code=500, detail="Failed to finalize the upload.")
+            # The parts are gone and the upload has ended: a finish asked again could only be refused.
+            raise DoneInPart("Failed to finalize the upload.") from e
         except BaseException:
             # Cancelled (the server stopping) while the file was written or its row was: the work ran to its end
             # (app/core/off_loop.py) and the cancellation came after it. A file whose row was not written would stay
@@ -26648,6 +26667,7 @@ async def change_vault_password(
     current_password = password_update.get('current_password')
     new_password = password_update.get('new_password')
     
+    changed = False
     try:
         # Get vault and verify current password if it has one
         vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, current_password, require_password=True)
@@ -26669,6 +26689,7 @@ async def change_vault_password(
         
         vault.updated_at = datetime.now(timezone.utc)
         db.commit()
+        changed = True
         
         action = 'set' if new_password else 'removed'
         
@@ -26710,6 +26731,10 @@ async def change_vault_password(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
     except Exception as e:
         db.rollback()
+        if changed:
+            # The new password holds already. Sent again, the request would bring the old one, and each time it does
+            # counts as a wrong password against the person, who is locked out of the vault after a few.
+            raise DoneInPart("Failed to change password") from e
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to change password"
@@ -28631,6 +28656,7 @@ async def upload_file(
     reservation_key = None
     vault_size_limit = 0
 
+    uploaded_files = []
     try:
         # The vault's password hash, to compare with once the upload has its slot (_admitted_again). Read before the
         # door checks the password: a change committed between the two then fails that comparison, rather than
@@ -28678,8 +28704,6 @@ async def upload_file(
 
         # Parse folder_id if provided
         folder_uuid = uuid.UUID(folder_id) if folder_id else None
-        
-        uploaded_files = []
         
         # ATOMIC SPACE RESERVATION: Create reservation BEFORE processing files
         # This ensures parallel requests don't race
@@ -28845,6 +28869,7 @@ async def upload_file(
             )
 
             _op_ok = False  # set True only after the file is fully committed (drives complete_operation)
+            file_info = None
             # The same-name lock every upload door takes, held for this one file's write. A direct
             # upload never takes over anything (web=False): it is refused while ANY other upload of the
             # name is live -- an SFTP upload, another member's, or this member's own browser upload.
@@ -29142,6 +29167,11 @@ async def upload_file(
                     # Deleted while the file was written, and its directory with it: not an error of the vault's.
                     gone = DestinationGoneError('vault')
                     raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(gone), more=_what_is_gone(gone)) from e
+                if not _op_ok and _is_lock_wait_ran_out(e) and file_info:
+                    # The file was written and its row was not (the wait for a lock ended the transaction): nothing
+                    # else would ever remove it, and the web app sends the upload again.
+                    await off_loop.run_to_end_on_session(db, vault_service._remove_blobs,
+                                                         [file_info['storage_path']])
                 # Logged by the 500 handler below (an id, the class and the place, never the message).
                 audit_logger.log_action(
                     action='file_upload',
@@ -29152,6 +29182,10 @@ async def upload_file(
                     details={'error': type(e).__name__, 'file_name': upload_file.filename},
                     ip_address=get_client_ip(request)
                 )
+                if uploaded_files:
+                    # A file of this request is stored already: sent again, it would be stored once more, in place of
+                    # itself or refused for its name. The web app sends an upload again when told the vault is busy.
+                    raise DoneInPart("Upload failed.") from e
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Upload failed."
@@ -29219,6 +29253,8 @@ async def upload_file(
             })
         except:
             pass  # Don't fail the error handler
+        if uploaded_files:
+            raise DoneInPart("Failed to upload file") from e       # as above: a file of it is stored already
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to upload file"
@@ -30851,8 +30887,10 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         # chunks now, rather than leaving the plaintext name + chunks on disk until the TTL sweep.
         await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
         _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
-        # Logged by the 500 handler: an id, the class and the place, never the message.
-        raise HTTPException(status_code=500, detail="Failed to finalize upload.") from e
+        # The parts are gone and the upload has ended: a finish asked again could only be refused, and the web app
+        # asks again by itself when told the vault is busy. Logged by the 500 handler: an id, the class and the place,
+        # never the message.
+        raise DoneInPart("Failed to finalize upload.") from e
     except BaseException:
         # Cancelled (the server stopping) while the file was written or its row was: the work ran to its end
         # (app/core/off_loop.py) and the cancellation came after it, past every handler above. A file whose row was
@@ -31940,6 +31978,9 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
         except Exception:
             pass
         # Logged by the 500 handler: an id, the class and the place, never the message.
+        if burned_share_claim_ids:
+            # Counted as a download of the share and not given back (above): sent again, it would be counted twice.
+            raise DoneInPart("Failed to download file.") from e
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to download file.",
@@ -36720,8 +36761,8 @@ async def lifespan(app: FastAPI):
             except Exception as e:  # noqa: BLE001 -- the mark only spares a waiting process the work; never stops the start
                 print(f"⚠ The schema-ready mark was not written ({type(e).__name__})")
 
-    # Start background task for session cleanup
-    cleanup_task = asyncio.create_task(cleanup_expired_sessions())
+    # Start background task for session cleanup. It writes on the loop: when it waits for a lock, it waits alone.
+    cleanup_task = asyncio.create_task(lock_wait.alone(cleanup_expired_sessions()))
     # This process's web transfers, written to Redis for the Activity page's count of the whole deployment.
     from app.core import transfer_census
     census_task = asyncio.create_task(transfer_census.run_forever(_process_transfers))

@@ -9,6 +9,7 @@ the bytes. No login is involved on the read path.
 import hashlib
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -100,8 +101,12 @@ def test_file_redeem_and_download(admin, files_enabled):
         d = _dl(anon, token, fid, grant)
         assert d.status_code == 200, d.text
         assert d.content == b"the file body bytes"
-        # Owner's counters advanced.
-        row = next(l for l in admin.get("/public-links").json()["links"] if l["id"] == link["id"])
+        # Owner's counters advanced. The download is counted at its end, after the last byte was sent.
+        for _ in range(40):
+            row = next(l for l in admin.get("/public-links").json()["links"] if l["id"] == link["id"])
+            if row["download_count"]:
+                break
+            time.sleep(0.05)
         assert row["download_count"] >= 1 and row["use_count"] >= 1
     finally:
         admin.delete_vault(v["id"])

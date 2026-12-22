@@ -135,6 +135,10 @@ class LoopSafeQueuePool(QueuePool):
     def _timeout(self, value):
         self._thread_timeout = value
 
+    def left(self) -> int:
+        """How many more connections may be taken from it."""
+        return self.size() + self._max_overflow - self.checkedout()
+
     def recreate(self):
         pool = super().recreate()
         pool._timeout = self._thread_timeout

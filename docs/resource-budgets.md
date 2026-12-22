@@ -604,6 +604,21 @@ at every visit.
 - **A vault run from its source has no copies** and sends the plain files.
 - **Answers that hold anybody's data are never compressed**, whatever their size.
 
+## Waiting for a lock
+
+Two requests that change the same thing take turns: the second waits for the database lock the first holds, for up to
+5 seconds, and is answered `503` ("The vault is busy with this right now") when that runs out. A request that had
+already done something a second try would do again is answered `500` instead: a vault's password that is changed
+already, an upload with a file stored already, an upload whose parts are gone. A wait longer than 10 ms pauses only
+the request that waits; the web server answers everybody else meanwhile (`app/core/lock_wait.py`). Each request that
+waits holds a database connection, so at most a third of the web server's connections wait so at once (12 of the 38 at
+the default `MAX_CONCURRENT_TRANSFERS`), and fewer when transfers and sign-ins hold most of them: five are left for
+the others. One more is answered `503` at once.
+
+`PAUSE_ON_LOCK_WAIT=false` in `.env`, and a new start of the web container, turns the pause off. Try it only to find out
+whether the pause is behind a problem you see, and report it if it is: without it, one request that waits for a lock
+holds up every other one until its wait ends.
+
 ## Request bodies
 
 The web framework reads a JSON body whole and parses it on the event loop, and reads a multipart

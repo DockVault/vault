@@ -498,6 +498,9 @@ DECOY_EPOCH = 1
 # response body it holds and reads whole, RESPONSE_TRIPWIRE_MAX_BODY_MB. Setup asks for neither; each one the current
 # .env sets is kept, as written, across a fresh volume set, and an install that never set them is written without them.
 RESPONSE_FILTER_ENV_KEYS = ("RESPONSE_TRIPWIRE", "RESPONSE_TRIPWIRE_MAX_BODY_MB")
+# Whether a request that waits for a database lock pauses alone (see .env.example): kept as the response filter's lines
+# are, and asked by nothing.
+LOCK_WAIT_ENV_KEYS = ("PAUSE_ON_LOCK_WAIT",)
 # A size as Docker reads it (a number, then k/m/g/t/p, optionally "i" and "b"; decimal units).
 _LOG_SIZE = re.compile(r"^(\d+(?:\.\d+)?) ?([kmgtp])?i?b?$", re.IGNORECASE)
 _LOG_SIZE_UNITS = {None: 1, "k": 10 ** 3, "m": 10 ** 6, "g": 10 ** 9, "t": 10 ** 12, "p": 10 ** 15}
@@ -1991,9 +1994,9 @@ def build_env_lines(cfg):
         value = str(cfg.get(name.lower()) or "").strip()
         if value:
             bare(name, value)
-    # The response filter's switch and cap: each value the .env before this one set, as it was written; none
-    # otherwise (on, 4 MiB).
-    for name in RESPONSE_FILTER_ENV_KEYS:
+    # The response filter's switch and cap, and the lock waits' switch: each value the .env before this one set, as it
+    # was written; none otherwise (on, 4 MiB; on).
+    for name in RESPONSE_FILTER_ENV_KEYS + LOCK_WAIT_ENV_KEYS:
         value = str(cfg.get(name.lower()) or "").strip()
         if value:
             bare(name, value)
@@ -4335,8 +4338,8 @@ def new_set_config(current_env, new_prefix, new_id, engine_off=False):
         # And what each detector does when it fires, each value the current .env sets.
         **{name.lower(): str(current_env[name]).strip() for name in DETECTION_ENV_KEYS
            if str(current_env.get(name) or "").strip()},
-        # And the response filter's switch and cap, each value the current .env sets.
-        **{name.lower(): str(current_env[name]).strip() for name in RESPONSE_FILTER_ENV_KEYS
+        # And the response filter's switch and cap, and the lock waits' switch, each value the current .env sets.
+        **{name.lower(): str(current_env[name]).strip() for name in RESPONSE_FILTER_ENV_KEYS + LOCK_WAIT_ENV_KEYS
            if str(current_env.get(name) or "").strip()},
         # And the call relay, each CALL_* value the current .env sets (its secret too: the relay and the vault share it).
         **{name.lower(): str(current_env[name]).strip() for name in CALL_ENV_KEYS

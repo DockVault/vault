@@ -1,0 +1,159 @@
+"""A request that waits for a database lock on the event loop waits alone.
+
+The routes work on synchronous database sessions on the one event loop. A statement that has to wait for a row or a
+turn another transaction holds used to hold the loop as well, up to the connection's lock_timeout (5 s), and nobody
+was answered meanwhile; and where the holder itself needed the loop to go on (a route that locks a row and then has a
+password hashed in a worker thread), nothing could end the wait before the timeout.
+
+``alone(coroutine)`` runs a route so that such a wait pauses only that route. The route runs in a greenlet of its own.
+A statement that may take a lock (request_end.may_lock) is sent from a worker thread; the loop stands still for it for
+PATIENCE_SECONDS, which is longer than a statement that finds its lock free takes; one that takes longer gives the loop
+back until the database answers, and the route goes on from the same place, with the same result or the same error. The
+order in which locks are taken, how long a wait may last and what a wait that ran out is answered with do not change.
+
+What this asks of the code: a route may be overtaken by another request at a statement that takes a lock, not only at
+an ``await``. So no statement that may lock runs on the loop while the process holds a threading lock another request
+on the loop waits for (tests/test_lock_wait.py holds the code to it).
+
+A request that is cancelled while its statement waits is told at its next ``await``, as before: a cancellation raised
+out of the statement would have SQLAlchemy throw the connection away, and a ``finally`` that still writes would fail.
+
+Each request that waits holds a connection, and the others need theirs. So at most ``paused_at_most()`` wait at once, a
+third of the connections the pool may open, and none that would leave fewer than KEPT_FREE of them: with every transfer
+and sign-in running, LOOP_RESERVE connections are left for everything else (app/core/database.py), and the waits take
+at most the other half of those. One more is answered busy, instead of holding everybody up.
+
+PAUSE_ON_LOCK_WAIT=false turns it off: a route then runs, and waits, as it did before."""
+import asyncio
+import functools
+from concurrent.futures import ThreadPoolExecutor, wait
+
+import greenlet
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+from app.core import hash_slots, request_end
+from app.core.config import settings
+from app.core.database import LOOP_RESERVE, LoopSafeQueuePool, pool_capacity
+from app.core.off_loop import its_end as _its_end
+
+PATIENCE_SECONDS = 0.01
+LAST_PATIENCE_SECONDS = 0.04    # more, before a statement is refused: it may only be slow
+KEPT_FREE = LOOP_RESERVE // 2
+_paused = 0         # changed on the loop only
+
+
+@functools.cache
+def paused_at_most() -> int:
+    return pool_capacity(settings.max_concurrent_transfers) // 3
+
+
+@functools.cache
+def _threads() -> ThreadPoolExecutor:
+    """A thread for each request that may be paused, and one for the request the loop stands still for."""
+    return ThreadPoolExecutor(max_workers=paused_at_most() + 1, thread_name_prefix="lock-wait")
+
+
+class _Route(greenlet.greenlet):
+    """The greenlet one route runs in."""
+
+
+def _steps(coroutine):
+    """What drives ``coroutine`` inside its greenlet: hands out what it awaits, and gives it back what came of it."""
+    driver = greenlet.getcurrent().parent
+    value = error = None
+    while True:
+        try:
+            awaited = coroutine.send(value) if error is None else coroutine.throw(error)
+        except StopIteration as done:
+            return done.value
+        value, error = driver.switch((None, awaited))
+
+
+class _Alone:
+    def __init__(self, coroutine):
+        self.coroutine = coroutine
+
+    def __await__(self):
+        route = _Route(_steps, greenlet.getcurrent())
+        route.gr_context = greenlet.getcurrent().gr_context
+        cancelled = None        # while a statement ran: the route hears of it at its next await, or its end does
+        try:
+            out = route.switch(self.coroutine)
+            while not route.dead:
+                sent, awaited = out
+                value = error = None
+                try:
+                    if sent is not None:
+                        yield from _its_end(sent).__await__()
+                    elif cancelled is None:
+                        value = yield awaited
+                    else:
+                        said, cancelled = cancelled, None
+                        if awaited is None or not awaited.cancel(*said.args[:1]):
+                            raise said
+                        value = yield awaited       # as a task does it: what the route waits for is cancelled too
+                except BaseException as failed:  # noqa: BLE001 -- the route gets it, where it waits
+                    if sent is None:
+                        error = failed
+                    elif isinstance(failed, asyncio.CancelledError):
+                        cancelled = failed          # the statement's own error is read from ``sent``
+                out = route.switch((value, error))
+            return out
+        finally:
+            if cancelled is not None:
+                raise cancelled
+
+
+async def alone(coroutine):
+    """What ``coroutine``, a route, returns or raises, with its waits for a lock its own."""
+    return await (_Alone(coroutine) if settings.pause_on_lock_wait else coroutine)
+
+
+def _in_time(sent, seconds=PATIENCE_SECONDS) -> bool:
+    """Whether the statement ended while the loop stood still for it."""
+    return bool(wait((sent,), seconds).done)
+
+
+def _no_room(pool) -> bool:
+    """Whether one more waiting request would take a connection the others need."""
+    return _paused >= paused_at_most() or isinstance(pool, LoopSafeQueuePool) and pool.left() < KEPT_FREE
+
+
+def _give_up(cursor) -> None:
+    """End the statement the database still works on for ``cursor``."""
+    cursor.connection.cancel()
+
+
+def _send(run, statement, parameters, pool) -> bool:
+    """Whether ``run(statement, parameters)`` was run here, off the loop: in a route on the loop, for a statement that
+    may lock. Raises what it raised."""
+    global _paused
+    route = greenlet.getcurrent()
+    if not isinstance(route, _Route) or not request_end.may_lock(statement):
+        return False
+    sent = _threads().submit(run, statement, parameters)
+    if not _in_time(sent):
+        if not _no_room(pool):
+            _paused += 1
+            try:
+                route.parent.switch((sent, None))
+            finally:
+                _paused -= 1
+        elif not _in_time(sent, LAST_PATIENCE_SECONDS):
+            _give_up(run.__self__)
+            wait((sent,))
+            raise hash_slots.Busy(f"{_paused} requests wait for a lock already")
+    sent.result()
+    return True
+
+
+# SQLAlchemy runs the statement itself unless a listener says it did.
+@event.listens_for(Engine, "do_execute")
+def _execute(cursor, statement, parameters, context):
+    return _send(cursor.execute, statement, parameters, context.engine.pool) or None
+
+
+@event.listens_for(Engine, "do_executemany")
+def _execute_many(cursor, statement, parameters, context):
+    return _send(cursor.executemany, statement, parameters, context.engine.pool) or None

@@ -575,6 +575,10 @@ class Settings(BaseSettings):
     max_concurrent_transfers: int = Field(default=16)
     max_queued_transfers: int = Field(default=32)
     transfer_queue_wait_seconds: float = Field(default=20.0)
+    # A request of the web server that waits for a database lock pauses alone, and the others are answered meanwhile
+    # (app/core/lock_wait.py). false: such a wait holds every request up, as it did before 0.41.0. From the environment
+    # only, read at the start.
+    pause_on_lock_wait: bool = Field(default=True)
     
     # Security Monitoring Configuration
     security_failed_login_warning: int = Field(default=5)  # Failed logins before WARNING alert

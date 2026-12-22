@@ -10,7 +10,7 @@ import inspect
 from fastapi import APIRouter
 from fastapi.routing import APIRoute
 
-from app.core import request_end
+from app.core import lock_wait, request_end
 
 
 def _lets_go_in_its_thread(endpoint):
@@ -25,6 +25,23 @@ def _lets_go_in_its_thread(endpoint):
     return run
 
 
+async def _in_pieces(pieces):
+    """The body ``pieces``, which the server asks for after the route ended (a download writes to the audit log at its
+    end): its waits for a lock are its own as the route's are, and its locks go when it ends or is given up."""
+    try:
+        while True:
+            try:
+                piece = await lock_wait.alone(anext(pieces))
+            except StopAsyncIteration:
+                return
+            yield piece
+    finally:
+        try:
+            await lock_wait.alone(pieces.aclose())
+        finally:
+            request_end.let_go()
+
+
 class Route(APIRoute):
     def __init__(self, path, endpoint, **kwargs):
         if not any(map(inspect.iscoroutinefunction, (endpoint, inspect.unwrap(endpoint)))):
@@ -37,9 +54,12 @@ class Route(APIRoute):
         async def run(request):
             request_end.begin()
             try:
-                return await answer(request)
+                response = await lock_wait.alone(answer(request))
             finally:
                 request_end.let_go()        # nothing is awaited between the route's end and this
+            if inspect.isasyncgen(getattr(response, "body_iterator", None)):
+                response.body_iterator = _in_pieces(response.body_iterator)
+            return response
         return run
 
 
