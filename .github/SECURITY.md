@@ -199,12 +199,12 @@ What this does not cover:
   name-index key is recorded, as `zk_index_key_wrapped`, only from 0.33.0; before that it left no
   entry.
 
-## Post-quantum protection: what 0.40.0 covers and what it does not
+## Post-quantum protection: what 0.41.0 covers and what it does not
 
 A computer that can break today's public-key cryptography (a large enough quantum computer) does not
 exist yet. If one is built, whoever kept a recording of today's traffic, or a copy of today's database,
 could decrypt what only that cryptography protected. This section says which parts of the vault resist
-that in 0.40.0, which do not yet, how to check, and what we do not claim.
+that in 0.41.0, which do not yet, how to check, and what we do not claim.
 
 The formats named here are suites of the registry in `docs/crypto-suites.json`, each given with its
 status there: `preferred` is what this release writes, `allowed` is read (and written only where
@@ -272,8 +272,8 @@ and AES-256-GCM, to a P-384 key pair.
 | A link's address token, wrapped to its owner | `dv-wrap-linktoken-p384-gcm-v2` | preferred |
 
 Hybrid wraps, ML-KEM-1024 combined with P-384, are specified with frozen test vectors in
-[docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md). The web app reads
-them from 0.41.0 on, and nothing writes them yet. Their suites are those such as
+[docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md). The web app's crypto
+module reads and writes them from 0.41.0 on, and no vault stores one yet. Their suites are those such as
 `dv-wrap-direct-mlkem1024-p384-v3` (`allowed`), and their key type is `dv-key-mlkem1024-p384-cg`
 (`allowed`).
 

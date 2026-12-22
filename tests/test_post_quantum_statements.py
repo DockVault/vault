@@ -32,7 +32,7 @@ from app.sftp import kex_policy
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-POLICY_HEADING = "## Post-quantum protection: what 0.40.0 covers and what it does not"
+POLICY_HEADING = "## Post-quantum protection: what 0.41.0 covers and what it does not"
 README_HEADING = "### Post-quantum key exchange"
 
 # A name in capitals that is not a setting (an environment variable the vault never reads, say) is listed here,
@@ -180,8 +180,8 @@ OTHER_CLASSICAL = {"dv-push-message-aes128gcm": {"ECDH P-256"}}
 
 
 def test_nothing_this_build_writes_uses_a_post_quantum_key_exchange_and_the_text_says_what_it_reads(policy):
-    """The text says every wrap and key pair this release writes is classical, and that the web app reads the hybrid
-    wraps and nothing writes them. That holds while no suite with any other key exchange is preferred, but for the
+    """The text says every wrap and key pair this release writes is classical, and that the web app's crypto module
+    has the hybrid wraps and no vault stores one. That holds while no suite with any other key exchange is preferred, but for the
     classical ones listed above, which the text names."""
     hybrid = []
     for suite in REGISTRY.suites:
@@ -194,7 +194,7 @@ def test_nothing_this_build_writes_uses_a_post_quantum_key_exchange_and_the_text
     assert {"dv-wrap-direct-mlkem1024-p384-v3", "dv-key-mlkem1024-p384-cg"} <= set(hybrid)
     assert {REGISTRY.by_name(name).status for name in hybrid} <= {"allowed", "reserved"}
     said = _flat(policy)
-    assert "The web app reads them from 0.41.0 on, and nothing writes them yet." in said
+    assert "The web app's crypto module reads and writes them from 0.41.0 on, and no vault stores one yet." in said
     assert "with a classical key exchange: ECDH on the P-256 curve" in said
     for name in OTHER_CLASSICAL:
         assert "`%s` (`%s`)" % (name, REGISTRY.by_name(name).status) in said, name

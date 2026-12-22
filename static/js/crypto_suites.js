@@ -1190,7 +1190,7 @@ const CryptoSuites = (() => {
     },
     {
       "name": "mlkem1024-p384-v3", "post_quantum": true,
-      "summary": "Version-3 wraps to an ML-KEM-1024 and P-384 key: a DVZ2 header, then an HPKE seal. Read, and written where a setting selects them.",
+      "summary": "Version-3 wraps to an ML-KEM-1024 and P-384 key: a DVZ2 header, then an HPKE seal. Read, and written where the vault's own state asks for it.",
       "suites": [
         "dv-wrap-direct-mlkem1024-p384-v3",
         "dv-wrap-team-mlkem1024-p384-v3",

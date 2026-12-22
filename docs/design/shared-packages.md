@@ -4,16 +4,18 @@ The vault publishes two npm packages, so that a desktop or mobile app does not c
 
 | Package | Contents | Built from |
 | --- | --- | --- |
-| `@dockvault/crypto` | The web app's cryptography: key suites and providers, account keys, key wraps, private-key envelopes, recovery kits, file content, names, key proofs, the checks a member makes before writing, and the rule for a new passphrase | `static/js/crypto_suites.js`, `crypto_providers.js`, `ecc_crypto.js`, `zk_key_checks.js`, `zk_passphrase.js` |
+| `@dockvault/crypto` | The web app's cryptography: key suites and providers, account keys, key wraps, private-key envelopes, recovery kits, file content, names, key proofs, the checks a member makes before writing, and the rule for a new passphrase | `static/js/crypto_suites.js`, `crypto_providers.js`, `ecc_crypto.js`, `zk_key_checks.js`, `zk_passphrase.js`, and the library with ML-KEM and SHA-3, `vendor/noble/noble-pq.js` |
 | `@dockvault/api` | A small client of the vault's HTTP API, and the types of every operation | `packages/api/src`, and the app's own routes |
 
 Both are ES modules with TypeScript types, and have no dependencies.
 
 ## One copy of the code
 
-`static/js` stays the only copy of the cryptography. `packages/crypto/build.mjs` takes the five files word for word into
-one module. It replaces only what makes them classic scripts, that is how each finds the one before it and its CommonJS
-export, each exactly once: a file that starts to load in another way stops the build. The web app is served as before.
+`static/js` stays the only copy of the cryptography. `packages/crypto/build.mjs` takes the app's five files word for
+word into one module. It replaces only what makes them classic scripts, that is how each finds the one before it and its
+CommonJS export, each exactly once: a file that starts to load in another way stops the build. A sixth file goes in
+unchanged: the library with ML-KEM and SHA-3 (`@noble/post-quantum` and `@noble/hashes`, both under the MIT licence),
+as the web app serves it, with the text of its licences at its head. The web app is served as before.
 Nothing under `static/` changes for the packages, so its integrity hashes and the signed list of web files are not
 affected, and `packages/` does not enter the image.
 
