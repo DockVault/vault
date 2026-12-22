@@ -365,6 +365,10 @@ class Settings(BaseSettings):
     call_turn_secret: str = Field(default="")
     call_turn_ttl_seconds: int = Field(default=7200, ge=300, le=86400)
     call_stun_urls: str = Field(default="")
+    # The media server for group calls (app/core/media_server.py): "on" while deploy/docker-compose.media-server.yml
+    # runs beside this server, and the secret the two share. Off: group calls go between the browsers.
+    call_media: str = Field(default="")
+    call_media_secret: str = Field(default="")
 
     # Temporary Credentials Configuration
     temp_cred_validity_minutes: int = Field(default=65)

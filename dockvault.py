@@ -417,6 +417,15 @@ CALL_ENV_KEYS = ("CALL_RELAY", "CALL_RELAY_HOST", "CALL_TURN_URLS", "CALL_TURN_S
                  "CALL_STUN_URLS", "CALL_RELAY_PORT", "CALL_RELAY_MIN_PORT", "CALL_RELAY_MAX_PORT",
                  "CALL_RELAY_EXTERNAL_IP", "CALL_RELAY_ALLOWED_PEERS", "CALL_RELAY_OWN_ADDRESS",
                  "CALL_RELAY_USER_QUOTA")
+# The media server for group calls (see .env.example): a LiveKit container started from this file, added to every
+# compose command only while .env says CALL_MEDIA=on (DockVault._dc). Setup asks about it (off by default) and writes
+# CALL_MEDIA_ADDRESS and CALL_MEDIA_SECRET; every CALL_MEDIA_* line the current .env sets is kept across a fresh volume
+# set.
+CALL_MEDIA_COMPOSE = ("deploy", "docker-compose.media-server.yml")
+CALL_MEDIA_UDP_PORT = 7882
+CALL_MEDIA_TCP_PORT = 7881
+CALL_MEDIA_ENV_KEYS = ("CALL_MEDIA", "CALL_MEDIA_ADDRESS", "CALL_MEDIA_SECRET", "CALL_MEDIA_UDP_PORT",
+                       "CALL_MEDIA_TCP_PORT", "CALL_MEDIA_MEMORY")
 ADMIN_BIND = "127.0.0.1"
 # dockvault.py admin start: the minutes when none are named (never more than ADMIN_ON_DEMAND_MAX_MINUTES), and how long
 # it waits for a start the vault answered "starting" to serve, asking every few seconds.
@@ -1252,6 +1261,40 @@ def call_relay_status_lines(env, udp_text, udp6_text, fib_text=None, primary=lam
     else:
         lines.append(("What listens for UDP on %s (reachable through the relay) could not be read here "
                       "(/proc/net/udp)." % own, "yellow"))
+    return lines
+
+
+def call_media_ports(env):
+    """The ports the media server gives browsers, (UDP, TCP), as its compose file reads them from ``env``; None for one
+    that is not a port from 1024 to 65535 (it does not start then)."""
+    return tuple(relay_port_number(str(env.get(name) or default)) for name, default in
+                 (("CALL_MEDIA_UDP_PORT", CALL_MEDIA_UDP_PORT), ("CALL_MEDIA_TCP_PORT", CALL_MEDIA_TCP_PORT)))
+
+
+def call_media_status_lines(env):
+    """What `status` says of the media server while .env runs it, as (text, colour): the address and ports it gives
+    browsers, what is wrong with them (red: it does not start, or nobody reaches it), and that a private address reaches
+    only its own network (yellow). Nothing when it is off. It asks nothing of the network."""
+    if not call_media_on(env):
+        return []
+    lines = []
+    address = str(env.get("CALL_MEDIA_ADDRESS") or "").strip()
+    udp, tcp = call_media_ports(env)
+    for name, port in (("CALL_MEDIA_UDP_PORT", udp), ("CALL_MEDIA_TCP_PORT", tcp)):
+        if port is None:
+            lines.append(("%s is not a port from 1024 to 65535 (%s): it does not start."
+                          % (name, str(env.get(name)).strip()), "red"))
+    if not relay_own_address_ok(address):
+        lines.append(("CALL_MEDIA_ADDRESS is not an IPv4 address browsers can reach (%s): group calls through it do "
+                      "not connect." % (address or "empty"), "red"))
+    elif None not in (udp, tcp):
+        lines.append(("browsers reach it at %s, UDP %d and TCP %d (open both in the firewall)." % (address, udp, tcp),
+                      "grey"))
+        if not relay_public_ipv4(address):
+            lines.append(("%s is a private address: people outside that network cannot join a group call. Behind a "
+                          "router set CALL_MEDIA_ADDRESS to its public address." % address, "yellow"))
+    if len(str(env.get("CALL_MEDIA_SECRET") or "").strip()) < 32:
+        lines.append(("CALL_MEDIA_SECRET is missing or shorter than 32 characters: it does not start.", "red"))
     return lines
 
 
@@ -2135,6 +2178,11 @@ def build_env_lines(cfg):
         if value:
             bare(name, "'%s'" % value if name in ("CALL_TURN_URLS", "CALL_STUN_URLS", "CALL_TURN_SECRET",
                                                    "CALL_RELAY_ALLOWED_PEERS") else value)
+    # The media server for group calls, by the same rule.
+    for name in CALL_MEDIA_ENV_KEYS:
+        value = str(cfg.get(name.lower()) or "").strip()
+        if value:
+            bare(name, "'%s'" % value if name == "CALL_MEDIA_SECRET" else value)
     if cfg.get("plan_log_pull"):
         # Opting in here closes the log-404 trap: the endpoint needs BOTH the plan flag and a
         # strong pepper before it will serve (then an admin still ticks a component in the UI).
@@ -4057,6 +4105,12 @@ def call_relay_on(env):
     return str((env or {}).get("CALL_RELAY") or "").strip().lower() in ("on", "true", "yes", "1")
 
 
+def call_media_on(env):
+    """Whether ``env`` (a parsed .env) runs the media server for group calls on this host: CALL_MEDIA=on (or true, yes,
+    1)."""
+    return str((env or {}).get("CALL_MEDIA") or "").strip().lower() in ("on", "true", "yes", "1")
+
+
 def call_relay_urls(host, port=CALL_RELAY_DEFAULT_PORT):
     """CALL_TURN_URLS for a relay at ``host``: TURN over UDP, and over TCP for networks that let no UDP out."""
     return "turn:%s:%d?transport=udp,turn:%s:%d?transport=tcp" % (host, port, host, port)
@@ -4575,8 +4629,9 @@ def new_set_config(current_env, new_prefix, new_id, engine_off=False):
         # And the response filter's switch and cap, and the lock waits' switch, each value the current .env sets.
         **{name.lower(): str(current_env[name]).strip() for name in RESPONSE_FILTER_ENV_KEYS + LOCK_WAIT_ENV_KEYS
            if str(current_env.get(name) or "").strip()},
-        # And the call relay, each CALL_* value the current .env sets (its secret too: the relay and the vault share it).
-        **{name.lower(): str(current_env[name]).strip() for name in CALL_ENV_KEYS
+        # And the call relay and the media server, each CALL_* value the current .env sets (the secrets too: each shares
+        # its own with the vault).
+        **{name.lower(): str(current_env[name]).strip() for name in CALL_ENV_KEYS + CALL_MEDIA_ENV_KEYS
            if str(current_env.get(name) or "").strip()},
     }
     return cfg
@@ -8941,6 +8996,8 @@ class DockVault:
                 env, read_proc_text("/proc/net/udp"), read_proc_text("/proc/net/udp6"), fib,
                 lambda: host_primary_ipv4_from_proc(read_proc_text("/proc/net/route"), fib), docker_ports_text):
             print(pal.paint("  Call relay: " + relay_text, relay_colour))
+        for media_text, media_colour in call_media_status_lines(env):
+            print(pal.paint("  Media server: " + media_text, media_colour))
         for tls_text, tls_colour in internal_tls_status_lines(env, tls_dates(os.path.join(self.root, TLS_DIR)),
                                                               lines=self._internal_tls_line_count()):
             print(pal.paint("  Database and cache connections: " + tls_text, tls_colour))
@@ -9557,6 +9614,37 @@ class DockVault:
             self._fail("--call-relay-user-quota must be a whole number from 1 to 65535 (relays one person may hold "
                        "at once)")
 
+        # The media server for group calls. Off by default: a group call then goes between the browsers and holds six.
+        media_address = (a("call_media_address") or "").strip() or None
+        media = bool(a("call_media")) or bool(media_address)
+        if interactive and not media:
+            media = confirm("Run a media server on this host, so a group call can hold more than six people? (It opens "
+                            "UDP %d and TCP %d; it passes on sound and pictures it cannot open.)"
+                            % (CALL_MEDIA_UDP_PORT, CALL_MEDIA_TCP_PORT), pal, default=False)
+        if media and not media_address:
+            # It gives browsers one address and asks no outside service for it. Offered: what the vault's name stands
+            # for, else this host's own address. Behind a proxy or a tunnel the first is wrong, so it is always shown.
+            public = web_public or (a("web_public_address") or "").strip() or None
+            name = public.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0] if public else server
+            guess = relay_external or relay_address_guess(name) or host_primary_ipv4()
+            if interactive:
+                print(pal.paint("  People's browsers send sound and pictures to this address. At home or in an office "
+                                "it is the router's public address, and the router must pass UDP %d and TCP %d on to "
+                                "this host. If the vault is behind a proxy or tunnel service, it is not that service's "
+                                "address." % (CALL_MEDIA_UDP_PORT, CALL_MEDIA_TCP_PORT), "grey"))
+                while True:
+                    media_address = ask("The IPv4 address browsers reach the media server at", pal, guess or "").strip()
+                    if relay_own_address_ok(media_address):
+                        break
+                    print(pal.paint("  an IPv4 address, e.g. 203.0.113.5", "red"))
+            else:
+                media_address = guess
+        if media and not relay_own_address_ok(media_address or ""):
+            self._fail("--call-media needs --call-media-address: the IPv4 address browsers reach the media server at")
+        if media and not relay_public_ipv4(media_address):
+            print(pal.paint("  Note: %s is a private address: only people in that network can join a group call "
+                            "through the media server (CALL_MEDIA_ADDRESS in .env)." % media_address, "yellow"))
+
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
         if interactive and not preset:
@@ -9669,6 +9757,10 @@ class DockVault:
             "call_relay_min_port": relay_span[0] if relay and relay_span else None,
             "call_relay_max_port": relay_span[1] if relay and relay_span else None,
             "call_relay_user_quota": relay_quota if relay else None,
+            # The media server, when setup runs one (deploy/docker-compose.media-server.yml).
+            "call_media": "on" if media else None,
+            "call_media_address": media_address if media else None,
+            "call_media_secret": gen_hex(32) if media else None,
             # SFTP staging tmpfs size — install-time only (a deploy-time infra knob, not a live
             # limit, so it is not in the Limits menu). --sftp-staging-tmpfs-mb or hand-edit .env.
             "sftp_staging_tmpfs_mb": (getattr(args, "sftp_staging_tmpfs_mb", None) if args else None),
@@ -9999,6 +10091,10 @@ class DockVault:
         relay = os.path.join(self.root, *CALL_RELAY_COMPOSE)
         if call_relay_on(env) and os.path.isfile(relay):
             files += ["-f", relay]
+        # The media server for group calls, while .env runs it (CALL_MEDIA=on).
+        media = os.path.join(self.root, *CALL_MEDIA_COMPOSE)
+        if call_media_on(env) and os.path.isfile(media):
+            files += ["-f", media]
         return ["docker", "compose", "--env-file", self._env_path()] + files + list(args)
 
     def _env_text(self, lenient=False):
@@ -16100,6 +16196,12 @@ def build_parser():
                          "can then be reached through it). This host's primary IPv4 address (the one it sends from "
                          "toward the internet; the relay takes no other), or auto for it; written as "
                          "CALL_RELAY_OWN_ADDRESS")
+    sp.add_argument("--call-media", dest="call_media", action="store_true",
+                    help="run a media server on this host, so a group call can hold more than six people "
+                         "(CALL_MEDIA=on; opens UDP 7882 and TCP 7881). It passes on sound and pictures it cannot open")
+    sp.add_argument("--call-media-address", dest="call_media_address",
+                    help="the IPv4 address browsers reach the media server at: behind a router its public address, "
+                         "with both ports passed on; implies --call-media; written as CALL_MEDIA_ADDRESS")
     sp.add_argument("--admin-api-port", dest="admin_api_port", type=int,
                     help="the port inside the container the administration listens on while it runs on demand "
                          "(8001 by default)")

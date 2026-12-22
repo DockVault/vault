@@ -1,0 +1,119 @@
+# The media server for group calls (LiveKit): takes each person's sound and picture once and passes them on to the
+# others, so a call holds more people than one between the browsers.
+#
+# Only for a deployment that runs it (CALL_MEDIA=on in .env): dockvault.py adds this file to every docker compose
+# command it runs while .env says so, and to none otherwise. `python3 dockvault.py setup` asks whether to run it and
+# writes what it needs: CALL_MEDIA_ADDRESS (the address browsers reach it at) and CALL_MEDIA_SECRET (shared with the
+# vault, which alone may open calls on it). If you drive Compose yourself, name both files in every command, from the
+# repository root:
+#   docker compose -f docker-compose.secure.yml -f deploy/docker-compose.media-server.yml up -d
+#
+# What it sees: sound and pictures it cannot open (the browsers encrypt every frame with a key it never gets), the
+# network address of each person, who sends when and how much, and random names instead of people's.
+#
+# Ports: open CALL_MEDIA_UDP_PORT (7882, UDP) and CALL_MEDIA_TCP_PORT (7881, TCP, for networks that let no UDP through)
+# in the firewall, and pass them on in the router of a home or an office. Its control port is not published: only the
+# vault reaches it, over a network of their own that has no way out, so nobody can ask it for anything past the vault,
+# and it reaches neither the database nor the cache.
+#
+# It asks no outside service for its address (it would ask Google's and Twilio's), so CALL_MEDIA_ADDRESS must be right:
+# behind a router or a 1:1 NAT that is the public address, not this computer's own.
+#
+# It writes errors only: at its other levels it writes each person's network address into the log.
+
+services:
+  call-media:
+    image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+    container_name: vault-call-media
+    profiles: ["combined", "split"]
+    restart: unless-stopped
+    networks:
+      - call-media-control
+      - call-media-out
+    ports:
+      - "${CALL_MEDIA_UDP_PORT:-7882}:${CALL_MEDIA_UDP_PORT:-7882}/udp"
+      - "${CALL_MEDIA_TCP_PORT:-7881}:${CALL_MEDIA_TCP_PORT:-7881}/tcp"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1m,mode=0700,uid=65534,gid=65534
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    user: "65534:65534"
+    mem_limit: ${CALL_MEDIA_MEMORY:-512m}
+    pids_limit: 256
+    environment:
+      CALL_MEDIA_SECRET: ${CALL_MEDIA_SECRET:?missing - run 'python3 dockvault.py setup' (the media server)}
+      CALL_MEDIA_ADDRESS: ${CALL_MEDIA_ADDRESS:?missing - run 'python3 dockvault.py setup' (the media server)}
+      CALL_MEDIA_UDP_PORT: ${CALL_MEDIA_UDP_PORT:-7882}
+      CALL_MEDIA_TCP_PORT: ${CALL_MEDIA_TCP_PORT:-7881}
+    # The settings are written into a file in memory, so the secret is in no process's command line.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        conf=/tmp/livekit.yaml
+        umask 077
+        # A secret or an address with anything else in it could add lines to the settings below.
+        case "$${CALL_MEDIA_SECRET}" in
+          *[!A-Za-z0-9_-]*) echo "media server: CALL_MEDIA_SECRET may hold letters, digits, - and _ only" >&2; exit 1 ;;
+        esac
+        if [ "$${#CALL_MEDIA_SECRET}" -lt 32 ]; then
+          echo "media server: CALL_MEDIA_SECRET is shorter than 32 characters" >&2; exit 1
+        fi
+        case "$${CALL_MEDIA_ADDRESS}" in
+          *[!0-9.]*) echo "media server: CALL_MEDIA_ADDRESS is not an IPv4 address" >&2; exit 1 ;;
+        esac
+        {
+          echo "port: 7880"
+          echo "keys:"
+          echo "  vault: $${CALL_MEDIA_SECRET}"
+          echo "rtc:"
+          echo "  udp_port: $${CALL_MEDIA_UDP_PORT}"
+          echo "  tcp_port: $${CALL_MEDIA_TCP_PORT}"
+          echo "  use_external_ip: false"
+          echo "  node_ip: \"$${CALL_MEDIA_ADDRESS}\""
+          # Only the vault opens a call here, and only with these: Opus sound and VP8 pictures (and their repairs).
+          echo "room:"
+          echo "  auto_create: false"
+          echo "  max_participants: 50"
+          echo "  empty_timeout: 60"
+          echo "  departure_timeout: 60"
+          echo "  enabled_codecs: [{mime: audio/opus}, {mime: video/vp8}, {mime: video/rtx}]"
+          # The vault holds a browser's messages to this size too.
+          echo "limit:"
+          echo "  signal_message_size_limit: 262144"
+          echo "  max_api_request_body_size: 65536"
+          echo "turn:"
+          echo "  enabled: false"
+          echo "logging:"
+          echo "  level: error"
+          echo "  pion_level: error"
+        } > "$$conf"
+        exec /livekit-server --config "$$conf"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "3", "http://127.0.0.1:7880/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: ${DOCKER_LOG_MAX_SIZE:-10m}
+        max-file: "${DOCKER_LOG_MAX_FILE:-5}"
+
+  # The web server joins the control network. That network has no way out, so it changes neither where the vault's own
+  # connections leave nor the address its visitors are seen to come from.
+  vault:
+    networks:
+      - call-media-control
+  vault-api:
+    networks:
+      - call-media-control
+
+networks:
+  call-media-control:
+    internal: true
+  call-media-out:
+    driver: bridge
