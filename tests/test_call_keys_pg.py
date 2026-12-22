@@ -8,7 +8,9 @@ app/core/group_calls.py carry, keys_of, join and leave; app/core/call_list.py).
   * two pages ask at once with a keeper that sends: each finds the other's ask, so the two of them change it;
   * the keeper's mark and another page's, at once: the page is found out of step;
   * the keeper is noted at work while another is being named: the new one is not taken for at work;
-  * two people press for the check at once: one round, which both are in.
+  * two people press for the check at once: one round, which both are in;
+  * the account of the one who began the call is deleted while the call's row is held: it waits for the row before it
+    takes the person's place away, so the two never wait for each other; the others are then told who is gone.
 
 In each the first request holds its transaction open until the second is seen waiting for the call's row, and the
 result is what the second made of what the first committed. Without the lock the second does not wait, and each of
@@ -73,6 +75,11 @@ _RUN = textwrap.dedent('''
             return joined(group_calls.join(db, user, arg, tab, {{"v": 1}}, step["key"]))
         if step["do"] == "leave":
             return {{"change": group_calls.leave(db, user, arg, tab).change}}
+        if step["do"] == "delete":
+            db.delete(user)
+            return {{}}
+        if step["do"] == "after":                                       # what the route does once that is committed
+            return {{"change": group_calls.take_out(db, arg).change}}
         if step["do"] == "list":
             return group_calls.keys_of(db, user, arg, tab)
         c = group_calls.carry(db, user, arg, tab, step["data"])
@@ -254,3 +261,20 @@ def test_two_presses_for_the_check_at_once_are_one_round(call):
     a, b, how = c.at_once(*[c.step(n, "say", type="check", kind="begin") for n in ("ann", "ben")])
     assert a["answer"] == b["answer"] == {"round": 1}
     assert len(a["sent"]) == 1 and b["sent"] == [] and how == "waiting"
+
+
+def test_an_account_deleted_meanwhile_waits_for_the_call_before_it_touches_the_place(call):
+    c = call("ann", "ben", "cy")
+    with c.engine.connect() as held:
+        held.execute(text("SELECT 1 FROM chat_conversations WHERE id = :c FOR UPDATE"), {"c": c.conv})
+        held.execute(text("SELECT 1 FROM chat_group_calls WHERE id = :c FOR UPDATE"), {"c": c.id})
+        gone = c.spawn([c.step("ann", "delete")])
+        _until(lambda: _waiting(c.url, _ROW_WAIT) or gone.poll() is not None, "the deletion waits")
+        assert gone.poll() is None
+        # What a request holding the call does next: with the place locked by the deletion, neither would go on.
+        held.execute(text("SET LOCAL lock_timeout = '5s'"))
+        held.execute(text("UPDATE chat_group_call_participants SET passed_at = now() WHERE call_id = :c"), {"c": c.id})
+        held.commit()
+    assert _out(gone) == {}
+    told = c.run(c.step("cy", "after"))["change"]
+    assert (told["n"], told["left"], told["keeper"], told["next"]) == (4, [kn("ann")], kn("ben"), kn("cy"))
