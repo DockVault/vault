@@ -662,8 +662,9 @@ six times in a minute, and none was stored. Now each takes a place before its bo
   | 336 MiB, without it | 24 MiB |
 
   It is never below 8 MiB. A vault that has worked for a while, or that has other work just then, may name a smaller
-  one. Larger files go in parts, with the resumable uploader (`POST /vaults/{vault_id}/uploads`), as the web page and
-  the desktop app send every file; over SFTP; or through an upload link. None of these has this limit.
+  one: with the SFTP server and the administration open, one of 600 MiB named 39 to 44 MiB. Larger files go in parts,
+  with the resumable uploader (`POST /vaults/{vault_id}/uploads`), as the web page and the desktop app send every file;
+  over SFTP; or through an upload link. None of these has this limit.
 - **Long texts take a place too**: a note, an email template or any other body over 64 KiB that is read whole. 24 notes
   of 7.4 MB at once restarted a vault of 512 MiB with the SFTP server before; now they wait their turn, 16 of one
   account at most.
