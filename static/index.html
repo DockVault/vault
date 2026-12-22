@@ -3779,7 +3779,7 @@
                                     <!-- One row by default so the dialog stays short enough to show its
                                          buttons; still a textarea, so newlines work and it can be
                                          dragged taller (see #create-vault-modal #vault-desc). -->
-                                    <textarea id="vault-desc" class="form-control" rows="1"></textarea>
+                                    <textarea id="vault-desc" class="form-control" rows="1" maxlength="1000"></textarea>
                                 </div>
                                 <div class="form-group">
                                     <label for="vault-size-gb">Maximum size (GB)</label>
@@ -4383,7 +4383,7 @@
                             </div>
                             <div class="form-group">
                                 <label for="edit-vault-description">Description</label>
-                                <textarea id="edit-vault-description" class="form-control" rows="3"></textarea>
+                                <textarea id="edit-vault-description" class="form-control" rows="3" maxlength="1000"></textarea>
                             </div>
                             <div class="modal-footer">
                                 <button type="button" class="btn btn-secondary close-modal-btn" data-modal="edit-vault-info-modal">Cancel</button>

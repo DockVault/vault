@@ -1847,6 +1847,41 @@ class TempCredentialResponse(BaseModel):
     sftp_port: Optional[int] = None
 
 
+# The longest description a vault may have, and the longest name or description a zero-knowledge vault may carry sealed
+# in the browser (as a file's or a folder's sealed name): the same when a vault is made and when it is edited.
+VAULT_DESCRIPTION_MAX = 1000
+ZK_VAULT_SEALED_MAX = 8192
+
+
+def _check_vault_description(description, stored=None) -> None:
+    """400 for a standard vault's description that is over the limit or is no text. ``stored``: the description the
+    vault has now. That one passes whatever its length, so a vault made before creating had a limit can still be
+    renamed (the page sends its name and description together)."""
+    if not description:
+        return
+    if not isinstance(description, str):
+        raise HTTPException(status_code=400, detail="Vault description must be text")
+    if len(description) > VAULT_DESCRIPTION_MAX and description.strip() != (stored or "").strip():
+        raise HTTPException(status_code=400,
+                            detail=f"Vault description too long (max {VAULT_DESCRIPTION_MAX} characters)")
+
+
+def _check_zk_vault_sealed(field: str, sealed, stored_sealed=None, stored_plain=None) -> None:
+    """400 for a zero-knowledge vault's ``field`` ("name", "description") that was not sealed in the browser, or is
+    over the limit. What the vault already holds passes whatever its length, or it would stay under an old key (or
+    readable here) for good: ``stored_sealed``, sealed again under a newer key, is as long as it was;
+    ``stored_plain``, a value from before names were sealed, grows by the seal's own bytes and its base64."""
+    from app.core.security import is_zk_sealed_name
+    if sealed is None:
+        return
+    if not is_zk_sealed_name(sealed):
+        raise HTTPException(status_code=400, detail=f"A zero-knowledge vault {field} must be sealed in the browser.")
+    room = max(ZK_VAULT_SEALED_MAX, len(stored_sealed or ""),
+               2 * len((stored_plain or "").encode("utf-8", "replace")) + 100)
+    if len(sealed) > room:
+        raise HTTPException(status_code=400, detail=f"Vault {field} too long")
+
+
 class VaultCreate(BaseModel):
     # Optional so a zero-knowledge client can send only its non-secret LABEL (or nothing) here while
     # the real name travels sealed in enc_name. A standard vault still requires a real name -- the
@@ -24745,7 +24780,6 @@ async def create_vault(
     _description = vault_create.description
     _name_key_version = None
     if vault_type == 'zero_knowledge':
-        from app.core.security import is_zk_sealed_name
         # The server is the enforcement boundary for the ZK guarantee: a real name must be sealed in
         # the browser (enc_name), never stored in the clear. A plaintext `name` is only ever a
         # non-secret label, which the browser sends (or null) ALONGSIDE the sealed enc_name. A
@@ -24760,12 +24794,8 @@ async def create_vault(
             raise HTTPException(
                 status_code=400,
                 detail="A zero-knowledge vault name must be sealed in the browser (send enc_name).")
-        if _enc_name is not None and not is_zk_sealed_name(_enc_name):
-            raise HTTPException(status_code=400,
-                                detail="A zero-knowledge vault name must be sealed in the browser.")
-        if _enc_description is not None and not is_zk_sealed_name(_enc_description):
-            raise HTTPException(status_code=400,
-                                detail="A zero-knowledge vault description must be sealed in the browser.")
+        _check_zk_vault_sealed("name", _enc_name)
+        _check_zk_vault_sealed("description", _enc_description)
         _description = None                       # the real description is sealed in enc_description
         # Epoch the browser sealed the name/description under (only meaningful with a sealed name).
         # Absent => 1 (the first sealed build's constant, and what a read defaults to).
@@ -24785,6 +24815,7 @@ async def create_vault(
             # 422 (not 400): a missing required field is a validation error, matching the status the
             # schema returned before `name` became optional (so a ZK vault can send only enc_name).
             raise HTTPException(status_code=422, detail="Vault name is required.")
+        _check_vault_description(_description)
         _enc_name = None                          # a standard vault never carries browser seals
         _enc_description = None
 
@@ -25655,11 +25686,7 @@ async def update_vault_info(
                 vault.description = None
             else:
                 description = vault_update['description']
-                if description and len(description) > 1000:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Vault description too long (max 1000 characters)"
-                    )
+                _check_vault_description(description, vault.description)
                 _desc = description.strip() if description else None
                 if _desc:
                     # Seal at rest (Standard vaults); the db.refresh() below restores the plaintext
@@ -25674,7 +25701,6 @@ async def update_vault_info(
         # plaintext description stays NULL. Only ever acts on a ZK vault, and only on the sealed
         # fields, so a plaintext name can never overwrite a ZK vault's seal.
         if vault.type == 'zero_knowledge' and ('enc_name' in vault_update or 'enc_description' in vault_update):
-            from app.core.security import is_zk_sealed_name
             # Serialize the seal-epoch read+write against retire_dek_versions (which holds the SAME
             # Vault-row lock): without this a name (re)sealed at an old epoch could land in retire's
             # scan->delete window and lose its member key -> a permanently undecryptable vault name.
@@ -25686,9 +25712,7 @@ async def update_vault_info(
             _cur_epoch = getattr(_locked_vault, 'dek_version', 1) or 1
             if 'enc_name' in vault_update:
                 _en = vault_update['enc_name']
-                if _en is not None and not is_zk_sealed_name(_en):
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                                        detail="A zero-knowledge vault name must be sealed in the browser.")
+                _check_zk_vault_sealed("name", _en, vault.enc_name, vault.name if vault.enc_name is None else None)
                 if _en:
                     # Legacy re-seal: a ZK vault whose name was still plaintext (enc_name NULL) is
                     # being sealed for the first time -> drop the now-redundant plaintext name so the
@@ -25721,9 +25745,7 @@ async def update_vault_info(
                     vault.name_key_version = _nkv
             if 'enc_description' in vault_update:
                 _ed = vault_update['enc_description']
-                if _ed is not None and not is_zk_sealed_name(_ed):
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                                        detail="A zero-knowledge vault description must be sealed in the browser.")
+                _check_zk_vault_sealed("description", _ed, vault.enc_description, vault.description)
                 # enc_description shares the name's DEK epoch (name_key_version), which only advances
                 # when enc_name is re-sealed above. Re-sealing a description to a NEW value WITHOUT also
                 # sending enc_name would desync its ciphertext epoch from the recorded one, so the
