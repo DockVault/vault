@@ -1,8 +1,9 @@
 /*
  * What live updates show outside the page they are about: the numbers in the side menu, their sum where the menu does
- * not show, one short line for something new, and its sound. The pages that count (static/js/chat.js,
- * static/js/rooms.js, static/js/compliance.js) say what the server last answered; nothing here counts by itself, and
- * nothing here asks the server.
+ * not show, one short line for something new, and its sound; whether a person is there at all (inFront, there), and
+ * which of the browser's tabs a call rings in (ring). The pages that count (static/js/chat.js, static/js/rooms.js,
+ * static/js/compliance.js) say what the server last answered; nothing here counts by itself, and nothing here asks
+ * the server.
  */
 (function () {
     'use strict';
@@ -48,6 +49,7 @@
         Object.keys(counts).forEach((section) => setCount(section, 0));
         Array.from(lines.keys()).forEach(seen);
         flash(null);
+        ring(false);
         someone = false;
         front();
     }
@@ -97,11 +99,71 @@
         host.appendChild(made);
     }
 
-    // ------------------------------------------------------------------ something new
+    // ------------------------------------------------------------------ in front of a person
 
-    // In front of the person: this tab shows and has the keys. A conversation counts as read, and a line of news as
-    // seen, only then.
-    function inFront() { return document.visibilityState === 'visible' && document.hasFocus(); }
+    // A vault left open on an empty desk is in front of nobody: a page counts only for USED_MS after somebody last used
+    // it (a key, a press, the pointer moved, the wheel), and while it has a call, in which people sit still. Opening
+    // the page, coming back to its tab or window, is use too. When that was stays in this page: it is not stored, not
+    // sent and not shown to anybody, and whether the person shows as online does not hang on it.
+    const USED_MS = 3 * 60 * 1000;
+    const talking = new Set();      // the kinds of call this page has, a ringing one not among them
+    let usedAt = Date.now();
+    let resting = null;             // the look at whether the page is still used
+    let pointer = null;             // where the pointer was: the page moving under a still one is no use of it
+    let wasThere = null;
+
+    function usedLately() {
+        const since = Date.now() - usedAt;
+        return talking.size > 0 || (since >= 0 && since < USED_MS);
+    }
+
+    // In front of the person: this tab shows, has the keys and is used. A conversation counts as read, and a line of
+    // news as seen, only then.
+    function inFront() { return document.visibilityState === 'visible' && document.hasFocus() && usedLately(); }
+
+    // The person is at this page, so their devices stay silent (static/js/push.js tells the server): as inFront, and in
+    // a call also while they work in a window beside it.
+    function there() { return inFront() || (document.visibilityState === 'visible' && talking.size > 0); }
+
+    function used() {
+        const lately = usedLately();
+        usedAt = Date.now();
+        if (resting === null) resting = setTimeout(rest, USED_MS + 100);
+        if (!lately) turned();
+    }
+
+    function rest() {
+        resting = null;
+        const left = usedAt + USED_MS - Date.now();
+        if (left > 0 && left <= USED_MS) resting = setTimeout(rest, left + 100);
+        turned();
+    }
+
+    // Said to the page whenever the person came to it or left it: push.js tells the server, chat.js reads what shows.
+    function turned() {
+        front();
+        const now = `${inFront()} ${there()}`;
+        if (now === wasThere) return;
+        wasThere = now;
+        window.dispatchEvent(new CustomEvent('dockvault:front'));
+    }
+
+    ['keydown', 'pointerdown', 'wheel'].forEach((type) => {
+        window.addEventListener(type, used, { capture: true, passive: true });
+    });
+    window.addEventListener('pointermove', (event) => {
+        const at = `${event.screenX},${event.screenY}`;
+        if (pointer !== null && pointer !== at) used();
+        pointer = at;
+    }, { capture: true, passive: true });
+    window.addEventListener('focus', () => { used(); turned(); });
+    window.addEventListener('blur', turned);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') used();
+        turned();
+    });
+
+    // ------------------------------------------------------------------ something new
 
     const NEWS_MS = 6000;       // how long a line stays, while in front of the person
     const NEWS_MOST = 3;        // on the screen at once: a fourth takes the place of the oldest
@@ -221,11 +283,72 @@
         if (navigator.locks) navigator.locks.request(name, { mode: 'shared' }, () => until).catch(() => {});
     }
 
-    // ``kind`` 'two' or 'group': this tab has a call, or one rings here (static/js/calls.js, static/js/group_calls.js).
-    function inCall(kind, on) { hold(CALL + kind, !!on); }
+    // ``kind`` 'two' or 'group': this tab has a call (``has``), or one rings here (static/js/calls.js,
+    // static/js/group_calls.js).
+    function inCall(kind, on, has) {
+        hold(CALL + kind, !!on);
+        if (!!has === talking.has(kind)) return;
+        if (has) talking.add(kind); else talking.delete(kind);
+        hold(TALK, talking.has('two'));
+        if (!talking.size) used();          // whoever just hung up is there
+        turned();
+    }
 
     let someone = false;        // signed in
     function front() { hold(FRONT, someone && inFront()); }
+
+    // ------------------------------------------------------------------ the ring of a call
+    //
+    // Every tab shows a call that comes in; one of them rings. A tab can ring once the person has pressed something in
+    // it (static/js/sounds.js), and rings while it holds RING, which one tab at a time does: the one in front asks for
+    // it at once, the others a moment later. Closed or crashed, it lets go and the next tab rings on. None rings while
+    // a tab is in a call between two people, as that tab does not.
+    const RING = 'dockvault.ring';
+    const TALK = 'dockvault.talking';       // held by a tab in such a call
+    const RING_LOOK_MS = 300;               // between two looks at whether this tab may ring
+    let ringing = null;                     // this tab wants to ring: {over, sounds, stop, stopped}
+
+    function ring(on) {
+        if (!on) {
+            const one = ringing;
+            ringing = null;
+            if (!one) return;
+            one.over = true;
+            one.stop();
+            if (one.sounds) window.Sounds.quiet();
+            return;
+        }
+        if (ringing) return;
+        const one = { over: false, sounds: false };
+        one.stopped = new Promise((done) => { one.stop = done; });
+        ringing = one;
+        ringInTurn(one).catch(() => { if (!one.over) sound(one); });
+    }
+
+    function sound(one) { one.sounds = true; window.Sounds.cue('ring'); }
+
+    async function ringInTurn(one) {
+        const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+        const audio = window.Sounds.context();      // woken by the next press where the page may make no sound yet
+        while (!one.over && !(await mayRing(audio))) await wait(RING_LOOK_MS);
+        if (!one.over && !inFront()) await wait(NOT_IN_FRONT_MS);
+        if (one.over) return;
+        if (!navigator.locks) { sound(one); return; }
+        const asked = Date.now();
+        await navigator.locks.request(RING, async () => {
+            // After another tab: it stopped, most likely because the call is over, which this one hears in a moment.
+            if (Date.now() - asked > NOT_IN_FRONT_MS) await wait(RING_LOOK_MS);
+            if (one.over) return;
+            sound(one);
+            await one.stopped;
+        });
+    }
+
+    async function mayRing(audio) {
+        if (!audio || audio.state !== 'running') return false;
+        if (!navigator.locks) return true;
+        return !(await navigator.locks.query()).held.some((lock) => lock.name === TALK);
+    }
 
     // ``noticed``: a notice of the browser's tells of it too (a message), with the system's own sound, when no page of
     // the person's is in front.
@@ -262,10 +385,9 @@
         window.Sounds.cue('message');
     }
 
-    window.addEventListener('dockvault:signed-in', () => { someone = true; front(); });
-    ['focus', 'blur'].forEach((type) => window.addEventListener(type, front));
-    document.addEventListener('visibilitychange', front);
+    window.addEventListener('dockvault:signed-in', () => { someone = true; used(); turned(); });
     window.addEventListener('pagehide', () => { hold(FRONT, false); });
 
-    window.Live = { setCount, named, badge, inFront, news, seen, away, flash, reset, chime, inCall, soundOn, setSound };
+    window.Live = { setCount, named, badge, inFront, there, news, seen, away, flash, reset, chime, inCall, ring,
+                    soundOn, setSound };
 })();

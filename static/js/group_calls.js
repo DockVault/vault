@@ -254,8 +254,9 @@
         renderBars(conversationId);
     }
 
-    // While this tab has a call, nothing new makes a sound in any tab (static/js/live.js).
-    function tellLive() { if (window.Live) window.Live.inCall('group', !!G.call); }
+    // While this tab has a call, nothing new makes a sound in any tab, and the person is taken to be at the page
+    // (static/js/live.js).
+    function tellLive() { if (window.Live) window.Live.inCall('group', !!G.call, !!G.call); }
 
     function renderBars(conversationId) {
         tellLive();

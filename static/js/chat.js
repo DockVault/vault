@@ -3744,6 +3744,8 @@
     }
     document.addEventListener('visibilitychange', cameBack);
     window.addEventListener('focus', cameBack);
+    // Used again after a while in which nobody touched the page (static/js/live.js).
+    window.addEventListener('dockvault:front', cameBack);
 
     // Signed in (app.js showScreen): the side menu's item and its count, and a floating window left open in this tab.
     window.addEventListener('dockvault:signed-in', () => { start(); });

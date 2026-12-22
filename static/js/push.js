@@ -15,8 +15,10 @@
  * browser's subscription and the notices shown: the server keeps the device, its notices naming nobody, until the
  * sign-in's renewal limit, and the same person's next sign-in here gives it again.
  *
- * While a page of the vault is visible and has the focus, it says so to the server every few seconds, so messages
- * and calls are not pushed to the person's devices while they are looking at it; a missed call always is.
+ * While a page of the vault is in front of the person (visible, with the focus and used in the last three minutes, or
+ * in a call: static/js/live.js there), it says so to the server every few seconds, so messages and calls are not pushed
+ * to the person's devices while they are at it; a missed call always is. A page left open on an empty desk says that it
+ * stopped.
  *
  * Built with createElement and textContent only. Uses app.js's apiRequest, showToast and currentUser.
  */
@@ -313,6 +315,7 @@
     }
 
     function inFront() {
+        if (window.Live && typeof window.Live.there === 'function') return window.Live.there();
         return document.visibilityState === 'visible' && document.hasFocus();
     }
 
@@ -455,9 +458,9 @@
         if (turn !== P.turn) return;
         const sub = await existing();
         if (turn !== P.turn) return;
-        const parts = [sound, el('p', null, 'A notice on this device when someone calls you or writes to you while the vault '
-            + 'is not open in front of you. It says who wrote or called, never what was written; a notice of a '
-            + 'secure room names nothing.')];
+        const parts = [sound, el('p', null, 'A notice on this device when someone calls you or writes to you while the '
+            + 'vault is not open in front of you, or is open but nobody has used it for 3 minutes. It says who wrote '
+            + 'or called, never what was written; a notice of a secure room names nothing.')];
         if (!config || !config.available) {
             parts.push(el('p', 'text-muted', (config && config.reason) || 'Notices cannot be turned on now.'));
             body.replaceChildren(...parts);
@@ -571,6 +574,8 @@
         document.addEventListener('visibilitychange', () => changed(document.visibilityState !== 'visible'));
         window.addEventListener('focus', () => changed(false));
         window.addEventListener('blur', () => changed(false));
+        // The person came to the page or left it, also without a change of tab or window (static/js/live.js).
+        window.addEventListener('dockvault:front', () => changed(false));
         window.addEventListener('pagehide', () => { if (P.here) say(false, true); });
         if ('serviceWorker' in navigator) {
             navigator.serviceWorker.addEventListener('message', (event) => {

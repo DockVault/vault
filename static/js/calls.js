@@ -37,6 +37,7 @@
         config: null,
         call: null,            // the call this tab is in (or placing)
         incoming: new Map(),   // call id -> {info, node}
+        over: new Set(),       // the ids of the last calls that ring no more, here or anywhere
         early: [],             // call frames that came before this tab learnt its new call's id
         root: null,
         gen: 0,                // counts sign-outs: work begun for one person is dropped for the next
@@ -611,12 +612,27 @@
 
     // ---- taking a call
 
+    // The other tabs of this browser hear at once that a call was taken or declined here: the server's word for it
+    // comes over each tab's own line, a moment later, or not at all while that is down.
+    const tabs = typeof BroadcastChannel === 'function' ? new BroadcastChannel('dockvault.calls') : null;
+    if (tabs) {
+        tabs.addEventListener('message', (event) => {
+            const over = event.data && event.data.over;
+            if (typeof over === 'string') dropIncoming(over);
+        });
+    }
+    function tellTabs(id) {
+        try { if (tabs) tabs.postMessage({ over: String(id) }); } catch (_) { /* the server tells them */ }
+    }
+
     async function showIncoming(info) {
         if (C.incoming.has(info.id)) return;
         const gen = C.gen;
         const conv = await conversation(info.conversation_id);
         const peer = otherOf(conv);
         if (C.incoming.has(info.id) || gen !== C.gen) return;
+        // Answered, declined or given up while its card was made: it never shows and never rings.
+        if (C.over.has(String(info.id))) return;
         const card = el('div', 'call-incoming');
         card.setAttribute('role', 'alertdialog');
         card.setAttribute('aria-label', `Incoming ${info.kind === 'video' ? 'video ' : ''}call from ${peer.username}`);
@@ -642,7 +658,6 @@
         requestAnimationFrame(() => card.classList.add('is-in'));
         C.incoming.set(info.id, { info: Object.assign({}, info, { peer }), node: card });
         tellLive();
-        if (!C.call) window.Sounds.cue('ring');
         flashTitle(`Call from ${peer.username}`);
         // It rings no longer than the server lets it.
         setTimeout(() => dropIncoming(info.id), ((C.config && C.config.ring_seconds) || 45) * 1000 + 2000);
@@ -668,6 +683,8 @@
     }
 
     function dropIncoming(id) {
+        C.over.add(String(id));
+        if (C.over.size > 50) C.over.delete(C.over.values().next().value);
         closeNotice(id);
         const r = C.incoming.get(id);
         if (!r) return;
@@ -675,7 +692,6 @@
         tellLive();
         r.node.classList.remove('is-in');
         setTimeout(() => r.node.remove(), 200);
-        if (!C.incoming.size && !(C.call && (C.call.state === 'ringing'))) window.Sounds.quiet();
         if (!C.incoming.size) flashTitle(null);
     }
 
@@ -683,6 +699,7 @@
 
     async function decline(id) {
         dropIncoming(id);
+        tellTabs(id);
         try { await post(`/chat/calls/${encodeURIComponent(id)}/decline`); } catch (_) { /* it ends by itself */ }
     }
 
@@ -692,6 +709,7 @@
         // The card goes first: a second press on it while the call below is hung up (a double click, or Accept with
         // video then Accept) finds none.
         dropIncoming(id);
+        tellTabs(id);
         if (C.call) {
             // Answering a second call hangs up the first, as a phone does.
             await hangUp('ended');
@@ -893,7 +911,6 @@
         if (C.hint) C.hint.textContent = '';
         if (why === 'elsewhere') toast('The call was answered in another window.', 'info');
         renderEnded(call, why);
-        if (C.incoming.size) window.Sounds.cue('ring');
     }
 
     function onEnded(ev) {
@@ -1146,8 +1163,14 @@
     }
 
     // The stage and the small window are drawn once per state change; the clock and the speech ring update in place.
-    // While this tab has a call, or one rings here, nothing new makes a sound in any tab (static/js/live.js).
-    function tellLive() { if (window.Live) window.Live.inCall('two', !!C.call || C.incoming.size > 0); }
+    // While this tab has a call, or one rings here, nothing new makes a sound in any tab, and while it has one the
+    // person is taken to be at the page. It rings while a call comes in and this tab has none of its own: in one tab of
+    // the browser (all static/js/live.js).
+    function tellLive() {
+        if (!window.Live) return;
+        window.Live.inCall('two', !!C.call || C.incoming.size > 0, !!C.call);
+        window.Live.ring(C.incoming.size > 0 && !C.call);
+    }
 
     function render() {
         const call = C.call;
@@ -1517,7 +1540,12 @@
         try {
             await loadConfig(true);
             if (!C.config.available) return;
+            const shown = Array.from(C.incoming.keys());
             const out = await api('/chat/calls/live');
+            // A card whose call rings no more: its end came while the page was away. Not one that came since the
+            // question was sent.
+            const rings = new Set((out.calls || []).filter((c) => c.state === 'ringing').map((c) => String(c.id)));
+            shown.filter((id) => !rings.has(String(id))).forEach(dropIncoming);
             (out.calls || []).forEach((c) => {
                 if (c.state === 'ringing' && c.you === 'callee') showIncoming({ id: c.id, conversation_id: c.conversation_id, kind: c.kind });
                 if (C.call && C.call.id === c.id) answeredMeanwhile(C.call, c);
@@ -1540,6 +1568,7 @@
         C.gen += 1;
         const ending = C.call ? hangUp('ended') : null;
         Array.from(C.incoming.keys()).forEach(dropIncoming);
+        C.over.clear();            // whoever signs in next is rung for a call that still rings
         C.config = null;
         C.focusBefore = null;
         C.lastOutside = null;
