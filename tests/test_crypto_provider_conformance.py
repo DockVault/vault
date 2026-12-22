@@ -683,6 +683,10 @@ def _browser_inputs(item: tuple, inputs: dict) -> dict:
 READ_ONLY = "CRYPTO_UNAVAILABLE @ provider.readOnly"
 
 
+# A use whose suite the registry still reserves binds nothing, whatever its code could do.
+RESERVED = "CRYPTO_UNAVAILABLE @ provider.reserved"
+
+
 def _read_only(name: str) -> bool:
     """The browser writes nothing under this suite: a sealing or a wrapping under it is refused."""
     return REG.by_name(name).status in READ_ONLY_STATUSES
@@ -705,6 +709,9 @@ def _browser_plan(table: dict, providers: dict, files: dict):
                 operations.append({"use": use, "family": family, "inputs": _browser_inputs(item, c.inputs)})
                 run = Run("browser", _browser_provider(providers, family, bound), family, entry["suite"], bound,
                           c.vector, c.id)
+                if not REG.by_name(entry["suite"]).usable:
+                    expectations.append({"run": run, "use": use, "bound": None, "refused": RESERVED})
+                    continue
                 expected = dict(c.expected)
                 if _read_only(entry["suite"]):
                     # The reading half gives the file's answer; the writing half is refused.
@@ -715,7 +722,8 @@ def _browser_plan(table: dict, providers: dict, files: dict):
         for alg in provider["claims"]:
             if alg not in lane.ALGORITHMS:
                 continue
-            use = next(u for u, e in table.items() if (_browser_binding(e, family) or (None,))[0] == alg)
+            use = next(u for u, e in table.items() if REG.by_name(e["suite"]).usable
+                       and (_browser_binding(e, family) or (None,))[0] == alg)
             for n, i in enumerate(_random_inputs(alg, _rng(alg))):
                 operations.append({"use": use, "family": family, "inputs": i})
                 run = Run("browser", provider["name"], family, table[use]["suite"], alg, "random", str(n))
@@ -731,6 +739,9 @@ def _browser_failures(expectations: list, results: list) -> list:
         where = f"{e['run']} (use {e['use']})"
         if r.get("bound") != e["bound"]:
             failures.append(f"{where}: bound to {r.get('bound')}, not {e['bound']}")
+        elif "refused" in e:
+            if r != {"bound": None, "refused": e["refused"]}:
+                failures.append(f"{where}: {r}, not refused with {e['refused']}")
         elif "refused" in r:
             failures.append(f"{where}: refused, {r['refused']}")
         elif "lane" in e:
@@ -769,7 +780,7 @@ def test_the_browser_grid_runs_every_family_every_use_every_claim_and_every_file
     assert {p["family"] for p in browser["providers"].values()} == set(BROWSER_FAMILIES)
     assert {e["run"].provider for e in published} == {p["name"] for p in browser["providers"].values()}
     for provider in browser["providers"].values():
-        bound = {e["bound"] for e in published if e["run"].provider == provider["name"]}
+        bound = {e["bound"] for e in published if e["run"].provider == provider["name"] and "refused" not in e}
         assert set(provider["claims"]) == bound, (provider["name"], provider["claims"], bound)
 
 
