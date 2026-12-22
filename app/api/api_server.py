@@ -25727,7 +25727,9 @@ async def delete_vault(
         keeping = hold_refusals.vault_keeping(db, vault_id)
         if keeping is not None:
             hold_refusals.record(db, current_user, hold_refusals.VAULT, keeping, vault_id=vault_id)
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.vault_text(keeping))
+            named = hold_refusals.named_to(db, current_user, keeping, owner_id=vault.owner_id)
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=hold_refusals.vault_text(keeping, named=named))
 
         # Delete via the service so the on-disk encrypted blobs are removed too — the
         # route previously did a bare db.delete() that left {storage}/{vault_id}/ orphaned on
@@ -25784,13 +25786,16 @@ async def delete_vault(
         from app.core import hold_refusals
         if hold_refusals.is_trigger_refusal(e):
             # A hold placed after the check above: the database refused the delete, and nothing was deleted.
+            named = False
             try:
                 keeping = hold_refusals.vault_keeping(db, vault_id) or hold_refusals.Keeping()
+                named = hold_refusals.named_to(db, current_user, keeping, owner_id=vault.owner_id)
             except Exception:  # noqa: BLE001 -- the refusal stands without naming its case
                 db.rollback()
                 keeping = hold_refusals.Keeping()
             hold_refusals.record(db, current_user, hold_refusals.VAULT, keeping, vault_id=vault_id)
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=hold_refusals.vault_text(keeping))
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=hold_refusals.vault_text(keeping, named=named))
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete vault"

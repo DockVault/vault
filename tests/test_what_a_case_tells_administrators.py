@@ -177,3 +177,29 @@ def test_the_auditor_of_a_case_that_came_to_concern_them_still_lists_it(db, peop
     db.add(m.ComplianceCasePerson(case_id=case.id, user_id=people.uma.id, why="named"))
     db.commit()
     assert cases.may_see(db, case, people.uma) and _listed(db, people.uma) == ({str(case.id)}, {str(case.id)})
+
+
+# --------------------------------------------------------------------------- a room's vault that a hold keeps
+
+def test_a_refused_deletion_of_a_rooms_vault_names_the_case_only_to_who_may_read_it(db, people, tied):
+    keeping = hold_refusals.Keeping(standing=[(tied.case.id, tied.case.number)])
+    vault = tied.room.vault.id
+    told = R._vault_answer(db, tied.rita, vault, keeping)
+    assert told.startswith("This vault is under a legal hold until a case ends:") and "C-20" not in told
+    assert f"until case {tied.case.number} ends" in R._vault_answer(db, people.bob, vault, keeping)
+    assert R._vault_answer(db, people.olga, vault, keeping) == R.ROOM_KEPT, "anybody else reads that it is kept"
+    pointed = hold_refusals.Keeping(by_messages=[(tied.case.id, tied.case.number)], messages_point=True)
+    assert R._vault_answer(db, tied.rita, vault, pointed) == hold_refusals.MESSAGES_POINT, "names no case to anybody"
+    assert R._vault_answer(db, people.olga, vault, pointed) == R.ROOM_KEPT
+
+
+def test_a_rooms_admin_told_of_a_hold_on_the_vault_by_name_reads_its_case_as_before(db, people):
+    """The case names the room's vault: its admins stand where the owner does and were told, an administrator among
+    them too."""
+    rita = _user(db, "rita", m.RoleEnum.ADMIN)
+    room = _room(db, rita)
+    case = _case(db, people, _vaults(room.vault), hold=True)
+    assert not cases.may_see(db, case, rita)
+    keeping = hold_refusals.vault_keeping(db, room.vault.id, holds.utcnow())
+    assert keeping.standing == [(case.id, case.number)]
+    assert f"until case {case.number} ends" in R._vault_answer(db, rita, room.vault.id, keeping)

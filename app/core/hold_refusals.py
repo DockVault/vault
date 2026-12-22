@@ -300,19 +300,33 @@ MESSAGES_POINT = ("Messages under a legal hold point at files in this vault: it 
                   "keeps them. Your administrator can tell you more.")
 
 
-def vault_text(keeping: Keeping) -> str:
+def named_to(db, actor, keeping: Keeping, *, owner_id=None) -> bool:
+    """Whether a refusal for a vault names its cases to ``actor``: to the vault's owner (``owner_id``), who was told
+    of them, and to who may read every one of them (cases.may_see: an administrator whom none concerns, or the
+    auditor of them). Anybody else, an administrator whom one concerns too, is told of a hold, never of which case."""
+    from app.core import host_accounts
+    if owner_id is not None and owner_id == actor.id:
+        return True
+    said = keeping.standing or keeping.waiting
+    return host_accounts.cases_named_for(db, actor, [case_id for case_id, _number in said]) is not None
+
+
+def vault_text(keeping: Keeping, *, named: bool = True) -> str:
+    """Why the vault cannot be deleted. ``named`` False (named_to): "a case", and no date of a released hold's purge,
+    as account_text."""
     if keeping.standing:
-        return (f"This vault is under a legal hold until {_cases_end(keeping.standing)}: it cannot be deleted "
-                "while it is. Your administrator can tell you more.")
+        return (f"This vault is under a legal hold until {_cases_end(keeping.standing if named else [])}: it cannot "
+                "be deleted while it is. Your administrator can tell you more.")
     if keeping.messages_point:
         return MESSAGES_POINT
-    return (f"This vault keeps files, folders or names a legal hold of {_cases_text(keeping.waiting)} kept, "
-            f"{_until(keeping)}: it can be deleted then. Your administrator can tell you more.")
+    return (f"This vault keeps files, folders or names a legal hold of {_cases_text(keeping.waiting if named else [])} "
+            f"kept, {_until(keeping, dated=named)}: it can be deleted then. Your administrator can tell you more.")
 
 
 def key_versions_text(keeping: Keeping, *, name_cases: bool = True) -> str:
-    """``name_cases`` False for a manager who is neither the vault's owner nor an administrator: a vault's members
-    are told that it is held, never by which case (app/core/owner_access.py)."""
+    """``name_cases`` False for a manager who is neither the vault's owner nor an administrator, and for an
+    administrator who may not read the case (named_to): they are told that the vault is held, never by which case
+    (app/core/owner_access.py), nor the date of a released hold's purge."""
     if keeping.standing:
         hold = f"a legal hold until {_cases_end(keeping.standing)}" if name_cases else "a legal hold"
         return (f"This vault is under {hold}: its older key versions are kept while it is, so what the hold keeps "
@@ -321,8 +335,9 @@ def key_versions_text(keeping: Keeping, *, name_cases: bool = True) -> str:
         return ("Messages under a legal hold point at files in this vault: its older key versions are kept while the "
                 "hold keeps them, so the files can still be opened.")
     of_case = f" of {_cases_text(keeping.waiting)}" if name_cases else ""
-    return (f"This vault keeps files, folders or names a legal hold{of_case} kept, {_until(keeping)}: its older key "
-            "versions are kept until then, so they can still be opened.")
+    return (f"This vault keeps files, folders or names a legal hold{of_case} kept, "
+            f"{_until(keeping, dated=name_cases)}: its older key versions are kept until then, so they can still be "
+            "opened.")
 
 
 def account_text(keeping: Keeping, *, named: bool = True) -> str:

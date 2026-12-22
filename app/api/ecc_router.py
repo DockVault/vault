@@ -3146,9 +3146,10 @@ async def retire_dek_versions(
     keeping = hold_refusals.vault_keeping(db, locked.id)
     if keeping is not None:
         hold_refusals.record(db, current_user, hold_refusals.KEY_VERSIONS, keeping, vault_id=locked.id)
-        # The owner was told of the case, and an administrator sees it; another manager is told only of the hold.
+        # The owner was told of the case, and an administrator whom it does not concern sees it; another manager, or an
+        # administrator it concerns, is told only of the hold.
         raise HTTPException(status_code=409, detail=hold_refusals.key_versions_text(
-            keeping, name_cases=_is_owner_or_admin(locked, current_user)))
+            keeping, name_cases=hold_refusals.named_to(db, current_user, keeping, owner_id=locked.owner_id)))
 
     # Lowest DEK epoch still referenced by any file CONTENT, any ZK folder NAME, or the vault's own
     # sealed name (all under the row lock, so the floor can't move before the delete below).

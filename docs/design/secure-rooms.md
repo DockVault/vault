@@ -318,7 +318,8 @@ requirement is about the vaults a person makes.
   room's admins are told only that the room, or the vault or channel, cannot be deleted yet and that the vault's
   administrators can tell them why: a hold on someone in the room must not tell the others that the person is being
   investigated. Only a hold a case placed on that vault by name is told to them as a hold, as to a vault's owner. The
-  vault's administrators are told it is a hold, and the refusal's record names the case.
+  vault's administrators are told it is a hold, by which case only when they may read that case, and the refusal's
+  record names the case.
 - **Compliance cases**: a case or a hold over one of the room's vaults goes through the same recorded steps as for any
   vault: an auditor asks, an independent administrator approves, every file opened is recorded. The vault has no owner,
   so the room's admins stand where one does: none of them investigates, approves, places or confirms, each is told of

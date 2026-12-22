@@ -375,6 +375,75 @@ def test_the_route_takes_the_databases_refusal_for_the_same_answer(world, route)
     assert row.case_id == case.id
 
 
+@pytest.fixture
+def abe(world):
+    """An administrator each case of ``about`` names: it concerns him, so he may not read it."""
+    abe = _user(world.db, "abe", m.RoleEnum.ADMIN)
+
+    def about(case):
+        world.db.add(m.ComplianceCasePerson(case_id=case.id, user_id=abe.id, why="named"))
+        world.db.commit()
+        return case
+    return SimpleNamespace(user=abe, about=about)
+
+
+@pytest.mark.parametrize("held", ["standing", "a file"])
+def test_an_administrator_a_case_concerns_is_told_of_the_hold_and_not_of_its_case(world, route, abe, held):
+    """Neither the number nor the date of the purge, as for an account a case keeps. An administrator the case does
+    not concern reads both, and so does the vault's owner, who was told of the case."""
+    case = abe.about(_case(world.db, world.ada, "C-2026-0041"))
+    if held == "standing":
+        _hold(world.db, case, world.vault)
+        told = ("This vault is under a legal hold until a case ends: it cannot be deleted while it is. Your "
+                "administrator can tell you more.")
+    else:
+        _hold(world.db, case, world.vault, released=NOW, purge_after=NOW + timedelta(days=7))
+        _kept_file(world.db, world.vault)
+        told = ("This vault keeps files, folders or names a legal hold of a case kept, until they are purged: it can "
+                "be deleted then. Your administrator can tell you more.")
+    with pytest.raises(HTTPException) as refused:
+        route.call(abe.user)
+    assert (refused.value.status_code, refused.value.detail) == (409, told)
+    for who in (_user(world.db, "bea", m.RoleEnum.ADMIN), world.olga):
+        with pytest.raises(HTTPException) as refused:
+            route.call(who)
+        assert "case C-2026-0041" in refused.value.detail, who.username
+        assert held == "standing" or "purged after 2026-11-09" in refused.value.detail
+    assert [r.case_id for r in _blocked(world.db)] == [case.id] * 3, "each recorded under the case"
+
+
+def test_a_vaults_owner_reads_the_case_though_they_are_an_administrator_it_concerns(world, route):
+    """They were told of it as the owner: this is no news to them."""
+    world.olga.role = m.RoleEnum.ADMIN
+    case = _case(world.db, world.ada, "C-2026-0043")
+    world.db.add(m.ComplianceCasePerson(case_id=case.id, user_id=world.olga.id, why="owner"))
+    _hold(world.db, case, world.vault)
+    with pytest.raises(HTTPException) as refused:
+        route.call(world.olga)
+    assert "case C-2026-0043" in refused.value.detail
+
+
+@pytest.mark.parametrize("asked", ["answers", "fails"])
+def test_a_hold_the_database_found_is_not_named_to_an_administrator_it_concerns_either(world, route, abe, asked,
+                                                                                      monkeypatch):
+    case = abe.about(_case(world.db, world.ada, "C-2026-0044"))
+
+    def placed_meanwhile():
+        _hold(world.db, case, world.vault)
+        orig = Exception(f"vault {world.vault.id} is under a legal hold")
+        orig.diag = SimpleNamespace(message_hint=kept_tables.HOLD_HINT)
+        raise sa.exc.InternalError("DELETE FROM vaults", {}, orig)
+    route.then = placed_meanwhile
+    if asked == "fails":
+        def broken(*_a, **_k):
+            raise RuntimeError("no database")
+        monkeypatch.setattr(hr, "named_to", broken)
+    with pytest.raises(HTTPException) as refused:
+        route.call(abe.user)
+    assert refused.value.status_code == 409, "still the hold's refusal, never an error"
+    assert "a legal hold" in refused.value.detail and "C-2026" not in refused.value.detail
+
+
 def test_another_failure_of_the_delete_is_still_a_500(world, route):
     def fails():
         raise RuntimeError("disk")
@@ -481,10 +550,20 @@ def test_a_manager_who_is_not_the_owner_is_told_of_the_hold_and_not_of_its_case(
     with pytest.raises(HTTPException) as refused:
         run_coroutine(RETIRE(vault_id=str(zk.id), current_user=mia, db=world.db))
     assert "a legal hold kept" in refused.value.detail and "C-2026" not in refused.value.detail
-    # An administrator is told the case.
+    assert "until they are purged:" in refused.value.detail, "nor when, which tells of the case as well"
+    # An administrator is told the case, and when.
     with pytest.raises(HTTPException) as refused:
         run_coroutine(RETIRE(vault_id=str(zk.id), current_user=world.ada, db=world.db))
-    assert "C-2026-0021" in refused.value.detail
+    assert "C-2026-0021" in refused.value.detail and "purged after 2026-11-09" in refused.value.detail
+
+
+def test_an_administrator_a_case_concerns_is_refused_a_retire_without_its_number(world, zk, abe):
+    case = abe.about(_case(world.db, world.ada, "C-2026-0045"))
+    _hold(world.db, case, zk)
+    with pytest.raises(HTTPException) as refused:
+        run_coroutine(RETIRE(vault_id=str(zk.id), current_user=abe.user, db=world.db))
+    assert refused.value.status_code == 409 and "under a legal hold:" in refused.value.detail
+    assert "C-2026" not in refused.value.detail
 
 
 def test_the_retire_asks_under_the_vaults_row_lock_before_it_reads_the_floor():
