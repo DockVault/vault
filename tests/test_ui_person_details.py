@@ -156,6 +156,9 @@ def test_an_administrator_writes_them_and_finds_by_the_name(page: Page, admin, a
     expect(page.locator(".user-phone .meta-value")).to_have_text(NUMBER)
     page.fill("#users-search", NUMBER)                                    # and not by the number
     expect(page.locator("#users-list .exp-row")).to_have_count(0, timeout=10000)
+    if personal():                                                        # accounts are made from the host there
+        assert errors == []
+        return
     # A new account, with both.
     made = unique("cleo")
     page.fill("#users-search", "")

@@ -442,7 +442,12 @@ def test_a_page_opened_at_another_address_than_the_vaults_says_how_to_make_it_th
     host = page.evaluate("() => location.hostname")
     if re.fullmatch(r"\d+(\.\d+){3}|\[.*\]", host) or not (here.startswith("https://") or host == "localhost"):
         pytest.skip("this stack is opened at an address that could not carry passkeys or single sign-on")
-    for line in (page.locator("#signin-passkey-readiness"), page.locator("#signin-sso-address")):
+    lines = [page.locator("#signin-passkey-readiness"), page.locator("#signin-sso-address")]
+    if personal():
+        # The administration has an address of its own there, never the vault's, so the single sign-on line names the
+        # vault's address and gives no such advice.
+        expect(lines.pop()).to_contain_text(f"Providers send people back to {elsewhere}, the vault's web address.")
+    for line in lines:
         expect(line).to_contain_text(elsewhere + ", which is not the address this page was opened at")
         expect(line).to_contain_text(f"If people open the vault at {here}, put that address first in ALLOWED_HOSTS "
                                      "in .env and run python dockvault.py restart.")

@@ -11,7 +11,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _settings_ui import open_settings, open_settings_page, settings_put_back, show_advanced
-from conftest import BASE_URL
+from conftest import BASE_URL, personal
 
 pytestmark = pytest.mark.ui
 
@@ -131,6 +131,9 @@ def test_a_save_with_nothing_changed_says_so_and_sends_nothing(two_administrator
     expect(said).to_be_visible(timeout=5000)
     box = said.bounding_box()
     assert box["x"] >= 0 and box["x"] + box["width"] <= viewport["width"], box
+    if personal():                              # no invitation by link there, so its lifetime is not a field to empty
+        assert sent == []
+        return
     show_advanced(page)
     open_settings_page(page, "accounts")
     page.fill("#setting-invite-ttl-hours", "")

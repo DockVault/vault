@@ -11,6 +11,7 @@ import json
 import pytest
 from playwright.sync_api import Page, expect
 from _settings_ui import change_something, show_advanced
+from conftest import personal
 
 pytestmark = pytest.mark.ui
 
@@ -123,7 +124,8 @@ def test_switches_the_server_locks_show_what_is_in_effect_and_stay_out_of_a_save
         expect(page.locator(switch)).to_be_disabled()
     expect(page.locator("#zk-switches-locked-note")).to_be_visible()
     expect(page.locator("#zk-switches-locked-note")).to_contain_text(LOCKED)
-    page.select_option("#setting-directory-search-scope", index=1)
+    if not personal():                                         # held by the profile there, folded away
+        page.select_option("#setting-directory-search-scope", index=1)
     changed = change_something(page)
     body = _save_and_wait(page, sent)
     assert "zero_knowledge_enabled" not in body and "force_zero_knowledge" not in body, body
@@ -136,9 +138,12 @@ def test_switches_that_can_change_something_are_sent(page: Page, fresh_admin):
     _stub_zk_enabled(page, plan_forced=False)
     _login(page, fresh_admin["_username"], fresh_admin["_password"])
     _open_sftp_settings(page)
-    expect(page.locator("#setting-zero-knowledge-enabled")).to_be_enabled()
+    # The personal profile holds the first switch on, so there the second alone can be turned.
+    switches = ("force_zero_knowledge",) if personal() else ("force_zero_knowledge", "zero_knowledge_enabled")
+    if not personal():
+        expect(page.locator("#setting-zero-knowledge-enabled")).to_be_enabled()
     expect(page.locator("#zk-switches-locked-note")).to_be_hidden()
-    for key in ("force_zero_knowledge", "zero_knowledge_enabled"):
+    for key in switches:
         switch = page.locator("#setting-" + key.replace("_", "-"))
         was = switch.is_checked()
         switch.set_checked(not was)

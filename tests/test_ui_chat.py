@@ -21,7 +21,7 @@ import time
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, personal, unique
 
 pytestmark = pytest.mark.ui
 
@@ -332,6 +332,13 @@ def test_an_administrator_has_a_chat_tab_in_settings(page: Page, admin, errors):
     panel = page.locator("#settings-tab-chat")
     expect(panel).to_be_visible()
     expect(panel.locator("[data-setting]").first).to_be_visible(timeout=10000)
+    if personal():
+        # Held by the profile: no field for it, and it is read in the list folded away.
+        expect(panel.locator("select#retention-input-chat_reach")).to_have_count(0)
+        held = page.locator("details", has_text="Set by your provider").filter(has_text="Who may message whom")
+        expect(held).to_be_visible()
+        assert errors == []
+        return
     expect(panel).to_contain_text("Who may message whom")
     # Its choices in words, not the values the code keeps.
     reach = panel.locator("select#retention-input-chat_reach option")

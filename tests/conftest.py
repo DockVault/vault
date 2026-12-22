@@ -2103,6 +2103,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_accessibility.py::test_every_settings_page_has_no_serious_finding": ADMINISTRATION_SCREENS,
     "tests/test_ui_accounts_policy.py::test_tab_renders_with_controls_and_summary": ACCOUNT_SWITCHES_PINNED,
     "tests/test_ui_accounts_policy.py::test_sub_controls_follow_their_master_switches": ACCOUNT_SWITCHES_PINNED,
+    "tests/test_ui_accounts_policy.py::test_email_change_toggle_disabled_without_smtp": EMAIL_CHANGE_PINNED,
     "tests/test_ui_accounts_policy.py::test_domain_chip_add_and_remove": ACCOUNT_SWITCHES_PINNED,
     "tests/test_ui_accounts_policy.py::test_domain_gate_stays_editable_with_self_signup_off": ACCOUNT_SWITCHES_PINNED,
     "tests/test_ui_accounts_policy.py::test_save_round_trips_through_reload": ACCOUNT_SWITCHES_PINNED,
@@ -2161,6 +2162,8 @@ PERSONAL_SKIPS = {
     "tests/test_ui_retention_hold_unread_live.py": OWN_WEB_PROCESS_SERVES_PEOPLE,
     "tests/test_ui_session_expiry_warning.py::test_a_temporary_credential_is_warned_about_its_end_and_offered_no_"
     "renewal": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_person_details.py::test_the_pages_fit_in_both_interfaces_and_themes":
+        PEOPLE_AND_ADMINISTRATION_IN_ONE_TEST,
     "tests/test_ui_settings_auth_limits.py": RESTORE_CARRIES_A_PINNED_LIMIT,
     "tests/test_ui_settings_levels.py::test_one_switch_shows_the_advanced_settings_on_every_page": GENERAL_PAGE_PINNED,
     "tests/test_ui_settings_levels.py::test_locked_settings_fold_into_the_providers_list_on_their_page":
@@ -2344,6 +2347,7 @@ ADMINISTRATION_PAGES = {
         "Users, credential requests",
     "tests/test_ui_person_card_places.py::test_an_administrators_pages": "Users, Groups and Activity",
     "tests/test_ui_person_card_places.py::test_the_online_list_of_activity": "Activity",
+    "tests/test_ui_person_details.py::test_an_administrator_writes_them_and_finds_by_the_name": "Users",
     "tests/test_ui_profile_photo.py::test_the_switch_on_accounts_and_access_hides_every_photo_and_shows_them_again":
         "Settings, Accounts and access, and Users",
     "tests/test_ui_profile_photo.py::test_an_administrator_removes_a_photo_on_the_users_page": "Users",
@@ -2353,6 +2357,7 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_settings_load_before_save.py": "Settings",
     "tests/test_ui_settings_mfa.py": "Settings, Second factor",
     "tests/test_ui_settings_pages.py": "Settings",
+    "tests/test_ui_settings_two_administrators.py": "Settings",
     "tests/test_ui_sharing_settings.py": "Settings, Sharing",
     "tests/test_ui_signin_settings.py": "Settings, Sign-in methods",
     "tests/test_ui_sso_settings.py": "Settings, Sign-in methods",
@@ -2492,7 +2497,8 @@ def put_back_settings(item, administrator, on_teardown):
 # there it names the administration's address while such a test runs (they use it for nothing else).
 OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_case_chats.py",
                        "tests/test_ui_case_export_download.py", "tests/test_ui_compliance.py",
-                       "tests/test_ui_page_follows_its_notice.py", "tests/test_ui_zk_rekey_notice.py"}
+                       "tests/test_ui_page_follows_its_notice.py", "tests/test_ui_settings_two_administrators.py",
+                       "tests/test_ui_zk_rekey_notice.py"}
 
 
 def place_the_browser(item, on_teardown=None):
