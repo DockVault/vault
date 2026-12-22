@@ -19,6 +19,8 @@ Each of these turns a test here red (mutations of static/js/ecc_crypto.js):
   * seal a team's keys that are not the pairs of the public keys listed, or the classical key as the platform wrote it;
   * leave a secret of the way (the shared secret, a drawn number, a seed, a private key written out) as it was;
   * pass on a record of a key type this build does not know;
+  * read a caller's seed, key, context or list after the first wait instead of copying it;
+  * expand a key's seed after waiting for the agreement, or overwrite a secret only where the step ended well;
   * answer a challenge under a context that leaves out the person, the key, its number, the challenge or its expiry.
 """
 import base64
@@ -82,7 +84,7 @@ def test_the_vectors_are_there(wanted):
                      "plaintext"}
 
 
-@pytest.mark.parametrize("section", ["opened", "refused", "forms", "keys", "fingerprints", "without"])
+@pytest.mark.parametrize("section", ["opened", "refused", "forms", "keys", "fingerprints", "without", "meanwhile"])
 def test_the_reader_gives_the_answers_of_the_vectors_and_the_document(seen, wanted, section):
     differ = {name: (seen[section].get(name), want) for name, want in wanted[section].items()
               if seen[section].get(name) != want}

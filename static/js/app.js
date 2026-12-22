@@ -17825,15 +17825,17 @@ function loadPqLibrary() {
         _pqLibrary = new Promise((resolve, reject) => {
             const waiting = document.getElementById('pq-library').content.querySelector('script');
             const tag = document.createElement('script');
-            const settle = () => {
-                if (typeof DockVaultNoble !== 'undefined') return resolve(DockVaultNoble);
+            const failed = () => {
                 tag.remove();
-                return reject(new Error('the post-quantum library did not load'));
+                reject(new Error('the post-quantum library did not load'));
             };
-            tag.onload = settle;
-            tag.onerror = settle;
-            tag.integrity = waiting.integrity;
-            tag.src = waiting.src;
+            tag.onload = () => {
+                if (typeof DockVaultNoble !== 'undefined' && DockVaultNoble.ml_kem1024) resolve(DockVaultNoble);
+                else failed();
+            };
+            tag.onerror = failed;
+            tag.integrity = waiting.getAttribute('integrity');
+            tag.src = waiting.getAttribute('src');
             document.head.append(tag);
         });
         _pqLibrary.catch(() => { _pqLibrary = null; });

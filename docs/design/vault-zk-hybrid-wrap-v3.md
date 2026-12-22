@@ -770,6 +770,10 @@ that generation. A holder who gives the list to one more person opens their own 
 does, and seals the two records they know: a record of a key type they do not know is not passed on, because
 they cannot check it.
 
+The page's reader and writer copy what they are given (seeds, keys, the context, the listed keys) before they
+wait for anything, so a caller that overwrites its seed or goes on with the same context object changes nothing
+in a wrap on its way.
+
 A writer that fails says so with a code that is never one about a stored wrap, and never writes a version-2
 wrap in its place.
 

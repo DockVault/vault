@@ -274,6 +274,8 @@ def test_without_platform_crypto_the_page_gets_the_accessors_error_and_nothing_i
     assert p["with"] == "accepted"
     assert p["report_with"] == {f: "passed" for f in PLACES}
     assert p["without_again"] == "CRYPTO_UNAVAILABLE @ subtle"
+    # Crypto that goes away while a family checks itself has not failed the check: the family is asked again.
+    assert p["midway"][0].startswith("CRYPTO_UNAVAILABLE @ ") and p["midway"][1] == "accepted"
 
 
 def test_each_use_resolves_to_its_suites_components(seen):

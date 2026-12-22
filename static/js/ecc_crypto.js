@@ -1381,10 +1381,19 @@ class ECCCryptoLibrary {
         if (!(seed instanceof Uint8Array) || (storedPublicKey !== null && !(storedPublicKey instanceof Uint8Array))) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.input');
         }
-        const kem = await this._crypto().hybridKem('key.hybrid').ready();
-        const key = seed.length === this.HYBRID_SEED_BYTES ? await kem.keyFromSeed(seed) : null;
+        // Copies: a caller may overwrite its seed as soon as it has called, and a seed of zeros is a key of anybody's.
+        const own = this._ownBytes(seed);
+        const stored = this._ownBytes(storedPublicKey);
+        const kem = this._crypto().hybridKem('key.hybrid');
+        let key;
+        try {
+            await kem.ready();
+            key = own.length === this.HYBRID_SEED_BYTES ? await kem.keyFromSeed(own) : null;
+        } finally {
+            own.fill(0);
+        }
         if (key === null) this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, W + '.seed');
-        if (storedPublicKey !== null && !this._sameBytes(await kem.publicOf(key), storedPublicKey)) {
+        if (stored !== null && !this._sameBytes(await kem.publicOf(key), stored)) {
             await kem.forget(key);
             this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, W + '.publicKey');
         }
@@ -1422,6 +1431,37 @@ class ECCCryptoLibrary {
         header.set(this.V2_MAGIC, 0);
         header.set([this.V3_VERSION, purpose, id >> 8, id & 0xff], 4);
         return { kind, id, use, purpose, label, least, most, header };
+    }
+
+    /** A copy of the bytes a caller gave. What is not bytes is given back as it is, for its own check. @private */
+    _ownBytes(value) {
+        return value instanceof Uint8Array ? new Uint8Array(value) : value;
+    }
+
+    /**
+     * What a caller gave to a reader or a writer of version 3, read once and copied before anything is awaited: a
+     * caller that goes on with the same buffers or the same context object changes nothing in a wrap on its way.
+     * @private
+     */
+    _v3Given(options) {
+        const { suiteId, context, privateKey, storedPublicKey, recipientPublicKey, teamKeys } = options || {};
+        const { subjectType, subjectId, recipientType, recipientId, recipientKeySuite, recipientGeneration,
+                epoch } = context || {};
+        const { classical, hybrid } = teamKeys || {};
+        return {
+            suiteId, privateKey,
+            storedPublicKey: this._ownBytes(storedPublicKey), recipientPublicKey: this._ownBytes(recipientPublicKey),
+            context: Object.freeze({ subjectType, subjectId, recipientType, recipientId, recipientKeySuite,
+                                     recipientGeneration, epoch }),
+            teamKeys: { classical: this._ownBytes(classical), hybrid: this._ownBytes(hybrid) },
+        };
+    }
+
+    /** The payload of a wrap, read once too: the two handles of a team's keys, or the one value. @private */
+    _v3Payload(kind, payload) {
+        if (kind !== 'teampriv') return payload;
+        const { classicalPrivateKey, hybridPrivateKey } = payload || {};
+        return { classicalPrivateKey, hybridPrivateKey };
     }
 
     /** A whole number in four bytes, big-endian. @private */
@@ -1551,7 +1591,10 @@ class ECCCryptoLibrary {
             classical = await kem.classicalFromPkcs8(records.classical);
         } catch (error) {
             if (_isUnavailable(error)) throw error;
-            invalid(error);
+            // The provider says TypeError of bytes that are no key in the one form. Anything else is the platform's
+            // trouble, and no verdict on a wrap that has opened.
+            if (error && error.name === 'TypeError') invalid(error);
+            this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, where + '.plaintext', error);
         }
         if (!this._sameBytes(classical.publicKey, teamKeys.classical)) failed();
         const hybrid = await kem.keyFromSeed(records.hybrid);
@@ -1586,11 +1629,12 @@ class ECCCryptoLibrary {
      */
     async openWrapV3(kind, wrapped, options) {
         const W = 'openWrapV3';
-        const { plain, use } = await this._unsealV3(kind, wrapped, options, W);
+        const given = this._v3Given(options);
+        const { plain, use } = await this._unsealV3(kind, wrapped, given, W);
         // 8. The plaintext.
         try {
             if (kind === 'teampriv') {
-                return await this._openTeamKeyList(use, plain, options.context.epoch, options.teamKeys, W);
+                return await this._openTeamKeyList(use, plain, given.context.epoch, given.teamKeys, W);
             }
             if (kind === 'linktoken') return this._linkTokenText(plain, W + '.plaintext');
             if (plain.length !== 32) this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.plaintext');
@@ -1603,7 +1647,7 @@ class ECCCryptoLibrary {
     /** Steps 0 to 7 of the reader: what a wrap holds, for the caller to judge and to overwrite. @private */
     async _unsealV3(kind, wrapped, options, W) {
         const E = CRYPTO_ERROR_CODES;
-        const { suiteId, context, privateKey, storedPublicKey, teamKeys } = options || {};
+        const { suiteId, context, privateKey, storedPublicKey, teamKeys } = options;
         const wrap = this._v3Wrap(kind, W);
         const { use } = wrap;
         const kem = await this._crypto().hybridKem(use).ready();
@@ -1620,7 +1664,7 @@ class ECCCryptoLibrary {
         if (head[5] !== wrap.purpose) this._fail(E.WRAP_INVALID, W + '.purpose');
         // 3. The suite: the wire's against the row's, then the row's against what this build has. A suite this build
         // has and did not expect is never "unsupported": updating would not help.
-        const expected = /^0x[0-9a-f]{4}$/.test(suiteId) ? parseInt(suiteId, 16) : -1;
+        const expected = typeof suiteId === 'string' && /^0x[0-9a-f]{4}$/.test(suiteId) ? parseInt(suiteId, 16) : -1;
         if (((head[6] << 8) | head[7]) !== expected) this._fail(E.WRAP_INVALID, W + '.suite');
         if (expected !== wrap.id) {
             const listed = this._suiteOfNumber(expected, W);
@@ -1765,9 +1809,11 @@ class ECCCryptoLibrary {
 
     /** @private */
     async _v3Recipient(use, publicKey, where) {
+        const own = this._ownBytes(publicKey);
+        if (!(own instanceof Uint8Array)) this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, where + '.recipient-key');
         const kem = await this._crypto().hybridKem(use).ready();
         try {
-            return await kem.checkPublic(publicKey);
+            return await kem.checkPublic(own);
         } catch (error) {
             if (_isUnavailable(error)) throw error;
             return this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, where + '.recipient-key', error);
@@ -1791,10 +1837,11 @@ class ECCCryptoLibrary {
      */
     async sealWrapV3(kind, payload, options) {
         const W = 'sealWrapV3';
-        const { recipientPublicKey, context, teamKeys } = options || {};
+        const { recipientPublicKey, context, teamKeys } = this._v3Given(options);
+        const held = this._v3Payload(kind, payload);
         const wrap = this._v3Wrap(kind, W);
         const recipient = await this._v3Recipient(wrap.use, recipientPublicKey, W);
-        const plain = await this._v3Plaintext(wrap, payload, context, teamKeys, W);
+        const plain = await this._v3Plaintext(wrap, held, context, teamKeys, W);
         try {
             return await this._sealV3(wrap, plain, recipient, context, W);
         } finally {
@@ -1810,11 +1857,12 @@ class ECCCryptoLibrary {
     async sealAndOpenWrapV3(kind, payload, options) {
         const W = 'sealAndOpenWrapV3';
         const E = CRYPTO_ERROR_CODES;
-        const { privateKey, storedPublicKey, context, teamKeys } = options || {};
+        const { privateKey, storedPublicKey, context, teamKeys } = this._v3Given(options);
+        const held = this._v3Payload(kind, payload);
         const wrap = this._v3Wrap(kind, W);
         const kem = await this._crypto().hybridKem(wrap.use).ready();
         const own = await this._v3OwnKey(kem, privateKey, storedPublicKey, W);
-        const plain = await this._v3Plaintext(wrap, payload, context, teamKeys, W);
+        const plain = await this._v3Plaintext(wrap, held, context, teamKeys, W);
         let opened = null;
         try {
             const sealed = await this._sealV3(wrap, plain, own, context, W);
@@ -1844,10 +1892,11 @@ class ECCCryptoLibrary {
     async shareTeamKeysV3(wrapped, options, recipient) {
         const W = 'shareTeamKeysV3';
         const { publicKey, id, generation } = recipient || {};
+        const given = this._v3Given(options);
+        const { context, teamKeys } = given;
         const wrap = this._v3Wrap('teampriv', W);
         const checked = await this._v3Recipient(wrap.use, publicKey, W);
-        const { plain, use } = await this._unsealV3('teampriv', wrapped, options, W);
-        const { context, teamKeys } = options;
+        const { plain, use } = await this._unsealV3('teampriv', wrapped, given, W);
         let list = null;
         try {
             const keys = await this._openTeamKeyList(use, plain, context.epoch, teamKeys, W);
@@ -1897,12 +1946,11 @@ class ECCCryptoLibrary {
         if (wrap.kind === 'teampriv') return this._teamKeysToSeal(wrap, payload, context, teamKeys, where);
         let raw;
         try {
-            raw = new Uint8Array(await this._crypto().aead('name').exportRaw(payload));
+            raw = await this._dekRawBytes(payload, where + '.payload');
         } catch (error) {
             if (_isUnavailable(error)) throw error;
             bad(error);
         }
-        if (raw.length !== 32) bad();
         return raw;
     }
 
@@ -1988,7 +2036,8 @@ class ECCCryptoLibrary {
      */
     async componentFingerprint(keySuiteId, publicKey) {
         const lengths = { '0x0101': 97, '0x0102': 1665 };
-        if (!Object.prototype.hasOwnProperty.call(lengths, keySuiteId) || !(publicKey instanceof Uint8Array)
+        if (typeof keySuiteId !== 'string' || !Object.prototype.hasOwnProperty.call(lengths, keySuiteId)
+            || !(publicKey instanceof Uint8Array)
             || publicKey.length !== lengths[keySuiteId] || (keySuiteId === '0x0101' && publicKey[0] !== 0x04)) {
             this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, 'componentFingerprint');
         }
@@ -2003,7 +2052,8 @@ class ECCCryptoLibrary {
      * groups of four digits.
      */
     async personFingerprint(components) {
-        const list = Array.isArray(components) ? [...components] : [];
+        const list = (Array.isArray(components) ? components : []).map(
+            ({ keySuiteId, publicKey } = {}) => ({ keySuiteId, publicKey: this._ownBytes(publicKey) }));
         list.sort((a, b) => (a.keySuiteId < b.keySuiteId ? -1 : 1));
         if (list.map(c => c.keySuiteId).join() !== '0x0101,0x0102') {
             this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, 'personFingerprint');
@@ -2931,11 +2981,12 @@ class ECCCryptoLibrary {
         if (alg.name !== this.AES_ALGORITHM) {
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.dekAlgorithm');
         }
-        const raw = await this._crypto().aead('name').exportRaw(dekCryptoKey);
-        if (raw.byteLength !== 32) {
+        const raw = new Uint8Array(await this._crypto().aead('name').exportRaw(dekCryptoKey));
+        if (raw.length !== 32) {
+            raw.fill(0);
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.dekLength');
         }
-        return new Uint8Array(raw);
+        return raw;
     }
 
     /**
@@ -4776,9 +4827,9 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     hybridKeyFromSeed: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     hybridPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     forgetHybridKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
-    openWrapV3: CRYPTO_ERROR_CODES.WRAP_FAILED,
+    openWrapV3: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     answerPossession: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
-    sameVaultKey: CRYPTO_ERROR_CODES.WRAP_FAILED,
+    sameVaultKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     componentFingerprint: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     personFingerprint: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     calculateFingerprint: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,

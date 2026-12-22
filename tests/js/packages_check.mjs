@@ -24,6 +24,13 @@ const modes = {
         return Object.fromEntries(Object.entries(built).map(([name, value]) => [name, own(value).sort()]));
     },
 
+    /** How every provider's own check goes, asked as the package's types say an app asks it. */
+    async report() {
+        const set = built.CryptoProviders.createSet({ subtle: () => crypto.subtle,
+            unavailable: (operation, cause) => Object.assign(new Error('unavailable', { cause }), { operation }) });
+        return (await set.report()).map(row => [row.family, row.result]);
+    },
+
     /** What the main methods answer: the kind of a value, and of each member of an object. */
     async kinds() {
         const kind = value => {

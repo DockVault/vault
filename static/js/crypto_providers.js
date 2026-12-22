@@ -824,20 +824,19 @@ const CryptoProviders = (() => {
             if (seed.length !== k.seed) throw new TypeError(`a hybrid seed is ${k.seed} bytes`);
             const curve = curveOf(k);
             const wide = lib.shake256(seed, { dkLen: k.kemSeed + curve.coordinate });
+            let handle = null;
             try {
                 const scalar = wide.subarray(k.kemSeed);
-                if (!scalarInRange(scalar, hex(curve.order))) {
-                    seed.fill(0);
-                    return null;
-                }
+                if (!scalarInRange(scalar, hex(curve.order))) return null;
                 const pair = lib[k.kem].keygen(wide.subarray(0, k.kemSeed));
                 pair.secretKey.fill(0);
                 const { point, key } = await pairOf(curve, scalar);
-                const handle = new HybridPrivateKey();
+                handle = new HybridPrivateKey();
                 secrets.set(handle, { k, seed, agreement: key, publicKey: concat(pair.publicKey, point) });
                 return handle;
             } finally {
                 wide.fill(0);
+                if (!handle) seed.fill(0);
             }
         }
 
@@ -867,25 +866,29 @@ const CryptoProviders = (() => {
         }
 
         // The draft's combiner: both secrets, the sender's one-time point, the recipient's point, the KEM's label.
+        // Its callers overwrite the two secrets, which they also hold where a step before this one fails.
         function combine(k, kemSecret, agreed, oneTimePoint, recipientPoint) {
             const input = concat(kemSecret, agreed, oneTimePoint, recipientPoint, ascii(k.label));
             try {
                 return lib.sha3_256(input);
             } finally {
                 input.fill(0);
-                kemSecret.fill(0);
-                agreed.fill(0);
             }
         }
 
         async function encapsulateWith(k, recipient, message, oneTime) {
             const recipientPoint = recipient.subarray(k.publicKey);
-            const agreed = await agree(curveOf(k), oneTime.key, recipientPoint);
-            const sealed = lib[k.kem].encapsulate(recipient.subarray(0, k.publicKey), message);
-            return {
-                kemOutput: concat(sealed.cipherText, oneTime.point),
-                shared: combine(k, sealed.sharedSecret, agreed, oneTime.point, recipientPoint),
-            };
+            const held = [await agree(curveOf(k), oneTime.key, recipientPoint)];
+            try {
+                const sealed = lib[k.kem].encapsulate(recipient.subarray(0, k.publicKey), message);
+                held.push(sealed.sharedSecret);
+                return {
+                    kemOutput: concat(sealed.cipherText, oneTime.point),
+                    shared: combine(k, sealed.sharedSecret, held[0], oneTime.point, recipientPoint),
+                };
+            } finally {
+                for (const secret of held) secret.fill(0);
+            }
         }
 
         const provider = {
@@ -943,20 +946,23 @@ const CryptoProviders = (() => {
                 }
             },
             // Both halves are opened whatever they hold: ML-KEM answers a changed ciphertext with another secret,
-            // never with an error, so what is wrong shows only where the sealed bytes do not open.
+            // never with an error, so what is wrong shows only where the sealed bytes do not open. The seed is expanded
+            // before anything is awaited: a page that forgets the key meanwhile does not make a good wrap look bad.
             async decapsulate(suite, key, output) {
                 const { k, seed, agreement, publicKey: own } = secretOf(key);
                 const sent = kemOutput(k, output);
                 const oneTimePoint = sent.subarray(k.ciphertext);
-                const agreed = await agree(curveOf(k), agreement, oneTimePoint);
-                const wide = lib.shake256(seed, { dkLen: k.kemSeed });
-                const pair = lib[k.kem].keygen(wide);
+                const held = [lib.shake256(seed, { dkLen: k.kemSeed })];
                 try {
-                    const kemSecret = lib[k.kem].decapsulate(sent.subarray(0, k.ciphertext), pair.secretKey);
+                    const { secretKey } = lib[k.kem].keygen(held[0]);
+                    held.push(secretKey);
+                    const agreed = await agree(curveOf(k), agreement, oneTimePoint);
+                    held.push(agreed);
+                    const kemSecret = lib[k.kem].decapsulate(sent.subarray(0, k.ciphertext), secretKey);
+                    held.push(kemSecret);
                     return combine(k, kemSecret, agreed, oneTimePoint, own.subarray(k.publicKey));
                 } finally {
-                    wide.fill(0);
-                    pair.secretKey.fill(0);
+                    for (const secret of held) secret.fill(0);
                 }
             },
             // A classical P-384 private key that is stored beside a hybrid seed has one form, so that two readers
@@ -1074,13 +1080,17 @@ const CryptoProviders = (() => {
      * options.providers    the providers by name, each with its `family`; the ones above when not given. Tests
      *                      pass one that answers wrongly, to see it dropped.
      */
+    // The library where it was loaded beside this file, as in the package. A page that fetches it later passes `pq`.
+    const besideThis = () => (typeof DockVaultNoble === 'undefined' ? null : DockVaultNoble);
+
     function createSet(options) {
         const o = options || {};
         if (typeof o.subtle !== 'function') throw new TypeError('a provider set needs a subtle accessor');
         const unavailable = typeof o.unavailable === 'function' ? o.unavailable : defaultUnavailable;
         // Without the registry no use can be resolved: a page that did not load it fails closed.
         if (!Suites || !Suites.registry) throw unavailable('provider.registry');
-        const providers = o.providers || Object.assign(webCrypto(o.subtle), { 'kem-hybrid': hybrid(o.subtle, o.pq) });
+        const providers = o.providers || Object.assign(webCrypto(o.subtle),
+            { 'kem-hybrid': hybrid(o.subtle, o.pq || besideThis) });
         const state = {};
 
         for (const p of Object.values(providers)) {
@@ -1115,6 +1125,7 @@ const CryptoProviders = (() => {
                     try {
                         await p.selfTest();
                     } catch (error) {
+                        o.subtle();     // a page whose platform crypto went away meanwhile has failed no check
                         s.failed = error;
                         throw unavailable('provider.selfTest', error);
                     }

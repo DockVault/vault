@@ -281,6 +281,15 @@ def test_the_crypto_package_works_without_a_page_and_asks_no_server(node, crypto
     assert out["asked"] == 0
 
 
+def test_every_provider_of_the_built_package_passes_its_own_check_when_an_app_asks_as_the_types_say(node, crypto):
+    """The library with ML-KEM is part of the package, so the hybrid key type's check runs without being handed one.
+
+    (mutation: leave the library out of what createSet() takes where nothing passes `pq` -> red.)"""
+    rows = _ask(node, "report", crypto)
+    assert {result for _, result in rows} == {"passed"}, rows
+    assert "kem-hybrid" in {family for family, _ in rows} and len(rows) >= 9
+
+
 @pytest.mark.crypto_compatibility
 def test_the_pinned_vectors_pass_on_the_built_package(node, crypto):
     """The files that hold the served code to its vectors, run with the package in its place."""

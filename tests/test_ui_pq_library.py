@@ -1,7 +1,7 @@
 """The app fetches the library with ML-KEM when a hybrid key is first used, and not before (static/js/app.js,
 loadPqLibrary), under the vault's own content security policy and with the integrity value of the page's waiting tag.
 
-(mutations: load the library with the page, forget a failed fetch's promise for good, or ask again each time -> red.)
+(mutations: load the library with the page, or keep a failed fetch's promise for good -> red.)
 """
 import re
 

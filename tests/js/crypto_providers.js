@@ -477,6 +477,18 @@ async function platform() {
     out.report_with = results(await set.report());
     present = false;
     out.without_again = await settle(() => useOf(set, 'aead'));
+
+    // The platform's crypto goes away in the middle of a family's first check, and comes back.
+    let calls = 0;
+    let gives = 3;
+    const midway = CryptoProviders.createSet({ pq: async () => noble, subtle: () => {
+        calls += 1;
+        if (calls > gives) throw gone;
+        return real;
+    } });
+    out.midway = [await settle(() => useOf(midway, 'kem-hybrid'))];
+    gives = Infinity;
+    out.midway.push(await settle(() => useOf(midway, 'kem-hybrid')));
     return out;
 }
 

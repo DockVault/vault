@@ -316,7 +316,8 @@ everything it opened before.
 `decapsulate`, two fixed lengths, and the reading and writing of the one PKCS#8 form of a classical private key
 stored beside a seed.
 
-- A private key is a handle with nothing on it. Its seed is in the provider and is overwritten by `forget`.
+- A private key is a handle with nothing on it. Its seed is in the provider and is overwritten by `forget`. An
+  opening that had begun by then still ends as it would have: it expanded the seed before it waited for anything.
 - The provider draws nothing itself: `generate` and `encapsulate` are given the page's one random source. The
   one-time P-384 key is the platform's own.
 - What is secret and made on the way (the expanded seed, both shared secrets, an encoded private key) is
@@ -329,7 +330,8 @@ stored beside a seed.
   `CRYPTO_UNAVAILABLE @ provider.load` and is asked for again at the next use; one that arrives and answers
   wrongly is dropped like any other provider. In the app its tag waits in a `<template>` of `static/index.html`,
   integrity value included, and `static/js/app.js` runs a copy of that tag the first time (`pqLoader`): nobody
-  without a hybrid key downloads it.
+  without a hybrid key downloads it. The package `@dockvault/crypto` holds the library, and there it is found
+  without being passed.
 
 AES-256-GCM takes a 12-byte nonce, as on the server (`pyca-aesgcm` refuses any other length): `seal` and
 `open` refuse a nonce of any other length, for every use, before the platform is asked. WebCrypto itself takes

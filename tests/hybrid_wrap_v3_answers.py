@@ -69,7 +69,7 @@ KEYS = {
     "one key twice": "accepted",
     "gives the first": True,
     "two keys": "WRAP_FAILED @ sameVaultKey.differ",
-    "no second key": "WRAP_FAILED @ sameVaultKey",
+    "no second key": "CRYPTO_OPERATION_FAILED @ sameVaultKey",
     "a forgotten key": "KEY_UNUSABLE @ hybridPublicKey",
 }
 # The page cannot read here: never a damaged wrap, and never a key that belongs to somebody else.
@@ -142,6 +142,26 @@ def _written(vectors: dict) -> dict:
     }
 
 
+# What a caller does with its own buffers, objects and keys while a call runs changes nothing in it; and a step that
+# fails leaves no secret behind.
+MEANWHILE = {
+    "a seed overwritten after the call": True,
+    "one context for two people": ["accepted", "accepted"],
+    "a recipient's key changed after the call": "accepted",
+    "a team's list, its generation and its keys changed after the call": "accepted",
+    "a team's list shared, everything changed after the call": "accepted",
+    "a key forgotten while a wrap is opened": ["accepted"],
+    "a key of another algorithm": "INVALID_INPUT @ sealWrapV3.payload",
+    "a recipient as a plain list": "KEY_UNUSABLE @ sealWrapV3.recipient-key",
+    "a suite as a list": "WRAP_INVALID @ openWrapV3.suite",
+    "a platform that fails on a list that has opened": "CRYPTO_OPERATION_FAILED @ openWrapV3.plaintext",
+    "left by a failed step": {name: ["CRYPTO_OPERATION_FAILED" if "seal" in name or "seed" in name else "WRAP_FAILED",
+                                     True, 0]
+                              for name in ("a seed's P-384 half", "an opening's agreement", "an opening's ML-KEM",
+                                           "a seal's ML-KEM")},
+}
+
+
 def not_opened_by_the_reference(sealed: dict) -> dict:
     """Which of the wraps the page wrote the Python reference does not open to what was sealed, by pyca's HPKE and by
     its own second one: {} when all is well. `sealed` is the harness's member of that name."""
@@ -197,7 +217,7 @@ def answers() -> dict:
         "opened": {c["name"]: _opened(vectors, c) for c in vectors["cases"]},
         "refused": {r["name"]: f"{r['answer']} @ openWrapV3.{r['step']}" for r in refusals["cases"]},
         "forms": FORMS, "keys": KEYS, "fingerprints": _fingerprints(), "without": WITHOUT,
-        "written": _written(vectors),
+        "written": _written(vectors), "meanwhile": MEANWHILE,
         "no_library": NO_LIBRARY,
     }
 
