@@ -46,26 +46,17 @@ class _FakeRedis:
             raise RuntimeError("redis down")
         return str(self.count) if self.count is not None else None
 
-    def pipeline(self):
-        return _FakePipe(self)
-
-
-class _FakePipe:
-    def __init__(self, redis):
-        self.redis = redis
-
-    def incr(self, key):
-        self.redis.calls.append("incr")
-        return self
-
-    def expire(self, key, window):
-        self.redis.calls.append("expire")
-        return self
-
-    def execute(self):
-        if self.redis.fail:
+    def eval(self, script, keys, *args):
+        self.calls.append(("eval", keys, *args))
+        if self.fail:
             raise RuntimeError("redis down")
-        self.redis.calls.append("execute")
+        return 1
+
+    def hexists(self, key, field):
+        self.calls.append(("hexists", key, field))
+        if self.fail:
+            raise RuntimeError("redis down")
+        return field == "known"
 
 
 def test_over_limit_reads_redis_when_healthy(monkeypatch):
@@ -79,8 +70,22 @@ def test_over_limit_reads_redis_when_healthy(monkeypatch):
 def test_burn_increments_redis_when_healthy(monkeypatch):
     fake = _FakeRedis()
     monkeypatch.setattr(V, "redis_client", fake)
-    V.burn("k", 60)
-    assert fake.calls == ["incr", "expire", "execute"]
+    assert V.burn("k", 60, "m") == 1
+    assert fake.calls == [("eval", 2, "k", "k:refused", "m", 60)]
+
+
+def test_a_repeat_is_asked_of_redis_alone_and_an_outage_knows_of_none(monkeypatch):
+    fake = _FakeRedis()
+    monkeypatch.setattr(V, "redis_client", fake)
+    assert V.refused_before("k", "known") is True and V.refused_before("k", "m") is False
+    assert fake.calls == [("hexists", "k:refused", "known"), ("hexists", "k:refused", "m")]
+    down = _FakeRedis(fail=True)
+    monkeypatch.setattr(V, "redis_client", down)
+    assert V.refused_before("k", "known") is False
+    assert G.guard_private_open(time.time()) is True
+    down.calls.clear()
+    assert V.refused_before("k", "known") is False
+    assert down.calls == [], "asked again over a socket known to stall"
 
 
 def test_over_limit_uses_the_db_without_touching_the_socket_while_the_breaker_is_open(monkeypatch):
@@ -99,8 +104,9 @@ def test_burn_uses_the_db_without_touching_the_socket_while_the_breaker_is_open(
     burned = {"n": 0}
     monkeypatch.setattr(V, "_db_burn", lambda rate_key, window: burned.__setitem__("n", burned["n"] + 1))
     R._cb_record_failure(time.time())
-    V.burn("k", 60)
-    assert fake.calls == [] and burned["n"] == 1
+    assert V.burn("k", 60, "m") == 1
+    assert V.burn("k", 60, "m") == 1
+    assert fake.calls == [] and burned["n"] == 2, "the fallback keeps no marks: every wrong attempt counts"
 
 
 def test_over_limit_fails_closed_when_redis_and_the_db_are_both_unavailable(monkeypatch):

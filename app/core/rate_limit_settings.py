@@ -134,7 +134,7 @@ REGISTRY: tuple[RateLimitSpec, ...] = (
         "vault",
         "Vault unlock attempts (users)",
         "Wrong vault-password (or passcode) tries a non-admin may make within the vault window "
-        "before being throttled.",
+        "before being throttled. The same wrong password again is not counted twice.",
         "Triggers when unlocking a password-protected vault with the wrong password/passcode.",
     ),
     RateLimitSpec(

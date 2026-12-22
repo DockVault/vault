@@ -158,7 +158,9 @@ def throttle(monkeypatch):
     from app.core import vault_attempt_throttle
     seen = {"burned": [], "over": False}
     monkeypatch.setattr(vault_attempt_throttle, "over_limit", lambda key, limit, window: seen["over"])
-    monkeypatch.setattr(vault_attempt_throttle, "burn", lambda key, window: seen["burned"].append(key))
+    monkeypatch.setattr(vault_attempt_throttle, "refused_before", lambda key, attempt: False)
+    monkeypatch.setattr(vault_attempt_throttle, "burn",
+                        lambda key, window, attempt: seen["burned"].append(key) or seen.get("times", 1))
     return seen
 
 

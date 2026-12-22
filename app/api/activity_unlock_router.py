@@ -76,10 +76,10 @@ def unlock_vault_names(vault_id: uuid.UUID, body: Unlock, request: Request,
     try:
         receipts.check_password(current_user, vault, body.password)
     except receipts.UnlockRefused as refused:
-        if refused.status == 403:
+        if refused.status == 403 and refused.row is not None:
             try:
                 limit_statements(db)
-                _audit(db, current_user, vault.id, "failure", {"reason": "wrong password"})
+                _audit(db, current_user, vault.id, "failure", {"reason": "wrong password", **refused.row})
                 db.commit()
             except Exception:  # noqa: BLE001 -- the refusal stands without its row
                 db.rollback()

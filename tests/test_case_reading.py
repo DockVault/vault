@@ -415,7 +415,9 @@ def attempts(monkeypatch):
     from app.core import rate_limit_settings, vault_attempt_throttle
     counts = {}
     monkeypatch.setattr(vault_attempt_throttle, "over_limit", lambda key, limit, window: counts.get(key, 0) >= limit)
-    monkeypatch.setattr(vault_attempt_throttle, "burn", lambda key, window: counts.__setitem__(key, counts.get(key, 0) + 1))
+    monkeypatch.setattr(vault_attempt_throttle, "refused_before", lambda key, attempt: False)
+    monkeypatch.setattr(vault_attempt_throttle, "burn",
+                        lambda key, window, attempt: counts.__setitem__(key, counts.get(key, 0) + 1) or 1)
     monkeypatch.setattr(rate_limit_settings, "effective", lambda key: 3 if "attempts" in key else 900)
     return counts
 

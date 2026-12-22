@@ -1245,9 +1245,9 @@ def unlock_my_vault_names(vault_id: uuid.UUID, body: OwnerUnlock, request: Reque
     try:
         receipts.check_password(current_user, vault, body.password)
     except receipts.UnlockRefused as refused:
-        if refused.status == 403:
+        if refused.status == 403 and refused.row is not None:
             try:
-                record("failure", {"reason": "wrong password"})
+                record("failure", {"reason": "wrong password", **refused.row})
             except Exception:  # noqa: BLE001 -- the refusal stands without its row
                 db.rollback()
         raise HTTPException(status_code=refused.status, detail=refused.detail)
@@ -1558,9 +1558,11 @@ def unlock_case_vault(case_id: uuid.UUID, vault_id: uuid.UUID, body: CaseUnlock,
         receipts.check_password(current_user, vault, body.password)
     except receipts.UnlockRefused as refused:
         try:
-            case_access.record(db, case, current_user, "case_vault_unlocked", resource_type="vault",
-                               resource_id=vault.id, status="failure", details={"vault_id": str(vault.id), "reason": (
-                                   "wrong_password" if refused.status == 403 else "throttled")})
+            if refused.row is not None:
+                case_access.record(db, case, current_user, "case_vault_unlocked", resource_type="vault",
+                                   resource_id=vault.id, status="failure", details={
+                                       "vault_id": str(vault.id), "reason": (
+                                           "wrong_password" if refused.status == 403 else "throttled"), **refused.row})
         except case_access.Refused:
             pass
         raise HTTPException(status_code=refused.status, detail=refused.detail)

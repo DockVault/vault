@@ -45,12 +45,22 @@ _EPOCH = datetime(1970, 1, 1)
 
 
 class UnlockRefused(Exception):
-    """The unlock is refused: ``status`` and ``detail`` say why, as the route answers."""
+    """The unlock is refused: ``status`` and ``detail`` say why, as the route answers. ``times``: how often this
+    very password was refused in the window; ``row`` says whether this refusal is recorded, and with what."""
 
-    def __init__(self, status: int, detail: str):
+    def __init__(self, status: int, detail: str, times: int = 1):
         super().__init__(detail)
+        self.times = times
         self.status = status
         self.detail = detail
+
+    @property
+    def row(self):
+        """The details the refusal's audit row carries beside its reason, or None for a repeat that has none."""
+        from app.core.vault_attempt_throttle import worth_a_row
+        if not worth_a_row(self.times):
+            return None
+        return {"times": self.times} if self.times > 1 else {}
 
 
 # --------------------------------------------------------------------------- the encoding
@@ -170,6 +180,8 @@ def check_password(user, vault, password: str) -> None:
     window = rate_limit_settings.effective("rate_limit_vault_window_seconds")
     if vault_attempt_throttle.over_limit(key, limit, window):
         raise UnlockRefused(429, "Too many vault access attempts. Please try again later.")
-    if not password or not verify_password(password, vault.password_hash):
-        vault_attempt_throttle.burn(key, window)
-        raise UnlockRefused(403, "The vault password is not right.")
+    attempt = vault_attempt_throttle.mark(key, password, vault.password_hash)
+    if not password or vault_attempt_throttle.refused_before(key, attempt) or not verify_password(
+            password, vault.password_hash):
+        times = vault_attempt_throttle.burn(key, window, attempt)
+        raise UnlockRefused(403, "The vault password is not right.", times)

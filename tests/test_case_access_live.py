@@ -367,11 +367,12 @@ def test_a_password_vault_opens_with_its_password_and_the_throttle_spans_cases(w
             "failure:wrong_password,success:"
 
         # Wrong passwords in the first case spend the budget the second case's unlock uses: with a limit of 3, the
-        # wrong one above and two more are counted, the next is refused before its password is checked, and so is
-        # the right password in the second case.
+        # wrong one above and two more are counted (the same one again counts nothing), the next is refused before its
+        # password is checked, and so is the right password in the second case.
         with _vault_attempts(3):
-            statuses = [uma_c.post(unlock, json={"password": "wrong"}).status_code for _ in range(3)]
-            assert statuses == [403, 403, 429], statuses
+            statuses = [uma_c.post(unlock, json={"password": wrong}).status_code
+                        for wrong in ("wrong", "wrong 2", "wrong 3", "wrong", "wrong 4")]
+            assert statuses == [403, 403, 403, 429, 429], statuses
             r = uma_c.post(f"/compliance/cases/{second['id']}/vaults/{pv}/unlock",
                            json={"password": "Vault-Pass-2026!"})
             assert r.status_code == 429, r.text

@@ -59,7 +59,7 @@ def test_a_files_password_is_refused_at_the_limit_even_when_right_until_the_wind
     def download(password):
         return admin.get(url, headers={"X-File-Password": password})
 
-    assert [download("a-guess").status_code for _ in range(LIMIT)] == [401] * LIMIT
+    assert [download(f"a-guess-{n}").status_code for n in range(LIMIT)] == [401] * LIMIT
     refused = download(RIGHT)
     assert refused.status_code == 429, (refused.status_code, refused.text[:200])
     assert "Too many file password attempts" in refused.json()["detail"]

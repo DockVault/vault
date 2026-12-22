@@ -539,9 +539,11 @@ class AuditLogger:
         temp_credential_id,
         reason: str,
         ip_address: Optional[str] = None,
+        times: int = 1,
     ):
         """A temp-credential passcode redemption failed (wrong / expired / used up / disabled). The
-        ``reason`` is a short code — NEVER the attempted passcode."""
+        ``reason`` is a short code — NEVER the attempted passcode. ``times``: how often this same wrong one
+        was refused in a few minutes, when that is more than once."""
         self.log_action(
             action="temp_passcode_failed",
             status="failure",
@@ -550,7 +552,8 @@ class AuditLogger:
             resource_id=str(vault_id) if vault_id else None,
             ip_address=ip_address,
             details={'reason': reason,
-                     'temp_credential_id': str(temp_credential_id) if temp_credential_id else None},
+                     'temp_credential_id': str(temp_credential_id) if temp_credential_id else None,
+                     **({'times': times} if times > 1 else {})},
             error_message=reason,
         )
 

@@ -12080,9 +12080,10 @@ async def grant_device_vault_endpoint(
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many vault password attempts. Please try again later.")
-        if not body.vault_password or not await _hash_off_the_loop(
-                verify_password, body.vault_password, vault.password_hash):
-            vault_attempt_throttle.burn(_rl_key, _rl_window)
+        _attempt = vault_attempt_throttle.mark(_rl_key, body.vault_password, vault.password_hash)
+        if (not body.vault_password or vault_attempt_throttle.refused_before(_rl_key, _attempt)
+                or not await _hash_off_the_loop(verify_password, body.vault_password, vault.password_hash)):
+            vault_attempt_throttle.burn(_rl_key, _rl_window, _attempt)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=("This vault is password-protected — its correct password is required to "

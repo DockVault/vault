@@ -42,17 +42,25 @@ class _Counter:
         self.counts = {}
         self.asked = []
         self.burned = []
+        self.refused = set()
 
     def over_limit(self, key, limit, window):
         self.asked.append((key, limit, window))
         return self.counts.get(key, 0) >= limit
 
-    def burn(self, key, window):
+    def refused_before(self, key, attempt):
+        return (key, attempt) in self.refused
+
+    def burn(self, key, window, attempt):
         self.burned.append((key, window))
-        self.counts[key] = self.counts.get(key, 0) + 1
+        if (key, attempt) not in self.refused:
+            self.refused.add((key, attempt))
+            self.counts[key] = self.counts.get(key, 0) + 1
+        return 1
 
     def window_ends(self):
         self.counts.clear()
+        self.refused.clear()
 
 
 class _Rows:
@@ -76,6 +84,7 @@ class _Rows:
 def counter(monkeypatch):
     c = _Counter()
     monkeypatch.setattr(vault_attempt_throttle, "over_limit", c.over_limit)
+    monkeypatch.setattr(vault_attempt_throttle, "refused_before", c.refused_before)
     monkeypatch.setattr(vault_attempt_throttle, "burn", c.burn)
     monkeypatch.setattr(file_expiry, "is_expired", lambda f, now=None: False)
     values = {"rate_limit_vault_attempts": LIMIT, "rate_limit_vault_attempts_admin": ADMIN_LIMIT,
@@ -111,9 +120,9 @@ def test_wrong_passwords_reach_the_limit_and_then_even_the_right_one_is_refused_
                                                                                                          kind):
     item, user = _item(), _person()
     svc = _service(item)
-    for _ in range(LIMIT):
+    for n in range(LIMIT):
         with pytest.raises(VS.InvalidPasswordError):
-            _open(kind, svc, item, user, "a-guess")
+            _open(kind, svc, item, user, f"a-guess-{n}")
     for attempt in (RIGHT, "a-guess", None):
         with pytest.raises(VS.RateLimitExceededError):
             _open(kind, svc, item, user, attempt)
@@ -131,9 +140,9 @@ def test_wrong_passwords_reach_the_limit_and_then_even_the_right_one_is_refused_
 def test_the_count_is_per_item_and_account_and_a_right_password_counts_nothing(counter, kind):
     item, other_item, user, other_user = _item(), _item(), _person(), _person()
     svc = _service(item)
-    for _ in range(LIMIT - 1):
+    for n in range(LIMIT - 1):
         with pytest.raises(VS.InvalidPasswordError):
-            _open(kind, svc, item, user, "a-guess")
+            _open(kind, svc, item, user, f"a-guess-{n}")
     for _ in range(3):
         assert _open(kind, svc, item, user, RIGHT) is item
     with pytest.raises(VS.InvalidPasswordError):
@@ -148,9 +157,9 @@ def test_the_count_is_per_item_and_account_and_a_right_password_counts_nothing(c
 def test_an_administrator_has_the_administrators_vault_limit(counter):
     item, admin = _item(), _person(RoleEnum.ADMIN)
     svc = _service(item)
-    for _ in range(ADMIN_LIMIT):
+    for n in range(ADMIN_LIMIT):
         with pytest.raises(VS.InvalidPasswordError):
-            _open("file", svc, item, admin, "a-guess")
+            _open("file", svc, item, admin, f"a-guess-{n}")
     with pytest.raises(VS.RateLimitExceededError):
         _open("file", svc, item, admin, RIGHT)
 
