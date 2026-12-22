@@ -174,6 +174,11 @@ vault's key, in Chromium, Firefox and WebKit, in the builds the pinned Playwrigh
 tests run in Chromium alone, and browsers do not treat a private key alike: releases 0.38.1 to 0.40.0 refused every
 zero-knowledge vault in WebKit on Linux, and no run said so. An engine that is missing or was skipped fails the run.
 
+Playwright's WebKit is not Safari, which runs on Apple's own cryptography, so a second job asks the Safari of a Mac.
+`tests/crypto_engine_page.py` writes a page and the answer it must give, worked out in Python;
+`.github/scripts/ask_safari.py` opens the page in Safari through safaridriver and compares the two member by member.
+A difference, no answer, or a Safari that did not start twice in a row fails the run, each with its own words.
+
 The image runs the base image's standard library unmodified, but for one module it removes
 (`sqlite3`'s `_sqlite3`, below): nothing in it is replaced or added. Releases up to 0.33.3 copied
 `Lib/tarfile.py` and `Lib/html/parser.py` over it from a reviewed CPython 3.14 snapshot, checked by

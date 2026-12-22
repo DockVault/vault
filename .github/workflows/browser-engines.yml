@@ -5,6 +5,9 @@ name: Browser engines
 # nobody saw it, because the suite's browser tests run in Chromium alone. The page under test needs
 # no vault: it is an empty one that loads the web app's own key files.
 #
+# Playwright's WebKit is not Safari (it runs on another system's cryptography), so Apple's Safari
+# is asked in a job of its own, on a Mac.
+#
 # The Tests workflow calls it on every run: a pull request, a push to main or a release line, a
 # release candidate, and inside a release. An engine that is missing, or a test that was skipped,
 # fails here.
@@ -91,3 +94,42 @@ jobs:
           path: browser-engines.xml
           if-no-files-found: warn
           retention-days: 14
+
+  safari:
+    name: Apple's Safari
+    runs-on: macos-15
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.expected_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Verify requested commit
+        if: ${{ inputs.expected_sha != '' }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: tests/requirements-test.lock
+
+      # The page's expected answers are worked out with `cryptography`, in the test lock's version, and
+      # that is all of the lock this job needs.
+      - name: Write the page and its expected answer
+        shell: bash
+        run: |
+          python -m pip install --constraint tests/requirements-test.lock cryptography
+          python tests/crypto_engine_page.py "$RUNNER_TEMP/engine-page"
+
+      - name: Ask Safari
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          sudo safaridriver --enable
+          python .github/scripts/ask_safari.py "$RUNNER_TEMP/engine-page"

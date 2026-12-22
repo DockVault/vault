@@ -43,7 +43,7 @@ def test_the_tests_workflow_asks_the_engines_on_every_run():
         "with": {"expected_sha": "${{ inputs.expected_sha }}"},
         "permissions": {"contents": "read"},
     }
-    assert set(_ENGINES["jobs"]) == {"playwright"}
+    assert set(_ENGINES["jobs"]) == {"playwright", "safari"}
     assert _ENGINES["permissions"] == {"contents": "read"}
     for name, job in _ENGINES["jobs"].items():
         assert not {"if", "needs", "continue-on-error", "permissions", "strategy"} & set(job), name
@@ -82,6 +82,20 @@ def test_the_three_engines_are_installed_and_each_is_asked():
                      (ROOT / "tests/requirements-test.lock").read_text(encoding="utf-8"), re.M)
     # With the suite's conftest.py the tests would skip: no vault runs there.
     assert _command(job, TEST) == ["python", "-m", "pytest", TEST, "--noconftest", "--junitxml=browser-engines.xml"]
+
+
+def test_safari_is_asked_the_page_that_was_just_written():
+    """What the program that asks makes of each answer is in tests/test_ask_safari.py."""
+    job = _ENGINES["jobs"]["safari"]
+    assert job["runs-on"] == "macos-15"         # the image its Safari was tried on; GitHub started no macos-14 or -26
+    page = "tests/crypto_engine_page.py"
+    assert _commands(job)[-4:] == [
+        ["python", "-m", "pip", "install", "--constraint", "tests/requirements-test.lock", "cryptography"],
+        ["python", page, "$RUNNER_TEMP/engine-page"],
+        ["sudo", "safaridriver", "--enable"],
+        ["python", ".github/scripts/ask_safari.py", "$RUNNER_TEMP/engine-page"]]
+    assert (ROOT / page).is_file(), "the page Safari is asked with is not in this tree"
+    assert re.search(r"^cryptography==", (ROOT / "tests/requirements-test.lock").read_text(encoding="utf-8"), re.M)
 
 
 def _report(path: Path, tests: int, skipped: int = 0, failures: int = 0) -> None:

@@ -210,7 +210,7 @@ the signing key or the image registry, and does not hold up a release.
 - `VERSION` and the upgrade matrix must already be the release's, and the commit must contain all of
   `main`. Otherwise the run stops at its first job and says why.
 - It does not run the test suites: start `tests.yml` and `setup-matrix.yml` on the same commit. `tests.yml` also asks
-  Firefox and WebKit whether the vault's encryption works in them (its job `browser-engines`).
+  Firefox, WebKit and Apple's Safari whether the vault's encryption works in them (its job `browser-engines`).
 - Where the repository variable `NPM_PACKAGES` is set, it also builds, packs and tests the two npm packages (the job
   `packages`), and stages nothing at npm. Without the variable it leaves them out, as a release does.
 - What only a release can show is left: the signing environment, the login to the image registry, the

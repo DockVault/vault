@@ -368,7 +368,7 @@ encoding every client writes: the named curve and an uncompressed point. The pla
 that were checked. The arithmetic is BigInt, and works on public values only. Tests give a platform that accepts
 any point each of these forms and hold that it is asked to import none (`tests/test_crypto_providers_js.py`), and
 run the page's files in Chromium, Firefox and WebKit (`tests/test_ui_crypto_engines.py`), before every release and on
-every change (`.github/workflows/browser-engines.yml`).
+every change (`.github/workflows/browser-engines.yml`, which asks Apple's Safari as well).
 
 **Self-tests.** A family checks itself the first time it is used, against published answers:
 NIST CAVP P-384 COUNT = 0 (the public point of the scalar, the shared secret, the PKCS#8 and SPKI round

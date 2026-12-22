@@ -240,6 +240,9 @@ python -m playwright install chromium firefox webkit
 python -m pytest tests/test_ui_crypto_engines.py --noconftest
 ```
 
+Its second job asks Apple's Safari. On a Mac: `python tests/crypto_engine_page.py page`, `sudo safaridriver --enable`,
+`python .github/scripts/ask_safari.py page`.
+
 ## Config (env vars, all optional)
 
 | Var | Default |

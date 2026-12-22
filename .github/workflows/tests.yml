@@ -73,9 +73,9 @@ jobs:
       expected_sha: ${{ inputs.expected_sha }}
     permissions:
       contents: read
-  # Whether the vault's encryption works in every browser engine: Firefox and WebKit beside Chromium,
-  # which is all the suite's own browser tests run in. It has no condition: what a release's call
-  # skips counts as passed, and a pull request is the cheapest place to find out.
+  # Whether the vault's encryption works in every browser engine: Firefox, WebKit and Apple's
+  # Safari beside Chromium, which is all the suite's own browser tests run in. It has no condition:
+  # what a release's call skips counts as passed, and a pull request is the cheapest place to find out.
   browser-engines:
     uses: ./.github/workflows/browser-engines.yml
     with:
