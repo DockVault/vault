@@ -21,6 +21,8 @@ image with the scanner the release scan uses (grype), on linux/amd64 and linux/a
 
 Every High and Critical finding is listed in the summary, with the decision on it, and so is a finding
 whose severity is not scored yet (Unknown) when it has a fixed version; that one is reported and passes.
+Each names the files the scanner found the package in, as an entry with a `path` must. An entry that ends
+within 14 days gives a warning, in the summary and in the output; the result stays what it is without it.
 
     python3 .github/scripts/pinned_images.py --grype <grype> \\
         --allowlist security/pinned-images-allowlist.json --summary "$GITHUB_STEP_SUMMARY" deploy/*.yml
@@ -64,6 +66,8 @@ RETRY_DELAYS = (15, 45)
 #: them, fit in the job's 20 minutes, so a hang ends as this check's own error and not a job timeout.
 SCAN_TIMEOUT = 240
 MAX_ENTRY_DAYS = 90
+#: An entry that ends within this many days is warned about: long enough to look for a newer build in time.
+ENDS_SOON_DAYS = 14
 #: The only grype settings the check passes: every other GRYPE_* variable of the environment is
 #: dropped, so that nothing around the run can make the scanner skip a finding.
 GRYPE_ENV = {"GRYPE_CHECK_FOR_APP_UPDATE": "false", "GRYPE_DB_AUTO_UPDATE": "false"}
@@ -158,6 +162,8 @@ class Row:
     verdict: str
     blocks: bool
     platforms: list[str] = field(default_factory=list)
+    #: The files the package was found in, on any platform; "" stands for one the check cannot read.
+    files: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -167,6 +173,8 @@ class Decision:
     expired: list[Entry]
     unused: list[Entry]
     allowed: list[Entry] = field(default_factory=list)
+    #: The entries that have not ended and do within ENDS_SOON_DAYS, used or not. No part of the result.
+    ending: list[Entry] = field(default_factory=list)
 
     @property
     def failed(self) -> bool:
@@ -345,16 +353,32 @@ def decide(findings: Iterable[Finding], entries: Sequence[Entry], today: datetim
                                   finding.version, finding.fixed_in, verdict, blocks)
         if finding.platform not in row.platforms:
             row.platforms.append(finding.platform)
+        row.files += [path for path in finding.locations if path not in row.files]
     ordered = sorted(rows.values(), key=lambda r: (not r.blocks, _SEVERITY_ORDER[r.severity], r.image, r.id,
                                                    r.package))
     expired = [e for e in entries if today > e.expires]
     unused = [e for e in entries if e not in used and e not in expired]
     allowed = [e for e in entries if e in used]
-    failures = [f"{r.reference}: {r.id} ({r.severity}) in {r.package} {r.version}: {r.verdict}"
+    failures = [f"{r.reference}: {r.id} ({r.severity}) in {r.package} {r.version} at {_files(r)}: {r.verdict}"
                 for r in ordered if r.blocks]
     failures += [f"allow-list entry {e.image} {e.what} ended on {e.expires}: move the pin to a build with the fix, "
                  "or review the finding again and renew the entry" for e in expired]
-    return Decision(ordered, failures, expired, unused, allowed)
+    ending = [e for e in entries if 0 <= (e.expires - today).days <= ENDS_SOON_DAYS]
+    return Decision(ordered, failures, expired, unused, allowed, ending)
+
+
+def _files(row: Row) -> str:
+    """The files of a row, for the reader who has to find the package or write an entry for it."""
+    named = [re.sub(r"[\x00-\x1f\x7f]", "?", path) if path else "a file the report names in no readable form"
+             for path in row.files]
+    return ", ".join(named) or "no file the report names"
+
+
+def _ends_soon(entry: Entry, today: datetime.date) -> str:
+    days = (entry.expires - today).days
+    when = "today" if days == 0 else "tomorrow" if days == 1 else f"in {days} days"
+    return (f"allow-list entry {entry.image} {entry.what} ends {when}, on {entry.expires}: look for a build with the "
+            "fix, or review the finding again. The check fails from the day after.")
 
 
 # --------------------------------------------------------------------------- the scans
@@ -501,15 +525,17 @@ def render(pins: Sequence[Pin], scanned: dict, decision: Decision, today: dateti
         out.append(f"| `{pin.reference}` | {where} | " + " | ".join(cells) + " |")
     out += ["", "### High and Critical findings (and fixable ones not scored yet)", ""]
     if decision.rows:
-        out += ["| Image | Finding | Severity | Package | Installed | Fixed in | Platforms | Decision |",
-                "|---|---|---|---|---|---|---|---|"]
+        out += ["| Image | Finding | Severity | Package | Installed | File | Fixed in | Platforms | Decision |",
+                "|---|---|---|---|---|---|---|---|---|"]
         for r in decision.rows:
             out.append(f"| {r.image} | {r.id} | {r.severity} | {_cell(r.package)} | {_cell(r.version)} | "
-                       f"{_cell(', '.join(r.fixed_in)) or '-'} | {', '.join(r.platforms)} | {_cell(r.verdict)} |")
+                       f"{_cell(_files(r))} | {_cell(', '.join(r.fixed_in)) or '-'} | {', '.join(r.platforms)} | "
+                       f"{_cell(r.verdict)} |")
     else:
         out.append("None.")
     if decision.allowed or decision.expired or decision.unused:
         out += ["", "### Allow-list", ""]
+        out += [f"- **Warning**: {_cell(_ends_soon(e, today))}" for e in decision.ending]
         out += [f"- {e.image} {e.what}: allowed until {e.expires} (added {e.added}). {_cell(e.reason)}"
                 for e in decision.allowed]
         out += [f"- {e.image} {e.what}: ended on {e.expires}; remove or renew it (this fails the check)."
@@ -574,6 +600,8 @@ def main(argv: Sequence[str] | None = None, runner: Callable = subprocess.run,
     findings = [f for _, found in scanned.values() for f in found]
     decision = decide(findings, entries, today)
     _write(args.summary, render(pins, scanned, decision, today))
+    for entry in decision.ending:
+        print(f"warning: {_ends_soon(entry, today)}", file=sys.stderr)
     for failure in decision.failures:
         print(f"error: {failure}", file=sys.stderr)
     return 1 if decision.failed else 0

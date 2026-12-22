@@ -103,9 +103,11 @@ Go standard library built into one binary, which is one package with many findin
 covers a finding of the package only when every file Grype names for it (`artifact.locations[].path`
 in its report) is that path, so the same library in another binary, or a finding Grype names no file
 for, still fails. An ended entry fails the check until it is removed or renewed after a new review,
-and an entry dated after the day of the check is refused. Every High and Critical finding is listed in
-the job summary, with any finding not scored yet that has a fixed version, and a scan that cannot be
-made fails the job with the reason. Grype runs with an empty configuration file of the check's own, so
+and an entry dated after the day of the check is refused. From 14 days before an entry ends the check
+warns of it, in the job summary and in the output, and passes or fails as it would without the warning.
+Every High and Critical finding is listed in the job summary with the files Grype names for it, with any
+finding not scored yet that has a fixed version, and a scan that cannot be made fails the job with the
+reason. Grype runs with an empty configuration file of the check's own, so
 no grype configuration on the machine can make it drop a finding. It runs on a manual Tests run on a
 release candidate, on every push to `main` or a `release/X.Y` branch, on a pull request that changes
 those files, and weekly. A release's own call of the Tests workflow skips it on purpose: the result

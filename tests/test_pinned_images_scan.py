@@ -433,6 +433,61 @@ def test_a_package_and_path_entry_ends_on_its_last_day_like_any_entry():
     assert unused_and_ended.failed and unused_and_ended.expired == [_file_entry()]
 
 
+@pytest.mark.parametrize("locations, said", [
+    ((GOSU,), "at /usr/local/bin/gosu: fails"),
+    ((GOSU, "/usr/local/bin/other"), "at /usr/local/bin/gosu, /usr/local/bin/other: fails"),
+    ((), "at no file the report names: fails"),
+    (("",), "at a file the report names in no readable form: fails"),
+    (("/a\n::error::b\x1b[2J",), "at /a?::error::b?[2J: fails"),
+])
+def test_a_failing_row_names_its_file(tmp_path, capsys, locations, said):
+    """A package such as the Go standard library is in one binary of the image and not in another: the red run says
+    in which, where the reason is and in the table."""
+    decision = pi.decide([_gosu_finding(locations=locations)], [], DAY)
+    assert said in decision.failures[0], decision.failures
+    code, summary = _run(tmp_path, FakeGrype(_gosu_reports(locations=locations)))
+    assert code == 1
+    assert said in capsys.readouterr().err
+    result = summary.split("### Result", 1)[1]
+    assert said in result
+    row = next(line for line in summary.splitlines() if line.startswith("| postgres | CVE-2025-68121 |"))
+    assert "| %s |" % said[3:].split(": fails")[0] in row
+
+
+def test_a_row_names_the_files_of_both_platforms_once():
+    findings = [_gosu_finding(platform="linux/amd64"), _gosu_finding(platform="linux/arm64"),
+                _gosu_finding(platform="linux/arm64", locations=("/usr/bin/gosu",))]
+    row, = pi.decide(findings, [], DAY).rows
+    assert row.files == [GOSU, "/usr/bin/gosu"] and row.platforms == ["linux/amd64", "linux/arm64"]
+
+
+@pytest.mark.parametrize("today, words", [
+    ("2026-12-28", None),                                  # 15 days before
+    ("2026-12-29", "ends in 14 days, on 2027-01-12"),
+    ("2027-01-11", "ends tomorrow, on 2027-01-12"),
+    ("2027-01-12", "ends today, on 2027-01-12"),
+])
+def test_an_entry_that_ends_soon_is_warned_about_and_the_result_stays_the_same(tmp_path, capsys, today, words):
+    reports = _clean_reports({(REDIS, "linux/amd64"): _report(REDIS, "linux/amd64", [_match()])})
+    raw = {"image": "redis", "id": "CVE-2026-1000", "reason": "No build with the fix exists yet; not published.",
+           "added": "2026-12-13", "expires": "2027-01-12"}
+    code, summary = _run(tmp_path, FakeGrype(reports), [raw], today=today)
+    said = capsys.readouterr().err
+    assert code == 0 and "**Passed.**" in summary and "error:" not in said
+    if words is None:
+        assert "Warning" not in summary and "warning" not in said
+    else:
+        line = "allow-list entry redis CVE-2026-1000 " + words
+        assert "- **Warning**: " + line in summary and "warning: " + line in said
+
+
+def test_an_entry_that_matches_nothing_is_warned_about_too_and_an_ended_one_is_an_error_not_a_warning():
+    """Unused or not, an entry fails the check once it has ended, so both get the warning before."""
+    assert pi.decide([], [_entry()], datetime.date(2027, 1, 5)).ending == [_entry()]
+    decision = pi.decide([], [_entry()], datetime.date(2027, 1, 13))
+    assert decision.ending == [] and decision.expired == [_entry()] and decision.failed
+
+
 def test_an_id_entry_still_matches_by_id_wherever_the_finding_is():
     """The narrower kind of entry is unchanged: it names one finding, and covers it in any file."""
     finding = _gosu_finding("Critical", locations=("/usr/local/bin/other",))
@@ -817,7 +872,8 @@ def test_a_package_and_path_entry_does_not_let_another_file_or_an_unlocated_matc
     grype = FakeGrype(_gosu_reports(locations))
     code, summary = _run(tmp_path, grype, [_FILE_ENTRY])
     assert code == 1, summary
-    assert "CVE-2025-68121 (Critical) in stdlib go1.24.6: fails: Critical" in summary
+    where = locations[0] if locations else "no file the report names"
+    assert f"CVE-2025-68121 (Critical) in stdlib go1.24.6 at {where}: fails: Critical" in summary
     assert "- postgres stdlib at /usr/local/bin/gosu: matched nothing" in summary
 
 
@@ -842,7 +898,7 @@ def test_locations_the_check_cannot_read_never_cover_a_finding(tmp_path, artifac
                 match["artifact"]["locations"] = artifact_locations
     code, summary = _run(tmp_path, FakeGrype(reports), [_FILE_ENTRY])
     assert code == 1, summary
-    assert "CVE-2025-68121 (Critical) in stdlib go1.24.6: fails: Critical" in summary
+    assert re.search(r"CVE-2025-68121 \(Critical\) in stdlib go1\.24\.6 at [^:]+: fails: Critical", summary), summary
 
 
 def test_a_package_and_path_entry_beside_an_id_entry_both_apply(tmp_path):
