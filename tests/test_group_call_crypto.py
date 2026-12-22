@@ -125,6 +125,21 @@ out([kept, ada.mesh.early.size, ada.made - made, stands(ada), ada.stopped, vault
     assert got == [1, 0, 0, {"ben": "connected"}, None, True]
 
 
+def test_offers_from_many_who_are_not_on_the_list_are_not_all_kept():
+    got = run("""
+const [ada] = await join('ada');
+for (let i = 0; i < 40; i += 1) {
+    ada.mesh.signal({ call_event: 'signal', actor_id: `stranger ${i}`, device: 'tab',
+        signal: { type: 'offer', gen: 1, key: `key ${i}`, half: 'half', sdp: 'v=0' } });
+}
+const kept = ada.mesh.early.size;
+await vault.quiet();
+const [ben] = await join('ben');
+out([kept, stands(ada), await until(() => vault.complete, 2000), ada.made]);""")
+    # As many as can be on their way at once in a call of six. Somebody on the list is still connected to.
+    assert got == [5, {"ben": "connected"}, True, 1]
+
+
 def test_another_window_of_the_same_person():
     got = run("""
 const [ada, ben, tom] = await join('ada', 'ben', 'tom');
@@ -430,6 +445,33 @@ out([waits, twice, await until(() => vault.complete)]);""")
     assert got == [[{"ada": "waits"}, 0], {"ada": "changed"}, True]
 
 
+def test_a_new_try_has_its_own_time_for_something_right_to_come():
+    got = run("""
+fast(20);
+const [ada] = await join('ada');
+const held = [];
+let holds = true;
+vault.change = (tab, ev) => {
+    if (holds && tab.who === 'ben' && ev.signal && ev.signal.type === 'answer') { held.push(ev); return null; }
+    return ev;
+};
+const [ben] = await join('ben');
+await until(() => held.length === 1);
+const other = structuredClone(held[0]);
+other.signal.half = `${other.signal.half.slice(0, 40)}AAAA${other.signal.half.slice(44)}`;
+await ben.mesh.signal(other);                       // what was changed on the way
+await rest(175);                                    // three and a half seconds
+ben.mesh.tryAgain(ada.id);
+await until(() => held.length === 2);
+await rest(100);                                    // more than five since then, two since the new try
+const waits = stands(ben);
+await ben.mesh.signal(held[1]);
+const done = await until(() => vault.complete, 1000);
+await rest(400);
+out([waits, done, stands(ben)]);""")
+    assert got == [{"ada": "waits"}, True, {"ada": "connected"}]
+
+
 def test_a_side_that_lost_its_connection_answers_anew_and_the_other_starts_over():
     got = run("""
 const [ada, ben] = await join('ada', 'ben');
@@ -615,6 +657,24 @@ ada.mesh.seal.on.opened(ada.to('ben').link, 'audio', 'microphone');
 out([first, over, again, stands(ada)]);""")
     connected, not_heard = {"ben": "connected"}, {"ben": "cannot-hear"}
     assert got == [[not_heard, 1], connected, [2, True, not_heard], connected]
+
+
+def test_new_connections_to_one_person_are_four_seconds_apart():
+    got = run("""
+fast(10);
+const [ada, ben] = await join('ada', 'ben');
+const deaf = () => ada.mesh.seal.on.deaf(ada.to('ben').link, 2);
+const began = performance.now();
+deaf();
+await until(() => ada.made === 2 && vault.complete);
+deaf();
+deaf();
+await until(() => ada.made === 3);
+const apart = performance.now() - began;
+await until(() => vault.complete);
+await rest(600);
+out([apart, ada.made, vault.complete]);""")
+    assert got[0] >= 3900 and got[1:] == [3, True]
 
 
 def test_a_connection_that_never_opens_anything_is_given_up():

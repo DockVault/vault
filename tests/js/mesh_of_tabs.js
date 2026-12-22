@@ -118,13 +118,14 @@ class Link {
         this.seal.given.push(this.secret);
         return this.has;
     }
-    async flow() { if (this.has && !this.over) this.flows = true; }
+    async flow() { if (this.has && !this.over) { this.flows = true; this.goesOn(); } }
     put(kind, track, source) {
         this.wants[kind] = track ? `${track} as ${source}` : null;
-        const it = this.carried.get(kind);
-        if (it) it.transceiver.sender.track = track || null;
-        return Promise.resolve();
+        this.tracks = { ...this.tracks, [kind]: track || null };
+        // On the sender a moment later, as the worker is asked first, and never before both texts stand.
+        return Promise.resolve().then(() => { if (this.flows) this.goesOn(); });
     }
+    goesOn() { this.carried.forEach((it, kind) => { it.transceiver.sender.track = this.tracks[kind]; }); }
     quiet() { this.over = true; }
     close() { this.over = true; this.secret = null; this.seal.links.delete(this); }
 }

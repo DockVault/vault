@@ -181,6 +181,7 @@ await check(ada);
 const before = [note(ada), numbers(ada, 'ben')];
 await ada.sign.hear({ kind: 'round', round: vault.round, from: ben.mesh.tab.name });
 await vault.quiet();
+ada.sign.stands(ada.mesh.each);
 out([before[0][0], JSON.stringify(before) === JSON.stringify([note(ada), numbers(ada, 'ben')])]);""")
     assert got == ["read", True]
 

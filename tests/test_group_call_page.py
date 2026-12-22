@@ -107,10 +107,21 @@ def test_what_is_told_while_the_join_is_on_its_way_is_not_lost():
 const ada = await page(vault, 'ada');
 ada.before = async () => { ada.before = null; await vault.tab('ben'); await rest(60); };
 await ada.joins();
+out([await until(() => vault.complete), ada.call.grid.dataset.count]);""")
+    assert got == [True, "2"]
+
+
+def test_who_leaves_while_the_join_is_on_its_way_is_not_shown():
+    got = run("""
+const [ben, tom] = await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+ada.before = async () => { ada.before = null; vault.leaves(tom); await rest(60); };
+await ada.joins();
+const done = await until(() => vault.complete && ada.call.grid.dataset.count === '2', 3000);
 const reads = vault.log.filter(([what, who]) => what === 'read' && who === 'ada').length;
-out([await until(() => vault.complete), ada.call.grid.dataset.count, reads]);""")
+out([done, ada.tile('tom') === null, reads]);""")
     # The change itself was kept: the list did not have to be read again.
-    assert got == [True, "2", 0]
+    assert got == [True, True, 0]
 
 
 def test_candidates_go_after_the_message_that_has_the_number_of_their_connection():
