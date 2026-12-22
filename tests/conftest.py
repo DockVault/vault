@@ -2200,6 +2200,9 @@ PERSONAL_SKIPS = {
     "tests/test_ui_signup.py": ACCOUNT_SWITCHES_PINNED,
     "tests/test_ui_sftp_held_off.py": NO_SFTP,
     "tests/test_ui_ssh_key_provenance.py": NO_SSH_KEYS,
+    "tests/test_ui_person_card_places.py::test_a_temporary_credentials_maker_is_the_rows": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_whats_new.py::test_a_temporary_credential_gets_neither_entry_nor_dot_nor_card":
+        NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_whats_new.py::test_your_account_opens_on_the_tab_a_highlight_is_about"
     "[chromium-your-ssh-keys-SFTP]": NO_SSH_KEYS,
     "tests/test_ui_skin_switch.py::test_console_nav_sections_still_work": SECTIONS_AT_TWO_ADDRESSES,
@@ -2353,12 +2356,15 @@ ADMINISTRATION_PAGES = {
         "Users, credential requests",
     "tests/test_ui_person_card_places.py::test_an_administrators_pages": "Users, Groups and Activity",
     "tests/test_ui_person_card_places.py::test_the_online_list_of_activity": "Activity",
+    "tests/test_ui_person_card_places.py::test_changes_waiting_for_approval_name_two_people": "Users",
+    "tests/test_ui_person_card_places.py::test_what_an_administrator_changes_is_on_the_next_card": "Users",
     "tests/test_ui_person_details.py::test_an_administrator_writes_them_and_finds_by_the_name": "Users",
     "tests/test_ui_profile_photo.py::test_the_switch_on_accounts_and_access_hides_every_photo_and_shows_them_again":
         "Settings, Accounts and access, and Users",
     "tests/test_ui_profile_photo.py::test_an_administrator_removes_a_photo_on_the_users_page": "Users",
     "tests/test_ui_profile_photo.py::test_an_administrator_who_removes_their_own_there_sees_it_gone_from_the_menu":
         "Users",
+    "tests/test_ui_second_factor_departments.py": "Settings, Security",
     "tests/test_ui_settings_levels.py": "Settings",
     "tests/test_ui_settings_load_before_save.py": "Settings",
     "tests/test_ui_settings_mfa.py": "Settings, Second factor",
@@ -2456,6 +2462,14 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_sso_admin_requests.py": "Users",
     "tests/test_ui_users_sign_in_pause.py": "Users",
     "tests/test_ui_widths.py::test_every_settings_page_fits_the_screen": "Settings",
+    "tests/test_ui_whats_new.py::test_show_me_goes_to_every_place_and_back[chromium-v1-light-desktop-administrators]":
+        "Settings",
+    "tests/test_ui_whats_new.py::test_show_me_goes_to_every_place_and_back[chromium-v1-dark-390-administrators]":
+        "Settings",
+    "tests/test_ui_whats_new.py::test_show_me_goes_to_every_place_and_back[chromium-v2-dark-desktop-administrators]":
+        "Settings",
+    "tests/test_ui_whats_new.py::test_show_me_goes_to_every_place_and_back[chromium-v2-light-375-administrators]":
+        "Settings",
 }
 
 

@@ -357,9 +357,12 @@ def test_a_message_that_comes_as_the_pointer_rests_leaves_no_card_in_the_corner(
         page.locator(f'.chat-item[data-conversation-id="{group["conversation"]["id"]}"]').click()
         name = page.locator(".chat-sender", has_text=b["_username"]).last
         expect(name).to_have_attribute("data-card-ready", "1", timeout=15000)
+        # The chat is drawn once more when what its opening asks for has come; the name is marked and measured after.
+        page.wait_for_load_state("networkidle")
         page.wait_for_timeout(1000)
-        name.evaluate("(n) => { n.dataset.old = '1'; }")
-        box = name.bounding_box()
+        box = name.evaluate("""(n) => { n.dataset.old = '1'; const r = n.getBoundingClientRect();
+            return { x: r.x, y: r.y, width: r.width }; }""")
+        assert box["width"] > 0, box
         page.mouse.move(600, 60)
         page.mouse.move(box["x"] + 6, box["y"] + 6, steps=3)
         page.wait_for_timeout(100)

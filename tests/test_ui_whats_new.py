@@ -14,7 +14,7 @@ from playwright.sync_api import Page, expect
 
 from _account_change_helpers import psql
 from _settings_ui import settings_put_back
-from conftest import ApiClient, unique
+from conftest import ApiClient, personal, unique
 from test_api_receiver_upload import receivers_enabled  # noqa: F401
 from test_ui_accessibility import _findings, _said
 from test_ui_widths import OVERFLOW_JS
@@ -35,6 +35,16 @@ TITLE = f"{WINDOW} .wt-words > .wt-copy .wt-title"
 SHOW_ME = f"{WINDOW} .wt-words > .wt-copy .wn-show-me"
 RING, WORDS = ".wn-show-ring", ".wn-show-box"
 
+# What a highlight may need that a personal deployment has: what it does not have, nobody is told of there
+# (app/core/whats_new.py). test_a_personal_deployment_tells_what_these_tests_think asks the vault itself.
+ON_A_PERSONAL_ONE = {"photos", "chats", "push", "administration-on-demand"}
+
+
+def _theirs(version, administrators: bool):
+    """The highlights of ``version`` that a person, or an administrator, is told of on this deployment."""
+    return [h for h in version["highlights"] if (administrators or h["for"] == "everyone")
+            and not (personal() and set(h.get("needs", ())) - ON_A_PERSONAL_ONE)]
+
 
 @pytest.fixture
 def person(admin):
@@ -42,10 +52,12 @@ def person(admin):
     p = admin.create_user(role="user")
     client = ApiClient()
     client.login(p["_username"], p["_password"])
-    vault = client.create_vault(name=unique("Plans"))
+    # On a personal deployment a person's first vault is their main one, which stands in no group.
+    vaults = [client.create_vault(name=unique(name)) for name in (["Home"] if personal() else []) + ["Plans"]]
     p.update(client=client)
     yield p
-    client.delete_vault(vault["id"])
+    for vault in reversed(vaults):
+        client.delete_vault(vault["id"])
     admin.delete_user(p["id"])
 
 
@@ -59,6 +71,9 @@ def newcomer(admin):
 
 @pytest.fixture
 def upload_links_off(admin):
+    if personal():                              # they are off there, and nobody can turn them on
+        yield
+        return
     before = admin.get("/settings").json()["public_receivers_enabled"]
     admin.put("/settings", json={"public_receivers_enabled": False}).raise_for_status()
     yield
@@ -100,10 +115,9 @@ def _sign_in(page: Page, person, skin="v2", theme="light", size=None, motion="re
 
 def _told_all(page: Page, administrators: bool):
     """The page is told of every version of the file, as on the newest one after an update from before them all."""
-    items = {v["version"]: [h["id"] for h in v["highlights"] if administrators or h["for"] == "everyone"]
-             for v in VERSIONS}
+    items = {v["version"]: [h["id"] for h in _theirs(v, administrators)] for v in VERSIONS}
     block = {"version": NEWEST, "since": "0.39.0", "items": items, "off": [], "new": list(items), "dot": True,
-             "card": {"words": [h["short"] for h in VERSIONS[0]["highlights"][:3]], "more": True}}
+             "card": {"words": [h["short"] for h in _theirs(VERSIONS[0], administrators)[:3]], "more": True}}
 
     def answer(route):
         if route.request.method != "GET":
@@ -291,7 +305,7 @@ def test_a_finger_drawn_sideways_moves_between_the_highlights(page: Page, person
     _told_all(page, False)
     _sign_in(page, person, size=PHONE)
     _open_from_the_card(page)
-    titles = [h["title"] for h in VERSIONS[0]["highlights"] if h["for"] == "everyone"]
+    titles = [h["title"] for h in _theirs(VERSIONS[0], False)]
     swipe = """(by) => { const n = document.querySelector('#whats-new-window .modal-body');
         const at = (x) => [new Touch({ identifier: 1, target: n, clientX: x, clientY: 300 })];
         const send = (type, touches, changedTouches) => n.dispatchEvent(
@@ -375,13 +389,13 @@ def _pointed(page: Page, where: str):
 @EVERYWHERE
 def test_show_me_goes_to_every_place_and_back(page: Page, person, an_administrator, skin, theme, size,
                                               administrators):
-    """For everything that names a place, except what the person of the test does not have."""
+    """For everything that names a place, except what this deployment does not have."""
     _told_all(page, administrators)
     _sign_in(page, an_administrator if administrators else person, skin, theme, size)
     page.wait_for_load_state("networkidle")
     been = set()
     for version in VERSIONS:
-        for h in version["highlights"]:
+        for h in _theirs(version, administrators):
             if not h.get("target") or (h["for"] == "administrators") is not administrators:
                 continue
             where = f"{version['version']} {h['id']} -> {h['target']}"
@@ -404,9 +418,16 @@ def test_show_me_goes_to_every_place_and_back(page: Page, person, an_administrat
             page.keyboard.press("Escape")
             expect(page.locator(WINDOW)).to_have_count(0)
             expect(page.locator(".profile-menu.active")).to_have_count(0)
-    named = {h["target"] for v in VERSIONS for h in v["highlights"]
+    named = {h["target"] for v in VERSIONS for h in _theirs(v, administrators)
              if h.get("target") and (h["for"] == "administrators") is administrators}
-    assert been == named
+    assert been == named and been
+
+
+@pytest.mark.skipif(not personal(), reason="what an ordinary deployment tells follows its settings")
+def test_a_personal_deployment_tells_what_these_tests_think(person):
+    told = _updated(person)["items"]
+    assert told == {v["version"]: [h["id"] for h in _theirs(v, False)] for v in VERSIONS if v["version"] in told}
+    assert "0.40.0" in told
 
 
 @pytest.mark.usefixtures("upload_links_off")
@@ -415,7 +436,11 @@ def test_no_show_me_where_the_place_is_not_there(page: Page, newcomer):
     _told_all(page, False)
     _sign_in(page, newcomer)
     page.wait_for_load_state("networkidle")
+    told = {h["id"] for h in _theirs(VERSIONS[0], False)}
+    assert {"vault-groups", "session-cookie"} <= told
     for h in ("vault-groups", "links-terminal", "session-cookie"):
+        if h not in told:
+            continue
         page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [NEWEST, h])
         expect(page.locator(TITLE)).to_be_visible()
         expect(page.locator(SHOW_ME)).to_have_count(0)
@@ -453,7 +478,10 @@ def test_what_is_pointed_at_can_be_used_and_a_dialog_comes_first(page: Page, per
 def test_your_account_opens_on_the_tab_a_highlight_is_about(page: Page, person, target, tab):
     """The pointer is on the menu's item; pressed, it opens the window on that tab. Gone back without pressing it, the
     next opening is an ordinary one."""
-    version, h = next((v["version"], h) for v in VERSIONS for h in v["highlights"] if h.get("target") == target)
+    version, h = next(((v["version"], h) for v in VERSIONS for h in _theirs(v, False) if h.get("target") == target),
+                      (None, None))
+    if h is None:
+        pytest.skip("a personal deployment has nothing for that tab to tell of")
     _told_all(page, False)
     _sign_in(page, person)
     page.wait_for_load_state("networkidle")
