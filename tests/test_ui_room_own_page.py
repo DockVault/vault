@@ -1,6 +1,7 @@
 """UI: a secure room's page is one room's (static/js/rooms.js).
 
-  * what is pressed on it goes to the room it shows, also while another room is on its way; closing and erasing name it.
+  * what is pressed on it goes to the room it shows, also while another room is on its way; closing and erasing name it;
+  * a face keeps its width beside a long name.
 """
 import re
 from urllib.parse import urlparse
@@ -9,7 +10,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from test_ui_room_changes import LINE, _add, _open, _ours
-from test_ui_rooms import (_ok, _pair, _signed_in_and_listening, _write, errors, people)  # noqa: F401 -- two are fixtures
+from test_ui_rooms import (_channel, _channel_bar_button, _ok, _pair, _signed_in_and_listening, _write, errors, people)  # noqa: F401 -- two are fixtures
 
 pytestmark = pytest.mark.ui
 
@@ -132,3 +133,27 @@ def test_what_is_pressed_goes_to_the_room_on_the_page_while_another_is_on_its_wa
         assert (its_own["name"], its_own["state"]) == (("Yarrow phase two", "active") if act == "rename"
                                                        else ("Yarrow deal", "closed"))
     assert _ours(errors) == []
+
+
+def test_a_long_name_leaves_the_face_its_width(page: Page, people, errors):  # noqa: F811
+    """In the list to pick people from: a name longer than the dialog wraps, and starts where the others do. Mutation:
+    the rule for the face taken out (rooms.css): caught."""
+    ada, bob_u, room = _admin_of(people, "Shoveler deal")
+    _long, long_u = people("a" * 36)
+    _short, short_u = people("cy")
+    for user in (long_u, short_u):
+        _add(ada, room, user)
+    _channel(ada, room["id"], "Plans", [bob_u["id"]])
+    page.set_viewport_size({"width": 375, "height": 740})
+    _signed_in_and_listening(page, bob_u)
+    page.evaluate("() => navigateToSection('rooms')")
+    page.locator(".rooms-card", has_text="Shoveler deal").click()
+    page.locator(".rooms-channel-item", has_text="Plans").click()
+    expect(page.locator(".rooms-channel-title")).to_have_text("Plans")
+    _channel_bar_button(page, "Add people").click()
+    pick = page.locator(".modal.active .rooms-pick-row")
+    expect(pick).to_have_count(2)
+    wide = [row.locator(".rooms-face").bounding_box()["width"] for row in pick.all()]
+    starts = [row.locator(".rooms-face + span").bounding_box()["x"] for row in pick.all()]
+    assert wide[0] == wide[1] and starts[0] == starts[1], (wide, starts)
+    assert errors == []

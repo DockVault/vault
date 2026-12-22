@@ -134,7 +134,8 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 .rooms-pick-list li { margin: 2px 0; }
 .rooms-pick { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; margin: 12px 0; }
 .rooms-pick-row { display: flex; align-items: center; gap: 8px; }
-.rooms-pick-row > input { flex: none; }
+/* A long name takes no width of the face's. */
+.rooms-pick-row > input, .rooms-pick-row > .rooms-face { flex: none; }
 .rooms-pick-row > span { min-width: 0; overflow-wrap: anywhere; }      /* a long address is read whole */
 /* The choice, the face and the name, and the address under the name. */
 .rooms-pick-row:has(> .rooms-pick-address) { display: grid; grid-template-columns: auto auto minmax(0, 1fr); row-gap: 0; }
