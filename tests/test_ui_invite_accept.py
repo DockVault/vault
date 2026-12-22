@@ -7,6 +7,8 @@ success, route to the login screen (the invitee is NOT auto-signed-in).
 import pytest
 from playwright.sync_api import Page, expect
 
+from _page_session import STAND_IN_MARKER
+
 pytestmark = pytest.mark.ui
 
 ACCOUNT_KEYS = ("invite_enabled", "invite_ttl_hours", "email_requirement",
@@ -41,9 +43,9 @@ def test_accept_page_does_not_flash_the_app_even_with_a_stale_token(page: Page, 
     uname = "uiflash" + str(abs(hash(page)) % 100000)
     token = _mint(admin, uname)
     try:
-        # plant a stale session token, then open the invite link
+        # store a session that has ended, then open the invite link
         page.goto("/")
-        page.evaluate("() => localStorage.setItem('authToken', 'stale-garbage-token')")
+        page.evaluate("(marker) => localStorage.setItem('authToken', marker)", STAND_IN_MARKER)
         page.goto(f"/?invite={token}")
         # only the invite screen shows; the app shell and login never do
         expect(page.locator("#invite-screen")).to_be_visible(timeout=10000)

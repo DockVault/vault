@@ -5,10 +5,9 @@ with the server's own sentence for a refusal of the account. When another tab of
 sign-in first, the token this tab sent is spent: it takes the renewed one and carries on, with no error.
 """
 import pytest
-import requests
 from playwright.sync_api import Page, expect
 
-from conftest import BASE_URL
+from _sign_out_helpers import tab_session
 from _ui_hand_over import expect_reason, mark_old, tour_check_answered, wait_replaced
 
 pytestmark = pytest.mark.ui
@@ -89,8 +88,9 @@ def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
     with tour_check_answered(other):
         other.goto("/")
         expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    old = page.evaluate("() => authToken")
-    assert other.evaluate("() => authToken") == old
+    spent = tab_session(page)
+    old = spent.marker
+    assert other.evaluate("() => authToken") == old and spent.answer() == 200
     # The second tab does not hear of the first tab's renewal in time (as when both are clicked at once).
     other.evaluate("() => { if (typeof _signOutChannel !== 'undefined' && _signOutChannel) _signOutChannel.close(); }")
     # The first tab stays signed in: the old token is spent from then on.
@@ -99,7 +99,7 @@ def test_a_renewal_beaten_by_another_tab_takes_its_token(page: Page, person):
     expect(page.locator("#session-expiry-modal.active")).to_be_hidden(timeout=10000)
     page.wait_for_function("t => authToken && authToken !== t", arg=old, timeout=10000)
     new = page.evaluate("() => authToken")
-    assert requests.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {old}"}, timeout=15).status_code == 401
+    assert spent.answer() == 401
     # The second tab, still on the old token, asks too: refused, it takes the renewed token and carries on.
     assert other.evaluate("() => authToken") == old
     _warn(other)

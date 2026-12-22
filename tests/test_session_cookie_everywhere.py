@@ -6,6 +6,8 @@
 - The dependency that refuses a foreign token before a turn for a password hash admits the cookie.
 - Web push reads the session's end from the token the request was admitted with, the cookie's too.
 - No script of the page sends its session as a Bearer token, says X-Requested-With, or keeps anything but the marker.
+- No browser test stores or sends a session as the web app did before the cookie: such a test sees the sign-in screen,
+  or a refusal that would come whatever the page does.
 """
 import re
 from pathlib import Path
@@ -181,3 +183,36 @@ def test_what_the_page_keeps_in_storage_is_the_marker_never_a_token():
     # No script puts the session, or its marker, in an address.
     for name, text in scripts.items():
         assert not re.search(r"[?&](token|access_token|session)=\$\{(authToken|token)\}", text), name
+
+
+# --- the browser tests --------------------------------------------------------------------------------------------
+
+STORES_A_SESSION = re.compile(r"""setItem\(\s*\\?['"]authToken\\?['"]\s*,\s*\\?['"]([^'"\\]*)""")
+BEARER_IN_A_PAGE = re.compile(r"""Bearer \\?['"]\s*\+|Bearer \$\{""")
+
+
+def _outdated(text):
+    """What a browser test does with the page's session as before the cookie: a stored value that is not a marker
+    (tests/_page_session.py has one), and an Authorization header built from the page's session by a script in it."""
+    stored = [value for value in STORES_A_SESSION.findall(text)
+              if not value.startswith((sc.MARKER_PREFIX, "{STAND_IN_MARKER}"))]
+    return stored + BEARER_IN_A_PAGE.findall(text)
+
+
+def test_no_browser_test_stores_or_sends_the_session_as_before_the_cookie():
+    found = {path.name: path.read_text(encoding="utf-8")
+             for pattern in ("test_ui_*.py", "_*.py") for path in sorted((ROOT / "tests").glob(pattern))}
+    assert len(found) > 100
+    outdated = {name: _outdated(text) for name, text in found.items() if _outdated(text)}
+    assert outdated == {}, "store the marker of tests/_page_session.py, and send it with the page's authHeaders()"
+    # The search sees each way such a test was written.
+    for text, seen in (("localStorage.setItem('authToken', 'a.b.c');", 1), ("setItem('authToken','x.y.z')", 1),
+                       ("{ Authorization: 'Bearer ' + t }", 1), ("`Bearer ${authToken}`", 1),
+                       ("localStorage.setItem('authToken', 'session.e30.s');", 0),
+                       ("(m) => localStorage.setItem('authToken', m)", 0), ("headers: authHeaders(t)", 0)):
+        assert len(_outdated(text)) == seen, text
+
+
+def test_the_stand_in_session_is_one_the_page_keeps():
+    from _page_session import STAND_IN_MARKER
+    assert STAND_IN_MARKER.startswith(sc.MARKER_PREFIX) and STAND_IN_MARKER.count(".") == 2

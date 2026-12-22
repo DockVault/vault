@@ -33,6 +33,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
+from _page_session import STAND_IN_MARKER
+
 pytestmark = pytest.mark.ui
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -147,7 +149,7 @@ def _open(browser, skin, stand, hold=False):
     # The page only: the sandboxed frames it opens (a file shown in a frame) have no storage of their own.
     context.add_init_script(
         "if (window.top === window) {"
-        "localStorage.setItem('authToken', 'a.b.c');"
+        f"localStorage.setItem('authToken', '{STAND_IN_MARKER}');"
         f"localStorage.setItem('currentUser', {json.dumps(json.dumps(USER))});"
         f"localStorage.setItem('ui', {json.dumps(skin)});"
         + ("window.ctHold = new Promise((resolve) => { window.ctRelease = resolve; });" if hold else "") + "}")

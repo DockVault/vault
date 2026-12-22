@@ -22,6 +22,7 @@ import pytest
 from playwright.sync_api import Browser, Page, expect
 
 from _activity_ui import open_activity, rows
+from _page_session import STAND_IN_MARKER
 
 pytestmark = pytest.mark.ui
 
@@ -191,7 +192,7 @@ def opened(browser: Browser):
         made.append(context)
         context.route("**/*", vault.handle)
         context.route_web_socket(re.compile(r".*"), lambda ws: None)     # an open socket that says nothing
-        context.add_init_script("try { localStorage.setItem('authToken', 'stand-in');"
+        context.add_init_script(f"try {{ localStorage.setItem('authToken', '{STAND_IN_MARKER}');"
                                 f" localStorage.setItem('currentUser', {json.dumps(json.dumps(ADMIN))}); }}"
                                 " catch (e) {}")
         context.add_init_script(COUNTING)

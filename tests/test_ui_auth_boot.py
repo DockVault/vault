@@ -9,6 +9,8 @@ briefly showed the app before bouncing to login).
 import pytest
 from playwright.sync_api import Page, expect
 
+from _page_session import STAND_IN_MARKER
+
 pytestmark = pytest.mark.ui
 
 # Records whether #dashboard-screen EVER gained the `active` class during the load.
@@ -73,9 +75,9 @@ def test_expired_token_never_reveals_dashboard(page: Page, fresh_user):
     """An expired cached token routes straight to login and NEVER flashes the app."""
     _login(page, fresh_user["_username"], fresh_user["_password"])
 
-    # Corrupt the token (keep currentUser cached) to simulate expiry, and make the
+    # Store a session that has run out (keep currentUser cached), and make the
     # server's verification deterministic with a 401.
-    page.evaluate("localStorage.setItem('authToken','expired.invalid.token')")
+    page.evaluate("(marker) => localStorage.setItem('authToken', marker)", STAND_IN_MARKER)
     page.route(
         "**/users/me",
         lambda route: route.fulfill(

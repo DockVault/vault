@@ -61,7 +61,7 @@ def _wait_server_prefs(page: Page, timeout: int = 8000, **expected):
     page.wait_for_function(
         """async (exp) => {
             const t = localStorage.getItem('authToken'); if (!t) return false;
-            const r = await fetch('/users/me/preferences', { headers: { Authorization: 'Bearer ' + t } });
+            const r = await fetch('/users/me/preferences', { headers: authHeaders(t) });
             if (!r.ok) return false;
             const p = await r.json();
             return Object.keys(exp).every(k => p[k] === exp[k]);
