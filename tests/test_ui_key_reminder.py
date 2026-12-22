@@ -295,6 +295,7 @@ def test_never_for_someone_from_outside_or_a_temporary_credential(browser, page:
 
 
 def test_the_line_waits_for_a_dialog_and_lets_a_notice_go_first(page: Page, person, allowed):
+    """And for a group call on the whole window: tests/test_ui_group_calls.py."""
     _look(page)
     account = person()
     allowed(False)
@@ -321,6 +322,26 @@ def test_the_line_waits_for_a_dialog_and_lets_a_notice_go_first(page: Page, pers
     expect(page.locator(LINE)).to_be_hidden()
     page.get_by_role("button", name="I've read it").click()
     expect(page.locator(LINE)).to_be_visible()
+
+
+@SKINS
+def test_the_side_menu_ends_with_the_window_under_the_line(page: Page, person, skin):
+    """Mutation: the side menu's height without the line's, or the page's: its foot is below the window, or a short
+    page scrolls by the line's height, caught. Another: the height follows a step behind, as the menu's width does
+    when it is collapsed: a moment after "Not now" it still ends above the window's edge, caught."""
+    page.set_viewport_size({"width": 1366, "height": 768})
+    _look(page, skin)
+    _enter(page, person())
+    _told(page)
+    page.evaluate("() => navigateToSection('vaults')")                       # a short page in both looks
+    expect(page.locator("#vaults-list .vault-card")).to_have_count(1)
+    ends = """() => ({ menu: Math.round(document.querySelector('.sidebar').getBoundingClientRect().bottom),
+        page: document.documentElement.scrollHeight, line: document.getElementById('key-line').offsetHeight })"""
+    with_line = page.evaluate(ends)
+    assert with_line["line"] > 0 and (with_line["menu"], with_line["page"]) == (768, 768), with_line
+    page.get_by_role("button", name="Not now").click()
+    _told(page, line=False)
+    assert page.evaluate(ends) == {"menu": 768, "page": 768, "line": 0}
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])

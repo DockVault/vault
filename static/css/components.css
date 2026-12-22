@@ -1209,7 +1209,8 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
     border-right: 1px solid var(--border-color);
     display: flex;
     flex-direction: column;
-    transition: all var(--transition-base);
+    /* Its height changes at once: a step behind the page's, it would give a short page a scrollbar for a moment. */
+    transition: all var(--transition-base), height 0s;
     position: relative;
     z-index: 100;
 }

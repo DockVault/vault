@@ -186,7 +186,7 @@ code { background: color-mix(in srgb, var(--brand-secondary) 12%, var(--surface-
 .app-layout {
     display: flex; align-items: flex-start;
     height: auto;
-    min-height: calc(100vh - var(--navbar-height));
+    min-height: calc(100vh - var(--navbar-height) - var(--key-line-height, 0px));
     overflow: visible;
 }
 .sidebar {
@@ -197,7 +197,7 @@ code { background: color-mix(in srgb, var(--brand-secondary) 12%, var(--surface-
     border-right: 1px solid color-mix(in srgb, var(--surface-3) 70%, transparent);
     background: color-mix(in srgb, var(--surface-0) 35%, transparent);
     position: sticky; top: var(--navbar-height);
-    height: calc(100vh - var(--navbar-height));
+    height: calc(100vh - var(--navbar-height) - var(--key-line-height, 0px));   /* the line under the bar, or none */
     overflow-y: auto;
     z-index: 20;
 }
