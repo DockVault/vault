@@ -22,8 +22,8 @@ from app.api import whats_new_router as routes
 from app.api.user_management_api import get_current_user
 from app.core import (account_limits, admin_power, chat, data_requirements, deployment_profile, group_calls,
                       profile_photo_settings, push_settings, rooms, settings_store, sftp_versions, surfaces, whats_new)
-from app.core import models as m
-from test_host_accounts import _person, _rows, api, world  # noqa: F401 -- the fixture is used below
+from app.core import endpoint_permissions, models as m
+from test_host_accounts import _insert, _person, _rows, _vault, api, world  # noqa: F401 -- the fixture is used below
 
 pytestmark = pytest.mark.unit
 
@@ -107,6 +107,19 @@ def _told(v, who, temporary=False):
 def _say(v, who, temporary=False, **what):
     return _call(v, who, lambda u, db: routes.keep_whats_new(routes.WhatsNewSeen(**what), current_user=u, db=db),
                  temporary)
+
+
+def _tag(v, kind, name="All", **rules):
+    """A tag of links that everybody may use, unless ``rules`` say otherwise."""
+    with v.w.factory() as db:
+        tag = kind(name=name, **{"auto_enroll_new_users": True, **rules})
+        db.add(tag)
+        db.commit()
+        return tag.id
+
+
+def _state(v, who, name, blob=None):
+    return _call(v, who, lambda u, db: whats_new.feature_state(name, db, u, blob or {}))
 
 
 def _refused(status, call, *args, **how):
@@ -217,6 +230,7 @@ def test_dismissing_puts_the_card_away_for_that_version_and_the_dot_stays_until_
 
 def test_the_card_names_three_things_and_says_when_there_are_more(vault):
     _settings(vault, public_file_links_enabled=True)
+    _tag(vault, m.NoteLinkTag, allowed_targets=["file"])
     _run(vault, "0.41.0")
     ada = _somebody(vault)
     assert _told(vault, ada)["card"] == {"words": ["the plain", "the photo", "the terminal"], "more": True}
@@ -337,10 +351,8 @@ NO = "no"
     ("rooms", [(rooms, "refusal", lambda u: NO), ("room", {"ENABLED": False})], {}, OFF),
     ("rooms", [(rooms, "refusal", lambda u: NO), ("room", {"ENABLED": True})], {}, ABSENT),
     ("links", [], {"public_receivers_enabled": False, "public_file_links_enabled": False}, OFF),
-    ("links", [], {"public_receivers_enabled": True, "public_file_links_enabled": False}, ON),
-    ("links", [], {"public_receivers_enabled": False, "public_file_links_enabled": True}, ON),
+    ("links", [], {"public_receivers_enabled": True, "public_file_links_enabled": True}, ABSENT),    # and no tag
     ("links", [], {"public_receivers_enabled": True, "link_terminal_enabled": False}, OFF),
-    ("links", [(account_limits, "entitled", lambda *a, **k: False)], {"public_receivers_enabled": True}, ABSENT),
     ("sftp", [(sftp_versions, "deployment_runs_sftp", lambda: True)], {}, ON),
     ("sftp", [(sftp_versions, "deployment_runs_sftp", lambda: False)], {}, OFF),
     ("sftp", [(sftp_versions, "deployment_runs_sftp", lambda: True), (deployment_profile, "sftp_closed", lambda: True)],
@@ -415,6 +427,70 @@ def test_a_vault_that_does_not_know_its_version_has_no_whats_new(vault):
 
 
 # --------------------------------------------------------------------------- what is kept
+@pytest.mark.parametrize("offered", ["public_receivers_enabled", "public_file_links_enabled"])
+def test_links_are_told_of_to_whoever_may_make_one(vault, offered):
+    """As the page's own button has it: the kind is on, the account includes public links, and a tag lets them."""
+    ada, bob = _somebody(vault), _somebody(vault, "bob")
+    uploads = offered == "public_receivers_enabled"
+    kind, more = (m.ReceiverTag, {}) if uploads else (m.NoteLinkTag, {"allowed_targets": ["note", "folder"]})
+    blob = {name: name == offered for name in ("public_receivers_enabled", "public_file_links_enabled")}
+
+    def both():
+        return [_state(vault, who, "links", blob) for who in (ada, bob)]
+    # A tag of the other kind, one that is off, and one that makes none a terminal can use.
+    _tag(vault, m.NoteLinkTag if uploads else m.ReceiverTag, "other")
+    _tag(vault, kind, "off", is_active=False, **more)
+    _tag(vault, kind, "sealed", **({"kind_floor": "confidential"} if uploads else {"allowed_targets": ["note"]}))
+    assert both() == [ABSENT, ABSENT]
+    group = _insert(vault.w, "groups", name="Sales")
+    _insert(vault.w, "user_groups", user_id=ada, group_id=group)
+    _tag(vault, kind, "sales", auto_enroll_new_users=False, allowed_department_ids=[str(group)], **more)
+    assert both() == [ON, ABSENT]
+    _tag(vault, kind, "all but ada", blocked_user_ids=[str(ada)], **more)
+    assert both() == [ON, ON]
+    vault.set(account_limits, "entitled", lambda db, user, *a, **k: user.id != ada)
+    assert both() == [ABSENT, ON]
+
+
+def test_ssh_keys_are_told_of_to_whoever_has_sftp(vault):
+    vault.set(sftp_versions, "deployment_runs_sftp", lambda: True)
+    ada = _somebody(vault)
+    for on, state in ((True, ON), (False, ABSENT)):
+        with vault.w.factory() as db:
+            db.get(m.User, ada).sftp_enabled = on
+            db.commit()
+        assert _state(vault, ada, "sftp") == state
+    vault.set(sftp_versions, "deployment_runs_sftp", lambda: False)
+    assert _state(vault, ada, "sftp") == OFF, "an administrator is told that the vault runs none, whatever theirs is"
+
+
+def test_vault_groups_are_told_of_to_whoever_has_or_may_have_another_vault_than_the_main_one(vault):
+    ada = _somebody(vault)
+    may = {"make": None, "most": None, "counted": False}
+    vault.set(endpoint_permissions, "endpoint_permission_denial",
+              lambda db, user, name, kwargs=None: may["make"] if name == "VAULT_CREATE" else "asked of another")
+    vault.set(account_limits, "main_vault_counted", lambda: may["counted"])
+
+    def state(**now):
+        may.update({"make": None, "most": None, "counted": False}, **now)
+        with vault.w.factory() as db:
+            db.get(m.User, ada).vault_limit = may["most"]
+            db.commit()
+        return _state(vault, ada, "vault-groups")
+    assert [state(), state(most=1), state(most=2, counted=True)] == [ON, ON, ON]
+    assert [state(make=NO), state(most=0), state(most=1, counted=True)] == [ABSENT, ABSENT, ABSENT]
+    # Their main vault stands in no group, and a link's own vault is not on the page of vaults.
+    main = _vault(vault.w, ada, "Main")
+    _insert(vault.w, "default_vaults", user_id=ada, vault_id=main)
+    drop = _vault(vault.w, ada, "Drop")
+    _insert(vault.w, "receivers", owner_id=ada, vault_id=drop, kind="standard", token_hash="0" * 64, token_len=10)
+    bob = _somebody(vault, "bob")
+    theirs = _vault(vault.w, bob, "Bob's")
+    assert [state(make=NO), state(most=1, counted=True)] == [ABSENT, ABSENT]
+    _insert(vault.w, "vault_members", user_id=ada, vault_id=theirs, read_permission=True)
+    assert [state(make=NO), state(most=1, counted=True)] == [ON, ON], "one that somebody shares with them will do"
+
+
 
 def test_only_a_version_this_vault_knows_is_kept_and_none_later_than_its_own(vault):
     ada = _somebody(vault)

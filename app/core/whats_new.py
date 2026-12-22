@@ -164,19 +164,69 @@ def _push(db, user, blob):
 
 
 def _links(db, user, blob):
-    """Upload links or file links, answering a terminal, for somebody who may make them."""
+    """Upload links or file links, answering a terminal, for somebody who may make one: their account includes public
+    links, and a tag of that kind lets them (as GET /receiver-policy and GET /public-link-policy answer)."""
     from app.core import account_limits, note_link_policy, receiver_policy
-    offered = (receiver_policy.public_receivers_enabled(blob) or note_link_policy.public_file_links_enabled(blob))
-    if not (offered and note_link_policy.link_terminal_enabled(blob)):
+    from app.core.models import NoteLinkTag, ReceiverTag
+    uploads, files = receiver_policy.public_receivers_enabled(blob), note_link_policy.public_file_links_enabled(blob)
+    if not ((uploads or files) and note_link_policy.link_terminal_enabled(blob)):
         return OFF
-    return ON if account_limits.entitled(db, user, account_limits.PUBLIC_LINKS, blob=blob) else ABSENT
+    if not account_limits.entitled(db, user, account_limits.PUBLIC_LINKS, blob=blob):
+        return ABSENT
+    if uploads and _may_use_one(db, user, ReceiverTag, lambda tag: (tag.kind_floor or "standard") == "standard"):
+        return ON
+    return ON if files and _may_use_one(db, user, NoteLinkTag, lambda tag: any(
+        note_link_policy.tag_allows_target(tag, kind) for kind in ("file", "folder"))) else ABSENT
+
+
+def _may_use_one(db, user, kind, fits: Callable) -> bool:
+    """Whether a tag of ``kind`` that ``fits`` lets ``user`` make a link with it."""
+    from app.core import sharing_policy
+    from app.core.models import user_groups
+    tags = [tag for tag in db.query(kind).filter(kind.is_active.is_(True)).all() if fits(tag)]
+    if not tags:
+        return False
+    theirs = [str(row[0]) for row in db.query(user_groups.c.group_id).filter(user_groups.c.user_id == user.id)]
+    rules = ("is_active", "blocked_user_ids", "allowed_user_ids", "allowed_department_ids", "auto_enroll_new_users")
+    return any(sharing_policy.user_can_create_with_tag({rule: getattr(tag, rule) for rule in rules}, user.id, theirs)
+               for tag in tags)
+
+
+def _vault_groups(db, user, blob):
+    """Groups of one's own vaults, for somebody who has, or may have, a vault besides their main one: the main vault
+    stands in no group. On a personal deployment the main vault is most people's only one."""
+    from app.core import account_limits
+    from app.core.endpoint_permissions import endpoint_permission_denial
+    most = account_limits.effective_limits(db, user, blob=blob).vaults
+    besides = most is None or most > (1 if account_limits.main_vault_counted() else 0)
+    if besides and endpoint_permission_denial(db, user, "VAULT_CREATE") is None:
+        return ON
+    return ON if _has_another_vault(db, user) else ABSENT
+
+
+def _has_another_vault(db, user) -> bool:
+    """Whether the Vaults page lists a vault for ``user`` beside their main one (an upload link's is not on it)."""
+    from app.core import default_vault
+    from app.core.models import Receiver
+    from app.core.authorization import PermissionService
+    from app.services.vault_service import VaultService
+    listed = {vault.id for vault in VaultService(db, PermissionService(db)).list_vaults(user)}
+    main = default_vault.find(db, user.id)
+    listed -= {main.vault_id} if main else set()
+    return bool(listed) and bool(
+        listed - {row[0] for row in db.query(Receiver.vault_id).filter(Receiver.vault_id.in_(listed))})
 
 
 def _sftp(db, user, blob):
     from app.core import deployment_profile, sftp_versions
-    return ABSENT if deployment_profile.sftp_closed() else _on(sftp_versions.deployment_runs_sftp())
+    if deployment_profile.sftp_closed():
+        return ABSENT
+    if not sftp_versions.deployment_runs_sftp():
+        return OFF
+    return ON if user.sftp_enabled else ABSENT
 
 
+    """SFTP, for somebody whose own is on: with it off their keys open nothing."""
 def _on_demand(db, user, blob):
     from app.core import surfaces
     return _on(surfaces.deployment_mode() == surfaces.ON_DEMAND)
@@ -185,7 +235,8 @@ def _on_demand(db, user, blob):
 # Every name a highlight's ``needs`` may hold.
 FEATURES: dict[str, Callable] = {
     "photos": _photos, "directory": _directory, "chats": _chats, "calls": _calls, "group-calls": _group_calls,
-    "rooms": _rooms, "push": _push, "links": _links, "sftp": _sftp, "administration-on-demand": _on_demand,
+    "rooms": _rooms, "push": _push, "links": _links, "vault-groups": _vault_groups, "sftp": _sftp,
+    "administration-on-demand": _on_demand,
 }
 
 

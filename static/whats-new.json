@@ -19,7 +19,7 @@
           "id": "person-card",
           "short": "a card for each person",
           "title": "See who somebody is",
-          "text": "Rest the pointer on a person's name, or press it, for a card with their photo, their full name and what else they let you see. You write your own full name in Your account.",
+          "text": "Rest the pointer on a person's name, or press it, for a card with what they and this vault let you see, such as a photo and a full name. You write your own full name in Your account.",
           "picture": "person",
           "for": "everyone",
           "needs": ["directory"],
@@ -32,6 +32,7 @@
           "text": "Press the three dots on a vault's card and choose a group, or name a new one. Other people do not see your groups. Deleting a group leaves its vaults where they are.",
           "picture": "groups",
           "for": "everyone",
+          "needs": ["vault-groups"],
           "target": "vault-groups"
         },
         {

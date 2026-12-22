@@ -85,6 +85,26 @@ def test_no_highlight_is_named_twice():
     assert len(names) == len(set(names))
 
 
+# Who each highlight is for and what this vault must have for it to be told: read beside the texts, so that nobody is
+# told of what they cannot find. A new highlight gets its line here.
+EVERYONE, ADMINISTRATORS = whats_new.EVERYONE, whats_new.ADMINISTRATORS
+MEANT = {
+    "profile-photo": (EVERYONE, ["photos"]), "person-card": (EVERYONE, ["directory"]),
+    "vault-groups": (EVERYONE, ["vault-groups"]), "shows-by-itself": (EVERYONE, []),
+    "call-comes-back": (EVERYONE, ["calls"]), "links-terminal": (EVERYONE, ["links"]), "ssh-keys": (EVERYONE, ["sftp"]),
+    "session-cookie": (EVERYONE, []), "people-see": (ADMINISTRATORS, ["directory"]),
+    "step-up-groups": (ADMINISTRATORS, []), "tell-people": (ADMINISTRATORS, []),
+    "chats": (EVERYONE, ["chats"]), "rooms": (EVERYONE, ["rooms"]), "calls": (EVERYONE, ["calls"]),
+    "group-calls": (EVERYONE, ["group-calls"]), "device-notices": (EVERYONE, ["push"]),
+    "integrity": (EVERYONE, []), "web-file-list": (EVERYONE, []), "own-device": (EVERYONE, []),
+    "temporary-administrators": (ADMINISTRATORS, ["administration-on-demand"]), "leak-detection": (ADMINISTRATORS, []),
+}
+
+
+def test_each_highlight_is_told_to_the_people_it_is_about():
+    assert {h["id"]: (h["for"], h.get("needs", [])) for _version, h in HIGHLIGHTS} == MEANT
+
+
 @pytest.mark.parametrize("version, h", HIGHLIGHTS, ids=IDS)
 def test_a_highlight_is_short_plain_and_whole(version, h):
     assert set(h) <= {"id", "short", "title", "text", "picture", "for", "needs", "target", "tag", "by_itself"}
