@@ -50,6 +50,8 @@
         peopleLimited: false,    // the lookup's limits left people out of the last search
         float: null,             // {id, minimized}
         floatView: null,
+        drafts: new Map(),       // what is half written in a conversation no longer shown (keepDraft)
+        checking: new Set(),     // the conversations whose message's files are being checked (sendInChannel)
         online: new Set(),       // the people one talks with who are online now (chat_presence)
         presenceTimer: null,
         wanted: null,            // a conversation a copied link asked for, opened with the page
@@ -219,6 +221,7 @@
         });
         S.byId = new Map(S.conversations.map((c) => [c.id, c]));
         S.channels.forEach((c, id) => S.byId.set(id, c));
+        S.drafts.forEach((_d, id) => { if (!S.byId.has(id)) S.drafts.delete(id); });
         updateBadge();
         emit('list');
         if (window.Push && typeof window.Push.listed === 'function') window.Push.listed(S.conversations);
@@ -391,6 +394,7 @@
 
     function forget(id) {
         const key = String(id);
+        S.drafts.delete(key);
         S.threads.delete(key);
         S.channels.delete(key);
         S.conversations = S.conversations.filter((c) => c.id !== key);
@@ -399,6 +403,72 @@
         if (S.float && S.float.id === key) closeFloat();
         emit('list');
         emit('gone', key);
+    }
+
+    // ------------------------------------------------------------------ a message half written
+
+    // What was being written in a conversation (its text, the files chosen, what it answers) is kept when another one
+    // is shown, and put back with it. In this page's memory only (S.drafts), without the vault passwords typed for its
+    // files; gone once it is sent, with the conversation, and at sign-out: a new map then, by which an answer that
+    // comes later knows that it has nobody to go to.
+    function keepDraft(view) {
+        if (!view.id || view.editing || !conv(view.id)) return;       // an edit: what it replaced was kept then
+        const text = view.input.value;
+        if (!text.trim() && !view.files.length && !view.replyTo) return;
+        S.drafts.set(view.id, { text, files: view.files, replyTo: view.replyTo });
+    }
+
+    function takeDraft(view) {
+        const kept = (view.id && S.drafts.get(view.id)) || { text: '', files: [], replyTo: null };
+        S.drafts.delete(view.id);
+        view.input.value = kept.text;
+        view.files = kept.files;
+        view.replyTo = kept.replyTo;
+    }
+
+    // Where a conversation's message is being written now, for files that took a while to be ready: the view they were
+    // chosen in, another one that shows it by now, or what is kept of it. Null once it is not this person's.
+    function writing(id, view) {
+        if (!conv(id)) return null;
+        const at = [view, ...S.views].find((v) => S.views.has(v) && v.id === id && !v.editing);
+        if (at) return at;
+        if (!S.drafts.has(id)) S.drafts.set(id, { text: '', files: [], replyTo: null });
+        return S.drafts.get(id);
+    }
+
+    // Drawn again where it is shown, after its files changed.
+    function redrawFiles(id) {
+        S.views.forEach((v) => { if (v.id === id) v.renderChips(); });
+    }
+
+    // What is taken out of the message being written, wherever it is: ``files``, and with ``sent`` the text and the
+    // answer they were sent with. What was added since the press stays.
+    function takeOut(id, files, sent) {
+        const left = (text) => {
+            const now = text.trim();
+            return sent && now.startsWith(sent.text) ? now.slice(sent.text.length).trimStart() : text;
+        };
+        const of = (m) => m && (sent || m.files.some((f) => files.includes(f)));
+        const kept = S.drafts.get(id);
+        if (of(kept)) kept.text = left(kept.text);
+        const views = [...S.views].filter((v) => v.id === id && !v.editing && of(v));
+        views.forEach((v) => { v.input.value = left(v.input.value); });
+        [kept, ...views].filter(of).forEach((m) => {
+            m.files = m.files.filter((f) => !files.includes(f));
+            if (sent && m.replyTo === sent.replyTo) m.replyTo = null;
+        });
+        views.forEach((v) => { v.renderBanner(); v.renderChips(); v.autosize(); });
+    }
+
+    // A message that was refused once its conversation is no longer in front of the person (nor on a page they are just
+    // leaving: inert, static/js/rooms.js): said where they are now, with its files and the conversation's name.
+    function refusedElsewhere(id, files, why) {
+        const c = conv(id);
+        const shown = (v) => v.id === id && v.root.getClientRects().length && !v.root.closest('[inert]');
+        if (!c || [...S.views].some(shown)) return;
+        const what = (files || []).map((f) => `"${f.name}"`).join(', ') || 'Your message';
+        showToast(`${what} not sent to "${c.title || (c.channel === 'general' ? 'General' : 'Conversation')}": ${why}`,
+            'error');
     }
 
     // Read, as it is in front of the person (visibleIn).
@@ -540,6 +610,7 @@
 
     async function send(id, text, extra) {
         const e = extra || {};
+        const { drafts } = S;
         const clientId = newClientId();
         const local = {
             _local: true, id: null, client_id: clientId, seq: 0, conversation_id: id, kind: 'text',
@@ -576,12 +647,14 @@
             local._passwordRefused = passwordRefused(err);
             local._prepare = e.prepare || null;
             emit('messages', id);
+            if (S.drafts === drafts) refusedElsewhere(id, e.files, local._error);
             return false;
         }
     }
 
     async function retry(id, local) {
         if (!local || !local._body) return;
+        const { drafts } = S;
         if (local._passwordRefused && !(await askPasswordsAgain(local._body))) return;
         local._passwordRefused = false;
         local._state = 'sending';
@@ -598,6 +671,7 @@
             local._error = (err && err.message) || 'Not sent';
             local._passwordRefused = passwordRefused(err);
             emit('messages', id);
+            if (S.drafts === drafts) refusedElsewhere(id, local.files, local._error);
         }
     }
 
@@ -824,6 +898,7 @@
         }
 
         destroy() {
+            keepDraft(this);
             S.views.delete(this);
             if (window.GroupCalls) window.GroupCalls.detach(this.groupBar);
             if (this.composerSize) this.composerSize.disconnect();
@@ -1001,6 +1076,8 @@
         // the vault are. Shown as chips while they go up.
         async uploadFiles(list) {
             if (inChannel(this)) { await addComputerFiles(this, list); return; }
+            const conversation = this.id;       // they go into its message, wherever the person is by then
+            const { drafts } = S;
             const most = setting('max_files_per_message', 10);
             const room = most - this.files.length;
             if (room <= 0) { showToast(`A message carries at most ${most} files.`, 'info'); return; }
@@ -1031,30 +1108,29 @@
                 const root = await api(`/vaults/${encodeURIComponent(main.vault_id)}/files`);
                 taken = new Set(((root && root.items) || []).map((i) => i.name));
             } catch (_) { /* the server refuses a clash anyway */ }
-            const conversation = this.id;
+            const message = S.drafts === drafts ? writing(conversation, this) : null;
+            if (!message) return;
             const entries = [];
             for (const f of take) {
                 const name = typeof uniqueUploadName === 'function' ? uniqueUploadName(f.name, taken) : f.name;
                 taken.add(name);
                 const chip = { name, size: f.size, mime: f.type || '', uploading: true };
-                this.files.push(chip);
-                const settle = () => { if (this.id === conversation) { this.renderChips(); this.updateSend(); } };
+                message.files.push(chip);
+                const settle = () => redrawFiles(conversation);
                 entries.push({ file: f, name, watch: {
                     done: (up) => {
-                        if (!up || !up.id) { this.files = this.files.filter((x) => x !== chip); settle(); return; }
+                        if (!up || !up.id) { takeOut(conversation, [chip]); return; }
                         Object.assign(chip, { vault_id: main.vault_id, file_id: up.id, name: up.name || name,
                             size: up.size || f.size, mime: up.mime_type || f.type || '', uploading: false });
                         settle();
                     },
                     failed: (why) => {
-                        this.files = this.files.filter((x) => x !== chip);
+                        takeOut(conversation, [chip]);
                         showToast(`${name}: ${why || 'could not be uploaded'}`, 'error');
-                        settle();
                     },
                 } });
             }
-            this.renderChips();
-            this.updateSend();
+            redrawFiles(conversation);
             uploadManager.enqueueNamed(entries, { vaultId: main.vault_id, folderId: null });
         }
 
@@ -1081,12 +1157,11 @@
         }
 
         show(id) {
+            keepDraft(this);
             this.id = id ? String(id) : null;
-            this.replyTo = null;
             this.editing = null;
-            this.files = [];
             this.passwords = {};
-            this.input.value = '';
+            takeDraft(this);
             this.nodes.clear();
             this.list.replaceChildren();
             this.renderBanner();
@@ -1640,6 +1715,7 @@
         }
 
         startEdit(m) {
+            keepDraft(this);                    // put back when the edit is over (cancelMode)
             this.replyTo = null;
             this.editing = m;
             this.updatePlaceholder();
@@ -1658,7 +1734,7 @@
             this.replyTo = null;
             this.editing = null;
             this.updatePlaceholder();
-            if (wasEditing) this.input.value = '';
+            if (wasEditing) { takeDraft(this); this.renderChips(); }
             this.renderBanner();
             this.autosize();
             this.updateSend();
@@ -1704,8 +1780,9 @@
         async pickFiles() {
             if (!window.ChatPicker) return;
             const most = setting('max_files_per_message', 10);
+            const conversation = this.id;
             const out = await window.ChatPicker.open({ max: most, already: this.files, passwords: this.passwords });
-            if (!out) return;
+            if (!out || this.id !== conversation) return;
             this.files = out.files;
             this.passwords = Object.assign({}, this.passwords, out.passwords);
             this.renderChips();
@@ -1720,7 +1797,8 @@
                 const m = this.editing;
                 if (text === m.text) { this.cancelMode(); return; }
                 this.sendBtn.disabled = true;
-                if (await editMessage(this.id, m, text)) { this.input.value = ''; this.cancelMode(); }
+                // Not when the person has gone on meanwhile: what is in the box is another message then.
+                if (await editMessage(this.id, m, text) && this.editing === m) this.cancelMode();
                 this.updateSend();
                 return;
             }
@@ -2330,15 +2408,19 @@
         setTimeout(() => { view.addedLine.textContent = said; }, 30);
     }
 
+    // Sent wherever the person goes while its files are checked: the message is the one of the press, to the channel it
+    // was written in. Until it is sent it stays in that channel's box, and so it does when it is refused.
     async function sendInChannel(view, text) {
         const id = view.id;
         const c = conv(id);
+        const { drafts, checking } = S;
+        const { replyTo } = view;
         const chips = view.files.slice();
         const ups = chips.filter((f) => f.local);
-        if (view.checking) return;          // Enter again while the check runs sends nothing twice
+        if (checking.has(id)) return;       // Enter again while the check runs sends nothing twice
         chips.forEach((f) => { delete f.why; });
         view.sendBtn.disabled = true;
-        view.checking = true;
+        checking.add(id);
         try {
             const names = await uploadNames(view, ups);
             await api(`/chat/conversations/${encodeURIComponent(id)}/files/check`, {
@@ -2354,27 +2436,24 @@
         } catch (e) {
             const why = (e && e.message) || 'These files cannot be sent here.';
             chips.forEach((f) => { f.why = why; });
-            if (view.id === id) {
-                view.renderChips();
-                view.addedLine.textContent = '';
-                setTimeout(() => { view.addedLine.textContent = why; }, 30);
+            if (S.drafts !== drafts) return;                            // signed out meanwhile
+            redrawFiles(id);
+            const shown = S.channelView;
+            if (shown && shown.id === id) {
+                shown.addedLine.textContent = '';
+                setTimeout(() => { shown.addedLine.textContent = why; }, 30);
             }
+            refusedElsewhere(id, chips, why);
             return;
         } finally {
-            view.checking = false;
-            if (view.id === id) view.updateSend();
+            checking.delete(id);
+            S.views.forEach((v) => { if (v.id === id) v.updateSend(); });
         }
-        if (view.id !== id) return;
-        const extra = { replyTo: view.replyTo, files: chips,
-            prepare: ups.length ? (local, body) => uploadIntoChannel(c.room_id, id, chips, local, body) : null };
-        view.input.value = '';
-        view.replyTo = null;
-        view.files = view.files.filter((f) => !chips.includes(f));      // one added while the check ran stays
-        view.renderBanner();
-        view.renderChips();
-        view.autosize();
-        view.stuckToBottom = true;
-        await send(id, text, extra);
+        if (S.drafts !== drafts || !conv(id)) return;                   // nobody's to send any more
+        takeOut(id, chips, { text, replyTo });
+        S.views.forEach((v) => { if (v.id === id) v.stuckToBottom = true; });
+        await send(id, text, { replyTo, files: chips,
+            prepare: ups.length ? (local, body) => uploadIntoChannel(c.room_id, id, chips, local, body) : null });
     }
 
     // Before a channel's message is posted: its files from this computer into the channel's vault's top folder,
@@ -3702,6 +3781,8 @@
         S.answered = false;
         S.away = false;
         S.byId = new Map();
+        S.drafts = new Map();
+        S.checking = new Set();
         S.threads = new Map();
         S.typing.forEach((m) => m.forEach((t) => clearTimeout(t)));
         S.typing = new Map();
@@ -3791,6 +3872,11 @@
         return view;
     }
 
+    // The Rooms page's word that a channel is not this person's any more (static/js/rooms.js): nothing of it is kept.
+    function lost(id) {
+        if (S.channels.has(String(id))) forget(id);
+    }
+
     function unmountChannel() {
         if (!S.channelView) return;
         S.channelView.show(null);
@@ -3799,17 +3885,19 @@
         forgetChannelPanel();
     }
 
-    // Whether a message would be lost with this page: one being written or changed, files chosen for it, or one the
-    // vault has not answered for. Only whether: nothing of it is kept once the session has ended (app.js logout).
+    // Whether a message would be lost with this page: one being written or changed, files chosen for it, both also where
+    // they wait in another conversation (S.drafts), or one the vault has not answered for. Only whether: nothing of it
+    // is kept once the session has ended (app.js logout).
     function unsent() {
         const written = (v) => !!(v.id && v.input) && (v.files.length > 0
             || v.input.value.trim() !== (v.editing ? String(v.editing.text || '').trim() : ''));
         return Array.from(S.views).some(written)
+            || Array.from(S.drafts.values()).some((d) => d.text.trim() || d.files.length)
             || Array.from(S.threads.values()).some((t) => t.messages.some((m) => m._local));
     }
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel, visibleIn,
-        unsent, _state: S };
+        unsent, lost, _state: S };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

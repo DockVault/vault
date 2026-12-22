@@ -167,6 +167,13 @@ view.editing = null;
 view.files = [{ name: 'a.pdf' }];
 r.file_chosen = Chat.unsent();
 view.files = [];
+S.drafts.set(C2, { text: ' ', files: [], replyTo: null });
+r.nothing_kept_elsewhere = Chat.unsent();
+S.drafts.set(C2, { text: 'half a sen', files: [], replyTo: null });
+r.written_elsewhere = Chat.unsent();
+S.drafts.set(C2, { text: '', files: [{ name: 'a.pdf' }], replyTo: null });
+r.file_chosen_elsewhere = Chat.unsent();
+S.drafts.delete(C2);
 S.threads.set(C1, { messages: [text(6)], loaded: true });
 r.all_sent = Chat.unsent();
 S.threads.get(C1).messages.push({ _local: true, client_id: 'x', _state: 'failed' });
@@ -175,5 +182,6 @@ Chat.reset();
 r.signed_out = Chat.unsent();
 out(r);
 """)
-    assert {k for k, v in out.items() if v} == {"written", "edit_emptied", "file_chosen", "not_with_the_vault"}, out
+    assert {k for k, v in out.items() if v} == {"written", "edit_emptied", "file_chosen", "written_elsewhere",
+                                                "file_chosen_elsewhere", "not_with_the_vault"}, out
     assert all(isinstance(v, bool) for v in out.values()), "whether, and nothing of what"

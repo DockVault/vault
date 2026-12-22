@@ -350,6 +350,7 @@ def test_a_message_refused_for_a_vaults_password_asks_for_it_before_it_is_sent_a
     const asked = []; let typed = null;
     globalThis.showPrompt = async (m) => { asked.push(m); return typed; };
     globalThis.emit = () => {}; globalThis.mergeMessages = () => {}; globalThis.refreshListSoon = () => {};
+    globalThis.S = { drafts: new Map() }; globalThis.refusedElsewhere = () => {};
     const sent = [];
     globalThis.api = async (path, how) => {
         const pw = JSON.parse(how.body).vault_passwords[VAULT];
