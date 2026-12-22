@@ -31,8 +31,13 @@ A temporary credential's username, which the routes that read, turn off and dele
 (``/temp-creds/{temp_username}/password`` and its siblings), is masked too: a line names no account by its username
 (docs/data-inventory.md, Logs), and this one is what the holder types at sign-in. The audit log names the credential
 an action was on. So is the name of the group of permissions taken from an account
-(``/permissions/users/{user_id}/revoke/{group_name}``), which the audit log says too. Every other route carries ids,
-names out of a list in the code, or names the server made (tests/test_secret_routes_masked.py walks them).
+(``/permissions/users/{user_id}/revoke/{group_name}``), which the audit log says too.
+
+Under ``/compliance/`` every id is masked: the case's, and those of the vaults, the files and the chats read in it. A
+case may concern the very administrator who reads the log, to whom the pages say nothing of it
+(app/core/cases.py: hidden_from), and beside the lines of a vault's own routes the ids would tell which vault it is
+about, and who reads it. The audit log records these steps, for those who may read them. Every other route carries
+ids, names out of a list in the code, or names the server made (tests/test_secret_routes_masked.py walks them).
 
 Kept as a small stdlib-only module (no app/DB imports) so the redaction is unit-testable offline and
 reused by the in-app log sink, the uvicorn access-log filter and the log-pull reader. Add any new
@@ -75,6 +80,15 @@ _TEMP_CREDENTIAL_MASKED = r"\1<redacted>\2"
 _PERMISSION_GROUP = "(/permissions/users/%s/revoke/)%s"
 _PERMISSION_GROUP_MASKED = r"\1<redacted>"
 
+# An address of compliance access: only the words of its route are written, none of them with a digit in it, so an id
+# of any kind is masked wherever it stands, that of a route added later too.
+_COMPLIANCE = "/compliance/"
+_ROUTE_WORD_RE = re.compile(r"[a-z-]*")
+
+
+def _compliance_masked(found) -> str:
+    return "/".join(part if _ROUTE_WORD_RE.fullmatch(part) else "<redacted>" for part in found.group(0).split("/"))
+
 
 def _anchored(prefix, follow):
     tail = "(" + re.escape(follow) + ")" if follow else "()"
@@ -94,12 +108,14 @@ LOG_PATH_SECRET_SUBS = [(_anchored(p, f), r"\1<redacted>\2") for p, f in SECRET_
 LOG_PATH_SECRET_SUBS.append((re.compile("^" + _PHOTO_ADDRESS), _PHOTO_MASKED))
 LOG_PATH_SECRET_SUBS.append((re.compile("^" + _TEMP_CREDENTIAL % "[^/]+"), _TEMP_CREDENTIAL_MASKED))
 LOG_PATH_SECRET_SUBS.append((re.compile("^" + _PERMISSION_GROUP % ("[^/]+", "[^/]+")), _PERMISSION_GROUP_MASKED))
+LOG_PATH_SECRET_SUBS.append((re.compile("(?s)^" + _COMPLIANCE + ".*"), _compliance_masked))
 
 # The same routes found anywhere inside a formatted log line ("GET /p/<token> HTTP/1.1", "-> ...").
 _TEXT_SECRET_SUBS = [(_anywhere(p, f), r"\1<redacted>\2") for p, f in SECRET_PATH_ROUTES]
 _TEXT_SECRET_SUBS.append((re.compile(_PHOTO_ADDRESS), _PHOTO_MASKED))
 _TEXT_SECRET_SUBS.append((re.compile(_TEMP_CREDENTIAL % _SEGMENT), _TEMP_CREDENTIAL_MASKED))
 _TEXT_SECRET_SUBS.append((re.compile(_PERMISSION_GROUP % (_SEGMENT, _SEGMENT)), _PERMISSION_GROUP_MASKED))
+_TEXT_SECRET_SUBS.append((re.compile(_COMPLIANCE + r"[^\s?#\"]*"), _compliance_masked))
 
 # Secrets that ride the QUERY: the /?invite=<token> and /?reset=<token> landing links (the token rides
 # the query on the initial page load, before the client strips it from the address bar), and any

@@ -65,7 +65,7 @@ def test_an_activity_search_in_the_query_reaches_no_line_but_its_names(admin):
 def test_what_a_compliance_request_carries_in_its_query_reaches_no_line_but_its_names(admin):
     """Compliance's routes take a person, a vault, a folder or a case in the query: whose vaults the vault picker
     lists, a case's vault and folder, the case the Activity page reads. None of those values reaches a line,
-    whatever the answer (here each names something that is not there)."""
+    whatever the answer (here each names something that is not there), and neither does a case's id in the path."""
     marker = uuid.uuid4().hex[:10]
     owner = f"owner.{marker}@example.com"
     case_id, vault_id, folder_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
@@ -77,7 +77,7 @@ def test_what_a_compliance_request_carries_in_its_query_reaches_no_line_but_its_
     assert 400 <= r.status_code < 500, (r.status_code, r.text[:200])
     r = admin.get("/activity/events", params={"case": case_ref, "user": owner})
     assert r.status_code < 500, (r.status_code, r.text[:200])
-    lines = ("GET /compliance/vault-picker?owner ", f"GET /compliance/cases/{case_id}/tree?vault_id&folder_id ",
+    lines = ("GET /compliance/vault-picker?owner ", "GET /compliance/cases/<redacted>/tree?vault_id&folder_id ",
              "GET /activity/events?case&user ")
     for _ in range(20):                       # the lines are written as the responses go out
         output, sink = _output_since(since), _sink()
@@ -86,6 +86,6 @@ def test_what_a_compliance_request_carries_in_its_query_reaches_no_line_but_its_
         time.sleep(0.5)
     for line in lines:
         assert line in output or line in sink, f"the access line {line!r} was not found"
-    for value in (marker, owner, vault_id, folder_id, case_ref):
+    for value in (marker, owner, case_id, vault_id, folder_id, case_ref):
         assert value not in output, f"{value!r} reached the server's output"
         assert value not in sink, f"{value!r} reached the log-access copy"

@@ -3,7 +3,8 @@
 A route whose path holds a secret must be in the masked list (app/core/log_redaction.py SECRET_PATH_ROUTES): the
 access log, the in-app log sink and the log pull then never hold it, and the answer's Referrer-Policy keeps it out
 of every Referer. The username a temporary credential's routes carry is no secret but a name, and no line holds it
-either, nor the name of a group of permissions. A path parameter is taken to hold a secret when it is named token,
+either, nor the name of a group of permissions, nor an id in an address of compliance access. A path parameter is
+taken to hold a secret when it is named token,
 code, secret, claim, key or version (a profile photo's, which opens the photo), or ends in one of those words
 after an underscore (reset_token, claim_code); a name ending in _id is an identifier. The few named so that hold
 no secret are listed in NOT_SECRET with the reason. This walks the routes the app really serves, so a new route
@@ -193,6 +194,56 @@ def test_no_line_holds_the_name_of_a_group_of_permissions():
     for line in lines:
         assert group not in line and masked in line, line
     for other in ("/permissions/grant", f"/permissions/users/{who}"):
+        assert redact_access_path(other) == other
+
+
+COMPLIANCE_IDS = ("6f1c2f0e-8a53-4f0e-9a51-0c1d2e3f4a5b", "C-2026-0301", "6F1C2F0E8A534F0E9A510C1D2E3F4A5B")
+
+
+def _compliance_routes():
+    return sorted({path for path in _served_paths(api.app.routes) if path.startswith("/compliance/")})
+
+
+def test_there_are_compliance_routes_with_ids_to_check():
+    paths = _compliance_routes()
+    assert "/compliance/cases/{case_id}/files/{file_id}/content" in paths and "/compliance/me" in paths
+    assert len(paths) >= 30 and sum("{" in p for p in paths) >= 25
+
+
+@pytest.mark.parametrize("path", _compliance_routes())
+def test_no_line_holds_an_id_of_compliance_access(path):
+    """Which case, vault, file or chat was read is for the audit log: whoever reads the container's log may be the
+    administrator the case is about. The words of the route stay. Mutations: the masking taken out of the lines
+    written, or of the lines read back; only the case's id masked: caught."""
+    import logging
+
+    from app.core.log_redaction import AccessLogRedactFilter, access_target
+    masked = re.sub(r"\{[^}]+\}", "<redacted>", path)
+    assert redact_access_path(masked) == redact_secret_urls_in_text(masked) == masked, "a masked one stays as it is"
+    for given in COMPLIANCE_IDS:
+        sample = re.sub(r"\{[^}]+\}", given, path)
+        assert access_target(sample) == redact_log_path(sample) == masked
+        assert access_target(sample + "/") == masked + "/", "with a slash at its end, which the server answers too"
+        lines = [redact_secret_urls_in_text(f'"GET {sample} HTTP/1.1" 200 OK'),
+                 redact_secret_urls_in_text(f"GET {sample} -> 200 (3 ms)"),
+                 redact_secret_urls_in_text(f'"GET https://vault.example{sample}?after HTTP/1.1" 200 OK')]
+        for sent in (sample, sample.replace("/compliance/", "/%63ompliance%2F"), sample + "?a=b"):
+            record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                                       ("10.0.0.9:5", "GET", sent, "1.1", 200), None)
+            assert AccessLogRedactFilter().filter(record) is True
+            lines.append(record.getMessage())
+        for line in lines:
+            assert given not in line and masked in line, line
+
+
+def test_an_address_of_compliance_access_that_is_no_route_is_masked_too():
+    """A route added later, and what somebody sends that no route answers."""
+    who = COMPLIANCE_IDS[0]
+    assert redact_log_path(f"/compliance/reports/{who}/of/{who}") == "/compliance/reports/<redacted>/of/<redacted>"
+    assert redact_log_path(f"/compliance/cases/a b\n{who}") == "/compliance/cases/<redacted>"
+    assert redact_secret_urls_in_text(
+        f"/compliance/cases/it's/{who} failed") == "/compliance/cases/<redacted>/<redacted> failed"
+    for other in (f"/me/compliance-access/vaults/{who}/unlock", f"/users/{who}/auditor", "/compliance"):
         assert redact_access_path(other) == other
 
 

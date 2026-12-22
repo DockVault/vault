@@ -360,8 +360,9 @@ credentials no part of the vault opens, with no personal data (see
   with any link, invitation or reset token in it redacted, the query's parameter names but never their
   values, status; a WebSocket handshake's line the same way; **new in 0.41.0:** the address of a profile
   photo without whose it is and without its version, that of an action on a temporary credential, such as
-  deactivating it, without the credential's username, and that of taking a group of permissions from an account
-  without the group's name) and the application's own lines
+  deactivating it, without the credential's username, that of taking a group of permissions from an account
+  without the group's name, and the addresses of compliance access without the ids of the case, the vault, the file
+  or the chat) and the application's own lines
   (startup, counts from the cleanups, warnings). Those lines name an account by its id and a session by
   the start of its stored token's hash; apart from an error's text (below), they carry no username,
   email address, display name, provider's identifier for the person, name typed at sign-in, file name
