@@ -103,13 +103,21 @@ def test_the_request_limit_still_stops_one_that_repeats_for_ever(admin, member):
     """A repeat counts nothing at the vault's limit; the limit on an account's requests counts it like any other."""
     client, path, key = member
     limits = {"rate_limit_api_default": 20, "rate_limit_api_poll": 20}
-    answer = admin.put("/settings", json=limits)
-    assert answer.status_code == 200, answer.text
+    before = admin.get("/settings").json()
+    restore = {name: before.get(name, 0) for name in limits}
+    # The low limit holds for the save that takes it away too. An administrator of its own has made no other request
+    # in this minute; the suite's has made many, and would be refused.
+    person = admin.create_user(role="admin")
+    editor = ApiClient()
+    editor.login(person["_username"], person["_password"])
     try:
+        answer = editor.put("/settings", json=limits)
+        assert answer.status_code == 200, answer.text
         seen = [client.session.get(client._url(path), headers={"X-Vault-Password": "the old one"}, timeout=30)
                 for _ in range(45)]
     finally:
-        put_back_or_stop(admin, {k: 0 for k in limits}, "The request limits' custom values")
+        put_back_or_stop(editor, restore, "The API rate-limit policy")
+        admin.delete_user(person["id"])
     codes = [r.status_code for r in seen]
     assert codes[0] == 401 and codes[-1] == 429, codes
     assert "vault access attempts" not in seen[-1].text, "stopped by the vault's limit, not by the requests'"
@@ -121,7 +129,7 @@ def test_a_vault_given_to_a_device_or_a_temporary_credential_counts_the_same_way
     """Both ask for the vault's password again, and count in the same place as opening the vault."""
     skip_if_container_absent(_redis("ping"), REDIS)
     vault = admin.create_vault(name=unique("repeat"), password=PASSWORD)["id"]
-    key = f"rate_limit:vault:{vault}:{admin.get('/auth/me').json()['id']}"
+    key = f"rate_limit:vault:{vault}:{admin.user['id']}"
 
     def clean():
         _redis("del", key, f"{key}:refused")
