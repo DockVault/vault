@@ -140,7 +140,8 @@ def test_the_lockout_key_hashes_the_token_and_paths_are_log_redacted():
     assert 'return f"notelink:wrong:{token_hash}"' in src
     redeem = src[src.index("async def redeem_note_link("):]
     redeem = redeem[:redeem.index("\n@app.")]
-    assert redeem.count("_notelink_attempts") == 4 and "_presented_hash = _notelink_token_hash(token)" in redeem
+    # Four calls with a key; the other two uses are the limit and the refusal that names the wait.
+    assert redeem.count("_notelink_attempts") == 6 and "_presented_hash = _notelink_token_hash(token)" in redeem
     for call in ("_refuse_a_locked_link(_notelink_attempts, ", "_notelink_attempts.record_wrong(",
                  "_notelink_attempts.forget_own("):
         assert redeem.count(call) == redeem.count(call + "_presented_hash, ") > 0, call

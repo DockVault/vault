@@ -95,6 +95,15 @@ MAIN_MODULE_READS = {
                                     ["scope.get('headers')", "scope.get('scheme')"], set()),
     "_route_for_a_log": ("the route the request matched, read from its scope for a log line: the route's own "
                          "pattern, and nothing the caller sent", ["getattr(request, 'scope', None)"], set()),
+    "download_from_a_terminal": ("whether a browser asks (its Origin is a reason to refuse and is never given out) and "
+                                 "the password typed, read by app/core/link_terminal.py",
+                                 ["link_terminal.refuse_a_browser(request.headers)",
+                                  "link_terminal.password_given(request.headers)"], set()),
+    "upload_from_a_terminal": ("the same, and the form's type and length and whether its sender waits to send",
+                               ["link_terminal.refuse_a_browser(request.headers)",
+                                "link_terminal.FormFile(request.headers, request.stream())",
+                                "link_terminal.password_given(request.headers)",
+                                "link_terminal.waits_to_send(request.headers)"], set()),
 }
 
 
