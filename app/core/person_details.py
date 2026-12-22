@@ -6,7 +6,7 @@
   value which provider that was: a provider fills a field that was never set and renews its own value at each sign-in.
   It never replaces or refills one a person or an administrator set or removed here, nor one another provider gave, so
   somebody with two providers does not change names from one sign-in to the next. The value of a provider that was
-  deleted stays, and the next provider may take it over.
+  deleted stays, and the next provider takes it over, with a value of its own or by giving the same one.
 - Who reads them: the person and the administrators, and anyone else only through app/core/person_card.py, which decides
   what one person may see of another.
 - A full name is shown as it was written, on one line: at most MAX_NAME characters, at least one letter, and none that
@@ -163,6 +163,7 @@ def _change(db, user_id, values: dict, source: str, provider_id=None, *, wait: b
     values = _news(row, values, source, provider_id)
     if not values:
         return []
+    changed = [field for field, value in values.items() if value != getattr(row, field, None)]
     if row is None:
         row = Row(user_id=user_id)
         db.add(row)
@@ -172,19 +173,20 @@ def _change(db, user_id, values: dict, source: str, provider_id=None, *, wait: b
         setattr(row, field + "_provider_id", provider_id)
     row.updated_at = datetime.utcnow()
     db.flush()
-    return list(values)
+    return changed
 
 
 def _news(row, values: dict, source: str, provider_id=None) -> dict:
     """The fields of ``values`` that change what ``row`` (the account's, or None) holds, of those ``source`` may write:
     the person and an administrator every one, the provider ``provider_id`` one that was never set, its own, and one of
-    a provider that is gone."""
-    def may(field: str) -> bool:
-        given_by = getattr(row, field + "_from", None)
-        if source != PROVIDER or given_by is None:
-            return True
-        return given_by == PROVIDER and getattr(row, field + "_provider_id") in (None, provider_id)
-    return {field: value for field, value in values.items() if value != getattr(row, field, None) and may(field)}
+    a provider that is gone. That last one is news also when the value is the same: it is this provider's from now on,
+    or a third one could take it from under it."""
+    def news(field: str, value) -> bool:
+        held, given_by, whose = (getattr(row, field + part, None) for part in ("", "_from", "_provider_id"))
+        if source == PROVIDER and given_by is not None and (given_by != PROVIDER or whose not in (None, provider_id)):
+            return False
+        return value != held or (source == PROVIDER and whose is None)
+    return {field: value for field, value in values.items() if news(field, value)}
 
 
 def put(db, user_id, given: dict, source: str) -> list:

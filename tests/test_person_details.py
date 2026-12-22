@@ -322,6 +322,25 @@ def test_what_a_deleted_provider_gave_stays_and_the_next_may_take_it_over(town):
     assert _renew(w, w.ada, _provider(w, "Third"), full_name=NAME) == [], "and it is that one's now"
 
 
+def test_the_next_provider_takes_a_value_over_also_by_giving_the_same(town):
+    """The usual case: a provider is set up anew and says the same name as before. It had no owner then, and a third
+    one could change it. Mutation: an equal value is never news."""
+    w = town
+    acme, other = _provider(w), _provider(w, "Other")
+    _renew(w, w.ada, acme, full_name=NAME, phone="+1 425")
+    with w.engine.begin() as c:
+        t = w.md.tables["sso_providers"]
+        c.execute(t.delete().where(t.c.id == acme))
+    assert _renew(w, w.ada, other, full_name=NAME) == [], "nothing the person sees has changed"
+    assert _given_by(w) == (other, None) and _held(w, w.ada) == (NAME, "provider", "+1 425", "provider")
+    third = _provider(w, "Third")
+    assert _renew(w, w.ada, third, full_name="A. Lovelace") == [] and _held(w, w.ada).full_name == NAME
+    # What a person wrote here is nobody's to take over, though it is the same.
+    _give(w, w.ada, phone="112")
+    assert _renew(w, w.ada, third, phone="112") == [] and _given_by(w) == (other, None)
+    assert _held(w, w.ada).phone_from == "person"
+
+
 def test_saving_the_providers_own_value_leaves_it_the_providers(town):
     w = town
     _renew(w, w.ada, _provider(w), full_name=NAME)
