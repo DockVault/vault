@@ -412,16 +412,17 @@
         // ---- what is shown
 
         words(what, state) {
-            const blamed = listed(this.blamed.map((one) => one.shown));
+            const whose = listed(this.blamed.map((one) => `${one.shown}'s`));
+            const blamed = whose && `${whose} ${this.blamed.length > 1 ? 'pages' : 'page'}`;
             const waits = this.renewed ? this.others.filter((one) => this.renewed.has(one.name)) : [];
             return {
                 read: 'Each of you reads the number on your own picture aloud, one after the other. Compare what you '
                     + 'hear with the number on that person\'s picture.',
                 new: `The numbers are new. Ask ${listed(waits.map((one) => one.shown)) || 'everyone'} to read `
                     + 'again from the start.',
-                'no-answer': blamed ? `${blamed}'s page did not take part, so nothing was checked.`
+                'no-answer': blamed ? `${blamed} did not take part, so nothing was checked.`
                     : 'The check did not begin, so nothing was checked.',
-                'did-not-fit': `What ${blamed || 'somebody'}'s page sent did not fit, so nothing was checked.`,
+                'did-not-fit': `What ${blamed || "somebody's page"} sent did not fit, so nothing was checked.`,
                 changed: 'Somebody came or left during the check, so nothing was checked.',
                 over: state.roundsLeft < 1 ? '' : this.refusal || 'This call cannot be checked any more.',
             }[what] || '';

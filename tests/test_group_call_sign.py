@@ -382,6 +382,17 @@ out([waiting, failed, note(ada), seen(ada.sign.button)]);""")
                     "not-checked", True], ["", ""], True]
 
 
+def test_two_pages_that_do_not_take_part_are_named():
+    got = run("""
+const [ada, ben, maria] = await join('ada', 'ben', 'maria');
+vault.change = (tab, ev) => (ev.call_event === 'check' && tab === ada && ev.about_keys.kind !== 'round'
+    ? null : ev);
+await click(ben.sign.button);
+await until(() => note(ada)[0] === 'no-answer');
+out(note(ada));""")
+    assert got == ["no-answer", "ben's and maria's pages did not take part, so nothing was checked."]
+
+
 @pytest.mark.parametrize("change", ["value", "promise"])
 def test_a_page_that_sends_something_else_is_named(change):
     got = run(f"""
