@@ -1455,11 +1455,11 @@ def later(job: Job) -> None:
         print(f"⚠ push: a notice was not queued ({type(exc).__name__})")
 
 
-def stop() -> None:
-    """Stop this process's push workers (the tests' end): each lane's jobs are sent first, what waits aside for a
-    ring among them (still after its ring: deliver waits for it as long as the job's own wait has left), then each
-    thread takes the stop mark and returns, and so does the push-held thread; waits for them, at most
-    STOP_WAIT_SECONDS."""
+def stop(seconds: float = STOP_WAIT_SECONDS) -> None:
+    """Stop this process's push workers (the server's end, and each test's): each lane's jobs are sent first, what
+    waits aside for a ring among them (still after its ring: deliver waits for it as long as the job's own wait has
+    left), then each thread takes the stop mark and returns, and so does the push-held thread; waits for them, at most
+    ``seconds``. What was not sent by then is lost with the process, and said in the log."""
     global _stopping
     with _lanes_lock:
         lanes = dict(_lanes)
@@ -1476,7 +1476,7 @@ def stop() -> None:
         _held.clear()
         holder = _held_thread
         _rings_lock.notify_all()
-    end = time.monotonic() + STOP_WAIT_SECONDS
+    end = time.monotonic() + seconds
     for name, lane in lanes.items():
         for _ in threads.get(name, ()):
             try:
@@ -1488,6 +1488,12 @@ def stop() -> None:
             t.join(max(0.0, end - time.monotonic()))
     if holder is not None:
         holder.join(max(0.0, end - time.monotonic()))
+    left = sum(t.is_alive() for mine in threads.values() for t in mine)          # each still sends one
+    for lane in lanes.values():
+        with lane.mutex:
+            left += sum(job is not _STOP for job in lane.queue)
+    if left:
+        print(f"⚠ push: stopped before {left} notice(s) were sent")
 
 
 # --------------------------------------------------------------------------- the events (called by the routes)

@@ -2262,21 +2262,15 @@ def test_a_push_service_that_asks_to_wait_for_a_device_is_left_alone_that_long_f
 
 @pytest.fixture
 def lanes(push, monkeypatch):
-    """The real hand-over (later) and lanes of their own, stopped at the end: what they hold is sent before the test's
-    stand-ins (the database, the switch, the sends) are put back, and no thread of theirs outlives the test (the
-    lanes' nor the one that holds notices aside for their rings)."""
+    """The real hand-over (later) and lanes of their own. They are stopped as every test's are (tests/conftest.py,
+    pytest_runtest_teardown): what they hold is sent before the test's stand-ins (the database, the switch, the
+    sends) are put back, and no thread of theirs outlives the test (the lanes' nor the one that holds notices aside
+    for their rings)."""
     monkeypatch.setattr(pn, "_lanes", {})
     monkeypatch.setattr(pn, "_lane_threads", {})
     monkeypatch.setattr(pn, "_stopping", False)
     monkeypatch.setattr(pn, "later", _REAL_LATER)
-    yield push
-    threads = [t for mine in pn._lane_threads.values() for t in mine]
-    lanes = list(pn._lanes.values())
-    holder = pn._held_thread
-    pn.stop()
-    assert not [t.name for t in threads if t.is_alive()], "a lane's thread outlived the test"
-    assert holder is None or not holder.is_alive(), "the thread that holds notices aside outlived the test"
-    assert all(lane.empty() for lane in lanes), "a lane still held jobs"
+    return push
 
 
 def test_a_calls_notice_never_waits_behind_messages_and_a_full_lane_drops_only_its_own(lanes, monkeypatch, capsys):
@@ -2580,6 +2574,72 @@ def test_stopping_the_lanes_sends_what_they_hold_and_waits_for_their_threads(lan
     pn.stop()
     assert slow == ["message", "message"]
     assert not [t for t in threads if t.is_alive()]
+
+
+def test_a_push_service_that_hangs_holds_the_stop_no_longer_than_it_is_given_and_the_log_says_what_was_lost(
+        lanes, monkeypatch, capsys):
+    w = lanes
+    _device(w, w.bob)
+    monkeypatch.setattr(pn, "WORKERS", 1)
+    entered, gate = threading.Event(), threading.Event()
+
+    def send(sub, body, **kw):
+        entered.set()
+        gate.wait(20)
+        return wp.SENT
+
+    monkeypatch.setattr(wp, "send", send)
+    try:
+        for conv in (w.cid, w.gid):
+            pn.later(pn.Job(pn.MESSAGE, str(conv), str(w.ada), (str(w.bob),)))
+        assert entered.wait(10)
+        [thread] = pn._lane_threads["messages"]
+        capsys.readouterr()
+        began = time.monotonic()
+        pn.stop(0.5)
+        assert time.monotonic() - began < 5
+        assert "stopped before 2 notice(s) were sent" in capsys.readouterr().out
+    finally:
+        gate.set()
+    thread.join(20)
+    assert not thread.is_alive()
+
+
+def test_the_servers_end_sends_the_notices_of_the_messages_it_has_taken(lanes, monkeypatch, capsys):
+    """An update, a moment after somebody wrote: the message is in the vault, and nothing tells of it after the
+    start."""
+    from app.api import api_server as api
+    w = lanes
+    _device(w, w.bob)
+    sent = []
+    monkeypatch.setattr(wp, "send", lambda sub, body, **kw: (time.sleep(0.2),
+                                                             sent.append(json.loads(body.decode("utf-8"))["kind"]),
+                                                             wp.SENT)[-1])
+    for conv in (w.cid, w.gid):
+        pn.later(pn.Job(pn.MESSAGE, str(conv), str(w.ada), (str(w.bob),)))
+    run_coroutine(api._stop_push_workers())
+    assert sent == ["message", "message"] and pn._lanes == {}
+    assert "stopped before" not in capsys.readouterr().out
+    assert 0 < api.PUSH_STOP_SECONDS < 10, "run_combined.py ends the server ten seconds after it asked it to stop"
+    end = inspect.getsource(api.lifespan).split("\n    yield\n", 1)[1]
+    assert "await asyncio.gather(_stop_live_sockets(), _stop_push_workers())" in end
+
+
+def test_the_push_workers_of_a_test_end_with_it(lanes, monkeypatch):
+    """tests/conftest.py ends them after each test: what was read waits aside for its time, and would be sent in a
+    later test."""
+    import conftest
+    w = lanes
+    done = []
+    monkeypatch.setattr(pn, "deliver", lambda job, **kw: done.append(job.kind) or {})
+    pn.later(pn.Job(pn.READ, str(w.cid), None, (str(w.bob),)))
+    assert done == [] and pn._held_thread is not None
+    test = conftest.pytest_runtest_teardown(None)             # begun as pytest does it, before the fixtures' end
+    next(test)
+    assert done == [pn.READ]
+    assert not [t.name for t in threading.enumerate() if t.name.startswith("push-")]
+    with pytest.raises(StopIteration):
+        test.send(None)
 
 
 def test_stopping_the_lanes_sends_a_notice_put_aside_for_its_ring_after_it_and_puts_nothing_aside_from_then_on(

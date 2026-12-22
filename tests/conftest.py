@@ -3659,6 +3659,27 @@ def pytest_runtest_setup(item):
             pytest.skip(why)
 
 
+def end_push_workers() -> list:
+    """End what a test started by handing over a notice of a message or a call (app/core/push_notices.py): the names of
+    the threads that did not end. What they still have is sent first."""
+    notices = sys.modules.get("app.core.push_notices")
+    if notices is None or not (notices._lanes or notices._held_thread):
+        return []
+    notices.stop()
+    return [t.name for t in threading.enumerate() if t.name.startswith("push-")]
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_teardown(item):
+    """The push workers a test started end with it, before what it stands in for (its database, its sends) is put back.
+    Left running, one sends a notice up to half a minute later, in another test, against another database, and what it
+    prints lands in that test's output."""
+    left = end_push_workers()
+    result = yield
+    assert not left, f"a push worker outlived its test: {left}"
+    return result
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item, nextitem):
     result = yield

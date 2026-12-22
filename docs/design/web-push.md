@@ -260,7 +260,10 @@ data inventory and the README name it, and an administrator can turn it off for 
   computer left signed in shows the next person only that something happened, never who or what, and a sign-in of
   another person on that browser turns the subscription off. Signing out stops them at once.
 - A notice is a hint: a full queue, a service that does not answer, or a server without the internet loses it, and
-  nothing else changes.
+  nothing else changes. A server that is stopped sends what its lanes hold first, for at most four seconds of the ten
+  it has, and says in its log how many notices it leaves (from 0.41.0; before, they went with the process without a
+  word). A call that rings while the server restarts is "missed" on the phone once the caller's page ends it: the look
+  that ends a ring nobody ends is a timer of the process, and is not made again after a start.
 - The "in front" mark counts a page that is visible, has the focus and was used in the last three minutes, or is in a
   call; a page that goes to the background says so at once (and the mark ends 70 seconds after its last word if that
   is lost). A preview (a PDF, a document) is a sealed frame, and the page does not see it scrolled: while the keyboard

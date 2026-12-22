@@ -35846,6 +35846,21 @@ async def _stop_live_sockets() -> None:
         print(f"⚠ the live sockets did not stop cleanly ({type(e).__name__})")
 
 
+# How long the server's end waits for the notices of calls and messages still being sent: a part of the ten seconds
+# that run_combined.py and `docker stop` give it.
+PUSH_STOP_SECONDS = 4.0
+
+
+async def _stop_push_workers() -> None:
+    """At the server's end, an update for one: the notices of messages it has taken and not yet sent go out first
+    (app/core/push_notices.py), as nothing sends them after the start. Never keeps the server from stopping."""
+    from app.core import push_notices
+    try:
+        await asyncio.to_thread(push_notices.stop, PUSH_STOP_SECONDS)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ push: the workers did not stop cleanly ({type(e).__name__})")
+
+
 async def _prepare_sign_in_stand_ins() -> None:
     """Before the first sign-in: the stand-in hashes a sign-in checks for a name that is no account, one for each
     parameter set the stored hashes hold, counted in one bounded query and made off the event loop
@@ -36207,7 +36222,7 @@ async def lifespan(app: FastAPI):
         pass
     heartbeat_beater.stop()
     tripwire_decoys.stop_refresh()
-    await _stop_live_sockets()
+    await asyncio.gather(_stop_live_sockets(), _stop_push_workers())
     settings_registry.stop()
     audit_privacy.stop()
 
