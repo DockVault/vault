@@ -27,7 +27,18 @@ WEB_ADDRESS = BASE_URL
 
 
 @pytest.fixture(scope="module")
-def world(admin):
+def sharing_on(admin):
+    """A file is sent in a message only while sharing is on, whatever an earlier test left."""
+    before = admin.get("/settings").json()["sharing_enabled"]
+    if before is not True:
+        admin.put("/settings", json={"sharing_enabled": True})
+    yield
+    if before is not True:
+        admin.put("/settings", json={"sharing_enabled": before})
+
+
+@pytest.fixture(scope="module")
+def world(admin, sharing_on):
     with two_admins(admin) as admins:
         uma, uma_c, codes = new_auditor_account(admin)
         grant_right(admins, uma["id"])

@@ -44,6 +44,7 @@ def fresh_admin(admin):
 
 
 def test_sharing_tab_renders_and_switch_round_trips(page: Page, admin, fresh_admin):
+    before = admin.get("/settings").json()["sharing_enabled"]
     admin.put("/settings", json={"sharing_enabled": False})
     try:
         _login(page, fresh_admin["_username"], fresh_admin["_password"])
@@ -65,7 +66,7 @@ def test_sharing_tab_renders_and_switch_round_trips(page: Page, admin, fresh_adm
         _open_sharing_settings(page)
         expect(page.locator("#setting-sharing-enabled")).to_be_checked()
     finally:
-        admin.put("/settings", json={"sharing_enabled": False})
+        admin.put("/settings", json={"sharing_enabled": before})
 
 
 def test_add_edit_deactivate_tag_via_ui(page: Page, admin, fresh_admin):
