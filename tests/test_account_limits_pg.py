@@ -393,12 +393,12 @@ _ZK_RACE = textwrap.dedent('''
     if side == "operator":
         real = host_accounts._write_own
 
-        def held(db_, user, wanted):
+        def held(db_, user, wanted, **asked):
             open(go + ".held", "w").close()
             deadline = time.monotonic() + 90
             while not os.path.exists(go) and time.monotonic() < deadline:
                 time.sleep(0.05)
-            return real(db_, user, wanted)
+            return real(db_, user, wanted, **asked)
         host_accounts._write_own = held
         answer = host_accounts.set_entitlements(db, person, zero_knowledge="off")
         print(json.dumps({{"ok": True, "changed": answer["changed"]}}))

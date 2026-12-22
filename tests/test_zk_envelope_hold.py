@@ -413,8 +413,9 @@ def test_the_host_tool_releases_the_hold_with_the_username_typed_again():
     branch = src[src.index('if args.action == "release-key-hold":'):src.index('if args.action == "reset-second-factor":')]
     assert "envelope_hold.release_by_host(db, user.id)" in branch
     # The confirmation is checked before any change is made (the same check as the other changes).
-    assert src.index("problem = confirmation_problem(args.username, args.confirm_username)") < src.index(
-        'if args.action == "release-key-hold":')
+    assert src.index("problem = _confirmed(user, args)") < src.index('if args.action == "release-key-hold":')
+    assert "return confirmation_problem(args.username, args.confirm_username)" in inspect.getsource(
+        host_operator._confirmed)
     assert "zk_notices.envelope_released_by_host(db, user)" in branch
     dv = _dockvault()
     assert "release-key-hold" in [k for k, _ in dv.ACCOUNT_ACTIONS]
