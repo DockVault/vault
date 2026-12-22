@@ -76,3 +76,17 @@ def test_a_personal_deployment_holds_the_address_the_number_and_people_from_outs
     for key in (pcs.EMAIL, pcs.PHONE, pcs.OUTSIDE):
         row, = reg.describe([key])
         assert row["locked"] and row["pinned"] and row["locked_reason"] == profile.REASON and row["value"] is False
+
+
+@pytest.mark.parametrize("tokens", ["profile_photos_enabled", "people", "*"])
+def test_a_vault_that_locks_the_photos_says_in_env_whether_there_are_any(tokens, monkeypatch):
+    """Before, a lock held them on and nothing could turn them off. Mutation: the setting without its .env line:
+    caught."""
+    from app.core import profile_photo_settings as photos
+    monkeypatch.setattr(reg._cache, "rows", {photos.ENABLED: (True, 1)})
+    monkeypatch.setattr(settings, "settings_locked_keys", tokens)
+    assert photos.enabled() is True
+    monkeypatch.setattr(settings, photos.ENABLED, False)
+    assert photos.enabled() is False
+    monkeypatch.setattr(settings, "settings_locked_keys", "")
+    assert photos.enabled() is True, "without a lock an administrator's saved value replaces the line"

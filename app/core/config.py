@@ -322,6 +322,9 @@ class Settings(BaseSettings):
     people_see_email: bool = Field(default=True)
     people_see_phone: bool = Field(default=False)
     people_outside_see_details: bool = Field(default=False)     # also people from outside, of those they work with
+    # Whether people may give themselves a photo and see each other's (app/core/profile_photo_settings.py), the same
+    # way; its group is people.
+    profile_photos_enabled: bool = Field(default=True)
 
     # Security Configuration (loaded from credential_manager)
     encryption_key: str = Field(

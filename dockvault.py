@@ -459,9 +459,10 @@ WEBAUTHN_ENV_KEYS = ("WEBAUTHN_MODE", "WEBAUTHN_REQUIRED_ROLES", "WEBAUTHN_ENROL
 # current .env sets is kept, as written, across a fresh volume set, and an install that never set them is written
 # without them (what the vault always did).
 DISCOVERY_ENV_KEYS = ("DIRECTORY_DISCOVERY", "SHARE_WITH_CONTACTS_ONLY", "DEFAULT_FINDABLE_BY", "DEFAULT_REACHABLE_BY")
-# What people see about each other on the card with a person's details (see .env.example): kept as the discovery lines
-# are.
-PEOPLE_ENV_KEYS = ("PEOPLE_SEE_FULL_NAME", "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE", "PEOPLE_OUTSIDE_SEE_DETAILS")
+# What people see about each other, on the card with a person's details and in their photos (see .env.example): kept as
+# the discovery lines are.
+PEOPLE_ENV_KEYS = ("PEOPLE_SEE_FULL_NAME", "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE", "PEOPLE_OUTSIDE_SEE_DETAILS",
+                   "PROFILE_PHOTOS_ENABLED")
 # What kind of deployment this is (see .env.example): standard (the default, right for every deployment that is not a
 # managing operator's) or personal. Setup does not ask for it; the value the current .env sets is kept, as written,
 # across a fresh volume set, and an install that never set it is written without it.
@@ -5654,6 +5655,14 @@ def env_upgrade_notes(env, current, target):
                 "CORS_ALLOW_ORIGINS in .env lists *: from 0.39.1 every origin may still call the API, but none may "
                 "send credentials with the call. If one must, name it there and take the * out. The web app is not "
                 "affected.")
+    if crosses((0, 41, 0)):
+        locked = settings_locked_tokens(env.get("SETTINGS_LOCKED_KEYS"))
+        photos = (env.get("PROFILE_PHOTOS_ENABLED") or "").strip()
+        if locked & {"*", "people", "profile_photos_enabled"} and not photos:
+            notes.append(
+                "SETTINGS_LOCKED_KEYS in .env locks the profile photos 0.41.0 adds (the group people): people can add "
+                "a photo of themselves, and no administrator can turn that off while it is locked. To have none, set "
+                "PROFILE_PHOTOS_ENABLED=false in .env before you update.")
     return notes
 
 

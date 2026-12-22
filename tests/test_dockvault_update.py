@@ -201,3 +201,19 @@ def test_status_prints_its_sign_in_lines_through_the_same_method(monkeypatch, tm
     monkeypatch.setattr(tool, "_print_sign_in_lines", lambda env: seen.append(env))
     tool._print_status("combined")
     assert seen == [{"ALLOWED_HOSTS": "vault.example.com"}]
+
+
+PHOTOS_LOCKED = "SETTINGS_LOCKED_KEYS in .env locks the profile photos 0.41.0 adds"
+
+
+@pytest.mark.parametrize("env, said", [
+    ({"SETTINGS_LOCKED_KEYS": "*"}, True), ({"SETTINGS_LOCKED_KEYS": "sso, People"}, True),
+    ({"SETTINGS_LOCKED_KEYS": "profile_photos_enabled"}, True), ({"SETTINGS_LOCKED_KEYS": "person_card"}, False),
+    ({}, False), ({"SETTINGS_LOCKED_KEYS": "*", "PROFILE_PHOTOS_ENABLED": "false"}, False),
+])
+def test_an_upgrade_onto_0_41_0_says_who_can_turn_photos_off_where_they_are_locked(env, said):
+    """Mutations: the note left out; given to a vault whose .env says already; given at every upgrade: caught."""
+    notes = dv.env_upgrade_notes(env, "0.40.0", "v0.41.0")
+    assert [n.startswith(PHOTOS_LOCKED) for n in notes] == ([True] if said else [])
+    assert not said or "PROFILE_PHOTOS_ENABLED=false in .env before you update" in notes[0]
+    assert dv.env_upgrade_notes(env, "0.41.0", "0.42.0") == []

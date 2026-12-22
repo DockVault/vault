@@ -1338,7 +1338,7 @@ Profile photos:
   them, and the vault never takes a picture from a sign-in provider. It is shown nowhere the name is withheld, in no
   notice sent to a phone or computer, and to no temporary credential. An administrator can remove one person's photo
   on the Users page, or turn photos off for everyone (`profile_photos_enabled`, in Settings, Accounts & Access; on by
-  default). It counts toward no storage limit.
+  default, or as `PROFILE_PHOTOS_ENABLED` in `.env` says). It counts toward no storage limit.
 - The audit log records a photo added or changed, removed by the person, and removed by an administrator, with whose
   it was (`profile_photo_set`, `profile_photo_removed`, `profile_photo_admin_removed`), never the picture.
 

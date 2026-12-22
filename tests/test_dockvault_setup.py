@@ -144,22 +144,25 @@ def test_a_fresh_volume_set_keeps_how_people_find_each_other_as_the_old_env_set_
 
 
 # What the card with a person's details shows to other people (app/core/person_card_settings.py), the same way.
-PEOPLE_ENV = ("PEOPLE_SEE_FULL_NAME", "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE", "PEOPLE_OUTSIDE_SEE_DETAILS")
+# And whether people have photos (app/core/profile_photo_settings.py).
+PEOPLE_ENV = ("PEOPLE_SEE_FULL_NAME", "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE", "PEOPLE_OUTSIDE_SEE_DETAILS",
+              "PROFILE_PHOTOS_ENABLED")
 
 
 def test_a_fresh_volume_set_keeps_what_people_see_about_each_other_as_the_old_env_set_it():
     assert dv.PEOPLE_ENV_KEYS == PEOPLE_ENV
     old = {"PEOPLE_SEE_FULL_NAME": "false", "PEOPLE_SEE_EMAIL": "false", "PEOPLE_SEE_PHONE": "true",
-           "PEOPLE_OUTSIDE_SEE_DETAILS": "true"}
+           "PEOPLE_OUTSIDE_SEE_DETAILS": "true", "PROFILE_PHOTOS_ENABLED": "false"}
     written = dv.parse_env("\n".join(_lines(dv.new_set_config(old, "prefix-1", "dep-1"))))
     assert {name: written.get(name) for name in old} == old
     plain = _lines(dv.new_set_config({}, "prefix-1", "dep-1"))
     assert not [line for line in plain if line.split("=", 1)[0] in PEOPLE_ENV], plain
     # Each line of the example file, uncommented, is the shipped value.
-    from app.core import person_card_settings as pcs, settings_registry
+    from app.core import person_card_settings as pcs, profile_photo_settings as photos, settings_registry
     lines = [line for line in _example().splitlines() if re.match(r"# (%s)=" % "|".join(PEOPLE_ENV), line)]
     env = dv.parse_env("\n".join(line[2:] for line in lines) + "\n")
-    assert env == {key.upper(): str(settings_registry.spec_for(key).default).lower() for key in pcs.KEYS}
+    assert env == {key.upper(): str(settings_registry.spec_for(key).default).lower()
+                   for key in (*pcs.KEYS, *photos.KEYS)}
     assert list(env) == list(PEOPLE_ENV)
 
 
