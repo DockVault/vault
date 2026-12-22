@@ -385,6 +385,13 @@
         add('Second factor at the provider: ' + ((last.amr || []).length ? 'amr ' + last.amr.join(', ') : 'no amr')
             + (last.acr ? ', acr ' + last.acr : '') + (last.mfa_trusted ? ' (counts as the second factor here)' : ' (does not count here)') + '.');
         add('Groups: ' + ((last.groups || []).length ? last.groups.join(', ') : 'none sent') + '.');
+        const HOW = {
+            taken: 'sent', missing: 'not sent in the ID token', refused: 'sent, but not one the vault can take',
+        };
+        Object.entries({ full_name: 'Full name', phone: 'Phone number' }).forEach(([key, text]) => {
+            const how = HOW[(last.details || {})[key]];
+            if (how) add(text + ': ' + how + '.');
+        });
         add('Claims received: ' + ((last.claim_names || []).join(', ') || 'none') + '.');
         box.appendChild(list);
         return box;
@@ -436,7 +443,8 @@
         box.appendChild(field('Discovery address', discovery, 'Only when it is not <issuer>/.well-known/openid-configuration.'));
         box.appendChild(inside.group);
         const claimKeys = [['username', 'Username'], ['email', 'Email address'], ['email_verified', 'Email verified'],
-            ['name', 'Display name'], ['groups', 'Groups'], ['tenant', 'Tenant'], ['domain', 'Hosted domain']];
+            ['name', 'Full name'], ['phone', 'Phone number'],
+            ['groups', 'Groups'], ['tenant', 'Tenant'], ['domain', 'Hosted domain']];
         const claimInputs = {};
         const claimBox = _el('div', 'sso-claims');
         claimBox.appendChild(_el('p', 'text-secondary text-sm', 'Claim names, when the provider calls them something else. Empty: the usual name.'));
@@ -538,6 +546,15 @@
             `${provider.sso_only_accounts} of ${provider.identities} linked account(s) sign in only through a provider now. `
             + 'An administrator or an auditor always keeps a password.'));
         box.appendChild(madeHere.group);
+        const takeName = tick('sso-take-full-name', 'Take full name', policy.sso_take_full_name,
+            'The name the provider sends fills an empty full name, and is renewed at each sign-in. A name the person '
+            + 'or an administrator wrote or removed here stays as it is.');
+        const takePhone = tick('sso-take-phone', 'Take phone number', policy.sso_take_phone,
+            'The same for the phone number. The scope phone is asked for only while this is on. The number is shown '
+            + 'to administrators, and to others as the settings on the Accounts & Access page say. It is never proof '
+            + 'of who somebody is. Run a test sign-in after turning it on: some providers send no number.');
+        box.appendChild(takeName.group);
+        box.appendChild(takePhone.group);
         const said = _el('span', 'text-sm ml-sm sso-said');
         box.appendChild(saveBar(() => {
             const now = {
@@ -546,6 +563,7 @@
                 sso_account_creation: creation.value, sso_default_role: role.value,
                 sso_link_by_email: byEmail.box.checked, sso_admin_mapping: adminMap.box.checked,
                 sso_password_login: password.value, sso_jit_password: madeHere.box.checked,
+                sso_take_full_name: takeName.box.checked, sso_take_phone: takePhone.box.checked,
             };
             const part = changed(now, policy);
             return Object.keys(part).length ? { policy: part } : {};

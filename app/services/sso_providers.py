@@ -24,7 +24,7 @@ DRAFT, ENABLED, DISABLED = "draft", "enabled", "disabled"
 KIND_OIDC = "oidc"
 ICONS = ("generic", "microsoft", "google", "okta", "keycloak", "authentik")
 TOKEN_AUTH_VALUES = (oc.TOKEN_AUTH_BASIC, oc.TOKEN_AUTH_POST)
-CLAIM_KEYS = ("username", "email", "email_verified", "name", "tenant", "domain", "groups")
+CLAIM_KEYS = ("username", "email", "email_verified", "name", "phone", "tenant", "domain", "groups")
 MAX_PROVIDERS = 20
 NAME_MAX = LABEL_MAX = 60
 URL_MAX = CLIENT_ID_MAX = SCOPES_MAX = 255
@@ -67,6 +67,7 @@ LABELS = {
     "policy.sso_refusal_ends_access": "A refusal ends access",
     "policy.sso_jit_password": "Password for accounts made at a first sign-in",
     "policy.sso_lapse_ends_sign_in": "Other ways in after the days run out",
+    "policy.sso_take_full_name": "Take full name", "policy.sso_take_phone": "Take phone number",
 }
 
 

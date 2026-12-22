@@ -21,15 +21,19 @@ text never reaches the person. Nothing here commits for a ``test``.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
 from app.core.admin_power import holds_admin_role, is_admin_role
-from app.core import sso_policy, sso_state
+from app.core import person_details, sso_policy, sso_state
 from app.services import oidc_client as oc
+
+log = logging.getLogger("dockvault.sso")
 
 # Reason codes of this module (the client's are in oidc_client).
 STATE_UNKNOWN = "state_unknown"
@@ -279,6 +283,58 @@ def claim_name(row, vault_name: str, default: str) -> str:
     return value if isinstance(value, str) and value else default
 
 
+# --------------------------------------------------------------------------- a full name and a phone number
+
+# Which of the provider's switches takes each field of a person's details (app/core/person_details.py), and the claim it
+# is read from: the standard's own name, or the one an administrator wrote. ``phone_number_verified`` is not read: a
+# number is something to show, never a proof of who somebody is.
+TAKEN = {person_details.FULL_NAME: ("sso_take_full_name", "name", "name"),
+         person_details.PHONE: ("sso_take_phone", "phone", "phone_number")}
+PHONE_SCOPE = "phone"
+
+
+def scopes_for(row, discovery: oc.Discovery) -> str:
+    """The scopes a sign-in asks ``row`` for: the ones written there, and ``phone`` only while the provider's switch
+    takes the number. A provider whose own list of scopes does not name it is asked for it only when an administrator
+    wrote it: some refuse the whole sign-in for a scope they do not know."""
+    written = (row.scopes or "openid profile email").split()
+    scopes = [scope for scope in written if scope != PHONE_SCOPE]
+    if policy_of(row)["sso_take_phone"] and (
+            PHONE_SCOPE in written or not discovery.scopes_supported or PHONE_SCOPE in discovery.scopes_supported):
+        scopes.append(PHONE_SCOPE)
+    return " ".join(scopes)
+
+
+def details_in(row, claims: dict) -> tuple:
+    """The fields the provider's switches take from ``claims``: ``({field: value}, {field: "taken", "missing" or
+    "refused"})``. A claim that is no name or no number is left out and noted in the log, without what it held."""
+    policy, given, said = policy_of(row), {}, {}
+    for name, (switch, vault_name, default) in TAKEN.items():
+        if not policy[switch]:
+            continue
+        claim = claim_name(row, vault_name, default)
+        try:
+            value = person_details.of_a_provider(name, claims.get(claim))
+        except person_details.Refused:
+            said[name] = "refused"
+            log.warning("sso provider %s: its claim for the %s cannot be used and was left out",
+                        getattr(row, "id", None), name.replace("_", " "))
+            continue
+        said[name] = "taken" if value is not None else "missing"
+        if value is not None:
+            given[name] = value
+    return given, said
+
+
+def renew_details(db, row, user, answer) -> list:
+    """Write what the provider said at this sign-in of the person's full name and phone number to ``user``, by the
+    provider's switches as they stand now: an empty field is filled and a provider's value renewed, never one a person
+    or an administrator wrote or removed. Returns the fields that changed; the caller commits, and records them."""
+    policy = policy_of(row)
+    return person_details.renew(db, user.id, {name: value for name, value in answer.details.items()
+                                              if name in TAKEN and policy[TAKEN[name][0]]})
+
+
 # --------------------------------------------------------------------------- the start
 
 def start(row, *, purpose: str, source: str, client_ip: Optional[str], verifier_hash: Optional[str] = None,
@@ -293,6 +349,7 @@ def start(row, *, purpose: str, source: str, client_ip: Optional[str], verifier_
     fetch = fetch or oc.fetch_json
     provider = provider_config(row)
     discovery = oc.discover(provider, fetch=fetch, cache=cache, resolve=resolve)
+    provider = dataclasses.replace(provider, scopes=scopes_for(row, discovery))
     state = sso_state.begin(provider_id=str(row.id), purpose=purpose, source=source, client_ip=client_ip,
                             verifier_hash=verifier_hash, code_challenge=code_challenge, return_to=return_to,
                             user_id=user_id, session_hash=session_hash, step_up_action=step_up_action, extras=extras)
@@ -322,6 +379,8 @@ class ProviderAnswer:
     hosted_domain: Optional[str] = None      # Google Workspace's hd
     groups: Optional[list] = None            # the groups claim as strings; None when the token has none
     groups_overage: bool = False             # Entra sent a marker instead of the groups (too many)
+    details: dict = field(default_factory=dict)         # what the switches take of the person (details_in)
+    details_said: dict = field(default_factory=dict)    # how each field they ask for came
 
 
 @dataclass
@@ -390,12 +449,13 @@ def verified_answer(row, state: sso_state.LoginState, *, code: str, fetch=None, 
         # department at that sign-in, an administrator approved through it was demoted, and a provider that
         # requires the group refused them: a list that is not whole never means "member of nothing".
         groups, overage = None, True
+    details, details_said = details_in(row, claims)
     return ProviderAnswer(claims=claims, subject=str(claims["sub"]), issuer=str(claims["iss"]), tenant_id=tenant,
                           email=email, email_verified=claims.get(verified_name) is True, display_name=display,
                           auth_time=auth_time, amr=amr, acr=acr if isinstance(acr, str) else None,
                           sid=sid, id_token=tokens.id_token,
                           hosted_domain=hosted.strip()[:255] if isinstance(hosted, str) and hosted.strip() else None,
-                          groups=groups, groups_overage=overage)
+                          groups=groups, groups_overage=overage, details=details, details_said=details_said)
 
 
 # The width of the column a provider's session id is kept in (sso_sessions.idp_sid).
@@ -501,7 +561,7 @@ def held_invitation(row, answer: ProviderAnswer, *, invitation_id, provider_id, 
     if groups is not None and len(groups) > GROUPS_KEPT:
         groups, overage = None, True
     kept = {**answer_record(answer), "groups": None if groups is None else [str(g) for g in groups],
-            "groups_overage": overage}
+            "groups_overage": overage, **({"details": answer.details} if answer.details else {})}
     return sign_in_codes.Handover(
         user_id="", methods=[], client_ip=client_ip, provider_id=str(provider_id),
         provider_mfa_trusted=bool(mfa_trusted(row, answer)), purpose=purpose, verifier_hash=verifier_hash,
@@ -520,6 +580,8 @@ def answer_of_an_invitation(record: dict) -> ProviderAnswer:
     groups = kept.get("groups")
     answer.groups = [str(g) for g in groups] if isinstance(groups, list) else None
     answer.groups_overage = bool(kept.get("groups_overage"))
+    details = kept.get("details")
+    answer.details = dict(details) if isinstance(details, dict) else {}
     return answer
 
 
@@ -1337,7 +1399,7 @@ def test_summary(db, row, answer: ProviderAnswer, tester, tested=None) -> dict:
         "claim_names": sorted(str(k) for k in answer.claims.keys()),
         "auth_time_present": answer.auth_time is not None, "amr": answer.amr, "acr": answer.acr,
         "email_verified": answer.email_verified, "email_present": answer.email is not None,
-        "groups": _group_names(row, answer), "subject_length": len(answer.subject),
+        "groups": _group_names(row, answer), "subject_length": len(answer.subject), "details": answer.details_said,
         "mfa_trusted": mfa_trusted(row, answer), **would_do(db, row, answer, tester),
         # The connection settings this sign-in passed with: a provider is turned on only while they still stand.
         "config": sso_providers.fingerprint(tested if tested is not None else row),

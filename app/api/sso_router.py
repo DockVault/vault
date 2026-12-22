@@ -404,6 +404,7 @@ def finish_invitation(db, handover, *, client_ip) -> None:
     try:
         found = sso.accept_invitation(db, row, answer, invitation_id, username=handover.invitation.get("username"))
         applied = sso_groups.apply(db, row, found.user, answer)
+        taken = sso.renew_details(db, row, found.user, answer)      # beside what the invitation said of the person
         sso.take_its_place(db, found)       # last, under the places' turn held to the commit
         db.commit()
     except sso.Refusal as exc:
@@ -411,8 +412,16 @@ def finish_invitation(db, handover, *, client_ip) -> None:
     except IntegrityError:
         raise refused(sso.INVITATION_UNUSABLE, "commit_conflict")
     _record_resolution(db, row, found, client_ip=client_ip, details=details)
+    _record_details(db, row, found.user, taken, client_ip=client_ip)
     sso_groups.tell(db, row, found.user, applied, client_ip=client_ip)
     handover.user_id, handover.ended, handover.invitation = str(found.user.id), sign_in.as_read(found.user), None
+
+
+def _record_details(db, row, user, taken, *, client_ip) -> None:
+    """The audit row of a full name or a phone number a provider's sign-in changed: which, never what it says."""
+    if taken:
+        _audit(db, "sso_details_taken", user=user, ip=client_ip,
+               details={"provider_id": str(row.id), "provider": row.name, "fields": list(taken)})
 
 
 def _invitation_prefix(db, invitation_id) -> str:
@@ -647,11 +656,12 @@ async def sign_in_callback(
         # The provider's groups into departments and roles, for this token (a held request for the administrator
         # role, never the role itself).
         applied = sso_groups.apply(db, row, user, answer)
+        taken = sso.renew_details(db, row, user, answer)    # the full name and the phone number, by its switches
         try:
             sso.take_its_place(db, found)   # an account made here: last, under the places' turn held to the commit
         except sso.Refusal as exc:
             return kept_out(exc)
-        if found.created or found.linked_now or applied.changed:
+        if found.created or found.linked_now or applied.changed or taken:
             # The account, its identity, the claimed invitation and the memberships stand before any code is handed
             # out: a store that fails afterwards costs the person one more sign-in, never an account without its
             # identity.
@@ -667,6 +677,7 @@ async def sign_in_callback(
                 return _refused_at_the_callback(db, login, row, code_)
             if found.created or found.linked_now:
                 _record_resolution(db, row, found, client_ip=client_ip, details=details)
+        _record_details(db, row, user, taken, client_ip=client_ip)
         sso_groups.tell(db, row, user, applied, client_ip=client_ip)
         result = sso.pipeline_result(db, row, user, answer, provider_id=login.provider_id, client_ip=client_ip,
                                      identity=found.identity, began_at=sso_state.began_at(login))

@@ -118,6 +118,7 @@ class Discovery:
     iss_in_callback: bool
     claims_supported: Tuple[str, ...]
     acr_values_supported: Tuple[str, ...]
+    scopes_supported: Tuple[str, ...] = ()                 # empty: the document does not say
 
 
 @dataclass(frozen=True)
@@ -637,7 +638,8 @@ def _discovery_document(provider: ProviderConfig, url: str, *, fetch: Callable, 
         id_token_signing_algs=tuple(algs), code_challenge_methods=methods,
         backchannel_logout_supported=doc.get("backchannel_logout_supported") is True,
         iss_in_callback=doc.get("authorization_response_iss_parameter_supported") is True,
-        claims_supported=_strings("claims_supported"), acr_values_supported=_strings("acr_values_supported"))
+        claims_supported=_strings("claims_supported"), acr_values_supported=_strings("acr_values_supported"),
+        scopes_supported=_strings("scopes_supported"))
     return found
 
 

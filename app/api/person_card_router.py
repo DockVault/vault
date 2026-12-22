@@ -1,7 +1,7 @@
 """The route of the card with a person's details (app/core/person_card.py holds the rule and says what is on it).
 
-- ``GET /people/{user_id}/card``: ``{"id", "username"}``, with ``photo``, ``full_name``, ``email``, ``phone``, ``outside``,
-  ``role`` and ``can`` where there is one to say. One refusal (404) whatever the reason: nobody by that id, an account
+- ``GET /people/{user_id}/card``: ``{"id", "username"}``, with ``photo``, ``full_name``, ``email``, ``phone``,
+  ``outside``, ``role`` and ``can`` where there is one to say. One refusal (404) whatever the reason: nobody by that id, an account
   that is gone, a person the caller is shown nowhere, a caller who may see no card. Every answer of the route comes no
   sooner than the lookup's least time (contacts.MIN_ANSWER_SECONDS), so that the time does not tell them apart either.
   Charged per account, before anything is read; refused (503) while the count cannot be kept. Nothing is written to

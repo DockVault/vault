@@ -44,7 +44,8 @@ const POLICY = { sso_account_creation: 'invite_only', sso_default_role: 'user', 
                  sso_backchannel_logout: true, sso_idp_logout: false, sso_trust_idp_mfa: false, sso_accepted_amr: [],
                  sso_accepted_acr: [], sso_requested_acr: '', sso_allowed_tenants: [], sso_allowed_domains: [],
                  sso_required_groups: [], sso_freshness_days: 30, sso_refusal_ends_access: true,
-                 sso_jit_password: false, sso_lapse_ends_sign_in: true };
+                 sso_jit_password: false, sso_lapse_ends_sign_in: true, sso_take_full_name: true,
+                 sso_take_phone: false };
 const PROVIDER = { id: 'p-1', name: 'contoso', label: 'Contoso', state: 'disabled', configured: true, tested: true,
                    identities: 0, issuer: 'https://login.example.test', policy: POLICY, claims: {}, addresses: null,
                    last_test: null, sso_only_accounts: 0, only_way_in_accounts: 0, icon: 'generic', sort_order: 0,
@@ -222,3 +223,36 @@ out({{ disabled: !!byId('sso-test').disabled, why: why ? why.textContent : null,
 """)
     assert got["disabled"] is disabled and line in got["line"], got
     assert (got["why"] is None) if says is None else (says in got["why"] and got["described"] == "sso-test-why-not"), got
+
+
+def test_the_two_switches_of_a_persons_details_are_shown_and_sent_each_on_its_own():
+    """The name is taken and the number is not, as a provider is made; a save sends the one that changed. The help says
+    when the scope is asked for, whose value stays, and that a number proves nothing."""
+    got = _node(SAVE_ECHOES + r"""
+await openPage('access');
+const before = [byId('sso-take-full-name').checked, byId('sso-take-phone').checked];
+const help = [helpOf('sso-take-full-name'), helpOf('sso-take-phone')];
+byId('sso-take-phone').checked = true;
+[...byId('sso-page-access').querySelectorAll('button')].find((b) => /Save/.test(b.textContent)).click();
+await tick(); await tick();
+out({ before, help, sent: patches() });
+""")
+    assert got["before"] == [True, False] and got["sent"] == [{"policy": {"sso_take_phone": True}}]
+    name, phone = got["help"]
+    assert "wrote or removed here stays as it is" in name
+    assert "asked for only while this is on" in phone and "never proof of who somebody is" in phone
+
+
+def test_the_claims_of_both_can_be_named_and_a_test_says_how_each_came():
+    got = _node(SAVE_ECHOES + r"""
+PROVIDER.last_test = { outcome: 'ok', at: '2026-12-01T10:00:00Z', tester: 'root', claim_names: ['sub'], groups: [], amr: [],
+                       details: { full_name: 'taken', phone: 'missing' } };
+await openPage('connection');
+const lines = [...byId('sso-page-connection').querySelectorAll('li')].map((li) => li.textContent);
+byId('sso-claim-phone').value = ' mobile ';
+[...byId('sso-page-connection').querySelectorAll('button')].find((b) => /Save/.test(b.textContent)).click();
+await tick(); await tick();
+out({ lines, name: !!byId('sso-claim-name'), sent: patches() });
+""")
+    assert "Full name: sent." in got["lines"] and "Phone number: not sent in the ID token." in got["lines"]
+    assert got["name"] and [sent["claims"] for sent in got["sent"]] == [{"phone": "mobile"}]

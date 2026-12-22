@@ -143,19 +143,18 @@ def onto(db, answer, user_id):
     return answer
 
 
-def _change(db, user_id, values: dict, source: str, *, over=SOURCES) -> list:
+def _change(db, user_id, values: dict, source: str, *, over=SOURCES, wait: bool = True) -> list:
     """Write ``values`` (cleaned) as ``source``'s, each field only where the vault holds nothing for it yet or what one
     of ``over`` set or removed. The account's row is locked first and its details are read after it: one order, so a
     change and a deletion of the account under way never wait for each other in a ring, and of two first changes the
-    second finds the first's row."""
+    second finds the first's row. ``wait`` False: nothing is written while another change holds the account."""
     from app.core.models import PersonDetails as Row
     from app.core.models import User
-    if db.query(User.id).filter(User.id == user_id).with_for_update(key_share=True).first() is None:
-        return []                                                # deleted a moment ago
+    account = db.query(User.id).filter(User.id == user_id)
+    if account.with_for_update(key_share=True, skip_locked=not wait).first() is None:
+        return []                                                # deleted a moment ago, or held by another change
     row = db.query(Row).filter(Row.user_id == user_id).populate_existing().first()
-    held = row if row is not None else NONE
-    values = {field: value for field, value in values.items()
-              if value != getattr(held, field) and getattr(held, field + "_from") in (None, *over)}
+    values = _news(row if row is not None else NONE, values, over)
     if not values:
         return []
     if row is None:
@@ -167,6 +166,12 @@ def _change(db, user_id, values: dict, source: str, *, over=SOURCES) -> list:
     row.updated_at = datetime.utcnow()
     db.flush()
     return list(values)
+
+
+def _news(held, values: dict, over) -> dict:
+    """The fields of ``values`` that change what is ``held``: only those never set, or set by one of ``over``."""
+    return {field: value for field, value in values.items()
+            if value != getattr(held, field) and getattr(held, field + "_from") in (None, *over)}
 
 
 def put(db, user_id, given: dict, source: str) -> list:
@@ -182,9 +187,14 @@ def put(db, user_id, given: dict, source: str) -> list:
 def renew(db, user_id, given: dict) -> list:
     """What a provider's sign-in gives (``given``: {field: a value of_a_provider took}): a field that was never set, or
     that holds a provider's value, takes it; one that a person or an administrator set or removed stays. A provider that
-    gives nothing removes nothing. Returns the fields that changed. The caller commits."""
+    gives nothing removes nothing. Returns the fields that changed. The caller commits.
+
+    Most sign-ins bring nothing new, and take no lock. One that does never waits for the account: while something else
+    changes it, the value is left for the next sign-in."""
     values = {field: value for field, value in given.items() if field in FIELDS and value is not None}
-    return _change(db, user_id, values, PROVIDER, over=(PROVIDER,)) if values else []
+    if not values or not _news(one(db, user_id), values, (PROVIDER,)):
+        return []
+    return _change(db, user_id, values, PROVIDER, over=(PROVIDER,), wait=False)
 
 
 def name_contains(db, account_id, text: str):

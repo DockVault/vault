@@ -130,7 +130,7 @@ def test_the_cache_rows_of_single_sign_on_give_the_lifetimes_the_code_sets():
     # The one-time sign-in code of an invitation holds the provider's answer, its groups among it.
     code_row = next(line for line in text.splitlines() if line.startswith("| `signin:code:"))
     assert "\nGROUPS_KEPT = 1000\n" in (ROOT / "app" / "services" / "sso_sign_in.py").read_text(encoding="utf-8")
-    assert "subject, issuer, tenant, email, display name and up to 1000 groups" in code_row
+    assert "subject, issuer, tenant, email, display name, up to 1000 groups, and the full name and phone number" in code_row
     # Every key expires but the one mark, which holds no person: both the store list and the section say so.
     assert "Every key below expires on its own but one:\n`sso:logged-out-since`" in text
     assert "`sso:logged-out-since`, a single time that holds nothing about a person, has no expiry" in text

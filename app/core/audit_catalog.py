@@ -134,6 +134,7 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("account_self_signup", "accounts", "Account created by sign-up", "notice"),
     AuditAction("account_self_signup_failed", "accounts", "Sign-up refused", "warning"),
     AuditAction("sso_account_created", "accounts", "Account created by single sign-on", "notice"),
+    AuditAction("sso_details_taken", "accounts", "Full name or phone number taken from a provider", "info"),
     AuditAction("sso_role_changed", "accounts", "Role set by a single sign-on group", "notice"),
     AuditAction("sso_admin_requested", "accounts", "Administrator role requested by a single sign-on group", "notice"),
     AuditAction("sso_admin_approved", "accounts", "Single sign-on administrator request approved", "notice"),

@@ -48,7 +48,8 @@ const POLICY = { sso_account_creation: 'invite_only', sso_default_role: 'user', 
                  sso_backchannel_logout: true, sso_idp_logout: false, sso_trust_idp_mfa: false, sso_accepted_amr: [],
                  sso_accepted_acr: [], sso_requested_acr: '', sso_allowed_tenants: [], sso_allowed_domains: [],
                  sso_required_groups: ['staff'], sso_freshness_days: 30, sso_refusal_ends_access: true,
-                 sso_jit_password: false, sso_lapse_ends_sign_in: true };
+                 sso_jit_password: false, sso_lapse_ends_sign_in: true, sso_take_full_name: true,
+                 sso_take_phone: false };
 const PROVIDER = { id: 'p-1', name: 'contoso', label: 'Contoso', state: 'enabled', configured: true, tested: true,
                    identities: 3, issuer: 'https://login.example.test', policy: POLICY, claims: {}, addresses: null,
                    last_test: null, sso_only_accounts: 0, only_way_in_accounts: 0, icon: 'generic', sort_order: 0,

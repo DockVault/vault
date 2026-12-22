@@ -247,7 +247,8 @@ def test_there_is_no_card_of_whoever_is_named_to_her_nowhere(square, near):
     assert _card(w, w.ada, w.bob) == REFUSED
 
 
-@pytest.mark.parametrize("off, way", [("chat_enabled", "a member of her chat"), ("rooms_enabled", "a member of her room")])
+@pytest.mark.parametrize("off, way", [
+    ("chat_enabled", "a member of her chat"), ("rooms_enabled", "a member of her room")])
 def test_a_chat_or_a_room_turned_off_names_nobody(square, off, way):
     w = square
     _policy(w, directory_discovery="off")
@@ -440,7 +441,8 @@ def test_a_guests_address_goes_to_the_rooms_admins_and_managers(guest, role, see
 
 @pytest.mark.parametrize("mine, his, role, sees", [
     ("acme.test", "acme.test", "manager", True), ("acme.test", "acme.test", "member", False),
-    ("acme.test", "other.test", "manager", False), (None, None, "manager", False), (None, "acme.test", "manager", False)])
+    ("acme.test", "other.test", "manager", False), (None, None, "manager", False),
+    (None, "acme.test", "manager", False)])
 def test_a_manager_from_outside_reads_the_addresses_of_their_own_side_only(guest, mine, his, role, sees):
     w = guest
     _room(w, w.eve, w.bob, roles=(role,), sides=(mine, his))
@@ -477,7 +479,8 @@ def _gone(w, why):
 
 
 def _asked_of_the_database(w, viewer, person):
-    """The statements one request runs, without their values."""
+    """The statements one request runs, without their values, from the reading of the viewer's own account on: what the
+    app reads for itself every few seconds comes before it."""
     said = []
 
     def note(conn, cursor, statement, parameters, context, executemany):
@@ -487,7 +490,7 @@ def _asked_of_the_database(w, viewer, person):
         answer = _card(w, viewer, person)
     finally:
         sa.event.remove(w.engine, "before_cursor_execute", note)
-    return answer, said
+    return answer, said[next(n for n, statement in enumerate(said) if "users.password_hash" in statement):]
 
 
 @pytest.mark.parametrize("mode", ["off", "exact_username"])
@@ -510,6 +513,7 @@ def test_not_allowed_and_not_there_are_one_answer_in_words_work_and_time(square,
             _change(w, "users", {"id": w.bob}, is_active=True)
         if why == "a temporary administrator":
             _change(w, "users", {"id": w.bob}, admin_run_id=None, role=m.RoleEnum.USER)
+    assert len(found[0]) > 3, "the rule was asked"
     for why, statements in zip(GONE, found):
         assert statements == found[0], f"the same statements, whatever the reason: {why}"
 
