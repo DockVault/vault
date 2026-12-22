@@ -401,6 +401,35 @@ out([held.length, after, two.pc.signalingState, vault.complete]);""")
     assert got == [2, "have-local-offer", "stable", True]
 
 
+def test_a_late_answer_to_an_offer_of_before_is_nobodys_doing():
+    """One for each offer replaced: said is only what does not open beyond that."""
+    got = run("""
+fast(20);
+const [ada] = await join('ada');
+const held = [];
+vault.change = (tab, ev) => {
+    if (tab.who === 'ben' && ev.signal && ev.signal.type === 'answer') { held.push(ev); return null; }
+    return ev;
+};
+const [ben] = await join('ben');
+ben.mesh.tryAgain(ada.id);
+await until(() => held.length === 2);
+await vault.quiet();
+const made = ben.made;
+await ben.mesh.signal(held[0]);
+await rest(400);                                    // eight seconds
+const waits = [stands(ben), ben.made - made];
+await ben.mesh.signal(held[0]);
+await rest(400);
+const twice = stands(ben);
+ben.mesh.tryAgain(ada.id);
+await until(() => held.length === 3);
+await ben.mesh.signal(held[1]);
+await ben.mesh.signal(held[2]);
+out([waits, twice, await until(() => vault.complete)]);""")
+    assert got == [[{"ada": "waits"}, 0], {"ada": "changed"}, True]
+
+
 def test_a_side_that_lost_its_connection_answers_anew_and_the_other_starts_over():
     got = run("""
 const [ada, ben] = await join('ada', 'ben');

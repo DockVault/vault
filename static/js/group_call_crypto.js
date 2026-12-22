@@ -53,11 +53,12 @@
     }
 
     /** What this tab has with one other tab on the list. ``wrong``: null, 'cannot-hear', 'no-keys' or 'changed';
-     *  ``late``: they offered nothing for NO_OFFER_MS. */
+     *  ``late``: they offered nothing for NO_OFFER_MS. ``replaced``: how many offers of this side ended unanswered, so
+     *  how many answers may still be on their way that no longer open. */
     function withThem(entry, pair, broke) {
         return {
-            ...entry, pair, peer: null, wrong: null, late: false, anew: 0, begunAt: -Infinity, timers: {}, held: [],
-            turns: new Turns(broke),
+            ...entry, pair, peer: null, wrong: null, late: false, anew: 0, replaced: 0, begunAt: -Infinity, timers: {},
+            held: [], turns: new Turns(broke),
         };
     }
 
@@ -206,6 +207,7 @@
         closes(one) {
             const { peer } = one;
             Object.assign(one, { peer: null, held: [] });
+            if (peer && peer.offerer && peer.spokeAt && !peer.theirs) one.replaced += 1;
             if (peer) this.page.drop(one.person, peer);
             return one.pair ? one.pair.close() : null;
         }
@@ -312,7 +314,9 @@
             const made = await this.seal.certificate();
             const peer = this.has(one) && await this.connects(one, true, made);
             if (!peer) return;
+            // A new offer has its own time for something right to come.
             this.calms(one, 'offer');
+            this.calms(one, 'refused');
             one.late = false;
             this.page.lines(peer);
             if (!await peer.link.carry()) throw new Error('the lines of the call');
@@ -473,6 +477,11 @@
             const { peer } = one;
             const heard = await one.pair.answered({ number: data.gen, half: data.half, sdp: data.sdp });
             if (!this.on(one, peer) || heard.result === 'old') return;
+            if (heard.why === 'not opened' && one.replaced > 0) {
+                // Made for the offer before this one, on a slow network. Nobody changed anything.
+                one.replaced -= 1;
+                return;
+            }
             if (heard.result === 'refused') {
                 // Another answer to what was offered once: they have begun anew, and this secret is not theirs. The
                 // keys module says whether it is time for a new connection.
@@ -541,7 +550,7 @@
             this.calms(one, 'refused');
             this.calms(one, 'offer');
             if (one.wrong !== 'cannot-hear') one.wrong = null;
-            one.late = false;
+            Object.assign(one, { late: false, replaced: 0 });
         }
 
         // ---- what goes out, and what comes in
