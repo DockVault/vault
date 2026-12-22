@@ -218,9 +218,9 @@ class _Query:
             setattr(self.row, column.key, value)
         return 1
 
-    def delete(self, **_k):
+    def with_entities(self, *_a):
         """The sign-out also deletes the session's devices' permission for notices: there are none here."""
-        return 0
+        return SimpleNamespace(all=lambda: [])
 
 
 class _Db:
