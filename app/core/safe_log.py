@@ -81,11 +81,12 @@ def safe_event(code: str, exc: BaseException | None = None, **fields) -> None:
     if exc is not None:
         # The class, never str(exc). This is the whole point of the helper.
         parts.append(f"err={type(exc).__name__}")
-    # flush=True is not cosmetic. This process writes to a pipe, not a terminal, so Python block
-    # buffers stdout -- and the SFTP server is long-lived and low-volume, so an 8 KB buffer can
-    # take days to fill. The practical effect was that `docker logs` for this container was
-    # EMPTY: every operational event, including session termination and upload rejection, sat
-    # unread in memory. A log an operator cannot see is not a log.
+    # flush=True is not cosmetic. A process that writes to a pipe, not a terminal, has its stdout
+    # block buffered by Python -- and the SFTP server is long-lived and low-volume, so an 8 KB
+    # buffer can take days to fill. The practical effect was that `docker logs` for its container
+    # was EMPTY: every operational event, including session termination and upload rejection, sat
+    # unread in memory. A log an operator cannot see is not a log. The servers now start with their
+    # output going out line by line (app/core/container_output.py); this holds for any other caller.
     print(" ".join(parts), flush=True)
 
 

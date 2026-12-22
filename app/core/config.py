@@ -1071,6 +1071,9 @@ def bootstrap_entrypoint(component: str, *, dotenv_path=None, master_password=No
     """Initialize one server process or exit nonzero with a sanitized operator error. ``interactive``: whether an
     encrypted credential store may ask for its master password on the terminal (the web and SFTP servers may; the
     administration's own process on demand, whose standard input is its launcher's, never does)."""
+    # First, so that whatever the start says reaches the container's log as it says it.
+    from app.core.container_output import line_by_line
+    line_by_line()
     try:
         active = initialize_runtime(
             dotenv_path=dotenv_path,
