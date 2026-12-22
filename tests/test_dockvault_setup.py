@@ -143,6 +143,26 @@ def test_a_fresh_volume_set_keeps_how_people_find_each_other_as_the_old_env_set_
             "covers it.") in said
 
 
+# What the card with a person's details shows to other people (app/core/person_card_settings.py), the same way.
+PEOPLE_ENV = ("PEOPLE_SEE_FULL_NAME", "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE", "PEOPLE_OUTSIDE_SEE_DETAILS")
+
+
+def test_a_fresh_volume_set_keeps_what_people_see_about_each_other_as_the_old_env_set_it():
+    assert dv.PEOPLE_ENV_KEYS == PEOPLE_ENV
+    old = {"PEOPLE_SEE_FULL_NAME": "false", "PEOPLE_SEE_EMAIL": "false", "PEOPLE_SEE_PHONE": "true",
+           "PEOPLE_OUTSIDE_SEE_DETAILS": "true"}
+    written = dv.parse_env("\n".join(_lines(dv.new_set_config(old, "prefix-1", "dep-1"))))
+    assert {name: written.get(name) for name in old} == old
+    plain = _lines(dv.new_set_config({}, "prefix-1", "dep-1"))
+    assert not [line for line in plain if line.split("=", 1)[0] in PEOPLE_ENV], plain
+    # Each line of the example file, uncommented, is the shipped value.
+    from app.core import person_card_settings as pcs, settings_registry
+    lines = [line for line in _example().splitlines() if re.match(r"# (%s)=" % "|".join(PEOPLE_ENV), line)]
+    env = dv.parse_env("\n".join(line[2:] for line in lines) + "\n")
+    assert env == {key.upper(): str(settings_registry.spec_for(key).default).lower() for key in pcs.KEYS}
+    assert list(env) == list(PEOPLE_ENV)
+
+
 def test_a_fresh_volume_set_keeps_the_deployment_profile_as_the_old_env_set_it():
     assert dv.PROFILE_ENV_KEYS == ("DEPLOYMENT_PROFILE",)
     old = {"DEPLOYMENT_PROFILE": "personal"}

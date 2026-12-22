@@ -1340,3 +1340,10 @@ Full name and phone number:
   provider's value that is refused (too long, not a number) is noted in the server's log without the value.
 - An account's details are part of an administrator's list of accounts (`GET /users`) and of the person's own account
   (`GET /users/me`), which is how a copy of them is taken. A temporary credential is given neither.
+- To other people they are shown on the card with a person's details, by four settings in Settings, Accounts & Access,
+  "What people see about each other": `people_see_full_name` (`PEOPLE_SEE_FULL_NAME`, on), `people_see_email`
+  (`PEOPLE_SEE_EMAIL`, on), `people_see_phone` (`PEOPLE_SEE_PHONE`, off) and `people_outside_see_details`
+  (`PEOPLE_OUTSIDE_SEE_DETAILS`, off: people from outside get no card). They hold no personal data, and a change is
+  recorded with its value before and after. A field that is off is in no answer. A person's own choice of who may find
+  them wins over all four. With `DEPLOYMENT_PROFILE=personal` the last three are held off, and a full name is shown to
+  an accepted contact only.

@@ -1,4 +1,4 @@
-"""A person's full name and phone number (app/core/person_details.py), offline, through the whole app on a real database.
+"""A person's full name and phone number (app/core/person_details.py), offline, through the whole app on a database.
 
   * what a full name and a phone number may be: no hidden or direction-changing character, one line, a length;
   * the person changes their own; an administrator anyone's, when making an account, inviting one and editing one; the
@@ -80,9 +80,9 @@ def test_a_full_name_is_kept_as_it_was_written(given, kept):
 
 
 @pytest.mark.parametrize("given", [
-    "Ada\nLovelace", "Ada\tLovelace", "Ada\u202eecalevoL", "\u2066Ada", "Ada\u200f", "Ada\u061c", "Ada\u200b", "Ada\ufeff",
-    "Ada\u2028", "Ada\u00a0L", "Ada\x00", "\ud800", "\ue000Ada", "x" * 101, "x" * 5000, "123", "...", "a" + "\u0301" * 6,
-    7, ["Ada"],
+    "Ada\nLovelace", "Ada\tLovelace", "Ada\u202eecalevoL", "\u2066Ada", "Ada\u200f", "Ada\u061c", "Ada\u200b",
+    "Ada\ufeff", "Ada\u2028", "Ada\u00a0L", "Ada\x00", "\ud800", "\ue000Ada", "x" * 101, "x" * 5000, "123", "...",
+    "a" + "\u0301" * 6, 7, ["Ada"],
 ])
 def test_a_full_name_that_hides_something_is_refused_and_not_repeated(given):
     with pytest.raises(pd.Refused) as refused:

@@ -289,13 +289,16 @@
     // switch itself is listed under "Set by your provider", with the reason).
     const CHAT_GROUPS = [['chat', null], ['rooms', 'Secure rooms', 'rooms_enabled']];
     // Accounts & Access: what people may show of themselves (app/core/profile_photo_settings.py).
-    const PEOPLE_GROUPS = [['people', null]];
+    // Then what the card with a person's details shows to other people (app/core/person_card_settings.py).
+    const PEOPLE_GROUPS = [['people', null], ['person_card', 'What people see about each other', null,
+        'A person\u2019s username and photo are always visible to whoever sees their name. Each person can hide the '
+        + 'rest from others under Who can find me.']];
 
     function renderGroups(box, groups) {
         if (!box || !S.data) return;
         box.replaceChildren();
         const rows = S.data.settings || [];
-        groups.forEach(([group, title, switchKey]) => {
+        groups.forEach(([group, title, switchKey, note]) => {
             const mine = rows.filter((r) => r.group === group);
             if (!mine.length) return;
             const sw = switchKey ? rows.find((r) => r.key === switchKey) : null;
@@ -304,6 +307,7 @@
             section.dataset.group = group;
             section.dataset.settingGroup = '';   // hidden while every setting in it is (settings-levels.js)
             if (title) section.appendChild(el('h4', null, title));
+            if (note) section.appendChild(el('p', 'text-secondary text-sm mb-sm', note));
             mine.forEach((r) => section.appendChild(renderRow(r)));
             box.appendChild(section);
         });

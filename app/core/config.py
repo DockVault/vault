@@ -315,6 +315,13 @@ class Settings(BaseSettings):
     share_with_contacts_only: bool = Field(default=False)       # share only between accepted contacts
     default_findable_by: str = Field(default="anyone")          # anyone, contacts or nobody, for a person who chose none
     default_reachable_by: str = Field(default="anyone")         # anyone (who may find them) or contacts
+    # What people see about each other on the card with a person's details (app/core/person_card_settings.py): the
+    # deployment's values, which an administrator's saved value replaces unless SETTINGS_LOCKED_KEYS names the key, the
+    # group person_card or *.
+    people_see_full_name: bool = Field(default=True)
+    people_see_email: bool = Field(default=True)
+    people_see_phone: bool = Field(default=False)
+    people_outside_see_details: bool = Field(default=False)     # also people from outside, of those they work with
 
     # Security Configuration (loaded from credential_manager)
     encryption_key: str = Field(

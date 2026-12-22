@@ -456,6 +456,9 @@ WEBAUTHN_ENV_KEYS = ("WEBAUTHN_MODE", "WEBAUTHN_REQUIRED_ROLES", "WEBAUTHN_ENROL
 # current .env sets is kept, as written, across a fresh volume set, and an install that never set them is written
 # without them (what the vault always did).
 DISCOVERY_ENV_KEYS = ("DIRECTORY_DISCOVERY", "SHARE_WITH_CONTACTS_ONLY", "DEFAULT_FINDABLE_BY", "DEFAULT_REACHABLE_BY")
+# What people see about each other on the card with a person's details (see .env.example): kept as the discovery lines
+# are.
+PEOPLE_ENV_KEYS = ("PEOPLE_SEE_FULL_NAME", "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE", "PEOPLE_OUTSIDE_SEE_DETAILS")
 # What kind of deployment this is (see .env.example): standard (the default, right for every deployment that is not a
 # managing operator's) or personal. Setup does not ask for it; the value the current .env sets is kept, as written,
 # across a fresh volume set, and an install that never set it is written without it.
@@ -1905,7 +1908,7 @@ def build_env_lines(cfg):
             value = str(value).strip()
             bare(name, "'%s'" % value if re.search(r"\s", value) else value)
     # How people find each other: each value the .env before this one set, as it was written; none otherwise.
-    for name in DISCOVERY_ENV_KEYS:
+    for name in DISCOVERY_ENV_KEYS + PEOPLE_ENV_KEYS:
         value = str(cfg.get(name.lower()) or "").strip()
         if value:
             bare(name, value)
@@ -4315,7 +4318,7 @@ def new_set_config(current_env, new_prefix, new_id, engine_off=False):
         # And the passkey settings' deployment values, each one the current .env sets (an empty one too).
         **{name.lower(): str(current_env[name]).strip() for name in WEBAUTHN_ENV_KEYS if name in current_env},
         # And how people find each other, each value the current .env sets.
-        **{name.lower(): str(current_env[name]).strip() for name in DISCOVERY_ENV_KEYS
+        **{name.lower(): str(current_env[name]).strip() for name in DISCOVERY_ENV_KEYS + PEOPLE_ENV_KEYS
            if str(current_env.get(name) or "").strip()},
         # And what kind of deployment this is, when the current .env says.
         **{name.lower(): str(current_env[name]).strip() for name in PROFILE_ENV_KEYS

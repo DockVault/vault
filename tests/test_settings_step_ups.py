@@ -36,7 +36,7 @@ ADDED = {"records": {"admin.detection.write": "tripwire", "admin.crypto_policy.w
 # Groups whose settings name a step-up of their own, whatever the step-up of the page they are on, and its key.
 OWN_STEP_UP_GROUPS = {group: key for keys in ADDED.values() for key, group in keys.items()}
 # Pages added since, each with a key of its own that every setting of it names: the Chat page
-# (app/core/chat_settings.py), and Accounts & Access (app/core/profile_photo_settings.py).
+# (app/core/chat_settings.py), and Accounts & Access (app/core/profile_photo_settings.py, person_card_settings.py).
 NEW_PAGES = {"chat": "admin.chat.write", "accounts": "admin.people.write"}
 # The route of each page that has one of its own.
 OWN_ROUTES = {"signin": sign_in_settings_router, "security": admin_access_router}

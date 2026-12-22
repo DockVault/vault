@@ -1,0 +1,67 @@
+"""What people see about each other: four managed settings on Settings, Accounts & Access, beside the switch for
+profile photos, each with its audit row, the deployment's lock (the group ``person_card``) and their step-up. The rule
+that reads them is app/core/person_card.py.
+
+- ``people_see_full_name`` (PEOPLE_SEE_FULL_NAME, on), ``people_see_email`` (PEOPLE_SEE_EMAIL, on) and
+  ``people_see_phone`` (PEOPLE_SEE_PHONE, off): whether the card with a person's details shows that field to other
+  people. Off: the field is in no answer to them. Administrators see every field, on the Users page and on the card.
+- ``people_outside_see_details`` (PEOPLE_OUTSIDE_SEE_DETAILS, off): whether people from outside get the card at all,
+  and then only of the people they share a secure room or a share with. Off: they see names and photos, as before.
+
+A person's username and photo are always visible to whoever sees their name. A person's own choice (who may find them)
+wins over every switch here. Under DEPLOYMENT_PROFILE=personal the email address, the phone number and people from
+outside are pinned off (app/core/deployment_profile.py), and a full name is for accepted contacts only.
+"""
+from __future__ import annotations
+
+from typing import NamedTuple
+
+from app.core import settings_registry as registry
+
+GROUP = "person_card"
+PAGE = "accounts"
+SINCE = "0.41.0"
+STEP_UP = "admin.people.write"
+
+FULL_NAME = "people_see_full_name"
+EMAIL = "people_see_email"
+PHONE = "people_see_phone"
+OUTSIDE = "people_outside_see_details"
+KEYS = (FULL_NAME, EMAIL, PHONE, OUTSIDE)
+
+
+def _spec(key: str, default: bool, label: str, help_text: str) -> None:
+    registry.register(registry.SettingSpec(
+        key=key, kind="bool", default=default, env=key, group=GROUP, page=PAGE, since=SINCE,
+        level=registry.ESSENTIAL, label=label, help=help_text, step_up=STEP_UP))
+
+
+_spec(FULL_NAME, True, "Full name",
+      "Shown on the card with a person's details, to people who see that person's name somewhere in the vault. Anyone "
+      "may hide it from others under Who can find me.")
+_spec(EMAIL, True, "Email address",
+      "Shown on the card to a person's contacts, and to others only where people are found by the start of a name or "
+      "address and that person lets anyone find them. The lists that show addresses today stay as they are.")
+_spec(PHONE, False, "Phone number",
+      "Shown on the card to the same people as the email address. Tell people before you turn this on: they may have "
+      "written their number down for administrators only.")
+_spec(OUTSIDE, False, "Also show these to people from outside",
+      "People from outside get the card of the people they share a secure room or a share with, with the fields turned "
+      "on above. Off: they see names and photos only.")
+
+
+class Switches(NamedTuple):
+    full_name: bool
+    email: bool
+    phone: bool
+    outside: bool
+
+
+def in_force() -> Switches:
+    """The four values in force. One that cannot be read counts as off."""
+    def on(key: str) -> bool:
+        try:
+            return registry.resolve(key) is True
+        except Exception:  # noqa: BLE001 -- fail closed: nothing is shown on a value not known
+            return False
+    return Switches(*(on(key) for key in KEYS))

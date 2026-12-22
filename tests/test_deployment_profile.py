@@ -153,6 +153,16 @@ def test_an_env_line_that_sets_a_pinned_value_to_another_stops_the_start_naming_
     assert _refused(**{field: value}) is None
 
 
+@pytest.mark.parametrize("field", ["people_see_email", "people_see_phone", "people_outside_see_details"])
+def test_an_env_line_that_shows_strangers_an_address_or_a_number_stops_a_personal_start(field, monkeypatch):
+    message = _refused(deployment_profile="personal", admin_surface="on_demand", **{field: True})
+    assert f"DEPLOYMENT_PROFILE=personal sets {field.upper()} to false, and .env sets it to 'true'" in message
+    assert _refused(deployment_profile="personal", admin_surface="on_demand", **{field: False}) is None
+    assert _refused(**{field: True}) is None, "standard takes it"
+    # A line for the full name is no contradiction: there it is for an accepted contact only, whatever the line says.
+    assert _refused(deployment_profile="personal", admin_surface="on_demand", people_see_full_name=True) is None
+
+
 @pytest.mark.parametrize("name, value, what", [("RUN_SFTP", "1", "SFTP"), ("RUN_SFTP", "yes", "SFTP"),
                                                ("BRAND_ENABLE_SIGNUP", "true", "sign-up")])
 def test_sftp_or_the_sign_up_ceiling_turned_on_in_env_stops_a_personal_start(monkeypatch, name, value, what):

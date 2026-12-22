@@ -50,7 +50,8 @@ LISTED = {"ADMIN_ALLOWED_NETWORKS": "192.0.2.0/24"}
 # Every line that could make a case's deployment another one, taken out of the environment the process inherits.
 _DEPLOYMENT_LINES = ("ADMIN_SURFACE", "DEPLOYMENT_PROFILE", "ADMIN_ALLOWED_NETWORKS", "ADMIN_ALLOWED_HOSTS",
                      "SETTINGS_LOCKED_KEYS", "RUN_SFTP", "BRAND_ENABLE_SIGNUP", "DIRECTORY_DISCOVERY",
-                     "SHARE_WITH_CONTACTS_ONLY", "DEFAULT_FINDABLE_BY", "DEFAULT_REACHABLE_BY")
+                     "SHARE_WITH_CONTACTS_ONLY", "DEFAULT_FINDABLE_BY", "DEFAULT_REACHABLE_BY",
+                     "PEOPLE_SEE_EMAIL", "PEOPLE_SEE_PHONE", "PEOPLE_OUTSIDE_SEE_DETAILS")
 
 
 _CASES = [

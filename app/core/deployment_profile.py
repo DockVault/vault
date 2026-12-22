@@ -31,6 +31,8 @@ any endpoint, on either surface:
   deployments may be strangers to each other. Chats stay as the deployment has them, under the same discovery rules,
   and nothing widens whom they reach: ``chat_reach`` is held at ``directory`` (REGISTERED), and an administrator's
   power does not pass the reach rule there (app/core/chat.py, _acts_as_admin);
+- nobody sees another's email address or phone number, and a full name only an accepted contact's (REGISTERED, and
+  app/core/person_card.py);
 - no SFTP for anyone: the SFTP server does not start and refuses every sign-in, and the app makes neither a temporary
   credential nor an SSH key; a temporary credential's web session opened before the switch is refused at its next
   request, as an ended one;
@@ -123,12 +125,20 @@ DISCOVERY = {
 
 PINNED = frozenset(STORED) | frozenset(DISCOVERY)
 
+# The settings of REGISTERED that have an .env line of their own, which may not say otherwise (setting_problems).
+PEOPLE = ("people_see_email", "people_see_phone", "people_outside_see_details")
+
 # The pinned values of the settings the registry stores itself (app/core/settings_registry.py, managed_settings).
 REGISTERED = {
     "rooms_enabled": False,
     "chat_calls_enabled": False,
     "chat_group_calls_enabled": False,
     "chat_reach": "directory",
+    # The people of one of these deployments may be strangers to each other: nobody's address or number is shown to
+    # another, and a full name only to an accepted contact (app/core/person_card.py).
+    "people_see_email": False,
+    "people_see_phone": False,
+    "people_outside_see_details": False,
 }
 
 # The .env lines a personal deployment may not turn on: SFTP (run_combined.py starts its server under RUN_SFTP) and
@@ -252,10 +262,21 @@ def _explicit(candidate, field: str) -> bool:
     return given or raw is not None
 
 
+def _contradicted(field: str, value, pinned) -> list:
+    """The problem of an .env line that sets ``field`` to ``value``, where the profile holds it at ``pinned``."""
+    said = value.strip().lower() if isinstance(value, str) else value
+    if said == pinned:
+        return []
+    words = ("true" if pinned else "false") if isinstance(pinned, bool) else pinned
+    given = ("true" if said else "false") if isinstance(said, bool) else said
+    return [f"{ENV}=personal sets {field.upper()} to {words}, and .env sets it to {given!r}: "
+            f"remove the line or set it to {words}"]
+
+
 def setting_problems(candidate) -> list:
     """What stops the start, one sentence each: a DEPLOYMENT_PROFILE that is not a profile; and with ``personal``, an
-    ADMIN_SURFACE other than on_demand, an .env line that sets a pinned discovery setting to another value, RUN_SFTP
-    on, BRAND_ENABLE_SIGNUP on. None of them is a secret, so each sentence names its value."""
+    ADMIN_SURFACE other than on_demand, an .env line that sets a pinned setting to another value, RUN_SFTP on,
+    BRAND_ENABLE_SIGNUP on. None of them is a secret, so each sentence names its value."""
     raw = normalise(getattr(candidate, "deployment_profile", STANDARD))
     if raw not in PROFILES:
         return [f"{ENV} must be one of {', '.join(PROFILES)} (it is {raw!r})"]
@@ -267,15 +288,11 @@ def setting_problems(candidate) -> list:
         problems.append(f"{ENV}=personal needs ADMIN_SURFACE=on_demand (it is {surface!r}): a personal deployment's "
                         "administration runs only on demand, from the host, never at the web address")
     for field, pinned in DISCOVERY.items():
-        if not _explicit(candidate, field):
-            continue
-        value = getattr(candidate, field, None)
-        said = value.strip().lower() if isinstance(value, str) else value
-        if said != pinned:
-            words = ("true" if pinned else "false") if isinstance(pinned, bool) else pinned
-            given = ("true" if said else "false") if isinstance(said, bool) else said
-            problems.append(f"{ENV}=personal sets {field.upper()} to {words}, and .env sets it to {given!r}: "
-                            f"remove the line or set it to {words}")
+        if _explicit(candidate, field):
+            problems += _contradicted(field, getattr(candidate, field, None), pinned)
+    for field in PEOPLE:
+        if _explicit(candidate, field):
+            problems += _contradicted(field, getattr(candidate, field, None), REGISTERED[field])
     for name in SWITCHED_OFF:
         if _truthy(os.environ.get(name)):
             what = "SFTP" if name == "RUN_SFTP" else "sign-up"
