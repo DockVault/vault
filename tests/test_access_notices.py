@@ -339,6 +339,64 @@ def test_a_share_of_a_zero_knowledge_vault_is_never_watched(db, cast):
     assert reach.shares == []
 
 
+def _exact_username(monkeypatch):
+    """People find each other by their exact username only, as the general settings would say."""
+    from app.core import contacts
+    monkeypatch.setattr(contacts, "stored_settings", lambda db_: {"directory_discovery": "exact_username"})
+
+
+def test_the_owner_is_not_told_the_name_of_someone_their_member_list_does_not_name(db, cast, monkeypatch):
+    """exact_username: a manager gives xavier, whom olga could add by account id and cannot find, access to olga's
+    vault. The member list shows olga his account id and no name, and so does the notice: that somebody was given
+    access, by whom, the start of the account's id, its age and who set its password. The owner's contact is named,
+    and so is everybody to an owner who acts as an administrator. The email's record says no more than the notice.
+    Mutation: the username in the notice whatever the list shows: caught."""
+    _exact_username(monkeypatch)
+    manager = user(db, "mona")
+    member(db, cast.v1, manager, "manage")
+    grant(db, manager, cast.v1, cast.xavier, "read")
+    [n] = notices(db, cast.olga)
+    start = str(cast.xavier.id)[:8]
+    assert "xavier" not in n.body and "None" not in n.body
+    assert "mona gave someone read access to one of your vaults. Their account, whose id starts with "\
+           f"{start}, was created on" in n.body
+    assert "(2 days ago) by ada; its password was set by ada on" in n.body and "not by them" in n.body
+    # An administrator who is no member: the email's record is made of the same words.
+    grant(db, cast.ada, cast.v2, cast.xavier, "manage")
+    [row] = outbox(db)
+    assert "xavier" not in str(row.details)
+    assert row.details["people"][0]["username"] is None and row.details["people"][0]["account"] == start
+    # The owner's contact is named, and the notice reads as it always did.
+    from app.core import contacts
+    first, second = contacts.ordered(cast.olga.id, cast.yuri.id)
+    db.add(m.Contact(user_a_id=first, user_b_id=second))
+    db.commit()
+    grant(db, manager, cast.v1, cast.yuri, "read")
+    assert any("mona gave yuri read access to one of your vaults. yuri's account was created on" in x.body
+               for x in notices(db, cast.olga))
+    # To an owner who is an administrator, everybody is named, as their member list names them.
+    grant(db, manager, vault(db, user(db, "adam", m.RoleEnum.ADMIN)), cast.xavier, "read")
+    [n] = [x for x in notices(db) if x.user_id != cast.olga.id]
+    assert "mona gave xavier read access to one of your vaults. xavier's account was created on" in n.body
+
+
+def test_every_way_in_reads_well_without_a_name(db, cast, monkeypatch):
+    """A department given a vault, one joined, a member row taken away, and a share: the sentences for somebody the
+    owner's member list does not name."""
+    base = {"username": None, "account": "41d4870b", "vaults": 1, "level": "read", "department": "Sales"}
+    said = {via: an.notice_text({"by": "mona", "people": [{**base, "via": via}], "vaults": 1}, now=NOW)[1][0]
+            for via in (an.DEPARTMENT, an.JOINED, an.ROW_REMOVED)}
+    sales = "the department \u201cSales\u201d"
+    assert said[an.DEPARTMENT] == f"mona gave {sales}, which someone belongs to, read access to one of your vaults."
+    assert said[an.JOINED] == f"mona added someone to {sales}, which has read access to one of your vaults."
+    assert said[an.ROW_REMOVED] == ("mona removed someone's own access row on one of your vaults, so their departments "
+                                    "now give them read access there.")
+    share = an.notice_text({"by": "mona", "vaults": 1, "people": [
+        {**base, "vaults": 0, "via": an.SHARE, "shares": 1, "share_vaults": 1}]}, now=NOW)[1][0]
+    assert share == (f"mona added someone to {sales}, that a share of items in one of your vaults is addressed to: "
+                     "they can now claim it.")
+
+
 def test_removing_a_member_row_the_departments_exceed_tells_the_owner(db, cast):
     member(db, cast.v1, cast.xavier, "read")
     give(db, cast.v1, department(db, "Writers", cast.xavier, cast.yuri), "write")

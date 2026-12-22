@@ -22,8 +22,11 @@ administrator who is not one of its members. A change the owner makes tells nobo
 given to the owner. One notice per owner per change, however many people and vaults it reaches.
 
 The notice names each person given access, how old their account is, who created it, and whether its password
-was set by someone else (app/core/password_origin.py). It never names a vault (vault names are sealed at rest): it
-says how many, and the app opens the vault when there is one.
+was set by someone else (app/core/password_origin.py). Someone whom the vault's member list does not name to the
+owner (contacts.names_shown: whom the owner could add by account id and could not find) is told without the username,
+by the start of their account id, as the list shows them: else a second account of the owner's giving an id access
+would tell the name. It never names a vault (vault names are sealed at rest): it says how many, and the app opens the
+vault when there is one.
 """
 from __future__ import annotations
 
@@ -287,10 +290,20 @@ def person_facts(db, user) -> dict:
             "password_set_at": _iso(user.password_set_by_other_at)}
 
 
-def details_for(db, items: List[_Entry], *, granter) -> dict:
+def _named_to(db, owner, user_ids) -> Optional[set]:
+    """The ids among ``user_ids`` whose usernames ``owner``'s member lists show (contacts.names_shown), or None for
+    everyone's."""
+    from app.core import contacts, policy_settings
+    blob = contacts.stored_settings(db)
+    return contacts.names_shown(db, owner, user_ids, contacts.policy(blob=blob),
+                                scope=policy_settings.search_scope(blob))
+
+
+def details_for(db, items: List[_Entry], *, granter, owner) -> dict:
     """The outbox row's details: who made the change, and for each person (at most PEOPLE_SHOWN) what they were
     given and where they came from; usernames, a department's name, levels, counts, dates and vault ids, never a
-    vault's name."""
+    vault's name. Someone ``owner``'s member list does not name has no username there but the start of their account
+    id (``account``)."""
     from app.core.models import User
     people, order = {}, []
     for e in items:
@@ -298,7 +311,7 @@ def details_for(db, items: List[_Entry], *, granter) -> dict:
             order.append(e.member_id)
             people[e.member_id] = []
         people[e.member_id].append(e)
-    shown = []
+    shown, named = [], _named_to(db, owner, order[:PEOPLE_SHOWN])
     for uid in order[:PEOPLE_SHOWN]:
         user = db.get(User, _uuid(uid))
         if user is None:
@@ -309,7 +322,10 @@ def details_for(db, items: List[_Entry], *, granter) -> dict:
         levels = [g.level for g in grants if g.level]
         top = max(levels, key=LEVELS.index) if levels else None
         main = next((g for g in grants if g.via != SHARE), grants[0])
-        shown.append({**person_facts(db, user), "vaults": len(vault_ids), "level": top,
+        who = person_facts(db, user)
+        if named is not None and str(user.id) not in named:
+            who.update(username=None, account=str(user.id)[:8])
+        shown.append({**who, "vaults": len(vault_ids), "level": top,
                       "widened": all(g.widened for g in grants if g.via != SHARE) and bool(vault_ids),
                       "via": main.via, "department": main.department,
                       "shares": sum(g.shares for g in grants if g.via == SHARE), "share_vaults": len(share_vaults)})
@@ -354,6 +370,8 @@ def _vaults(n: int) -> str:
 
 def _person_lines(p: dict, *, by: str, now: datetime) -> List[str]:
     name = p.get("username") or "someone"
+    # How the sentences go on about them after the first mention.
+    whose, whom, they = (f"{name}'s", name, name) if p.get("username") else ("their", "them", "they")
     dept = p.get("department")
     the_dept = f"the department “{dept}”" if dept else "a department"
     level = _LEVEL_WORDS.get(p.get("level") or "", "some")
@@ -369,17 +387,20 @@ def _person_lines(p: dict, *, by: str, now: datetime) -> List[str]:
         elif via == JOINED:
             lines.append(f"{by} added {name} to {the_dept}, which has {level} access to {_vaults(n)}.")
         elif via == ROW_REMOVED:
-            lines.append(f"{by} removed {name}'s own access row on {_vaults(n)}, so {name}'s departments now give "
-                         f"{name} {level} access there.")
+            lines.append(f"{by} removed {name}'s own access row on {_vaults(n)}, so {whose} departments now give "
+                         f"{whom} {level} access there.")
     shares = int(p.get("shares") or 0)
     if shares:
         lines.append(f"{by} added {name} to {the_dept}, that "
                      f"{'a share' if shares == 1 else str(shares) + ' shares'} of items in "
                      f"{_vaults(int(p.get('share_vaults') or 1))} {'is' if shares == 1 else 'are'} addressed to: "
-                     f"{name} can now claim {'it' if shares == 1 else 'them'}.")
+                     f"{they} can now claim {'it' if shares == 1 else 'them'}.")
     created = _when(p.get("created_at"))
     maker = p.get("created_by")
-    origin = (f"{name}'s account was created {_age(created, now)}"
+    account = f"{name}'s account"
+    if not p.get("username"):
+        account = f"Their account, whose id starts with {p['account']}," if p.get("account") else "Their account"
+    origin = (f"{account} was created {_age(created, now)}"
               + (f" by {_who(maker)}" if maker else "; who created it is not recorded"))
     if p.get("password_set_by_other"):
         at = _when(p.get("password_set_at"))
@@ -424,7 +445,7 @@ def _tell_owner(db, owner_id, items: List[_Entry], *, granter, event: str, now: 
     owner = db.get(User, _uuid(owner_id))
     if owner is None:
         return False
-    details = details_for(db, items, granter=granter)
+    details = details_for(db, items, granter=granter, owner=owner)
     title, lines = notice_text(details, now=now, contact=on.contact(db))
     target = TARGET_PREFIX + details["vault_ids"][0] if len(details["vault_ids"]) == 1 else None
     dedup = f"access:{event}"

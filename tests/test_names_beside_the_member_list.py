@@ -10,7 +10,8 @@ the viewer's own records would name them:
   * who gave a vault its storage, which its managers see; the vault's owner is always named, and the order of the list
     tells nothing of a name it leaves out;
   * who opened a share, for one it was sent to by their account id. Whoever came by the share's link is named, as
-    before: no id was turned into a name there.
+    before: no id was turned into a name there;
+  * the notice a vault's owner gets when somebody else gives a person access: tests/test_access_notices.py.
 
 With nothing set, every answer is what it was.
 """
