@@ -2,10 +2,10 @@
 
 A route whose path holds a secret must be in the masked list (app/core/log_redaction.py SECRET_PATH_ROUTES):
 the access log, the in-app log sink and the log pull then never hold it, and the answer's Referrer-Policy keeps
-it out of every Referer. A path parameter is taken to hold a secret when it is named token, code, secret, claim
-or key, or ends in one of those words after an underscore (reset_token, claim_code); a name ending in _id is an
-identifier. The few named so that hold no secret are listed in NOT_SECRET with the reason. This walks the
-routes the app really serves, so a new route with a secret in its path fails here until it is masked or listed.
+it out of every Referer. A path parameter is taken to hold a secret when it is named token, code, secret, claim,
+key or version (a profile photo's, which opens the photo), or ends in one of those words after an underscore
+(reset_token, claim_code); a name ending in _id is an identifier. The few named so that hold no secret are listed
+in NOT_SECRET with the reason. This walks the routes the app really serves, so a new route with a secret in its path fails here until it is masked or listed.
 An anonymous link route is also recorded under its link's channel, not the web app's.
 """
 import re
@@ -24,7 +24,7 @@ from app.core.request_context import channel_for_path  # noqa: E402
 pytestmark = pytest.mark.unit
 
 TOKEN = "Sk7Qe2LmN9xVb4Rt"
-SECRET_WORDS = ("token", "code", "secret", "claim", "key")
+SECRET_WORDS = ("token", "code", "secret", "claim", "key", "version")
 NOT_SECRET = {
     ("/second-factor/actions/{key}", "key"): "the catalog name of a step-up action, such as admin.settings.write",
     ("/email/actions/{key}", "key"): "the catalog name of an email action, such as receiver_upload_received",
@@ -61,7 +61,7 @@ def _token_routes():
 
 
 @pytest.mark.parametrize("name,secret", [("token", True), ("code", True), ("secret", True), ("claim", True),
-                                         ("key", True), ("reset_token", True), ("claim_code", True),
+                                         ("key", True), ("version", True), ("reset_token", True), ("claim_code", True),
                                          ("token_id", False), ("key_id", False), ("user_id", False),
                                          ("keyword", False), ("tokens", False)])
 def test_which_names_are_taken_to_hold_a_secret(name, secret):
@@ -85,6 +85,31 @@ def test_every_route_with_a_token_in_its_path_is_masked(path, sample):
     assert TOKEN not in redact_access_path(sample), path
     assert TOKEN not in redact_secret_urls_in_text(f'"GET {sample} HTTP/1.1" 200'), path
     assert api._referrer_policy(sample, "") == "strict-origin", path
+
+
+def test_a_photos_address_names_neither_the_person_nor_the_version_in_any_line():
+    """The version lets somebody signed in read the photo, and the person tells the log's reader whose chats and calls
+    the one who asked had open. Masked whatever the answer was, and in a line written before."""
+    import logging
+
+    from app.core.log_redaction import AccessLogRedactFilter, access_target
+    person, version = "6f1c2f0e-8a53-4f0e-9a51-0c1d2e3f4a5b", "0123456789abcdef" * 2
+    masked = "/people/<redacted>/photo/<redacted>"
+    lines = [access_target(f"/people/{person}/photo/{version}"),
+             redact_secret_urls_in_text(f'"GET /people/{person}/photo/{version} HTTP/1.1" 200 OK'),
+             redact_secret_urls_in_text(f"GET /people/{person}/photo/{version} -> 200 (3 ms)")]
+    for path in (f"/people/{person}/photo/{version}", f"/%70eople/{person}/photo/{version}"):
+        for status in (200, 404, 429, 503):
+            record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                                       ("10.0.0.9:5", "GET", path, "1.1", status), None)
+            assert AccessLogRedactFilter().filter(record) is True
+            lines.append(record.getMessage())
+    for line in lines:
+        assert person not in line and version not in line, line
+    assert lines[0] == masked and all(masked in line for line in lines[1:3]), lines
+    assert redact_access_path(masked) == masked
+    # An administrator's removal is not a photo's address: whose photo it was stays in the line.
+    assert redact_access_path(f"/users/{person}/photo") == f"/users/{person}/photo"
 
 
 def test_the_upload_pages_own_request_is_an_upload_link_request():

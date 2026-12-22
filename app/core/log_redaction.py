@@ -17,6 +17,10 @@ with no ``=`` (which could be a value), print as ``<name>`` and ``<value>``. A l
 access whose query already holds names only is served as it was written (read_back_target); any other
 query is reduced on the way out, so a line written before values were dropped serves none.
 
+The address of a profile photo, ``/people/{person}/photo/{version}``, is masked in both parts: the version is all
+that lets somebody signed in read that photo, and the person would tell the log's reader whose chats, calls and
+rooms the one who asked had open.
+
 Whoever reads a line holding one of these can open or use what it points at. The web log-pull serves
 request lines to a ``web``-scoped token holder (a less-privileged consumer), and ``docker logs`` shows
 the same lines, so every one is masked before it reaches any log sink, and again when a log is read
@@ -50,6 +54,11 @@ SECRET_PATH_ROUTES = [
 
 _SEGMENT = r"[^/\s?#\"']+"
 
+# A profile photo's address: the person and the version, both masked (see above). Not in the list, whose entries each
+# mask one part of a link somebody can be sent.
+_PHOTO_ADDRESS = "(/people/)" + _SEGMENT + "(/photo/)" + _SEGMENT
+_PHOTO_MASKED = r"\1<redacted>\2<redacted>"
+
 
 def _anchored(prefix, follow):
     tail = "(" + re.escape(follow) + ")" if follow else "()"
@@ -66,9 +75,11 @@ def _anywhere(prefix, follow):
 
 # Secrets that ride the URL PATH. Anchored at the start so only the leading segment is masked.
 LOG_PATH_SECRET_SUBS = [(_anchored(p, f), r"\1<redacted>\2") for p, f in SECRET_PATH_ROUTES]
+LOG_PATH_SECRET_SUBS.append((re.compile("^" + _PHOTO_ADDRESS), _PHOTO_MASKED))
 
 # The same routes found anywhere inside a formatted log line ("GET /p/<token> HTTP/1.1", "-> ...").
 _TEXT_SECRET_SUBS = [(_anywhere(p, f), r"\1<redacted>\2") for p, f in SECRET_PATH_ROUTES]
+_TEXT_SECRET_SUBS.append((re.compile(_PHOTO_ADDRESS), _PHOTO_MASKED))
 
 # Secrets that ride the QUERY: the /?invite=<token> and /?reset=<token> landing links (the token rides
 # the query on the initial page load, before the client strips it from the address bar), and any
