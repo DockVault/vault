@@ -29,11 +29,17 @@ RECEIPT = re.compile(r"Received, ([0-9.]+ (?:bytes?|KB|MB))(?:, as (text-\d{8}-\
 
 @pytest.fixture
 def receive(admin, base_url, receivers_enabled):  # noqa: F811
-    """``receive(**link)``: an upload link, its address, ``files()`` in its vault and what it holds that is ``open``."""
+    """``receive(**link)``: an upload link, its address, ``files()`` in its vault and what it holds that is ``open``.
+    The links end with the test: a person may have 50 at a time, and other tests make theirs as the same one."""
+    links = []
+
     def make(**link):
         made = _mk_receiver(admin, _mk_tag(admin, max_file_bytes_cap=600 * _MB, max_total_bytes_cap=1200 * _MB), **link)
-        return Link(admin, made, base_url)
-    return make
+        links.append(Link(admin, made, base_url))
+        return links[-1]
+    yield make
+    for link in links:
+        admin.post(f"/receivers/{link.id}/revoke").raise_for_status()
 
 
 class Link:
