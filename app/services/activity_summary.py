@@ -30,8 +30,9 @@ row the filters match, so on a large log with no filter it takes seconds.
 The page refreshes the band as events arrive, so the counts are kept for a few seconds (CACHE_SECONDS)
 and shared by everyone who asks for the same range and filters: they are the same for every
 administrator, since they name nothing that depends on who is looking. The one exception is an administrator
-whom a compliance case concerns (`hidden_cases`, a filter like the others): the case's rows count in their totals
-as in everyone's, but name nobody and no address among the most active. The "now" figures are never kept.
+or an auditor whom a compliance case concerns (`hidden_cases`, a filter like the others): the case's rows count in
+their totals as in everyone's, but name nobody and no address among the most active. The "now" figures are never
+kept.
 """
 import bisect
 import threading

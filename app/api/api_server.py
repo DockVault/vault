@@ -3599,8 +3599,8 @@ def _case_filters(selection) -> dict:
 
 
 def _hidden_cases(db, viewer) -> dict:
-    """The Events filter that keeps ``viewer``'s filters from reading rows of a case they may not see, though an
-    administrator (cases.hidden_from): empty for nearly everybody."""
+    """The Events filter that keeps ``viewer``'s filters from reading rows of a case that concerns them, though an
+    administrator or an auditor (cases.hidden_from): empty for nearly everybody."""
     from app.core.cases import hidden_from
     hidden = hidden_from(db, viewer)
     return {"hidden_cases": hidden} if hidden else {}

@@ -1,11 +1,12 @@
-"""What an administrator reads in the audit log of a compliance case that concerns them, offline on a real (SQLite)
-database (app/core/cases.py: hidden_from, app/services/activity_events.py: hidden_view and withhold, the routes in
-app/api/api_server.py, app/api/dashboard_api.py and app/api/user_management_api.py).
+"""What an administrator, or an auditor, reads in the audit log of a compliance case that concerns them, offline on a
+real (SQLite) database (app/core/cases.py: hidden_from, app/services/activity_events.py: hidden_view and withhold, the
+routes in app/api/api_server.py, app/api/dashboard_api.py and app/api/user_management_api.py).
 
 Each row written under such a case says "Compliance event" and its time, and nothing else: in the Events list, one
 event, the export, the dashboard's feeds and the audit search; no filter and no search finds more in it than that; a
-person's own list leaves it out. The number of rows stays what another administrator counts. An administrator the case
-does not concern, its auditor and every other auditor read what they always did. The look-up is one for a page of
+person's own list leaves it out. The number of rows stays what another administrator counts. An auditor the case
+concerns read all of it until 0.41.0, in the list and the export they reach. An administrator the case does not
+concern, its auditor and an auditor it does not concern read what they always did. The look-up is one for a page of
 rows, however many it has. test_activity_hidden_cases_pg.py counts the summary band on PostgreSQL.
 """
 # ruff: noqa: F811 -- the fixtures of _case_access_helpers are imported by name and used as parameters
@@ -96,6 +97,17 @@ def log(db, people):
                                "hold_placed", "internal_investigation", "denied", "outside the case"))
 
 
+@pytest.fixture(params=["administrator", "auditor"])
+def reader(request, db, people, log):
+    """Somebody the case concerns who reads Activity: an administrator who owns a vault of it, or mallory, another
+    auditor, whom it names."""
+    if request.param == "administrator":
+        return log.olga2
+    db.add(m.ComplianceCasePerson(case_id=log.case.id, user_id=people.mallory.id, why="named"))
+    db.commit()
+    return people.mallory
+
+
 def events(db, who, **filters):
     return call(api.activity_events, current_user=who, db=db, **filters)
 
@@ -108,8 +120,9 @@ def _says_nothing(view, log):
     assert not [word for word in log.hidden_words if word in body]
 
 
-def test_an_administrator_the_case_concerns_reads_only_that_there_was_an_event_and_when(db, people, log):
-    page = events(db, log.olga2)
+def test_who_the_case_concerns_reads_only_that_there_was_an_event_and_when(db, people, log, reader):
+    """Mutation: hidden_from for administrators alone, as before: caught by the auditor's half of these tests."""
+    page = events(db, reader)
     assert page["total"] == 6 == events(db, people.bob)["total"], "the same number as everybody's"
     hidden = [e for e in page["events"] if e["id"] in log.ids]
     assert len(hidden) == 4
@@ -118,9 +131,9 @@ def test_an_administrator_the_case_concerns_reads_only_that_there_was_an_event_a
         assert view["timestamp"] and view["cursor"]
     assert {e["action"] for e in page["events"] if e["id"] not in log.ids} == {"login_success",
                                                                                "auditor_events_viewed"}
-    one = call(api.activity_event, event_id=str(log.rows[0].id), current_user=log.olga2, db=db)
+    one = call(api.activity_event, event_id=str(log.rows[0].id), current_user=reader, db=db)
     _says_nothing(one, log)
-    live = events(db, log.olga2, ids=[str(r.id) for r in log.rows])
+    live = events(db, reader, ids=[str(r.id) for r in log.rows])
     assert len(live["events"]) == 4
     for view in live["events"]:
         _says_nothing(view, log)
@@ -132,12 +145,9 @@ def test_every_field_of_an_event_is_there_so_a_reader_of_the_list_finds_its_colu
 
 
 def test_nobody_elses_reading_changes(db, people, log):
-    """An administrator the case does not concern, its auditor, another auditor, and an auditor the case concerns who
-    is no administrator."""
-    named = _user(db, "nadia", m.RoleEnum.ADMIN)
-    db.add(m.ComplianceCasePerson(case_id=log.case.id, user_id=people.mallory.id, why="named"))
-    db.commit()
-    for who in (people.bob, named, people.uma, people.mallory):
+    """An administrator the case does not concern, its auditor, and another auditor it does not concern."""
+    another = _user(db, "nadia", m.RoleEnum.ADMIN)
+    for who in (people.bob, another, people.uma, people.mallory):
         shown = {e["id"]: e for e in events(db, who)["events"]}
         assert {shown[i]["action"] for i in log.ids} == {r.action for r in log.rows}, who.username
         assert not any(e.get("withheld") for e in shown.values())
@@ -145,11 +155,32 @@ def test_nobody_elses_reading_changes(db, people, log):
         assert events(db, who, q=log.case.number)["total"] == 4
 
 
-def test_the_cases_own_auditor_reads_its_rows_though_an_administrator_it_concerns(db, people, log):
-    log.case.auditor_id = log.olga2.id
+def test_the_cases_own_auditor_reads_its_rows_though_it_concerns_them(db, log, reader):
+    log.case.auditor_id = reader.id
     db.commit()
-    assert cases.hidden_from(db, log.olga2) == ()
-    assert not any(e.get("withheld") for e in events(db, log.olga2)["events"])
+    assert cases.hidden_from(db, reader) == ()
+    assert not any(e.get("withheld") for e in events(db, reader)["events"])
+
+
+def test_an_auditor_reads_no_more_of_it_by_asking_for_an_events_names(db, people, log):
+    """The reveal of an event's recorded names, outside a case: why it was refused told of a hidden event whether it
+    is about a vault, and whether they read that vault. Mutation: the reveal without its look: caught."""
+    from app.core import name_reveal
+    db.add(m.ComplianceCasePerson(case_id=log.case.id, user_id=people.mallory.id, why="named"))
+    log.vault.owner_id = people.mallory.id
+    db.commit()
+
+    def why(who, event_id):
+        with pytest.raises(name_reveal.RevealRefused) as refused:
+            name_reveal.reveal(db, who, event_id, reason_category="other", reason_text="A look.")
+        return refused.value.reason, refused.value.status, refused.value.text
+    gone = why(people.mallory, uuid.uuid4())
+    assert gone[:2] == ("no_such_event", 404)
+    for row in log.rows:
+        assert why(people.mallory, row.id) == gone
+    assert why(people.mallory, log.others[0].id)[0] == "no_vault", "an event of no case is answered as before"
+    assert name_reveal.reveal(db, people.uma, log.rows[1].id, reason_category="other", reason_text="A look."), \
+        "the case's own auditor is given them"
 
 
 FILTERS = [dict(q="uma"), dict(q="203.0.113"), dict(q="case_search"), dict(q="Case refused"), dict(q="hold"),
@@ -159,35 +190,35 @@ FILTERS = [dict(q="uma"), dict(q="203.0.113"), dict(q="case_search"), dict(q="Ca
 
 
 @pytest.mark.parametrize("filters", FILTERS, ids=lambda f: json.dumps(f)[1:-1])
-def test_no_filter_and_no_search_finds_what_is_not_shown(db, people, log, filters):
-    found = events(db, log.olga2, **filters)
+def test_no_filter_and_no_search_finds_what_is_not_shown(db, people, log, reader, filters):
+    found = events(db, reader, **filters)
     assert not {e["id"] for e in found["events"]} & log.ids
     outside = [e for e in events(db, people.bob, **filters)["events"] if e["id"] not in log.ids]
     assert found["total"] == len(outside) == len(found["events"]), "and what is no case's is found as before"
-    assert events(db, log.olga2, count_only=True, ids=sorted(log.ids), **filters)["count"] == 0
+    assert events(db, reader, count_only=True, ids=sorted(log.ids), **filters)["count"] == 0
 
 
 @pytest.mark.parametrize("word", ["vault_id", "case_id"])
-def test_a_filter_on_the_vault_or_the_case_does_not_find_it_either(db, people, log, word):
+def test_a_filter_on_the_vault_or_the_case_does_not_find_it_either(db, people, log, reader, word):
     if word == "vault_id":
         assert events(db, people.bob, vault_id=str(log.vault.id))["total"] == 4
-        assert events(db, log.olga2, vault_id=str(log.vault.id))["total"] == 0
-        assert events(db, log.olga2, q=str(log.vault.id))["total"] == 0
+        assert events(db, reader, vault_id=str(log.vault.id))["total"] == 0
+        assert events(db, reader, q=str(log.vault.id))["total"] == 0
     else:
         assert events(db, people.bob, q=log.case.number)["total"] == 4
-        assert events(db, log.olga2, q=log.case.number)["total"] == 0
+        assert events(db, reader, q=log.case.number)["total"] == 0
         with pytest.raises(HTTPException) as refused:
-            events(db, log.olga2, case=str(log.case.id))
+            events(db, reader, case=str(log.case.id))
         assert refused.value.status_code == 404
 
 
-def test_what_is_shown_can_be_filtered_and_searched(db, people, log):
-    assert events(db, log.olga2, category=["compliance"])["total"] == 5
-    assert events(db, log.olga2, q="Compliance event")["total"] == 4
-    assert events(db, log.olga2, q="compliance E")["total"] == 4
+def test_what_is_shown_can_be_filtered_and_searched(db, people, log, reader):
+    assert events(db, reader, category=["compliance"])["total"] == 5
+    assert events(db, reader, q="Compliance event")["total"] == 4
+    assert events(db, reader, q="compliance E")["total"] == 4
     assert events(db, people.bob, q="Compliance event")["total"] == 0, "only where those are the words shown"
     first = min(r.timestamp for r in log.rows)
-    assert events(db, log.olga2, from_date=first.isoformat())["total"] == events(
+    assert events(db, reader, from_date=first.isoformat())["total"] == events(
         db, people.bob, from_date=first.isoformat())["total"]
 
 
@@ -215,8 +246,8 @@ class _Same:
 
 
 @pytest.mark.parametrize("fmt", ["csv", "ndjson"])
-def test_the_export_says_no_more_than_the_list(db, people, log, monkeypatch, fmt):
-    text, answer = _exported(db, monkeypatch, log.olga2, fmt)
+def test_the_export_says_no_more_than_the_list(db, people, log, reader, monkeypatch, fmt):
+    text, answer = _exported(db, monkeypatch, reader, fmt)
     assert answer.headers["X-Export-Total"] == "6"
     lines = [line for line in text.splitlines() if "Compliance event" in line]
     assert len(lines) == 4
@@ -224,7 +255,7 @@ def test_the_export_says_no_more_than_the_list(db, people, log, monkeypatch, fmt
         assert {json.loads(line)["id"] for line in lines} == log.ids
     for line in lines:
         assert not [word for word in log.hidden_words if word in line]
-    text, answer = _exported(db, monkeypatch, log.olga2, fmt, q=log.case.number)
+    text, answer = _exported(db, monkeypatch, reader, fmt, q=log.case.number)
     assert answer.headers["X-Export-Total"] == "0" and not [i for i in log.ids if i in text]
     text, _answer = _exported(db, monkeypatch, people.bob, fmt)
     assert text.count(log.case.number) >= 4
@@ -351,10 +382,10 @@ def test_the_cases_that_concern_a_person_are_those_that_say_they_do(db, people):
         want = {c.id for c in made if cases.concerns(db, c, who)}
         assert case_eligibility.concerning(db, who.id) == want, who.username
         seen += len(want)
+        own = {c.id for c in made if cases.is_auditor_of(c, who)}
+        assert set(cases.hidden_from(db, who)) == want - own, "of an administrator, an auditor and anybody else alike"
         if who.role == m.RoleEnum.ADMIN:
-            assert set(cases.hidden_from(db, who)) == {c.id for c in made if not cases.may_see(db, c, who)}
-        else:
-            assert cases.hidden_from(db, who) == (), "what an auditor or a person reads other rules decide"
+            assert want - own == {c.id for c in made if not cases.may_see(db, c, who)}
     assert [len(case_eligibility.concerning(db, a.id)) for a in admins] == [1, 1, 1, 1, 2, 1]
     assert seen >= 10
 

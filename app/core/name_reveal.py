@@ -7,7 +7,8 @@ kept only as a fingerprint (a fingerprint stays a fingerprint, and fingerprints 
 can read, so none is returned), never anything of a zero-knowledge vault or of a vault with a password, whatever
 COMPLIANCE_PASSWORD_VAULTS says: outside a case there is no approver, so there is no override. A vault the auditor
 can read shows its names on the event already; a vault gone since cannot be shown to have had no password, so it is
-refused.
+refused. An event of a case that concerns the auditor (cases.hidden_from) is no such event here: Activity says of it
+only that there was a compliance event, and why its names are refused would say more.
 
 In the one transaction that answers it: the ``audit_name_revealed`` row (the event, the vault, the reason's
 category), a ``compliance_reveals`` row with the reason's text sealed, and, the first time that day (UTC) that this
@@ -159,9 +160,12 @@ def _reveal_row(db, auditor, row, reason_category: str, text: str, now: datetime
     from app.core import owner_notices
     from app.core.audit_privacy import open_name
     from app.core.case_eligibility import owners_of
+    from app.core.cases import hidden_from
     from app.core.models import ComplianceReveal, Vault
     from app.core.security import seal_case_field
     from app.services.activity_names import _recorded_names, readable_vault_ids
+    if row.case_id is not None and row.case_id in hidden_from(db, auditor):
+        raise RevealRefused(NO_SUCH_EVENT)
     vault_id = _event_vault(row)
     if vault_id is None:
         raise RevealRefused(NO_VAULT)
