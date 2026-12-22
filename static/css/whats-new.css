@@ -122,7 +122,7 @@
 }
 
 .wn-window .modal-footer { align-items: center; }
-.wn-dots { flex: 1 1 auto; }
+.wn-dots { flex: 1 1 auto; min-width: 0; }       /* many dots move closer together on a narrow screen */
 .wn-next { min-width: 84px; }
 
 /* ---- "Show me": the page dimmed but for one thing, and the words beside it -------------------------------- */
@@ -144,6 +144,10 @@
 .wn-show-title { margin: 0 0 4px; font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--text-primary); }
 .wn-show-text { margin: 0 0 14px; font-size: 13px; line-height: 1.55; color: var(--text-secondary); }
 .wn-show-foot { display: flex; justify-content: flex-end; }
+/* A low window has no room for all of it beside the thing: the title and the way back are left. */
+.wn-show-box.is-small { width: min(260px, calc(100vw - 24px)); padding: 10px 12px; }
+.wn-show-box.is-small .wt-eyebrow, .wn-show-box.is-small .wn-show-text { display: none; }
+.wn-show-box.is-small .wn-show-title { margin-bottom: 8px; font-size: 14px; }
 @keyframes wn-show-in { from { opacity: 0; } to { opacity: 1; } }
 
 /* ---- the pictures: rows and pieces the tour does not have ------------------------------------------------ */
@@ -272,8 +276,14 @@
     .wn-show-foot .btn { flex: 1 1 auto; justify-content: center; }
 }
 
-/* A short screen (a phone on its side): a shorter picture, so the words stay in view. */
+/* A short screen (a phone on its side, a small one): a shorter picture, or none, so the words and "Show me" stay in
+   view. */
 @media (max-height: 620px) { .wn-window .wt-stage { height: 128px; } }
+@media (max-height: 500px), (max-width: 640px) and (max-height: 600px) { .wn-window .wt-stage { display: none; } }
+@media (max-height: 500px) {
+    .wn-window .modal-header, .wn-window .modal-footer { padding-top: 8px; padding-bottom: 8px; }
+    .wn-body { padding-top: 14px; padding-bottom: 12px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
     .wn-window .wt-stage > *, .wn-window .wt-copy, .wn-show-box, .wn-wait-line { animation: none; }

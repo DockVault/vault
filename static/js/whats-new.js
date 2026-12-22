@@ -506,7 +506,7 @@
                 setUp();
                 draw();
                 w.next.focus({ preventScroll: true });
-                w.stage.scrollIntoView({ block: 'nearest' });
+                (visible(w.stage) ? w.stage : w.words).scrollIntoView({ block: 'nearest' });
             });
             list.appendChild(add(el('li'), b));
         });
@@ -705,7 +705,7 @@
         const p = pointing = {
             version, h, target: TARGETS[h.target], places: open.places,
             from, at: from, vault: from === 'vault-view' ? getNavState() : null, scrolled: window.scrollY,
-            until: Date.now() + COMES_WITHIN_MS, going: true, node: null, where: '',
+            until: Date.now() + COMES_WITHIN_MS, going: true, node: null, where: '', raised: '',
             root: el('div', 'wn-show'), veil: el('div', 'wn-show-veil'), ring: el('div', 'wn-show-ring'),
             box: el('div', 'wn-show-box'), back: button('btn btn-primary btn-sm', "Back to What's new"),
         };
@@ -777,7 +777,8 @@
         if (first) p.line.gone();
         if (p.node !== node) {
             p.node = node;
-            node.scrollIntoView({ block: 'center' });
+            p.raised = '';
+            bring(node, 'center');
         }
         const r = node.getBoundingClientRect();
         const wide = document.documentElement.clientWidth;
@@ -797,19 +798,48 @@
         return !!node && (p.box.contains(node) || p.node.contains(node) || !!node.closest(CALLS));
     }
 
+    // Scrolled into view, clear of the app's bar.
+    function bring(node, block) {
+        const bar = document.querySelector('.navbar');
+        const kept = node.style.scrollMarginTop;
+        node.style.scrollMarginTop = `${(bar ? Math.round(bar.getBoundingClientRect().bottom) : 0) + GAP}px`;
+        node.scrollIntoView({ block });
+        node.style.scrollMarginTop = kept;
+    }
+
     // The hole in the veil, a little larger than the thing and never past the window's edge, with the ring around it,
-    // and the words beside it.
+    // and the words beside it. Where a low window has no room for both, the words are fewer: the title and the way
+    // back, the rest was just read. Where that does not do either, the thing goes up to the top, and the words cover
+    // its end, never its name.
     function drawPointer(p, wide, high) {
-        const r = p.node.getBoundingClientRect();
-        const [x, y] = [Math.max(4, r.left - 6), Math.max(4, r.top - 6)].map(Math.round);
-        const [right, bottom] = [Math.min(wide - 4, r.right + 6), Math.min(high - 4, r.bottom + 6)].map(Math.round);
+        const hole = () => {
+            const r = p.node.getBoundingClientRect();
+            const [x, y] = [Math.max(4, r.left - 6), Math.max(4, r.top - 6)].map(Math.round);
+            const [right, bottom] = [Math.min(wide - 4, r.right + 6), Math.min(high - 4, r.bottom + 6)].map(Math.round);
+            return { x, y, right, bottom };
+        };
+        const menu = p.node.closest('.profile-dropdown');
+        const fits = (at) => beside(at, menu && menu.getBoundingClientRect(), p.box.offsetWidth, p.box.offsetHeight,
+            wide, high);
+        let round = hole();
+        p.box.classList.remove('is-small');
+        let spot = fits(round);
+        if (!spot) {
+            p.box.classList.add('is-small');
+            spot = fits(round);
+        }
+        if (!spot && p.raised !== `${wide} ${high}`) {
+            p.raised = `${wide} ${high}`;
+            bring(p.node, 'start');
+            round = hole();
+            spot = fits(round);
+        }
+        const { x, y, right, bottom } = round;
         p.veil.style.clipPath = `path(evenodd, "M0 0H${wide}V${high}H0Z ${rounded(x, y, right, bottom, p.ring)}")`;
         put(p.ring, x, y);
         p.ring.style.width = `${Math.max(0, right - x)}px`;
         p.ring.style.height = `${Math.max(0, bottom - y)}px`;
-        const menu = p.node.closest('.profile-dropdown');
-        put(p.box, ...beside({ x, y, right, bottom }, menu && menu.getBoundingClientRect(),
-            p.box.offsetWidth, p.box.offsetHeight, wide, high));
+        put(p.box, ...(spot || [GAP, high - p.box.offsetHeight - GAP]));
     }
 
     // The hole's outline, with the corners of the ring around it.
@@ -826,8 +856,8 @@
         node.style.top = `${Math.round(y)}px`;
     }
 
-    // Where the words stand: beside the menu the thing is in, else under it, over it, to its right or left, and with
-    // no room anywhere at the window's lower edge.
+    // Where the words stand: beside the menu the thing is in, else under it, over it, to its right or left; null where
+    // there is no room for them.
     function beside(hole, menu, w, h, wide, high) {
         const inside = (v, size, all) => Math.max(GAP, Math.min(v, all - size - GAP));
         const across = inside(hole.x, w, wide);
@@ -837,7 +867,7 @@
         if (hole.y - GAP - h >= GAP) return [across, hole.y - GAP - h];
         if (hole.right + GAP + w <= wide - GAP) return [hole.right + GAP, down];
         if (hole.x - GAP - w >= GAP) return [hole.x - GAP - w, down];
-        return [across, high - h - GAP];
+        return null;
     }
 
     // Tab goes round between the way back, the thing pointed at and a call that rings or is on; the rest of the page is
