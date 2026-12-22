@@ -217,6 +217,9 @@
     // The same room as it was last read: a page that stayed as it was drawn holds an earlier answer about it.
     function latest(room) { return R.room && R.room.id === room.id ? R.room : room; }
 
+    // The room's name as a dialog or a line says it: which room is meant is read there, not on the page behind it.
+    function called(room) { return `"${latest(room).name}"`; }
+
     // ------------------------------------------------------------------ starting, and the guest's app
 
     // An account from outside the vault reaches nothing but its rooms and its own account: the rest of the side
@@ -1160,7 +1163,7 @@
                 + 'from outside is ever in it or sees its files. This cannot be undone.'));
         }
         return Dialogs.build({
-            title: 'New channel', body, size: 'sm', cls: 'rooms-modal', form: true, focus: name,
+            title: `New channel in ${called(room)}`, body, size: 'sm', cls: 'rooms-modal', form: true, focus: name,
             actions: [{ label: 'Cancel' }, { label: 'Make the channel', primary: true, run: () => {
                 const title = name.value.trim();
                 if (!title) { name.focus(); return undefined; }
@@ -1171,17 +1174,18 @@
 
     // Internal-only is never lifted (the server refuses), so it is asked first, with why.
     async function makeInternal(room, channel) {
-        const ok = await showConfirm(`Make "${channel.title || 'this channel'}" internal-only? This cannot be undone: `
-            + 'people from outside this vault will never be in this channel or see its files, because what is said and '
-            + 'kept in it is then for this vault\'s people only. For people from outside, make a new channel. The '
-            + 'room\'s overseers are then in it only if someone adds them; its admins stay.',
+        const ok = await showConfirm(`Make "${channelName(channel)}" in ${called(room)} internal-only? This cannot be `
+            + 'undone: people from outside this vault will never be in this channel or see its files, because what is '
+            + 'said and kept in it is then for this vault\'s people only. For people from outside, make a new channel. '
+            + 'The room\'s overseers are then in it only if someone adds them; its admins stay.',
         'Make the channel internal-only', null, 'Make internal-only');
         if (!ok) return;
         await changeChannel(room, channel, { internal_only: true });
     }
 
     async function renameChannel(room, channel) {
-        const name = await showPrompt('A new name for the channel', 'Rename channel', { defaultValue: channel.title || '' });
+        const name = await showPrompt(`A new name for this channel of ${called(room)}`,
+            `Rename "${channelName(channel)}"`, { defaultValue: channel.title || '' });
         if (!name || !name.trim()) return;
         await changeChannel(room, channel, { name: name.trim() });
     }
@@ -1194,8 +1198,8 @@
     }
 
     async function deleteChannel(room, channel) {
-        const ok = await showConfirm(`Delete "${channel.title}"? Its messages and its files go with it.`, 'Delete channel',
-            null, 'Delete');
+        const ok = await showConfirm(`Delete "${channelName(channel)}" from ${called(room)}? Its messages and its `
+            + 'files go with it.', 'Delete channel', null, 'Delete');
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}`, { method: 'DELETE' });
@@ -1206,6 +1210,9 @@
     async function leaveChannel(room, channel) {
         const me = myId();
         if (!me) return;
+        const ok = await showConfirm(`Leave "${channelName(channel)}" in ${called(room)}? Someone has to add you `
+            + 'again to come back.', 'Leave the channel', null, 'Leave');
+        if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}/members/${enc(me)}`, { method: 'DELETE' });
             await outOf(room, channel);
@@ -1225,7 +1232,7 @@
         }
         const inside = new Set((channel.members || []).map((p) => String(p.id)));
         const choices = people.filter((p) => !inside.has(String(p.id)) && !(channel.internal_only && p.external));
-        const picked = await pickPeople('Add people to the channel', choices);
+        const picked = await pickPeople(`Add people to "${channelName(channel)}" in ${called(room)}`, choices);
         if (!picked || !picked.length) return;
         try {
             await post(`/rooms/${enc(room.id)}/channels/${enc(channel.id)}/members`, { people: picked });
@@ -1349,11 +1356,13 @@
                 const cb = el('input');
                 cb.type = 'checkbox';
                 cb.checked = !!p.overseer;
+                cb.setAttribute('aria-label', `Overseer: ${p.username}`);
                 cb.addEventListener('change', async () => {
                     // Someone from outside, where the room lets in more than one company: what they will read and
                     // what they will not is said first. Cancel changes nothing.
                     if (cb.checked && p.external && listDomains(room).size > 1) {
-                        const ok = await showConfirm(overseerFromOutside(p), 'Make an overseer', null, 'Make overseer');
+                        const ok = await showConfirm(overseerFromOutside(p), `Make an overseer in ${called(room)}`,
+                            null, 'Make overseer');
                         if (!ok) { cb.checked = false; return; }
                     }
                     await changeMember(room, p, { overseer: cb.checked });
@@ -1405,7 +1414,8 @@
     }
 
     async function removeMember(room, p) {
-        const ok = await showConfirm(`Take ${p.name || p.username} out of the room?`, 'Remove from the room', null, 'Remove');
+        const ok = await showConfirm(`Take ${p.name || p.username} out of ${called(room)}?`, 'Remove from the room',
+            null, 'Remove');
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/members/${enc(p.id)}`, { method: 'DELETE' });
@@ -1416,7 +1426,8 @@
     async function leaveRoom(room) {
         const me = myId();
         if (!me) return;
-        const ok = await showConfirm('Leave this room? Someone has to add you again to come back.', 'Leave the room', null, 'Leave');
+        const ok = await showConfirm(`Leave ${called(room)}? Someone has to add you again to come back.`,
+            'Leave the room', null, 'Leave');
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/members/${enc(me)}`, { method: 'DELETE' });
@@ -1449,7 +1460,7 @@
             return;
         }
         const ask = LOOKUP_ASKS[first.discovery] || LOOKUP_ASKS.prefix;
-        const q = await showPrompt(ask, 'Add someone from this vault', { placeholder: 'Username' });
+        const q = await showPrompt(ask, `Add someone from this vault to ${called(room)}`, { placeholder: 'Username' });
         if (q === null || q === undefined) return;
         let found = first.people || [];
         if (q.trim()) {
@@ -1463,7 +1474,8 @@
             return;
         }
         const names = new Map(found.map((p) => [String(p.id), p.username]));
-        const picked = await pickPeople('Add to the room', found.map((p) => ({ id: p.id, username: p.username, photo: p.photo })));
+        const picked = await pickPeople(`Add to ${called(room)}`,
+            found.map((p) => ({ id: p.id, username: p.username, photo: p.photo })));
         if (!picked || !picked.length) return;
         for (const id of picked) {
             const who = { username: names.get(String(id)), role: 'member' };
@@ -1566,13 +1578,16 @@
                 + 'Download button. A preview sends the file to their browser, so it cannot stop them keeping a copy.'));
         }
         const row = el('div', 'rooms-actions');
-        row.appendChild(btn('btn btn-primary btn-sm', 'Open',
+        // Every card has the same buttons: each says whose it is to someone who hears it alone.
+        const whose = v.channel_id ? channelVaultTitle(titles[v.channel_id]) : v.name;
+        const act = (cls, text, run) => btn(cls, text, run, `${text}: ${whose}`);
+        row.appendChild(act('btn btn-primary btn-sm', 'Open',
             () => openFiles(v.id, v.channel_id ? channelVaultTitle(titles[v.channel_id]) : null)));
         if (adminHere(room) && room.state !== 'closed') {
-            row.appendChild(btn('btn btn-ghost btn-sm', v.read_only ? 'Let guests download' : 'Read-only for guests',
+            row.appendChild(act('btn btn-ghost btn-sm', v.read_only ? 'Let guests download' : 'Read-only for guests',
                 () => changeVault(room, v, { read_only: !v.read_only })));
             if (!v.channel_id) {
-                row.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Delete', () => deleteVault(room, v)));
+                row.appendChild(act('btn btn-ghost btn-sm rooms-danger', 'Delete', () => deleteVault(room, v)));
             }
         }
         card.appendChild(row);
@@ -1580,7 +1595,8 @@
     }
 
     async function newVault(room) {
-        const name = await showPrompt('A name for the vault', 'New room vault', { placeholder: 'Name' });
+        const name = await showPrompt('A name for the vault', `New room vault in ${called(room)}`,
+            { placeholder: 'Name' });
         if (name === null) return;
         try {
             await post(`/rooms/${enc(room.id)}/vaults`, { name: name.trim() || null });
@@ -1596,7 +1612,8 @@
     }
 
     async function deleteVault(room, v) {
-        const ok = await showConfirm(`Delete "${v.name}" and every file in it?`, 'Delete room vault', null, 'Delete');
+        const ok = await showConfirm(`Delete "${v.name}" and every file in it from ${called(room)}?`,
+            'Delete room vault', null, 'Delete');
         if (!ok) return;
         try {
             await api(`/rooms/${enc(room.id)}/vaults/${enc(v.id)}`, { method: 'DELETE' });
@@ -1684,12 +1701,13 @@
         const box = !R.asked && R.room && R.room.id === room.id && R.tab === 'invitations' && sectionOpen()
             && page().querySelector('.rooms-link');
         if (box) {
-            box.replaceChildren(says, input, btn('btn btn-secondary btn-sm', 'Copy', () => copy(() => {})));
+            box.replaceChildren(el('strong', 'text-sm', `Invitation link for ${address}`), says, input,
+                btn('btn btn-secondary btn-sm', 'Copy', () => copy(() => {})));
             return;
         }
         Dialogs.build({
-            title: `Invitation link for ${address}`, body: [says, input], size: 'sm', cls: 'rooms-modal', once: true,
-            focus: input,
+            title: `Invitation link for ${address} to ${called(room)}`, body: [says, input], size: 'sm',
+            cls: 'rooms-modal', once: true, focus: input,
             actions: [{ label: "I've saved it" }, { label: 'Copy', primary: true, run: (dialog) => {
                 copy(() => dialog.saved());
                 return undefined;
@@ -2090,7 +2108,8 @@
             await send(false);
         } catch (e) {
             if (e && e.status === 409 && kind === 'domain') {
-                const ok = await showConfirm(e.message, 'A public mail domain', null, 'Let it in anyway');
+                const ok = await showConfirm(e.message, `A public mail domain in ${called(room)}`, null,
+                    'Let it in anyway');
                 if (!ok) return;
                 try { await send(true); } catch (e2) { fail(e2, 'It could not be let in'); return; }
             } else { fail(e, 'It could not be let in'); return; }

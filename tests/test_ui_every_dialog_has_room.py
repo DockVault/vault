@@ -108,6 +108,7 @@ def room(page: Page, people):  # noqa: F811
 
 def _into_the_channel(page: Page):
     page.evaluate("() => navigateToSection('rooms')")
+    expect(page.locator("#rooms-section [aria-busy]")).to_have_count(0)     # the page before is gone
     card = page.locator(".rooms-card", has_text="Sandpiper deal")
     back = page.locator("#rooms-section").get_by_role("button", name="Back to the rooms")
     expect(card.or_(back).first).to_be_visible(timeout=10000)
@@ -149,15 +150,15 @@ def _hand_over(page):
 def _press(page, opener, what):
     """Open the dialog: someone new to the room is looked up first, in the shared prompt."""
     opener.click()
-    if what == "Add to the room":
-        expect(page.locator("#confirm-modal-title")).to_have_text("Add someone from this vault")
+    if what.startswith("Add to"):
+        expect(page.locator("#confirm-modal-title")).to_have_text('Add someone from this vault to "Sandpiper deal"')
         page.fill("#confirm-modal-input", "cy")
         page.click("#confirm-modal-confirm-btn")
         expect(page.locator(".rooms-modal")).to_be_visible(timeout=10000)
 
 
-ROOMS = {"New channel": _new_channel, "Add people to the channel": _to_channel, "Add to the room": _to_room,
-         'Hand "Sandpiper deal" over': _hand_over}
+ROOMS = {'New channel in "Sandpiper deal"': _new_channel, 'Add people to "Plans" in "Sandpiper deal"': _to_channel,
+         'Add to "Sandpiper deal"': _to_room, 'Hand "Sandpiper deal" over': _hand_over}
 
 
 @pytest.mark.parametrize("skin", ["v1", "v2"])
@@ -277,7 +278,7 @@ def test_a_rooms_dialog_closes_answers_and_opens_again(page: Page, room, errors,
         expect(opener).to_be_focused()
     _press(page, opener, what)
     expect(dialog).to_have_count(1)
-    if what == "New channel":
+    if what.startswith("New channel"):
         dialog.locator("input[type=text], input:not([type])").first.fill("Tides")
         page.keyboard.press("Enter")
         expect(page.locator(".rooms-channel-title")).to_have_text("Tides", timeout=10000)

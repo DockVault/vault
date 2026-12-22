@@ -508,8 +508,15 @@ def test_a_manager_from_outside_is_offered_no_internal_only_channel(page: Page, 
     assert errors == []
 
 
-def _overseer_of(client, rid, uid):
-    return next(p for p in _ok(client.get(f"/rooms/{rid}/members"))["members"] if p["id"] == uid)["overseer"]
+def _overseer_of(client, rid, uid, soon=None):
+    """Whether they are an overseer. ``soon``: what it becomes after a press; the page may read its people once more
+    before the server has the press, so a reading of the page does not say that it has."""
+    for _ in range(50):
+        now = next(p for p in _ok(client.get(f"/rooms/{rid}/members"))["members"] if p["id"] == uid)["overseer"]
+        if soon is None or now is soon:
+            break
+        time.sleep(0.1)
+    return now
 
 
 def test_marking_an_overseer_from_outside_says_first_what_they_will_read(page: Page, people, errors):
@@ -540,12 +547,12 @@ def test_marking_an_overseer_from_outside_says_first_what_they_will_read(page: P
         mark.click()
     expect(mark).to_be_checked()
     expect(dialog).to_be_hidden()
-    assert _overseer_of(ada, rid, eve_u["id"]) is True
+    assert _overseer_of(ada, rid, eve_u["id"], soon=True) is True
     with people_read():
         mark.click()
     expect(mark).not_to_be_checked()
     expect(dialog).to_be_hidden()
-    assert _overseer_of(ada, rid, eve_u["id"]) is False
+    assert _overseer_of(ada, rid, eve_u["id"], soon=False) is False
     _ok(ada.post(f"/rooms/{rid}/allow", json={"kind": "address", "value": f"pat@{other}"}))
     with people_read():
         page.locator(".rooms-tabs .tab-btn", has_text="People").click()
@@ -566,7 +573,7 @@ def test_marking_an_overseer_from_outside_says_first_what_they_will_read(page: P
     with people_read():
         page.click("#confirm-modal-confirm-btn")
     expect(mark).to_be_checked()
-    assert _overseer_of(ada, rid, eve_u["id"]) is True
+    assert _overseer_of(ada, rid, eve_u["id"], soon=True) is True
     assert errors == []
 
 
@@ -608,7 +615,7 @@ def test_add_someone_from_this_vault_works_with_the_chat_off(page: Page, people,
     expect(dialog).to_contain_text(asks[mode])
     page.fill("#confirm-modal-input", bob_u["_username"])
     page.click("#confirm-modal-confirm-btn")
-    pick = page.locator(".rooms-modal", has_text="Add to the room")
+    pick = page.locator(".rooms-modal", has_text='Add to "Pier room"')
     expect(pick).to_be_visible()
     found = pick.locator(".rooms-pick-row", has_text=bob_u["_username"])
     expect(found.locator("img.person-photo")).to_have_count(1, timeout=10000)
