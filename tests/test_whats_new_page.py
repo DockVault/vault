@@ -281,8 +281,11 @@ const step = (k) => { const took = key(k); steps.push([k, took, shown().title, s
 step('ArrowLeft'); step('ArrowRight'); step('ArrowRight'); step('ArrowRight');
 box().querySelector('.wn-back').focus();
 step('ArrowLeft'); step('ArrowLeft'); step('a');
+// With one of these an arrow is the browser's: Alt and the left one is its way back.
+const others = ['altKey', 'ctrlKey', 'metaKey', 'shiftKey'].map((k) => [key('ArrowRight', { [k]: true }),
+    shown().title]);
 box().querySelectorAll('.wt-dot')[2].click();
-out({ steps, dot: shown().title, windows: document.querySelectorAll('.modal').length });
+out({ steps, others, dot: shown().title, windows: document.querySelectorAll('.modal').length });
 """)
     assert got["steps"] == [
         ["ArrowLeft", True, "Title of a", "next"], ["ArrowRight", True, "Title of b", "next"],
@@ -290,6 +293,7 @@ out({ steps, dot: shown().title, windows: document.querySelectorAll('.modal').le
         ["ArrowLeft", True, "Title of b", "previous"],
         ["ArrowLeft", True, "Title of a", "next"],          # Previous is off on the first one: it cannot keep the focus
         ["a", False, "Title of a", "next"]]
+    assert got["others"] == [[False, "Title of a"]] * 4
     assert got["dot"] == "Title of d" and got["windows"] == 1
 
 
@@ -490,6 +494,57 @@ await W.open('2.0.0');
 out({ starts, asked: shown().title });
 """)
     assert got == {"starts": "Title of c", "asked": "Title of a"}
+
+
+def test_a_tab_that_still_shows_the_dot_asks_again_when_the_person_comes_back():
+    got = _node("""
+let says = {};
+const askedFor = global.apiRequest;
+global.apiRequest = async (path, o) => { await askedFor(path, o);
+    return path === '/users/me/preferences' ? { whats_new: says } : {}; };
+const reads = () => asked.filter((a) => a[1] === '/users/me/preferences').length;
+const comes = async () => { const n = reads(); send('visibilitychange'); await settled();
+    return [reads() - n, !entry.children[1].hidden, card.hidden ? null : card.children.length]; };
+const gone = block({ dot: false, new: [], card: null, since: '2.0.0' });
+W.take(block());
+document.hidden = true;
+const away = await comes();
+document.hidden = false;
+says = block();
+const same = await comes();
+says = block({ card: null });
+const dismissed = await comes();
+says = block({ dot: false, version: '2.1.0' });
+const another = await comes();
+says = gone;
+const seen = await comes();
+const quiet = await comes();
+W.take(block());
+press('Dismiss');
+says = block({ card: null });
+const line = await comes();
+const words = card.textContent;
+await W.open();
+says = gone;
+const open = await comes();
+press('Next'); W.reset();
+const signedOut = await comes();
+W.take(block());
+refuse = true;
+const refused = await comes();
+refuse = false;
+// Signed out while the answer is on its way.
+says = block({ card: null });
+send('visibilitychange'); W.reset(); await settled();
+out({ away, same, dismissed, another, seen, quiet, line, words, open, signedOut, refused, late: card.hidden, toasts });
+""")
+    assert got["away"] == [0, True, 3] and got["same"] == [1, True, 3]
+    assert got["dismissed"] == [1, True, None], "the card was dismissed somewhere else"
+    assert got["another"] == [1, True, None], "another version answers: the next start says what is new in it"
+    assert got["seen"] == [1, False, None] and got["quiet"] == [0, False, None], "asked only while something is new"
+    assert got["line"] == [1, True, 1] and got["words"].startswith("Dismissed."), "what was just said stays"
+    assert got["open"] == [0, False, None] and got["signedOut"] == [0, False, None]
+    assert got["refused"] == [1, True, 3] and got["late"] is True and got["toasts"] == []
 
 
 def test_a_refused_request_leaves_the_page_as_it_is():

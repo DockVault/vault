@@ -10,8 +10,8 @@
  * they are put on the page as text only. Nothing is asked of another server: the release notes are a link.
  *
  * Opening the window or the page keeps the running version as seen, Dismiss keeps it as dismissed
- * (POST /users/me/whats-new), so another browser knows. What was new when this page was loaded stays marked as new on
- * it until it is loaded again.
+ * (POST /users/me/whats-new), so another browser knows; a tab that still shows the dot asks again when the person comes
+ * back to it. What was new when this page was loaded stays marked as new on it until it is loaded again.
  *
  * The window is one of the app's dialogs (Dialogs.build): Escape and its X close it, and the focus stays in it. The
  * arrow keys and a swipe move between the highlights, each dot is a button named for its highlight, and a live region
@@ -52,6 +52,7 @@
     let opening = null;         // the line that says the window is on its way
     let open = null;            // the open window
     let pointing = null;        // what "Show me" is showing
+    let asking = false;         // whether something is still new is being asked again
     const folded = new Map();   // on the page: version -> whether its card is folded, once pressed
 
     const at = (id) => document.getElementById(id);
@@ -105,6 +106,23 @@
         seen = true;
         keep({ seen: told.version });
     }
+
+    // Back in this tab: What's new may have been opened, or its card dismissed, in another one or on another device.
+    // Asked only while something here still says that there is news, and never under a window or a pointer of ours.
+    async function askAgain() {
+        const busy = () => seen || open || opening || pointing;
+        if (document.hidden || !told || !told.dot || asking || busy()) return;
+        const mine = told;
+        asking = true;
+        let answer = null;
+        try { answer = await apiRequest('/users/me/preferences', { silent: true }); } catch (_) { /* next time */ }
+        asking = false;
+        const now = answer && answer.whats_new;
+        if (told !== mine || busy() || !now || now.version !== mine.version) return;
+        const carded = !!document.querySelector('#whats-new-card .wn-card-title');
+        if (now.dot !== mine.dot || (carded && !now.card)) take(now);
+    }
+    document.addEventListener('visibilitychange', askAgain);
 
     // ---- the texts ------------------------------------------------------------------------------------------------
 
@@ -434,6 +452,7 @@
         w.next.classList.add('wn-next');
         made.foot.insertBefore(w.dots, w.back);
         made.modal.addEventListener('keydown', (e) => {
+            if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;   // the browser's own, such as its way back
             if (e.key === 'ArrowLeft') move(-1);
             else if (e.key === 'ArrowRight') move(1);
             else return;

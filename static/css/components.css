@@ -2449,6 +2449,7 @@ details summary:hover {
 .menu-dot[hidden] { display: none; }
 .mobile-nav-toggle[aria-expanded="true"] .menu-dot { display: none; }
 @media (min-width: 861px) { .mobile-nav-toggle .menu-dot { display: none; } }
+@media (forced-colors: active) { .menu-dot { background: CanvasText; forced-color-adjust: none; } }
 
 /* A line about something new (static/js/live.js): all of it but the close button opens what it is about. */
 .toast-open {
