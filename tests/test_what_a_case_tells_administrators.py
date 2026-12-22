@@ -118,3 +118,62 @@ def test_the_analysis_of_a_persons_actions_leaves_out_a_case_about_who_asks(db, 
     whole = analysis(people.bob)
     assert whole["actions_by_type"] == {"case_file_viewed": 1, "login_success": 1}
     assert whole["vaults_accessed"] == [str(vault.id)] and whole["total_actions"] == 2
+
+
+# --------------------------------------------------------------------------- the Compliance page's lists
+
+def _room(db, *admins):
+    room = m.Room(id=uuid.uuid4(), enc_name="sealed", state="active")
+    db.add(room)
+    db.flush()
+    for who in admins:
+        db.add(m.RoomMember(room_id=room.id, user_id=who.id, room_role="admin"))
+    vault = m.Vault(id=uuid.uuid4(), name="Deal", owner_id=None, room_id=room.id, type="standard", file_count=1,
+                    total_size_bytes=10)
+    db.add(vault)
+    db.commit()
+    return SimpleNamespace(id=room.id, vault=vault)
+
+
+def _listed(db, who):
+    return ({c["id"] for c in cr.list_cases(current_user=who, db=db)["cases"]},
+            {c["id"] for c in cr.list_holds(current_user=who, db=db)["cases"]})
+
+
+@pytest.fixture
+def tied(db, people):
+    """A case about olga whose hold keeps a secure room because she is in it. rita, an administrator, is an admin of
+    the room: nothing tells her of the case, and nothing in its own list of people names her."""
+    rita = _user(db, "rita", m.RoleEnum.ADMIN)
+    room = _room(db, rita)
+    case = _case(db, people, _vaults(people.v1), hold=True)
+    db.add(m.ComplianceCaseRoom(case_id=case.id, room_id=room.id, user_id=people.olga.id, tied_at=cases.utcnow()))
+    db.commit()
+    assert rita.id not in {p.user_id for p in db.query(m.ComplianceCasePerson).filter_by(case_id=case.id)}
+    return SimpleNamespace(rita=rita, room=room, case=case, named={str(case.id)})
+
+
+def test_the_lists_leave_out_a_case_whose_hold_keeps_a_room_its_reader_runs(db, people, tied):
+    assert not cases.may_see(db, tied.case, tied.rita)
+    assert _listed(db, tied.rita) == (set(), set())
+    assert _listed(db, people.bob) == (tied.named, tied.named)
+    assert _listed(db, people.uma) == (tied.named, tied.named), "its auditor"
+
+
+def test_the_lists_leave_out_a_case_from_the_day_its_reader_runs_the_room_it_covers(db, people):
+    room = _room(db, people.otto)
+    case = _case(db, people, _vaults(room.vault), hold=True)
+    rita = _user(db, "rita", m.RoleEnum.ADMIN)
+    assert _listed(db, rita) == ({str(case.id)}, {str(case.id)})
+    db.add(m.RoomMember(room_id=room.id, user_id=rita.id, room_role="admin"))
+    db.commit()
+    assert _listed(db, rita) == (set(), set())
+
+
+def test_the_auditor_of_a_case_that_came_to_concern_them_still_lists_it(db, people):
+    """An auditor who is an administrator as well, of a case that names them later: may_see shows it to them."""
+    case = _case(db, people, _vaults(people.v1), hold=True)
+    people.uma.role = m.RoleEnum.ADMIN
+    db.add(m.ComplianceCasePerson(case_id=case.id, user_id=people.uma.id, why="named"))
+    db.commit()
+    assert cases.may_see(db, case, people.uma) and _listed(db, people.uma) == ({str(case.id)}, {str(case.id)})

@@ -514,16 +514,15 @@ def _case_or_404(db, case_id, *, lock: bool = False):
 
 def _seen_by(db, q, viewer):
     """``q`` (cases) narrowed to those ``viewer`` may see (cases.may_see): an administrator every case that does not
-    concern them, anyone else the cases they started."""
-    from sqlalchemy import and_, or_
-    from app.core.models import ComplianceCase, ComplianceCasePerson, ComplianceCaseVault, Vault
+    concern them (case_eligibility.concerning, the one rule: an admin of a secure room that a hold keeps through
+    someone in it is not on the case's own list of people), anyone else the cases they started."""
+    from sqlalchemy import or_
+    from app.core import case_eligibility
+    from app.core.models import ComplianceCase
     if not acts_as_admin(viewer):
         return q.filter(ComplianceCase.auditor_id == viewer.id)
-    named = db.query(ComplianceCasePerson.case_id).filter(ComplianceCasePerson.user_id == viewer.id)
-    owning = (db.query(ComplianceCaseVault.case_id).join(Vault, Vault.id == ComplianceCaseVault.vault_id)
-              .filter(Vault.owner_id == viewer.id))
-    return q.filter(or_(ComplianceCase.auditor_id == viewer.id,
-                        and_(ComplianceCase.id.notin_(named), ComplianceCase.id.notin_(owning))))
+    concerning = case_eligibility.concerning(db, viewer.id)
+    return q.filter(or_(ComplianceCase.auditor_id == viewer.id, ComplianceCase.id.notin_(concerning)))
 
 
 def _kept_by(model, rows, viewer):

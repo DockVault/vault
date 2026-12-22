@@ -33,7 +33,7 @@ from _case_access_helpers import user as _user  # noqa: E402
 from _case_access_helpers import vault as _vault  # noqa: E402
 from _case_access_helpers import vaults as _vaults  # noqa: E402
 from app.api import api_server as api  # noqa: E402
-from app.api import dashboard_api, user_management_api  # noqa: E402
+from app.api import compliance_router, dashboard_api, user_management_api  # noqa: E402
 from app.core import audit_catalog, case_eligibility, case_rows, cases  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.services import activity_events as ev  # noqa: E402
@@ -565,6 +565,8 @@ def test_the_cases_that_concern_a_person_are_those_that_say_they_do(db, people):
         assert set(cases.hidden_from(db, who).cases) == want - own, "an administrator, an auditor, anybody else alike"
         if who.role == m.RoleEnum.ADMIN:
             assert want - own == {c.id for c in made if not cases.may_see(db, c, who)}
+        listed = {c.id for c in compliance_router._seen_by(db, db.query(m.ComplianceCase), who)}
+        assert listed == {c.id for c in made if cases.may_see(db, c, who)}, "the Compliance page's lists"
     assert [len(case_eligibility.concerning(db, a.id)) for a in admins] == [1, 1, 1, 1, 2, 1]
     assert seen >= 10
 
