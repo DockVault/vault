@@ -11,9 +11,13 @@ view of docs/crypto-suites.json must not move one of them.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 import app.core.key_wrap_algorithms as kwa
+from app.core import crypto_suites
 
 pytestmark = pytest.mark.unit
 
@@ -103,3 +107,26 @@ def test_an_unhashable_value_still_raises_as_it_did(value):
 
 def test_the_answers_cover_every_label_the_module_accepts():
     assert set(kwa.ALL_KNOWN_ALGOS) <= set(ANSWERS)
+
+
+V3_OF_KIND = {"wrap-direct": ("dv-wrap-direct-p384-gcm-v2", "dv-wrap-direct-mlkem1024-p384-v3"),
+              "wrap-teampriv": ("dv-wrap-teampriv-p384-gcm-v2", "dv-wrap-teampriv-mlkem1024-p384-v3"),
+              "wrap-index": ("dv-wrap-index-p384-gcm-v2", "dv-wrap-index-mlkem1024-p384-v3")}
+
+
+@pytest.mark.parametrize("kind", sorted(V3_OF_KIND))
+def test_a_version_3_suite_cannot_become_the_preferred_one_of_its_kind(kind):
+    """The columns this module names hold version-2 labels, and a version-3 suite has none. Preferred beside the
+    version-2 suite, the registry does not load; preferred in its place, this module does not import. The control is
+    the registry as it is, which gives every constant."""
+    data = json.loads((Path(__file__).resolve().parents[1] / "docs" / "crypto-suites.json").read_text(encoding="utf-8"))
+    assert kwa._vocabulary(crypto_suites.parse_registry(data))["ALL_KNOWN_ALGOS"] == SETS["ALL_KNOWN_ALGOS"]
+    suites = {s["name"]: s for s in data["suites"]}
+    version_2, version_3 = V3_OF_KIND[kind]
+    assert suites[version_3]["status"] == "allowed"
+    suites[version_3]["status"] = "preferred"
+    with pytest.raises(crypto_suites.RegistryError, match="all preferred"):
+        crypto_suites.parse_registry(data)
+    suites[version_2]["status"] = "allowed"
+    with pytest.raises(RuntimeError, match=f"no single preferred {kind} suite with a label"):
+        kwa._vocabulary(crypto_suites.parse_registry(data))

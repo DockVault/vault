@@ -59,6 +59,13 @@ def _source(path):
 # --------------------------------------------------------------------------- both
 
 
+def _made_of(built) -> str:
+    """The line in which a built file says what of others' work it holds."""
+    text = (built / "index.js").read_text(encoding="utf-8")
+    found = re.search(r"^/\*! Built by scripts/vendor_noble\.py .*$", text, re.M)
+    return found.group(0) if found else ""
+
+
 @pytest.mark.parametrize("name", ["crypto", "api"])
 def test_what_is_published_names_its_version_its_source_and_its_licence(request, name):
     built = request.getfixturevalue(name)
@@ -76,7 +83,12 @@ def test_what_is_published_names_its_version_its_source_and_its_licence(request,
     assert sorted(p.name for p in built.iterdir()) == ["LICENSE", "NOTICE", "README.md", "index.d.ts", "index.js",
                                                        "package.json"]
     assert "Apache License" in (built / "LICENSE").read_text(encoding="utf-8")
-    assert "Copyright The DockVault Authors" in (built / "NOTICE").read_text(encoding="utf-8")
+    notice = (built / "NOTICE").read_text(encoding="utf-8")
+    assert "Copyright The DockVault Authors" in notice
+    for licence in sorted((ROOT / "docs" / "third-party" / "noble").glob("LICENSE-*")):
+        included = licence.name.replace("LICENSE-noble-", "@noble/")
+        assert (_source(licence).strip() in notice) == (f"from {included} " in _made_of(built)
+                                                        or f", {included} " in _made_of(built)), licence.name
     # Both say where a vulnerability goes: the page bugs names is public.
     assert "/.github/SECURITY.md" in (built / "README.md").read_text(encoding="utf-8")
 
@@ -119,8 +131,11 @@ def test_the_root_manifest_leaves_the_served_scripts_classic():
 
 
 def test_the_crypto_package_is_the_served_scripts_word_for_word(crypto):
-    """Every line of the five scripts is there, in order, but the lines that make each a classic script."""
+    """Every line of the five scripts is there, in order, but the lines that make each a classic script; and the
+    library with ML-KEM and SHA-3 before them, as it is served."""
     built = (crypto / "index.js").read_text(encoding="utf-8")
+    library = _source(ROOT / "static" / "js" / "vendor" / "noble" / "noble-pq.js").rstrip()
+    assert 0 < built.find(library) < built.find("// ---- static/js/crypto_suites.js ----")
     loading = re.compile(r"\(typeof (\w+) !== 'undefined'\)\n +\? \1\n +: \(typeof require === 'function' "
                          r"\? require\('\./\w+\.js'\) : null\);")
     at = 0

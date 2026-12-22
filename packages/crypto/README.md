@@ -6,7 +6,9 @@ recovery kits, file content, names, and the proofs a request carries.
 
 It is the web app's own code, built from the same files
 ([`static/js`](https://github.com/DockVault/vault/tree/main/static/js)), and passes the same pinned test vectors, in
-Node and in a browser. It uses the platform's WebCrypto, has no dependencies, and makes no network request.
+Node and in a browser. It uses the platform's WebCrypto, has no dependencies, and makes no network request. ML-KEM and
+SHA-3, which WebCrypto does not have, are the parts of `@noble/post-quantum` and `@noble/hashes` the web app serves,
+included in the package.
 
 ```js
 import { ECCCryptoLibrary } from '@dockvault/crypto';
@@ -44,4 +46,5 @@ packages](https://github.com/DockVault/vault/blob/main/docs/design/shared-packag
 Report a vulnerability as the [security policy](https://github.com/DockVault/vault/blob/main/.github/SECURITY.md) says,
 not in a public issue.
 
-Licensed under the Apache License, Version 2.0. The vault itself is licensed under AGPL-3.0.
+Licensed under the Apache License, Version 2.0; the included parts of noble under the MIT License (`NOTICE`). The vault
+itself is licensed under AGPL-3.0.

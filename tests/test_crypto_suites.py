@@ -146,11 +146,11 @@ def _bad_key_suite_unknown(d): _suite(d, "dv-wrap-direct-p384-gcm-v2")["key_suit
 def _bad_key_suite_not_key(d):
     _suite(d, "dv-wrap-direct-p384-gcm-v2")["key_suite"] = "dv-wrap-direct-p384-aeskw-v1"
 def _bad_key_suite_reserved(d):
-    _suite(d, "dv-wrap-direct-p384-gcm-v2")["key_suite"] = "dv-key-mlkem1024-p384-cg"
+    _suite(d, "dv-wrap-direct-p384-gcm-v2")["key_suite"] = "dv-key-pure-mlkem1024"
 def _bad_body_unknown(d): _suite(d, "dv-wrap-direct-p384-gcm-v2")["body"] = "kem"
 def _bad_body_not_text(d): _suite(d, "dv-wrap-direct-p384-gcm-v2")["body"] = ["kem-dem"]
 def _bad_body_without_key_suite(d): _suite(d, "dv-wrap-proofkey-gcm-v2")["body"] = "kem-dem"
-def _bad_reserved_body(d): _suite(d, "dv-wrap-direct-mlkem1024-p384-v3")["body"] = "hpke"
+def _bad_reserved_body(d): _suite(d, "dv-proof-key-change-kem-v2")["body"] = "hpke"
 def _bad_two_writers(d): _suite(d, "dv-wrap-direct-p384-aeskw-v1")["status"] = "preferred"
 def _bad_order(d): d["suites"][0], d["suites"][1] = d["suites"][1], d["suites"][0]
 def _bad_wrap_order_missing(d): del d["wrap_order"]
@@ -170,7 +170,7 @@ def _bad_level_suite_twice(d): d["wrap_order"][0]["suites"].append(d["wrap_order
 
 
 def _hpke_ready(d, name="dv-wrap-direct-mlkem1024-p384-v3", **params) -> dict:
-    """Move a version-3 wrap and its key type out of reserved as the hybrid wrap design's section 12 says: body
+    """Give a version-3 wrap and its key type the fields the hybrid wrap design's section 12 says: body
     hpke, version 3, the kind's purpose, an info_label and a size. A breaker then breaks one rule of it."""
     key = _suite(d, "dv-key-mlkem1024-p384-cg")
     key.update(status="allowed", source=["app/core/crypto_suites.py"])
@@ -298,7 +298,7 @@ BROKEN = {
     "reserved_source": (_bad_reserved_source, "a reserved suite has no source"),
     "key_suite_unknown": (_bad_key_suite_unknown, """key_suite "dv-key-nothing" is not a suite of kind 'key'"""),
     "key_suite_not_key": (_bad_key_suite_not_key, "is not a suite of kind 'key'"),
-    "key_suite_reserved": (_bad_key_suite_reserved, 'is in use but its key type "dv-key-mlkem1024-p384-cg" is reserved'),
+    "key_suite_reserved": (_bad_key_suite_reserved, 'is in use but its key type "dv-key-pure-mlkem1024" is reserved'),
     "body_unknown": (_bad_body_unknown, 'the body "kem" is not one of hpke, kem-dem'),
     "body_not_text": (_bad_body_not_text, ".body must be a non-empty string"),
     "body_without_key_suite": (_bad_body_without_key_suite, "a body without a key_suite"),
@@ -544,7 +544,8 @@ def test_labels_are_those_of_the_kind_and_never_a_reserved_suite():
     assert r.labels("wrap-direct") == frozenset(
         s.label for s in r.suites if s.kind == "wrap-direct" and s.label is not None)
     assert r.labels("signature") == frozenset()
-    reserved = [s for s in r.of_kind("wrap-direct") if s.status == "reserved"]
+    assert any(s.label is None for s in r.of_kind("wrap-direct"))        # a version-3 wrap is named by its id
+    reserved = [s for s in r.suites if s.status == "reserved"]
     assert reserved and all(s.label is None for s in reserved)
 
 

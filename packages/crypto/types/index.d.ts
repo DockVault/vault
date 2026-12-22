@@ -38,6 +38,33 @@ export interface LinkTokenContext { linkId: string; ownerId: string; }
 /** What a file is bound to. */
 export interface ContentContext { vaultId: string; objectId: string; dekEpoch: number; }
 
+/** A hybrid private key (ML-KEM-1024 with P-384): a handle with nothing on it. Call forgetHybridKey when done. */
+export interface HybridPrivateKey { readonly [hybridPrivateKey]: true; }
+declare const hybridPrivateKey: unique symbol;
+export type WrapV3Kind = 'direct' | 'team' | 'teampriv' | 'index' | 'linktoken';
+/** Who and what a wrap of version 3 is for: what your app expects, never what the wrap or its row says. */
+export interface WrapV3Context {
+    subjectType: 'vault' | 'note-link' | 'file-link' | 'upload-link';
+    subjectId: string;
+    recipientType: 'user' | 'team';
+    recipientId: string;
+    recipientKeySuite: '0x0102';
+    recipientGeneration: number;
+    epoch: number;
+}
+export interface OpenWrapV3Options {
+    /** The suite the stored row names, as "0x0204". */
+    suiteId: string;
+    context: WrapV3Context;
+    /** One's own hybrid key; the team's for a wrap to a team. */
+    privateKey: HybridPrivateKey;
+    /** The public key the vault holds for it. */
+    storedPublicKey?: Uint8Array;
+    /** For teampriv: the team's public keys of this generation, as the vault lists them. */
+    teamKeys?: { classical: Uint8Array; hybrid: Uint8Array };
+}
+export interface PublicKeyComponent { keySuiteId: string; publicKey: Uint8Array; }
+
 export interface WrappedDek { wrappedDEK: Base64; ephemeralPublicKey: Base64; }
 export interface WrappedKey { wrappedKey: Base64; ephemeralPublicKey: Base64; }
 
@@ -119,6 +146,23 @@ export class ECCCryptoLibrary {
     derivePublicKeyPEMFromPrivatePEM(privateKeyPEM: Pem): Promise<Pem>;
     privateKeyMatchesRegisteredPublicKey(privateKeyPEM: Pem, registeredPublicKeyPEM: Pem): Promise<boolean>;
     calculateFingerprint(publicKey: CryptoKey): Promise<string>;
+    /** One public key's fingerprint together with its key type, as 96 hex digits. */
+    componentFingerprint(keySuiteId: string, publicKey: Uint8Array): Promise<string>;
+    /** One fingerprint for a person's P-384 key and hybrid key, for two people to compare `shown`. */
+    personFingerprint(components: PublicKeyComponent[]): Promise<{ fingerprint: string; shown: string }>;
+
+    // The hybrid key type, and the key wraps of version 3 sealed to it. docs/design/vault-zk-hybrid-wrap-v3.md
+    /** One's own key from its 32-byte seed. `storedPublicKey` is null only for a key that is stored nowhere yet. */
+    hybridKeyFromSeed(seed: Uint8Array, storedPublicKey: Uint8Array | null): Promise<HybridPrivateKey>;
+    hybridPublicKey(privateKey: HybridPrivateKey): Promise<Uint8Array>;
+    /** Overwrites the key's seed. The handle opens nothing afterwards. */
+    forgetHybridKey(privateKey: HybridPrivateKey): Promise<void>;
+    openWrapV3(kind: 'direct' | 'team' | 'index', wrapped: Base64, options: OpenWrapV3Options): Promise<CryptoKey>;
+    openWrapV3(kind: 'linktoken', wrapped: Base64, options: OpenWrapV3Options): Promise<string>;
+    openWrapV3(kind: 'teampriv', wrapped: Base64, options: OpenWrapV3Options):
+        Promise<{ classicalPrivateKey: CryptoKey; hybridPrivateKey: HybridPrivateKey }>;
+    /** The vault key that both wraps of one epoch gave. Rejects where they differ: use no key of that epoch then. */
+    sameVaultKey(keyOfVersion3: CryptoKey, keyOfVersion2: CryptoKey): Promise<CryptoKey>;
 
     // The private key under a passphrase, and the recovery kit.
     // Both take any passphrase, an empty one too: ask ZkPassphrase.problem first.
@@ -243,7 +287,7 @@ export const CryptoSuites: {
     parse(text: string): CryptoSuiteRegistry;
 };
 
-export type CryptoFamily = 'kem' | 'kdf' | 'mac' | 'aead' | 'key-wrap' | 'hash';
+export type CryptoFamily = 'kem' | 'kem-hybrid' | 'kdf' | 'mac' | 'aead' | 'key-wrap' | 'hash';
 /** What the platform gave for one family, and whether its known answers came out right. */
 export interface ProviderReport {
     family: CryptoFamily; name: string; library: string; result: 'passed' | 'failed' | 'unavailable';
@@ -257,6 +301,7 @@ export const CryptoProviders: {
     readonly KNOWN_ANSWERS: object;
     readonly SelfTestFailed: new (...args: never[]) => Error;
     webCrypto(...args: never[]): object;
+    hybrid(...args: never[]): object;
     createSet(platform: {
         subtle: () => SubtleCrypto; unavailable: (operation: string, cause?: unknown) => Error;
     }): { report(): Promise<ProviderReport[]> };

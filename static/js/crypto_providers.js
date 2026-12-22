@@ -8,19 +8,23 @@
  * for the other families. A reserved suite is refused, and so is a use whose suite has no component
  * of the role asked for, except the few algorithms a use lists as UNLISTED, each with its reason.
  *
- * The WebCrypto provider is the only provider. Each of its families checks itself against published
- * known answers the first time it is used; a family that gives a wrong answer, or throws, is dropped,
- * and from then on every operation that needs it fails closed, with CRYPTO_UNAVAILABLE. Nothing falls
- * back to something else. The checks use no randomness and generate no key, so a page that fixes its
- * random source in a test sees the same draws it saw before.
+ * There are two kinds of provider: WebCrypto's, and one for the hybrid key type, which takes ML-KEM and
+ * SHA-3 from a library in the page and P-384 from WebCrypto. Each provider checks itself against published
+ * known answers the first time it is used; one that gives a wrong answer, or throws, is dropped, and from
+ * then on every operation that needs it fails closed, with CRYPTO_UNAVAILABLE. Nothing falls back to
+ * something else. What the version-3 formats alone need is in providers of its own, so a page where one of
+ * those fails still opens everything it opened before. The checks draw nothing from the page's random source
+ * and generate no key, so a page that fixes its random source in a test sees the same draws it saw before.
  *
- * Keys cross this interface as the platform's key handles, never as bytes, so a key that should not
- * leave the page never does: every handle keeps the extractability and the usages its caller asked
- * for. Bytes cross it where the caller had bytes already: key-agreement secrets, derivation input,
- * plaintext, ciphertext and public points.
+ * Keys cross this interface as handles, never as bytes, so a key that should not leave the page never
+ * does: every platform handle keeps the extractability and the usages its caller asked for, and a hybrid
+ * key's handle holds nothing that can be read off it. Bytes cross it where the caller had bytes already:
+ * key-agreement secrets, derivation input, plaintext, ciphertext and public points. The one key that is
+ * bytes by its nature is a hybrid key's 32-byte seed, which `seedOf` gives to the caller that stores it.
  *
- * Nothing here fixes what is random. The one random source a page has stays the module's own gate,
- * and a test replaces the platform's sources from outside; there is no hook to pass one in.
+ * Nothing here fixes what is random. The one random source a page has stays the module's own gate: the
+ * hybrid provider is handed that gate as a function when it needs bytes, and the library in the page never
+ * draws any. A test replaces the platform's sources from outside.
  *
  * The design is docs/design/vault-crypto-providers.md, section 12.
  */
@@ -40,6 +44,13 @@ const CryptoProviders = (() => {
             'publicToRaw', 'publicFromSpki', 'publicToSpki', 'privateFromPkcs8', 'privateToPkcs8',
             'publicOfPrivate',
         ]),
+        // The hybrid key type. A public key is its 1,665 bytes, checked wherever it comes in. A private key is a
+        // handle made from its 32-byte seed; `keyFromSeed` answers null for a seed that gives no key.
+        'kem-hybrid': Object.freeze([
+            'suites', 'generate', 'keyFromSeed', 'seedOf', 'publicOf', 'forget', 'checkPublic', 'checkKemOutput',
+            'encapsulate', 'decapsulate', 'kemOutputLength', 'publicLength', 'classicalFromPkcs8',
+            'classicalToPkcs8',
+        ]),
         kdf: Object.freeze(['algorithms', 'derive', 'deriveKey']),
         mac: Object.freeze(['algorithms', 'importRaw', 'compute']),
         aead: Object.freeze(['algorithms', 'generate', 'importRaw', 'exportRaw', 'seal', 'open']),
@@ -47,10 +58,11 @@ const CryptoProviders = (() => {
         hash: Object.freeze(['algorithms', 'digest']),
     });
     // Methods that answer a fixed fact about the algorithm, without the platform: not awaited.
-    const CONSTANTS = Object.freeze(['kemOutputLength']);
+    const CONSTANTS = Object.freeze(['kemOutputLength', 'publicLength']);
     // Methods that make something new under a suite. All others read what is already there.
     const WRITES = Object.freeze({
         kem: Object.freeze(['generate', 'encapsulate']),
+        'kem-hybrid': Object.freeze(['generate', 'encapsulate']),
         aead: Object.freeze(['generate', 'seal']),
         'key-wrap': Object.freeze(['wrap']),
     });
@@ -63,6 +75,7 @@ const CryptoProviders = (() => {
     // UNLISTED names an algorithm a use runs that its suite's entry does not list as a component.
     // Each is what the code did before any provider existed; the entry is not changed here, because
     // a suite in use never changes meaning.
+    const HPKE_PARTS = Object.freeze({ mac: 'HMAC-SHA384', hash: 'SHA-384' });
     const USES = Object.freeze({
         // Every key pair, and every import and export of a public or private key.
         key: { suite: 'dv-key-p384' },
@@ -76,6 +89,14 @@ const CryptoProviders = (() => {
         'wrap.teampriv': { suite: 'dv-wrap-teampriv-p384-gcm-v2' },
         'wrap.index': { suite: 'dv-wrap-index-p384-gcm-v2' },
         'wrap.linktoken': { suite: 'dv-wrap-linktoken-p384-gcm-v2' },
+        // The hybrid key type, and the version-3 wraps sealed to it. HPKE's key schedule runs two HMACs of its
+        // own beside HKDF, and the info it takes holds a digest of the context.
+        'key.hybrid': { suite: 'dv-key-mlkem1024-p384-cg' },
+        'wrap.direct.v3': { suite: 'dv-wrap-direct-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
+        'wrap.team.v3': { suite: 'dv-wrap-team-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
+        'wrap.teampriv.v3': { suite: 'dv-wrap-teampriv-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
+        'wrap.index.v3': { suite: 'dv-wrap-index-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
+        'wrap.linktoken.v3': { suite: 'dv-wrap-linktoken-mlkem1024-p384-v3', unlisted: HPKE_PARTS },
         // The sealed proof key binds a digest of its public point.
         'wrap.proofkey': { suite: 'dv-wrap-proofkey-gcm-v2', unlisted: { hash: 'SHA-256' } },
         'content.legacy': { suite: 'dv-content-zk-gcm-legacy' },
@@ -100,6 +121,7 @@ const CryptoProviders = (() => {
         // The tag is a MAC over a digest of what the rotation installs.
         'check.lineage': { suite: 'dv-keycheck-lineage-v1', unlisted: { hash: 'SHA-256' } },
         fingerprint: { suite: 'dv-fingerprint-p384-raw-sha256' },
+        'fingerprint.sha384': { suite: 'dv-fingerprint-sha384' },
     });
     // The table is exported, so each entry, and what it lists as unlisted, is as fixed as the table.
     for (const entry of Object.values(USES)) {
@@ -170,6 +192,20 @@ const CryptoProviders = (() => {
             message: 'what do ya want for nothing?',
             tag: '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843',
         }),
+        // Wycheproof, testvectors_v1/hkdf_sha384_test.json, tcId 58: more than one block of output.
+        hkdfSha384: Object.freeze({
+            ikm: '62dc1cecc7f444d924e20e9e3cdef183b5120b1f5bf863519826fad284c883d9',
+            salt: '1956ce69bc08e45ce86f5dca57d0723a',
+            info: '0cf3a7823b830f3542ed7e66b47be87c47e6da99',
+            okm: 'b829a0d3f4ef7a297e297c1b1411ce3cb25b765d136902623433e46d3b45e178'
+                + '3591019561f11ed7779d5d4e9f9e932dc6eb4e11b791c6ee613ee8b93196999b',
+        }),
+        // RFC 4231, section 4.3 (Test Case 2).
+        hmacSha384: Object.freeze({
+            key: 'Jefe',
+            message: 'what do ya want for nothing?',
+            tag: 'af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649',
+        }),
         // McGrew and Viega, "The Galois/Counter Mode of Operation (GCM)", Test Case 14.
         aes256Gcm: Object.freeze({
             key: '00'.repeat(32),
@@ -199,6 +235,26 @@ const CryptoProviders = (() => {
             message: 'abc',
             digest: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
         }),
+        // NIST, "SHA-384 examples" (FIPS 180-4), one-block message ("abc").
+        sha384: Object.freeze({
+            message: 'abc',
+            digest: 'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed'
+                + '8086072ba1e7cc2358baeca134c825a7',
+        }),
+        // draft-irtf-cfrg-concrete-hybrid-kems-04, test-vectors.json, the first mlkem1024_p384 entry. The seed's
+        // expansion is SHAKE256's answer, the public key and the KEM output ML-KEM-1024's, the shared secret
+        // SHA3-256's. The two long values are held as their SHA-384.
+        mlkem1024P384: Object.freeze({
+            seed: '00'.repeat(32),
+            scalar: 'e00b3f9d338de90488973787b0916a4a9ae8bebf4e2bc07a7bc18f1a6221518238c5c4b1760c4ea8a9e47beb174f12d2',
+            publicKeySha384: '44b2ceed58d227b0826116cb193e959a08f4c450ac84082373bcdc01bbc4bf22'
+                + '81686d99c19efc265fae3d9866d4b5d8',
+            message: '64'.repeat(32),
+            oneTimeScalar: '64'.repeat(48),
+            kemOutputSha384: 'a0f8f398f5b5c216c5b6d350eb74c5d5a81de0dfac369482e58e811e2e5e5046'
+                + '892958e3a219f8ce774ed3933bee5843',
+            shared: '8c028c6ea72a1c59408e2b15dd8fed8008517e861cd2329b159bda1919ea656c',
+        }),
     });
 
     class SelfTestFailed extends Error {
@@ -222,18 +278,39 @@ const CryptoProviders = (() => {
                 + 'ffffffff0000000000000000ffffffff',
             b: 'b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875a'
                 + 'c656398d8a2ed19d2a85c8edd3ec2aef',
+            order: 'ffffffffffffffffffffffffffffffffffffffffffffffff'
+                + 'c7634d81f4372ddf581a0db248b0a77aecec196accc52973',
+            generator: '04'
+                + 'aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7'
+                + '3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f',
+            // A private key as PKCS#8: without its public point, then the one form with it, in two parts.
+            pkcs8Scalar: '304e020100301006072a8648ce3d020106052b81040022043730350201010430',
+            pkcs8: '3081b6020100301006072a8648ce3d020106052b8104002204819e30819b0201010430',
+            pkcs8Point: 'a164036200',
+        }),
+    });
+    // The hybrid KEM of draft-irtf-cfrg-concrete-hybrid-kems, ML-KEM-1024 with P-384: a 32-byte seed expands to
+    // ML-KEM's 64-byte seed and the P-384 scalar. The ML-KEM half comes first in a public key and a KEM output.
+    const HYBRID_KEMS = Object.freeze({
+        'MLKEM1024-P384': Object.freeze({
+            curve: 'ECDH P-384', kem: 'ml_kem1024', seed: 32, kemSeed: 64, publicKey: 1568, ciphertext: 1568,
+            message: 32, modulus: 3329, coefficients: 1536, label: 'MLKEM1024-P384',
         }),
     });
     const KDFS = Object.freeze({
         'HKDF-SHA256': Object.freeze({ name: 'HKDF', hash: 'SHA-256' }),
         'PBKDF2-HMAC-SHA256': Object.freeze({ name: 'PBKDF2', hash: 'SHA-256' }),
+        'HKDF-SHA384': Object.freeze({ name: 'HKDF', hash: 'SHA-384' }),
     });
-    const MACS = Object.freeze({ 'HMAC-SHA256': Object.freeze({ name: 'HMAC', hash: 'SHA-256' }) });
+    const MACS = Object.freeze({
+        'HMAC-SHA256': Object.freeze({ name: 'HMAC', hash: 'SHA-256' }),
+        'HMAC-SHA384': Object.freeze({ name: 'HMAC', hash: 'SHA-384' }),
+    });
     const AEADS = Object.freeze({
         'AES-256-GCM': Object.freeze({ name: 'AES-GCM', length: 256, tagLength: 128, nonce: 12 }),
     });
     const KEY_WRAPS = Object.freeze({ 'AES-256 key wrap': Object.freeze({ name: 'AES-KW', length: 256 }) });
-    const HASHES = Object.freeze({ 'SHA-256': 'SHA-256' });
+    const HASHES = Object.freeze({ 'SHA-256': 'SHA-256', 'SHA-384': 'SHA-384' });
 
     // What a derived or unwrapped key is made as: an algorithm of one of the families above.
     function keyAlgorithm(as) {
@@ -298,8 +375,9 @@ const CryptoProviders = (() => {
         return table[alg];
     }
 
-    // The WebCrypto provider, one object per family. `subtle` is the page's accessor: it returns the
-    // platform's SubtleCrypto, or throws when the page has none.
+    // The WebCrypto providers: one for each family, and one more for each algorithm the version-3 formats alone
+    // need, with a self-test of its own. `subtle` is the page's accessor: it returns the platform's SubtleCrypto,
+    // or throws when the page has none.
     function webCrypto(subtle) {
         const library = () => ['WebCrypto', 'platform'];
         const curveOf = suite => known(CURVES, kemAlgorithmOf(suite));
@@ -384,7 +462,7 @@ const CryptoProviders = (() => {
 
         const kdf = {
             name: 'webcrypto-kdf', family: 'kdf', library,
-            algorithms: () => Object.keys(KDFS),
+            algorithms: () => ['HKDF-SHA256', 'PBKDF2-HMAC-SHA256'],
             async derive(alg, ikm, params, length) {
                 const k = known(KDFS, alg);
                 const base = await subtle().importKey('raw', ikm, k.name, false, ['deriveBits']);
@@ -417,10 +495,23 @@ const CryptoProviders = (() => {
                 'PBKDF2-HMAC-SHA256 over many iterations');
             },
         };
+        const kdf384 = Object.assign({}, kdf, {
+            name: 'webcrypto-hkdf-sha384',
+            algorithms: () => ['HKDF-SHA384'],
+            async selfTest() {
+                const h = KNOWN_ANSWERS.hkdfSha384;
+                const params = { salt: hex(h.salt), info: hex(h.info) };
+                expect(same(await kdf384.derive('HKDF-SHA384', hex(h.ikm), params, 64), hex(h.okm)), 'HKDF-SHA384');
+                const key = await kdf384.deriveKey('HKDF-SHA384', hex(h.ikm), params, 'AES-256-GCM', true,
+                    ['encrypt', 'decrypt']);
+                expect(same(await subtle().exportKey('raw', key), hex(h.okm).subarray(0, 32)),
+                    'HKDF-SHA384 to a key');
+            },
+        });
 
         const mac = {
             name: 'webcrypto-hmac', family: 'mac', library,
-            algorithms: () => Object.keys(MACS),
+            algorithms: () => ['HMAC-SHA256'],
             importRaw: (alg, raw) => {
                 const m = known(MACS, alg);
                 return subtle().importKey('raw', raw, { name: m.name, hash: m.hash }, false, ['sign']);
@@ -432,6 +523,15 @@ const CryptoProviders = (() => {
                 expect(same(await mac.compute('HMAC-SHA256', key, ascii(h.message)), hex(h.tag)), 'HMAC-SHA256');
             },
         };
+        const mac384 = Object.assign({}, mac, {
+            name: 'webcrypto-hmac-sha384',
+            algorithms: () => ['HMAC-SHA384'],
+            async selfTest() {
+                const h = KNOWN_ANSWERS.hmacSha384;
+                const key = await mac384.importRaw('HMAC-SHA384', ascii(h.key));
+                expect(same(await mac384.compute('HMAC-SHA384', key, ascii(h.message)), hex(h.tag)), 'HMAC-SHA384');
+            },
+        });
 
         const gcm = (a, nonce, aad) => {
             // The platform takes any non-empty IV; every AES-GCM format of the vault uses 12 bytes, and a
@@ -531,15 +631,390 @@ const CryptoProviders = (() => {
 
         const hash = {
             name: 'webcrypto-sha', family: 'hash', library,
-            algorithms: () => Object.keys(HASHES),
+            algorithms: () => ['SHA-256'],
             digest: (alg, bytes) => subtle().digest(known(HASHES, alg), bytes),
             async selfTest() {
                 const s = KNOWN_ANSWERS.sha256;
                 expect(same(await hash.digest('SHA-256', ascii(s.message)), hex(s.digest)), 'SHA-256');
             },
         };
+        const hash384 = Object.assign({}, hash, {
+            name: 'webcrypto-sha384',
+            algorithms: () => ['SHA-384'],
+            async selfTest() {
+                const s = KNOWN_ANSWERS.sha384;
+                expect(same(await hash384.digest('SHA-384', ascii(s.message)), hex(s.digest)), 'SHA-384');
+            },
+        });
 
-        return { kem, kdf, mac, aead, 'key-wrap': keyWrap, hash };
+        return {
+            kem, kdf, mac, aead, 'key-wrap': keyWrap, hash,
+            'kdf-sha384': kdf384, 'mac-sha384': mac384, 'hash-sha384': hash384,
+        };
+    }
+
+    function concat(...parts) {
+        const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+        let at = 0;
+        for (const part of parts) {
+            out.set(part, at);
+            at += part.length;
+        }
+        return out;
+    }
+
+    // Whether 1 <= scalar < order, both big-endian and of one length. The scalar is secret: every byte is read
+    // whatever the others are, and nothing about it leaves but the answer.
+    function scalarInRange(scalar, order) {
+        let borrow = 0;
+        let any = 0;
+        for (let i = scalar.length - 1; i >= 0; i--) {
+            borrow = (scalar[i] - order[i] - borrow) >>> 31;
+            any |= scalar[i];
+        }
+        return borrow === 1 && any !== 0;
+    }
+
+    // The two y of the curve's points at x. The point is a public key, so its arithmetic may take its time.
+    function rootsAt(curve, x) {
+        const number = digits => BigInt(`0x${digits}`);
+        const toHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+        const p = number(curve.p);
+        const at = number(toHex(x));
+        const square = ((at * at - BigInt(3)) * at + number(curve.b)) % p;
+        // p is 3 modulo 4, so a root is square^((p + 1) / 4).
+        let y = BigInt(1);
+        for (const bit of ((p + BigInt(1)) / BigInt(4)).toString(2)) {
+            y = (y * y) % p;
+            if (bit === '1') y = (y * square) % p;
+        }
+        return [y, p - y].map(root => hex(root.toString(16).padStart(2 * curve.coordinate, '0')));
+    }
+
+    // The private scalar inside a P-384 private key the platform wrote out as PKCS#8 (RFC 5958, RFC 5915). What
+    // comes after the scalar differs from engine to engine, and is not read.
+    function scalarOfPkcs8(curve, der) {
+        let at = 0;
+        const enter = tag => {
+            const found = der[at];
+            let length = der[at + 1];
+            at += 2;
+            if (length > 0x80) {
+                const bytes = length - 0x80;
+                length = 0;
+                for (let i = 0; i < bytes; i++) length = length * 256 + der[at + i];
+                at += bytes;
+            }
+            if (found !== tag || !(at + length <= der.length)) throw new TypeError('not a PKCS#8 private key');
+            return length;
+        };
+        const pass = tag => {
+            const length = enter(tag);
+            at += length;
+        };
+        enter(0x30);
+        pass(0x02);
+        pass(0x30);
+        enter(0x04);
+        enter(0x30);
+        pass(0x02);
+        const length = enter(0x04);
+        if (length !== curve.coordinate) throw new TypeError('not a P-384 private key');
+        return der.slice(at, at + length);
+    }
+
+    // A hybrid private key as the page holds it: a handle with nothing on it. Its seed is in the provider that
+    // made it, so a handle that is printed, copied, stored or sent somewhere carries no secret.
+    class HybridPrivateKey {
+        constructor() {
+            Object.freeze(this);
+        }
+    }
+
+    // The provider of the hybrid key type. `pq` gives a promise of the library that has ML-KEM, SHAKE256 and
+    // SHA3-256, which WebCrypto does not; P-384 is WebCrypto's. The library is never left to draw randomness, and
+    // what it returns that is secret is overwritten here once it has been used. (JavaScript cannot promise that no
+    // copy of a value stays somewhere in memory; no copy is kept on purpose.)
+    function hybrid(subtle, pq) {
+        const secrets = new WeakMap();
+        let lib = null;
+
+        const kemOf = suite => known(HYBRID_KEMS, kemAlgorithmOf(suite));
+        const curveOf = k => CURVES[k.curve];
+        const ecdh = curve => ({ name: 'ECDH', namedCurve: curve.namedCurve });
+        const publicLength = k => k.publicKey + curveOf(k).point;
+        const outputLength = k => k.ciphertext + curveOf(k).point;
+
+        function secretOf(key) {
+            const secret = secrets.get(key);
+            if (!secret) throw new TypeError('not a hybrid private key of this page');
+            return secret;
+        }
+
+        // A private key for the two steps below, from the scalar alone. One engine refuses a key without its public
+        // point; it takes the scalar beside another key's point, and uses the scalar. There the generator stands in
+        // for the point that is not known yet. Such a key does those two steps and leaves this function's caller
+        // with nothing: its public half is wrong, and the engine would hand that out.
+        async function scalarAlone(curve, scalar, algorithm, usage) {
+            const load = async (der) => {
+                try {
+                    return await subtle().importKey('pkcs8', der, algorithm, false, [usage]);
+                } finally {
+                    der.fill(0);
+                }
+            };
+            try {
+                return await load(concat(hex(curve.pkcs8Scalar), scalar));
+            } catch (error) {
+                return load(pkcs8Of(curve, scalar, hex(curve.generator)));
+            }
+        }
+
+        // The platform gives no public point for a scalar: engines differ on a private key without one, and some
+        // take a private key with a point that is another key's. So the point is worked out in steps they agree
+        // on. The scalar's exchange with the generator is the point's x; of the two points at x, the right one
+        // verifies a signature the scalar makes.
+        async function pointOf(curve, scalar) {
+            const ecdsa = { name: 'ECDSA', namedCurve: curve.namedCurve };
+            const signing = { name: 'ECDSA', hash: 'SHA-384' };
+            const message = ascii('which of two points');
+            const agreeing = await scalarAlone(curve, scalar, ecdh(curve), 'deriveBits');
+            const signer = await scalarAlone(curve, scalar, ecdsa, 'sign');
+            const generator = await subtle().importKey('raw', hex(curve.generator), ecdh(curve), false, []);
+            const x = new Uint8Array(await subtle().deriveBits(
+                { name: 'ECDH', public: generator }, agreeing, curve.bits));
+            const signature = await subtle().sign(signing, signer, message);
+            const verified = [];
+            for (const y of rootsAt(curve, x)) {
+                const point = concat([0x04], x, y);
+                const key = await subtle().importKey('raw', point, ecdsa, false, ['verify']);
+                if (await subtle().verify(signing, key, signature, message)) verified.push(point);
+            }
+            if (verified.length !== 1) throw new TypeError('no single point for this scalar');
+            return verified[0];
+        }
+
+        // One private key's one PKCS#8 form: with its public point, and with no curve parameters.
+        const pkcs8Of = (curve, scalar, point) => concat(hex(curve.pkcs8), scalar, hex(curve.pkcs8Point), point);
+
+        // A P-384 pair from its scalar alone. The platform's key always comes with the point worked out here.
+        async function pairOf(curve, scalar) {
+            const point = await pointOf(curve, scalar);
+            const der = pkcs8Of(curve, scalar, point);
+            try {
+                return { point, key: await subtle().importKey('pkcs8', der, ecdh(curve), false, ['deriveBits']) };
+            } finally {
+                der.fill(0);
+            }
+        }
+
+        async function agree(curve, privateKey, point) {
+            checkPoint(curve, point);
+            const publicKey = await subtle().importKey('raw', point, ecdh(curve), false, []);
+            return new Uint8Array(await subtle().deriveBits(
+                { name: 'ECDH', public: publicKey }, privateKey, curve.bits));
+        }
+
+        // The key a seed gives, or null: one seed in 2^192 gives a P-384 scalar that is none.
+        async function fromSeed(k, given) {
+            const seed = octets(given).slice();
+            if (seed.length !== k.seed) throw new TypeError(`a hybrid seed is ${k.seed} bytes`);
+            const curve = curveOf(k);
+            const wide = lib.shake256(seed, { dkLen: k.kemSeed + curve.coordinate });
+            try {
+                const scalar = wide.subarray(k.kemSeed);
+                if (!scalarInRange(scalar, hex(curve.order))) {
+                    seed.fill(0);
+                    return null;
+                }
+                const pair = lib[k.kem].keygen(wide.subarray(0, k.kemSeed));
+                pair.secretKey.fill(0);
+                const { point, key } = await pairOf(curve, scalar);
+                const handle = new HybridPrivateKey();
+                secrets.set(handle, { k, seed, agreement: key, publicKey: concat(pair.publicKey, point) });
+                return handle;
+            } finally {
+                wide.fill(0);
+            }
+        }
+
+        // A recipient's public key, as a checked copy. ML-KEM's half is twelve-bit numbers, each below the modulus
+        // (FIPS 203, section 7.2); P-384's is a point on the curve.
+        function publicKey(k, given) {
+            const bytes = octets(given).slice();
+            if (bytes.length !== publicLength(k)) {
+                throw new TypeError(`a hybrid public key is ${publicLength(k)} bytes`);
+            }
+            for (let i = 0; i < k.coefficients; i += 3) {
+                const low = bytes[i] | ((bytes[i + 1] & 0x0f) << 8);
+                const high = (bytes[i + 1] >> 4) | (bytes[i + 2] << 4);
+                if (low >= k.modulus || high >= k.modulus) throw new TypeError('not an ML-KEM public key');
+            }
+            checkPoint(curveOf(k), bytes.subarray(k.publicKey));
+            return bytes;
+        }
+
+        function kemOutput(k, given) {
+            const bytes = octets(given).slice();
+            if (bytes.length !== outputLength(k)) {
+                throw new TypeError(`a hybrid KEM output is ${outputLength(k)} bytes`);
+            }
+            checkPoint(curveOf(k), bytes.subarray(k.ciphertext));
+            return bytes;
+        }
+
+        // The draft's combiner: both secrets, the sender's one-time point, the recipient's point, the KEM's label.
+        function combine(k, kemSecret, agreed, oneTimePoint, recipientPoint) {
+            const input = concat(kemSecret, agreed, oneTimePoint, recipientPoint, ascii(k.label));
+            try {
+                return lib.sha3_256(input);
+            } finally {
+                input.fill(0);
+                kemSecret.fill(0);
+                agreed.fill(0);
+            }
+        }
+
+        async function encapsulateWith(k, recipient, message, oneTime) {
+            const recipientPoint = recipient.subarray(k.publicKey);
+            const agreed = await agree(curveOf(k), oneTime.key, recipientPoint);
+            const sealed = lib[k.kem].encapsulate(recipient.subarray(0, k.publicKey), message);
+            return {
+                kemOutput: concat(sealed.cipherText, oneTime.point),
+                shared: combine(k, sealed.sharedSecret, agreed, oneTime.point, recipientPoint),
+            };
+        }
+
+        const provider = {
+            name: 'noble-webcrypto-hybrid', family: 'kem-hybrid',
+            library: () => ['noble (ML-KEM, SHA-3) with', 'WebCrypto P-384'],
+            suites: hybridKeySuites,
+            async load() {
+                if (lib) return;
+                if (typeof pq !== 'function') throw new TypeError('no library with ML-KEM');
+                const found = await pq();
+                const { ml_kem1024, shake256, sha3_256 } = found || {};
+                if (!ml_kem1024 || typeof shake256 !== 'function' || typeof sha3_256 !== 'function') {
+                    throw new TypeError('the library has no ML-KEM or no SHA-3');
+                }
+                lib = Object.freeze({ ml_kem1024, shake256, sha3_256 });
+            },
+            publicLength: suite => publicLength(kemOf(suite)),
+            kemOutputLength: suite => outputLength(kemOf(suite)),
+            // A new key. `draw(n)` is the page's one random source. A seed that gives no key is drawn again; a source
+            // that keeps giving such seeds is broken, and is not asked for ever.
+            async generate(suite, draw) {
+                const k = kemOf(suite);
+                for (let i = 0; i < 4; i++) {
+                    const seed = draw(k.seed);
+                    try {
+                        const key = await fromSeed(k, seed);
+                        if (key) return key;
+                    } finally {
+                        seed.fill(0);
+                    }
+                }
+                throw new TypeError('the random source gives no hybrid key');
+            },
+            keyFromSeed: (suite, seed) => fromSeed(kemOf(suite), seed),
+            seedOf: (suite, key) => secretOf(key).seed.slice(),
+            publicOf: (suite, key) => secretOf(key).publicKey.slice(),
+            // The page is done with this key: its seed is overwritten, and the handle opens nothing more.
+            forget(suite, key) {
+                secretOf(key).seed.fill(0);
+                secrets.delete(key);
+            },
+            checkPublic: (suite, bytes) => publicKey(kemOf(suite), bytes),
+            checkKemOutput: (suite, bytes) => kemOutput(kemOf(suite), bytes),
+            async encapsulate(suite, recipient, draw) {
+                const k = kemOf(suite);
+                const curve = curveOf(k);
+                const checked = publicKey(k, recipient);
+                const pair = await subtle().generateKey(ecdh(curve), false, ['deriveBits']);
+                const point = new Uint8Array(await subtle().exportKey('raw', pair.publicKey));
+                const message = draw(k.message);
+                try {
+                    return await encapsulateWith(k, checked, message, { key: pair.privateKey, point });
+                } finally {
+                    message.fill(0);
+                }
+            },
+            // Both halves are opened whatever they hold: ML-KEM answers a changed ciphertext with another secret,
+            // never with an error, so what is wrong shows only where the sealed bytes do not open.
+            async decapsulate(suite, key, output) {
+                const { k, seed, agreement, publicKey: own } = secretOf(key);
+                const sent = kemOutput(k, output);
+                const oneTimePoint = sent.subarray(k.ciphertext);
+                const agreed = await agree(curveOf(k), agreement, oneTimePoint);
+                const wide = lib.shake256(seed, { dkLen: k.kemSeed });
+                const pair = lib[k.kem].keygen(wide);
+                try {
+                    const kemSecret = lib[k.kem].decapsulate(sent.subarray(0, k.ciphertext), pair.secretKey);
+                    return combine(k, kemSecret, agreed, oneTimePoint, own.subarray(k.publicKey));
+                } finally {
+                    wide.fill(0);
+                    pair.secretKey.fill(0);
+                }
+            },
+            // A classical P-384 private key that is stored beside a hybrid seed has one form, so that two readers
+            // never take two keys from the same bytes. Reading works the point out from the scalar and compares the
+            // whole encoding; writing makes that encoding from a key the platform wrote out in its own way.
+            async classicalFromPkcs8(suite, given) {
+                const curve = curveOf(kemOf(suite));
+                const der = octets(given);
+                const from = hex(curve.pkcs8).length;
+                const scalar = der.slice(from, from + curve.coordinate);
+                let form = null;
+                try {
+                    if (scalar.length !== curve.coordinate || !scalarInRange(scalar, hex(curve.order))) {
+                        throw new TypeError('not a P-384 private key');
+                    }
+                    const { point, key } = await pairOf(curve, scalar);
+                    form = pkcs8Of(curve, scalar, point);
+                    if (!same(form, der)) throw new TypeError('not the one form of this key');
+                    return { publicKey: point, privateKey: key };
+                } finally {
+                    scalar.fill(0);
+                    if (form) form.fill(0);
+                }
+            },
+            async classicalToPkcs8(suite, given) {
+                const curve = curveOf(kemOf(suite));
+                const scalar = scalarOfPkcs8(curve, octets(given));
+                try {
+                    if (!scalarInRange(scalar, hex(curve.order))) throw new TypeError('not a P-384 private key');
+                    return pkcs8Of(curve, scalar, (await pairOf(curve, scalar)).point);
+                } finally {
+                    scalar.fill(0);
+                }
+            },
+            async selfTest() {
+                const a = KNOWN_ANSWERS.mlkem1024P384;
+                const p = KNOWN_ANSWERS.p384;
+                const suite = provider.suites()[0];
+                const k = kemOf(suite);
+                const curve = curveOf(k);
+                const digest = bytes => subtle().digest('SHA-384', bytes);
+                expect(same(await pointOf(curve, hex(p.scalar)), hex(p.point)), 'the P-384 point of a scalar');
+                const wide = lib.shake256(hex(a.seed), { dkLen: k.kemSeed + curve.coordinate });
+                expect(same(wide.subarray(k.kemSeed), hex(a.scalar)), 'SHAKE256');
+                const key = await fromSeed(k, hex(a.seed));
+                const recipient = provider.publicOf(suite, key);
+                expect(same(await digest(recipient), hex(a.publicKeySha384)), 'the hybrid public key of a seed');
+                const oneTime = await pairOf(curve, hex(a.oneTimeScalar));
+                const sent = await encapsulateWith(k, publicKey(k, recipient), hex(a.message), oneTime);
+                expect(same(await digest(sent.kemOutput), hex(a.kemOutputSha384)), 'the hybrid KEM output');
+                expect(same(sent.shared, hex(a.shared)), 'the hybrid KEM sending');
+                expect(same(await provider.decapsulate(suite, key, sent.kemOutput), hex(a.shared)),
+                    'the hybrid KEM receiving');
+                const changed = sent.kemOutput.slice();
+                changed[0] ^= 0x01;
+                expect(!same(await provider.decapsulate(suite, key, changed), hex(a.shared)),
+                    'the hybrid KEM receiving a changed output');
+                provider.forget(suite, key);
+            },
+        };
+        return provider;
     }
 
     function kdfParams(k, params) {
@@ -559,6 +1034,11 @@ const CryptoProviders = (() => {
 
     function componentsOf(suite, role) {
         return Array.from(suite.components.filter(c => c.role === role), c => c.alg);
+    }
+
+    function hybridKeySuites() {
+        return Array.from(
+            keySuites().filter(s => Object.prototype.hasOwnProperty.call(HYBRID_KEMS, kemAlgorithmOf(s))), s => s.name);
     }
 
     function kemAlgorithmOf(suiteName) {
@@ -583,10 +1063,13 @@ const CryptoProviders = (() => {
      *
      * options.subtle       the accessor for the platform's SubtleCrypto; it throws when there is none,
      *                      and that error reaches the caller unchanged.
+     * options.pq           () => a promise of the library with ML-KEM and SHA-3 (static/js/vendor/noble), asked
+     *                      for when the hybrid key type is first used. Without it that key type is unavailable
+     *                      and everything else works.
      * options.unavailable  (operation, cause) => the error to throw when a provider is missing, failed
      *                      its self-test, or the use asks for something its suite does not have.
-     * options.providers    the providers by family; the WebCrypto provider when not given. Tests pass
-     *                      one that answers wrongly, to see it dropped.
+     * options.providers    the providers by name, each with its `family`; the ones above when not given. Tests
+     *                      pass one that answers wrongly, to see it dropped.
      */
     function createSet(options) {
         const o = options || {};
@@ -594,32 +1077,38 @@ const CryptoProviders = (() => {
         const unavailable = typeof o.unavailable === 'function' ? o.unavailable : defaultUnavailable;
         // Without the registry no use can be resolved: a page that did not load it fails closed.
         if (!Suites || !Suites.registry) throw unavailable('provider.registry');
-        const providers = o.providers || webCrypto(o.subtle);
+        const providers = o.providers || Object.assign(webCrypto(o.subtle), { 'kem-hybrid': hybrid(o.subtle, o.pq) });
         const state = {};
 
-        for (const family of Object.keys(INTERFACES)) {
-            const p = providers[family];
+        for (const p of Object.values(providers)) {
             if (!p) continue;
-            for (const method of ['selfTest', 'library'].concat(INTERFACES[family])) {
+            for (const method of ['selfTest', 'library'].concat(INTERFACES[p.family])) {
                 if (typeof p[method] !== 'function') throw new TypeError(`${p.name} has no ${method}`);
             }
         }
 
-        // A family checks itself once, the first time it is used. A platform with no crypto at all is
-        // not a failed check: the accessor's error goes to the caller, and the check runs again later.
-        function ready(family) {
-            const p = providers[family];
-            if (!p) return Promise.reject(unavailable('provider.' + family));
-            let s = state[family];
+        // A provider checks itself once, the first time it is used. A platform with no crypto at all is
+        // not a failed check: the accessor's error goes to the caller, and the check runs again later. Nor is a
+        // library that did not arrive: the page may have been offline, and it is asked for again.
+        function ready(slot) {
+            const p = providers[slot];
+            let s = state[slot];
             if (!s) {
                 s = { promise: null, failed: null };
-                state[family] = s;
+                state[slot] = s;
             }
             if (s.failed) return Promise.reject(unavailable('provider.selfTest', s.failed));
             if (s.passed) return Promise.resolve(p);
             if (!s.promise) {
                 s.promise = (async () => {
                     o.subtle();
+                    if (typeof p.load === 'function') {
+                        try {
+                            await p.load();
+                        } catch (error) {
+                            throw unavailable('provider.load', error);
+                        }
+                    }
                     try {
                         await p.selfTest();
                     } catch (error) {
@@ -683,12 +1172,16 @@ const CryptoProviders = (() => {
         }
 
         // A provider bound to one algorithm or key suite: the same methods, less their first argument.
-        // Each waits for the family's self-test; ready() waits for it alone, so a caller can learn
+        // Each waits for the provider's self-test; ready() waits for it alone, so a caller can learn
         // that a provider is missing before it starts anything whose failure means something else.
         // A method that writes is refused, before anything runs, for a use this build only reads.
         function bound(use, family, first, claims) {
-            const p = providers[family];
-            if (!p || !claims(p).includes(first)) throw unavailable('provider.' + family);
+            const slot = Object.keys(providers).find((name) => {
+                const p = providers[name];
+                return p && p.family === family && claims(p).includes(first);
+            });
+            if (slot === undefined) throw unavailable('provider.' + family);
+            const p = providers[slot];
             const out = { algorithm: first };
             for (const method of INTERFACES[family]) {
                 if (method === 'suites' || method === 'algorithms') continue;
@@ -699,12 +1192,12 @@ const CryptoProviders = (() => {
                 const writes = (WRITES[family] || []).includes(method);
                 out[method] = async (...args) => {
                     if (writes && !writable(use)) throw unavailable('provider.readOnly');
-                    await ready(family);
+                    await ready(slot);
                     return p[method](first, ...args);
                 };
             }
             out.ready = async () => {
-                await ready(family);
+                await ready(slot);
                 return out;
             };
             return Object.freeze(out);
@@ -712,24 +1205,25 @@ const CryptoProviders = (() => {
 
         const set = {
             kem: use => bound(use, 'kem', keySuiteFor(use), p => p.suites()),
+            hybridKem: use => bound(use, 'kem-hybrid', keySuiteFor(use), p => p.suites()),
             kdf: use => bound(use, 'kdf', algorithmFor(use, 'kdf'), p => p.algorithms()),
             mac: use => bound(use, 'mac', algorithmFor(use, 'mac'), p => p.algorithms()),
             aead: use => bound(use, 'aead', algorithmFor(use, 'aead'), p => p.algorithms()),
             keyWrap: use => bound(use, 'key-wrap', algorithmFor(use, 'key-wrap'), p => p.algorithms()),
             hash: use => bound(use, 'hash', algorithmFor(use, 'hash'), p => p.algorithms()),
-            // Run every family's self-test now, and say how each went. Never throws.
+            // Run every provider's self-test now, and say how each went. Never throws.
             async report() {
                 const out = [];
-                for (const family of Object.keys(INTERFACES)) {
-                    const p = providers[family];
+                for (const slot of Object.keys(providers)) {
+                    const p = providers[slot];
                     if (!p) continue;
                     let result = 'passed';
                     try {
-                        await ready(family);
+                        await ready(slot);
                     } catch (error) {
-                        result = state[family] && state[family].failed ? 'failed' : 'unavailable';
+                        result = state[slot] && state[slot].failed ? 'failed' : 'unavailable';
                     }
-                    out.push({ family, name: p.name, library: p.library().join(' '), result });
+                    out.push({ family: p.family, name: p.name, library: p.library().join(' '), result });
                 }
                 return out;
             },
@@ -738,7 +1232,7 @@ const CryptoProviders = (() => {
     }
 
     return Object.freeze({
-        INTERFACES, WRITES, READ_ONLY_STATUSES, USES, KNOWN_ANSWERS, SelfTestFailed, webCrypto, createSet,
+        INTERFACES, WRITES, READ_ONLY_STATUSES, USES, KNOWN_ANSWERS, SelfTestFailed, webCrypto, hybrid, createSet,
     });
 })();
 

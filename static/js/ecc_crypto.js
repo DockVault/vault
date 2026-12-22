@@ -198,6 +198,30 @@ class ECCCryptoLibrary {
         // A kit of version 2 is version 1's wrapper; the envelope inside is read by its own version.
         this.RECOVERY_KIT_VERSIONS = Object.freeze([1, 2]);
 
+        // --- Version 3 of the key wraps: docs/design/vault-zk-hybrid-wrap-v3.md. The purposes and lengths are
+        // the registry's; here are each wrap's suite, use and label, and the codes of its context.
+        this.V3_VERSION = 0x03;
+        this.V3_WRAPS = Object.freeze({
+            direct: Object.freeze([0x0204, 'wrap.direct.v3', 'dv-w3-direct']),
+            team: Object.freeze([0x0213, 'wrap.team.v3', 'dv-w3-teamdek']),
+            teampriv: Object.freeze([0x0223, 'wrap.teampriv.v3', 'dv-w3-teampriv']),
+            index: Object.freeze([0x0232, 'wrap.index.v3', 'dv-w3-index']),
+            linktoken: Object.freeze([0x0242, 'wrap.linktoken.v3', 'dv-w3-link']),
+        });
+        this.V3_SUBJECT_TYPES = Object.freeze({ vault: 1, 'note-link': 2, 'file-link': 3, 'upload-link': 4 });
+        this.V3_RECIPIENT_TYPES = Object.freeze({ user: 1, team: 2 });
+        this.V3_KEY_SUITE_ID = '0x0102';
+        this.V3_CLASSICAL_KEY = 0x0101;
+        this.V3_HYBRID_KEY = 0x0102;
+        this.V3_MAX_GENERATION = 0x7fffffff;
+        this.V3_MAX_RECORDS = 8;
+        this.V3_MAX_SECRET = 4096;
+        this.HYBRID_SEED_BYTES = 32;
+        // HPKE's ids: the KEM MLKEM1024-P384, HKDF-SHA384, AES-256-GCM.
+        this.V3_HPKE_IDS = new Uint8Array([0x00, 0x51, 0x00, 0x02, 0x00, 0x02]);
+        // Set by a page: gives a promise of the library with ML-KEM and SHA-3.
+        this.pqLoader = null;
+
         // --- version-2 envelope family -----------------------------------------------
         // Header: magic(4) version(1) purpose(1) reserved(2). A v2 DEK wrap is exactly 68
         // bytes -- 8 header + 12 nonce + 32 key + 16 tag -- against a legacy wrap's 40, and
@@ -349,6 +373,7 @@ class ECCCryptoLibrary {
             if (!_cryptoProviders) this._fail(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, 'provider.module');
             this._providers = _cryptoProviders.createSet({
                 subtle: () => this._subtle(),
+                pq: () => this._pqLibrary(),
                 unavailable: (operation, cause) =>
                     new CryptoError(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, operation, cause),
             });
@@ -1324,6 +1349,390 @@ class ECCCryptoLibrary {
         if (checkPublicKeyPem === null || checkPublicKeyPem === undefined) return key;
         return { privateKey: key,
                  matchesPublic: await this.compareTeamPrivateKeyToPublic(pkcs8, checkPublicKeyPem) };
+    }
+
+    // =========================================================================
+    // THE HYBRID KEY TYPE, AND THE KEY WRAPS OF VERSION 3 SEALED TO IT
+    // =========================================================================
+
+    /**
+     * The library with ML-KEM and SHA-3, for the provider of the hybrid key type. It is a file of its own that a
+     * page fetches when it first needs it: `pqLoader`, set by the page, gives a promise of it. Without one, the
+     * library is the global a page has that loaded the file itself.
+     * @private
+     */
+    async _pqLibrary() {
+        if (typeof this.pqLoader === 'function') return this.pqLoader();
+        if (typeof DockVaultNoble !== 'undefined') return DockVaultNoble;
+        return this._fail(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, 'provider.library');
+    }
+
+    /**
+     * One's own hybrid key, from its 32-byte seed. The public key the seed gives is compared with the one the server
+     * holds, byte for byte: a seed that gives another, or gives no key at all, is KEY_MISMATCH. `storedPublicKey` is
+     * null only for a key that is stored nowhere yet. What comes back is a handle with nothing on it; the seed stays
+     * in this page's memory until forgetHybridKey().
+     */
+    async hybridKeyFromSeed(seed, storedPublicKey) {
+        const W = 'hybridKeyFromSeed';
+        if (!(seed instanceof Uint8Array) || (storedPublicKey !== null && !(storedPublicKey instanceof Uint8Array))) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.input');
+        }
+        const kem = await this._crypto().hybridKem('key.hybrid').ready();
+        const key = seed.length === this.HYBRID_SEED_BYTES ? await kem.keyFromSeed(seed) : null;
+        if (key === null) this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, W + '.seed');
+        if (storedPublicKey !== null && !this._sameBytes(await kem.publicOf(key), storedPublicKey)) {
+            await kem.forget(key);
+            this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, W + '.publicKey');
+        }
+        return key;
+    }
+
+    /** The 1,665-byte public key of a hybrid private key. */
+    async hybridPublicKey(privateKey) {
+        return this._crypto().hybridKem('key.hybrid').publicOf(privateKey);
+    }
+
+    /** Overwrites the seed of a hybrid private key. The handle opens nothing afterwards. */
+    async forgetHybridKey(privateKey) {
+        return this._crypto().hybridKem('key.hybrid').forget(privateKey);
+    }
+
+    /** The registry's entry for a suite number, or null. Without the registry the read fails closed. @private */
+    _suiteOfNumber(id, where) {
+        if (!_cryptoSuites || !_cryptoSuites.registry) {
+            this._fail(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, where + '.registry');
+        }
+        return _cryptoSuites.registry.suites.find(s => s.number === id) || null;
+    }
+
+    /** A wrap of version 3 by its name here, with what its registry entry says of it. @private */
+    _v3Wrap(kind, where) {
+        if (!Object.prototype.hasOwnProperty.call(this.V3_WRAPS, kind)) {
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, where + '.kind');
+        }
+        const [id, use, label] = this.V3_WRAPS[kind];
+        const suite = this._suiteOfNumber(id, where);
+        if (!suite || !suite.usable) this._fail(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, where + '.suite');
+        const { purpose, length, min_length: least = length, max_length: most = length } = suite.params;
+        const header = new Uint8Array(8);
+        header.set(this.V2_MAGIC, 0);
+        header.set([this.V3_VERSION, purpose, id >> 8, id & 0xff], 4);
+        return { kind, id, use, purpose, label, least, most, header };
+    }
+
+    /** A whole number in four bytes, big-endian. @private */
+    _u32(value) {
+        const out = new Uint8Array(4);
+        new DataView(out.buffer).setUint32(0, value, false);
+        return out;
+    }
+
+    /**
+     * HPKE's info for a wrap: the label with its length, and the SHA-384 of the ten context fields, each with its
+     * length. Every value is checked before it is encoded, and so is the shape: which subject and which recipient
+     * this wrap is between. The hash of the recipient's key is of the bytes in hand, never one the server sent.
+     * @private
+     */
+    async _v3Info(wrap, context, recipientPublicKey, where) {
+        const bad = () => this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, where + '.context');
+        const c = context || {};
+        const { use } = wrap;
+        const uuid = (value) => {
+            if (typeof value !== 'string') bad();
+            return this._v2Uuid(value, where + '.context');
+        };
+        const whole = (value, least, most) => {
+            if (typeof value !== 'number' || !Number.isInteger(value) || value < least || value > most) bad();
+            return this._u32(value);
+        };
+        const typeOf = (types, name) => (typeof name === 'string' && Object.prototype.hasOwnProperty.call(types, name)
+            ? new Uint8Array([types[name]]) : bad());
+        const link = wrap.kind === 'linktoken';
+        const most = this.V3_MAX_GENERATION;
+        const fields = [
+            new TextEncoder().encode(wrap.label),
+            wrap.header,
+            typeOf(this.V3_SUBJECT_TYPES, c.subjectType),
+            uuid(c.subjectId),
+            typeOf(this.V3_RECIPIENT_TYPES, c.recipientType),
+            uuid(c.recipientId),
+            c.recipientKeySuite === this.V3_KEY_SUITE_ID ? new Uint8Array([0x01, 0x02]) : bad(),
+            whole(c.recipientGeneration, 1, most),
+            new Uint8Array(await this._crypto().hash(use).digest(recipientPublicKey)),
+            whole(c.epoch, link ? 0 : 1, link ? 0 : most),
+        ];
+        const team = wrap.kind === 'team';
+        if ((c.subjectType === 'vault') === link || c.recipientType !== (team ? 'team' : 'user')
+            || (team && !this._sameBytes(fields[3], fields[5]))) bad();
+        const bytes = this._concatBytes([].concat(
+            ...fields.map(field => [new Uint8Array([field.length >> 8, field.length & 0xff]), field])));
+        return this._concatBytes([new Uint8Array([fields[0].length]), fields[0],
+            new Uint8Array(await this._crypto().hash(use).digest(bytes))]);
+    }
+
+    /**
+     * HPKE's key schedule in base mode (RFC 9180, section 5.1), for the one message a wrap seals: the AES-256-GCM
+     * key and the nonce. The extract from the shared secret and the expand after it are one HKDF.
+     * @private
+     */
+    async _hpkeSchedule(use, shared, info) {
+        const ascii = text => new TextEncoder().encode(text);
+        const suite = this._concatBytes([ascii('HPKE-v1'), ascii('HPKE'), this.V3_HPKE_IDS]);
+        const mac = this._crypto().mac(use);
+        const noSalt = await mac.importRaw(new Uint8Array(48));
+        const extract = async (label, bytes) => new Uint8Array(await mac.compute(
+            noSalt, this._concatBytes([suite, ascii(label), bytes])));
+        const context = this._concatBytes([new Uint8Array([0]),
+            await extract('psk_id_hash', new Uint8Array(0)), await extract('info_hash', info)]);
+        const secret = this._concatBytes([suite, ascii('secret')]);
+        const expand = (label, length) => ({
+            salt: shared, info: this._concatBytes([new Uint8Array([0, length]), suite, ascii(label), context]) });
+        const kdf = this._crypto().kdf(use);
+        return {
+            key: await kdf.deriveKey(secret, expand('key', 32), this._crypto().aead(use).algorithm, false,
+                ['encrypt', 'decrypt']),
+            nonce: new Uint8Array(await kdf.derive(secret, expand('base_nonce', 12), 12)),
+        };
+    }
+
+    /**
+     * The records of a team private-key list, held to every rule that needs no other key: null when one is broken.
+     * Each is a key type, a generation and a secret; the secrets are views of the bytes given.
+     * @private
+     */
+    _teamKeyRecords(bytes, epoch) {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+        const records = [];
+        for (let at = 0; at < bytes.length;) {
+            if (records.length === this.V3_MAX_RECORDS || bytes.length - at < 10) return null;
+            const suite = view.getUint16(at, false);
+            const generation = view.getUint32(at + 2, false);
+            const length = view.getUint32(at + 6, false);
+            at += 10;
+            if (length < 1 || length > this.V3_MAX_SECRET || bytes.length - at < length) return null;
+            if (records.length && suite <= records[records.length - 1].suite) return null;
+            if (generation !== epoch) return null;
+            // A key type this build does not know is passed over; an id that is no key type at all is not a record.
+            const listed = this._suiteOfNumber(suite, 'teamKeyList');
+            if (suite === 0x0000 || suite === 0xffff || (listed && listed.kind !== 'key')) return null;
+            records.push({ suite, secret: bytes.subarray(at, at + length) });
+            at += length;
+        }
+        const of = suite => records.find(record => record.suite === suite);
+        const classical = of(this.V3_CLASSICAL_KEY);
+        const hybrid = of(this.V3_HYBRID_KEY);
+        if (!classical || !hybrid || hybrid.secret.length !== this.HYBRID_SEED_BYTES) return null;
+        return { classical: classical.secret, hybrid: hybrid.secret };
+    }
+
+    /**
+     * What a team private-key wrap holds: the vault's team keys of one generation, each checked against the public
+     * key the server lists for it. The classical key can agree and nothing else, and does not leave the browser.
+     * @private
+     */
+    async _openTeamKeyList(use, plain, epoch, teamKeys, where) {
+        const invalid = cause => this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, where + '.plaintext', cause);
+        const failed = () => this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, where + '.plaintext');
+        const records = this._teamKeyRecords(plain, epoch);
+        if (!records) invalid();
+        const kem = this._crypto().hybridKem(use);
+        let classical;
+        try {
+            classical = await kem.classicalFromPkcs8(records.classical);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            invalid(error);
+        }
+        if (!this._sameBytes(classical.publicKey, teamKeys.classical)) failed();
+        const hybrid = await kem.keyFromSeed(records.hybrid);
+        if (hybrid === null) failed();
+        if (!this._sameBytes(await kem.publicOf(hybrid), teamKeys.hybrid)) {
+            await kem.forget(hybrid);
+            failed();
+        }
+        return { classicalPrivateKey: classical.privateKey, hybridPrivateKey: hybrid };
+    }
+
+    /**
+     * Read a wrap of version 3: a 32-byte key, a link token, or a vault's team private keys, sealed to a hybrid key
+     * with HPKE. docs/design/vault-zk-hybrid-wrap-v3.md, section 11, gives the order and the answers; the operation
+     * of each error ends in the step that gave it.
+     *
+     *   kind      direct, team, teampriv, index or linktoken
+     *   wrapped   the stored row's wrap, in base64
+     *   options   suiteId          the suite the row names, as "0x0204"
+     *             context          subjectType, subjectId, recipientType, recipientId, recipientKeySuite,
+     *                              recipientGeneration, epoch: what the caller expects, never what the wrap says
+     *             privateKey       the reader's hybrid key, or the team's
+     *             storedPublicKey  the public key the server holds for it, where the caller has it
+     *             teamKeys         for a team private-key wrap, the public keys the server lists for the vault's team
+     *                              in this generation: { classical: 97 bytes, hybrid: 1,665 bytes }
+     *
+     * A wrap of an earlier version is refused here and handed to no other reader: in a row that promised a hybrid
+     * seal it would take the post-quantum half away without a word.
+     *
+     * Gives an AES-256-GCM key for direct, team and index, the token's text for linktoken, and for teampriv
+     * { classicalPrivateKey, hybridPrivateKey }.
+     */
+    async openWrapV3(kind, wrapped, options) {
+        const W = 'openWrapV3';
+        const E = CRYPTO_ERROR_CODES;
+        const { suiteId, context, privateKey, storedPublicKey, teamKeys } = options || {};
+        const wrap = this._v3Wrap(kind, W);
+        const { use } = wrap;
+        const kem = await this._crypto().hybridKem(use).ready();
+        let own;
+        try {
+            own = await kem.publicOf(privateKey);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(E.KEY_UNUSABLE, W + '.own-key', error);
+        }
+        if (storedPublicKey !== undefined && storedPublicKey !== null && !this._sameBytes(own, storedPublicKey)) {
+            this._fail(E.KEY_MISMATCH, W + '.own-key');
+        }
+        // 1. The family and the version, from the first bytes alone.
+        const encoded = typeof wrapped === 'string' ? wrapped : '';
+        const head = this._base64Head(encoded);
+        if (head.length < 8 || !this._sameBytes(head.subarray(0, 4), this.V2_MAGIC)) {
+            this._fail(E.WRAP_INVALID, W + '.version');
+        }
+        if (head[4] > this.V3_VERSION) this._fail(E.WRAP_UNSUPPORTED, W + '.version');
+        if (head[4] !== this.V3_VERSION) this._fail(E.WRAP_INVALID, W + '.version');
+        // 2. The purpose.
+        if (head[5] !== wrap.purpose) this._fail(E.WRAP_INVALID, W + '.purpose');
+        // 3. The suite: the wire's against the row's, then the row's against what this build has. A suite this build
+        // has and did not expect is never "unsupported": updating would not help.
+        const expected = /^0x[0-9a-f]{4}$/.test(suiteId) ? parseInt(suiteId, 16) : -1;
+        if (((head[6] << 8) | head[7]) !== expected) this._fail(E.WRAP_INVALID, W + '.suite');
+        if (expected !== wrap.id) {
+            const listed = this._suiteOfNumber(expected, W);
+            this._fail(listed && listed.usable ? E.WRAP_INVALID : E.WRAP_UNSUPPORTED, W + '.suite');
+        }
+        // 4. The rest of the header and the length, the longest on the encoded text before the rest is decoded.
+        if (!this._sameBytes(head.subarray(0, 8), wrap.header) || encoded.length > 4 * Math.ceil(wrap.most / 3)
+            || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) {
+            this._fail(E.WRAP_INVALID, W + '.header-and-length');
+        }
+        const bytes = new Uint8Array(this._base64ToArrayBuffer(encoded));
+        if (bytes.length < wrap.least || bytes.length > wrap.most) {
+            this._fail(E.WRAP_INVALID, W + '.header-and-length');
+        }
+        // 5. The KEM output's one-time point.
+        const sealedFrom = 8 + kem.kemOutputLength();
+        const kemOutput = bytes.subarray(8, sealedFrom);
+        try {
+            await kem.checkKemOutput(kemOutput);
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(E.WRAP_INVALID, W + '.kem-output', error);
+        }
+        // 6. The context, and the public keys a team private-key list is checked against.
+        const info = await this._v3Info(wrap, context, own, W);
+        if (kind === 'teampriv' && !(teamKeys && teamKeys.classical instanceof Uint8Array
+            && teamKeys.hybrid instanceof Uint8Array)) this._fail(E.WRAP_INVALID, W + '.context');
+        // 7. Opening. Which half or which byte is at fault does not show, and is not said.
+        let shared = null;
+        let plain;
+        try {
+            shared = await kem.decapsulate(privateKey, kemOutput);
+            const { key, nonce } = await this._hpkeSchedule(use, shared, info);
+            plain = new Uint8Array(await this._crypto().aead(use).open(
+                key, nonce, bytes.subarray(sealedFrom), new Uint8Array(0)));
+        } catch (error) {
+            if (_isUnavailable(error)) throw error;
+            this._fail(E.WRAP_FAILED, W + '.open', error);
+        } finally {
+            if (shared) shared.fill(0);
+        }
+        // 8. The plaintext.
+        try {
+            if (kind === 'teampriv') return await this._openTeamKeyList(use, plain, context.epoch, teamKeys, W);
+            if (kind === 'linktoken') return this._linkTokenText(plain, W + '.plaintext');
+            if (plain.length !== 32) this._fail(E.WRAP_INVALID, W + '.plaintext');
+            return await this._crypto().aead('name').importRaw(plain, true, ['encrypt', 'decrypt']);
+        } finally {
+            plain.fill(0);
+        }
+    }
+
+    /** A link token's text: UTF-8, checked, with no byte-order mark before it. @private */
+    _linkTokenText(bytes, where) {
+        let text = '';
+        let cause;
+        try {
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        } catch (error) {
+            cause = error;      // not UTF-8: no text, as for an empty token
+        }
+        if (text === '' || text.charCodeAt(0) === 0xfeff) this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, where, cause);
+        return text;
+    }
+
+    /**
+     * The key both wraps of one epoch gave. A vault that is moving holds a version-2 wrap beside each version-3 one,
+     * for the same key; where they give two keys neither is preferred, because one of the wraps was put there by
+     * somebody who chose its key: WRAP_FAILED, and no key of that epoch is used.
+     */
+    async sameVaultKey(keyOfVersion3, keyOfVersion2) {
+        const W = 'sameVaultKey';
+        const raws = [];
+        try {
+            for (const key of [keyOfVersion3, keyOfVersion2]) {
+                raws.push(new Uint8Array(await this._crypto().aead('name').exportRaw(key)));
+            }
+            if (raws[0].length !== 32 || !this._bytesEqual(raws[0], raws[1])) {
+                this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, W + '.differ');
+            }
+            return keyOfVersion3;
+        } finally {
+            for (const raw of raws) raw.fill(0);
+        }
+    }
+
+    /**
+     * The SHA-384 fingerprint of one public key together with its key type, as 96 hex digits: what the server keeps
+     * beside the key. `publicKey` is the 97-byte point for "0x0101" and the 1,665 bytes for "0x0102".
+     */
+    async componentFingerprint(keySuiteId, publicKey) {
+        const lengths = { '0x0101': 97, '0x0102': 1665 };
+        if (!Object.prototype.hasOwnProperty.call(lengths, keySuiteId) || !(publicKey instanceof Uint8Array)
+            || publicKey.length !== lengths[keySuiteId] || (keySuiteId === '0x0101' && publicKey[0] !== 0x04)) {
+            this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, 'componentFingerprint');
+        }
+        const id = parseInt(keySuiteId, 16);
+        return this._fingerprint('dv-fingerprint-sha384',
+            new Uint8Array([id >> 8, id & 0xff]), this._u32(publicKey.length), publicKey);
+    }
+
+    /**
+     * One fingerprint for all of a person's keys, for two people to compare: exactly one P-384 key and one hybrid
+     * key, each as { keySuiteId, publicKey }. Gives { fingerprint, shown }, where `shown` is the first 20 bytes in
+     * groups of four digits.
+     */
+    async personFingerprint(components) {
+        const list = Array.isArray(components) ? [...components] : [];
+        list.sort((a, b) => (a.keySuiteId < b.keySuiteId ? -1 : 1));
+        if (list.map(c => c.keySuiteId).join() !== '0x0101,0x0102') {
+            this._fail(CRYPTO_ERROR_CODES.KEY_UNUSABLE, 'personFingerprint');
+        }
+        const parts = [];
+        for (const c of list) {
+            const digits = await this.componentFingerprint(c.keySuiteId, c.publicKey);
+            parts.push(Uint8Array.from(digits.match(/../g), pair => parseInt(pair, 16)));
+        }
+        const fingerprint = await this._fingerprint('dv-fingerprint-sha384-person',
+            new Uint8Array([parts.length]), ...parts);
+        return { fingerprint, shown: fingerprint.slice(0, 40).match(/.{4}/g).join(' ') };
+    }
+
+    /** SHA-384 over a label with its length, then the parts; in hex digits. @private */
+    async _fingerprint(label, ...parts) {
+        const name = new TextEncoder().encode(label);
+        const digest = await this._crypto().hash('fingerprint.sha384').digest(
+            this._concatBytes([new Uint8Array([name.length]), name, ...parts]));
+        return this._hex(new Uint8Array(digest));
     }
 
     /**
@@ -4065,6 +4474,15 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     nameIndexKeyBlindIndex: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     wrapNameIndexKeyV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
     unwrapNameIndexKeyV2: CRYPTO_ERROR_CODES.WRAP_FAILED,
+
+    // The hybrid key type and the wraps of version 3. The reader answers each step itself.
+    hybridKeyFromSeed: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    hybridPublicKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
+    forgetHybridKey: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
+    openWrapV3: CRYPTO_ERROR_CODES.WRAP_FAILED,
+    sameVaultKey: CRYPTO_ERROR_CODES.WRAP_FAILED,
+    componentFingerprint: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
+    personFingerprint: CRYPTO_ERROR_CODES.KEY_UNUSABLE,
     calculateFingerprint: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     generateVaultDEK: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
 

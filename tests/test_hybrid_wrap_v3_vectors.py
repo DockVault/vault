@@ -1,8 +1,8 @@
 """The hybrid key wraps of version 3: the reference, the frozen vectors and the document agree.
 
 Specified by ``docs/design/vault-zk-hybrid-wrap-v3.md``; ``tests/test_zk_hybrid_wrap_v3_doc.py`` holds the document
-to the suite registry, and its readers of the document's tables are used here. No build reads or writes the format
-yet, and every suite it names stays reserved: these fix its bytes before one does. The reference
+to the suite registry, and its readers of the document's tables are used here. The web app reads the format, and
+``tests/test_hybrid_wrap_v3_js.py`` holds its reader to the same vectors; nothing writes it yet. The reference
 (``tests/hybrid_wrap_v3_reference.py``) imports no application code; the vectors in
 ``tests/fixtures/crypto/hybrid-wrap-v3/`` were made by it once and are pinned by hash.
 
@@ -849,7 +849,7 @@ def test_the_references_wraps_are_the_documents_and_the_registrys():
         assert (wrap.name, "wrap-" + wrap.kind, wrap.purpose, wrap.label, wrap.epoch) == \
             (name, kind, purpose, label, epoch.strip()), suite_id
         suite = REGISTRY.by_id(suite_id)
-        assert (suite.name, suite.kind, suite.status) == (name, kind, "reserved")
+        assert (suite.name, suite.kind, suite.status) == (name, kind, "allowed")
     assert REGISTRY.by_id(f"0x{ref.KEY_SUITE_HYBRID:04x}").name == design.HYBRID_KEY
     assert REGISTRY.by_id(f"0x{ref.KEY_SUITE_P384:04x}").name == "dv-key-p384"
     labels = {row[0] for row in design._label_rows()}

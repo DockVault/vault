@@ -1,0 +1,24 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "kdf",
+  "alg": "HKDF-SHA384",
+  "source": {
+    "reference": "Wycheproof, testvectors_v1/hkdf_sha384_test.json at commit cb2308fa39a7451e03405ef4796d62dc9924d82d",
+    "url": "https://raw.githubusercontent.com/C2SP/wycheproof/cb2308fa39a7451e03405ef4796d62dc9924d82d/testvectors_v1/hkdf_sha384_test.json",
+    "revision_sha256": "69ff6ea3657bb9c1b8cdffbbb4e7832353d08fd15c0d9997b03f7a6b180e3678",
+    "date_read": "2026-12-22"
+  },
+  "cases_sha256": "f03df0e58fca7fb970a12282dc56a19b1b74eb039cceb9b0dba82bf37ca3502c",
+  "cases": [
+    {
+      "id": "tcId 58",
+      "ikm": "62dc1cecc7f444d924e20e9e3cdef183b5120b1f5bf863519826fad284c883d9",
+      "salt": "1956ce69bc08e45ce86f5dca57d0723a",
+      "info": "0cf3a7823b830f3542ed7e66b47be87c47e6da99",
+      "length": 64,
+      "okm": "b829a0d3f4ef7a297e297c1b1411ce3cb25b765d136902623433e46d3b45e1783591019561f11ed7779d5d4e9f9e932dc6eb4e11b791c6ee613ee8b93196999b"
+    }
+  ]
+}

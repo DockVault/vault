@@ -65,7 +65,7 @@ def test_the_browser_view_lists_the_labels_of_each_kind_and_none_of_a_reserved_s
     for kind in data["kinds"]:
         want = sorted(s["label"] for s in data["suites"] if s["kind"] == kind["name"] and "label" in s)
         assert derived[kind["name"]]["labels"] == want, kind["name"]
-    assert any(s["status"] == "reserved" for s in data["suites"] if s["kind"] == "wrap-direct")
+    assert any("label" not in s for s in data["suites"] if s["kind"] == "wrap-direct")
 
 
 @pytest.mark.parametrize("case", sorted(BROKEN))

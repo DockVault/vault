@@ -17,6 +17,7 @@ SCRIPTS = ("crypto_suites.js", "crypto_providers.js", "ecc_crypto.js", "zk_key_c
 QUICK = (
     "test_client_crypto_outputs.py", "test_crypto_compatibility_vectors.py", "test_crypto_known_answer_files.py",
     "test_crypto_providers_js.py", "test_crypto_suites_js.py", "test_direct_wrap_v2_vectors.py",
+    "test_hybrid_wrap_v3_js.py",
     "test_key_update_pop_v1.py", "test_private_envelope_v1.py", "test_private_key_envelope_v2_vectors.py",
     "test_team_wrap_v2_vectors.py", "test_zk_content_v2.py", "test_zk_key_checks.py", "test_zk_key_proof_v1.py",
     "test_zk_passphrase_change.py", "test_zk_envelope_hold.py::test_the_passphrase_rule",
@@ -24,8 +25,11 @@ QUICK = (
 FAMILIES = ("test_*crypto*.py", "test_*wrap*.py", "test_*envelope*.py", "test_zk_*.py", "test_*vectors*.py",
             "test_*passphrase*.py", "test_*stream*.py", "test_*link_token*.py", "test_key_update*.py",
             "test_later_format_versions.py")
-# What the package does not do, by design: it asks no server to decompress a point (docs/design/shared-packages.md).
-NOT_IN_THE_PACKAGE = ("tests/test_client_crypto_errors_v1.py::test_a_server_status_never_becomes_a_crypto_code",)
+# What the package does not do, by design: it asks no server to decompress a point (docs/design/shared-packages.md),
+# and it is never without the library with ML-KEM and SHA-3, which it holds.
+NOT_IN_THE_PACKAGE = ("tests/test_client_crypto_errors_v1.py::test_a_server_status_never_becomes_a_crypto_code",
+                      "tests/test_hybrid_wrap_v3_js.py::test_without_the_library_the_page_says_it_cannot_read_and_not_"
+                      "that_the_wrap_is_damaged")
 
 
 def files(quick: bool) -> list:

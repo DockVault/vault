@@ -272,9 +272,10 @@ and AES-256-GCM, to a P-384 key pair.
 | A link's address token, wrapped to its owner | `dv-wrap-linktoken-p384-gcm-v2` | preferred |
 
 Hybrid wraps, ML-KEM-1024 combined with P-384, are specified with frozen test vectors in
-[docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md); no build reads or
-writes them yet. Their suites, such as `dv-wrap-direct-mlkem1024-p384-v3` (`reserved`), and their key
-type, `dv-key-mlkem1024-p384-cg` (`reserved`), only hold the names.
+[docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md). The web app reads
+them from 0.41.0 on, and nothing writes them yet. Their suites are those such as
+`dv-wrap-direct-mlkem1024-p384-v3` (`allowed`), and their key type is `dv-key-mlkem1024-p384-cg`
+(`allowed`).
 
 What this means, and its limits:
 

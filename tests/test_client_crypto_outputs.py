@@ -61,6 +61,11 @@ INTENDED = {
 
 # Public methods that never reach a primitive: they parse, or refuse on a header alone.
 NO_PRIMITIVE = {"parsePrivateEnvelope", "parseRecoveryKitFile", "refuseNewerContent"}
+# Operations that came after the capture and have frozen vectors of their own, held by the harness named.
+HELD_BY_VECTORS = {
+    "hybrid_wrap_v3.js": {"hybridKeyFromSeed", "hybridPublicKey", "forgetHybridKey", "openWrapV3", "sameVaultKey",
+                          "componentFingerprint", "personFingerprint"},
+}
 
 # The harness's fixed inputs, restated here so the frozen answers can be checked against them.
 NAME = "Quarterly report (final).pdf"
@@ -189,7 +194,10 @@ def test_every_public_operation_that_reaches_a_primitive_is_captured():
     harness = HARNESS.read_text(encoding="utf-8")
     missing = {name for name in public if f".{name}(" not in harness}
     assert len(public) > 40
-    assert missing == NO_PRIMITIVE
+    for name, held in HELD_BY_VECTORS.items():
+        other = (HARNESS.parent / name).read_text(encoding="utf-8")
+        assert all(f".{operation}(" in other for operation in held), name
+    assert missing == NO_PRIMITIVE.union(*HELD_BY_VECTORS.values())
 
 
 def test_the_readers_read_the_frozen_bytes_and_not_their_own(frozen, tmp_path):

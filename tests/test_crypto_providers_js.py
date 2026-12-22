@@ -23,6 +23,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import hybrid_wrap_v3_reference as ref
 import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -41,13 +42,22 @@ HARNESS = ROOT / "tests" / "js" / "crypto_providers.js"
 MODULE = ROOT / "static" / "js" / "crypto_providers.js"
 CLIENT = ROOT / "static" / "js" / "ecc_crypto.js"
 INDEX = ROOT / "static" / "index.html"
-FAMILIES = ("kem", "kdf", "mac", "aead", "key-wrap", "hash")
+FAMILIES = ("kem", "kem-hybrid", "kdf", "mac", "aead", "key-wrap", "hash")
+# Each provider by its place in the set: a family with a second provider has a second place.
+PLACES = {
+    "kem": "webcrypto-ecdh", "kdf": "webcrypto-kdf", "mac": "webcrypto-hmac", "aead": "webcrypto-aead",
+    "key-wrap": "webcrypto-aes-kw", "hash": "webcrypto-sha", "kdf-sha384": "webcrypto-hkdf-sha384",
+    "mac-sha384": "webcrypto-hmac-sha384", "hash-sha384": "webcrypto-sha384", "kem-hybrid": "noble-webcrypto-hybrid",
+}
+BY_WEBCRYPTO = "noble (ML-KEM, SHA-3) with WebCrypto P-384"
+HYBRID_WRAPS = ("wrap.direct.v3", "wrap.team.v3", "wrap.teampriv.v3", "wrap.index.v3", "wrap.linktoken.v3")
 REFUSED = "CRYPTO_UNAVAILABLE @ provider.selfTest"
 
 # The algorithms a use runs that its suite does not list, each with its reason in the module.
 UNLISTED = {
     "wrap.proofkey": {"hash": "SHA-256"},
     "check.lineage": {"hash": "SHA-256"},
+    **{use: {"mac": "HMAC-SHA384", "hash": "SHA-384"} for use in HYBRID_WRAPS},
 }
 
 # A component that names no algorithm: the one each version-2 private-key envelope names in its passphrase slot.
@@ -101,6 +111,30 @@ def test_the_known_answers_are_the_published_ones(seen):
     s = k["sha256"]
     assert hashlib.sha256(s["message"].encode()).digest() == _h(s["digest"])
 
+    h = k["hkdfSha384"]
+    assert HKDF(hashes.SHA384(), 64, _h(h["salt"]), _h(h["info"])).derive(_h(h["ikm"])) == _h(h["okm"])
+
+    m = k["hmacSha384"]
+    assert hmac.new(m["key"].encode(), m["message"].encode(), hashlib.sha384).digest() == _h(m["tag"])
+
+    s = k["sha384"]
+    assert hashlib.sha384(s["message"].encode()).digest() == _h(s["digest"])
+
+    # The hybrid key type: the seed's expansion, both halves of the key, the KEM output of the message and the
+    # one-time scalar, and the secret, all by the reference and the server's library.
+    q = k["mlkem1024P384"]
+    assert hashlib.shake_256(_h(q["seed"])).digest(112)[64:] == _h(q["scalar"])
+    key = ref.HybridKey.from_seed(_h(q["seed"]))
+    assert hashlib.sha384(key.public_key).digest() == _h(q["publicKeySha384"])
+    vector = json.loads((ROOT / "tests" / "fixtures" / "crypto" / "kat" /
+                         "mlkem1024-p384-cfrg-hybrid-kems.json").read_text(encoding="utf-8"))["cases"][0]
+    kem_output = _h("".join(vector["kem_output"]))
+    one_time = ec.derive_private_key(int(q["oneTimeScalar"], 16), ec.SECP384R1()).public_key().public_numbers()
+    assert kem_output[1568:] == b"\x04" + one_time.x.to_bytes(48, "big") + one_time.y.to_bytes(48, "big")
+    assert vector["randomness"] == q["message"] + q["oneTimeScalar"]
+    assert hashlib.sha384(kem_output).digest() == _h(q["kemOutputSha384"])
+    assert ref.decapsulate(key, kem_output)["shared_secret"] == _h(q["shared"])
+
 
 def test_the_answers_the_server_also_checks_are_the_same_values(seen):
     """Two copies of one published vector: they must not drift apart."""
@@ -116,10 +150,10 @@ def test_the_answers_the_server_also_checks_are_the_same_values(seen):
 
 
 def test_every_family_passes_on_this_platform(seen):
-    assert {r["family"]: r["result"] for r in seen["report"]} == {f: "passed" for f in FAMILIES}
-    assert {r["family"]: r["name"] for r in seen["report"]} == {
-        "kem": "webcrypto-ecdh", "kdf": "webcrypto-kdf", "mac": "webcrypto-hmac", "aead": "webcrypto-aead",
-        "key-wrap": "webcrypto-aes-kw", "hash": "webcrypto-sha"}
+    assert [(r["name"], r["result"]) for r in seen["report"]] == [(name, "passed") for name in PLACES.values()]
+    assert [r["family"] for r in seen["report"]] == [place.replace("-sha384", "") for place in PLACES]
+    assert {r["name"]: r["library"] for r in seen["report"]} == {
+        name: BY_WEBCRYPTO if place == "kem-hybrid" else "WebCrypto platform" for place, name in PLACES.items()}
 
 
 def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
@@ -127,7 +161,7 @@ def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
     effects = seen["effects"]
     assert effects["generateKey"] == 0
     assert effects["getRandomValues"] == 0
-    assert effects["report"] == {f: "passed" for f in FAMILIES}
+    assert effects["report"] == {f: "passed" for f in PLACES}
     # Every family checked itself, and did so once: a later report asks nothing of the platform.
     assert set(effects["calls"]) >= {"digest", "sign", "deriveBits", "deriveKey", "encrypt", "decrypt", "wrapKey",
                                      "unwrapKey"}
@@ -154,19 +188,35 @@ def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
     "AES-GCM binds no associated data",
     "AES-GCM opens under other associated data",
     "PBKDF2 runs one iteration",
+    "SHA-384 gives another hash",
+    "HMAC-SHA384 gives another tag",
+    "HKDF-SHA384 gives other bits",
+    "HKDF-SHA384 gives another key",
+    "SHAKE256 gives other bytes",
+    "SHA3-256 gives another hash",
+    "ML-KEM makes another public key",
+    "ML-KEM sends another ciphertext",
+    "ML-KEM sends another secret",
+    "ML-KEM receives another secret",
+    "ML-KEM does not look at the ciphertext",
 ])
 def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(seen, lie):
     result = seen["lies"][lie]
     family = result["family"]
-    assert result["families"] == {f: ("failed" if f == family else "passed") for f in FAMILIES}
+    # The hybrid key type agrees by the platform's ECDH and hashes by its SHA-384, and HKDF has a provider for each
+    # hash, so an answer that is wrong in what they share stops each of them.
+    also = {"SHA-384 gives another hash": ["kem-hybrid"], "ECDH gives another secret": ["kem-hybrid"],
+            "HKDF is not there": ["kdf-sha384"]}.get(lie, [])
+    assert result["also"] == also
+    assert result["families"] == {f: ("failed" if f in (family, *also) else "passed") for f in PLACES}
     # Fails closed, every time, and never falls back to anything: no second provider exists.
     assert result["refused"] == result["refused_again"] == result["ready"] == REFUSED
-    assert result["others"] == {f: "accepted" for f in FAMILIES if f != family}
+    assert result["others"] == {f: REFUSED if f in also else "accepted" for f in PLACES if f != family}
 
 
 def test_every_family_has_a_wrong_answer_its_self_test_catches(seen):
-    assert {result["family"] for result in seen["lies"].values()} == set(FAMILIES)
-    assert len(seen["lies"]) == 19
+    assert {result["family"] for result in seen["lies"].values()} == set(PLACES)
+    assert len(seen["lies"]) == 30
 
 
 def test_no_point_off_the_curve_reaches_the_platform_in_any_form(seen):
@@ -177,7 +227,7 @@ def test_no_point_off_the_curve_reaches_the_platform_in_any_form(seen):
     drop the bound on x or on y, the equation, the length, the first byte or the SPKI head's comparison -> red.)
     """
     p = seen["points"]
-    assert p["families"] == {f: "passed" for f in FAMILIES}
+    assert p["families"] == {f: "passed" for f in PLACES}
     assert (len(p["raw"]), len(p["spki"]), len(p["jwk"])) == (12, 14, 5)
     for form in ("raw", "spki", "jwk"):
         for name, seen_here in p[form].items():
@@ -197,7 +247,7 @@ def test_any_refusal_of_a_changed_ciphertext_passes_the_aead_self_test_and_an_op
                                      "AES-GCM refuses a changed ciphertext with a TypeError",
                                      "AES-GCM refuses a changed ciphertext with a value that is not an Error"}
     for name, result in seen["refusals"].items():
-        assert result == {"families": {f: "passed" for f in FAMILIES}, "used": "accepted"}, name
+        assert result == {"families": {f: "passed" for f in PLACES}, "used": "accepted"}, name
     # A changed ciphertext that is opened, not refused, still fails the family, under a changed tag and under
     # changed associated data alike.
     for lie in ("AES-GCM opens a changed tag", "AES-GCM opens a changed tag when there is no associated data",
@@ -210,9 +260,9 @@ def test_without_platform_crypto_the_page_gets_the_accessors_error_and_nothing_i
     p = seen["platform"]
     assert p["without"] == "CRYPTO_UNAVAILABLE @ subtle"
     assert p["the_accessors_own_error"] is True
-    assert p["report_without"] == {f: "unavailable" for f in FAMILIES}
+    assert p["report_without"] == {f: "unavailable" for f in PLACES}
     assert p["with"] == "accepted"
-    assert p["report_with"] == {f: "passed" for f in FAMILIES}
+    assert p["report_with"] == {f: "passed" for f in PLACES}
     assert p["without_again"] == "CRYPTO_UNAVAILABLE @ subtle"
 
 
@@ -226,10 +276,13 @@ def test_each_use_resolves_to_its_suites_components(seen):
         suite = crypto_suites.REGISTRY.by_name(entry["suite"])
         expected = {}
         for family in FAMILIES:
-            if family == "kem":
+            if family in ("kem", "kem-hybrid"):
                 key = suite if suite.kind == "key" else (
                     crypto_suites.REGISTRY.by_name(suite.key_suite) if suite.key_suite else None)
-                expected[family] = key.name if key else "CRYPTO_UNAVAILABLE @ provider.keySuite"
+                # A use of one key type gets nothing from the other's provider.
+                other = key and (key.name == "dv-key-mlkem1024-p384-cg") != (family == "kem-hybrid")
+                expected[family] = "CRYPTO_UNAVAILABLE @ provider.keySuite" if not key else (
+                    f"CRYPTO_UNAVAILABLE @ provider.{family}" if other else key.name)
                 continue
             algs = [c.alg for c in suite.components if c.role == family]
             if len(algs) == 1 and algs[0].startswith(NAMED_ELSEWHERE):
@@ -243,6 +296,7 @@ def test_each_use_resolves_to_its_suites_components(seen):
         assert uses[use] == expected, use
     assert seen["selection"]["unknown_use"] == "CRYPTO_UNAVAILABLE @ provider.use"
     assert seen["selection"]["kem_output_length"] == 97
+    assert seen["selection"]["hybrid_lengths"] == [1665, 1665]
 
 
 def test_an_unlisted_algorithm_is_only_for_a_role_its_suite_has_no_component_of(seen):
@@ -324,7 +378,8 @@ def test_nothing_is_written_under_a_suite_this_build_only_reads(seen):
     """
     d = seen["direction"]
     assert set(d["statuses"]) == READ_ONLY_STATUSES
-    assert d["writes"] == {"kem": ["generate", "encapsulate"], "aead": ["generate", "seal"], "key-wrap": ["wrap"]}
+    assert d["writes"] == {"kem": ["generate", "encapsulate"], "kem-hybrid": ["generate", "encapsulate"],
+                           "aead": ["generate", "seal"], "key-wrap": ["wrap"]}
     table = seen["selection"]["table"]
     read_only = {use for use, entry in table.items() if _read_only(entry)}
     assert read_only == {"wrap.direct.legacy", "wrap.team.legacy", "wrap.teampriv.legacy", "content.legacy",
@@ -385,13 +440,128 @@ def test_a_provider_offers_every_method_of_its_family(seen):
     i = seen["interfaces"]
     assert i["lacking_a_method"] == "uncoded TypeError: webcrypto-hmac has no compute"
     assert i["without_a_family"] == "CRYPTO_UNAVAILABLE @ provider.hash"
-    assert i["without_a_family_report"] == {f: "passed" for f in FAMILIES if f != "hash"}
+    # A set made without the library lists the providers it was given: the platform's, all but the one taken out.
+    assert i["without_a_family_report"] == {f: "passed" for f in PLACES if f not in ("hash", "kem-hybrid")}
     assert i["no_accessor"] == "uncoded TypeError: a provider set needs a subtle accessor"
     assert set(i["interfaces"]) == set(FAMILIES)
-    for family, provider in i["webcrypto"].items():
-        assert provider["family"] == family
-        assert provider["library"] == ["WebCrypto", "platform"]
-    assert i["webcrypto"]["kem"]["claims"] == ["dv-key-p384"]
+    assert set(i["webcrypto"]) == set(PLACES)
+    for place, provider in i["webcrypto"].items():
+        assert provider["family"] == place.replace("-sha384", "")
+        assert " ".join(provider["library"]) == (BY_WEBCRYPTO if place == "kem-hybrid" else "WebCrypto platform")
+    claims = {place: provider["claims"] for place, provider in i["webcrypto"].items()}
+    assert claims == {
+        "kem": ["dv-key-p384"], "kem-hybrid": ["dv-key-mlkem1024-p384-cg"], "mac": ["HMAC-SHA256"],
+        "kdf": ["HKDF-SHA256", "PBKDF2-HMAC-SHA256"], "aead": ["AES-256-GCM"], "key-wrap": ["AES-256 key wrap"],
+        "hash": ["SHA-256"], "kdf-sha384": ["HKDF-SHA384"], "mac-sha384": ["HMAC-SHA384"], "hash-sha384": ["SHA-384"]}
+
+
+def test_only_the_hybrid_key_type_asks_for_the_library_and_a_page_without_it_loses_nothing_else(seen):
+    """The library is a file of its own that a page fetches when it first needs it. Without it, or with one that
+    lacks a part, the hybrid key type is unavailable and every other provider works; a later try may find it.
+
+    (mutation: keep the first failure, load the library in another provider, or skip the check of its parts -> red.)
+    """
+    late = seen["library"]
+    for name in ("none", "an empty one", "one without ML-KEM", "one without SHA-3"):
+        assert late[name]["used"] == "CRYPTO_UNAVAILABLE @ provider.load", name
+        assert late[name]["families"] == {f: "unavailable" if f == "kem-hybrid" else "passed" for f in PLACES}, name
+    assert (late["asked_by_the_others"], late["asked_once_used"]) == (0, 1)
+    assert late["late"] == ["CRYPTO_UNAVAILABLE @ provider.load", "accepted", 2]
+
+
+def test_a_scalars_public_point_is_found_in_the_ways_the_engines_have_or_not_at_all(seen):
+    """The platform works out a scalar's public point in steps. An engine that takes no private key without a point
+    gets the scalar beside the curve's generator, for the two steps that find the right point and for nothing else.
+    Where a step is refused or answers wrongly the hybrid key type fails its self-test and is not used.
+
+    (mutation: skip the check of the candidate's signature, drop the second form of the scalar, use that form for a
+    key that is kept, or drop the scalar's point from the self-test -> red.)
+    """
+    good = {"result": "passed", "same_key": True, "opens": True}
+    failed = {"result": "failed"}
+    assert seen["scalar_points"] == {
+        "takes every step": {**good, "placeholders": []},
+        "takes no private key without a point": {
+            **good, "placeholders": [["ECDH", False, "deriveBits"], ["ECDSA", False, "sign"]]},
+        "has no ECDSA": failed, "takes no private key without its own point": failed,
+        "verifies nothing": failed, "verifies everything": failed}
+
+
+def test_a_hybrid_key_or_kem_output_in_a_wrong_form_reaches_nothing(seen):
+    """A recipient's key: its length, every one of ML-KEM's 1,024 coefficients below 3329, and a P-384 point on the
+    curve. A KEM output: its length and its point. A wrong one is refused before the platform or the library sees a
+    byte, and before a random byte is drawn.
+
+    (mutation: drop the length, the bound on either coefficient of a pair, or checkPoint -> red.)
+    """
+    k = seen["hybrid_keys"]
+    assert (len(k["key"]), len(k["sealing"]), len(k["output"]), len(k["opening"])) == (28, 28, 15, 15)
+    for part in ("key", "sealing", "output", "opening"):
+        for name, answer in k[part].items():
+            assert answer["answer"].startswith("uncoded TypeError"), (part, name, answer)
+            assert answer["asked"] == 0, (part, name)
+    assert set(k["good"]) == {"coefficient 0 is 3328", "coefficient 1 is 3328", "coefficient 1023 is 3328",
+                              "its own key", "its own output"}
+    assert all(answer["answer"] == "accepted" for answer in k["good"].values()), k["good"]
+    assert k["a_copy"] is True
+    # Two seals to one key share neither half nor secret; a changed ciphertext gives another secret and no error.
+    assert k["fresh"] is k["implicit"] is k["right"] is k["another_key"] is True
+
+
+def test_a_seed_gives_a_key_only_when_its_scalar_is_one(seen):
+    """The scalar is taken as it is: zero and the order and above are no key, so a seed that expands to one gives
+    none, and a new key is drawn again, a few times and no more.
+
+    (mutation: reduce the scalar by the order, take the order itself, or keep the first seed -> red.)
+    """
+    s = seen["seeds"]
+    assert [row["key"] for row in s["scalars"].values()] == [row["expected"] for row in s["scalars"].values()]
+    good = [row for row in s["scalars"].values() if row["key"]]
+    assert len(good) == 3 and len(s["scalars"]) == 8
+    for row in good:
+        point = ec.derive_private_key(int(row["scalar"], 16), ec.SECP384R1()).public_key().public_numbers()
+        assert _h(row["point"]) == b"\x04" + point.x.to_bytes(48, "big") + point.y.to_bytes(48, "big")
+    assert set(s["lengths"].values()) == {"uncoded TypeError: a hybrid seed is 32 bytes"} and len(s["lengths"]) == 4
+    assert s["redrawn"] == {"draws": 3, "a_key": "object", "seeds_left": 0, "first_byte": 1}
+    assert s["never"] == {"answer": "uncoded TypeError: the random source gives no hybrid key", "draws": 4}
+
+
+def test_no_array_that_held_a_secret_keeps_it_and_a_private_key_shows_none(seen):
+    """Every array the library or the platform was given or gave with a secret in it is zero once the operation ends:
+    the seed's expansion, ML-KEM's private key and shared secrets, the combiner's input, the encodings of a private
+    scalar, and the bytes the caller drew. A private key is an empty frozen object: the seed is not on it, and a
+    copy of it is no key.
+
+    (mutation: drop any one of the fills, or put the seed on the handle -> red.)
+    """
+    s = seen["secrets"]
+    assert set(s["arrays"]) == {"PKCS#8", "expansion", "ML-KEM key", "message", "ML-KEM secret", "combiner input",
+                                "draw"}
+    assert all(count > 0 for count in s["arrays"].values()), s["arrays"]
+    assert s["left"] == {name: 0 for name in s["arrays"]}
+    assert s["handle"]["frozen"] is True and s["handle"]["shows_the_seed"] is False
+    no_key = "uncoded TypeError: not a hybrid private key of this page"
+    assert s["a_copy"] == s["another_page"] == s["made_up"] == no_key
+    assert s["a_returned_seed_is_a_copy"] is True
+    assert s["forgotten"] == [no_key, no_key]
+
+
+def test_a_classical_private_key_has_one_form(seen):
+    """The 185-byte PKCS#8 with the public point, and the point is the scalar's own. Every other encoding of the same
+    key is refused when read; a writer makes the one form from whatever an engine exports.
+
+    (mutation: read the point from the bytes, or compare fewer than all of them -> red.)
+    """
+    c = seen["classical"]
+    assert len(c["refused"]) == 11
+    assert set(c["refused"].values()) <= {"uncoded TypeError: not the one form of this key",
+                                          "uncoded TypeError: not a P-384 private key"}
+    assert c["read"]["point"] is True and c["read"]["length"] == 185
+    assert _usages_sorted({"key": c["read"]["key"]})["key"] == _key(
+        "private", False, {"name": "ECDH", "namedCurve": "P-384"}, ["deriveBits"])
+    assert c["written"] == {"the one form": True, "without its public point": True, "with curve parameters": True}
+    assert len(c["not_written"]) == 5
+    assert all(answer.startswith("uncoded TypeError") for answer in c["not_written"].values()), c["not_written"]
 
 
 def test_the_module_reaches_the_platform_only_through_its_accessor():
@@ -435,7 +605,7 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
     source = CLIENT.read_text(encoding="utf-8")
     uses = set(seen["selection"]["uses"])
     sites = re.compile(
-        r"this\._crypto\(\)\.(?:kem|kdf|mac|aead|keyWrap|hash)\((?P<call>[^)]*)\)"
+        r"this\._crypto\(\)\.(?:kem|hybridKem|kdf|mac|aead|keyWrap|hash)\((?P<call>[^)]*)\)"
         r"|this\.(?:" + "|".join(_USE_FIRST) + r")\((?P<helper>[^,)]*)"
         r"|\b(?:const )?use = (?P<chosen>[^;]*);")
     named, passed_on, calls = set(), 0, 0
@@ -460,8 +630,20 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
     table_uses = re.findall(r"'([^']*)'", table)
     assert table_uses and all(name in uses for name in table_uses), table
     named.update(table_uses)
+    # The wraps of version 3 have one reader and one writer, which take each kind's use from this table.
+    (table,) = re.findall(r"V3_WRAPS = Object\.freeze\(\{(.*?)\n        \}\)", source, flags=re.S)
+    wraps = re.findall(r"\w+: Object\.freeze\(\[(0x[0-9a-f]{4}), '([^']*)', '([^']*)'\]\),", table)
+    assert len(wraps) == 5 == table.count("0x"), table
+    for number, name, label in wraps:
+        suite = crypto_suites.REGISTRY.by_name(seen["selection"]["table"][name]["suite"])
+        assert (suite.id, suite.params["info_label"]) == (number, label), name
+        named.add(name)
     assert calls > 100 and passed_on > 20
     assert named == uses
+    # Two labels that go into a digest begin with their suite's name: they are bytes both sides hash, no choice.
+    for label in ("'dv-fingerprint-sha384'", "'dv-fingerprint-sha384-person'"):
+        assert source.count(f"this._fingerprint({label},") == 1 == source.count(label), label
+        source = source.replace(label, "")
     for suite in crypto_suites.REGISTRY.suites:
         assert suite.name not in source, suite.name
 

@@ -1,0 +1,21 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "hash",
+  "alg": "SHA-384",
+  "source": {
+    "reference": "NIST, Cryptographic Standards and Guidelines, example values: SHA-384 (FIPS 180-4)",
+    "url": "https://csrc.nist.gov/CSRC/media/Projects/Cryptographic-Standards-and-Guidelines/documents/examples/SHA384.pdf",
+    "revision_sha256": "a8f9dbb34991238f3d12708a5fbc0dd380d324ed8237a355dbed2460744daea2",
+    "date_read": "2026-12-22"
+  },
+  "cases_sha256": "af54514a06013760301ad061ee263a594ceebe30dc36809d01eb228eec916abd",
+  "cases": [
+    {
+      "id": "one block message sample",
+      "message": "616263",
+      "digest": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    }
+  ]
+}

@@ -1,8 +1,8 @@
-"""The crypto policy's "New vaults need post-quantum wraps" in the panel, while no post-quantum wrap level is usable:
-the administrator may raise it, but every save of it is refused in this release (crypto_policy.require_pq_problem).
+"""The crypto policy's "New vaults need post-quantum wraps" in the panel, in a build where no post-quantum wrap level
+is usable: the administrator may raise it, but every save of it is refused (crypto_policy.require_pq_problem).
 Its row then says why (``unavailable``, settings_registry.describe), and the Records page shows it read-only with
-that reason instead of a switch whose every save fails (static/js/settings-retention.js). Once a release has a
-usable post-quantum level the reason goes and the switch comes back."""
+that reason instead of a switch whose every save fails (static/js/settings-retention.js). This build has a usable
+post-quantum level, so it shows the switch."""
 import json
 import os
 import shutil
@@ -17,7 +17,7 @@ set_bare_api_env()
 
 from app.core import crypto_policy as cp  # noqa: E402
 from app.core import settings_registry as reg  # noqa: E402
-from test_crypto_policy import _dummy_registry  # noqa: E402
+from test_crypto_policy import _registry_without_post_quantum  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -32,7 +32,8 @@ def _row(key):
     return row
 
 
-def test_its_row_says_why_it_cannot_be_turned_on_while_no_level_is_usable():
+def test_its_row_says_why_it_cannot_be_turned_on_while_no_level_is_usable(monkeypatch):
+    monkeypatch.setattr(cp, "REGISTRY", _registry_without_post_quantum())
     assert not cp.pq_level_usable()
     row = _row(PQ)
     assert row["editable"] == reg.ADMIN and row["unavailable"] == REASON, row
@@ -42,8 +43,7 @@ def test_its_row_says_why_it_cannot_be_turned_on_while_no_level_is_usable():
     assert others and all(r["unavailable"] is None for r in others)
 
 
-def test_with_a_usable_post_quantum_level_the_reason_goes(monkeypatch):
-    monkeypatch.setattr(cp, "REGISTRY", _dummy_registry())
+def test_with_a_usable_post_quantum_level_the_reason_goes():
     assert cp.pq_level_usable()
     assert _row(PQ)["unavailable"] is None
     assert reg.check_value(reg.spec_for(PQ), True) is None

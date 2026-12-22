@@ -188,28 +188,40 @@ RESERVED_ALGS = {
 # references and prose, and may be made more exact. Add a line when a suite comes into use; never edit one.
 IN_USE = {
     "0x0101": (None, (("kem", "ECDH P-384"),), {"curve": "P-384"}),
+    "0x0102": (None, (("kem", "MLKEM1024-P384"),),
+               {"curve": "P-384", "seed_length": 32, "public_key_length": 1665}),
     "0x0201": ("dv-key-p384", (("kem", "ECDH P-384"),), {}),
     "0x0202": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("key-wrap", "AES-256 key wrap")),
                {"hkdf_info": "vault-key-wrapping", "length": 40}),
     "0x0203": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 1, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-dek-direct-v2", "length": 68}),
+    "0x0204": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
+               {"version": 3, "purpose": 1, "info_label": "dv-w3-direct", "length": 1721}),
     "0x0211": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("key-wrap", "AES-256 key wrap")),
                {"hkdf_info": "vault-key-wrapping", "length": 40}),
     "0x0212": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 2, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-dek-team-v2", "length": 68}),
+    "0x0213": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
+               {"version": 3, "purpose": 2, "info_label": "dv-w3-teamdek", "length": 1721}),
     "0x0221": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"hkdf_info": "team-privkey-wrapping-v1"}),
     "0x0222": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 3, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-teampriv-v2"}),
+    "0x0223": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
+               {"version": 3, "purpose": 3, "info_label": "dv-w3-teampriv", "min_length": 1926, "max_length": 8192}),
     "0x0231": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 5, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-name-index-key-v2", "length": 68}),
+    "0x0232": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
+               {"version": 3, "purpose": 5, "info_label": "dv-w3-index", "length": 1721}),
     "0x0241": ("dv-key-p384", (("kem", "ECDH P-384"), ("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 6, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-link-token-v2"}),
+    "0x0242": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"), ("aead", "AES-256-GCM")),
+               {"version": 3, "purpose": 6, "info_label": "dv-w3-link", "min_length": 1690, "max_length": 8192}),
     "0x0251": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"version": 2, "purpose": 7, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01",
                 "hkdf_info": "dockvault-zk-key-proof-key-v2"}),
@@ -256,6 +268,7 @@ IN_USE = {
                {"hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "label": "dockvault-zk-key-lineage-v1"}),
     "0x0721": ("dv-key-p384", (("hash", "SHA-256"),), {}),
     "0x0722": ("dv-key-p384", (("hash", "SHA-256"),), {}),
+    "0x0723": (None, (("hash", "SHA-384"),), {"shown_bytes": 20}),
     "0x0731": (None, (("hash", "SHA-256"),), {}),
     "0x0801": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"root_salt": "dockvault-name-enc-key-v1", "root_info": "filename-mime",
@@ -327,17 +340,23 @@ IN_USE = {
 # Every suite that names a body: id -> how its wraps are sealed to the recipient's key. The body picks the code that
 # seals and opens a wrap, so a suite in use keeps it: a wrap written one way read the other is not that wrap. The
 # version-1 and version-2 wraps were all a key agreement followed by the vault's own key derivation and cipher before
-# the field existed. Add a line when a suite with a body comes into use; never edit one.
+# the field existed; the version-3 wraps are one HPKE message. Add a line when a suite
+# with a body comes into use; never edit one.
 BODIES = {
     "0x0201": "kem-dem",
     "0x0202": "kem-dem",
     "0x0203": "kem-dem",
+    "0x0204": "hpke",
     "0x0211": "kem-dem",
     "0x0212": "kem-dem",
+    "0x0213": "hpke",
     "0x0221": "kem-dem",
     "0x0222": "kem-dem",
+    "0x0223": "hpke",
     "0x0231": "kem-dem",
+    "0x0232": "hpke",
     "0x0241": "kem-dem",
+    "0x0242": "hpke",
 }
 
 # The registry kinds key_wrap_algorithms serves, and the set of labels it accepts for each.

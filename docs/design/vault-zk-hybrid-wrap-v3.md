@@ -1,10 +1,9 @@
 # Hybrid key wraps for zero-knowledge vaults, version 3
 
-Status: **design only.** No build reads or writes anything this document describes. Every suite it names
-is `reserved` in `docs/crypto-suites.json` and stays reserved (no `body`, no `params`, no `label`, no
-`source`) until the release that ships the reader moves it, in the same change, as section 12 says.
-Section 15 lists what the interoperability checks have not settled yet; the suites stay reserved while
-any of it is open.
+Status: **the web app reads it; nothing writes it yet.** The browser's reader
+(`openWrapV3` of `static/js/ecc_crypto.js`) ships in 0.41.0, and with it the key type, the five wraps and the
+fingerprint are `allowed` in `docs/crypto-suites.json`, with the fields section 12 gives. The proof of
+possession (5.4) is still `reserved`. Section 15 says what had to be settled first, and how it was.
 
 **Amended on 2026-12-22** for the release that ships the reader and the writer together: the seed
 expansion (section 2.1), the fingerprint (3.4), the proof of possession (5.4), wraps of earlier epochs
@@ -24,7 +23,7 @@ row counts only beside an active version-2 table row, the foreign keys and the t
 steps (16.4).
 
 `tests/test_zk_hybrid_wrap_v3_doc.py` holds this document to the registry: every suite it names exists
-and is reserved, every label keeps the length rule of section 5.1, and the sizes and the example of
+with the fields section 12 gives it, every label keeps the length rule of section 5.1, and the sizes and the example of
 section 5.3 are recomputed from the rules here.
 
 Frozen vectors are in `tests/fixtures/crypto/hybrid-wrap-v3/`, made once by the test-only reference in
@@ -142,7 +141,25 @@ server's library and for the browser's.
 
 A browser cannot hold this key as a non-extractable WebCrypto key: WebCrypto has neither ML-KEM nor
 SHA-3. The page holds the 32-byte seed as bytes in its own memory for as long as the key is unlocked.
-That is weaker than the P-384 key's handling, and it is stated here so that nobody assumes otherwise.
+That is weaker than the P-384 key's handling, and it is stated here so that nobody assumes otherwise. The
+rest of the page sees only a handle with nothing on it, so a key that is logged, copied or stored by
+mistake carries no seed; the seed is overwritten when the page is done with the key.
+
+The P-384 half's public point is worked out from the scalar in the page, because no engine gives it: what
+each does with a P-384 private key whose point is missing or another key's (PKCS#8, measured 2026-12-22):
+
+| Engine | No point | Another key's point |
+|---|---|---|
+| Chromium 151 | takes it, and gives the right point back | refuses it |
+| Firefox 153 | takes it | takes it, and gives the wrong point back |
+| WebKit 26.5 on Linux | takes it | takes it |
+| Safari 27.2 | refuses it | takes it, and gives the wrong point back |
+
+So the page never asks the platform for the public half of a private key it was handed. The exchange of the
+scalar with the curve's generator is the point's x, and of the two points at that x the right one verifies a
+signature the scalar makes. The key for these two steps is the scalar without a point, and where the engine
+refuses that, the scalar beside the generator; it is not extractable and leaves the step with nothing. The
+private key the page then uses is imported with its own point.
 
 ## 3. The records
 
@@ -710,8 +727,8 @@ The form is checked when the record is read; the reader does not rely on what an
 was checked: pyca's PKCS#8 export gives this form, and so does `exportKey('pkcs8')` for a P-384 key that
 WebCrypto generated, in Node 22.23.4 and in Chromium 151 (25 ECDH and 25 ECDSA keys in each). For a key
 imported from PKCS#8 without the public key, Chromium exports this form and Node exports the key as it
-was imported, 80 bytes, which the reader refuses. Firefox and Safari were not run. So a writer encodes
-the record in this form itself, or checks its export against it, before it seals.
+was imported, 80 bytes, which the reader refuses. So a writer never seals what an exporter gave it: it takes
+the scalar out of the export, works the point out from it (2.2) and encodes the record in this form itself.
 
 With both records the list is 237 bytes at least and the wrap 1,926 bytes at least. The classical
 record is there so that a member who holds the hybrid team key also holds the generation's classical
@@ -1067,8 +1084,9 @@ page asks an owner to share the vault again. Otherwise a member who replaced ano
 
 ## 12. Registry entries
 
-All six are `reserved` today. The five wraps name `dv-key-mlkem1024-p384-cg` as their `key_suite` and
-have the components `kem` MLKEM1024-P384, `kdf` HKDF-SHA384 and `aead` AES-256-GCM.
+All six are `allowed`: read, and written where the vault's own state asks for it. The five wraps name
+`dv-key-mlkem1024-p384-cg` as their `key_suite` and have the components `kem` MLKEM1024-P384, `kdf` HKDF-SHA384 and
+`aead` AES-256-GCM.
 
 | Suite | Name | Kind | Purpose | Label | Epoch |
 |---|---|---|---|---|---|
@@ -1079,11 +1097,14 @@ have the components `kem` MLKEM1024-P384, `kdf` HKDF-SHA384 and `aead` AES-256-G
 | `0x0232` | `dv-wrap-index-mlkem1024-p384-v3` | `wrap-index` | `0x05` | `dv-w3-index` | name-index key version |
 | `0x0242` | `dv-wrap-linktoken-mlkem1024-p384-v3` | `wrap-linktoken` | `0x06` | `dv-w3-link` | 0 |
 
-Until a reader ships, each keeps no `label`, `params`, `body` or `source`. The release that ships the
-reader of a suite, in the same change that moves it out of `reserved`, sets `body` to `hpke` and `params`
-to the version (3), the purpose, the label as `info_label`, and the size: `length` for a fixed size, or
-`min_length` and `max_length`. A version-3 suite has no registry `label`: a `key_wraps` row names its
+A suite is `reserved`, with no `label`, `params`, `body` or `source`, until its reader ships. The same change
+sets a wrap's `body` to `hpke` and its `params` to the version (3), the purpose, the label as `info_label`, and
+the size: `length` for a fixed size, or `min_length` and `max_length`. The key type's `params` are the curve,
+the seed's length and the public key's. A version-3 suite has no registry `label`: a `key_wraps` row names its
 suite by id, and no `wrapping_algorithm` column holds a version-3 wrap.
+
+The version-2 suites stay `preferred`, one of each kind (section 15), so no version-3 suite is ever chosen by
+status alone.
 
 Both registry loaders, the server's (`app/core/crypto_suites.py`) and the browser's
 (`static/js/crypto_suites.js`), refuse a registry that breaks these rules, so that no suite leaves
@@ -1101,8 +1122,8 @@ Both registry loaders, the server's (`app/core/crypto_suites.py`) and the browse
 
 The proof that a submitted hybrid key is held is `0x0705`, `dv-proof-registration-hybrid-v1`, of kind
 `proof` (section 5.4); `0x0702` stays the P-384 proof only. It names the hybrid key as its `key_suite`, the
-components `kem` MLKEM1024-P384, `kdf` HKDF-SHA384, `aead` AES-256-GCM and `mac` HMAC-SHA384, and is reserved
-like the five wraps until its reader ships; it then takes `body` `hpke` with the `info_label` `dv-w3-pop`
+components `kem` MLKEM1024-P384, `kdf` HKDF-SHA384, `aead` AES-256-GCM and `mac` HMAC-SHA384, and is `reserved`
+until its reader ships; it then takes `body` `hpke` with the `info_label` `dv-w3-pop`
 and the `challenge_length` 32. The fingerprint of 3.4 is `0x0723`, `dv-fingerprint-sha384`.
 
 ## 13. What an older reader does with each record
@@ -1215,7 +1236,7 @@ failing to open.
 
 ## 15. What was not settled, and what settled it
 
-Each item below had to be settled before a suite leaves `reserved`. The amendment of 2026-12-22 records
+Each item below had to be settled before a suite left `reserved`. The amendment of 2026-12-22 records
 how each was.
 
 - **The published test vectors.** Fetched and pinned with their sources and SHA-256 sums in
@@ -1245,11 +1266,14 @@ how each was.
   name-index store paths check the header's version as the link-token store does, and every version-3
   field of the API is bounded on its decoded length (8,192 bytes, 10,924 base64 characters).
 
-Still open, and not a condition of the suites leaving `reserved`: arm64, phones and the desktop app have
-not run the vectors. The desktop preview reads neither version-3 wraps nor version-2 envelopes; the
-request header keeps both from it (10.2), and a person with a client that fetched the envelope without
-the header in the last 30 days, signed out since or not, is not moved; they see which client, its last
-fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
+- **The engines.** The page's reader gives every answer of the frozen vectors, the refusals' steps
+  included, in Chromium 151, Firefox 153 and WebKit 26.5 (`tests/test_ui_crypto_engines.py`), and Safari 27.2
+  passed the step that works out the public point (2.2).
+
+Still open: arm64, phones and the desktop app have not run the vectors. The desktop preview reads neither version-3
+wraps nor version-2 envelopes; the request header keeps both from it (10.2), and a person with a client that fetched
+the envelope without the header in the last 30 days, signed out since or not, is not moved; they see which client, its
+last fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
 Body A is chosen on the evidence above; body B (section 7) stays the fallback, under new suite ids, if a
 vector or a library forces it.

@@ -1,13 +1,36 @@
 // What a browser engine does with the page's key files, as one answer. A page that loads crypto_suites.js,
-// crypto_providers.js, ecc_crypto.js and this file calls window.check(), which returns a promise of a plain object
-// that is safe to write as JSON. It needs no server but one of static files: nothing is fetched, and the keys are
-// made here and thrown away. tests/crypto_engine_page.py writes such a page into a folder, and
-// tests/test_ui_crypto_engines.py holds the answer.
+// crypto_providers.js, ecc_crypto.js, hybrid_wrap_v3.js, vectors.js and this file calls window.check(), which returns
+// a promise of a plain object that is safe to write as JSON. It needs no server but one of static files: the one file
+// fetched is the library with ML-KEM, by a script tag as the page fetches it, and the keys are made here, or public
+// test vectors, and thrown away. tests/crypto_engine_page.py writes such a page into a folder, and
+// tests/test_ui_crypto_engines.py holds the answer. All of it is the same in every engine but `engine`, which says
+// how this one goes about it and how long it takes.
 window.check = async () => {
   const lib = new ECCCryptoLibrary();
   const out = { report: {} };
-  const set = CryptoProviders.createSet({ subtle: () => crypto.subtle });
-  for (const r of await set.report()) out.report[r.family] = r.result;
+  const engine = { agent: navigator.userAgent, imports: {}, ms: {} };
+  const timed = async (name, fn, times = 1) => {
+    const from = performance.now();
+    let got;
+    for (let i = 0; i < times; i++) got = await fn();
+    engine.ms[name] = Math.round((performance.now() - from) / times * 10) / 10;
+    return got;
+  };
+  // The library arrives by a script element made from the page's inert one, integrity value and all.
+  const library = () => new Promise((resolve, reject) => {
+    const inert = document.getElementById('pq-library').content.querySelector('script');
+    const script = document.createElement('script');
+    script.src = inert.src;
+    script.integrity = inert.integrity;
+    script.onload = () => resolve(DockVaultNoble);
+    script.onerror = () => reject(new Error('the library did not load'));
+    document.head.append(script);
+  });
+  out.library_waits = typeof DockVaultNoble === 'undefined';
+  const noble = await timed('the library loads', library);
+  const set = CryptoProviders.createSet({ subtle: () => crypto.subtle, pq: async () => noble });
+  const hybrid = await timed('the hybrid key type checks itself', () => set.hybridKem('key.hybrid').ready());
+  for (const r of await set.report()) out.report[r.name] = r.result;
 
   const vaultId = '6f1b2c3d-0000-4000-8000-000000000001';
   const person = async (id) => {
@@ -63,5 +86,66 @@ window.check = async () => {
   out.team_key_is_the_teams = got.matchesPublic;
   out.member_opens_by_team = await lib.dekCheck(await lib.unwrapVaultDEK(teamDek.wrappedDEK,
     teamDek.ephemeralPublicKey, got.privateKey, { vaultId, dekEpoch: 1, teamMode: true }), vaultId, 1) === check;
+
+  // The public point of a private scalar, which no engine gives. Each key goes in with another key's point beside
+  // it, or with none, and comes out with its own.
+  const hex = text => Uint8Array.from(text.match(/../g), pair => parseInt(pair, 16));
+  const toHex = raw => Array.from(new Uint8Array(raw), byte => byte.toString(16).padStart(2, '0')).join('');
+  const { points, bare, with_point: whole, generator, off_curve: offCurve } = VECTORS.scalars;
+  out.points = {};
+  await timed('the point of a scalar', async () => {
+    for (const [name, scalar] of Object.entries(points)) {
+      const form = await hybrid.classicalToPkcs8(hex(bare + scalar));
+      out.points[name] = toHex(form.subarray(form.length - 97));
+    }
+  });
+  engine.ms['the point of a scalar'] /= Object.keys(points).length;
+
+  // What this engine does with a private key whose public point is missing or another key's.
+  const ecdh = { name: 'ECDH', namedCurve: 'P-384' };
+  const scalar = Object.values(points)[0];
+  const own = Object.values(out.points)[0];
+  const { subtle } = crypto;
+  const forms = {
+    'no point': hex(bare + scalar), 'its own point': hex(whole[0] + scalar + whole[1] + own),
+    'another point': hex(whole[0] + scalar + whole[1] + generator),
+  };
+  for (const [name, der] of Object.entries(forms)) {
+    try {
+      const { x, y } = await subtle.exportKey('jwk', await subtle.importKey('pkcs8', der, ecdh, true, ['deriveBits']));
+      const point = '04' + toHex(bytes(x.replace(/-/g, '+').replace(/_/g, '/')))
+        + toHex(bytes(y.replace(/-/g, '+').replace(/_/g, '/')));
+      engine.imports[name] = point === own ? 'taken, and its own point given'
+        : (point === generator ? 'taken, and the wrong point given' : 'taken, and some other point given');
+    } catch (error) {
+      engine.imports[name] = `refused (${error.name})`;
+    }
+  }
+  try {
+    await subtle.importKey('raw', hex(offCurve), ecdh, false, []);
+    engine.imports['a public point off the curve'] = 'taken';
+  } catch (error) {
+    engine.imports['a public point off the curve'] = `refused (${error.name})`;
+  }
+
+  // The hybrid key type: a new key, a secret sent to it and opened, and nothing opened by another key.
+  const draw = n => crypto.getRandomValues(new Uint8Array(n));
+  const mine = await timed('a new hybrid key', () => hybrid.generate(draw), 4);
+  const another = await hybrid.generate(draw);
+  const recipient = await hybrid.publicOf(mine);
+  const sent = await timed('a secret is sent', () => hybrid.encapsulate(recipient, draw), 4);
+  const opened = await timed('a secret is opened', () => hybrid.decapsulate(mine, sent.kemOutput), 4);
+  out.hybrid = {
+    lengths: [recipient.length, sent.kemOutput.length, sent.shared.length],
+    opened: toHex(opened) === toHex(sent.shared),
+    by_another: toHex(await hybrid.decapsulate(another, sent.kemOutput)) === toHex(sent.shared),
+    key_from_its_seed: toHex(await hybrid.publicOf(await hybrid.keyFromSeed(await hybrid.seedOf(mine))))
+      === toHex(recipient),
+  };
+  // The reader of version-3 key wraps over the frozen vectors, as Node runs it.
+  out.version_3 = await timed('the version-3 vectors', () => hybridWrapV3({
+    Library: ECCCryptoLibrary, noble, subtle, vectors: VECTORS.wraps, refusals: VECTORS.refusals,
+    fingerprints: VECTORS.fingerprints }));
+  out.engine = engine;
   return out;
 };

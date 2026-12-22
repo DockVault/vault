@@ -213,6 +213,16 @@ def test_per_kind_every_suite_is_listed_and_counted_over_its_stores(database):
         assert entry["unknown"] == sum(seeds.expected[(s.table, s.column)].get(inv.UNKNOWN, 0) for s in single)
 
 
+def test_every_version_3_wrap_is_listed_and_none_is_counted_where_only_version_2_wraps_are_stored(database):
+    """A wrap counted here would be a version-2 row read as a hybrid one."""
+    answer = _answer(database(seed(Seeds())))
+    kinds = {k["kind"]: {x["suite"]: x["count"] for x in k["suites"]} for k in answer["kinds"]}
+    version_3 = [s for s in REG.suites if s.kind.startswith("wrap-") and s.key_suite == "dv-key-mlkem1024-p384-cg"]
+    assert len(version_3) == 5
+    assert {s.name: kinds[s.kind].get(s.name) for s in version_3} == {s.name: 0 for s in version_3}
+    assert all(sum(kinds[s.kind].values()) > 0 for s in version_3)
+
+
 def test_an_empty_database_answers_every_store_with_nothing(database):
     answer = _answer(database(Seeds()))
     assert [s["total"] for s in answer["stores"]] == [0] * len(st.STORES)

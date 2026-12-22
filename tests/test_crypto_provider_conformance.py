@@ -59,16 +59,24 @@ GCM = "aes-256-gcm-mcgrew-viega.json"
 KEY_WRAP = "aes-256-key-wrap-rfc3394.json"
 PBKDF2 = "pbkdf2-hmac-sha256-rfc7914.json"
 SHA256 = "sha-256-fips-180-2.json"
+HKDF384 = "hkdf-sha384-wycheproof.json"
+HMAC384 = "hmac-sha384-rfc4231.json"
+SHA384 = "sha-384-nist-examples.json"
+HYBRID = "mlkem1024-p384-cfrg-hybrid-kems.json"
 
-BROWSER_FAMILIES = ("kem", "kdf", "mac", "aead", "key-wrap", "hash")
-BROWSER_METHODS = {"kem": "kem", "kdf": "kdf", "mac": "mac", "aead": "aead", "key-wrap": "keyWrap", "hash": "hash"}
+BROWSER_FAMILIES = ("kem", "kem-hybrid", "kdf", "mac", "aead", "key-wrap", "hash")
+BROWSER_METHODS = {"kem": "kem", "kem-hybrid": "hybridKem", "kdf": "kdf", "mac": "mac", "aead": "aead",
+                   "key-wrap": "keyWrap", "hash": "hash"}
+# The family that has each kem algorithm: the hybrid key type is no key of the platform, so it has its own.
+KEM_FAMILY = {"ECDH P-384": "kem", "MLKEM1024-P384": "kem-hybrid"}
 
 # A P-384 private key as PKCS#8 with no public key in it, less its 48-byte scalar, so the platform
 # computes the public point from the scalar alone, as the CAVP case asks.
 PKCS8_WITHOUT_PUBLIC = {"ECDH P-384": "304e020100301006072a8648ce3d020106052b81040022043730350201010430"}
 
 # The family of each algorithm the second lane computes.
-LANE_FAMILY = {"SHA-256": "hash", "HMAC-SHA256": "mac", "HKDF-SHA256": "kdf", "PBKDF2-HMAC-SHA256": "kdf"}
+LANE_FAMILY = {"SHA-256": "hash", "HMAC-SHA256": "mac", "HKDF-SHA256": "kdf", "PBKDF2-HMAC-SHA256": "kdf",
+               "SHA-384": "hash", "HMAC-SHA384": "mac", "HKDF-SHA384": "kdf"}
 
 
 # ------------------------------------------------------------------------------------- the owed list
@@ -79,7 +87,7 @@ _FERNET = ("Fernet is called through the cryptography library, not through a pro
 _ARGON2 = ("the password-hash interface is fixed, but nothing hashes through a provider yet, and no "
            "published Argon2id answer is kept as a vector file")
 _SHA2_HMAC = ("session tokens are signed by the token library, not through a provider, and no published "
-              "HMAC-SHA384 or HMAC-SHA512 answer is kept as a vector file")
+              "HMAC-SHA512 answer is kept as a vector file")
 _SHA1_HMAC = ("one-time codes are computed outside the providers, and no published HMAC-SHA1 answer is kept "
               "as a vector file")
 _SIGNATURE = ("the signature interface is fixed, but nothing verifies through a provider yet: the passkey "
@@ -107,7 +115,6 @@ OWED = {
     "dv-vault-key-seal-password-v1": ((FERNET,), _FERNET),
     "dv-vault-key-seal-master-v1": ((FERNET,), _FERNET),
     "dv-config-seal-pbkdf2-fernet": ((FERNET,), _FERNET),
-    "dv-jwt-hs384": ((("mac", "HMAC-SHA384"),), _SHA2_HMAC),
     "dv-jwt-hs512": ((("mac", "HMAC-SHA512"),), _SHA2_HMAC),
     "dv-totp-sha1": ((("mac", "HMAC-SHA1"),), _SHA1_HMAC),
     "dv-passkey-es256": ((("signature", "ECDSA P-256 with SHA-256"),), _SIGNATURE),
@@ -158,6 +165,11 @@ def _sha(c):
     return {"message": c["message"]}, {"output": c["digest"]}
 
 
+def _hybrid(c):
+    return ({"seed": c["seed"], "kem_output": c["kem_output"]},
+            {"public": c["public_key"], "shared": c["shared_secret"]})
+
+
 READ = {
     ("kem", "ECDH P-384"): _ecdh,
     ("kdf", "HKDF-SHA256"): _hkdf,
@@ -166,6 +178,10 @@ READ = {
     ("aead", "AES-256-GCM"): _gcm,
     ("key-wrap", "AES-256 key wrap"): _key_wrap,
     ("hash", "SHA-256"): _sha,
+    ("kdf", "HKDF-SHA384"): _hkdf,
+    ("mac", "HMAC-SHA384"): _hmac,
+    ("hash", "SHA-384"): _sha,
+    ("kem", "MLKEM1024-P384"): _hybrid,
 }
 
 
@@ -189,7 +205,7 @@ def _cases(files: dict) -> dict:
 
 def test_a_vector_file_this_test_cannot_run_fails_it(files):
     """A file for an algorithm with no reader above is an error here, not a file no provider runs."""
-    added = dict(files, **{"hmac-sha384-dummy.json": {"role": "mac", "alg": "HMAC-SHA384", "cases": []}})
+    added = dict(files, **{"hmac-sha512-dummy.json": {"role": "mac", "alg": "HMAC-SHA512", "cases": []}})
     with pytest.raises(KeyError):
         _cases(added)
     assert set(_cases(files)) == set(READ)
@@ -432,8 +448,8 @@ def _r(rng: random.Random, n: int) -> str:
 
 def _random_inputs(alg: str, rng: random.Random) -> list:
     """Inputs at the lengths where a construction changes its path: around the 64-byte block and the
-    32-byte output, empty where both platforms take empty, and longer. An HMAC key is never empty:
-    WebCrypto refuses one."""
+    32-byte output (128 and 48 for SHA-384), empty where both platforms take empty, and longer. An HMAC key is
+    never empty: WebCrypto refuses one."""
     if alg == "SHA-256":
         return [{"message": _r(rng, n)} for n in (0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 129, 1000)]
     if alg == "HMAC-SHA256":
@@ -449,6 +465,16 @@ def _random_inputs(alg: str, rng: random.Random) -> list:
         return [{"ikm": _r(rng, p), "salt": _r(rng, s), "iterations": c, "length": n}
                 for p, s, c, n in ((1, 0, 1, 32), (6, 4, 1, 64), (8, 8, 2, 32), (32, 16, 3, 33), (64, 16, 10, 1),
                                    (65, 64, 100, 65), (100, 1, 1000, 96), (13, 20, 7, 31))]
+    if alg == "SHA-384":
+        return [{"message": _r(rng, n)} for n in (0, 1, 111, 112, 119, 127, 128, 129, 239, 240, 256, 1000)]
+    if alg == "HMAC-SHA384":
+        return [{"key": _r(rng, k), "message": _r(rng, m)}
+                for k, m in ((1, 0), (4, 28), (32, 1665), (47, 64), (48, 65), (49, 1), (127, 300), (128, 111),
+                             (129, 112), (200, 1000))]
+    if alg == "HKDF-SHA384":
+        return [{"ikm": _r(rng, i), "salt": _r(rng, s), "info": _r(rng, f), "length": n}
+                for i, s, f, n in ((0, 0, 0, 48), (1, 0, 0, 1), (23, 32, 200, 32), (23, 32, 200, 12), (48, 48, 0, 49),
+                                   (128, 128, 64, 96), (129, 129, 100, 97), (16, 200, 5, 12240), (100, 0, 1, 47))]
     raise KeyError(alg)
 
 
@@ -492,6 +518,9 @@ def test_the_second_lane_agrees_with_the_standard_library_on_random_inputs():
     for i in _random_inputs("SHA-256", _rng("SHA-256")):
         x = _lane_inputs("SHA-256", i)
         assert lane.answer("SHA-256", x) == hashlib.sha256(x["message"]).digest()
+    for i in _random_inputs("HMAC-SHA384", _rng("HMAC-SHA384")):
+        x = _lane_inputs("HMAC-SHA384", i)
+        assert lane.answer("HMAC-SHA384", x) == hmac.digest(x["key"], x["message"], "sha384")
 
 
 def test_the_second_lane_tells_a_wrong_answer_from_a_right_one():
@@ -514,13 +543,15 @@ def test_the_second_lane_tells_a_wrong_answer_from_a_right_one():
 
 def test_the_second_lane_takes_only_the_inputs_its_algorithm_takes():
     with pytest.raises(KeyError):
-        lane.answer("HMAC-SHA384", {"key": b"k", "message": b""})
+        lane.answer("HMAC-SHA512", {"key": b"k", "message": b""})
     with pytest.raises(ValueError):
         lane.answer("HMAC-SHA256", {"key": b"k", "message": b"", "salt": b""})
     with pytest.raises(ValueError):
         lane.answer("HKDF-SHA256", {"ikm": b"k", "salt": b"", "info": b""})
     with pytest.raises(ValueError):
         lane.answer("HKDF-SHA256", {"ikm": b"k", "salt": b"", "info": b"", "length": 8161})
+    with pytest.raises(ValueError):
+        lane.answer("HKDF-SHA384", {"ikm": b"k", "salt": b"", "info": b"", "length": 12241})
 
 
 def _server_lane(families: dict):
@@ -621,12 +652,12 @@ def _browser_binding(entry: dict, family: str):
     """What a use binds a family to, and the item a vector must be for: by the registry and the use's
     unlisted algorithms, as the module resolves it; None where the use resolves nothing for the family."""
     suite = REG.by_name(entry["suite"])
-    if family == "kem":
+    if family in KEM_FAMILY.values():
         key = suite if suite.kind == "key" else (REG.by_name(suite.key_suite) if suite.key_suite else None)
         if key is None or not key.usable:
             return None
         algs = [c.alg for c in key.components if c.role == "kem"]
-        return key.name, ("kem", algs[0])
+        return (key.name, ("kem", algs[0])) if KEM_FAMILY[algs[0]] == family else None
     algs = [c.alg for c in suite.components if c.role == family]
     if len(algs) == 1 and algs[0].startswith(NAMED_ELSEWHERE):
         return None
@@ -637,8 +668,14 @@ def _browser_binding(entry: dict, family: str):
     return None
 
 
+def _browser_provider(providers: dict, family: str, bound: str) -> str:
+    """The name of the one provider of a family that claims an algorithm or a key suite."""
+    (name,) = [p["name"] for p in providers.values() if p["family"] == family and bound in p["claims"]]
+    return name
+
+
 def _browser_inputs(item: tuple, inputs: dict) -> dict:
-    if item[0] == "kem":
+    if item[0] == "kem" and item[1] in PKCS8_WITHOUT_PUBLIC:
         return {"pkcs8": PKCS8_WITHOUT_PUBLIC[item[1]] + inputs["scalar"], "peer": inputs["peer"]}
     return inputs
 
@@ -666,20 +703,22 @@ def _browser_plan(table: dict, providers: dict, files: dict):
                 unrun.append((use, family, item))
             for c in cases.get(item, ()):
                 operations.append({"use": use, "family": family, "inputs": _browser_inputs(item, c.inputs)})
-                run = Run("browser", providers[family]["name"], family, entry["suite"], bound, c.vector, c.id)
+                run = Run("browser", _browser_provider(providers, family, bound), family, entry["suite"], bound,
+                          c.vector, c.id)
                 expected = dict(c.expected)
                 if _read_only(entry["suite"]):
                     # The reading half gives the file's answer; the writing half is refused.
                     expected.update({name: READ_ONLY for name in ("sealed", "wrapped") if name in expected})
                 expectations.append({"run": run, "use": use, "bound": bound, "expected": expected})
-    for family in BROWSER_FAMILIES:
-        for alg in providers[family]["claims"]:
+    for provider in providers.values():
+        family = provider["family"]
+        for alg in provider["claims"]:
             if alg not in lane.ALGORITHMS:
                 continue
             use = next(u for u, e in table.items() if (_browser_binding(e, family) or (None,))[0] == alg)
             for n, i in enumerate(_random_inputs(alg, _rng(alg))):
                 operations.append({"use": use, "family": family, "inputs": i})
-                run = Run("browser", providers[family]["name"], family, table[use]["suite"], alg, "random", str(n))
+                run = Run("browser", provider["name"], family, table[use]["suite"], alg, "random", str(n))
                 expectations.append({"run": run, "use": use, "bound": alg, "lane": (alg, _lane_inputs(alg, i))})
     return operations, expectations, unrun
 
@@ -725,18 +764,20 @@ def test_the_browser_grid_runs_every_family_every_use_every_claim_and_every_file
     published = [e for e in browser["expectations"] if "lane" not in e]
     assert {e["run"].family for e in published} == set(BROWSER_FAMILIES)
     assert {e["use"] for e in published} == set(browser["table"])
-    assert {e["run"].vector for e in published} == set(files) == {ECDH, HKDF, HMAC, GCM, KEY_WRAP, PBKDF2, SHA256}
-    assert set(browser["providers"]) == set(BROWSER_FAMILIES)
+    assert {e["run"].vector for e in published} == set(files) == {
+        ECDH, HKDF, HMAC, GCM, KEY_WRAP, PBKDF2, SHA256, HKDF384, HMAC384, SHA384, HYBRID}
+    assert {p["family"] for p in browser["providers"].values()} == set(BROWSER_FAMILIES)
     assert {e["run"].provider for e in published} == {p["name"] for p in browser["providers"].values()}
-    for family, provider in browser["providers"].items():
-        bound = {e["bound"] for e in published if e["run"].family == family}
-        assert set(provider["claims"]) <= bound, (family, sorted(set(provider["claims"]) - bound))
+    for provider in browser["providers"].values():
+        bound = {e["bound"] for e in published if e["run"].provider == provider["name"]}
+        assert set(provider["claims"]) == bound, (provider["name"], provider["claims"], bound)
 
 
 def test_every_browser_provider_agrees_with_the_second_lane_on_random_inputs(browser):
     random_runs = [e for e in browser["expectations"] if "lane" in e]
     assert {(e["run"].family, e["bound"]) for e in random_runs} == {
-        ("kdf", "HKDF-SHA256"), ("kdf", "PBKDF2-HMAC-SHA256"), ("mac", "HMAC-SHA256"), ("hash", "SHA-256")}
+        ("kdf", "HKDF-SHA256"), ("kdf", "PBKDF2-HMAC-SHA256"), ("mac", "HMAC-SHA256"), ("hash", "SHA-256"),
+        ("kdf", "HKDF-SHA384"), ("mac", "HMAC-SHA384"), ("hash", "SHA-384")}
     assert len(random_runs) == sum(len(_random_inputs(alg, _rng(alg))) for alg in lane.ALGORITHMS)
     # The comparison itself is the test above; here, that it saw every random answer.
     results = browser["results"][len(browser["expectations"]) - len(random_runs):]

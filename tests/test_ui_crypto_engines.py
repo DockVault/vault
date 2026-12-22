@@ -1,10 +1,12 @@
-"""UI: the page's key operations in each browser engine: make an account key, lock and unlock it, share a vault's key.
+"""UI: the page's key operations in each browser engine: make an account key, lock and unlock it, share a vault's key,
+and read the version-3 key wraps with the hybrid key type.
 
 The page is a folder of static files (tests/crypto_engine_page.py): it loads the three crypto files as
 static/index.html does, integrity values included, and tests/js/crypto_engines.js, whose window.check() gives the
 whole answer. The engines do not check the same things: one of them (WebKit on Linux) imports a point that is not on
-the curve and agrees a key with it, so the page checks every point itself and every engine gives the same answers
-here. The self-tests a page runs before its first use of a key must pass in all of them.
+the curve and agrees a key with it, so the page checks every point itself; and none gives the public point of a
+private scalar, so the page works it out. Every engine gives the same answers here, the frozen vectors' own among
+them. The self-tests a page runs before its first use of a key must pass in all of them.
 
 Chromium runs everywhere; Firefox and WebKit run where Playwright has them installed.
 """
@@ -53,4 +55,6 @@ def test_keys_are_made_unlocked_and_shared_in_every_engine(playwright, address, 
     finally:
         browser.close()
     assert failed == []
-    assert out == crypto_engine_page.EXPECTED
+    engine_says = out.pop("engine")
+    assert engine_says["imports"] and engine_says["ms"]
+    assert crypto_engine_page.differences(out) == {}

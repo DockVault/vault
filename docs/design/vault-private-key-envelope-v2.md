@@ -565,7 +565,7 @@ hashes and ids of section 9; it still reads nothing inside `env`.
 | `0x0512` | `dv-envkdf-pbkdf2-sha512` | `envelope-kdf` | reserved | a passphrase slot's KDF |
 | `0x0513` | `dv-envkdf-argon2id` | `envelope-kdf` | reserved | named, not defined |
 | `0x0101` | `dv-key-p384` | `key` | preferred | the account key record |
-| `0x0102` | `dv-key-mlkem1024-p384-cg` | `key` | reserved | the hybrid seed record |
+| `0x0102` | `dv-key-mlkem1024-p384-cg` | `key` | allowed | the hybrid seed record |
 | `0x0c01` | `dv-sig-ecdsa-p384-sha384` | `signature` | reserved | the signing key record |
 
 `0x0503`'s components are, and stay: `kdf`, named by an envelope-kdf suite, and `aead`, AES-256-GCM. A

@@ -277,8 +277,9 @@ loads the registry (`static/js/crypto_suites.js`), then the providers, then `sta
 use's suite if it is a `key` suite and its `key_suite` otherwise; `kdf`, `mac`, `aead`, `keyWrap` and
 `hash` take the algorithm of the suite's one component of that role. A reserved suite, a missing or
 doubled component, an unknown use and a page without the registry all fail closed with
-`CRYPTO_UNAVAILABLE`. Two uses run a SHA-256 their suite's entry does not list (the sealed proof key's
-point digest and the lineage digest); each says so in `USES` with its reason, a test holds the list,
+`CRYPTO_UNAVAILABLE`. Some uses run an algorithm their suite's entry does not list: a SHA-256 in two (the
+sealed proof key's point digest and the lineage digest), and in each version-3 wrap the HMAC-SHA384 of HPKE's key
+schedule and the SHA-384 of the wrap's context. Each says so in `USES` with its reason, a test holds the list,
 and an unlisted algorithm is only ever for a role its suite has no component of. Those entries are not
 changed for it: a suite in use never changes meaning. One component names no algorithm: the `kdf` of the
 version-2 private-key envelope (`dv-envelope-v2`), which each envelope names in its passphrase slot by an
@@ -292,7 +293,8 @@ registry first shipped. Every suite the registry gives `static/js/ecc_crypto.js`
 other suite does. The module exports `USES`, so the table, each entry and each list of unlisted
 algorithms is frozen: nothing on the page can send a use to another suite.
 
-**Families.** One WebCrypto provider per family, each with `name`, `library()` and `selfTest()`:
+**Families.** WebCrypto providers, each with `name`, `library()` and `selfTest()`, and one provider that is not
+WebCrypto's alone:
 
 - `kem`: `generate`, `encapsulate` (a one-time key pair, the exchange, and its public point as the KEM
   output), `decapsulate` (which takes the KEM output already read in, so a caller can tell a point that
@@ -300,7 +302,32 @@ algorithms is frozen: nothing on the page can send a use to another suite.
   keys: raw points, SPKI, PKCS#8, and the public key of a private one;
 - `kdf`: `derive` to bytes and `deriveKey` to a key, for HKDF-SHA256 and PBKDF2-HMAC-SHA256;
 - `mac`: `importRaw`, `compute`; `aead`: `generate`, `importRaw`, `exportRaw`, `seal`, `open`;
-  `key-wrap`: `wrap`, `unwrap`; `hash`: `digest`.
+  `key-wrap`: `wrap`, `unwrap`; `hash`: `digest`;
+- `kem-hybrid`: the hybrid key type `dv-key-mlkem1024-p384-cg`, next.
+
+HKDF-SHA384, HMAC-SHA384 and SHA-384, which only the version-3 formats use, are three providers of their own
+beside the SHA-256 ones of their families. Each has its own self-test, so a page where one fails still opens
+everything it opened before.
+
+**The hybrid key type.** `noble-webcrypto-hybrid` takes ML-KEM-1024, SHAKE256 and SHA3-256 from
+`static/js/vendor/noble/noble-pq.js` and P-384 from WebCrypto, and composes them as
+`docs/design/vault-zk-hybrid-wrap-v3.md`, section 2, says. It offers `generate`, `keyFromSeed`, `seedOf`,
+`publicOf` and `forget` of a key, `checkPublic` and `checkKemOutput` of what came from outside, `encapsulate` and
+`decapsulate`, two fixed lengths, and the reading and writing of the one PKCS#8 form of a classical private key
+stored beside a seed.
+
+- A private key is a handle with nothing on it. Its seed is in the provider and is overwritten by `forget`.
+- The provider draws nothing itself: `generate` and `encapsulate` are given the page's one random source. The
+  one-time P-384 key is the platform's own.
+- What is secret and made on the way (the expanded seed, both shared secrets, an encoded private key) is
+  overwritten after its use, whether the step ended well or not.
+- A recipient's public key is checked before anything is sealed to it: its length, every coefficient of the
+  ML-KEM half below the modulus, and the P-384 point on the curve.
+- The public point of a P-384 scalar is worked out in the page, in steps every engine takes alike, and no engine is
+  recognised by its name.
+- The library is asked for when the key type is first used (`options.pq`). A library that does not arrive is
+  `CRYPTO_UNAVAILABLE @ provider.load` and is asked for again at the next use; one that arrives and answers
+  wrongly is dropped like any other provider.
 
 AES-256-GCM takes a 12-byte nonce, as on the server (`pyca-aesgcm` refuses any other length): `seal` and
 `open` refuse a nonce of any other length, for every use, before the platform is asked. WebCrypto itself takes
@@ -341,6 +368,10 @@ two PBKDF2-HMAC-SHA256 vectors (the first, c = 1, as bytes and as a key; the sec
 platform that ignores the iteration count is caught), RFC 4231 Test Case 2, GCM Test Cases 14 and 16 (sealed,
 opened, a changed tag refused as an authentication failure; 16 with associated data, and refused when that
 data is changed), RFC 3394 section 4.6 (wrapped, unwrapped, a changed wrap refused) and SHA-256 of "abc". The
+providers of the version-3 formats have Wycheproof's HKDF-SHA384 (as bytes and as a key), RFC 4231 Test Case 2
+with SHA-384, SHA-384 of "abc", and the first MLKEM1024-P384 vector of `draft-irtf-cfrg-concrete-hybrid-kems`: the
+seed's expansion, the public key, the KEM output and the shared secret, sent and opened, and another secret from a
+changed KEM output; before it, the public point of the CAVP scalar. The
 80,000 iterations run once a page, the first time the family is used: tens of milliseconds, where unlocking an
 envelope runs 600,000 or more. These are the cases of the vector files of section 5,
 and a test holds `KNOWN_ANSWERS` to them. The checks generate no key and draw no randomness. A
@@ -378,19 +409,25 @@ that answer a question rather than read an input keep their answers when crypto 
 `privateKeyMatchesRegisteredPublicKey` and `verifyKeyLineageTag` answer false and
 `compareTeamPrivateKeyToPublic` answers null, as they did before.
 
-**Tests.** `tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every write of every use,
-let through or refused as its suites' statuses say, a refused one asking the platform for nothing; every known
-answer recomputed in Python, and equal to the server's copy where both hold one; every family passes
-on Node's WebCrypto, making no key and drawing nothing; twenty wrong platforms, each a Proxy that
-changes one answer of the real one, each losing its family and no other; a page without crypto; every
-use against the registry, and the table of uses that cannot be changed; a reserved suite, a doubled or
-missing component and no registry; the keys that come back; the methods each family must offer; the
-client reaching the platform only through the providers; every call in the client naming a known use
-or passing on the one it was given, every use named somewhere, and no suite name in the client. Given
-a file of operations, the same harness runs each through the provider its use binds, and
-`tests/test_crypto_provider_conformance.py` compares the answers (section 11): every use, every family
-it resolves, every vector file, and random inputs for the algorithms the second implementation
-computes.
+**The wraps of version 3.** `openWrapV3` is their one reader, and takes each kind's suite, use and label from one
+table, `V3_WRAPS`. HPKE's key schedule runs on the `mac` and `kdf` of the wrap's use. The page is handed a wrap's
+kind, the suite its row names and the context it expects, and never takes any of them from the wrap. Each error's
+operation ends in the step of the design's section 11 that gave it. `sameVaultKey` is for a vault that holds a
+version-2 wrap beside a version-3 one: where the two give different keys it gives neither.
+
+**Tests.** `tests/test_hybrid_wrap_v3_js.py`: the reader and the fingerprints over every frozen vector and refusal,
+and over forms the vectors do not hold; the same file runs in the browser engines.
+`tests/test_crypto_providers_js.py`, through `tests/js/crypto_providers.js`: every write of every use, let through or
+refused as its suites' statuses say, a refused one asking the platform for nothing; every known answer recomputed in
+Python, and equal to the server's copy where both hold one; every family passes on Node's WebCrypto, making no key and
+drawing nothing; twenty wrong platforms, each a Proxy that changes one answer of the real one, each losing its family
+and no other; a page without crypto; every use against the registry, and the table of uses that cannot be changed; a
+reserved suite, a doubled or missing component and no registry; the keys that come back; the methods each family must
+offer; the client reaching the platform only through the providers; every call in the client naming a known use or
+passing on the one it was given, every use named somewhere, and no suite name in the client. Given a file of
+operations, the same harness runs each through the provider its use binds, and
+`tests/test_crypto_provider_conformance.py` compares the answers (section 11): every use, every family it resolves,
+every vector file, and random inputs for the algorithms the second implementation computes.
 
 `tests/test_client_crypto_outputs.py`: what the client writes and accepts, refusals included, against
 the frozen file, with each intended change named. `tests/test_client_crypto_errors_v1.py`: ten readers

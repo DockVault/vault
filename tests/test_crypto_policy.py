@@ -85,6 +85,19 @@ def _dummy_registry():
     return crypto_suites.parse_registry(data)
 
 
+def _registry_without_post_quantum():
+    """The shipped registry as it was before a build read the hybrid key type: its suites reserved, with nothing in
+    them to act on."""
+    data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
+    level = next(one for one in data["wrap_order"] if one["name"] == "mlkem1024-p384-v3")
+    for suite in data["suites"]:
+        if suite["name"] in level["suites"]:
+            suite["status"] = "reserved"
+            for field in ("body", "params", "source"):
+                suite.pop(field, None)
+    return crypto_suites.parse_registry(data)
+
+
 def _dockvault():
     spec = importlib.util.spec_from_file_location("dockvault_crypto_policy", ROOT / "dockvault.py")
     dv = importlib.util.module_from_spec(spec)
@@ -131,7 +144,8 @@ def test_the_defaults_are_the_suites_the_vault_writes_today(env):
     # Every suite the vault may write today, and nothing it only reads or has reserved.
     assert set(policy.allowed_suites) == {s.name for s in r.suites if s.status in ("preferred", "allowed")}
     assert {"dv-wrap-direct-p384-gcm-v2", "dv-jwt-hs384"} <= set(policy.allowed_suites)
-    assert not {"dv-wrap-direct-p384-aeskw-v1", "dv-wrap-direct-mlkem1024-p384-v3"} & set(policy.allowed_suites)
+    assert "dv-wrap-direct-mlkem1024-p384-v3" in policy.allowed_suites
+    assert not {"dv-wrap-direct-p384-aeskw-v1", "dv-key-pure-mlkem1024"} & set(policy.allowed_suites)
     assert policy.required_key_suites == ("dv-key-p384",)
     # The wrap level new wraps use, and the floor, are the level of the wraps the vault writes.
     assert policy.preferred_wrap_level == policy.min_wrap_level == "p384-v2"
@@ -170,7 +184,6 @@ REFUSED = [
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-jwt-hs384", "names dv-jwt-hs384 twice"),
     (cp.PREFERRED_WRAP_SUITE, "p384-v9", "must name a wrap level of the registry: p384-v1, p384-v2"),
     (cp.MIN_WRAP_SUITE, "P384-V2", "must name a wrap level"),
-    (cp.REQUIRE_PQ_FOR_NEW_VAULTS, True, "no post-quantum wrap level is usable"),
     (cp.REWRAP, "on-unlock", "can only be off: this release has no re-wrap job"),
     (cp.REWRAP, "admin-run", "can only be off: this release has no re-wrap job"),
     (cp.REWRAP, "sometimes", "must be one of off, on-unlock, admin-run"),
@@ -202,7 +215,9 @@ def test_each_refusal_is_said_in_plain_words_and_stops_the_start_naming_the_env_
 
 ACCEPTED = [
     (cp.ALLOWED_SUITES, ALL_ALLOWED), (cp.ALLOWED_SUITES, ALL_ALLOWED.replace(",dv-jwt-hs384", "")),
-    (cp.MIN_WRAP_SUITE, "p384-v1"), (cp.REQUIRE_PQ_FOR_NEW_VAULTS, False), (cp.REQUIRED_KEY_SUITES, "dv-key-p384"),
+    (cp.MIN_WRAP_SUITE, "p384-v1"), (cp.REQUIRE_PQ_FOR_NEW_VAULTS, False),
+    (cp.REQUIRE_PQ_FOR_NEW_VAULTS, True), (cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3"),
+    (cp.REQUIRED_KEY_SUITES, "dv-key-p384"),
     (cp.ENVELOPE_KDF_COST, 600000), (cp.ENVELOPE_KDF_COST, 10_000_000), (cp.PQ_VAULT_OPT_IN, "admins-only"),
     (cp.PROFILE, "cnsa2"),
 ]
@@ -216,16 +231,31 @@ def test_a_value_the_policy_takes_starts(env, key, value):
     assert _crypto_problems() == []
 
 
+def test_a_build_with_no_usable_post_quantum_level_refuses_to_require_one(env, monkeypatch):
+    """The control is this build, which takes both values (ACCEPTED). A level is usable once every suite of it may be
+    written: with one of them reserved it is not."""
+    assert cp.pq_level_usable()
+    monkeypatch.setattr(cp, "REGISTRY", _registry_without_post_quantum())
+    assert not cp.pq_level_usable()
+    why = "no post-quantum wrap level is usable"
+    assert why in _refused(cp.REQUIRE_PQ_FOR_NEW_VAULTS, True)
+    assert _refused(cp.REQUIRE_PQ_FOR_NEW_VAULTS, False) == ""
+    env.crypto_require_pq_for_new_vaults = True
+    started = "CRYPTO_REQUIRE_PQ_FOR_NEW_VAULTS is not valid ("
+    assert [p for p in _crypto_problems() if p.startswith(started) and why in p]
+    monkeypatch.setattr(cp, "IN_EFFECT", True)
+    assert "holds dv-wrap-direct-mlkem1024-p384-v3, which is reserved" in _refused(
+        cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3")
+
+
 # Values valid on their own that do not match this build's registry: said at the start, refused only once the policy
 # is in effect (a later release's registry must not stop an upgrade over a setting that changes nothing).
 MISMATCHED = [
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-p384-aeskw-v1",
      "dv-wrap-direct-p384-aeskw-v1 is legacy-read-only"),
-    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-wrap-direct-mlkem1024-p384-v3",
-     "dv-wrap-direct-mlkem1024-p384-v3 is reserved"),
+    (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-key-pure-mlkem1024", "dv-key-pure-mlkem1024 is reserved"),
     (cp.ALLOWED_SUITES, ALL_ALLOWED.replace("dv-jwt-hs256,", ""), "leaves out dv-jwt-hs256"),
     (cp.PREFERRED_WRAP_SUITE, "p384-v1", "holds dv-wrap-direct-default-label, which is legacy-read-only"),
-    (cp.PREFERRED_WRAP_SUITE, "mlkem1024-p384-v3", "holds dv-wrap-direct-mlkem1024-p384-v3, which is reserved"),
     (cp.ENVELOPE_KDF_COST, 599999, "must be at least 600000, the registry's floor"),
 ]
 

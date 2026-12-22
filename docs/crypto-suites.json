@@ -47,9 +47,11 @@
       "source": ["static/js/ecc_crypto.js", "app/core/models.py"]
     },
     {
-      "id": "0x0102", "name": "dv-key-mlkem1024-p384-cg", "kind": "key", "status": "reserved",
-      "summary": "Reserved for a hybrid key type: ML-KEM-1024 combined with P-384. Nothing reads or writes it.",
-      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems; HPKE KEM 0x0051 in draft-ietf-hpke-pq"}]
+      "id": "0x0102", "name": "dv-key-mlkem1024-p384-cg", "kind": "key", "status": "allowed",
+      "summary": "A hybrid key pair, ML-KEM-1024 with P-384, made in the browser from a 32-byte seed. What is sealed to it stays closed unless both halves are broken. The public key is ML-KEM's 1,568 bytes, then the 97-byte P-384 point.",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04; HPKE KEM 0x0051 in draft-ietf-hpke-pq-05"}],
+      "params": {"curve": "P-384", "seed_length": 32, "public_key_length": 1665},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0103", "name": "dv-key-mlkem768-x25519", "kind": "key", "status": "reserved",
@@ -98,10 +100,12 @@
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0204", "name": "dv-wrap-direct-mlkem1024-p384-v3", "kind": "wrap-direct", "status": "reserved",
-      "summary": "Reserved for the hybrid direct wrap to a ML-KEM-1024 and P-384 key. Its construction is fixed by a design document before any reader ships. Nothing reads or writes it.",
-      "key_suite": "dv-key-mlkem1024-p384-cg",
-      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x0204", "name": "dv-wrap-direct-mlkem1024-p384-v3", "kind": "wrap-direct", "status": "allowed",
+      "summary": "The version-3 direct wrap: the vault's data key sealed to a member's hybrid key with HPKE. The seal is bound to the vault, the member, the member's key and the data-key epoch.",
+      "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 3, "purpose": 1, "info_label": "dv-w3-direct", "length": 1721},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0211", "name": "dv-wrap-team-p384-aeskw-v1", "kind": "wrap-team", "status": "legacy-read-only",
@@ -120,10 +124,12 @@
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0213", "name": "dv-wrap-team-mlkem1024-p384-v3", "kind": "wrap-team", "status": "reserved",
-      "summary": "Reserved for the hybrid team data-key wrap. Nothing reads or writes it.",
-      "key_suite": "dv-key-mlkem1024-p384-cg",
-      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x0213", "name": "dv-wrap-team-mlkem1024-p384-v3", "kind": "wrap-team", "status": "allowed",
+      "summary": "The version-3 team data-key wrap: the vault's data key sealed to the team's hybrid key with HPKE, bound to the vault, the team generation and the data-key epoch.",
+      "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 3, "purpose": 2, "info_label": "dv-w3-teamdek", "length": 1721},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0221", "name": "dv-wrap-teampriv-p384-gcm-v1", "kind": "wrap-teampriv", "status": "legacy-read-only",
@@ -144,10 +150,12 @@
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0223", "name": "dv-wrap-teampriv-mlkem1024-p384-v3", "kind": "wrap-teampriv", "status": "reserved",
-      "summary": "Reserved for the hybrid team private-key wrap. Nothing reads or writes it.",
-      "key_suite": "dv-key-mlkem1024-p384-cg",
-      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x0223", "name": "dv-wrap-teampriv-mlkem1024-p384-v3", "kind": "wrap-teampriv", "status": "allowed",
+      "summary": "The version-3 team private-key wrap: the team's keys of one generation, as a list, sealed to a member's hybrid key with HPKE and bound to the vault, the member and the generation.",
+      "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 3, "purpose": 3, "info_label": "dv-w3-teampriv", "min_length": 1926, "max_length": 8192},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0231", "name": "dv-wrap-index-p384-gcm-v2", "kind": "wrap-index", "status": "preferred",
@@ -159,10 +167,12 @@
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0232", "name": "dv-wrap-index-mlkem1024-p384-v3", "kind": "wrap-index", "status": "reserved",
-      "summary": "Reserved for the hybrid name-index key wrap. Nothing reads or writes it.",
-      "key_suite": "dv-key-mlkem1024-p384-cg",
-      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x0232", "name": "dv-wrap-index-mlkem1024-p384-v3", "kind": "wrap-index", "status": "allowed",
+      "summary": "The version-3 name-index key wrap: the vault's name-index key sealed to a member's hybrid key with HPKE, bound to the vault, the member and the key's version.",
+      "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 3, "purpose": 5, "info_label": "dv-w3-index", "length": 1721},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0241", "name": "dv-wrap-linktoken-p384-gcm-v2", "kind": "wrap-linktoken", "status": "preferred",
@@ -173,10 +183,12 @@
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0242", "name": "dv-wrap-linktoken-mlkem1024-p384-v3", "kind": "wrap-linktoken", "status": "reserved",
-      "summary": "Reserved for the hybrid link-token wrap. Nothing reads or writes it.",
-      "key_suite": "dv-key-mlkem1024-p384-cg",
-      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x0242", "name": "dv-wrap-linktoken-mlkem1024-p384-v3", "kind": "wrap-linktoken", "status": "allowed",
+      "summary": "The version-3 link-token wrap: a link's token sealed to its owner's hybrid key with HPKE, bound to the kind of link, the link and the owner.",
+      "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 3, "purpose": 6, "info_label": "dv-w3-link", "min_length": 1690, "max_length": 8192},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0251", "name": "dv-wrap-proofkey-gcm-v2", "kind": "wrap-proofkey", "status": "preferred",
@@ -389,9 +401,11 @@
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0723", "name": "dv-fingerprint-sha384", "kind": "fingerprint", "status": "reserved",
-      "summary": "Reserved for a SHA-384 fingerprint over every component of a key. Nothing reads or writes it.",
-      "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}]
+      "id": "0x0723", "name": "dv-fingerprint-sha384", "kind": "fingerprint", "status": "allowed",
+      "summary": "A SHA-384 fingerprint of a public key together with its key type, and of a person's keys together, for two people to compare. The first 20 bytes are shown, as 40 hex digits.",
+      "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}],
+      "params": {"shown_bytes": 20},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x0731", "name": "dv-pkce-s256", "kind": "pkce", "status": "preferred",
@@ -722,7 +736,7 @@
     },
     {
       "name": "mlkem1024-p384-v3", "post_quantum": true,
-      "summary": "Reserved for the hybrid wraps to an ML-KEM-1024 and P-384 key. Nothing reads or writes them.",
+      "summary": "Version-3 wraps to an ML-KEM-1024 and P-384 key: a DVZ2 header, then an HPKE seal. Read, and written where a setting selects them.",
       "suites": [
         "dv-wrap-direct-mlkem1024-p384-v3",
         "dv-wrap-team-mlkem1024-p384-v3",

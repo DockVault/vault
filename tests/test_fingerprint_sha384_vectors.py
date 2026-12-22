@@ -3,9 +3,9 @@
 Specified by ``docs/design/vault-zk-hybrid-wrap-v3.md`` (section 3.4). A component's fingerprint is SHA-384 over its
 key type and its public key; a person's is SHA-384 over every active component's fingerprint, in ascending order of
 key type, under a label of its own (``dv-fingerprint-sha384-person``), so that no person input ever begins as a
-component input does. No build computes it yet: these hold the reference ``tests/hybrid_wrap_v3_reference.py`` to the
-vectors in ``tests/fixtures/crypto/fingerprint-sha384-v1/``, and every byte is computed here a second time from the
-layout, without the reference.
+component input does. The web app computes it (``tests/test_hybrid_wrap_v3_js.py``); these hold the reference
+``tests/hybrid_wrap_v3_reference.py`` to the vectors in ``tests/fixtures/crypto/fingerprint-sha384-v1/``, and every
+byte is computed here a second time from the layout, without the reference.
 
 Offline: the standard library, pyca's ``cryptography`` and the committed vectors.
 """

@@ -126,13 +126,23 @@ def test_the_tables_are_read():
     assert len(_example()) == 14
 
 
-def test_every_suite_the_document_specifies_exists_and_is_reserved_with_nothing_to_act_on():
-    for suite_id, name, kind, _purpose, _label, _epoch in _registry_rows():
+def test_every_suite_the_document_specifies_exists_with_the_fields_it_gives():
+    """Read, and never chosen by status: a version-3 suite that became preferred would take the place of the
+    version-2 suite whose label the server's columns still need."""
+    assert "All six are `allowed`" in _flat(_section("## 12. Registry entries"))
+    for suite_id, name, kind, purpose, label, _epoch in _registry_rows():
         suite = REGISTRY.by_id(suite_id)
-        assert (suite.name, suite.kind) == (name, kind), suite_id
-        assert suite.status == "reserved" and not suite.usable, suite_id
+        assert (suite.name, suite.kind, suite.status) == (name, kind, "allowed"), suite_id
         assert suite.label is None and suite.label_field is None, suite_id
-        assert not suite.params and suite.body is None and suite.source == (), suite_id
+        assert suite.source == ("static/js/ecc_crypto.js",), suite_id
+        if kind == "key":
+            assert suite.body is None
+            assert dict(suite.params) == {"curve": "P-384", "seed_length": 32, "public_key_length": 1665}
+        else:
+            low, high = _size_rows()[suite_id][1]
+            size = {"length": low} if low == high else {"min_length": low, "max_length": high}
+            assert suite.body == "hpke", suite_id
+            assert dict(suite.params) == {"version": 3, "purpose": purpose, "info_label": label, **size}, suite_id
     key = REGISTRY.by_name(HYBRID_KEY)
     assert key.kind == "key" and [(c.role, c.alg) for c in key.components] == [("kem", "MLKEM1024-P384")]
     assert any(row[1] == HYBRID_KEY for row in _registry_rows())
@@ -147,10 +157,9 @@ def test_every_wrap_names_the_hybrid_key_and_the_components_the_document_gives()
         assert [(c.role, c.alg) for c in suite.components] == WRAP_COMPONENTS, suite_id
 
 
-def test_the_document_covers_every_reserved_wrap_to_the_hybrid_key():
-    reserved = {s.id for s in REGISTRY.suites
-                if s.key_suite == HYBRID_KEY and s.kind.startswith("wrap-") and s.status == "reserved"}
-    assert {row[0] for row in _wrap_rows()} == reserved
+def test_the_document_covers_every_wrap_to_the_hybrid_key():
+    wraps = {s.id for s in REGISTRY.suites if s.key_suite == HYBRID_KEY and s.kind.startswith("wrap-")}
+    assert {row[0] for row in _wrap_rows()} == wraps
 
 
 def test_every_suite_id_and_name_the_document_mentions_is_in_the_registry():
@@ -298,12 +307,13 @@ def test_the_team_key_list_bounds_hold_the_hybrid_and_the_classical_record():
 
 def test_the_classical_form_is_checked_at_read_and_says_which_exporters_were_run():
     """The reader requires the one PKCS#8 form whatever an exporter gives, and the document claims no exporter it
-    did not run: Node and Chromium were, and Node keeps a key imported without its public key as it came."""
+    did not run: Node and Chromium were, and Node keeps a key imported without its public key as it came. So the
+    writer encodes the form itself."""
     flat = _flat(_section("## 8. Plaintexts"))
     assert "is malformed, whatever the writer's library exported" in flat
     assert "The form is checked when the record is read; the reader does not rely on what an exporter gives." in flat
     assert "in Node 22.23.4 and in Chromium 151" in flat
     assert "Node exports the key as it was imported, 80 bytes, which the reader refuses" in flat
-    assert "Firefox and Safari were not run." in flat
-    assert "a writer encodes the record in this form itself, or checks its export against it, before it seals" in flat
+    assert "a writer never seals what an exporter gave it" in flat
+    assert "and encodes the record in this form itself" in flat
     assert "both give" not in flat

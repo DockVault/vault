@@ -44,6 +44,10 @@ GCM = "aes-256-gcm-mcgrew-viega.json"
 KEY_WRAP = "aes-256-key-wrap-rfc3394.json"
 PBKDF2 = "pbkdf2-hmac-sha256-rfc7914.json"
 SHA256 = "sha-256-fips-180-2.json"
+HKDF384 = "hkdf-sha384-wycheproof.json"
+HMAC384 = "hmac-sha384-rfc4231.json"
+SHA384 = "sha-384-nist-examples.json"
+HYBRID = "mlkem1024-p384-cfrg-hybrid-kems.json"
 
 # Each file, with what it is for and its cases, in order; the providers embed every one.
 GCM_AAD = "Test Case 16"
@@ -56,6 +60,10 @@ FILES = {
     KEY_WRAP: ("key-wrap", "AES-256 key wrap", ("4.6, wrap 256 bits of key data with a 256-bit key",)),
     PBKDF2: ("kdf", "PBKDF2-HMAC-SHA256", ("section 11, the first PBKDF2-HMAC-SHA256 vector", PBKDF2_ITERATED)),
     SHA256: ("hash", "SHA-256", ("B.1",)),
+    HKDF384: ("kdf", "HKDF-SHA384", ("tcId 58",)),
+    HMAC384: ("mac", "HMAC-SHA384", ("4.3, Test Case 2",)),
+    SHA384: ("hash", "SHA-384", ("one block message sample",)),
+    HYBRID: ("kem", "MLKEM1024-P384", ("mlkem1024_p384, the first vector",)),
 }
 
 # Sets read without the hash of their source document, or without a URL for it. Their answers were
@@ -71,6 +79,11 @@ def _b(case: dict, *names: str) -> bytes:
 
 def _text(case: dict, name: str) -> str:
     return bytes.fromhex(case[name]).decode("ascii")
+
+
+def _sha384(case: dict, name: str) -> str:
+    """What the browser's module keeps of a value of 1,665 bytes: its SHA-384."""
+    return hashlib.sha384(_b(case, name)).hexdigest()
 
 
 # Each answer the server's providers embed, and the value of its file's case it must equal.
@@ -136,6 +149,23 @@ BROWSER = {
     ("aes256KeyWrap", "wrapped"): (KEY_WRAP, lambda c: c["ciphertext"]),
     ("sha256", "message"): (SHA256, lambda c: _text(c, "message")),
     ("sha256", "digest"): (SHA256, lambda c: c["digest"]),
+    ("hkdfSha384", "ikm"): (HKDF384, lambda c: c["ikm"]),
+    ("hkdfSha384", "salt"): (HKDF384, lambda c: c["salt"]),
+    ("hkdfSha384", "info"): (HKDF384, lambda c: c["info"]),
+    ("hkdfSha384", "okm"): (HKDF384, lambda c: c["okm"]),
+    ("hmacSha384", "key"): (HMAC384, lambda c: _text(c, "key")),
+    ("hmacSha384", "message"): (HMAC384, lambda c: _text(c, "data")),
+    ("hmacSha384", "tag"): (HMAC384, lambda c: c["tag"]),
+    ("sha384", "message"): (SHA384, lambda c: _text(c, "message")),
+    ("sha384", "digest"): (SHA384, lambda c: c["digest"]),
+    ("mlkem1024P384", "seed"): (HYBRID, lambda c: c["seed"]),
+    ("mlkem1024P384", "scalar"): (HYBRID, lambda c: c["expanded_scalar"]),
+    ("mlkem1024P384", "publicKeySha384"): (HYBRID, lambda c: _sha384(c, "public_key")),
+    # The draft's randomness is ML-KEM's 32-byte message, then the one-time P-384 scalar.
+    ("mlkem1024P384", "message"): (HYBRID, lambda c: c["randomness"][:64]),
+    ("mlkem1024P384", "oneTimeScalar"): (HYBRID, lambda c: c["randomness"][64:]),
+    ("mlkem1024P384", "kemOutputSha384"): (HYBRID, lambda c: _sha384(c, "kem_output")),
+    ("mlkem1024P384", "shared"): (HYBRID, lambda c: c["shared_secret"]),
 }
 
 
@@ -250,6 +280,7 @@ def test_a_stated_output_length_is_the_length_of_the_output(files):
     assert _case(files, HKDF)["length"] == len(server.HKDF_SHA256_OKM) == len(_b(_case(files, HKDF), "okm"))
     for case_id in FILES[PBKDF2][2]:
         assert _case(files, PBKDF2, case_id)["length"] == len(_b(_case(files, PBKDF2, case_id), "dk")) == 64
+    assert _case(files, HKDF384)["length"] == len(_b(_case(files, HKDF384), "okm")) == 64
 
 
 def test_every_case_is_embedded_by_a_provider(files):

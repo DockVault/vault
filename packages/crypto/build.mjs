@@ -21,6 +21,15 @@ const FINDS = [
     ['ecc_crypto.js', 'CryptoSuites', 'crypto_suites.js', '    '],
 ];
 
+// The library with ML-KEM and SHA-3 (scripts/vendor_noble.py), as the web app serves it. The page fetches it when it
+// first needs it; here it is a constant of the module, which is where the crypto file looks.
+const LIBRARY = 'DockVaultNoble';
+function library() {
+    const text = source('static', 'js', 'vendor', 'noble', 'noble-pq.js');
+    if (text.split(`\nvar ${LIBRARY} = `).length !== 2) throw new Error(`noble-pq.js does not make ${LIBRARY} once`);
+    return `// ---- static/js/vendor/noble/noble-pq.js ----\n${text.trimEnd()}\n`;
+}
+
 function body(file) {
     let text = source('static', 'js', file);
     const name = NAMES[file];
@@ -60,6 +69,6 @@ export { ECCCryptoLibrary, CryptoError, CODES, CryptoProviders, CryptoSuites, Zk
 `;
 
 assemble('crypto', {
-    'index.js': [HEAD, ...Object.keys(NAMES).map(body), TAIL].join('\n'),
+    'index.js': [HEAD, library(), ...Object.keys(NAMES).map(body), TAIL].join('\n'),
     'index.d.ts': readFileSync(join(ROOT, 'packages', 'crypto', 'types', 'index.d.ts'), 'utf8').replace(/\r\n/g, '\n'),
 });

@@ -120,7 +120,7 @@ level before it in the list; the order is the list's, never the names'.
 
 Every wrap that names a `key_suite`, in use or reserved, is ranked in one level. The shipped levels
 are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps this build writes) and
-`mlkem1024-p384-v3` (the reserved hybrid wraps). A new level is added where it ranks.
+`mlkem1024-p384-v3` (the hybrid wraps, read and not yet written). A new level is added where it ranks.
 
 ## 4. Ids and names
 

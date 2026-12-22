@@ -1,0 +1,22 @@
+{
+  "schema": "dockvault-crypto-kat-v1",
+  "test_only": true,
+  "notice": "PUBLIC TEST VECTOR - NOT A SECRET - NEVER USED BY A DEPLOYMENT",
+  "role": "mac",
+  "alg": "HMAC-SHA384",
+  "source": {
+    "reference": "RFC 4231, section 4",
+    "url": "https://www.rfc-editor.org/rfc/rfc4231.txt",
+    "revision_sha256": "72178527ce93500e730bc8eb182b857e583096d652b64ece0879c52ba1df973b",
+    "date_read": "2026-12-22"
+  },
+  "cases_sha256": "08c72b7142ceec767d3902d7d7c953203f69867e44abd48ab73c576d147d3745",
+  "cases": [
+    {
+      "id": "4.3, Test Case 2",
+      "key": "4a656665",
+      "data": "7768617420646f2079612077616e7420666f72206e6f7468696e673f",
+      "tag": "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"
+    }
+  ]
+}

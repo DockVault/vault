@@ -2,8 +2,8 @@
 
 ``docs/design/vault-zk-hybrid-wrap-v3.md`` defines the format. This module is that document written as code, so
 the vectors in ``tests/fixtures/crypto/hybrid-wrap-v3/`` can be made and checked without the application. It
-imports no DockVault code, and nothing in ``app/`` imports it: every suite it writes is reserved in the suite
-registry, no build reads or writes the format yet, and the reader a release ships is held to the same vectors.
+imports no DockVault code, and nothing in ``app/`` imports it; the web app's reader is held to the same vectors
+(``tests/test_hybrid_wrap_v3_js.py``).
 
 Body A (section 6) is here twice, and the tests hold the two to each other:
 

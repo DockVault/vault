@@ -6,6 +6,8 @@ The crypto providers check themselves against published answers when they load: 
 `<algorithm>-<source>.json`, and `tests/test_crypto_known_answer_files.py` holds the answers both
 providers embed equal to the files' cases. `tests/test_crypto_provider_conformance.py` runs every
 case of every file through every provider of the server and the browser, for every suite it serves.
+Four sets are the browser's alone, since only the browser runs the version-3 wraps: the ones for
+HKDF-SHA384, HMAC-SHA384, SHA-384 and MLKEM1024-P384.
 
 `tests/crypto_kat_vectors.py` reads the files and gives their format. In short, each file names the
 suite registry component it is for (`role`, `alg`), its source (`reference`, `url`, `revision_sha256`,

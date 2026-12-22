@@ -179,21 +179,22 @@ def test_the_table_of_what_the_server_keeps_is_what_this_build_writes_for_every_
 OTHER_CLASSICAL = {"dv-push-message-aes128gcm": {"ECDH P-256"}}
 
 
-def test_nothing_this_build_reads_or_writes_uses_a_post_quantum_key_exchange(policy):
-    """The text says every wrap and key pair this release writes is classical, and that the hybrid wraps and their
-    key type only hold their names. That holds while every suite with any other key exchange is reserved, but for
-    the classical ones listed above, which the text names."""
+def test_nothing_this_build_writes_uses_a_post_quantum_key_exchange_and_the_text_says_what_it_reads(policy):
+    """The text says every wrap and key pair this release writes is classical, and that the web app reads the hybrid
+    wraps and nothing writes them. That holds while no suite with any other key exchange is preferred, but for the
+    classical ones listed above, which the text names."""
     hybrid = []
     for suite in REGISTRY.suites:
         kems = _kem_algs(suite)
         classical = OTHER_CLASSICAL.get(suite.name, {"ECDH P-384"})
-        if kems and suite.usable:
+        if kems and suite.status not in ("allowed", "reserved"):
             assert kems == classical, (suite.name, suite.status, kems)
         if kems - classical:
             hybrid.append(suite.name)
     assert {"dv-wrap-direct-mlkem1024-p384-v3", "dv-key-mlkem1024-p384-cg"} <= set(hybrid)
-    assert all(not REGISTRY.by_name(name).usable for name in hybrid)
+    assert {REGISTRY.by_name(name).status for name in hybrid} <= {"allowed", "reserved"}
     said = _flat(policy)
+    assert "The web app reads them from 0.41.0 on, and nothing writes them yet." in said
     assert "with a classical key exchange: ECDH on the P-256 curve" in said
     for name in OTHER_CLASSICAL:
         assert "`%s` (`%s`)" % (name, REGISTRY.by_name(name).status) in said, name
