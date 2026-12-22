@@ -591,6 +591,40 @@ def test_a_channel_left_late_leaves_what_was_picked_since(page: Page, people, er
     assert _ours(errors) == []
 
 
+@pytest.mark.parametrize("answered", ["before the page is drawn", "after it is drawn", "never"])
+def test_a_channel_deleted_late_goes_from_the_list_read_before(page: Page, people, errors, answered):  # noqa: F811
+    """Quay is deleted, Berths is picked, and the list of channels that comes with Berths was read while Quay was still
+    there: Quay goes from it all the same, also when the answer to the deletion is lost on its way. Mutation: what
+    changed while a page was on its way forgotten once it is drawn (drawRoom): caught in the first."""
+    ada, _bob_u, room, quay, _berths = _quay_and_berths(page, people)
+    deletion = _held(page, rf"/rooms/{room['id']}/channels/{quay}$", "DELETE")
+    _channel_bar_button(page, "Delete").click()
+    page.click("#confirm-modal-confirm-btn")
+    _wait_for(page, lambda: deletion)
+    lists = []
+    page.route(re.compile(rf"/rooms/{room['id']}/channels$"), lambda r: lists.append((r, r.fetch())), times=1)
+    page.locator(".rooms-channel-item", has_text="Berths").click()
+    _wait_for(page, lambda: lists)
+    route, read = lists[0]
+    assert len(read.json()["channels"]) == 3
+    if answered == "before the page is drawn":
+        _go(deletion)
+        page.wait_for_timeout(700)
+    route.fulfill(response=read)
+    expect(page.locator(TITLE)).to_have_text("Berths", timeout=8000)
+    if answered == "after it is drawn":
+        expect(page.locator(".rooms-channel-item")).to_have_count(3)
+        _go(deletion)
+    elif answered == "never":
+        lost = deletion.pop()
+        lost.fetch()
+        lost.abort()
+    expect(page.locator(".rooms-channel-item")).to_have_count(2, timeout=15000)
+    expect(page.locator(".rooms-channel-item", has_text="Quay")).to_have_count(0)
+    assert len(_ok(ada.get(f"/rooms/{room['id']}/channels"))["channels"]) == 2
+    assert [e for e in _ours(errors) if answered != "never" or "ERR_FAILED" not in str(e)] == []
+
+
 def test_a_link_is_not_shown_on_another_rooms_invitations(page: Page, people, errors):  # noqa: F811
     """The other room's Invitations are open as the answer comes: the link comes in a window of its own, with the
     address and the room. Mutation: the room not looked at (showLink): caught."""
