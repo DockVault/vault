@@ -312,7 +312,10 @@ def test_a_session_that_has_ended_cannot_send_a_large_body(admin, how):
 
 def test_a_chunked_upload_from_a_session_that_never_existed_is_refused_and_costs_no_memory():
     """The measured case: 48 MiB of chunked multipart with a signed token for no session was read
-    whole, spooled to /tmp, before the route answered 401."""
+    whole, spooled to /tmp, before the route answered 401.
+
+    The bound lies between two measurements of the container's memory: it rose by up to 10.2 MiB with nothing sent at
+    all (32 readings, some with other requests answered meanwhile), and by 32 to 48 MiB when such a body was read."""
     token = _orphan_token()
     memory = _Memory()
     try:
@@ -323,7 +326,7 @@ def test_a_chunked_upload_from_a_session_that_never_existed_is_refused_and_costs
         rise = memory.rise()
     print(f"{status} after {seconds:.2f} s; memory +{rise / MiB:.1f} MiB")
     assert status == 401, text
-    assert rise < 8 * MiB, f"the API's memory rose {rise / MiB:.1f} MiB for a refused upload"
+    assert rise < 24 * MiB, f"the API's memory rose {rise / MiB:.1f} MiB for a refused upload"
     assert seconds < 30, f"refusing it took {seconds:.1f} s"
 
 
