@@ -239,7 +239,8 @@ def test_the_folder_and_the_tab_that_were_open_are_opened_again():
     state.currentFolderId = 'gone';                                 // deleted by someone else meanwhile
     const real = globalThis.fetch;
     globalThis.fetch = async (url, opts) => (url.includes('folder_id=gone')
-        ? (server.sent.push('folder'), answer(404, { detail: { reason: 'folder_gone', message: 'Folder not found' } })) : real(url, opts));
+        ? (server.sent.push('folder'), answer(404, { detail: 'Folder not found', reason: 'folder_gone' }))
+        : real(url, opts));
     await openCoveredVault('new');
     out({ sent: server.sent, cover: covered().shown, drawn, clicks, said, toasts: toasts.map((t) => t.text) });""")
     assert got == {"sent": ["folder", "new"], "cover": NEITHER, "drawn": ["plan.txt"], "clicks": [2], "said": [],

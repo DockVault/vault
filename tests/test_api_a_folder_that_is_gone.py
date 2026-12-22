@@ -1,15 +1,15 @@
 """What the list of a folder answers when the folder is not in the vault (GET /vaults/{id}/files?folder_id=).
 
 It was an empty list, the same as for a folder with nothing in it, so a page showed a folder that somebody else had
-deleted as an empty one. It is a 404 with a reason, and a temporary credential gets the very same answer for a folder
-outside what it may see: any other would tell that the folder exists.
+deleted as an empty one. It is a 404 with a reason beside its text, and a temporary credential gets the very same answer
+for a folder outside what it may see: any other would tell that the folder exists.
 """
 import uuid
 
 from conftest import unique
 from test_id_scope_enforcement import _file_id, _mkfolder, _scoped_client, _upload
 
-GONE = {"detail": {"reason": "folder_gone", "message": "Folder not found"}}
+GONE = {"detail": "Folder not found", "reason": "folder_gone"}
 
 
 def _list(client, vault_id, folder_id):

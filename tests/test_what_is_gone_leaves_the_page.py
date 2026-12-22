@@ -41,7 +41,7 @@ globalThis.fetch = async (url, opts) => {
     if (gone.vault) return answer(gone.vault, { detail: 'refused' });
     if (gone.files) return answer(gone.files, { detail: 'You may not see these files' });
     if (gone.folder && url.includes('folder_id=in')) {
-        return answer(404, { detail: { reason: 'folder_gone', message: 'Folder not found' } });
+        return answer(404, { detail: 'Folder not found', reason: 'folder_gone' });
     }
     return files(url, opts);
 };
@@ -55,6 +55,23 @@ const now = () => ({ folder: state.currentFolderId, path: state.currentPath.leng
     closed: closed.slice(), said: said.slice(), toasts: toasts.map((t) => [t.text, t.stays]), waits: !!_leavingGone });
 const settle = async () => { for (let i = 0; i < 20; i += 1) await Promise.resolve(); };
 """
+
+
+def test_a_gone_folder_is_answered_in_a_text_with_the_reason_beside_it():
+    """A page of an earlier release, the desktop app's own copy among them, looks into ``detail`` as text: given an
+    object, it stopped with an error of its own and stayed in the folder. Mutation: the reason inside the detail."""
+    import json
+    import uuid
+
+    from _async_run import run_coroutine
+    from _bare_api_env import set_bare_api_env
+    set_bare_api_env()
+    from app.api import api_server as api
+    with pytest.raises(api.HTTPException) as refused:
+        api._listed_folder(None, None, uuid.uuid4(), "not-an-id")
+    answer = run_coroutine(api._http_exception_handler(None, refused.value))
+    assert (answer.status_code, json.loads(answer.body)) == (404, {"detail": "Folder not found",
+                                                                  "reason": "folder_gone"})
 
 
 def test_a_folder_that_is_gone_gives_way_to_the_top_of_the_vault():

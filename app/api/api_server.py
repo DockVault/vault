@@ -27555,8 +27555,9 @@ def _shared_from(db, viewer, file_ids) -> dict:
 def _listed_folder(db, principal, vault_id, folder_id: Optional[str]) -> Optional[uuid.UUID]:
     """The id of the folder a listing asks for; None for the vault's top. A folder that is not in this vault (deleted,
     or moved to another one) is a 404 with a reason: an empty list would say that its files are gone and the folder
-    still there. A folder outside what a temporary credential or a share may see gets the same answer, word for word:
-    any other would tell that it exists."""
+    still there. ``detail`` stays a text, the reason beside it: a page of an earlier release, the desktop app's own
+    copy among them, reads it as one. A folder outside what a temporary credential or a share may see gets the same
+    answer, word for word: any other would tell that it exists."""
     if not folder_id:
         return None
     try:
@@ -27566,8 +27567,7 @@ def _listed_folder(db, principal, vault_id, folder_id: Optional[str]) -> Optiona
     if (found is None
             or not db.query(Folder.id).filter(Folder.id == found, Folder.vault_id == vault_id).first()
             or not folder_is_navigable(db, principal, vault_id, found)):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                            detail={"reason": "folder_gone", "message": "Folder not found"})
+        raise RefusedWithMore(status.HTTP_404_NOT_FOUND, "Folder not found", {"reason": "folder_gone"})
     return found
 
 

@@ -22052,7 +22052,7 @@ async function refreshFilesIfChanged() {
         const resp = await fetchFromVault(url, { headers });
         if (resp.status === 403 || resp.status === 404) {
             const why = await resp.json();
-            if (why && why.detail && why.detail.reason === 'folder_gone') folderIsGone(vault, folder);
+            if (why && why.reason === 'folder_gone') folderIsGone(vault, folder);
             else await leaveVaultIfGone(vault.id);
             return;
         }
