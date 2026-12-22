@@ -89,7 +89,7 @@ def test_validate_policy_bounds_and_email_lockout_guards():
     assert ok["mfa_mode"] == "required"
     for bad in ({"mfa_mode": "sometimes"}, {"mfa_email_code_ttl_minutes": 0},
                 {"mfa_email_code_ttl_minutes": 61}, {"mfa_allowed_methods": []},
-                {"mfa_allowed_methods": ["sms"]}, {"mfa_sftp_policy": "never"}):
+                {"mfa_allowed_methods": ["sms"]}, {"mfa_sftp_policy": "never"}, {"mfa_email_code_ttl_minutes": True}):
         with pytest.raises(pol.SecondFactorPolicyError):
             pol.validate_policy(bad, active_admins_without_email=0, smtp_configured=True)
     # email is a DEFERRED method (issuance not wired) — not currently selectable, so any policy that
@@ -97,6 +97,19 @@ def test_validate_policy_bounds_and_email_lockout_guards():
     for email_blob in ({"mfa_allowed_methods": ["email"]}, {"mfa_allowed_methods": ["totp", "email"]}):
         with pytest.raises(pol.SecondFactorPolicyError):
             pol.validate_policy(email_blob, active_admins_without_email=0, smtp_configured=True)
+
+
+def test_the_people_who_must_have_a_second_factor_are_a_list_of_ids_or_the_change_is_refused():
+    """What is no such list was read as an empty one, which ended the requirement for everybody on it."""
+    ada = "0a1b2c3d-0000-4000-8000-00000000000a"
+
+    def checked(people):
+        return pol.validate_policy({"mfa_required_user_ids": people}, active_admins_without_email=0,
+                                   smtp_configured=True)["mfa_required_user_ids"]
+    assert (checked([ada]), checked([])) == ([ada], [])
+    for bad in (ada, None, {}, [ada, 7], [None], ["ada"], [ada.upper()], [ada + "\n"], [f"{{{ada}}}"]):
+        with pytest.raises(pol.SecondFactorPolicyError, match="mfa_required_user_ids must be a list of accounts' ids"):
+            checked(bad)
 
 
 def test_catalog_has_built_routes_and_metadata():

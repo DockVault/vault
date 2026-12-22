@@ -9,7 +9,11 @@ second factor; if the user has no enrollment they are BLOCKED with "enroll to co
 enrollment) rather than the spec's silent no-op. `admin.*` management actions are NEVER a no-op: an
 enrolled admin satisfies them with OTP, an un-enrolled admin re-authenticates with the account password.
 """
+import re
 from typing import Optional
+
+# An account's id as the vault writes it, and as the list of people is compared with it.
+_AN_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 _MODES = ("optional", "required")
 # Selectable second-factor methods. `email` is DEFERRED: the code path exists (check_second_factor +
@@ -169,9 +173,13 @@ def validate_policy(blob: dict, *, active_admins_without_email: int, smtp_config
         methods = blob["mfa_allowed_methods"]
         if not isinstance(methods, list) or not methods or any(m not in _METHODS for m in methods):
             raise SecondFactorPolicyError("mfa_allowed_methods must be a non-empty subset of ['totp'].")
+    people = blob.get("mfa_required_user_ids", [])
+    if not isinstance(people, list) or not all(isinstance(p, str) and _AN_ID.fullmatch(p) for p in people):
+        # Never read as an empty list: that would end the requirement for everybody on it.
+        raise SecondFactorPolicyError("mfa_required_user_ids must be a list of accounts' ids.")
     if "mfa_email_code_ttl_minutes" in blob:
         ttl = blob["mfa_email_code_ttl_minutes"]
-        if not isinstance(ttl, int) or not (1 <= ttl <= 60):
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or not (1 <= ttl <= 60):
             raise SecondFactorPolicyError("mfa_email_code_ttl_minutes must be an integer 1..60.")
     if "mfa_sftp_policy" in blob and blob["mfa_sftp_policy"] not in _SFTP:
         raise SecondFactorPolicyError("mfa_sftp_policy must be 'allow' or 'temp_credential_only'.")
