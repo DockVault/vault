@@ -526,6 +526,7 @@
         stack().appendChild(card);
         requestAnimationFrame(() => card.classList.add('is-in'));
         C.incoming.set(info.id, { info: Object.assign({}, info, { peer }), node: card });
+        tellLive();
         if (!C.call) window.Sounds.cue('ring');
         flashTitle(`Call from ${peer.username}`);
         // It rings no longer than the server lets it.
@@ -556,6 +557,7 @@
         const r = C.incoming.get(id);
         if (!r) return;
         C.incoming.delete(id);
+        tellLive();
         r.node.classList.remove('is-in');
         setTimeout(() => r.node.remove(), 200);
         if (!C.incoming.size && !(C.call && (C.call.state === 'ringing'))) window.Sounds.quiet();
@@ -741,6 +743,7 @@
         const call = C.call;
         if (!call) return;
         C.call = null;
+        tellLive();
         C.early = [];
         window.Sounds.quiet();
         call.timers.forEach((t) => { clearTimeout(t); clearInterval(t); });
@@ -1007,8 +1010,12 @@
     }
 
     // The stage and the small window are drawn once per state change; the clock and the speech ring update in place.
+    // While this tab has a call, or one rings here, nothing new makes a sound in any tab (static/js/live.js).
+    function tellLive() { if (window.Live) window.Live.inCall('two', !!C.call || C.incoming.size > 0); }
+
     function render() {
         const call = C.call;
+        tellLive();
         const r = root();
         if (!call) { r.replaceChildren(); r.className = 'call-root'; returnFocus(); return; }
         // The control that had the focus keeps it through the redraw (each change of the call redraws it).

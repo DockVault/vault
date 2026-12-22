@@ -324,6 +324,7 @@
             text: c.unread === 1 ? `New message ${where}` : `${c.unread} new messages ${where}`,
             open: () => { want(room, id); navigateToSection('rooms'); },
         });
+        window.Live.chime();
     }
 
     function inView(channelId) {

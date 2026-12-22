@@ -841,7 +841,7 @@ firewalled install is never affected. Leave it off for offline deployments.
 ## Notices on phones and computers (web push)
 
 From 0.40.0 a person can turn on notices of missed calls and new messages for each of their devices (account menu,
-**Notices on this device**), so a phone shows them while the vault's page is closed or in the background. Nothing is
+**Notices and sounds**), so a phone shows them while the vault's page is closed or in the background. Nothing is
 sent until a person turns notices on for a device. Notices reach that device for up to the **Stay signed in for at
 most** limit (24 hours by default) after the person signed in on it, also with the vault closed, and without names
 once the sign-in has ended: while it lasts (until its session times out, and longer each time the person chooses

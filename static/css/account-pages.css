@@ -88,3 +88,7 @@
 .contact-who { display: flex; flex-direction: column; min-width: 0; }
 .contact-name { font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
 .contact-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Notices and sounds (static/js/push.js): the sound's switch, with the sound to listen to beside it. */
+.sound-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.sound-part { margin-bottom: var(--space-md); padding-bottom: var(--space-sm); border-bottom: 1px solid var(--line, var(--surface-3)); }

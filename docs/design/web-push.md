@@ -13,7 +13,7 @@ Microsoft's for Edge on Windows).
 
 ## 2. What people get
 
-- **Account menu, "Notices on this device".** A switch, "Notices on this device": turning it on asks the browser's
+- **Account menu, "Notices and sounds".** A switch, "Notices on this device": turning it on asks the browser's
   permission, then subscribes this browser. Off unsubscribes it. A second switch, "Hide names in notices" (off by
   default), leaves the names out of the person's notices on all their devices: the person's choice, kept with their
   preferences (`push_hide_names` in `user_preferences`), open before the first device and kept after the last. On an

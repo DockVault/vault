@@ -34,7 +34,7 @@
     <!-- The welcome tour (static/js/welcome-tour.js), over both skins. -->
     <link rel="stylesheet" href="/static/css/welcome-tour.css?v=20261207a" integrity="sha384-snASRuCyUkOl7tceziZTlVAmY8ROBfOHVY0q7UFmZlWL8076Uo7RGcR0zdacBsmY">
     <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
-    <link rel="stylesheet" href="/static/css/account-pages.css?v=20261207a" integrity="sha384-gmBpcf/osdY9OO3CbT2SB4almUfqyX0CpzXjimRKPfcN1qgDyH+cOXxV6KEa5XhT">
+    <link rel="stylesheet" href="/static/css/account-pages.css?v=20261207a" integrity="sha384-Z2Fyuvzuk/94D4dB9dI5Gp62WVHCTvkPi4Xys3lHj0nTBHFZLFmspyfUd60F8Aci">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
     <link rel="stylesheet" href="/static/css/chat.css?v=20261221a" integrity="sha384-2JKgaCD4j1qVr6cz0qNDdfXNnjeMMZ/InqgODJZtw2VPFh8WgDVYLhbSp3hFrLZg">
@@ -422,10 +422,11 @@
                             <svg class="icon" aria-hidden="true"><use href="#i-user"/></svg>
                             <span>My photo</span>
                         </button>
-                        <!-- Notices of calls and messages on this device (static/js/push.js), shown alike. -->
+                        <!-- The sound of something new, and notices of calls and messages on this device (static/js/push.js),
+                             shown alike. -->
                         <button class="profile-dropdown-item" id="push-notices-btn" type="button" hidden>
                             <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
-                            <span>Notices on this device</span>
+                            <span>Notices and sounds</span>
                         </button>
                         <button class="profile-dropdown-item" id="my-access-btn" type="button">
                             <svg class="icon"><use href="#i-lock"/></svg>
@@ -4709,7 +4710,7 @@
     <script src="/static/js/client_tasks.js?v=20261217a" integrity="sha384-Y0umSD6OIGBMish9mTEg9IrfPW7R4bfkgaxpTPjf+3ATdmymob9C2VdFG3FaO+xa"></script>
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261217a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-fFnHlA64B1S7a0w4JfBwoaapVZfB4g0Y71SfvzPSziZ552qukRS5itnNy7K+1pis"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-fOw24sXfeyYTXYSsVG9XeMR00QT7unK9Mc9p5x5BZ/K6d1nwTX/TsZavinLDHn1y"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-r4KGwl6/mc14e6OSkVdVeD6HpjxHGqn7SrcLjUUfrYi+k6nAzuX+CZnjGkt14KZ0"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
@@ -4732,17 +4733,17 @@
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-n+5oC6OIcsmybs2PsBN6jXJpUags+SCuB8dTlH+IW7xveMjl6SCXOUOfzCGs1GRe"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-qnGmb14h1WHzpisWE5E6+XTqLlA6U07T5/9Y8udNyHkAape5DNmqmuHUkQx8Y8zV"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
-    <script src="/static/js/live.js?v=20261221a" integrity="sha384-vZlHETCsSMnVRo8nVbU6HBxAiYnVwDF613OsU8ZnYk5vGZvPavtyefTwUgapwJsI"></script>
+    <script src="/static/js/live.js?v=20261221a" integrity="sha384-EM7MEJpdL06Jm8+YKE9Q0bOTjg+cfKRGbFKdAkHXzTNrhkgdsqsBs6ASeSfdlMOS"></script>
     <script src="/static/js/chat-picker.js?v=20261221a" integrity="sha384-y+308zSPaT/CCitkFNheH8mXP3xmmKaPU3DneRY+guzw4EfKpS/1mvPUlEEldAQQ"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
-    <script src="/static/js/chat.js?v=20261222a" integrity="sha384-yWCkkoYN5Jo2dFbdeeNxhes7Cuxcp2NdoibQF66dCKtQ4a0SjQbZl/eH8SLtM0zk"></script>
-    <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-jN+2/C+rQmLq9Isbpt+ZW1tbpZ6p3hFRl4YpZHudf4igt24giANj+PYFL/QY7wCe"></script>
+    <script src="/static/js/chat.js?v=20261222a" integrity="sha384-hmWHGId1KJuYAReY4zas5MDE5Gkklr2hxoukzfynUxEIvoygYTS72YGE85JGt94s"></script>
+    <script src="/static/js/rooms.js?v=20261222a" integrity="sha384-94OPJKWziEVPXbDnCByFFoJUGGe/zkCK0v1Ty2v8Ln//33eVscgzBRy4c7MSF9IR"></script>
     <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
-    <script src="/static/js/sounds.js?v=20261222a" integrity="sha384-y+RdMqFErzk80cxLxPY92uTvL6N4covscz/JRgNi1Cfs8nEdpNmxcmLUf7tNTwTL"></script>
-    <script src="/static/js/calls.js?v=20261222a" integrity="sha384-PpMk0ka2pHwwm/t19UUzHuOwzdHQj9MP5o4k9eZChWCka+8vjwIYYJTz8IOwok6Z"></script>
-    <script src="/static/js/group_calls.js?v=20261222a" integrity="sha384-EcY0pONFI9r4voJC10V4zskMWv/OlfQDUbfYx7fUCDUxXXHlJVNfYvvUzvk2qzzV"></script>
+    <script src="/static/js/sounds.js?v=20261222a" integrity="sha384-yBmHVOUbYrSdTrmflZAtA/0Q2U7VaGtCaGsCeHnCNcuGeG3MRQ3eS2ym7YlS2Xhl"></script>
+    <script src="/static/js/calls.js?v=20261222a" integrity="sha384-GecL7+JEDl3HZJHS7IZ6IWLKhsCQF7M5mC0fJ3razQ/HvDwjnfjIg4K1t6cPsZ1i"></script>
+    <script src="/static/js/group_calls.js?v=20261222a" integrity="sha384-5hnez2uAzIe9brtX4mhaj15d46ejj9+DrMdNMLhOg7amrfzw+0KafQcAoU2nIp6d"></script>
     <script src="/static/js/search.js?v=20261222a" integrity="sha384-wKsuf2wTvU5ydGDr4DBzB8+T0I62qOPnBgKGsBVXwIB0J4dq/9nxHDh4ljvB8oNZ"></script>
-    <script src="/static/js/push.js?v=20261221a" integrity="sha384-T9ODCJFsHidWQ7HScqNDJirJfM6CvrRRQX54nPEnIgXGleWSnsfJCzyOdwxtZtk0"></script>
+    <script src="/static/js/push.js?v=20261221a" integrity="sha384-BZjwmvwG2HYaMvYuZkO0U4ejl9Iqb/0AA9W577QbkD20/p5TjrfShqVGfeueuZmB"></script>
 </body>
 </html>
 

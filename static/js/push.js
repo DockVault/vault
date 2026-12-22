@@ -2,7 +2,8 @@
  * Notices on this device: missed calls and new messages shown by the browser while the vault is not open in front of
  * the person (GET/POST /push/..., app/api/push_router.py; what is sent: app/core/push_notices.py).
  *
- * The person turns notices on for each device from the account menu ("Notices on this device"). The browser asks for
+ * The person turns notices on for each device from the account menu ("Notices and sounds", where the sound of
+ * something new has its switch too: static/js/live.js). The browser asks for
  * its permission, then gives the vault a push address of its push service (Google, Mozilla, Apple or Microsoft) and
  * the keys the vault encrypts each notice with; the server keeps them for this sign-in only. The notices are shown
  * by the vault's one service worker (/download-sw.js, scope "/"), the same one the streamed downloads use.
@@ -216,10 +217,10 @@
         P.turn += 1;
         P.config = null;
         const turn = P.turn;
+        const item = document.getElementById('push-notices-btn');
+        if (item) item.hidden = !me();              // also where notices cannot be turned on: the sound has its switch
         const config = await loadConfig();
         if (turn !== P.turn) return;
-        const item = document.getElementById('push-notices-btn');
-        if (item) item.hidden = !(config && config.available);
         const sub = await existing();
         if (turn !== P.turn) return;
         const mine = me();
@@ -289,6 +290,12 @@
         }
         setOwner(null);
         if (P.config) P.config.this_device = false;
+    }
+
+    // Whether this browser shows this person notices.
+    function on() {
+        return !!(P.config && P.config.this_device && me() && owner() === me() && 'Notification' in window
+                  && Notification.permission === 'granted');
     }
 
     async function setHideNames(hide) {
@@ -377,7 +384,7 @@
             modal.setAttribute('aria-labelledby', id + '-title');
             const content = el('div', 'modal-content');
             const header = el('div', 'modal-header');
-            const heading = el('h3', null, 'Notices on this device');
+            const heading = el('h3', null, 'Notices and sounds');
             heading.id = id + '-title';
             const close = el('button', 'modal-close', '\u00d7');
             close.type = 'button';
@@ -421,14 +428,34 @@
         return { row, box };
     }
 
+    // The sound of something new (static/js/live.js): this browser's switch, and the sound itself to listen to.
+    function soundPart() {
+        const part = el('div', 'sound-part');
+        if (!window.Live || !window.Sounds) return part;
+        const choice = switchRow('Play a sound for new messages and notices', window.Live.soundOn(),
+                                 (box) => window.Live.setSound(box.checked));
+        const hear = el('button', 'btn btn-secondary btn-sm', 'Play it');
+        hear.type = 'button';
+        hear.addEventListener('click', () => {
+            const audio = window.Sounds.context();
+            if (audio) Promise.resolve(audio.resume()).then(() => window.Sounds.cue('message')).catch(() => {});
+        });
+        const row = el('div', 'sound-row');
+        row.append(choice.row, hear);
+        part.append(row, el('p', 'text-muted', 'For this browser. Calls ring whether this is on or off. Nothing else '
+            + 'makes a sound during a call.'));
+        return part;
+    }
+
     async function draw(body) {
         const turn = P.turn;
-        body.replaceChildren(el('p', 'text-muted', 'Reading\u2026'));
+        const sound = soundPart();
+        body.replaceChildren(sound, el('p', 'text-muted', 'Reading\u2026'));
         const config = await loadConfig();
         if (turn !== P.turn) return;
         const sub = await existing();
         if (turn !== P.turn) return;
-        const parts = [el('p', null, 'A notice on this device when someone calls you or writes to you while the vault '
+        const parts = [sound, el('p', null, 'A notice on this device when someone calls you or writes to you while the vault '
             + 'is not open in front of you. It says who wrote or called, never what was written; a notice of a '
             + 'secure room names nothing.')];
         if (!config || !config.available) {
@@ -550,7 +577,7 @@
     }
 
     window.addEventListener('dockvault:signed-in', () => { start().catch(() => {}); });
-    window.Push = { start, reset, open, turnOn, turnOff, setHideNames, opened, closeCall, config: () => P.config };
+    window.Push = { start, reset, open, turnOn, turnOff, setHideNames, opened, closeCall, on, config: () => P.config };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
     else wire();

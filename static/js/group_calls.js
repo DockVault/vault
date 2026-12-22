@@ -254,7 +254,11 @@
         renderBars(conversationId);
     }
 
+    // While this tab has a call, nothing new makes a sound in any tab (static/js/live.js).
+    function tellLive() { if (window.Live) window.Live.inCall('group', !!G.call); }
+
     function renderBars(conversationId) {
+        tellLive();
         G.bars.forEach((cid, bar) => { if (!conversationId || cid === conversationId) renderBar(bar); });
     }
 
@@ -589,6 +593,7 @@
             out = await request();
         } catch (e) {
             if (G.call === call) G.call = null;
+            tellLive();
             stopStream(call.local);
             toast((e && e.message) || 'The call could not be joined.', 'error');
             refreshCard(call.conversationId);

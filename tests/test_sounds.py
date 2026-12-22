@@ -154,3 +154,29 @@ def test_only_the_sounds_script_makes_sound_and_it_is_loaded_before_the_calls():
     assert own == []
     page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert 0 < page.index("/static/js/sounds.js?v=") < page.index("/static/js/calls.js?v=")
+
+
+def test_something_new_is_two_soft_notes_once_and_nothing_before_the_page_may_sound():
+    got = _node("""
+S.cue('message'); const before = heard();
+audio.state = 'running'; pass(60000); const later = heard();
+audio.currentTime = 0;
+S.cue('message'); const once = heard();
+S.cue('ring'); heard(); S.cue('message'); const over = heard().length;
+out({ before, later, once, over, timers: timers.size });
+""")
+    two = [_note(587.3, 0.02, 0.14, 0.04), _note(880, 0.12, 0.16, 0.035)]
+    assert got == {"before": [], "later": [], "once": two, "over": 2, "timers": 1}
+
+
+def test_the_notices_that_come_with_the_sound_are_the_servers():
+    """static/js/app.js names their kinds, and for two of them the one title that asks for an approval: each as the
+    server writes it, so a kind renamed there is not silent here."""
+    page = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    listed = page.split("const _NOTIF_SOUNDS = {", 1)[1].split("};", 1)[0]
+    kinds = dict(re.findall(r"(\w+): (true|'[^']+')", listed))
+    assert len(kinds) == 7
+    server = "\n".join(p.read_text(encoding="utf-8") for p in (ROOT / "app").rglob("*.py"))
+    for kind, title in kinds.items():
+        assert f'"{kind}"' in server, kind
+        assert title == "true" or f'"{title[1:-1]}"' in server, title

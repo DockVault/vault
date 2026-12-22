@@ -11859,6 +11859,13 @@ async function refreshNotifUnread() {
 
 // A notification written since the last answer is told in one line (static/js/live.js), which opens what it is about.
 // The first answer after a sign-in tells nothing. A sign-in with one of my temporary credentials has said so already.
+// Something given to me, and an approval that waits for me, come with the sound; every other notice without it.
+// ``true``, or the one title of its kind that is such an approval.
+const _NOTIF_SOUNDS = {
+    share_received: true, note_received: true, vault_access_granted: true, contact_request: true,
+    credential_change_approval_needed: true, sso_admin_request: 'An administrator request is waiting',
+    compliance_case: 'A case waits for approval',
+};
 function tellNewNotifications() {
     const at = (n) => { const t = parseServerTime(n.created_at); return t ? t.getTime() : 0; };
     const first = notifNewest === null;
@@ -11869,6 +11876,7 @@ function tellNewNotifications() {
     if (!window.Live) return;
     if (!notifUnread) window.Live.seen('bell');
     if (!fresh.length || document.querySelector('.notif-menu.active')) return;
+    if (fresh.some(n => [true, n.title].includes(Object.hasOwn(_NOTIF_SOUNDS, n.type) && _NOTIF_SOUNDS[n.type]))) window.Live.chime();
     const one = fresh.length === 1 ? fresh[0] : null;
     window.Live.news({ key: 'bell', title: 'Notifications', text: one ? one.title : `${fresh.length} new notifications`,
         open: () => { if (one) onNotifClick(one); else document.getElementById('notif-btn').click(); } });

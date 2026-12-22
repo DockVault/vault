@@ -4,6 +4,7 @@
  * cue(name) plays one:
  *   ring       someone calls: three rising notes, twice, again every 2.6 s until quiet()
  *   outgoing   the other side rings: a soft double tone, again every 4 s until quiet()
+ *   message    something new: two short soft notes, once (when it plays: static/js/live.js chime)
  * A sound with ``every`` in CUES goes on until quiet() or the next such sound; one without plays once, over whatever
  * goes on, and is left out while the page may not make sound yet (it would otherwise play late).
  *
@@ -57,6 +58,7 @@
             every: 4000,
             play: (ctx, t) => { note(ctx, t, 440, 1.0, 0.035); note(ctx, t, 480, 1.0, 0.03); },
         },
+        message: { play: (ctx, t) => { note(ctx, t, 587.3, 0.14, 0.04); note(ctx, t + 0.1, 880, 0.16, 0.035); } },
     };
 
     function cue(name) {

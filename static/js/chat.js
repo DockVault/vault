@@ -241,6 +241,7 @@
             window.Live.news({ key: `chat:${c.id}`, title: 'Chats', text,
                                open: () => { want(c.id); navigateToSection('chats'); } });
         });
+        window.Live.chime();
     }
 
     // A conversation as one route answers it. Only the list's answer carries the last message and the unread count
