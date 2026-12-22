@@ -26645,7 +26645,8 @@ async def list_vault_permissions(
                     UserKeyPair.user_id.in_(member_ids)).all()
             }
 
-        # While the deployment shows addresses to administrators only, anybody else sees their own (emails_shown).
+        # While the deployment shows addresses to administrators only, anybody else sees their own (emails_shown). The
+        # address of a member who hides from their contacts too goes to administrators only, whoever the viewer is.
         # Under exact_username or off, or with share_with_contacts_only, the viewer sees the email addresses of their
         # own contacts only (and their own); the others by username (app/core/contacts.py, emails_shown). Under
         # directory_search_scope same_department, a member outside the viewer's departments shows theirs only to a

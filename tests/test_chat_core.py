@@ -1339,7 +1339,11 @@ def test_reach_everyone_finds_hidden_people_by_username_never_by_their_email(roo
         assert [p["username"] for p in chat.search_people(db, ada, "cy")] == ["cy"]    # her name finds her
         assert [p["username"] for p in chat.search_people(db, ada, "bob@ex")] == ["bob"]
     _befriend(w, w.ada, w.cy)
-    with _db(w) as db:                              # a contact's address is one ada already sees
+    with _db(w) as db:                              # nor from a contact, who sees it nowhere else either
+        assert [p["username"] for p in chat.search_people(db, _me(db, w.ada), "cy@ex")] == []
+    with w.engine.begin() as c:
+        c.execute(t.update().where(t.c.id == w.cy).values(findable_by="contacts"))
+    with _db(w) as db:                              # one who lets contacts find her shows them her address
         assert [p["username"] for p in chat.search_people(db, _me(db, w.ada), "cy@ex")] == ["cy"]
 
 

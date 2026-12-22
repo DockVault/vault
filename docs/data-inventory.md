@@ -960,8 +960,8 @@ How people find each other, and contacts:
   out of a department an administrator placed them in: what is shared with that department still reaches them.
   Under `exact_username` or `off`, or with `share_with_contacts_only`, a vault's member list shows its owner or a
   manager the email addresses of their own contacts only (the others by username, as below); under `prefix` without
-  it, also those of members whom anyone may find, so a member who chose to be found by contacts or by nobody shows their
-  address to their contacts only; with `directory_search_scope` same_department, only those who share a department
+  it, also those of members whom anyone may find, so a member who chose to be found by contacts shows their address
+  to their contacts only; with `directory_search_scope` same_department, only those who share a department
   with the viewer, as the search finds them, so a member outside the viewer's departments shows theirs to their
   contacts only. With nothing set, every member's, as before. A member whom the viewer could add to a vault by their
   account id but could not find in a search is listed without a username too: under `exact_username` one who is not
@@ -971,6 +971,13 @@ How people find each other, and contacts:
   group access. The vault's file list (who last changed each file, and who is uploading a file still on its way) and
   a file's details (who created it and who last changed it) name people by the same rule, keeping the account id. An
   administrator acting as one sees every name and address.
+  **From 0.41.0** a person who chose to be found by nobody ("Hide me from my contacts too"), or who chose nothing where
+  `default_findable_by` is `nobody`, shows their address to administrators only: a vault's member list and a secure
+  room's people leave it out for everybody else, their contacts included, and no search by an address finds them (in
+  0.40.0 a contact who owned or managed the vault or room saw it, and the chat found them by it for a contact where it
+  reaches everyone). The page tells the person so. A temporary credential an administrator made is shown the addresses
+  of the members whom anyone may find, and no others. The address of a room's guest stays with that room's admins and
+  managers, and auditors see the addresses that the activity log holds.
   Granting a vault's access answers the level and the id sent, never the person's username.
 - Notifications (see [`notifications`](#audit-and-security-records)): that someone wants to add the person as a
   contact, and that someone accepted their request, each naming only that someone's username. Emails (see

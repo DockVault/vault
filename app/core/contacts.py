@@ -24,6 +24,8 @@ deployment's default), which the person sets through PUT /account/privacy, never
 The policy is their ceiling: under ``off`` nobody is findable, whatever they chose (the choice is kept for when the
 policy changes); under ``exact_username`` "anyone" means anyone who types their exact username; with
 share_with_contacts_only only contacts may share with them. A value that cannot be read counts as the most closed one.
+The first choice also decides who is shown their email address in a member list, or finds them by it (emails_shown,
+contact_not_hidden): with ``nobody`` administrators only, their contacts not either.
 
 Who a person ``me`` may find (visible): an active account that is not external, and either one of ``me``'s contacts
 that did not choose ``nobody``, or one findable by ``anyone`` (and, with directory_search_scope ``same_department``,
@@ -363,6 +365,15 @@ def contact_exists(me_id, other):
                               and_(Contact.user_a_id == me_id, Contact.user_b_id == other)))
 
 
+def contact_not_hidden(me_id, pol: Policy):
+    """The condition on ``users`` for a contact of ``me_id`` who did not hide from their contacts too: their choice of
+    who may find them, or the deployment's default for one who chose nothing, is not nobody. Whom the searches find
+    through a contact, and whose email address the contact is shown or may search by."""
+    from sqlalchemy import and_, func
+    from app.core.models import User
+    return and_(func.coalesce(User.findable_by, pol.findable).in_((ANYONE, CONTACTS)), contact_exists(me_id, User.id))
+
+
 def same_department(me_id):
     """The condition that a user shares at least one department with ``me_id`` (directory_search_scope
     ``same_department``)."""
@@ -382,13 +393,12 @@ def visible(me_id, pol: Policy, *, strangers=None, through_contacts: bool = True
     from app.core.models import RoleEnum, User
     if pol.discovery == OFF:
         return false()
-    findable = func.coalesce(User.findable_by, pol.findable)
-    stranger = findable == ANYONE
+    stranger = func.coalesce(User.findable_by, pol.findable) == ANYONE
     if strangers is not None:
         stranger = and_(stranger, strangers)
     ways = [stranger]
     if through_contacts:
-        ways.append(and_(findable.in_((ANYONE, CONTACTS)), contact_exists(me_id, User.id)))
+        ways.append(contact_not_hidden(me_id, pol))
     return and_(User.is_active == True, User.role != RoleEnum.EXTERNAL, User.admin_run_id.is_(None),  # noqa: E712
                 or_(*ways))
 
@@ -632,35 +642,39 @@ def address_matches(viewer, text: str):
 
 
 def emails_shown(db, viewer, member_ids, pol: Policy, *, scope: Optional[str] = None):
-    """Whose email addresses a vault's member list shows ``viewer`` (ids as strings), or None for everyone's: to an
-    administrator acting with administrator power. While the deployment shows addresses to administrators only
-    (addresses_shown), ``viewer``'s own, and a temporary credential an administrator made counts as anybody's: whoever
-    it was handed to is no administrator. Else ``viewer``'s own and their contacts' (a temporary credential
-    has no contacts), and, under prefix with share_with_contacts_only off, every member whom anyone may find
-    (findable_by in force anyone) and, under the directory_search_scope ``scope`` same_department, who shares a
-    department with ``viewer``, as the search finds them: the others' are not found by an email address, under
-    exact_username or off nobody's is, with share_with_contacts_only a member list must not hand a manager the
-    addresses of people they never made contact with, and outside the viewer's departments the search finds nobody
-    but their contacts. With nothing set, as always, everyone's."""
+    """Whose email addresses a member list (a vault's, or a secure room's own people) shows ``viewer`` (ids as
+    strings), or None for everyone's: to an administrator acting with administrator power. Anybody else is shown their
+    own, and, while the deployment shows addresses to people at all (addresses_shown):
+
+    - their contacts', but of one who chose nobody (contact_not_hidden): that choice hides the address from everybody
+      but administrators, as the card with a person's details has it (app/core/person_card.py);
+    - under prefix with share_with_contacts_only off, every member's whom anyone may find (findable_by in force anyone)
+      and, under the directory_search_scope ``scope`` same_department, who shares a department with ``viewer``, as the
+      search finds them. The others are not found by an email address: under exact_username or off nobody is, with
+      share_with_contacts_only a list must not hand a manager the addresses of people they never made contact with, and
+      outside the viewer's departments the search finds nobody but their contacts.
+
+    With nothing set, as always, everyone's. A temporary credential has no contacts; one an administrator made, which
+    whoever it was handed to uses, is shown the addresses of every member whom anyone may find, however people find
+    each other here."""
     from sqlalchemy import and_, func, or_
-    from app.core.models import Contact, User
-    if _acts_as_interactive_admin(viewer) or (_acts_as_admin(viewer) and addresses_shown()):
+    from app.core.models import User
+    if _acts_as_interactive_admin(viewer):
         return None
     shown = {str(viewer.id)}
     ids = _read_ids(member_ids)
     if not ids or not addresses_shown():
         return shown
-    if pol.discovery == PREFIX and not pol.contacts_only:
-        found = [User.id.in_(ids), func.coalesce(User.findable_by, pol.findable) == ANYONE]
-        if scope == "same_department":
-            found.append(same_department(viewer.id))
-        shown |= {str(r[0]) for r in db.query(User.id).filter(*found).all()}
+    ways = []
+    open_to_anyone = func.coalesce(User.findable_by, pol.findable) == ANYONE
+    if _acts_as_admin(viewer):
+        ways.append(open_to_anyone)
+    elif pol.discovery == PREFIX and not pol.contacts_only:
+        ways.append(and_(open_to_anyone, same_department(viewer.id)) if scope == "same_department" else open_to_anyone)
     if not _is_temporary(viewer):
-        rows = db.query(Contact.user_a_id, Contact.user_b_id).filter(or_(
-            and_(Contact.user_a_id == viewer.id, Contact.user_b_id.in_(ids)),
-            and_(Contact.user_b_id == viewer.id, Contact.user_a_id.in_(ids)))).all()
-        for a, b in rows:
-            shown.add(str(b) if str(a) == str(viewer.id) else str(a))
+        ways.append(contact_not_hidden(viewer.id, pol))
+    if ways:
+        shown |= {str(r[0]) for r in db.query(User.id).filter(User.id.in_(ids), or_(*ways)).all()}
     return shown
 
 

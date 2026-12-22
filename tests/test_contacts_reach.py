@@ -721,9 +721,8 @@ def _emails(w, viewer, *, temp=False):
 
 @pytest.mark.parametrize("values,closed", [
     ({}, False), ({"default_reachable_by": "contacts"}, False),
-    ({"default_findable_by": "contacts"}, True), ({"default_findable_by": "nobody"}, True),
-    ({"directory_discovery": "exact_username"}, True), ({"directory_discovery": "off"}, True),
-    ({"share_with_contacts_only": True}, True)])
+    ({"default_findable_by": "contacts"}, True), ({"directory_discovery": "exact_username"}, True),
+    ({"directory_discovery": "off"}, True), ({"share_with_contacts_only": True}, True)])
 def test_a_member_list_shows_a_manager_the_emails_of_their_own_contacts_only_where_people_are_not_found_by_one(
         cast, values, closed):
     w = cast
@@ -744,8 +743,8 @@ def test_a_member_list_shows_a_manager_the_emails_of_their_own_contacts_only_whe
 
 def test_under_prefix_a_member_found_only_by_contacts_shows_their_address_to_their_contacts_only(cast):
     """Nothing set by the deployment: ben chose to be found by contacts, cat by nobody. A manager who is neither's
-    contact sees their usernames only; their contacts, and an administrator, see their addresses; everyone else's
-    stays as it was."""
+    contact sees their usernames only; a contact sees ben's address and not cat's, who hides from contacts too
+    (tests/test_hidden_address.py); an administrator sees both; everyone else's stays as it was."""
     w = cast
     for who in (w.ann, w.ben, w.cat):
         _member(w, w.V, who)
@@ -755,7 +754,7 @@ def test_under_prefix_a_member_found_only_by_contacts_shows_their_address_to_the
     everyone = {"max": "max@example.com", "root": "root@example.com", "ann": "ann@example.com",
                 "ben": "ben@example.com", "cat": "cat@example.com"}
     assert _emails(w, w.max) == {**everyone, "ben": None, "cat": None}
-    assert _emails(w, w.olga) == everyone, "her contacts, ben and cat"
+    assert _emails(w, w.olga) == {**everyone, "cat": None}, "her contacts, ben and cat"
     assert _emails(w, w.root) == everyone
     _own(w, w.ben, findable_by=None)
     _own(w, w.cat, findable_by=None)

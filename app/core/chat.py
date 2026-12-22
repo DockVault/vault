@@ -309,12 +309,13 @@ def search_people(db, me, text: str, limit: int = 20) -> list:
         if len(text) < contacts.MIN_PREFIX:
             return []
         # Anyone may be found by their username here; by an email address only someone whose address the member lists
-        # would show (contacts.emails_shown): a contact, or under prefix discovery someone findable by anyone, and
-        # everyone to an administrator. Otherwise the search would spell hidden addresses out, a prefix at a time.
+        # would show (contacts.emails_shown): a contact who did not choose nobody, or under prefix discovery someone
+        # findable by anyone, and everyone to an administrator. Otherwise the search would spell hidden addresses out,
+        # a prefix at a time.
         by_email = contacts.address_matches(me, text)
         if not _acts_as_admin(me):
             from sqlalchemy import and_, func
-            shown = contacts.contact_exists(me.id, User.id)
+            shown = contacts.contact_not_hidden(me.id, pol)
             if pol.discovery == contacts.PREFIX and not pol.contacts_only:
                 shown = or_(shown, func.coalesce(User.findable_by, pol.findable) == contacts.ANYONE)
             by_email = and_(by_email, shown)
