@@ -43,12 +43,14 @@ class PageConnection extends Connection {
     constructor(config) {
         super(config.certificates ? config.certificates[0] : { fingerprint: `sha-256 ${made.length}` });
         this.config = config;
-        this.up = () => this.onconnectionstatechange();
+        this.moves = () => this.onconnectionstatechange();
         made.push(this);
     }
     line(kind, track, init) {
+        const pc = this;
         const sender = {
             track,
+            get transport() { return pc.transport || null; },
             setStreams() {},
             getParameters: () => ({ encodings: [{}] }),
             setParameters: async () => {},

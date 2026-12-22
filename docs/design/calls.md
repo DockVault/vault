@@ -728,9 +728,10 @@ one its name on the list stands for ends the connection to that person. A list t
 it, one name twice) ends the call on this device.
 
 **Who offers.** Whoever joins offers to each person already there. When two offers cross, the one of the larger user id
-stands; if it has not come 2 s later, it is made again. On another network the connection goes on with the same keys. A
-text that was changed, a half that is missing or something that does not open ends or renews only the connection to that
-person, and their tile says so:
+stands; if it has not come 2 s later, it is made again. On another network the connection goes on with the same keys;
+where the browser says that the connection's own encryption has ended there (5c), that side offers a new one, whoever
+offered before. A text that was changed, a half that is missing or something that does not open ends or renews only the
+connection to that person, and their tile says so:
 
 | What | Said on the tile |
 |---|---|
@@ -749,8 +750,8 @@ after 75 s without an answer and says so. With two it goes on, as a call between
 and has 5 s for the answer.
 
 **What it says about itself.** One line above the tiles, never over them: "Encrypted between the people in this call"
-while tracks go through the worker with a secret, with "Not checked" until this person checked. Once a number was
-different the line no longer says encrypted, for as long as this tab is in the call.
+while tracks go through the worker with a secret over a connection that has been up, with "Not checked" until this
+person checked. Once a number was different the line no longer says encrypted, for as long as this tab is in the call.
 
 **Check this call.** One number of eight digits for each person, on their tile. Each reads their own aloud, and the
 others press Same or Different on that person's tile. The call counts as checked for a person once they heard the number

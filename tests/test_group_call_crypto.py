@@ -659,22 +659,85 @@ out([first, over, again, stands(ada)]);""")
     assert got == [[not_heard, 1], connected, [2, True, not_heard], connected]
 
 
+@pytest.mark.parametrize("who, state", [("ada", "failed"), ("ada", "disconnected"), ("ben", "failed")])
+def test_a_connection_whose_own_encryption_ended_is_made_anew(who, state):
+    """Firefox does that after another network when Chromium called it. Ben offered it; Ada answered."""
+    got = run(f"""
+const [ada, ben, tom] = await join('ada', 'ben', 'tom');
+const [here, there] = {'[ada, ben]' if who == "ada" else '[ben, ada]'};
+const before = [here.to(there.who).link.secret, here.to('tom').link.secret, here.made, there.made];
+const {{ pc }} = here.to(there.who);
+pc.goes('disconnected');                    // only the way to the other side is gone
+await vault.quiet();
+const waits = here.made - before[2];
+pc.goes('{state}', 'failed');
+pc.goes('failed', 'failed');                // said twice
+const done = await until(() => vault.complete && here.made > before[2]);
+await vault.quiet();
+const after = [here.to(there.who).link.secret, here.to('tom').link.secret];
+out([waits, done, after[0] !== before[0], after[1] === before[1], here.made - before[2], there.made - before[3],
+     pc.signalingState, stands(here), ada.stopped]);""")
+    other = {"ben" if who == "ada" else "ada": "connected", "tom": "connected"}
+    assert got == [0, True, True, True, 1, 1, "closed", other, None]
+
+
+def test_encrypted_is_said_of_a_connection_that_has_been_up():
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const { pc } = ada.to('ben');
+const { mesh } = ada;
+const said = () => [mesh.each[0].flows, mesh.each[0].connected, ada.sign.sign.dataset.state];
+const up = said();
+pc.goes('disconnected');
+const gap = said();
+// The next one has both halves and both texts, and does not come up: a certificate changed on the way to ben.
+const real = pc.constructor.prototype.meets;
+pc.constructor.prototype.meets = () => {};
+mesh.tryAgain(ben.id);
+await vault.quiet();
+const held = [mesh.ones.values().next().value.peer.link.flows, ...said()];
+pc.constructor.prototype.meets = real;
+ada.to('ben').pc.meets();
+out([up, gap, held, said()]);""")
+    assert got == [[True, True, "encrypted"], [True, False, "encrypted"], [True, False, False, "making"],
+                   [True, True, "encrypted"]]
+
+
+def test_a_new_connection_of_theirs_takes_the_place_of_one_about_to_be_made():
+    got = run("""
+fast(5);
+const [ada, ben] = await join('ada', 'ben');
+const [one] = ada.mesh.ones.values();
+// Until one is to be made in up to four seconds.
+while (!one.timers.anew) {
+    if (one.peer) ada.mesh.seal.on.deaf(one.peer.link, 2);
+    await rest(2);
+}
+const { made } = ada;
+ben.mesh.tryAgain(ada.id);
+const done = await until(() => ada.made > made && vault.complete);
+await rest(1000);
+out([done, ada.made - made, vault.complete]);""")
+    assert got == [True, 1, True]
+
+
 def test_new_connections_to_one_person_are_four_seconds_apart():
     got = run("""
 fast(10);
 const [ada, ben] = await join('ada', 'ben');
-const deaf = () => ada.mesh.seal.on.deaf(ada.to('ben').link, 2);
-const began = performance.now();
-deaf();
-await until(() => ada.made === 2 && vault.complete);
-deaf();
-deaf();
-await until(() => ada.made === 3);
-const apart = performance.now() - began;
-await until(() => vault.complete);
-await rest(600);
-out([apart, ada.made, vault.complete]);""")
-    assert got[0] >= 3900 and got[1:] == [3, True]
+const at = [];
+const { page } = ada.mesh;
+const { make } = page;
+page.make = (...all) => { at.push(performance.now()); return make(...all); };
+// Nothing of ben's opens, and it is said again and again.
+while (at.length < 3) {
+    const peer = ada.to('ben');
+    if (peer) { ada.mesh.seal.on.deaf(peer.link, 2); ada.mesh.seal.on.deaf(peer.link, 2); }
+    await rest(5);
+}
+out([at[1] - at[0], at[2] - at[1], await until(() => vault.complete)]);""")
+    # A timer may be a moment early.
+    assert min(got[:2]) >= 3900 and got[2] is True
 
 
 def test_a_connection_that_never_opens_anything_is_given_up():

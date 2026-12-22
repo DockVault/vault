@@ -87,9 +87,14 @@ class Connection {
         for (const other of open) {
             const both = other !== this && other.names === this.fingerprint && this.names === other.fingerprint;
             if (!both || this.signalingState !== 'stable' || other.signalingState !== 'stable') continue;
-            [this, other].forEach((one) => { one.connectionState = 'connected'; if (one.up) one.up(); });
+            [this, other].forEach((one) => one.goes('connected'));
         }
     }
+    goes(state, transport = 'connected') {
+        Object.assign(this, { connectionState: state, transport: { state: transport } });
+        if (this.moves) this.moves();
+    }
+    getSenders() { return this.lines.map(() => ({ transport: this.transport || null })); }
     async addIceCandidate(c) { this.candidates.push(c.candidate); }
     close() {
         this.signalingState = this.connectionState = 'closed';
@@ -172,7 +177,11 @@ class Tab {
                 };
                 tab.log.push(pc.fingerprint);
                 if (tab.says) pc.says = tab.says;
-                pc.up = () => { peer.connected = true; tells(); };
+                pc.moves = () => {
+                    peer.connected = pc.connectionState === 'connected';
+                    if (tab.mesh) tab.mesh.moved(peer);
+                    tells();
+                };
                 peer.flush = () => {
                     tab.sends(peer, { type: 'candidates', candidates: [{ candidate: pc.fingerprint }] });
                 };

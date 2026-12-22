@@ -108,14 +108,13 @@
         /** What goes to the vault with this tab's start or join. ``id`` is the call's when it is known: a call only
          *  begun gets one with the vault's answer (begin). Null when it is over. */
         async speaks(id) {
-            this.tab = await this.seal.join(id || '00000000-0000-0000-0000-000000000000');
+            this.tab = await this.seal.join(id || null);
             return this.tab ? { media: { v: window.CallCrypto.VERSION }, key: this.tab.publicKey } : null;
         }
 
         /** This tab is in: the call as the vault answered it, and its list. Those on it get an offer. */
         async begin(info, list) {
-            // The id goes into everything made of this tab's keys, and nothing was made of them yet.
-            this.tab.call = String(info.id);
+            if (this.tab.call === null) this.tab.begins(String(info.id));
             this.list = new CallList.List({
                 me: { person: this.page.me, name: this.tab.name, key: this.tab.publicKey }, paths: ['mesh'],
                 read: () => this.page.readList(),
@@ -358,6 +357,21 @@
 
         of(peer) { return Array.from(this.ones.values()).find((one) => one.peer === peer) || null; }
 
+        /** The browser said how a connection is (group_calls.js tells it each time). True when a new one takes its
+         *  place: the connection's own encryption has ended, not only the way to the other side, and no new address
+         *  brings that back (Firefox called by Chromium, after another network). The other side may not know. */
+        moved(peer) {
+            const { pc } = peer;
+            const one = this.of(peer);
+            // Connected once: only then has the other side taken this side's text, with the certificate the keys
+            // belong to. It stays so over a gap of the same connection.
+            if (pc.connectionState === 'connected') peer.met = true;
+            const over = !!one && !!peer.met && ['disconnected', 'failed'].includes(pc.connectionState)
+                && pc.getSenders().some(({ transport }) => !!transport && transport.state === 'failed');
+            if (over) this.inTurn(one, () => (one.peer === peer ? this.beginAnew(one) : null));
+            return over;
+        }
+
         /** Again from the start, by this side: nothing they send opens, or their answer was for another connection. */
         beginAnew(one) {
             const now = performance.now();
@@ -455,6 +469,7 @@
             if (!peer) return;
             const { pc, link } = peer;
             peer.asked = false;
+            if (other) this.calms(one, 'anew');         // theirs is the new one
             await pc.setRemoteDescription({ type: 'offer', sdp: window.CallCrypto.taken(data.sdp) });
             if (!await link.carry()) { this.unfit(one, peer); return; }
             await this.page.open(peer, data.sdp);
@@ -637,11 +652,11 @@
         // ---- what the page shows
 
         /** Each of the others with what stands with them: { person, shown, name, peer, wrong, late, flows,
-         *  connected }. */
+         *  connected }. ``flows``: encrypted, over a connection that has been up. */
         get each() {
             return Array.from(this.ones.values(), (one) => {
                 const { person, shown, name } = one;
-                const flows = !!one.peer && one.peer.link.flows && !one.peer.link.over;
+                const flows = !!one.peer && !!one.peer.met && one.peer.link.flows && !one.peer.link.over;
                 return { person, shown, name, peer: one.peer || null, wrong: one.wrong || null, late: !!one.late, flows,
                     connected: flows && !!one.peer.connected };
             });

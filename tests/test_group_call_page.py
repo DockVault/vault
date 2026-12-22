@@ -136,6 +136,26 @@ out(ada.asked.filter(([path]) => path === 'signal').map(([, body]) => body.data.
     assert got == ["offer", "candidates"]
 
 
+def test_a_connection_whose_own_encryption_ended_is_made_anew_and_not_offered_again():
+    got = run("""
+await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+const offers = () => ada.asked.filter(([path, body]) => path === 'signal' && body.data.type === 'offer')
+    .map(([, body]) => [body.data.try || 0, body.data.gen]);
+const { pc } = ada.to('ben');
+pc.goes('failed');                              // the way is gone: new addresses for the same connection
+await until(() => offers().length === 2);
+await vault.quiet();
+pc.goes('connected');
+pc.goes('failed', 'failed');
+await until(() => ada.made.length === 2 && vault.complete);
+await vault.quiet();
+out([offers(), ada.made.length, pc.signalingState, vault.complete, id('group-call-sign').dataset.state]);""")
+    assert got == [[[0, 1], [1, 1], [0, 2]], 2, "closed", True, "encrypted"]
+
+
 def test_pictures_turned_off_during_the_call_come_off_through_the_encrypted_side():
     got = run("""
 const [ben] = await join('ben');
