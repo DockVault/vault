@@ -421,7 +421,7 @@ def _record_details(db, row, user, taken, *, client_ip) -> None:
     """The audit row of a full name or a phone number a provider's sign-in changed: which, never what it says."""
     if taken:
         _audit(db, "sso_details_taken", user=user, ip=client_ip,
-               details={"provider_id": str(row.id), "provider": row.name, "fields": list(taken)})
+               details={"provider_id": str(row.id), "fields": list(taken)})
 
 
 def _invitation_prefix(db, invitation_id) -> str:

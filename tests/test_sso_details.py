@@ -68,7 +68,7 @@ def test_a_sign_in_takes_what_the_providers_switches_say(monkeypatch, kept, poli
     assert location.startswith("/#sso="), location
     assert kept.get(str(alice.id), {}) == held
     rows = [details for action, status, details in h.audits if action == "sso_details_taken"]
-    assert rows == ([{"provider_id": str(p.id), "provider": p.name, "fields": list(held)}] if held else [])
+    assert rows == ([{"provider_id": str(p.id), "fields": list(held)}] if held else [])
     assert NUMBER not in repr(h.audits) and "Alice Example" not in repr(rows)
 
 
