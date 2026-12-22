@@ -235,7 +235,9 @@ it logs in to the registry, and refuses to publish unless:
   the checkout the gate runs in: `python .github/scripts/dependency_audit.py`, with `tests/requirements-test.lock`
   installed. It runs pip-audit and writes the lock file's hash and the time to `.dependency-audit.json`, which the gate
   reads. The release run makes its own in its first job, before any test starts. An advisory the audit reports is
-  fixed by moving the pin before anything is tagged: a tag that is pushed cannot be moved, and its run fails;
+  fixed by moving the pin before anything is tagged: a tag that is pushed cannot be moved, and its run fails. When
+  this gate is run again more than 24 hours later, it needs a new audit
+  ([When a release run fails](#when-a-release-run-fails));
 - no GitHub Release exists yet for the tag (see [When a release run fails](#when-a-release-run-fails)).
 
 A release on a line past its support date is published with a warning, not refused: a serious fix
@@ -253,6 +255,9 @@ Run the failed jobs again, and only those: `gh run rerun <run id> --failed`. The
 what they made for 30 days (the scanned image, its SBOMs, the signed list), so the re-run publishes the
 same image. Never move or delete the tag.
 
+- **The gate refused because the dependency audit is more than 24 hours old:** run all jobs again,
+  `gh run rerun <run id>` without `--failed`. The audit is a job that passed, so a re-run of the failed
+  jobs does not repeat it, and the gate would refuse each time. Nothing is published at that point.
 - **It failed before the image was copied to the registry:** nothing is published. Fix the cause when it
   is outside the repository (a registry or scanner that did not answer) and run it again; a cause in the
   tagged commit itself needs the next version.

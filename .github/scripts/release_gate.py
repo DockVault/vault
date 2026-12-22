@@ -415,7 +415,9 @@ def check_dependency_audit(repository: Path, record: Path, now: datetime.datetim
         raise ReleaseGateError(
             f"no dependency audit of this release's {audit.LOCK} from the last 24 hours: {problem}. Make one in "
             f"this checkout ({audit.COMMAND}, with tests/requirements-test.lock installed), then run the gate "
-            "again. If it reports an advisory, move the pin before anything is tagged")
+            "again. In a release run on GitHub, run all of its jobs again (gh run rerun <run id>), not only the "
+            "failed ones: the job that makes the audit passed, and would not be repeated. If the audit reports an "
+            "advisory, move the pin before anything is tagged")
 
 
 def _upgrade_matrix_module():

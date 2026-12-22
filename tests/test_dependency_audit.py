@@ -165,6 +165,7 @@ def test_the_gate_refuses_without_a_fresh_audit_and_says_how_to_make_one(tagged,
     assert status == 1 and output == "", "nothing is handed on that a later job could release"
     assert "::error::" in said and "there is no record of one" in said
     assert "python .github/scripts/dependency_audit.py" in said and "move the pin before anything is tagged" in said
+    assert "run all of its jobs again (gh run rerun <run id>), not only the failed ones" in said
     _record(record, now - datetime.timedelta(hours=25))
     assert tagged()[0] == 1 and "the last one was at" in capsys.readouterr().out
     _record(record, now, LOCK + b"idna==3.12\n")
@@ -207,6 +208,7 @@ def test_a_release_run_audits_first_and_only_its_later_gates_take_that_for_grant
     kept = next(s["with"] for s in jobs["audit"]["steps"] if "upload-artifact@" in s.get("uses", ""))
     fetched = next(s["with"] for s in jobs["validate"]["steps"] if "download-artifact@" in s.get("uses", ""))
     assert kept["name"] == fetched["name"] and kept["path"] == "${{ runner.temp }}/dependency-audit.json"
+    assert kept["overwrite"] is True, "all jobs run again make a new record, in the place of the old one"
     assert '--record "$RUNNER_TEMP/dependency-audit.json"' in runs["audit"]
     assert fetched["path"] == "${{ runner.temp }}/dependency-audit"
     assert '--dependency-audit "$RUNNER_TEMP/dependency-audit/dependency-audit.json"' in runs["validate"]
