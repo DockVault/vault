@@ -224,6 +224,32 @@ def test_disabling_sharing_org_wide_cuts_existing_access(admin, temp_user, temp_
         admin.delete_vault(v["id"])
 
 
+def _openings(user, vault):
+    return int(_psql_out(f"SELECT count(*) FROM audit_logs WHERE action='share_opened' "
+                         f"AND user_id='{user['id']}' AND details->>'vault_id'='{vault['id']}'") or "0")
+
+
+def test_the_open_pages_question_is_not_another_opening(admin, temp_user, temp_user_client):
+    """The page asks again every 20 seconds whether the access still stands (X-Access-Check). Only the opening itself
+    leaves a row; a client that sends the header from the start leaves one as well."""
+    _enable_sharing(admin, True)
+    v, never_opened = admin.create_vault(name=unique("azck")), admin.create_vault(name=unique("azcn"))
+    try:
+        for vault in (v, never_opened):
+            _claim(temp_user_client, _make_share(admin, vault, _tag(admin), temp_user["id"]))
+        assert temp_user_client.get(f"/vaults/{v['id']}").status_code == 200
+        for _ in range(3):
+            for vault in (v, never_opened):
+                r = temp_user_client.get(f"/vaults/{vault['id']}", headers={"X-Access-Check": "1"})
+                assert r.status_code == 200, r.text
+        assert (_openings(temp_user, v), _openings(temp_user, never_opened)) == (1, 1)
+        assert temp_user_client.get(f"/vaults/{v['id']}").status_code == 200
+        assert _openings(temp_user, v) == 2
+    finally:
+        admin.delete_vault(v["id"])
+        admin.delete_vault(never_opened["id"])
+
+
 def test_share_open_is_audited(admin, temp_user, temp_user_client):
     """Opening a vault via a share claim writes a 'share_opened' audit row for the claimant."""
     _enable_sharing(admin, True)

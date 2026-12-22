@@ -1,0 +1,45 @@
+"""When the Activity log says that a shared vault was opened.
+
+Someone who reaches a vault only through a share leaves the row "Shared vault opened" (share_opened) each time they
+open it. The web app then asks the same route again every 20 seconds, with the header X-Access-Check, to notice that
+the access was taken away. Nobody opened anything then, and a row for each question buried the ones that say something.
+
+The header alone decides nothing, because anyone can send it: a question writes no row only where this sign-in's
+opening of this vault is on record already. So a script that sends the header from its first request on leaves its row
+too. The record is kept for a day and a question does not make it last longer: a vault left open for a week leaves a
+row a day. While the cache cannot be asked every question writes its row, as an opening does: too many rows for a
+while, never one too few.
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+from app.core import redis_guard
+
+KEY = "share:opened:"
+ON_RECORD_SECONDS = 24 * 3600
+
+
+def _redis():
+    from app.core.database import redis_client
+    return redis_client
+
+
+def _key(session_hash: str, vault_id) -> str:
+    return f"{KEY}{session_hash}:{vault_id}"
+
+
+def to_record(session_hash: Optional[str], vault_id, *, asking_again: bool) -> bool:
+    """Whether this read of a shared vault's details is written to the Activity log. ``asking_again``: the request says
+    that it only checks whether the access still stands (X-Access-Check)."""
+    if not asking_again or not session_hash:
+        return True
+    return not redis_guard.best_effort("share_openings.to_record",
+                                       lambda: _redis().exists(_key(session_hash, vault_id)), default=0)
+
+
+def on_record(session_hash: Optional[str], vault_id) -> None:
+    """The row of this sign-in's opening of the vault is written: the questions that follow leave none for a day."""
+    if session_hash:
+        redis_guard.best_effort("share_openings.on_record",
+                                lambda: _redis().set(_key(session_hash, vault_id), "1", ex=ON_RECORD_SECONDS))
