@@ -502,9 +502,14 @@ def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depen
     if moved:
         told = [current_user.id]
         if cs.value(cs.RECEIPTS):
-            conv, _member = chat.membership(db, conversation_id, current_user.id)
-            told += chat_presence.activity_told(db, current_user, _members(db, conversation_id),
-                                                in_room=conv.room_id is not None)
+            # Taken out of it since the read was written, or its room closed: nobody is told of someone who is no
+            # longer there, and the read that is stored is answered as any other.
+            try:
+                conv, _member = chat.membership(db, conversation_id, current_user.id)
+                told += chat_presence.activity_told(db, current_user, _members(db, conversation_id),
+                                                    in_room=conv.room_id is not None)
+            except chat.ChatError:
+                pass
         chat.nudge(told, conversation_id, "read", seq=seq, actor=current_user.id, db=db)
     return {"last_read_seq": seq}
 

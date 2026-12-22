@@ -3,6 +3,7 @@
 
   * typing and read marks go only between people who may message each other now, and never from someone who hides when
     they are online; a person always has their own read mark; in a secure room's channel only the hiding counts;
+    a read stored as its reader is taken out is answered, and told to nobody else;
   * with group chats turned off nobody is added to a group there is, and its people still write in it;
   * under the personal profile the chat's reach stays at the directory's rules whatever is saved, and an
     administrator's power does not pass it;
@@ -125,6 +126,29 @@ def test_someone_who_hides_when_they_are_online_shows_neither_typing_nor_read_ma
     _set(w, w.bob, chat_show_online=None)
     assert _typing(w, w.bob, direct) == ["ada"]
     assert _marks(w, w.ada, direct) == ["ada", "bob"]
+
+
+def test_a_read_stored_as_one_is_taken_out_is_answered_and_told_to_nobody_else(told, monkeypatch):
+    """Taken out, or their room closed, between the write of how far they had read and the look at whom to tell: the
+    read is stored and answered, and the others hear nothing of someone who is no longer there. It was a server
+    error, which someone from outside met when a room closed under a message they had just read. Mutation: the refusal
+    let through: caught."""
+    w = told
+    cid, _ = _direct(w, w.ada, w.bob)
+    _say(w, w.ada, cid, "hello")
+    real = chat.read_up_to
+
+    def then_out(db, me, conversation_id, seq):
+        found = real(db, me, conversation_id, seq)
+        assert found[1], "the read is written first"
+        db.query(m.ChatMember).filter(m.ChatMember.user_id == w.bob).delete()
+        db.commit()
+        return found
+    monkeypatch.setattr(chat, "read_up_to", then_out)
+    del w.nudges[:]
+    with _db(w) as db:
+        assert routes.mark_read(cid, {"seq": 1}, current_user=_me(db, w.bob), db=db) == {"last_read_seq": 1}
+    assert w.nudges == [("read", ["bob"])]
 
 
 @pytest.mark.parametrize("choice", [{"reachable_by": "contacts"}, {"findable_by": "nobody"}])
