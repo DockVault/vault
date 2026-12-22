@@ -113,6 +113,9 @@ def test_every_check_resolves_to_a_concrete_url_and_expectation(addr):
             # Through a set-up whose Host the check admits, or under the public address itself.
             assert check.via in ("direct", "local-tls", "nginx-tls", "nginx")
             assert check.host in (None, pm.PUBLIC_ADDRESS.split("://")[1])
+        elif check.probe == "terminal":
+            assert expect in (pm.TERMINAL_STORED, pm.TERMINAL_EARLY, pm.TERMINAL_PROXY_413) and check.size > 0
+            assert (check.typed is not None) == (expect == pm.TERMINAL_EARLY)
         else:
             assert check.probe == "budget" and check.expect == "baseline"
         assert check.host is None or check.probe == "cookie"
@@ -323,7 +326,7 @@ def test_the_backing_images_are_the_ones_the_deployment_pins():
 
 
 def test_the_proxy_images_are_pinned_by_digest():
-    for ref in (pm.NGINX_IMAGE, pm.HAPROXY_IMAGE):
+    for ref in (pm.NGINX_IMAGE, pm.HAPROXY_IMAGE, pm.CURL_IMAGE):
         name, digest = ref.split("@sha256:")
         assert ":" in name and len(digest) == 64 and int(digest, 16) >= 0
 
@@ -340,9 +343,14 @@ def test_subnet_candidates_are_distinct_private_slash_24s():
 
 def test_each_proxy_forwards_the_header_the_way_its_set_up_says(addr):
     cfg = pm.proxy_configs(addr)
-    assert cfg["nginx"].count("$proxy_add_x_forwarded_for") == 2
+    assert cfg["nginx"].count("$proxy_add_x_forwarded_for") == cfg["nginx"].count("server {") == 4
     assert "listen 443 ssl" in cfg["nginx"] and "ssl_certificate /etc/nginx/cert.pem" in cfg["nginx"]
-    assert cfg["nginx"].count(f"proxy_pass http://{addr['api']}:8000;") == 2
+    assert cfg["nginx"].count(f"proxy_pass http://{addr['api']}:8000;") == 4
+    # Only the third holds the guide's two lines, and only the fourth asks for a password of the proxy's own.
+    as_it_comes, with_tls, guide, own = cfg["nginx"].split("server {")[1:]
+    assert "listen 8090;" in guide and "listen 8091;" in own
+    for part, lines in ((pm.GUIDE_LINES, guide), (pm.OWN_PASSWORD, own)):
+        assert part in lines and cfg["nginx"].count(part) == 1 and "".join(cfg.values()).count(part) == 1
     assert f"proxy_pass http://{addr['nginx']}:80;" in cfg["edge"]
     local = cfg["local"].split("server {")[1:]
     assert "listen 8081;" in local[0] and "X-Forwarded-For $http_x_forwarded_for;" in local[0]
@@ -613,7 +621,8 @@ def test_an_unusable_key_proof_outcome_is_a_harness_error(out, message):
 # --- the run itself, with the probes stubbed --------------------------------------------------------------
 
 PROBE_METHODS = {"address": "probe_address", "link": "probe_link", "budget": "probe_budget",
-                 "log": "probe_log", "key-proof": "probe_key_proof", "cookie": "probe_cookie"}
+                 "log": "probe_log", "key-proof": "probe_key_proof", "cookie": "probe_cookie",
+                 "terminal": "probe_terminal"}
 
 
 def _stubbed_matrix(addr, ipv6_published):
@@ -734,3 +743,55 @@ def test_the_probe_signs_in_as_the_page_and_the_client_hands_back_the_cookies():
     assert '"cookies": resp.headers.get_all("Set-Cookie") or []' in pm.CLIENT_SCRIPT
     run = inspect.getsource(pm.Matrix.run_checks)
     assert 'check.probe == "cookie"' in run and "self.probe_cookie(check)" in run
+
+
+# --------------------------------------------------------------------------- an upload link and curl behind a proxy
+
+def test_the_terminal_checks_cover_what_the_guide_says_of_each_proxy():
+    table = {(c.via, c.size, c.typed is not None): c.expect for c in pm.CHECKS if c.probe == "terminal"}
+    assert table == {
+        ("nginx", 300_000, False): pm.TERMINAL_STORED,
+        ("nginx", 2 * pm.MB, False): pm.TERMINAL_PROXY_413,
+        ("nginx-guide", 200 * pm.MB, False): pm.TERMINAL_STORED,
+        ("nginx-guide", 200 * pm.MB, True): pm.TERMINAL_EARLY,
+        ("haproxy", 200 * pm.MB, False): pm.TERMINAL_STORED,
+        ("nginx-login", 300_000, False): pm.TERMINAL_STORED,
+    }
+    guide = (_ROOT / "docs" / "guides" / "links-from-a-terminal.md").read_text(encoding="utf-8")
+    for line in pm.GUIDE_LINES.split("\n"):
+        assert line.strip() in guide, "the matrix runs what the guide tells an operator to add"
+
+
+def test_curl_runs_the_guides_command_and_reports_what_it_was_told():
+    assert "-F file=@/tmp/file.bin" in pm.CURL_SCRIPT and '-u "$3"' in pm.CURL_SCRIPT
+    assert "-w '%{http_code} %{size_upload}'" in pm.CURL_SCRIPT
+
+
+_RECEIPT = "Received, 200.0 MB. Reference 3f2a91c4.\n"
+_NGINX_413 = "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<hr><center>nginx</center>\r\n"
+
+
+@pytest.mark.parametrize("out, stored, outcome", [
+    (_RECEIPT + "200 500200", [500_000], "TERMINAL_STORED"),
+    (_RECEIPT + "200 500200", [499_999], None),                 # a receipt for a file that is not whole
+    (_RECEIPT + "200 500200", [], None),
+    ("Wrong password.\n401 0", [], "TERMINAL_EARLY"),
+    ("Wrong password.\n401 49999", [], "TERMINAL_EARLY"),
+    ("Wrong password.\n401 50000", [], None),                   # told, but only after a good part was sent
+    ("Wrong password.\n401 49999", [500_000], None),
+    ("This link needs a password.\n401 0", [], None),
+    (_NGINX_413 + "413 0", [], "TERMINAL_PROXY_413"),
+    ("Too large for one command (1 GB).\n413 0", [], None),      # the vault's own refusal, not the proxy's
+    ("Empty reply\n000 0", [], None),
+])
+def test_what_curl_was_told_is_read_as_such(out, stored, outcome):
+    got = pm.terminal_outcome(out, stored, 500_000)
+    if outcome is None:
+        assert got.startswith("(status ") and got not in (pm.TERMINAL_STORED, pm.TERMINAL_EARLY, pm.TERMINAL_PROXY_413)
+    else:
+        assert got == getattr(pm, outcome)
+
+
+def test_a_curl_that_reported_nothing_is_a_harness_error():
+    with pytest.raises(pm.HarnessError, match="did not report"):
+        pm.terminal_outcome("curl: not found", [], 5)

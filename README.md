@@ -1421,6 +1421,18 @@ them, but a README-only reader can miss them (the off-host key backup is always 
   the same proxy settings as your other locations), or in Caddy `@alive path_regexp ^/chat/group-calls/[^/]+/alive$`
   with `log_skip @alive`, and `@compress not path_regexp ^/chat/group-calls/[^/]+/alive$` with
   `encode @compress gzip` in place of a bare `encode`.
+- **Let one command send a whole file to an upload link**, if people will use curl. The link's page sends a file in
+  small pieces, and a command sends it in one request, of up to 1 GB:
+
+  | In front of the vault | What it does | What to set |
+  |---|---|---|
+  | nothing (`dockvault.py setup`), HAProxy | no limit of its own | nothing |
+  | nginx | refuses more than 1 MB, and keeps the whole file on its own disk first | for `/u/`: `client_max_body_size 1100m;` and `proxy_request_buffering off;` |
+  | Traefik | ends a request after 60 seconds | a longer `respondingTimeouts.readTimeout` |
+  | Cloudflare | refuses more than 100 MB (Free and Pro) or 200 MB (Business) | nothing: larger files go through the page |
+
+  The [guide to links from a terminal](docs/guides/links-from-a-terminal.md) has the commands and what each answer
+  means.
 - **Use fresh `ENCRYPTION_KEY` / `JWT_SECRET_KEY` per deployment.** You can rotate `JWT_SECRET_KEY` (it just
   forces re-login) and passwords on a schedule, but **NEVER rotate `ENCRYPTION_KEY` on a vault that already
   holds data** — it makes every stored file permanently undecryptable.

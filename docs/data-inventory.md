@@ -1293,3 +1293,12 @@ What is new in chats and rooms:
   name.
 - The browser keeps whether the sound for something new is off, and when it last played (see
   [The browser](#the-browser)). The numbers of unread messages are counted when the page asks, and stored nowhere.
+
+Links from a terminal:
+
+- `audit_logs` (see [The audit log](#the-audit-log)): a file link or an upload link used with curl or wget writes the
+  rows its page writes, and each also holds `via: terminal` in its details. The password a person types reaches the
+  vault in an `Authorization` header, which is neither stored nor logged. Nothing else is recorded that the page does
+  not record: a file's name is in no row's details and in no access log line.
+- A file sent this way is staged and stored as one sent by the page is. One sent without a name, as piped text is, is
+  named after the time it came.

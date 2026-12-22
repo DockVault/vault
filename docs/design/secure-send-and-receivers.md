@@ -312,6 +312,31 @@ address and which the browser opens itself, is sent back to the link's page on a
 (`/p/{token}?refused=404`, `429` or `503`), which says why: the vault serves no HTML document but its listed
 pages. A request with the grant in a header, or one made ahead of the person, gets the refusal itself.
 
+**The same link from a terminal** (`app/core/link_terminal.py`). `POST /p/{token}` with the body `get`, or a file's id
+for a folder link, downloads with one command of curl or wget. It is the redeem and the download in one request,
+through the functions the two routes above use (`_publiclink_open`, `_publiclink_spend`,
+`_serve_public_link_download`), so every check, limit, count, refund and audit row is the page's; the rows add
+`via: terminal`. What is a terminal's alone:
+
+- `GET` and `HEAD` of the address stay the page, which spends nothing, so a preview or a scanner costs no use.
+- A request that carries `Origin` or `Sec-Fetch-Site` is refused with 403 before anything is looked at. Both come only
+  from browsers, which have the page. Without this, any web page could use its visitors to guess a link's password, each
+  from an address of its own, and a browser would open a password window for the vault.
+- The PIN or password comes as HTTP Basic, for the fixed user name `link`, so curl and wget ask for it and it is in
+  neither the command nor the list of running programs. Another user name is another password (a proxy's): it is not
+  checked, and so does not count as a wrong try. Neither do bytes that are not UTF-8.
+- A folder link's file is looked up before the use is spent, so a wrong id costs nothing.
+- The answer names the file `download`. The printed command names it itself (`-o`), from the Latin letters, digits,
+  dots, underscores and dashes of its name and with `download-` in front. Whoever made a link could otherwise choose a
+  name such as `.curlrc` on somebody's disk, or put a command of the shell into the name.
+- Every refusal is one line of plain text that holds no name anybody chose.
+- The link's page prints the commands (`static/js/link-terminal.js`) only when it came over an encrypted connection or
+  from this computer. It prints the download for Linux only: Windows and macOS warn about a file a browser marked as
+  coming from the internet, and curl leaves no such mark.
+
+The switch is `link_terminal_enabled` (Settings, Links; on by default). Off, both addresses answer as for an unknown
+link.
+
 ### 2.4 Revoke, kill switch, oversight
 
 Owner: `POST /public-links/{id}/revoke`, `DELETE /public-links/{id}`. Admin: `GET /admin/public-links`
@@ -479,6 +504,27 @@ note-link page, its `HEAD` answer among them). Then:
    (`_notify_users([owner], "receiver_upload", …)` with **no filename in the body**, for the sealed-name
    reason `create_share` records) and the optional email action `receiver_upload_received`
    (`OPTIONAL`, off by default, in `ACTION_CATALOG`).
+
+**The same link from a terminal.** `POST /u/{token}` with a form of one part named `file` sends one file, or piped
+text, with one command of curl. It is the four steps above in one request, through the same functions
+(`_receiver_admit`, `_receiver_open_session`, `_receiver_store_piece`, `_receiver_finish`), with the guards of §2.3
+(browsers refused, HTTP Basic for the user `link`, one line of plain text). What differs is how the file arrives:
+
+- The link is asked before the form is read, so a wrong password is answered long before a large file is sent. curl
+  holds back a file of more than 1 MB until the server asks for it (`Expect: 100-continue`). A refusal asks for the
+  first of it and then answers (`take_the_first`), because Traefik loses most answers of a server that refuses without
+  having asked, and curl then says "Empty reply from server". curl stops sending when it reads the refusal.
+- The form is read as it arrives (`FormFile`) and staged in the page's pieces of 8 MB. The framework's own form reader
+  would write all of it to `/tmp` first, which is memory in the container. The file's size is known before its first
+  byte is stored, from the form's length less its first and last lines, so the space set aside is the file's. The parser
+  finds where the file really ends: a second part, or an end other than the one counted on, is refused.
+- No database connection is held while the sender sends, and every check runs again after each piece.
+- An upload that ends early, for whatever reason, gives its reservation back once and removes its session and its pieces.
+  What cannot be removed at that moment is left to the expiry sweep, as for a page that was closed.
+- One command sends at most 1 GB. The vault encrypts the whole file again at the end and says nothing meanwhile, and a
+  proxy may end a request that is silent for too long (nginx: 60 seconds).
+- Piped text has no name. It gets `text-<date>-<time>.txt`, in UTC, and the receipt says so. The receipt never holds a
+  name the sender chose.
 
 **There is no read path for the anonymous caller.** No listing, no download, no "your upload is here"
 URL, no name-collision answer. A receiver is write-only from the outside; the only way to see what

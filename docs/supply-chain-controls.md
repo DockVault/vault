@@ -143,9 +143,12 @@ follows no request (relative with no public address, on `ALLOWED_HOSTS`'s addres
 address. It also signs in as the web app's page does and reads the session cookie of the answer: Secure
 with the `__Host-` prefix behind a TLS proxy the vault trusts or under an address `ALLOWED_HOSTS` gives
 with `https://`, plain behind a proxy nobody named, and HttpOnly, `SameSite=Strict` and host-only in
-every case, with no token in the answer's body. With the API also published on the Docker host's
-loopback, it checks the connections Docker
-relays through the network's gateway (a client on the host, over IPv4 and IPv6, and an nginx on the
+every case, with no token in the answer's body. It sends a file to an upload link with the real curl
+through nginx as it comes, nginx with the two lines of the [guide to links from a
+terminal](guides/links-from-a-terminal.md), HAProxy, and an nginx with a password of its own, and
+compares what curl was told and what the vault stored with what the guide says. With the API also
+published on the Docker host's loopback, it checks the connections Docker relays through the
+network's gateway (a client on the host, over IPv4 and IPv6, and an nginx on the
 host): a range that contains the gateway does not trust it, the token `gateway` does, and the web
 process says at start what to change. An IPv6 check is reported as skipped where the Docker host
 relays no IPv6 loopback. Run it locally with `python3 .github/scripts/proxy_matrix.py --image <image>`; it removes

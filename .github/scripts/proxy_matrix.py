@@ -17,7 +17,11 @@ check creates a zero-knowledge vault and rotates its key through one proxy, both
 key proof: the proof is a MAC over the exact request body and travels in the X-ZK-Key-Proof header,
 so it verifies only when the proxy passes both on unchanged. Each cookie check signs in as the web
 app's page does through one set-up and reads the session cookie of the answer: its name, whether it is
-Secure with the __Host- prefix, HttpOnly and SameSite, and that the body holds no token. The API is
+Secure with the __Host- prefix, HttpOnly and SameSite, and that the body holds no token. Each terminal check sends
+one file to an upload link with the real curl through one proxy, as docs/guides/links-from-a-terminal.md prints the
+command, and reads what curl was told: nginx as it comes takes a small file and refuses one over 1 MB itself, with
+the guide's two lines it takes a large one and passes a wrong password's answer back long before the file is sent,
+HAProxy takes a large one as it comes, and a proxy with a password of its own never uses up a link's tries. The API is
 restarted once per trust
 setting (nothing trusted, 127.0.0.1, the three proxies, trust all, the whole network, the gateway by
 name, and 127.0.0.1 with a public address set).
@@ -80,6 +84,8 @@ NGINX_IMAGE = ("nginx:1.31-alpine@sha256:"
                "df221db836e1754089190208cee7eeda94f233197056426eda74a43ab1abeac2")
 HAPROXY_IMAGE = ("haproxy:3.4-alpine@sha256:"
                  "7ffdd3845020aa4c97ffaa56c8cab3ad473ecae0b8ea5e55d2378d663755e092")
+CURL_IMAGE = ("curlimages/curl:8.24.0@sha256:"
+              "7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c")
 
 FORGED = "9.9.9.9"
 JUNK = "not-an-address-junk"
@@ -104,12 +110,20 @@ COOKIE_ACTION = "the page signs in: the session cookie"
 COOKIE_SECURE = "__Host-dv_session; Secure; HttpOnly; SameSite=strict"
 COOKIE_PLAIN = "dv_session; HttpOnly; SameSite=strict"
 
+# The terminal checks: what one command of curl was told (terminal_outcome). What the vault stored is compared with
+# what was sent, so TERMINAL_STORED is said of a whole file only.
+MB = 1024 * 1024
+TERMINAL_STORED = "received whole"
+TERMINAL_EARLY = "wrong password, told long before the file was sent"
+TERMINAL_PROXY_413 = "413, the proxy's own"
+SITE_USER, SITE_PASSWORD = "site", "the-proxys-own-password"
+
 # Host numbers inside the test network. The API keeps .2 across restarts, so the proxies in front
 # of it never need reconfiguring.
 HOSTS = {
     "api": 2, "db": 10, "redis": 11,
     "nginx": 20, "edge": 21, "haproxy": 22,
-    "client": 101, "attacker": 102, "operator": 103,
+    "client": 101, "attacker": 102, "operator": 103, "curl": 104,
 }
 
 # How each set-up is reached. "local-*" is the nginx inside the API's network namespace, which
@@ -121,6 +135,8 @@ VIA = {
     "local-tls": "https://{api}:8443",
     "nginx": "http://{nginx}",
     "nginx-tls": "https://{nginx}",
+    "nginx-guide": "http://{nginx}:8090",
+    "nginx-login": "http://{nginx}:8091",
     "edge": "http://{edge}",
     "haproxy": "http://{haproxy}",
     # Relayed by Docker through the network's gateway: a client on the Docker host reaching the port
@@ -173,17 +189,20 @@ class Check:
     config: str
     setup: str
     action: str
-    probe: str                        # "address" | "link" | "budget" | "log" | "key-proof" | "cookie"
+    probe: str                        # "address" | "link" | "budget" | "log" | "key-proof" | "cookie" | "terminal"
     via: str                          # a key of VIA
     expect: str                       # a role ("client", "loopback", "forged", "edge", "gateway"), what a
                                       # link is built on (RELATIVE or an origin), "baseline" for the
                                       # budget check, "warned" for a log check, KEY_PROOF_PASSED, or what
-                                      # the session cookie looks like (COOKIE_SECURE, COOKIE_PLAIN)
+                                      # the session cookie looks like (COOKIE_SECURE, COOKIE_PLAIN), or
+                                      # what one command of curl was told (TERMINAL_*)
     xff: Optional[str] = None         # X-Forwarded-For the client sends
     xfp: Optional[str] = None         # X-Forwarded-Proto the client sends
     host: Optional[str] = None        # the Host header the client sends, when not the set-up's own address
     note: str = ""
     ipv6: bool = False                # needs the Docker host to relay IPv6 loopback; skipped where not
+    size: int = 0                     # the bytes of the file a terminal check sends
+    typed: Optional[str] = None       # what curl is given for the link's password, when not the right one
 
 
 CHECKS = (
@@ -230,6 +249,21 @@ CHECKS = (
           "key-proof", "edge", KEY_PROOF_PASSED),
     Check("proxies", "HAProxy 'option forwardfor' (its own header line), listed", KEY_PROOF_ACTION,
           "key-proof", "haproxy", KEY_PROOF_PASSED),
+    Check("proxies", "nginx as it comes, listed", "curl sends a small file to an upload link",
+          "terminal", "nginx", TERMINAL_STORED, size=300_000),
+    Check("proxies", "nginx as it comes, listed", "curl sends 2 MB to an upload link",
+          "terminal", "nginx", TERMINAL_PROXY_413, size=2 * MB,
+          note="documented: nginx takes 1 MB until the guide's two lines are added"),
+    Check("proxies", "nginx with the guide's two lines, listed", "curl sends 200 MB to an upload link",
+          "terminal", "nginx-guide", TERMINAL_STORED, size=200 * MB),
+    Check("proxies", "nginx with the guide's two lines, listed", "curl sends 200 MB with a wrong password",
+          "terminal", "nginx-guide", TERMINAL_EARLY, size=200 * MB, typed="not-the-links-password"),
+    Check("proxies", "HAProxy 'option forwardfor' (its own header line), listed",
+          "curl sends 200 MB to an upload link", "terminal", "haproxy", TERMINAL_STORED, size=200 * MB),
+    Check("proxies", "nginx with a password of its own, listed",
+          "seven commands with the proxy's password, then one with the link's past the proxy",
+          "terminal", "nginx-login", TERMINAL_STORED, size=300_000,
+          note="the user name says whose password it is, so the proxy's is never a try at the link's"),
     Check("all", "nginx that appends, trust all", "client sends a forged X-Forwarded-For",
           "address", "nginx", "client", xff=FORGED),
     Check("all", "two nginx in a chain, trust all", "real client",
@@ -483,6 +517,23 @@ def cookie_shape(result: dict) -> str:
     return f"{name}; {'Secure; ' if 'secure' in attributes else ''}HttpOnly; SameSite=strict"
 
 
+def terminal_outcome(stdout: str, stored: list[int], size: int) -> str:
+    """What one command of curl was told, in words. ``stdout`` is the answer's body and, as its last line, the status
+    and the bytes curl had sent (CURL_REPORT); ``stored`` are the sizes of the files the link's vault holds."""
+    body, _, last = stdout.rpartition("\n")
+    if not re.fullmatch(r"[0-9]{3} [0-9]+", last):
+        raise HarnessError(f"curl did not report how it went: {stdout[-300:]!r}")
+    status, sent = (int(part) for part in last.split())
+    if status == 200 and body.startswith("Received, ") and stored == [size] and sent > size:
+        return TERMINAL_STORED
+    # nginx tells curl to go on before the vault has answered, so a little of the file is on its way by then.
+    if (status, body, stored) == (401, "Wrong password.", []) and sent < size // 10:
+        return TERMINAL_EARLY
+    if status == 413 and "<center>nginx" in body and stored == []:
+        return TERMINAL_PROXY_413
+    return f"(status {status}: {' '.join(body.split())[:120]}; {sent} bytes sent, stored {stored})"
+
+
 def key_proof_outcome(stdout: str) -> str:
     """What the key-proof probe reports on its last line: KEY_PROOF_PASSED, or the step that failed."""
     lines = [line for line in (stdout or "").splitlines() if line.strip()]
@@ -540,15 +591,20 @@ def subnet_candidates(rng: random.Random, count: int = 24) -> list[str]:
 APPEND = "$proxy_add_x_forwarded_for"
 PASS_THROUGH = "$http_x_forwarded_for"
 
+# The two lines docs/guides/links-from-a-terminal.md gives for nginx, and a password of the proxy's own (its file is
+# written as {PLAIN}, which nginx reads as it stands).
+GUIDE_LINES = "        client_max_body_size 1100m;\n        proxy_request_buffering off;\n"
+OWN_PASSWORD = "        auth_basic site;\n        auth_basic_user_file /etc/nginx/site-users;\n"
 
-def nginx_server(listen, upstream: str, xff: str, ssl: bool = False) -> str:
+
+def nginx_server(listen, upstream: str, xff: str, ssl: bool = False, more: str = "") -> str:
     tls = ("    ssl_certificate /etc/nginx/cert.pem;\n"
            "    ssl_certificate_key /etc/nginx/key.pem;\n") if ssl else ""
     return (f"server {{\n    listen {listen}{' ssl' if ssl else ''};\n{tls}"
             f"    location / {{\n        proxy_pass http://{upstream};\n"
             "        proxy_set_header Host $host;\n"
             f"        proxy_set_header X-Forwarded-For {xff};\n"
-            "        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}\n")
+            f"        proxy_set_header X-Forwarded-Proto $scheme;\n{more}    }}\n}}\n")
 
 
 def proxy_configs(addr: dict[str, str]) -> dict[str, str]:
@@ -558,7 +614,9 @@ def proxy_configs(addr: dict[str, str]) -> dict[str, str]:
     return {
         "hostproxy": nginx_server(f"{addr['gateway']}:{addr['hostproxy']}", f"127.0.0.1:{addr['published']}",
                                   APPEND),
-        "nginx": nginx_server(80, api, APPEND) + nginx_server(443, api, APPEND, ssl=True),
+        "nginx": (nginx_server(80, api, APPEND) + nginx_server(443, api, APPEND, ssl=True)
+                  + nginx_server(8090, api, APPEND, more=GUIDE_LINES)
+                  + nginx_server(8091, api, APPEND, more=OWN_PASSWORD)),
         "edge": nginx_server(80, f"{addr['nginx']}:80", APPEND),
         # 8081 hands the client's own header on untouched (a proxy that does not set it), 8082
         # appends, 8443 appends over TLS.
@@ -793,6 +851,14 @@ def key_proof_script(root: Path) -> str:
     return f"MODULES = {json.dumps(modules)}\n" + KEY_PROOF_LOADER + KEY_PROOF_PROBE
 
 
+# What the terminal checks run in curl's own image: a file of $1 bytes, sent as the guide prints it, to $2, for the
+# user and password in $3.
+CURL_REPORT = "%{http_code} %{size_upload}"
+CURL_SCRIPT = f"""head -c "$1" /dev/zero > /tmp/file.bin
+curl -sS -m 300 -u "$3" -F file=@/tmp/file.bin -w '{CURL_REPORT}' "$2"
+rm -f /tmp/file.bin"""
+
+
 # --- Docker -------------------------------------------------------------------------------------
 
 class Docker:
@@ -918,6 +984,8 @@ class Matrix:
         idle = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "python"]
         for role in ("client", "attacker", "operator"):
             self.run_container(role, self.image, idle, ["-c", "import time\nwhile True: time.sleep(3600)"])
+        self.run_container("curl", CURL_IMAGE, ["--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                                                "--entrypoint", "sh"], ["-c", "while :; do sleep 3600; done"])
         self.docker("run", "-d", "--name", self.name("host"), *self.labels, "--network", "host", *idle,
                     self.image, "-c", "import time\nwhile True: time.sleep(3600)", timeout=300)
 
@@ -935,7 +1003,8 @@ class Matrix:
                 "haproxy.cfg": (configs["haproxy"].encode(), 0o644)}
         else:
             image, dest = NGINX_IMAGE, "/etc/nginx"
-            files = {"conf.d/default.conf": (configs[role].encode(), 0o644), **tls}
+            files = {"conf.d/default.conf": (configs[role].encode(), 0o644), **tls,
+                     "site-users": (f"{SITE_USER}:{{PLAIN}}{SITE_PASSWORD}\n".encode(), 0o644)}
         if network is not None:
             net = ["--network", network]
         else:
@@ -1160,6 +1229,46 @@ class Matrix:
             raise HarnessError(f"the key-proof probe did not run: {(r.stderr or '').strip()[-600:]}")
         return key_proof_outcome(r.stdout)
 
+    def curl_sends(self, url: str, size: int, user_and_password: str) -> str:
+        r = self.docker("exec", self.name("curl"), "sh", "-c", CURL_SCRIPT, "sh", str(size), url, user_and_password,
+                        timeout=330)
+        return r.stdout
+
+    def probe_terminal(self, check: Check) -> str:
+        """Send one file with the real curl, through the check's set-up, to an upload link with a password made for the
+        check alone, and return what curl was told (terminal_outcome). Behind a proxy with a password of its own, the
+        proxy's is sent more often than a link lets anyone try, and then the link's, past the proxy."""
+        self.reset_throttles()
+        direct = f"http://{self.addr['api']}:8000"
+        auth = {"Authorization": f"Bearer {self.admin_token()}"}
+        password = "Link-" + secrets.token_hex(8)
+
+        def ask(path: str, body: Optional[dict] = None) -> dict:
+            [res] = self.requests("operator", [{"url": direct + path, "headers": auth, "body": body}])
+            if res["status"] not in (200, 201):
+                raise HarnessError(f"{path}: {res['status']} {res['body'][:200]}")
+            return json.loads(res["body"])
+
+        [on] = self.requests("operator", [{"url": f"{direct}/settings", "method": "PUT", "headers": auth,
+                                           "body": {"public_receivers_enabled": True, "public_receiver_user_cap": 50}}])
+        if on["status"] != 200:
+            raise HarnessError(f"could not turn upload links on: {on['status']} {on['body'][:200]}")
+        tag = ask("/receiver-tags", {"name": "terminal-" + secrets.token_hex(5), "min_token_len": 6,
+                                     "require_secret": "none", "password_min_len": 8, "auto_enroll_new_users": True,
+                                     "max_total_bytes_cap": 400 * MB, "max_file_bytes_cap": 300 * MB})
+        link = ask("/receivers", {"tag_id": tag["id"], "max_total_bytes": 400 * MB, "secret_kind": "password",
+                                  "password": password})
+        url = f"{url_for(check, self.addr)}/u/{link['token']}"
+        if check.via == "nginx-login":
+            for _ in range(7):
+                told = self.curl_sends(url, check.size, f"{SITE_USER}:{SITE_PASSWORD}")
+                if not told.startswith("This link needs a password."):
+                    return f"(past the proxy: {told[:160]})"
+            url = f"{direct}/u/{link['token']}"
+        told = self.curl_sends(url, check.size, "link:" + (check.typed or password))
+        stored = [item["size"] for item in ask(f"/vaults/{link['vault_id']}/files")["items"]]
+        return terminal_outcome(told, stored, check.size)
+
     def run_checks(self, checks: Iterable[Check] = CHECKS) -> list[Result]:
         """Run the checks one trust setting at a time, collecting into self.results as it goes
         (so a run that stops half way still reports what it saw)."""
@@ -1186,6 +1295,8 @@ class Matrix:
                     result = judge(check, self.probe_key_proof(check), self.addr)
                 elif check.probe == "cookie":
                     result = judge(check, self.probe_cookie(check), self.addr)
+                elif check.probe == "terminal":
+                    result = judge(check, self.probe_terminal(check), self.addr)
                 else:
                     result = judge(check, self.probe_address(check), self.addr)
                 results.append(result)
