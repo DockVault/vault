@@ -5,7 +5,8 @@
     anyone, and under the personal profile nobody;
   * an invited person is not in the group: they are told its name and who asks, and nothing else, and the other members
     are told nothing;
-  * accepting puts them in from the newest message on; declining, withdrawing and the sender leaving end it.
+  * accepting puts them in from the newest message on; declining, withdrawing and the sender leaving end it;
+  * a choice is kept as the person picked it, also when it is the deployment's default that day.
 """
 import uuid
 
@@ -301,6 +302,41 @@ def test_the_choice_is_one_of_the_persons_own_on_the_privacy_page(told, monkeypa
     assert contacts.read_choice("group_addable_by", "nobody") == "nobody"
 
 
+def test_nobody_picked_on_a_personal_deployment_is_the_persons_own_and_0_40_0_is_told(told, monkeypatch):
+    """There nobody is the default. Who picks it keeps it when the deployment changes, and 0.40.0, which would not ask
+    them first, does not start; while nobody has chosen, it starts. Mutations: a pick equal to the default stored as
+    never chosen; it left out of the marker: caught."""
+    from app.core import data_requirements, recording_marker, rollback_markers
+    w = told
+    rollback_markers.install()
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
+    monkeypatch.setattr(api, "get_client_ip", lambda request: None)
+    monkeypatch.setattr(settings, "deployment_profile", P.PERSONAL)
+
+    def put(**body):
+        with _db(w) as db:
+            return run_coroutine(api.update_account_privacy(api.PrivacyUpdate(**body), None,
+                                                            current_user=_me(db, w.bob), db=db))
+
+    def refused():
+        with _db(w) as db:
+            unmet = data_requirements.unmet(data_requirements.read_requirements(db.connection()), "0.40.0")
+            return [r.key for r in unmet]
+    got = put(findable_by="nobody")
+    assert (got["group_addable_by"], got["in_force"]["group_addable_by"]) == (None, "nobody")
+    assert refused() == [], "never chosen, and the page is told so"
+    got = put(group_addable_by="nobody")
+    assert got["group_addable_by"] == got["default"]["group_addable_by"] == "nobody"
+    assert refused() == [rollback_markers.GROUP_CHOICES]
+    monkeypatch.setattr(settings, "deployment_profile", P.STANDARD)
+    with _db(w) as db:
+        got = run_coroutine(api.account_privacy(current_user=_me(db, w.bob), db=db))
+        assert (got["default"]["group_addable_by"], got["in_force"]["group_addable_by"]) == ("anyone", "nobody")
+        assert G.asked_first(db, _me(db, w.ada), [w.bob, w.cy]) == {str(w.bob)}, "cy never chose"
+    put(group_addable_by="anyone")
+    assert refused() == [], "0.40.0 does what anyone asks for"
+
+
 def test_a_deactivated_owners_invitation_gives_way_to_another(asked):
     """cy, who owns the group once ada's account is deactivated, sees nobody waiting and can invite bob; the place is
     free, and the invitation bob then has is cy's. Mutations: the unanswerable one counted as waiting (nobody can
@@ -314,10 +350,76 @@ def test_a_deactivated_owners_invitation_gives_way_to_another(asked):
         db.commit()
     assert _listing(w, w.bob)["invitations"] == []
     with _db(w) as db:
-        assert G.pending_ids(db, uuid.UUID(cid)) == set() and G.people_invited(db, [uuid.UUID(cid)]) == {}
+        assert G.waiting(db, uuid.UUID(cid)) == {}
+        assert G.people_invited(db, _me(db, w.cy), [uuid.UUID(cid)]) == {}
     assert _add(w, w.cy, cid, w.bob)["invited"] == [str(w.bob)]
     assert [i["invited_by"]["username"] for i in _listing(w, w.bob)["invitations"]] == ["cy"]
     assert _invites(w) == {(cid, str(w.bob))}
+
+
+def test_an_invitation_whose_sender_is_no_longer_in_the_group_counts_nowhere(asked):
+    """0.40.0, which knows no invitations, lets their sender leave and keeps the rows: nobody can answer such a one, so
+    the group's owner is not told that it waits, it takes no place, and another goes out in its place. Mutation: the
+    sender's place in the group not asked for: caught."""
+    w = asked
+    cid = _start(w, w.ada, "Trip", w.bob, w.cy)["conversation"]["id"]
+    with _db(w) as db:
+        db.query(m.ChatMember).filter(m.ChatMember.conversation_id == uuid.UUID(cid),
+                                      m.ChatMember.user_id == w.ada).delete()
+        db.query(m.ChatMember).filter(m.ChatMember.conversation_id == uuid.UUID(cid)).update({"place": "owner"})
+        db.commit()
+    assert _invites(w) == {(cid, str(w.bob))} and _listing(w, w.bob)["invitations"] == []
+    with pytest.raises(Exception) as refused:
+        _answer(w, w.bob, cid, "accept")
+    assert (refused.value.status_code, refused.value.detail) == (404, G.GONE)
+    assert _list(w, w.cy)[0]["invited"] == []
+    w.set(MAX_GROUP=2)
+    assert _add(w, w.cy, cid, w.dee)["added"] == [str(w.dee)], "the second of two places is free"
+    w.set(MAX_GROUP=3)
+    assert _add(w, w.cy, cid, w.bob)["invited"] == [str(w.bob)]
+    assert [i["invited_by"]["username"] for i in _listing(w, w.bob)["invitations"]] == ["cy"]
+
+
+def test_a_new_owner_is_not_told_whom_an_earlier_one_invited(asked):
+    """ada's account is deactivated, cy takes the group over by a change, and ada is back as a member. Her invitation of
+    bob still waits for him; cy neither reads his name nor can end it, and asking bob themselves is answered as for
+    anybody: cy's invitation takes the place of hers. Mutations: every invitation of the group listed; any of them
+    withdrawn by the owner; bob answered as somebody who is already there; his place not counted, or counted twice:
+    caught."""
+    w = asked
+    w.set(MAX_GROUP=3)
+    cid = _start(w, w.ada, "Trip", w.bob, w.cy)["conversation"]["id"]
+    _set(w, w.ada, is_active=False)
+    with _db(w) as db:
+        chat.add_members(db, _me(db, w.cy), uuid.UUID(cid), [w.dee])
+    _set(w, w.ada, is_active=True)
+    assert _list(w, w.cy)[0]["role"] == "owner" and _list(w, w.ada)[0]["role"] == "member"
+    assert "bob" not in str(_list(w, w.cy)) and _list(w, w.cy)[0]["invited"] == []
+    with _db(w) as db:
+        conv, member = chat.membership(db, uuid.UUID(cid), w.cy)
+        assert chat.conversation_dict(db, _me(db, w.cy), conv, member)["invited"] == []
+        assert _status(chat.remove_member, db, _me(db, w.cy), uuid.UUID(cid), w.bob) == (
+            404, "That person is not in the group.")
+    assert [i["invited_by"]["username"] for i in _listing(w, w.bob)["invitations"]] == ["ada"], "it waits all the same"
+    w.set(MAX_GROUP=4)
+    flo = _person(w, "flo", email="flo@example.com")
+    with _db(w) as db:
+        assert _status(chat.add_members, db, _me(db, w.cy), uuid.UUID(cid), [flo]) == (
+            400, "A group holds at most 4 people."), "bob holds the fourth place"
+    assert _add(w, w.cy, cid, w.bob)["invited"] == [str(w.bob)], "and it is counted once"
+    assert [i["invited_by"]["username"] for i in _listing(w, w.bob)["invitations"]] == ["cy"]
+    assert _list(w, w.cy)[0]["invited"] == [{"id": str(w.bob), "username": "bob"}]
+
+
+@pytest.mark.parametrize("role,named", [(m.RoleEnum.USER, False), (m.RoleEnum.ADMIN, True)])
+def test_a_withdrawal_names_whom_only_where_an_administrator_withdraws(asked, role, named):
+    """As the rows of people started with or added. Mutation: the person named in everybody's row: caught."""
+    w = asked
+    me = _person(w, "owner", role=role)
+    cid = _start(w, me, "Plans", w.bob)["conversation"]["id"]
+    with _db(w) as db:
+        routes.remove_person(uuid.UUID(cid), w.bob, None, current_user=_me(db, me), db=db)
+    assert w.audited[-1] == ("chat_invitation_withdrawn", {"user_ids": [str(w.bob)]} if named else {})
 
 
 @pytest.mark.parametrize("how", ["leaves", "removed"])

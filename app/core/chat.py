@@ -709,14 +709,16 @@ def add_members(db, me, conversation_id, people, usernames=(), *, invited: Optio
         raise ChatError(403, GROUPS_OFF)
     conv = _locked(db, conv.id)
     _require_owner(db, conv, me, "Only the group's owner can add people.")
-    # Those invited already are neither invited twice nor added, whatever they chose since: they have their answer to
-    # give, and each takes a place in the group.
-    present = {str(i) for i in member_ids(db, conv.id)} | group_invites.pending_ids(db, conv.id)
+    # Those ``me`` invited already are neither invited twice nor added, whatever they chose since: they have their
+    # answer to give. Whom an earlier owner invited ``me`` is not told (group_invites.people_invited): they are added or
+    # invited as anybody is. Each of them takes a place in the group.
+    waiting = group_invites.waiting(db, conv.id)
+    present = {str(i) for i in member_ids(db, conv.id)} | {uid for uid, by in waiting.items() if by == str(me.id)}
     allowed = may_message(db, me, _given(db, me, people), usernames=usernames) - present
     if not allowed:
         raise ChatError(400, nobody_words(me, "Nobody to add: add people you may message who are not in the group."))
     # Only the active members fill the group: a deactivated account keeps its row and takes no place.
-    if len(_people_now(db, present)) + len(allowed) > int(cs.value(cs.MAX_GROUP)):
+    if len(_people_now(db, (present | set(waiting)) - allowed)) + len(allowed) > int(cs.value(cs.MAX_GROUP)):
         raise ChatError(400, f"A group holds at most {int(cs.value(cs.MAX_GROUP))} people.")
     asked = group_invites.asked_first(db, me, allowed)
     added = sorted(allowed - asked)
@@ -760,8 +762,8 @@ def _require_owner(db, conv, me, refusal: str) -> None:
 
 
 def remove_member(db, me, conversation_id, user_id, *, uninvited: Optional[list] = None) -> bool:
-    """Remove someone from a group ``me`` owns, or withdraw their invitation to it; whether they were in it. The ids
-    of those whose invitation ended with them are put into ``uninvited``."""
+    """Remove someone from a group ``me`` owns, or withdraw the invitation ``me`` sent them; whether they were in it.
+    The ids of those whose invitation ended with them are put into ``uninvited``."""
     from app.core import group_invites
     from app.core.models import ChatMember
     conv, member = membership(db, conversation_id, me.id)
@@ -775,7 +777,7 @@ def remove_member(db, me, conversation_id, user_id, *, uninvited: Optional[list]
     _require_owner(db, conv, me, "Only the group's owner can remove people.")
     row = db.query(ChatMember).filter(ChatMember.conversation_id == conv.id, ChatMember.user_id == user_id).first()
     if row is None:
-        if not group_invites.withdraw(db, conv.id, user_id):
+        if not group_invites.withdraw(db, conv.id, user_id, by=me.id):
             raise ChatError(404, "That person is not in the group.")
         db.commit()
         return False
@@ -859,9 +861,9 @@ def _floor(member) -> int:
 def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: int = 0, shown=None,
                       invited=None) -> dict:
     """The conversation as ``me``'s page reads it. ``shown``: whose read marks ``me`` sees among its members, as ids
-    (chat_presence.activity_shown), and ``invited``, the people invited to each group (group_invites.people_invited),
-    where the caller read them for many conversations at once; None: read here. Only a group's owner is given who is
-    invited to it (``invited``)."""
+    (chat_presence.activity_shown), and ``invited``, the people ``me`` invited to each group
+    (group_invites.people_invited), where the caller read them for many conversations at once; None: read here. Only a
+    group's owner is given whom they invited to it (``invited``)."""
     from app.core import chat_presence, group_invites
     from app.core.models import ChatMember, User
     if members is None:
@@ -894,7 +896,7 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread: 
     asked = {}
     if conv.kind == GROUP and conv.room_id is None and role == "owner":
         if invited is None:
-            invited = group_invites.people_invited(db, [conv.id])
+            invited = group_invites.people_invited(db, me, [conv.id])
         asked = {"invited": invited.get(conv.id, [])}
     return {"id": str(conv.id), "kind": conv.kind, "title": title, "members": people, **asked,
             "role": role, "muted": bool(member.muted),
@@ -942,7 +944,7 @@ def list_for(db, me, *, room_id=None) -> list:
     shown = chat_presence.activity_shown(db, me, {m.user_id for rows_ in members.values() for m, _u, _a in rows_},
                                          in_room=room_id is not None) if cs.value(cs.RECEIPTS) else set()
     invited = {} if room_id is not None else group_invites.people_invited(
-        db, [c.id for c, _ in rows if c.kind == GROUP])
+        db, me, [c.id for c, _ in rows if c.kind == GROUP])
     out = []
     for conv, member in rows:
         msg = last.get(conv.id)

@@ -24,8 +24,10 @@ The rows (ROWS), each with the question that says whether its state holds now (h
   value but anyone). An earlier release ignores the choice. No operator's step keeps it: the row ends when they all
   choose anyone again, or are deleted.
 - ``people-group-choices``: a person chose who may put them into a group chat without asking (``group_addable_by``:
-  any value but anyone; NULL follows the default, the personal profile's included, which its own row stands for). A
-  release before 0.41.0 ignores the choice and shows no invitation. No operator's step keeps it, as for the row above.
+  any value but anyone, also where it is the deployment's default). A release before 0.41.0 ignores the choice and
+  shows no invitation. No operator's step keeps it, as for the row above. NULL, nobody chosen, writes no row, not even
+  under the personal profile, where the default is to ask first: 0.40.0 starts there while nobody has chosen, adds
+  people to groups as it always did, and shows no invitation.
 - ``public-links-withheld-with-live-links``: a person whose public links are off (their own value, else the
   deployment's per-person default as it is in force, the personal profile's included) owns a note, file or upload
   link that is neither revoked, nor expired, nor used up. An earlier release knows no such extra and answers those

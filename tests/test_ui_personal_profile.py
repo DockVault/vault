@@ -195,6 +195,32 @@ def test_a_person_turns_on_being_found_by_exact_username_and_hides_from_contacts
     expect(page.locator("#privacy-hidden")).to_be_checked()
 
 
+def test_nobody_may_add_me_to_a_group_is_kept_as_my_choice_though_it_is_the_default_here(page: Page, person):
+    """A person who never chose is shown no choice as theirs; the default they pick is stored as picked."""
+    name, password = person()
+    sign_in(page, name, password)
+    page.click("#profile-btn")
+    page.click("#find-me-btn")
+    group = page.locator("#find-me-modal").get_by_role("group", name="Who can add you to a group chat")
+    nobody = group.get_by_label("Nobody: always ask me first (default here)")
+    unchosen = group.get_by_text("You have not chosen yet.")
+    expect(unchosen).to_be_visible()
+    expect(group.get_by_role("radio")).to_have_count(3)
+    expect(group.get_by_role("radio", checked=True)).to_have_count(0)
+    nobody.check()
+    page.locator("#find-me-modal .privacy-actions .btn-primary").click()
+    expect(page.locator("#find-me-modal .privacy-status")).to_have_text("Saved.")
+    expect(unchosen).to_be_hidden()
+    page.keyboard.press("Escape")
+    page.click("#profile-btn")
+    page.click("#find-me-btn")
+    expect(nobody).to_be_checked()
+    expect(unchosen).to_be_hidden()
+    r = requests.get(f"{BASE_URL}/account/privacy", timeout=30, verify=False,
+                     headers={"Authorization": f"Bearer {_api_token(name, password)}"})
+    assert r.json()["group_addable_by"] == "nobody", r.text[:300]
+
+
 # --------------------------------------------------------------------------- Contacts
 
 def _api_token(name, password):

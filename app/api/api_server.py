@@ -23971,8 +23971,9 @@ async def account_privacy(
     level changed, their pending key, the vault's next key). ``chat_finds_you``: who may find and message them in the
     chat whatever they chose (``everyone``, ``department``), or null where their choices count there too.
     ``group_addable_by``: who, of those who may message the person, adds them to a group chat without asking them
-    first (``anyone``, ``contacts``, ``nobody``; app/core/group_invites.py); ``group_chats``: whether the deployment
-    has group chats at all."""
+    first (``anyone``, ``contacts``, ``nobody``; app/core/group_invites.py), null while they never chose: one they
+    picked is their own also when it is the ``default``; ``group_chats``: whether the deployment has group chats at
+    all."""
     _privacy_refusal(current_user)
     return _privacy_answer(db, current_user)
 

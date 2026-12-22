@@ -412,46 +412,86 @@ out(seen);
     assert "In the chat" not in got["none"] and "Nobody can look people up on this vault" in got["none"]
 
 
-def test_who_may_add_a_person_to_a_group_chat_is_a_choice_where_there_are_group_chats():
-    """Mutations: the default not drawn as chosen; the choice not sent; offered where there are no group chats:
-    caught."""
-    got = _privacy("""
+GROUPS = r"""
 P.sessionKnown({ is_temp_session: false });
 const groups = (over) => privacy(Object.assign({ group_chats: true, group_addable_by: null,
     default: { findable_by: 'contacts', reachable_by: 'contacts', group_addable_by: 'nobody' } }, over || {}));
-answers = { 'GET /account/privacy': groups() };
-await P.openPrivacy();
-const first = page();
 const sent = [];
 const real = global.apiRequest;
 global.apiRequest = async (path, options) => {
     if ((options || {}).method === 'PUT') sent.push(JSON.parse(options.body));
     return real(path, options);
 };
-const choose = async (value, answer) => {
-    ['anyone', 'contacts', 'nobody'].forEach((v) => {
-        document.getElementById('privacy-groups-' + v).checked = v === value;
-    });
-    answers['PUT /account/privacy'] = groups({ group_addable_by: answer });
+const GROUP = ['anyone', 'contacts', 'nobody'];
+const choose = async (value) => {
+    if (value) GROUP.forEach((v) => { document.getElementById('privacy-groups-' + v).checked = v === value; });
+    answers['PUT /account/privacy'] = groups({ group_addable_by: value });
     click('.privacy-actions .btn-primary');
     await tick(); await tick();
 };
-await choose('contacts', 'contacts');
-const saved = page();
-await choose('nobody', null);
+const drawn = () => {
+    const note = document.getElementById('privacy-groups-unchosen');
+    const set = document.getElementById('privacy-groups-anyone').closest('fieldset');
+    return { ...page(), note: note && !note.hidden ? note.textContent : null,
+        described: set.getAttribute('aria-describedby') };
+};
+"""
+
+
+def test_who_may_add_a_person_to_a_group_chat_is_a_choice_where_there_are_group_chats():
+    """Mutations: the choice not sent; offered where there are no group chats: caught."""
+    got = _privacy(GROUPS + """
+answers = { 'GET /account/privacy': groups({ group_addable_by: 'anyone' }) };
+await P.openPrivacy();
+const first = drawn();
+await choose('contacts');
+const saved = drawn();
 answers['GET /account/privacy'] = groups({ group_chats: false });
 await P.openPrivacy();
 out({ first, saved, sent, none: page() });
 """)
-    words = ["Anyone who can message me", "Only my contacts", "Nobody: always ask me first"]
+    words = ["Anyone who can message me", "Only my contacts", "Nobody: always ask me first (default here)"]
     assert got["first"]["legends"] == ["Who can find you", "Who can share with you", "Who can add you to a group chat"]
-    assert got["first"]["radios"] == [["anyone", False, words[0]], ["contacts", False, words[1]],
-                                      ["nobody", True, words[2]]], "the deployment's default is what counts now"
+    assert got["first"]["radios"] == [["anyone", True, words[0]], ["contacts", False, words[1]],
+                                      ["nobody", False, words[2]]]
     assert "you see the group's name and who asks, and join only if you accept" in got["first"]["text"]
-    assert got["sent"] == [{"group_addable_by": "contacts"}, {"group_addable_by": None}], \
-        "the deployment's default is saved as the default"
+    assert got["sent"] == [{"group_addable_by": "contacts"}]
     assert [r[1] for r in got["saved"]["radios"]] == [False, True, False] and got["saved"]["status"] == "Saved."
     assert got["none"]["radios"] == [] and "Who can add you to a group chat" not in got["none"]["legends"]
+
+
+def test_the_groups_choice_is_kept_as_picked_also_when_it_is_the_deployments_default():
+    """Who never chose sees no choice drawn as theirs, is told what counts meanwhile, and sends nothing by saving.
+    Picking the default is a choice like any other: at the first pick, and after another choice. Mutations: the
+    default drawn as chosen; a pick equal to it sent as null, or not sent; saving without a pick sending the default:
+    caught."""
+    got = _privacy(GROUPS + """
+answers = { 'GET /account/privacy': groups() };
+await P.openPrivacy();
+const first = drawn();
+click('.privacy-actions .btn-primary');
+await tick();
+const untouched = [sent.length, page().status];
+await choose('nobody');
+const picked = drawn();
+click('.privacy-actions .btn-primary');
+await tick();
+const again = [sent.length, page().status];
+await choose('contacts');
+await choose('nobody');
+answers['GET /account/privacy'] = groups({ group_addable_by: 'nobody' });
+await P.openPrivacy();
+out({ first, untouched, picked, again, sent, later: drawn() });
+""")
+    note = "You have not chosen yet. Until you do, the choice marked as the default counts."
+    assert [r[1] for r in got["first"]["radios"]] == [False, False, False]
+    assert (got["first"]["note"], got["first"]["described"]) == (note, "privacy-groups-unchosen")
+    assert got["untouched"] == [0, "Nothing to save: you changed nothing."]
+    assert got["sent"] == [{"group_addable_by": v} for v in ("nobody", "contacts", "nobody")]
+    for seen in (got["picked"], got["later"]):
+        assert [r[1] for r in seen["radios"]] == [False, False, True]
+        assert (seen["note"], seen["described"]) == (None, None), "chosen, though it is the default"
+    assert got["again"] == [1, "Nothing to save: you changed nothing."]
 
 
 def test_a_temporary_credential_is_not_offered_the_page_and_sign_out_empties_it():
@@ -509,7 +549,7 @@ out({ help, bodies, first, second: page().status });
                                   "address, and ask to add you as a contact.")
     assert got["bodies"] == [{"reachable_by": "contacts"}]
     assert got["first"] == "Saved."
-    assert got["second"] == "Nothing to save: these are your choices already."
+    assert got["second"] == "Nothing to save: you changed nothing."
 
 
 def test_a_save_answered_after_sign_out_or_a_slower_opening_draws_nothing():

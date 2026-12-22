@@ -272,7 +272,9 @@
     // who may find them, or contacts), each null for the deployment's default. Three plain choices: a switch for
     // strangers who type the exact username (on: anyone), a separate "hide me from my contacts too" (nobody), and
     // who may share with them. A choice saved equal to the deployment's default is saved as the default (null), so
-    // the person follows the deployment as they did before; nothing that did not change is sent.
+    // the person follows the deployment as they did before; nothing that did not change is sent. Who may add them to
+    // a group chat (group_addable_by) is another matter: what they pick is saved as they picked it, also when it is
+    // the default today, and stays theirs when the default changes. Until they pick, no choice is shown as theirs.
 
     const FIND = { ANYONE: 'anyone', CONTACTS: 'contacts', NOBODY: 'nobody' };
 
@@ -299,13 +301,24 @@
             hidden: findable === FIND.NOBODY,
             reachable: reachable === FIND.CONTACTS ? FIND.CONTACTS : FIND.ANYONE,
             contactsOnly: privacy.share_with_contacts_only === true,
-            // Who adds them to a group chat without asking first; null where there are no group chats.
-            groups: privacy.group_chats === true ? chosen(privacy, 'group_addable_by') : null,
+            // Whether there are group chats, and who may add them to one by their own choice (null: never chosen).
+            groupChats: privacy.group_chats === true,
+            groups: groupsChosen(privacy),
             defaults: privacy.default || {},
             // Who finds and messages them in the chat whatever they choose here (the chat's own setting), or null.
             chat: privacy.chat_finds_you === 'everyone' || privacy.chat_finds_you === 'department'
                 ? privacy.chat_finds_you : null,
         };
+    }
+
+    const GROUP_CHOICES = [[FIND.ANYONE, 'Anyone who can message me'], [FIND.CONTACTS, 'Only my contacts'],
+        [FIND.NOBODY, 'Nobody: always ask me first']];
+
+    // Who may add the person to a group chat, by their own choice, or null: they never chose (or chose something
+    // this page does not know, which the vault takes for no choice).
+    function groupsChosen(privacy) {
+        const own = privacy.group_addable_by;
+        return GROUP_CHOICES.some(([value]) => value === own) ? own : null;
     }
 
     // findable_by for the choices on the page.
@@ -314,15 +327,17 @@
         return switchOn ? FIND.ANYONE : FIND.CONTACTS;
     }
 
-    // The body of PUT /account/privacy for what changed (null: nothing): a value equal to the deployment's default
-    // is sent as null, the default.
+    // The body of PUT /account/privacy for what changed (null: nothing): a value of the first two equal to the
+    // deployment's default is sent as null, the default, and who may add to groups as it was picked.
     function privacyChanges(privacy, wanted) {
         const body = {};
-        ['findable_by', 'reachable_by', 'group_addable_by'].forEach((column) => {
+        ['findable_by', 'reachable_by'].forEach((column) => {
             if (!(column in wanted) || wanted[column] === chosen(privacy, column)) return;
             const dflt = privacy.default ? privacy.default[column] : undefined;
             body[column] = wanted[column] === dflt ? null : wanted[column];
         });
+        const groups = wanted.group_addable_by;
+        if (groups && groups !== groupsChosen(privacy)) body.group_addable_by = groups;
         return Object.keys(body).length ? body : null;
     }
 
@@ -412,20 +427,32 @@
         out.push(reachSet);
 
         const groupChoices = {};
-        if (view.groups) {
+        let showGroups = () => {};
+        if (view.groupChats) {
             const groupSet = el('fieldset', 'privacy-group');
             groupSet.appendChild(el('legend', null, 'Who can add you to a group chat'));
             groupSet.appendChild(el('p', 'text-secondary text-sm',
                 'Everyone in a group sees who is in it. Whoever may message you but may not add you sends you an '
                 + 'invitation instead: you see the group\'s name and who asks, and join only if you accept.'));
-            [[FIND.ANYONE, 'Anyone who can message me'], [FIND.CONTACTS, 'Only my contacts'],
-                [FIND.NOBODY, 'Nobody: always ask me first']].forEach(([value, words]) => {
-                const c = choice('radio', 'privacy-groups', 'privacy-groups-' + value, words);
+            const dflt = privacy.default ? privacy.default.group_addable_by : null;
+            GROUP_CHOICES.forEach(([value, words]) => {
+                const c = choice('radio', 'privacy-groups', 'privacy-groups-' + value,
+                    words + (value === dflt ? ' (default here)' : ''));
                 c.input.value = value;
-                c.input.checked = view.groups === value;
                 groupChoices[value] = c;
                 groupSet.appendChild(c.row);
             });
+            const unchosen = el('p', 'text-secondary text-sm',
+                'You have not chosen yet. Until you do, the choice marked as the default counts.');
+            unchosen.id = 'privacy-groups-unchosen';
+            groupSet.appendChild(unchosen);
+            showGroups = (own) => {
+                Object.keys(groupChoices).forEach((value) => { groupChoices[value].input.checked = own === value; });
+                unchosen.hidden = own !== null;
+                if (own === null) groupSet.setAttribute('aria-describedby', unchosen.id);
+                else groupSet.removeAttribute('aria-describedby');
+            };
+            showGroups(view.groups);
             out.push(groupSet);
         }
 
@@ -448,7 +475,7 @@
             const groups = Object.keys(groupChoices).find((value) => groupChoices[value].input.checked);
             if (groups) wanted.group_addable_by = groups;
             const changes = privacyChanges(current, wanted);
-            if (!changes) { say('Nothing to save: these are your choices already.'); return; }
+            if (!changes) { say('Nothing to save: you changed nothing.'); return; }
             busy = true;
             save.setAttribute('aria-disabled', 'true');
             say('Saving…');
@@ -463,9 +490,7 @@
                     syncHidden();
                     if (reachAnyone) reachAnyone.input.checked = kept.reachable === FIND.ANYONE;
                     if (reachContacts) reachContacts.input.checked = kept.reachable === FIND.CONTACTS;
-                    Object.keys(groupChoices).forEach((value) => {
-                        groupChoices[value].input.checked = kept.groups === value;
-                    });
+                    showGroups(kept.groups);
                 }
                 say('Saved.');
             } catch (e) {

@@ -112,9 +112,9 @@ def _audit(db, request, user, action: str, *, resource_id=None, details=None) ->
 
 
 def _named_by_an_administrator(user, ids) -> dict:
-    """``{"user_ids": [...]}`` for the audit row of an administrator who starts a conversation or adds people to one:
-    whom they brought together, whatever address they are signed in at. Nothing for anybody else: whom a person
-    talks with is not written into a log their administrators read."""
+    """``{"user_ids": [...]}`` for the audit row of an administrator who starts a conversation, adds people to one or
+    withdraws an invitation: whom they brought together, whatever address they are signed in at. Nothing for anybody
+    else: whom a person talks with is not written into a log their administrators read."""
     from app.core.admin_power import holds_admin_role
     return {"user_ids": sorted(str(i) for i in ids)} if holds_admin_role(user) else {}
 
@@ -437,7 +437,7 @@ def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Reque
         _raise(exc)
     if not was_in:
         _audit(db, request, current_user, "chat_invitation_withdrawn", resource_id=conversation_id,
-               details={"target_user_id": str(user_id)})
+               details=_named_by_an_administrator(current_user, [user_id]))
         _forget_invitation(user_id, conversation_id)
         return {"status": "withdrawn"}
     _audit(db, request, current_user, "chat_person_removed", resource_id=conversation_id,
