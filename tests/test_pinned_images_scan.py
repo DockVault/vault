@@ -449,9 +449,59 @@ def test_a_failing_row_names_its_file(tmp_path, capsys, locations, said):
     assert code == 1
     assert said in capsys.readouterr().err
     result = summary.split("### Result", 1)[1]
-    assert said in result
+    assert said in _shown(result)
     row = next(line for line in summary.splitlines() if line.startswith("| postgres | CVE-2025-68121 |"))
-    assert "| %s |" % said[3:].split(": fails")[0] in row
+    assert _cells(row)[5] == said[3:].split(": fails")[0]
+
+
+def _shown(markdown):
+    """Markdown whose every special character is escaped, as GitHub shows it."""
+    assert not re.search(r"(?<!\\)(?:\\\\)*[`_\[\]<>&~]", markdown), markdown
+    return re.sub(r"\\([!-/:-@\[-`{-~])", r"\1", markdown)
+
+
+def _cells(row):
+    """The cells of a table's row as GitHub shows them: a `|` ends one, unless a backslash stands before it."""
+    assert row.startswith("| ") and row.endswith(" |")
+    return [_shown(cell.strip()) for cell in re.findall(r"((?:\\.|[^\\|])*)\|", row[1:])]
+
+
+@pytest.mark.parametrize("name, shown", [
+    ("/opt/a|b", None),
+    ("/opt/a\\|b\\", None),
+    ("/opt/`a`/b`c", None),
+    ("/opt/<details>/<!--", None),
+    ("/opt/__init__/*a*/[b](c)/~~d~~/&amp;", None),
+    ("/opt/a\nb", "/opt/a?b"),
+    ("/opt/a\r\n| b |\x1b[2J", "/opt/a??| b |?[2J"),
+    ("/opt/a\u2028b\x85c", "/opt/a b c"),
+])
+def test_a_files_name_is_shown_letter_for_letter_and_breaks_nothing(name, shown):
+    """A name comes from inside somebody else's image, or from a setup file. Whatever it holds, the table keeps its
+    rows and columns, and a person can find the file by what the summary says."""
+    shown = shown or name
+    allowed = _file_entry(path=re.split(r"[\n\r\u2028]", name)[0] + ".known")
+    findings = [_gosu_finding(locations=(name,)), _gosu_finding(locations=(allowed.path,), vid="CVE-2025-1")]
+    pins = [pi.Pin(f"deploy{name}.yml", 7, PG, "postgres", "15", PG.split(":")[-1])]
+    report = {"distro": {"name": "al|pine", "version": "3`2`3"}}
+    entries = [allowed, _file_entry(path=allowed.path + "|x", expires="2026-12-01"),
+               _file_entry(path=allowed.path + "|y")]
+    decision = pi.decide(findings, entries, DAY)
+    said = pi.render(pins, {(PG, platform): (report, []) for platform in pi.PLATFORMS}, decision, DAY)
+    lines = said.splitlines()
+    assert lines == said.split("\n")[:-1], "no other character ends a line"
+    rows = [line for line in lines if line.startswith("| postgres | ")]
+    assert sorted(_cells(row)[5] for row in rows) == sorted([shown, allowed.path])
+    assert {len(_cells(row)) for row in rows} == {9}
+    pinned, = (line for line in lines if line.startswith("| `postgres"))
+    cells = _cells(pinned.replace("`", "", 2))
+    assert len(cells) == 4 and cells[2].startswith("al|pine 3`2`3: ")
+    assert cells[1] == re.sub(r"[\x00-\x1f\x7f-\x9f\u2028]+", " ", f"deploy{name}.yml:7")
+    items = [_shown(line) for line in lines if line.startswith("- ")]
+    assert any(f"- postgres stdlib at {allowed.path}: allowed until" in item for item in items), items
+    assert any(f"- postgres stdlib at {allowed.path}|x: ended on" in item for item in items), items
+    assert any(f"- postgres stdlib at {allowed.path}|y: matched nothing" in item for item in items), items
+    assert any(f" at {shown}: fails" in item for item in items), items
 
 
 def test_a_row_names_the_files_of_both_platforms_once():

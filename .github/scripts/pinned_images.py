@@ -505,7 +505,9 @@ def scan(grype: str, pin: Pin, platform: str, runner, sleep, workdir: str, repor
 # --------------------------------------------------------------------------- the summary
 
 def _cell(text: str) -> str:
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    """The text as the summary shows it, letter for letter: on one line, and nothing of it read as Markdown. A `|` in
+    a file's name would otherwise end the cell, and a pair of backticks would be missing from the name."""
+    return re.sub(r"[\\`*_\[\]<>&|~]", r"\\\g<0>", re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", str(text)))
 
 
 def render(pins: Sequence[Pin], scanned: dict, decision: Decision, today: datetime.date) -> str:
@@ -520,15 +522,15 @@ def render(pins: Sequence[Pin], scanned: dict, decision: Decision, today: dateti
             report, findings = scanned[(pin.reference, platform)]
             distro = report.get("distro") or {}
             counts = {s: len({(f.id, f.package) for f in findings if f.severity == s}) for s in _COUNTED}
-            cells.append(f"{distro.get('name', '')} {distro.get('version', '')}: "
+            cells.append(f"{_cell(distro.get('name', ''))} {_cell(distro.get('version', ''))}: "
                          f"{counts['Critical']} Critical, {counts['High']} High")
-        out.append(f"| `{pin.reference}` | {where} | " + " | ".join(cells) + " |")
+        out.append(f"| `{pin.reference}` | {_cell(where)} | " + " | ".join(cells) + " |")
     out += ["", "### High and Critical findings (and fixable ones not scored yet)", ""]
     if decision.rows:
         out += ["| Image | Finding | Severity | Package | Installed | File | Fixed in | Platforms | Decision |",
                 "|---|---|---|---|---|---|---|---|---|"]
         for r in decision.rows:
-            out.append(f"| {r.image} | {r.id} | {r.severity} | {_cell(r.package)} | {_cell(r.version)} | "
+            out.append(f"| {r.image} | {_cell(r.id)} | {r.severity} | {_cell(r.package)} | {_cell(r.version)} | "
                        f"{_cell(_files(r))} | {_cell(', '.join(r.fixed_in)) or '-'} | {', '.join(r.platforms)} | "
                        f"{_cell(r.verdict)} |")
     else:
@@ -536,11 +538,11 @@ def render(pins: Sequence[Pin], scanned: dict, decision: Decision, today: dateti
     if decision.allowed or decision.expired or decision.unused:
         out += ["", "### Allow-list", ""]
         out += [f"- **Warning**: {_cell(_ends_soon(e, today))}" for e in decision.ending]
-        out += [f"- {e.image} {e.what}: allowed until {e.expires} (added {e.added}). {_cell(e.reason)}"
+        out += [f"- {e.image} {_cell(e.what)}: allowed until {e.expires} (added {e.added}). {_cell(e.reason)}"
                 for e in decision.allowed]
-        out += [f"- {e.image} {e.what}: ended on {e.expires}; remove or renew it (this fails the check)."
+        out += [f"- {e.image} {_cell(e.what)}: ended on {e.expires}; remove or renew it (this fails the check)."
                 for e in decision.expired]
-        out += [f"- {e.image} {e.what}: matched nothing; remove it when "
+        out += [f"- {e.image} {_cell(e.what)}: matched nothing; remove it when "
                 f"{'the finding is' if e.id is not None else 'its findings are'} gone for good (until {e.expires})."
                 for e in decision.unused]
     out += ["", "### Result", ""]

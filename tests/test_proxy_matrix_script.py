@@ -402,10 +402,10 @@ def test_the_report_names_roles_and_marks_each_failure(addr):
 
 def test_the_step_summary_is_a_table_that_survives_a_pipe_in_a_cell(addr):
     results = _results(addr, fail_haproxy=True)
-    results[0] = pm.Result(results[0].check, "a|b", "c", False)
+    results[0] = pm.Result(results[0].check, "a|b\\|`c`\r\nd", "c", False)
     md = pm.markdown_report("img:1", results, addr)
     assert md.startswith(f"### Proxy matrix: {len(pm.CHECKS)} checks, 2 failed")
-    assert "a\\|b" in md and md.count("**FAIL**") == 2
+    assert "| a\\|b\\\\\\|\\`c\\` d |" in md and md.count("**FAIL**") == 2
     rows = [line for line in md.splitlines() if line.startswith("| ")]
     assert len(rows) == len(pm.CHECKS) + 1          # header + one per check
     assert all(line.count(" | ") == 5 for line in rows[1:])

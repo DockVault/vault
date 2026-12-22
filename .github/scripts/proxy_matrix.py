@@ -424,8 +424,8 @@ def format_report(image: str, results: list[Result], addr: dict[str, str]) -> st
 
 
 def markdown_report(image: str, results: list[Result], addr: dict[str, str]) -> str:
-    def cell(text: str) -> str:
-        return text.replace("|", "\\|")
+    def cell(text: str) -> str:     # as in pinned_images.py: one line, and nothing of it read as Markdown
+        return re.sub(r"[\\`*_\[\]<>&|~]", r"\\\g<0>", re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", text))
 
     titles = {c.key: c.title for c in CONFIGS}
     failed = sum(1 for r in results if not r.ok and not r.skipped)
@@ -435,9 +435,9 @@ def markdown_report(image: str, results: list[Result], addr: dict[str, str]) -> 
             "| | Trust setting | Set-up | Check | Got | Expected |",
             "|---|---|---|---|---|---|"]
     for r in results:
-        rows.append("| " + " | ".join(cell(x) for x in (
-            "skip" if r.skipped else ("pass" if r.ok else "**FAIL**"), titles.get(r.check.config, r.check.config),
-            r.check.setup, r.check.action, describe(r.got, addr),
+        mark = "skip" if r.skipped else ("pass" if r.ok else "**FAIL**")
+        rows.append(f"| {mark} | " + " | ".join(cell(x) for x in (
+            titles.get(r.check.config, r.check.config), r.check.setup, r.check.action, describe(r.got, addr),
             describe(r.expect, addr))) + " |")
     return "\n".join(rows) + "\n"
 
