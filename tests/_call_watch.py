@@ -565,29 +565,31 @@ OTHER = {"ada": "bob", "bob": "ada"}
 
 
 class People:
-    """Opens the pages and keeps what is needed to look at them. ``since``: from when on packets count."""
+    """Opens the pages and keeps what is needed to look at them. ``engine``: the browser of both, or 'ada's to bob's'.
+    ``since``: from when on packets count."""
 
     def __init__(self, playwright, engine, sources, folder, users, conversation):
-        self.playwright, self.engine, self.sources, self.folder = playwright, engine, sources, folder
+        self.playwright, self.sources, self.folder = playwright, sources, folder
+        self.engine = dict(zip(("ada", "bob"), (engine.split(" to ") * 2)[:2]))
         self.users, self.conversation = users, conversation
         self.browsers, self.logs, self.errors = {}, {}, []
         self.since = time.time()
 
     def browser(self, who):
         if who not in self.browsers:
-            self.browsers[who], self.logs[who] = open_browser(self.playwright, self.engine, who, self.sources,
-                                                              self.folder)
+            self.browsers[who], self.logs[who] = open_browser(self.playwright, self.engine[who], who,
+                                                              self.sources, self.folder)
         return self.browsers[who]
 
     def open(self, who, *, primitives=True, init=(), worker=None, prepare=None, **more) -> Person:
         browser = self.browser(who)
-        allowed = {} if self.engine == "firefox" else {"permissions": ["microphone", "camera"]}
+        allowed = {} if self.engine[who] == "firefox" else {"permissions": ["microphone", "camera"]}
         context = browser.new_context(base_url=BASE_URL, **allowed, **more)
         vault = Vault(context)
         if primitives:
             context.add_init_script(primitives_script())
         context.add_init_script(f"{EAR_AND_EYE}({json.dumps({'notes': NOTES[OTHER[who]]})});")
-        if self.engine == "firefox":
+        if self.engine[who] == "firefox":
             context.add_init_script(f"{MADE_UP}({json.dumps(self._made_up(who))});")
         else:
             # Only the screen: the microphone and the camera are the browser's, fed from the files.
@@ -775,9 +777,17 @@ MIDDLE_PAGE = """
         }
         return pc.localDescription.sdp;
     };
+    // Firefox goes on about the numbers of codecs that were taken out, and Chromium refuses such a text.
+    const tidy = (sdp) => {
+        const listed = Array.from(sdp.matchAll(/^a=rtpmap:([0-9]+) /gm), (m) => m[1]);
+        return sdp.split('\\r\\n').filter((l) => {
+            const about = l.match(/^a=rtcp-fb:([0-9]+) /);
+            return !about || listed.includes(about[1]);
+        }).join('\\r\\n');
+    };
     window.answerTo = async (name, sdp) => {
         const { pc } = ends[name];
-        await pc.setRemoteDescription({ type: 'offer', sdp });
+        await pc.setRemoteDescription({ type: 'offer', sdp: tidy(sdp) });
         carry(name);
         await pc.setLocalDescription(await pc.createAnswer());
         return whole(pc);
@@ -788,7 +798,7 @@ MIDDLE_PAGE = """
         await pc.setLocalDescription(await pc.createOffer({ iceRestart: !!again }));
         return whole(pc);
     };
-    window.answeredBy = (name, sdp) => ends[name].pc.setRemoteDescription({ type: 'answer', sdp });
+    window.answeredBy = (name, sdp) => ends[name].pc.setRemoteDescription({ type: 'answer', sdp: tidy(sdp) });
     window.reach = (name, candidate) => ends[name].pc.addIceCandidate(candidate).catch(() => {});
     window.unlock = (name, ...four) => {
         const [inKey, inSalt, outKey, outSalt] = four.map(bytes);
