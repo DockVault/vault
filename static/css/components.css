@@ -406,6 +406,7 @@
 .us-section:first-of-type { border-top: none; padding-top: 0; }
 .us-section-title { margin: 0 0 var(--space-sm) 0; font-size: var(--text-base); font-weight: 600; }
 .us-profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm); }
+.us-profile-grid .mono { overflow-wrap: anywhere; }   /* a long username or address stays in the window on a phone */
 
 /* Email Studio — sending-profile / template card grid (shared base, both skins). */
 .email-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--space-md); }
