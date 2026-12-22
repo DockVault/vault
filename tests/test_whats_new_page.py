@@ -16,6 +16,7 @@ import pytest
 
 from _bare_api_env import set_bare_api_env
 from _js_source import strip_comments
+from test_locked_settings_pages_ui import LEVELS, LEVELS_DOM, _node as _settings_page
 
 set_bare_api_env()
 
@@ -46,6 +47,11 @@ global.getComputedStyle = (n) => ({ display: n.style.display || 'block', positio
 let phone = false;
 global.matchMedia = () => ({ matches: phone });
 global.addEventListener = () => {};
+global.requestAnimationFrame = (f) => setTimeout(f, 1).unref();     // the frames alone keep no script running
+global.cancelAnimationFrame = (t) => clearTimeout(t);
+// Days in one language: a browser follows the person's, and Node the machine's, which differs between machines.
+const written = Date.prototype.toLocaleDateString;
+Date.prototype.toLocaleDateString = function (language, how) { return written.call(this, language || 'en-GB', how); };
 global.CustomEvent = class { constructor(type) { this.type = type; } };
 global.dispatchEvent = () => true;
 const asked = [];
@@ -94,7 +100,8 @@ const W = window.WhatsNew;
 const block = (more) => Object.assign({ version: '2.0.0', since: '1.8.0', items: { '2.0.0': ['a', 'b', 'd'],
     '1.9.0': ['e', 'f'], '1.8.0': ['g'] }, off: [], new: ['2.0.0', '1.9.0'], dot: true,
     card: { words: ['a', 'b', 'd'], more: true } }, more);
-const settled = () => new Promise((r) => setTimeout(r, 5));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const settled = () => wait(5);
 const box = () => document.getElementById('whats-new-window');
 const press = (words) => {
     const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === words
@@ -103,8 +110,8 @@ const press = (words) => {
     b.focus();
     b.click();
 };
-const key = (k) => {
-    const e = { key: k, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
+const key = (k, more) => {
+    const e = { ...more, key: k, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
         stopPropagation() {}, target: document.activeElement };
     (box().listeners.keydown || []).forEach((f) => f(e));
     return e.defaultPrevented;
@@ -127,6 +134,21 @@ const shown = () => {
         others: b.querySelectorAll('.wn-version').map((v) => v.textContent),
     };
 };
+const line = () => { const n = document.querySelector('.wn-wait'); return n && n.textContent; };
+// What the scripts listen for from their start comes up the page; what is added later is asked on the way down, first.
+const bubbles = new Set(Object.values(document.listeners).flat());
+const send = (type, more) => { const e = Object.assign({ type, isTrusted: true, defaultPrevented: false, stopped: false,
+    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } }, more);
+    const all = (document.listeners[type] || []).slice();
+    all.filter((f) => !bubbles.has(f)).forEach((f) => f(e));
+    if (!e.stopped) all.filter((f) => bubbles.has(f)).forEach((f) => f(e));
+    return e; };
+// A page of the app that opens, as the menu does it.
+const section = (name) => { const n = put('div', `${name}-section`, 'content-section'); return n; };
+const opens = (name) => document.querySelectorAll('.content-section').forEach((n) => {
+    n.classList.toggle('active', n.id === `${name}-section`); });
+// Ten times as fast, for what gives up after seconds.
+const soon = () => { const real = setTimeout; global.setTimeout = (f, ms) => real(f, (ms || 0) / 10); };
 const out = (v) => console.log(JSON.stringify(v));
 """
 
@@ -137,7 +159,7 @@ def _node(body: str) -> dict:
     done = subprocess.run([node, "-"], input=PRELUDE + "(async () => {\n" + body + "\n})().catch((e) => { "
                           "console.error(e && e.stack || e); process.exit(1); });",
                           capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT),
-                          env=dict(os.environ, TZ="America/Los_Angeles", LANG="en_GB.UTF-8"))
+                          env=dict(os.environ, TZ="America/Los_Angeles"))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
 
@@ -353,6 +375,123 @@ out({ none, said, again, open: !!box(), fetched: fetched.length });
     assert got["again"] == 3 and got["open"] is True and got["fetched"] == 3
 
 
+def test_the_window_says_that_it_is_on_its_way_and_a_press_or_escape_ends_it():
+    got = _node("""
+let go; answered = new Promise((r) => { go = r; });
+W.take(block());
+press("See what's new");
+const early = line();
+await wait(290);
+const said = document.querySelector('.wn-wait');
+const late = { words: said.textContent, role: said.getAttribute('role'),
+               buttons: said.querySelectorAll('button').length, focused: document.activeElement.textContent };
+said.querySelector('button').click();
+const stopped = line();
+press("See what's new");
+press("See what's new");
+const lines = document.querySelectorAll('.wn-wait').length;
+const escape = send('keydown', { key: 'Escape' });
+const ended = line();
+// A dialog has the Escape while one is open.
+press("See what's new");
+const dialog = put('div', 'asks', 'modal active');
+send('keydown', { key: 'Escape' });
+const waits = line();
+dialog.classList.add('active');      // the next one
+go();
+await wait(20);
+const over = { window: !!box(), line: line() };
+dialog.remove();
+press("See what's new");
+await wait(20);
+out({ early, late, stopped, lines, escape: [escape.defaultPrevented, escape.stopped], ended, waits,
+      over, window: !!box(), left: line(), toasts, posted: posted().length,
+      listeners: ['keydown', 'click', 'input'].map((t) => (document.listeners[t] || []).length) });
+""")
+    assert got["early"] == "", "nothing is said while it takes no time"
+    assert got["late"] == {"words": "Opening What's new\u2026Stop", "role": "status", "buttons": 1,
+                           "focused": "See what's new"}, "it leaves the focus where it is"
+    assert got["stopped"] is None and got["ended"] is None and got["lines"] == 1
+    assert got["escape"] == [True, True]
+    assert got["waits"] == "", "Escape was the dialog's"
+    assert got["over"] == {"window": False, "line": None}, "it does not open over what the person has open"
+    assert got["window"] is True and got["left"] is None and got["toasts"] == []
+    assert got["posted"] == 1, "only what was shown is kept as seen"
+    assert got["listeners"][1:] == [0, 0]
+
+
+def test_the_window_does_not_open_for_somebody_who_went_on():
+    got = _node("""
+['dashboard', 'vaults'].forEach(section);
+opens('dashboard');
+const field = document.createElement('input');
+document.getElementById('dashboard-section').appendChild(field);
+let go;
+const after = async (then) => {
+    answered = new Promise((r) => { go = r; });
+    vm.runInThisContext(fs.readFileSync('static/js/whats-new.js', 'utf8'), { filename: 'whats-new.js' });
+    window.WhatsNew.take(block());
+    window.WhatsNew.open();
+    await wait(5);
+    await then();
+    await wait(5);
+    const said = line();
+    go();
+    await wait(20);
+    const got = [said, !!box()];
+    window.WhatsNew.reset();
+    opens('dashboard');
+    return got;
+};
+out({
+    another: await after(() => opens('vaults')),
+    back: await after(async () => { opens('vaults'); await wait(5); opens('dashboard'); }),
+    writes: await after(() => send('input', { target: field })),
+    app: await after(() => send('input', { target: field, isTrusted: false })),
+    beside: await after(() => send('click', { target: document.getElementById('dashboard-section') })),
+    toasts,
+});
+""")
+    assert got["another"] == got["back"] == got["writes"] == [None, False]
+    assert got["app"] == got["beside"] == ["", True]
+    assert got["toasts"] == [], "somebody who went on is told of nothing"
+
+
+def test_the_window_gives_up_after_three_seconds_and_the_next_press_can_find_it():
+    got = _node("""
+let go; answered = new Promise((r) => { go = r; });
+soon();
+W.take(block());
+press("See what's new");
+await wait(2500);
+const before = [toasts.length, line()];
+await wait(700);
+const after = { toasts: toasts.slice(), line: line(), dot: !entry.children[1].hidden, posted: posted() };
+go();
+press("See what's new");
+await wait(100);
+out({ before, after, window: !!box(), fetched: fetched.length });
+""")
+    assert got["before"] == [0, "Opening What's new\u2026Stop"]
+    assert got["after"] == {"toasts": [["What's new could not be loaded. Try again.", "error"]], "line": None,
+                            "dot": True, "posted": []}
+    assert got["window"] is True and got["fetched"] == 1
+
+
+def test_the_window_opens_where_the_new_ones_start():
+    """An administrator who looked at the web app's address is told of theirs at the administration."""
+    got = _node("""
+W.take(block({ items: { '2.0.0': ['a', 'b', 'c'], '1.9.0': ['e', 'f'] }, new: ['2.0.0'], first: 'c' }));
+await W.open();
+const starts = shown().title;
+press('Done');
+await settled();
+await W.open('2.0.0');
+out({ starts, asked: shown().title });
+""")
+    assert got == {"starts": "Title of c", "asked": "Title of a"}
+
+
 def test_a_refused_request_leaves_the_page_as_it_is():
     got = _node("""
 refuse = true;
@@ -378,12 +517,16 @@ vm.runInThisContext(fs.readFileSync('static/js/whats-new.js', 'utf8'), { filenam
 window.WhatsNew.take(block());
 const opening = window.WhatsNew.open();
 const filling = window.WhatsNew.openPage();
+await wait(290);
+const said = line();
 window.WhatsNew.reset();
+const left = line();
 go();
 await opening; await filling;
-out({ now, late: { open: !!box(), page: page.textContent } });
+out({ now, said, left, late: { open: !!box(), page: page.textContent } });
 """)
     assert got["now"] == {"open": False, "page": "", "card": True, "entry": "none"}
+    assert got["said"] and got["left"] is None, "nor does the next person read what the last one waited for"
     assert got["late"] == {"open": False, "page": ""}
 
 
@@ -491,17 +634,14 @@ global.scrollTo = () => {};
 global.scrollY = 0;
 global.innerHeight = 800;
 document.documentElement.clientWidth = 1000;
-global.requestAnimationFrame = (f) => setTimeout(f, 1);
-global.cancelAnimationFrame = (t) => clearTimeout(t);
 ['offsetWidth', 'offsetHeight'].forEach((k) => Object.defineProperty(dom.Element.prototype, k, { get: () => 150 }));
-global.state = { allVaults: [{ is_default: true }, {}], vaultsOpen: 'default' };
+global.state = { allVaults: [{ is_default: true }, {}], vaultsOpen: 'default', vaultFilter: 'all' };
+let drawn = 0;
+global.renderVaults = () => { drawn += 1; };
 const opened = [];
-global.navigateToSection = (s) => {
-    went.push(s); opened.push(state.vaultsOpen);
-    document.querySelectorAll('.content-section').forEach((n) => n.classList.toggle('active', n.id === `${s}-section`));
-};
-['dashboard', 'vaults', 'chats'].forEach((s) => { put('div', `${s}-section`, 'content-section'); });
-document.getElementById('dashboard-section').classList.add('active');
+global.navigateToSection = (s) => { went.push(s); opened.push([state.vaultsOpen, state.vaultFilter]); opens(s); };
+['dashboard', 'vaults', 'chats', 'uploadlinks'].forEach(section);
+opens('dashboard');
 const item = (s, off) => { const n = put('a', `item-${s}`, 'sidebar-item'); n.dataset.section = s;
                            if (off) n.style.display = 'none'; return n; };
 item('chats'); item('uploadlinks', true);
@@ -511,11 +651,7 @@ const drop = document.createElement('div'); drop.className = 'profile-dropdown';
     b.id = id; b.textContent = id; drop.appendChild(b); });
 const list = document.createElement('div'); list.id = 'vaults-list';
 document.getElementById('vaults-section').appendChild(list);
-const send = (type, more) => { const e = Object.assign({ type, defaultPrevented: false, stopped: false,
-    preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } }, more);
-    (document.listeners[type] || []).slice().forEach((f) => f(e)); return e; };
 const pointer = () => document.querySelector('.wn-show');
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 FILE.versions[0].highlights = [h('a', { target: 'my-photo' }), h('b', { target: 'vault-groups' }),
     h('c', { target: 'upload-links' }), h('d', { target: 'chats' }), h('e', { target: 'nowhere' }), h('f')];
 const all = () => block({ items: { '2.0.0': ['a', 'b', 'c', 'd', 'e', 'f'] }, new: ['2.0.0'] });
@@ -526,6 +662,7 @@ const offered = async () => { await W.open(); const got = [];
 
 def test_show_me_stands_only_under_what_this_person_can_be_taken_to():
     got = _node(PLACES + """
+state._receiversEnabled = false;
 W.take(all());
 const here = await offered();
 const copies = box().querySelector('.wt-sizer').querySelectorAll('button').length;
@@ -639,7 +776,7 @@ out({ waiting, found, follows, aside, escape, after, went, opened, keeps: state.
     assert got["follows"] is True
     assert (got["aside"], got["escape"], got["after"]) == (True, False, True), "Escape was the dialog's"
     assert got["went"] == ["vaults", "dashboard"] and got["title"] == "Title of b"
-    assert got["opened"][0] == "all" and got["keeps"] == "default", "the list, and their own choice stays"
+    assert got["opened"][0] == ["all", "all"] and got["keeps"] == "default", "the list, and their own choice stays"
 
 
 def test_a_setting_is_found_by_the_pages_search_and_the_way_back_has_the_focus():
@@ -653,7 +790,7 @@ const place = document.getElementById('settings-section');
 const setting = add(place, 'div', (n) => { n.dataset.setting = 'tell_whats_new'; });
 const input = add(setting, 'input', () => {});
 const steps = [];
-window.SettingsLevels = { load: async () => { steps.push('load'); await wait(5); },
+window.SettingsLevels = { load: async () => { steps.push('load'); await wait(5); }, advanced: () => false,
     go: async (k) => { steps.push(k); await wait(10); input.focus(); } };
 W.take(block({ items: { '2.0.0': ['a', 'b'] }, new: ['2.0.0'] }));
 await W.open();
@@ -709,8 +846,10 @@ W.take(all());
 await W.open('2.0.0', 'd');
 press('Show me');
 await wait(10);
+clock += 2900;
+await wait(10);
 const waiting = !!pointer();
-clock += 9000;
+clock += 200;
 await wait(20);
 const never = { pointer: !!pointer(), title: shown() && shown().title, toasts: toasts.splice(0), went: went.splice(0) };
 press('Show me');
@@ -736,6 +875,337 @@ out({ waiting, never, again, left });
         "the person went somewhere else: they stay there"
 
 
+def test_while_a_place_is_looked_for_a_line_says_so_and_a_press_or_escape_ends_it():
+    got = _node(PLACES + """
+W.take(all());
+await W.open('2.0.0', 'd');
+press('Show me');
+const early = line();
+await wait(290);
+const late = [line(), document.querySelector('.wn-wait').getAttribute('role'), pointer().hidden];
+document.querySelector('.wn-wait-line').click();
+await wait(20);
+const pressed = { line: line(), pointer: !!pointer(), title: shown().title, focused: shown().focused };
+press('Show me');
+await wait(10);
+const other = send('keydown', { key: 'Tab' });
+const escape = send('keydown', { key: 'Escape' });
+await wait(20);
+const ended = { line: line(), pointer: !!pointer(), title: shown().title };
+// It came: the line goes.
+press('Show me');
+await wait(10);
+const search = document.createElement('input'); search.className = 'chat-search';
+document.getElementById('chats-section').appendChild(search);
+await wait(20);
+out({ early, late, pressed, other: other.defaultPrevented, escape: [escape.defaultPrevented, escape.stopped], ended,
+      came: [line(), pointer().hidden], went, toasts });
+""")
+    assert got["early"] == "" and got["late"] == ["Looking for it\u2026Stop", "status", True]
+    assert got["pressed"] == {"line": None, "pointer": False, "title": "Title of d", "focused": "Show me"}
+    assert got["other"] is False and got["escape"] == [True, True]
+    assert got["ended"] == {"line": None, "pointer": False, "title": "Title of d"}
+    assert got["came"] == [None, False]
+    assert got["went"] == ["chats", "dashboard", "chats", "dashboard", "chats"] and got["toasts"] == []
+
+
+def test_somebody_who_goes_elsewhere_is_neither_pointed_at_nor_brought_back():
+    got = _node(PLACES + """
+let clock = 1000; Date.now = () => clock;
+const search = document.createElement('input'); search.className = 'chat-search';
+const chats = document.getElementById('chats-section');
+const field = document.createElement('input');
+chats.appendChild(field);
+const after = async (then, comes) => {
+    W.reset(); search.remove(); opens('dashboard'); W.take(all());
+    await W.open('2.0.0', 'd');
+    press('Show me');
+    await wait(10);
+    if (comes) { chats.appendChild(search); await wait(10); }
+    const before = [pointer().hidden, line()];
+    went.length = 0;
+    await then();
+    await wait(10);
+    const now = [!!pointer(), line()];
+    clock += 9000;                          // and later neither
+    if (!comes) chats.appendChild(search);
+    await wait(20);
+    return { before, now, later: [!!pointer(), !!box(), line()], went: went.slice() };
+};
+out({
+    looking: await after(() => opens('vaults')),
+    shows: await after(() => opens('vaults'), true),
+    // Escape at once, before a frame has seen that they went.
+    escapes: await after(() => { opens('vaults'); send('keydown', { key: 'Escape' }); }, true),
+    writes: await after(() => send('input', { target: field })),
+    presses: await after(() => send('click', { target: field })),
+    app: (await after(() => send('click', { target: field, isTrusted: false }))).now,
+    toasts,
+});
+""")
+    gone = {"now": [False, None], "later": [False, False, None], "went": []}
+    for how in ("looking", "writes", "presses"):
+        assert got[how] == dict(gone, before=[True, ""]), how
+    for how in ("shows", "escapes"):
+        assert got[how] == dict(gone, before=[False, None]), how
+    assert got["app"] == [True, ""], "what the app presses to open its own pages is not the person's"
+    assert got["toasts"] == [], "and nothing is said to somebody who left"
+
+
+def test_the_focus_stays_in_the_words_and_the_thing_and_a_call_is_reached():
+    got = _node(PLACES + """
+const chats = document.getElementById('chats-section');
+const add = (into, tag, cls, id) => { const n = document.createElement(tag); n.className = cls || '';
+    if (id) n.id = id; into.appendChild(n); return n; };
+const search = add(chats, 'input', 'chat-search', 'thing');
+const message = add(chats, 'textarea', '', 'message');
+const stack = put('div', 'call-incoming-stack');
+const who = () => document.activeElement.id || document.activeElement.textContent;
+W.take(all());
+await W.open('2.0.0', 'd');
+press('Show me');
+await wait(20);
+message.focus();                            // as Chats does, late, for its message box
+await wait(20);
+const kept = who();
+search.focus(); await wait(20);
+const thing = who();
+const ringing = add(stack, 'div', 'call-incoming');
+const accept = add(ringing, 'button', 'is-accept', 'accept');
+add(ringing, 'button', 'is-danger', 'decline');
+await wait(20);
+const taken = who();
+const stops = [];
+for (let i = 0; i < 4; i += 1) { send('keydown', { key: 'Tab' }); stops.push(who()); }
+const back = send('keydown', { key: 'Tab', shiftKey: true }) && who();
+accept.focus(); await wait(20);
+const call = who();
+// Taken: the call has the page, and nothing is pointed at under it.
+const stage = add(put('div', 'call-root', 'call-root'), 'div', 'call-stage');
+await wait(20);
+const during = [!!pointer(), !!box()];
+stage.remove();
+out({ kept, thing, taken, stops, back, call, during, went });
+""")
+    assert got["kept"] == "Back to What's new", "what is typed must not go behind the veil"
+    assert got["thing"] == "thing" and got["taken"] == "thing", "a call that rings takes no focus"
+    assert got["stops"] == ["accept", "decline", "Back to What's new", "thing"] and got["back"] == "Back to What's new"
+    assert got["call"] == "accept"
+    assert got["during"] == [False, False] and got["went"] == ["chats"], "they stay where they took it"
+
+
+def test_a_press_on_the_words_is_no_press_elsewhere_on_the_page():
+    """The page closes the account's menu at any press that reaches it, and with it what is pointed at."""
+    got = _node(PLACES + """
+W.take(all());
+await W.open();
+press('Show me');
+await wait(20);
+let stopped = 0;
+pointer().dispatch('click', { stopPropagation() { stopped += 1; } });
+await wait(20);
+out({ stopped, pointer: !!pointer(), menu: menu.classList.contains('active') });
+""")
+    assert got == {"stopped": 1, "pointer": True, "menu": True}
+
+
+def test_a_list_or_what_is_open_in_its_place_is_pointed_at():
+    """With a conversation open a phone shows no list of chats, and with a room open the list of rooms is away."""
+    got = _node(PLACES + """
+section('rooms'); item('rooms');
+FILE.versions[0].highlights = [h('d', { target: 'chats' }), h('r', { target: 'rooms' })];
+const add = (into, tag, set) => { const n = document.createElement(tag); set(n); into.appendChild(n); return n; };
+const points = async (id, make) => {
+    W.reset(); W.take(block({ items: { '2.0.0': ['d', 'r'] }, new: ['2.0.0'] }));
+    await W.open('2.0.0', id);
+    make(document.getElementById(id === 'd' ? 'chats-section' : 'rooms-section'));
+    press('Show me');
+    await wait(30);
+    const p = pointer();
+    const found = p && !p.hidden;
+    send('keydown', { key: 'Escape' }); await wait(20);
+    return found;
+};
+const conversation = await points('d', (n) => add(n, 'header', (x) => { x.id = 'chat-main-head'; }));
+const room = await points('r', (n) => add(n, 'header', (x) => { x.className = 'rooms-room-head'; }));
+out({ conversation, room, toasts });
+""")
+    assert got == {"conversation": True, "room": True, "toasts": []}
+
+
+def test_the_vaults_show_all_of_them_and_a_folded_groups_head_will_do():
+    got = _node(PLACES + """
+state.vaultFilter = 'favorites';
+W.take(all());
+await W.open('2.0.0', 'b');
+press('Show me');
+await wait(10);
+const during = state.vaultFilter;
+const head = document.createElement('button'); head.className = 'vault-group-head'; list.appendChild(head);
+await wait(20);
+send('keydown', { key: 'Tab' });
+const folded = document.activeElement === head;
+send('keydown', { key: 'Escape' });
+await wait(20);
+const back = [state.vaultFilter, drawn];
+// Used: all of them stay, as the page shows them.
+press('Show me');
+await wait(30);
+send('click', { target: head });
+out({ opened: opened[0], during, folded, back, used: [state.vaultFilter, drawn] });
+""")
+    assert got["opened"] == ["all", "all"] and got["during"] == "all"
+    assert got["folded"] is True, "no card shows with every group folded"
+    assert got["back"] == ["favorites", 1], "their own choice is back"
+    assert got["used"] == ["all", 1]
+
+
+def test_upload_links_are_shown_to_whoever_may_make_one_also_when_that_is_heard_late():
+    """The page is there for somebody with links of before too, without the button that makes a new one."""
+    got = _node(PLACES + """
+document.getElementById('item-uploadlinks').style.display = '';
+FILE.versions[0].highlights = [h('c', { target: 'upload-links' }), h('f')];
+const mine = () => block({ items: { '2.0.0': ['c', 'f'] }, new: ['2.0.0'] });
+let answer; let questions = 0;
+global.refreshReceiverAvailability = () => { questions += 1; return new Promise((r) => {
+    answer = (may) => { state._receiversEnabled = may; r(may); }; }); };
+const button = () => box().querySelectorAll('.wn-show-me').filter((b) => b.localName === 'button').length;
+const holds = () => box().querySelector('.wt-sizer').querySelectorAll('.wn-show-me').length;
+W.take(mine());
+const began = Date.now();
+await W.open();
+const waited = Date.now() - began;
+const first = [button(), holds()];
+answer(true);
+await settled();
+const late = button();
+press('Next');
+const other = button();
+key('ArrowLeft');
+const again = button();
+W.reset(); W.take(mine());
+await W.open();
+const known = [button(), questions];
+W.reset(); state._receiversEnabled = undefined; W.take(mine());
+await W.open();
+answer(false);
+await settled();
+const no = button();
+W.reset(); W.take(mine()); await W.open();
+const never = button();
+// For an administrator it is off on this vault: a page to show it on is no reason to.
+W.reset(); state._receiversEnabled = undefined;
+W.take(block({ items: { '2.0.0': ['c', 'f'] }, off: ['c'], new: ['2.0.0'] })); await W.open();
+answer(true);
+await settled();
+out({ waited: waited < 1000, first, late, other, again, known, no, never, questions, off: button() });
+""")
+    assert got["waited"] is True, "the window does not wait for it"
+    assert got["first"] == [0, 1], "but there is room for its button"
+    assert (got["late"], got["other"], got["again"]) == (1, 0, 1)
+    assert got["known"] == [1, 1]
+    assert (got["no"], got["never"], got["questions"]) == (0, 0, 3)
+    assert got["off"] == 0
+
+
+def test_the_advanced_settings_are_hidden_again_on_the_way_back():
+    got = _node(PLACES + """
+FILE.versions[0].highlights = [h('a', { target: 'setting-tell' })];
+item('settings'); section('settings');
+const setting = document.createElement('div'); setting.dataset.setting = 'tell_whats_new';
+document.getElementById('settings-section').appendChild(setting);
+let on = false; const turns = [];
+let asks = null;
+window.SettingsLevels = { load: async () => {}, advanced: () => on,
+    setAdvanced: (v) => { on = v; turns.push(v); },
+    go: async (k, waits) => { asks = waits; if (!on) window.SettingsLevels.setAdvanced(true); await wait(5); } };
+const goes = async (then) => {
+    turns.length = 0; W.reset(); W.take(block({ items: { '2.0.0': ['a'] }, new: ['2.0.0'] }));
+    await W.open(); press('Show me'); await wait(40);
+    const waits = asks();
+    then(); await wait(20);
+    return [turns.slice(), waits, asks()];
+};
+const back = await goes(() => send('keydown', { key: 'Escape' }));
+const left = await goes(() => opens('vaults'));
+on = true;
+const theirs = await goes(() => send('keydown', { key: 'Escape' }));
+on = false;
+const used = await goes(() => send('click', { target: setting }));
+W.reset();
+out({ back, left, theirs, used });
+""")
+    assert got["back"] == got["left"] == [[True, False], True, False]
+    assert got["theirs"] == [[], True, False], "somebody who had them on keeps them"
+    assert got["used"] == [[True], True, False], "used: the setting stays in sight"
+
+
+def test_settings_that_come_late_do_not_turn_anything_on_for_somebody_who_left():
+    got = _node(PLACES + """
+FILE.versions[0].highlights = [h('a', { target: 'setting-tell' })];
+item('settings'); section('settings');
+let went_ = 0; let loaded;
+window.SettingsLevels = { load: () => new Promise((r) => { loaded = r; }), advanced: () => false,
+    setAdvanced: () => { went_ += 1; }, go: async () => { went_ += 1; } };
+W.take(block({ items: { '2.0.0': ['a'] }, new: ['2.0.0'] }));
+await W.open(); press('Show me'); await wait(10);
+opens('vaults'); await wait(10);
+loaded(); await wait(10);
+out(went_);
+""")
+    assert got == 0
+
+
+def test_the_settings_page_leaves_the_focus_to_somebody_who_left_while_the_setting_was_on_its_way():
+    """The page of Settings itself (static/js/settings-levels.js), which waits up to five seconds for a setting."""
+    got = _settings_page(LEVELS, LEVELS_DOM + r"""
+const make = (tag, id, parent) => { const n = document.createElement(tag); n.id = id;
+    parent.appendChild(n); return n; };
+const page = make('div', 'settings-tab-accounts', make('section', 'settings-section', document.body));
+page.className = 'settings-tab-content';
+let scrolled = 0;
+dom.Element.prototype.scrollIntoView = () => { scrolled += 1; };
+const late = () => setTimeout(() => {
+    const row = make('div', 'row', page); row.dataset.setting = 'tell_whats_new'; make('input', 'switch', row); }, 80);
+""", r"""
+answers['/settings/catalogue'] = { version: '0.41.0', first_visit: false, new_count: 0, entries: [{
+    key: 'tell_whats_new', page: 'accounts', level: 'essential', since: '0.41.0', new: true, locked: false }] };
+await window.SettingsLevels.load();
+const goes = async (...waits) => {
+    scrolled = 0; document.activeElement = document.body; page.replaceChildren(); late();
+    await window.SettingsLevels.go('tell_whats_new', ...waits);
+    return [scrolled, document.activeElement.id || ''];
+};
+out([await goes(), await goes(() => true), await goes(() => false)]);
+""")
+    assert got == [[1, "switch"], [1, "switch"], [0, ""]]
+
+
+def test_from_inside_a_vault_the_way_back_is_that_vault_and_its_folder():
+    """The vault has no entry in the menu to go back by: it is opened as after a reload."""
+    got = _node(PLACES + """
+section('vault-view');
+const at = { section: 'vault', vaultId: 'v1', folderId: 'f1' };
+const kept = []; let restores = true;
+global.getNavState = () => at;
+global.saveNavState = (nav) => kept.push(nav);
+global.restoreLastView = async () => { await wait(5); if (restores) opens('vault-view'); else opens('vaults'); };
+const goes = async () => {
+    W.reset(); opens('vault-view'); W.take(all());
+    await W.open('2.0.0', 'd'); press('Show me'); await wait(20);
+    send('keydown', { key: 'Escape' }); await wait(40);
+    return [document.querySelector('.content-section.active').id, shown() && shown().title];
+};
+const back = await goes();
+restores = false;
+const lost = await goes();
+out({ back, lost, kept: kept.length, same: kept[0] === at, went });
+""")
+    assert got["back"] == ["vault-view-section", "Title of d"]
+    assert got["lost"] == ["vaults-section", None], "a vault that opens no more: where the app takes them"
+    assert got["same"] is True and got["kept"] == 2 and got["went"] == ["chats", "chats"]
+
+
 def test_signing_out_takes_the_pointer_away():
     got = _node(PLACES + """
 W.take(all());
@@ -744,9 +1214,20 @@ press('Show me');
 await wait(20);
 W.reset();
 await wait(20);
-out({ pointer: !!pointer(), window: !!box(), menu: menu.classList.contains('active') });
+const now = { pointer: !!pointer(), window: !!box(), menu: menu.classList.contains('active') };
+// Also while the place is still looked for.
+W.take(all());
+await W.open('2.0.0', 'b');
+press('Show me');
+await wait(290);
+const said = line();
+W.reset();
+const left = [line(), !!pointer()];
+await wait(20);
+out({ now, said, left, after: [!!pointer(), !!box(), toasts.length] });
 """)
-    assert got == {"pointer": False, "window": False, "menu": False}
+    assert got["now"] == {"pointer": False, "window": False, "menu": False}
+    assert got["said"] and got["left"] == [None, False] and got["after"] == [False, False, 0]
 
 
 # --------------------------------------------------------------------------- the file and the page belong together

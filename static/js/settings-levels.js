@@ -504,7 +504,9 @@
         return Array.from(pageEl.querySelectorAll(`[data-setting="${q(key)}"]`)).find(present) || null;
     }
 
-    async function go(key) {
+    // To a setting: its page of Settings, scrolled to it, with the focus in it. ``waits``, for somebody who is brought
+    // here and may leave before it shows: asked then, and with no for an answer it neither scrolls nor takes the focus.
+    async function go(key, waits = () => true) {
         const entry = entryOf(key);
         const node = document.querySelector(`#settings-section [data-setting="${q(key)}"]`);
         const page = entry ? entry.page : node && pageOf(node);
@@ -526,7 +528,7 @@
             else applyNow();
             target = await wait(() => firstPresent(page, key), 5000);
         }
-        if (!target) return;
+        if (!target || !waits()) return;
         target.scrollIntoView({ block: 'center' });
         target.classList.add('setting-found');
         window.setTimeout(() => target.classList.remove('setting-found'), 2000);

@@ -26,6 +26,21 @@
     .sidebar.collapsed .wn-dot { position: absolute; top: 6px; right: 6px; margin: 0; }
 }
 
+/* ---- on its way: a small line under the app's bar, behind every dialog ------------------------------------- */
+
+.wn-wait {
+    position: fixed; top: calc(var(--navbar-height, 3rem) + 12px); left: 0; right: 0; z-index: 900;
+    display: flex; justify-content: center; pointer-events: none;
+}
+.wn-wait-line {
+    display: inline-flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px); min-height: 40px;
+    padding: 0 16px; border: 1px solid var(--line, var(--surface-3)); border-radius: 999px;
+    background: var(--surface-0); box-shadow: var(--shadow-lg); color: var(--text-primary);
+    font: inherit; font-size: 14px; cursor: pointer; pointer-events: auto; animation: wn-show-in .18s ease-out;
+}
+.wn-wait-stop { font-weight: 600; color: var(--text-secondary); }
+.wn-wait-line:hover .wn-wait-stop { text-decoration: underline; }
+
 /* ---- the card on the dashboard --------------------------------------------------------------------------- */
 
 #whats-new-card[hidden] { display: none; }
@@ -102,7 +117,7 @@
 }
 .wn-link:hover { text-decoration: underline; }
 .wn-link .icon { width: 14px; height: 14px; }
-.wn-link:focus-visible, .wn-version:focus-visible, .wn-head:focus-visible {
+.wn-link:focus-visible, .wn-version:focus-visible, .wn-head:focus-visible, .wn-wait-line:focus-visible {
     outline: none; box-shadow: var(--focus-ring);
 }
 
@@ -253,7 +268,7 @@
     .wn-head > .icon { order: 1; }
     .wn-head-tags { order: 2; flex: 1 1 100%; justify-content: flex-start; }
     .wn-inside { padding: 4px 12px 8px; }
-    .wn-show-me, .wn-show-foot .btn { min-height: 44px; }
+    .wn-show-me, .wn-show-foot .btn, .wn-wait-line { min-height: 44px; }
     .wn-show-foot .btn { flex: 1 1 auto; justify-content: center; }
 }
 
@@ -261,6 +276,6 @@
 @media (max-height: 620px) { .wn-window .wt-stage { height: 128px; } }
 
 @media (prefers-reduced-motion: reduce) {
-    .wn-window .wt-stage > *, .wn-window .wt-copy, .wn-show-box { animation: none; }
+    .wn-window .wt-stage > *, .wn-window .wt-copy, .wn-show-box, .wn-wait-line { animation: none; }
     .wn-window .wt-dot, .wn-window .wt-dot::before, .wn-head > .icon { transition: none; }
 }

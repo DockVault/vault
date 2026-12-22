@@ -21,7 +21,12 @@
  * "Show me" stands under a highlight that has a place in the app this person can go to (TARGETS). It closes the
  * window, goes there and points at the thing: the rest of the page is dimmed, and a small dialog beside it repeats the
  * words. The thing itself can be used: pressing it ends the pointing and leaves the person there. "Back to What's
- * new", Escape or a press beside it goes back to where they were, with the window at the same highlight.
+ * new", Escape or a press beside it goes back to where they were, with the window at the same highlight. While it
+ * shows, the focus stays in the words or in the thing; only a call that rings, or one that is on, is reached too.
+ *
+ * What takes a moment (the texts, the page of a place) is said to be on its way in a small line. A press on it or
+ * Escape ends the wait, and so does going to another page of the app or using this one: nobody is brought back who has
+ * left. After COMES_WITHIN_MS it gives up.
  */
 (function () {
     'use strict';
@@ -32,19 +37,30 @@
     const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
     const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
     const SWIPE_PX = 48;
-    const ASK_WITHIN_MS = 1500;     // whether a place is there: an answer that takes longer counts as no
-    const FIND_WITHIN_MS = 8000;    // for the page of a place to be drawn
+    const COMES_WITHIN_MS = 3000;   // for what was pressed for: the texts, or a place with the page it is on
+    const SAY_AFTER_MS = 250;       // until a line says that it is on its way
+    const PLACES_WITHIN_MS = 100;   // the window waits this long for which places are there; later ones are added to it
     const GONE_AFTER_MS = 1200;     // what was pointed at is no longer on the page: drawn again, or left
-    const USABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])';
+    const GAP = 12;                 // between the thing, the words and the window's edges
+    const USABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), '
+        + 'textarea:not([disabled])';
+    const CALLS = '#call-incoming-stack, .call-root';    // a call that rings, and one that is on (static/js/calls.js)
 
     let told = null;            // what the server said this person is told (take), or null: no What's new for them
     let texts = null;           // the file's versions, once asked for (a promise)
     let seen = false;           // the running version was kept as seen from this page
+    let opening = null;         // the line that says the window is on its way
     let open = null;            // the open window
     let pointing = null;        // what "Show me" is showing
     const folded = new Map();   // on the page: version -> whether its card is folded, once pressed
 
     const at = (id) => document.getElementById(id);
+
+    // The page of the app that is open, by its name in the side menu ('vault-view' for a vault, which has none there).
+    function here() {
+        const section = document.querySelector('.content-section.active');
+        return section ? section.id.replace(/-section$/, '') : 'dashboard';
+    }
 
     // ---- what the server said -------------------------------------------------------------------------------------
 
@@ -62,6 +78,7 @@
     // Signed out: none of it may greet the next person.
     function reset() {
         stopPointing();
+        stopOpening();
         if (open) open.close(null);
         take(null);
         const page = at('whats-new-page');
@@ -122,6 +139,41 @@
 
     function couldNotRead() {
         if (typeof showToast === 'function') showToast("What's new could not be loaded. Try again.", 'error');
+    }
+
+    // ---- on its way -----------------------------------------------------------------------------------------------
+
+    // What was pressed for takes a moment: ``text`` says so in a small line once it does. A press on the line, or
+    // Escape, ends the wait (``stop``); a dialog that opens meanwhile lies over the line, and Escape is that dialog's.
+    // Somebody who presses a control of the page, or writes in one, goes on by themselves (``left``): nothing is put in
+    // their way any more. What the app presses to open its own pages is not theirs (isTrusted). Answers the line, whose
+    // ``gone`` takes it away.
+    function onItsWay(text, stop, left) {
+        const line = el('div', 'wn-wait');
+        line.setAttribute('role', 'status');
+        const timer = setTimeout(() => {
+            const b = add(button('wn-wait-line'), el('span', null, text), el('span', 'wn-wait-stop', 'Stop'));
+            b.addEventListener('click', stop);
+            line.appendChild(b);
+        }, SAY_AFTER_MS);
+        const onKey = (e) => {
+            if (e.key !== 'Escape' || dialogOpen()) return;
+            e.preventDefault();
+            e.stopPropagation();
+            stop();
+        };
+        const onUse = (e) => {
+            if (e.isTrusted && e.target.closest('.content-section, .navbar') && e.target.closest(USABLE)) left();
+        };
+        const heard = [['keydown', onKey], ['click', onUse], ['input', onUse]];
+        heard.forEach(([type, then]) => document.addEventListener(type, then, true));
+        document.body.appendChild(line);
+        line.gone = () => {
+            clearTimeout(timer);
+            heard.forEach(([type, then]) => document.removeEventListener(type, then, true));
+            line.remove();
+        };
+        return line;
     }
 
     // ---- the words ------------------------------------------------------------------------------------------------
@@ -318,39 +370,51 @@
     // room, so its button is none.
     function words(version, i, still) {
         const h = version.highlights[i];
-        let show = null;
-        if (open.places.has(h.target) && !h.off) {
-            const look = 'btn btn-secondary btn-sm wn-show-me';
-            show = add(still ? el('span', look) : button(look), icon('eye'), el('span', null, 'Show me'));
-            if (!still) show.addEventListener('click', () => showMe(version.version, h));
-        }
+        const { there, asked } = open.places;
+        const shows = !h.off && (there.has(h.target) || (still && asked.has(h.target)));
         return add(el('div', 'wt-copy'),
             el('p', 'wt-eyebrow', `New in ${version.version} \u00b7 ${i + 1} of ${version.highlights.length}`),
             tags(h), el('h4', 'wt-title', h.title), el('p', 'wt-text', h.text),
             h.by_itself ? add(el('p', 'wn-alone'), icon('check'),
                 el('span', null, 'Nothing to set up. It works on its own.')) : null,
-            show);
+            shows ? showButton(version.version, h, still) : null);
+    }
+
+    function showButton(version, h, still) {
+        const look = 'btn btn-secondary btn-sm wn-show-me';
+        const b = add(still ? el('span', look) : button(look), icon('eye'), el('span', null, 'Show me'));
+        if (!still) b.addEventListener('click', () => showMe(version, h));
+        return b;
     }
 
     // The window at ``version``'s first highlight, or at ``highlight`` of it: the newest version that is new to the
-    // person when none is named, or simply the newest.
-    async function openWindow(version, highlight) {
-        if (!told || open) return;
-        const mine = told;
-        let versions;
-        try { versions = await shown(mine); } catch (_) {
-            if (told === mine) couldNotRead();
-            return;
-        }
-        const places = await placesOf(versions);
-        if (told !== mine || open || !versions.length) return;
+    // person when none is named, where its new ones start, or simply the newest. ``known``: the places, when they were
+    // asked for before. It opens only for somebody who is still where they pressed for it.
+    async function openWindow(version, highlight, known) {
+        if (!told || open || opening) return;
+        const [mine, from] = [told, here()];
+        const line = opening = onItsWay("Opening What's new\u2026", stopOpening, stopOpening);
+        (function watch() {
+            if (opening !== line) return;
+            if (here() !== from) stopOpening();
+            else requestAnimationFrame(watch);
+        })();
+        const versions = await within(shown(mine), COMES_WITHIN_MS);
+        const places = known || placesOf(versions || []);
+        await within(places.answers, PLACES_WITHIN_MS);
+        if (opening !== line) return;
+        stopOpening();
+        if (told !== mine || here() !== from || dialogOpen()) return;
+        if (!versions) { couldNotRead(); return; }
+        if (!versions.length) return;
         const w = {
             versions, places, i: 0,
             version: versions.find((v) => v.version === version) || versions.find((v) => v.fresh) || versions[0],
             stage: el('div', 'wt-stage'), words: el('div', 'wt-words'), also: el('div', 'wn-also'),
             dots: el('div', 'wt-dots wn-dots'), live: el('p', 'wt-sr-only'),
         };
-        w.i = Math.max(0, w.version.highlights.findIndex((h) => h.id === highlight));
+        const start = version ? highlight : mine.first;
+        w.i = Math.max(0, w.version.highlights.findIndex((h) => h.id === start));
         w.stage.setAttribute('aria-hidden', 'true');
         w.dots.setAttribute('role', 'group');
         w.dots.setAttribute('aria-label', 'Highlights');
@@ -380,6 +444,11 @@
         draw();
         w.next.focus({ preventScroll: true });
         markSeen();
+    }
+
+    function stopOpening() {
+        if (opening) opening.gone();
+        opening = null;
     }
 
     const isLast = (w) => w.i === w.version.highlights.length - 1;
@@ -489,8 +558,9 @@
     // ---- "Show me" ------------------------------------------------------------------------------------------------
 
     // The places the file names (its ``target``; a test holds the two together). ``there``: whether this person has
-    // it now, or a promise of that; ``go``: opens its page; ``find``: what is pointed at, the first of them that shows,
-    // or what is ``around`` it; ``after``: what has to be put back.
+    // it now, or a promise of that; ``go``: opens its page, and asks what it is given whether the person still waits
+    // before it does more; ``find``: what is pointed at, the first of them that shows, or what is ``around`` it;
+    // ``after``: puts back what ``go`` changed, unless the person used the thing.
     const TARGETS = {
         'my-photo': inAccountMenu('my-photo-btn'),
         // Your account opens on the tab the highlight is about, when the menu's item is pressed.
@@ -499,10 +569,14 @@
         // Where the vault runs no SFTP, that tab is not there (static/js/account-window.js).
         'your-ssh-keys': inAccountMenu('settings-btn', 'sftp', () => _tcSftpRuns()),
         notices: inAccountMenu('push-notices-btn'),
-        'vault-groups': { there: hasVaultToGroup, go: listOfVaults, find: ['#vaults-list .vault-more'] },
-        'upload-links': onPage('uploadlinks', '#receiver-new-btn:not([disabled])'),
-        chats: onPage('chats', '#chats-section .chat-search', '#chats-section .chat-rail-head'),
-        rooms: onPage('rooms', '#rooms-section .rooms-head .btn-primary', '#rooms-section .rooms-head'),
+        'vault-groups': inListOfVaults(),
+        // The page is offered also to somebody who only has links there; the button to whoever may make one.
+        'upload-links': Object.assign(onPage('uploadlinks', '#receiver-new-btn:not([disabled])'),
+            { there: mayMakeUploadLink }),
+        // The list, or with a conversation open on a phone, or a room open anywhere, the head of that.
+        chats: onPage('chats', '#chats-section .chat-search', '#chats-section .chat-rail-head', '#chat-main-head'),
+        rooms: onPage('rooms', '#rooms-section .rooms-head .btn-primary', '#rooms-section .rooms-head',
+            '#rooms-section .rooms-room-head'),
         'setting-people-see': inSettings('people_see_full_name'),
         // The step-up that changes to groups and permissions follow: its line in a long list.
         'setting-step-up': Object.assign(inSettings('step_up_actions'),
@@ -542,17 +616,57 @@
         return { there: () => inMenu(section), go: () => navigateToSection(section), find };
     }
 
-    // The page's own search goes to a setting: it opens its tab, and shows it when it is an advanced one. The list of
-    // settings, which says where each stands, is read first.
+    // Whether they may make an upload link; asked for where the sign-in has not heard it yet.
+    async function mayMakeUploadLink() {
+        if (state._receiversEnabled === undefined) await refreshReceiverAvailability();
+        return state._receiversEnabled === true && inMenu('uploadlinks');
+    }
+
+    // The page's own search goes to a setting: it opens its tab, and turns the Advanced switch on for an advanced one,
+    // which is put back. The list of settings, which says where each stands, is read first.
     function inSettings(key) {
+        let turned = false;
         return {
             there: () => inMenu('settings'),
-            go: async () => {
+            go: async (waits) => {
+                turned = false;
                 navigateToSection('settings');
                 await window.SettingsLevels.load();
-                await window.SettingsLevels.go(key);
+                if (!waits()) return;
+                const was = window.SettingsLevels.advanced();
+                const going = window.SettingsLevels.go(key, waits);
+                turned = !was && window.SettingsLevels.advanced();
+                await going;
             },
             find: [`#settings-section [data-setting="${key}"]`],
+            after: () => {
+                if (turned) window.SettingsLevels.setAdvanced(false);
+                turned = false;
+            },
+        };
+    }
+
+    // The list of vaults, also for somebody whose Vaults opens the main vault itself, and all of them, also for
+    // somebody who last looked at the favorites. With every group folded no card shows, but the head of a group does.
+    function inListOfVaults() {
+        let filter = null;
+        return {
+            there: hasVaultToGroup,
+            go: () => {
+                const opens = state.vaultsOpen;
+                filter = state.vaultFilter;
+                state.vaultsOpen = 'all';
+                state.vaultFilter = 'all';
+                try { navigateToSection('vaults'); } finally { state.vaultsOpen = opens; }
+            },
+            find: ['#vaults-list .vault-more', '#vaults-list .vault-group-head'],
+            after: () => {
+                if (filter && filter !== state.vaultFilter) {
+                    state.vaultFilter = filter;
+                    renderVaults();
+                }
+                filter = null;
+            },
         };
     }
 
@@ -563,28 +677,35 @@
         return known.some((v) => !v.is_default && !v.is_receiver);
     }
 
-    // The list, also for somebody whose Vaults opens the main vault itself.
-    function listOfVaults() {
-        const opens = state.vaultsOpen;
-        state.vaultsOpen = 'all';
-        try { navigateToSection('vaults'); } finally { state.vaultsOpen = opens; }
+    // The places among these highlights that this person can be taken to: ``there`` fills as the answers come,
+    // ``asked`` holds those still on their way, and ``answers`` waits for all of them.
+    function placesOf(versions) {
+        const names = new Set(versions.flatMap((v) => v.highlights.map((h) => h.target)).filter((t) => TARGETS[t]));
+        const places = { there: new Set(), asked: names };
+        places.answers = Promise.all([...names].map(async (name) => {
+            let has = false;
+            try { has = await TARGETS[name].there(); } catch (_) { /* not known to be there */ }
+            names.delete(name);
+            if (has !== true) return;
+            places.there.add(name);
+            addLate(places, name);
+        }));
+        return places;
     }
 
-    // The places among these highlights that this person can be taken to.
-    async function placesOf(versions) {
-        const names = new Set(versions.flatMap((v) => v.highlights.map((h) => h.target)).filter((t) => TARGETS[t]));
-        const there = async (name) => TARGETS[name].there();
-        const answers = await Promise.all([...names].map(async (name) => (
-            await within(there(name), ASK_WITHIN_MS) === true ? name : null)));
-        return new Set(answers.filter(Boolean));
+    // An answer that came after the window opened: its button stands under the words from now on.
+    function addLate(places, name) {
+        if (!open || open.places !== places) return;
+        const h = open.version.highlights[open.i];
+        if (h.target === name && !h.off) open.copy.appendChild(showButton(open.version.version, h));
     }
 
     function showMe(version, h) {
-        const section = document.querySelector('.content-section.active');
+        const from = here();
         const p = pointing = {
-            version, h, target: TARGETS[h.target],
-            from: section ? section.id.replace(/-section$/, '') : 'dashboard', scrolled: window.scrollY,
-            until: Date.now() + FIND_WITHIN_MS, node: null, where: '',
+            version, h, target: TARGETS[h.target], places: open.places,
+            from, at: from, vault: from === 'vault-view' ? getNavState() : null, scrolled: window.scrollY,
+            until: Date.now() + COMES_WITHIN_MS, going: true, node: null, where: '',
             root: el('div', 'wn-show'), veil: el('div', 'wn-show-veil'), ring: el('div', 'wn-show-ring'),
             box: el('div', 'wn-show-box'), back: button('btn btn-primary btn-sm', "Back to What's new"),
         };
@@ -598,10 +719,13 @@
         p.root.hidden = true;
         p.back.addEventListener('click', goBack);
         p.veil.addEventListener('click', goBack);
+        // A press here is no press elsewhere on the page, which would close the menu the thing is in.
+        p.root.addEventListener('click', (e) => e.stopPropagation());
         add(p.root, p.veil, p.ring, add(p.box, el('p', 'wt-eyebrow', 'Show me'), title, text,
             add(el('div', 'wn-show-foot'), p.back)));
         open.close(null);
         document.body.appendChild(p.root);
+        p.line = onItsWay('Looking for it\u2026', goBack, () => stopPointing(true));
         document.addEventListener('keydown', onPointingKey, true);
         document.addEventListener('click', onUsed, true);
         document.addEventListener('input', onUsed, true);
@@ -609,11 +733,12 @@
         // place is open: Settings puts the focus on the setting itself, and the way back is to have it.
         setTimeout(async () => {
             if (pointing !== p) return;
-            const go = async () => p.target.go();
-            await within(go(), FIND_WITHIN_MS);
-            if (pointing !== p) return;
-            p.until = Date.now() + FIND_WITHIN_MS;
+            const go = async () => p.target.go(() => pointing === p);
+            const gone = within(go(), COMES_WITHIN_MS);
+            p.at = here();
             follow();
+            await gone;
+            p.going = false;
         }, 0);
     }
 
@@ -624,25 +749,32 @@
         if (pointing === p) p.frame = requestAnimationFrame(follow);
     }
 
-    // Keeps the pointer on its thing while the page moves, scrolls or draws it again. A dialog of the app comes first:
-    // the pointer waits until it is closed.
+    // What takes the whole page: a dialog of the app, or the welcome tour. The pointer waits until it is closed.
+    const aside = () => dialogOpen() || !!document.querySelector('.wt-root:not([hidden])');
+
+    // Keeps the pointer on its thing while the page moves, scrolls or draws it again.
     function place(p) {
         const now = Date.now();
-        const waits = dialogOpen();
-        const found = waits ? null : p.target.find.flatMap((s) => [...document.querySelectorAll(s)]).find(visible);
+        // The person went to another page of the app, or took a call: they stay there.
+        if (here() !== p.at || visible(document.querySelector('.call-stage:not(.is-mini)'))) { stopPointing(); return; }
+        const waits = aside();
+        const looks = !waits && (!p.going || now >= p.until);
+        const found = !looks ? null
+            : p.target.find.flatMap((s) => [...document.querySelectorAll(s)]).find(visible);
         const node = found && p.target.around ? found.closest(p.target.around) : found;
         if (!node) {
             p.root.hidden = true;
             p.where = '';
-            if (waits) p.until = now + (p.node ? GONE_AFTER_MS : FIND_WITHIN_MS);
+            if (waits) p.until = now + (p.node ? GONE_AFTER_MS : COMES_WITHIN_MS);
             if (now < p.until) return;
-            if (p.node) { stopPointing(); return; }     // the person went somewhere else
+            if (p.node) { stopPointing(); return; }     // it went, and the person with it
             goBack();
             if (typeof showToast === 'function') showToast('That is not on the page just now.', 'info');
             return;
         }
         p.until = now + GONE_AFTER_MS;
         const first = !p.node;
+        if (first) p.line.gone();
         if (p.node !== node) {
             p.node = node;
             node.scrollIntoView({ block: 'center' });
@@ -651,20 +783,33 @@
         const wide = document.documentElement.clientWidth;
         const high = window.innerHeight;
         const where = [r.left, r.top, r.width, r.height, wide, high].map(Math.round).join(' ');
-        if (where === p.where) return;
-        p.where = where;
-        p.root.hidden = false;
-        // The hole in the veil, a little larger than the thing, and never past the window's edge.
+        if (where !== p.where) {
+            p.where = where;
+            p.root.hidden = false;
+            drawPointer(p, wide, high);
+        }
+        // The page may take the focus late, as Chats does for the message box: what is typed would go behind the veil.
+        if (first || !mayHoldFocus(p, document.activeElement)) p.back.focus({ preventScroll: true });
+    }
+
+    // The focus may be in the words, in the thing, and in a call.
+    function mayHoldFocus(p, node) {
+        return !!node && (p.box.contains(node) || p.node.contains(node) || !!node.closest(CALLS));
+    }
+
+    // The hole in the veil, a little larger than the thing and never past the window's edge, with the ring around it,
+    // and the words beside it.
+    function drawPointer(p, wide, high) {
+        const r = p.node.getBoundingClientRect();
         const [x, y] = [Math.max(4, r.left - 6), Math.max(4, r.top - 6)].map(Math.round);
         const [right, bottom] = [Math.min(wide - 4, r.right + 6), Math.min(high - 4, r.bottom + 6)].map(Math.round);
         p.veil.style.clipPath = `path(evenodd, "M0 0H${wide}V${high}H0Z ${rounded(x, y, right, bottom, p.ring)}")`;
         put(p.ring, x, y);
         p.ring.style.width = `${Math.max(0, right - x)}px`;
         p.ring.style.height = `${Math.max(0, bottom - y)}px`;
-        const menu = node.closest('.profile-dropdown');
+        const menu = p.node.closest('.profile-dropdown');
         put(p.box, ...beside({ x, y, right, bottom }, menu && menu.getBoundingClientRect(),
             p.box.offsetWidth, p.box.offsetHeight, wide, high));
-        if (first) p.back.focus({ preventScroll: true });
     }
 
     // The hole's outline, with the corners of the ring around it.
@@ -684,38 +829,39 @@
     // Where the words stand: beside the menu the thing is in, else under it, over it, to its right or left, and with
     // no room anywhere at the window's lower edge.
     function beside(hole, menu, w, h, wide, high) {
-        const gap = 12;
-        const inside = (v, size, all) => Math.max(gap, Math.min(v, all - size - gap));
+        const inside = (v, size, all) => Math.max(GAP, Math.min(v, all - size - GAP));
         const across = inside(hole.x, w, wide);
         const down = inside(hole.y, h, high);
-        if (menu && menu.left - gap - w >= gap) return [menu.left - gap - w, down];
-        if (hole.bottom + gap + h <= high - gap) return [across, hole.bottom + gap];
-        if (hole.y - gap - h >= gap) return [across, hole.y - gap - h];
-        if (hole.right + gap + w <= wide - gap) return [hole.right + gap, down];
-        if (hole.x - gap - w >= gap) return [hole.x - gap - w, down];
-        return [across, high - h - gap];
+        if (menu && menu.left - GAP - w >= GAP) return [menu.left - GAP - w, down];
+        if (hole.bottom + GAP + h <= high - GAP) return [across, hole.bottom + GAP];
+        if (hole.y - GAP - h >= GAP) return [across, hole.y - GAP - h];
+        if (hole.right + GAP + w <= wide - GAP) return [hole.right + GAP, down];
+        if (hole.x - GAP - w >= GAP) return [hole.x - GAP - w, down];
+        return [across, high - h - GAP];
     }
 
-    // Tab goes round between the way back and the thing pointed at; the rest of the page is dimmed.
+    // Tab goes round between the way back, the thing pointed at and a call that rings or is on; the rest of the page is
+    // dimmed. While the thing is still looked for, Escape is the line's (onItsWay).
     function onPointingKey(e) {
         const p = pointing;
-        if (p.root.hidden) return;
+        if (!p || !p.node || aside()) return;
         if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
             goBack();
-        } else if (e.key === 'Tab') {
+        } else if (e.key === 'Tab' && !p.root.hidden) {
             e.preventDefault();
-            const inside = [p.node, ...p.node.querySelectorAll(USABLE)].filter((n) => n.matches(USABLE) && visible(n));
-            const stops = [p.back, ...inside];
+            const calls = [...document.querySelectorAll(CALLS)].flatMap((n) => [...n.querySelectorAll(USABLE)]);
+            const stops = [p.back, ...[p.node, ...p.node.querySelectorAll(USABLE)].filter((n) => n.matches(USABLE)),
+                ...calls].filter(visible);
             const now = stops.indexOf(document.activeElement);
             stops[(now + (e.shiftKey ? stops.length - 1 : 1)) % stops.length || 0].focus();
         }
     }
 
-    // The thing itself was pressed or written in: they go on from there.
+    // The thing itself was pressed, or written in: they go on from there.
     function onUsed(e) {
-        if (pointing.node && pointing.node.contains(e.target)) stopPointing(true);
+        if (pointing && pointing.node && pointing.node.contains(e.target)) stopPointing(true);
     }
 
     function stopPointing(used) {
@@ -723,6 +869,7 @@
         if (!p) return;
         pointing = null;
         cancelAnimationFrame(p.frame);
+        p.line.gone();
         document.removeEventListener('keydown', onPointingKey, true);
         document.removeEventListener('click', onUsed, true);
         document.removeEventListener('input', onUsed, true);
@@ -730,16 +877,26 @@
         if (p.target.after && !used) p.target.after();
     }
 
-    // To where the person was, with the window at the same highlight.
+    // To where the person was, with the window at the same highlight; nobody who has left meanwhile.
     async function goBack() {
         const p = pointing;
         if (!p) return;
+        const left = here() !== p.at;
         stopPointing();
-        const section = document.querySelector('.content-section.active');
-        if (!section || section.id !== `${p.from}-section`) navigateToSection(p.from);
-        await openWindow(p.version, p.h.id);
+        if (left) return;
+        if (here() !== p.from) {
+            if (p.vault) {              // opened again at the folder it was left at, as after a reload
+                saveNavState(p.vault);
+                await restoreLastView();
+            } else {
+                navigateToSection(p.from);
+            }
+        }
+        if (here() !== p.from) return;
+        await openWindow(p.version, p.h.id, p.places);
+        if (!open) return;
         window.scrollTo(0, p.scrolled);
-        const show = open && open.copy.querySelector('.wn-show-me');
+        const show = open.copy.querySelector('.wn-show-me');
         if (show) show.focus({ preventScroll: true });
     }
 
