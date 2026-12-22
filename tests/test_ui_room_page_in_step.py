@@ -17,7 +17,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from test_ui_room_changes import _add, _open, _ours
-from test_ui_room_own_page import LINK, _admin_of, _tab
+from test_ui_room_own_page import LINK, ROW, _admin_of, _tab
 from test_ui_rooms import (_domain, _ok, _signed_in_and_listening, _write, errors, people)  # noqa: F401 -- two are fixtures
 
 pytestmark = pytest.mark.ui
@@ -75,3 +75,55 @@ def test_every_control_of_a_list_has_a_name_of_its_own(page: Page, people, error
         assert "" not in names, (tab, names)
         assert len(names) == len(set(names)), (tab, sorted(n for n in names if names.count(n) > 1))
     assert _ours(errors) == []
+
+
+def test_the_people_page_fits_a_phone(page: Page, people, errors):  # noqa: F811
+    """At 375 px: nothing wider than the window, the role readable, Remove in sight, and a table to a screen reader.
+    Mutation: the rows' layout for a phone taken out (rooms.css): caught."""
+    ada, bob_u, room = _admin_of(people, "Egret deal")
+    dom = _domain()
+    for d in (dom, _domain()):
+        _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": d}))
+    _cy, cy_u = people("cy")
+    _add(ada, room, cy_u, "manager")
+    _eve, eve_u = people("maximiliane.oberhuber.northern.freig", role="external", domain=dom)
+    _ok(ada.post(f"/rooms/{room['id']}/members", json={"user_id": eve_u["id"], "role": "manager"}))
+    page.set_viewport_size({"width": 375, "height": 812})
+    _signed_in_and_listening(page, bob_u)
+    page.evaluate("() => navigateToSection('rooms')")
+    page.locator(".rooms-card", has_text="Egret deal").click()
+    _tab(page, "People")
+    expect(page.locator(ROW)).to_have_count(4)
+    assert page.evaluate("() => document.documentElement.scrollWidth") <= 375
+    frame = page.locator(".rooms-people-frame")
+    assert frame.evaluate("(n) => n.scrollWidth <= n.clientWidth")
+    for user in (cy_u, eve_u):
+        row = page.locator(ROW, has_text=user["_username"])
+        choice = row.locator("select")
+        assert choice.input_value() == "manager"
+        remove = row.get_by_role("button", name=f"Remove {user['_username']}")
+        for part in (choice, row.get_by_label("Overseer"), remove):
+            box = part.bounding_box()
+            assert box["x"] >= 0 and box["x"] + box["width"] <= 375, box
+        assert choice.bounding_box()["width"] >= 120
+    table = page.get_by_role("table")
+    assert table.get_by_role("row").count() == 5
+    assert table.get_by_role("columnheader").count() == 5
+    assert _ours(errors) == []
+
+
+@pytest.mark.parametrize("width", [800, 1000])
+def test_a_long_list_of_people_scrolls_in_its_own_frame(page: Page, people, errors, width):  # noqa: F811
+    """Mutation: the frame taken off the table: caught at one of the widths."""
+    ada, bob_u, room = _admin_of(people, "Eider deal")
+    dom = _domain()
+    _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": dom}))
+    _eve, eve_u = people("maximiliane.oberhuber.northern.freig", role="external", domain=dom)
+    _ok(ada.post(f"/rooms/{room['id']}/members", json={"user_id": eve_u["id"], "role": "manager"}))
+    page.set_viewport_size({"width": width, "height": 800})
+    _signed_in_and_listening(page, bob_u)
+    page.evaluate("() => navigateToSection('rooms')")
+    page.locator(".rooms-card", has_text="Eider deal").click()
+    _tab(page, "People")
+    expect(page.locator(ROW)).to_have_count(3)
+    assert page.evaluate("() => document.documentElement.scrollWidth") <= width

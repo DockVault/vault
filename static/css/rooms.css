@@ -109,6 +109,8 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 .rooms-empty-actions { display: flex; gap: 8px; margin-top: 12px; }
 
 .rooms-people td, .rooms-people th { vertical-align: middle; }
+/* Wider than its place, the list of people scrolls inside its own frame. */
+.rooms-people-frame { overflow-x: auto; }
 .rooms-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
 .rooms-form .form-control { max-width: 320px; }
 .rooms-link { display: flex; flex-direction: column; gap: 6px; max-width: 640px; margin: 8px 0 16px; }
@@ -159,6 +161,19 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
     /* The room's pages fit the width, on a second line where they must, instead of scrolling sideways. */
     .rooms-tabs { flex-wrap: wrap; overflow-x: visible; gap: 0 2px; }
     .rooms-tabs .tab-btn { padding: .5rem .5rem; }
+    /* The people of a room: each one's row in lines, nothing beside the window. The name and Remove, then the role,
+       then where they are from and their address. The headings are read out only. */
+    .rooms-people, .rooms-people tbody { display: block; }
+    .rooms-people thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .rooms-people tr {
+        display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; padding: 10px 0;
+        border-bottom: 1px solid var(--surface-3);
+    }
+    .rooms-people.table td { grid-column: 1 / -1; padding: 0; border: 0; overflow-wrap: anywhere; }
+    .rooms-people.table td:first-child { grid-column: 1; }
+    .rooms-people.table td:last-child { grid-column: 2; grid-row: 1; }
+    .rooms-people.table td:empty { display: none; }
+    .rooms-people select.form-control { width: auto; min-width: 9rem; }
 }
 /* A short window (a phone turned sideways, or upright with the room's head on several lines): the head and tabs leave
    the frame little height, and a floor above it put the message box below the window, in a page that scrolled around

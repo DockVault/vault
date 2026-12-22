@@ -1318,7 +1318,14 @@
         const tbody = el('tbody');
         people.forEach((p) => tbody.appendChild(personRow(room, p)));
         table.append(thead, tbody);
-        body.replaceChildren(acts, table);
+        // On a phone each person's row is laid out in lines (static/css/rooms.css); a screen reader still has a table.
+        table.setAttribute('role', 'table');
+        [['thead, tbody', 'rowgroup'], ['tr', 'row'], ['th', 'columnheader'], ['td', 'cell']].forEach(([q, role]) => {
+            table.querySelectorAll(q).forEach((n) => n.setAttribute('role', role));
+        });
+        const frame = el('div', 'rooms-people-frame');
+        frame.appendChild(table);
+        body.replaceChildren(acts, frame);
     }
 
     // The person's picture beside their name, which the list writes itself.
