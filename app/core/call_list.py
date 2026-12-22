@@ -1,0 +1,323 @@
+"""The numbered list of a group call: who is in it, by which key, and who makes the call's secret.
+
+Each place in an encrypted group call has a public key. The vault keeps the list of them, and gives every change to it
+the next number: somebody joined, left or moved to another window, or another person makes the secret from now on.
+Everyone in the call is told each change with its number, so a page that missed one knows it and reads the list again.
+
+On the way through a media server (SERVER) one person's page, the keeper, makes the call's secret, a new one for every
+change, and seals it for each of the others. The next in line stands by. In a mesh every two browsers have a secret of
+their own, so there is no keeper. The vault only names the two, by rules it can follow without knowing any secret:
+
+- **The order** (``order``). First those whose page confirmed the last secret, the longest held key first; then those
+  whose page did not (a newcomer, a phone asleep); last those passed over, the longest ago first. The first is the
+  keeper, the second the next. Both stay until they leave, move, or are passed over.
+- **Asks** (``ask``). A page left without a secret says so. A keeper silent for SILENT_SECONDS is passed over on one
+  ask; one that sends, on asks from two pages, or on one page's alone at most once in LONE_SECONDS in the whole call.
+- **Tags** (``tag``). Each page sends a short mark of the secret it holds. One that differs from the keeper's is out
+  of step; a new keeper with a new number repairs it. A page out of step under two keepers is itself the cause, and
+  no keeper is changed for it again.
+
+These are rules over the rows of a call and its places, read and written by the caller under the call's lock
+(app/core/group_calls.py). Nothing here reads the database or the clock, and no timer runs: what time brings is
+noticed when the call is next looked at. The keys, names, marks and counts are kept only while the person is in the
+call and the call goes on (``forget_place``, ``forget_call``).
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import NamedTuple, Optional
+
+SERVER = "server"
+MESH = "mesh"
+
+# The name on a person's tile is cut to this many characters; it stays as it was when they joined.
+SHOWN = 100
+# A keeper from which nothing came for this long after a change is silent.
+SILENT_SECONDS = 2
+# Making pair secrets with the others counts as sending for this long after a change.
+PAIRING_SECONDS = 5
+# One page's ask alone, or one page out of step, changes the keeper at most once in this time in the whole call.
+LONE_SECONDS = 30
+# Another keeper for an ask or a tag at most this often.
+TAKEOVER_SECONDS = 2
+# The next in line has confirmed the secret this long after the keeper did, or another takes the place.
+NEXT_SECONDS = 5
+# A second press on the check within this time joins the round that runs.
+ROUND_SECONDS = 10
+# The rounds one person may begin in one call: a page takes part in 30 at most, so nobody can use up the others'.
+ROUNDS_EACH = 5
+# The most people a check is offered to.
+CHECK_PEOPLE = 6
+
+_PLACE = ("key", "key_name", "shown", "key_at", "passed_at", "tag_n", "tag", "confirmed", "asked", "out_under")
+_CALL = ("told_names", "keeper", "next_keeper", "keeper_since", "keeper_sent", "owed_at", "keeper_paired_at",
+         "confirmed", "secret_at", "took_over_at", "lone_ask_at", "round_at")
+
+
+class Tagged(NamedTuple):
+    change: Optional[dict]
+    steps: tuple            # [(key name, "out", "cause" or "in")], to be told to everyone
+
+
+# --------------------------------------------------------------------------- places
+
+def place_key(place, key: str, name: str, now) -> None:
+    """``place`` is held with ``key`` from now: a new place at the end of the order, whatever stood there before (a
+    reload, another window). The name shown stays."""
+    shown = place.shown
+    forget_place(place)
+    place.shown, place.key, place.key_name, place.key_at = shown, key, name, now
+
+
+def forget_place(place) -> None:
+    """Nothing of a place's keys stays once it is left. How many checks its person began does, until the call ends."""
+    for field in _PLACE:
+        setattr(place, field, None)
+    place.out_cause = None
+
+
+def forget_call(call) -> None:
+    """Nothing of a call's keys stays once it has ended, but its last number, its way and how many checks it had."""
+    for field in _CALL:
+        setattr(call, field, None)
+
+
+def _past(at, now, seconds) -> bool:
+    return at is None or now - at >= timedelta(seconds=seconds)
+
+
+def _right(call, place, now) -> bool:
+    """Whether ``place`` confirmed the last secret; while that one goes round, one that confirmed any counts."""
+    if not call.confirmed or not place.confirmed:
+        return False
+    return place.confirmed == call.confirmed or not _past(call.secret_at, now, NEXT_SECONDS)
+
+
+def order(call, places, now) -> list:
+    """The places in the order in which they are named keeper and next in line."""
+    def rank(p):
+        if p.passed_at is not None:
+            return 2, p.passed_at, p.key_at, p.key_name
+        return (0 if _right(call, p, now) else 1), p.key_at, p.key_at, p.key_name
+    return sorted(places, key=rank)
+
+
+def _named(places, name):
+    return next((p for p in places if p.key_name == name), None) if name else None
+
+
+# --------------------------------------------------------------------------- changes
+
+def settle(call, places, now, *, passed=(), path=None) -> Optional[dict]:
+    """The list as it stands after whatever changed in the call: the change to tell everyone, with its number, or
+    None when nothing on the list changed. ``places``: those with a key, not left. ``passed``: places passed over now.
+    ``path``: the call goes another way from now.
+
+    Who came and who left is read against the names last told, so a place that ended in any way (left, silent, its
+    account deleted with its row) is found here, and several in one request are one change."""
+    places = _in_order(places)
+    names = [p.key_name for p in places]
+    told = (call.told_names or "").split()
+    joined = [p for p in places if p.key_name not in told]
+    left = [n for n in told if n not in names]
+    was = (call.keeper, call.next_keeper, call.path)
+    if path is not None:
+        call.path = path
+    for p in passed:
+        p.passed_at = now
+    if call.path == SERVER:
+        _name_keepers(call, places, now, {p.key_name for p in passed} | _idle_next(call, places, now))
+    else:
+        call.keeper = call.next_keeper = None
+    if not (joined or left or was != (call.keeper, call.next_keeper, call.path)):
+        return None
+    call.number = (call.number or 0) + 1
+    call.told_names = " ".join(names)
+    if joined or left:
+        call.round_at = None            # a check goes with the list it was begun on
+    if call.keeper != was[0]:
+        call.keeper_since = call.number if call.keeper else None
+        call.keeper_sent = call.owed_at = None
+    if call.keeper and call.owed_at is None:
+        call.owed_at = now              # the keeper owes a secret from the first change it has not answered
+    return _change(call, places, joined, left, was)
+
+
+def _in_order(places) -> list:
+    return sorted(places, key=lambda p: (p.key_at, p.key_name))
+
+
+def _idle_next(call, places, now) -> set:
+    """The next in line, passed over before it is needed: it has not confirmed the secret NEXT_SECONDS after the
+    keeper did, and somebody else has. (With nobody better it stays, or a call of sleeping phones would name one
+    after another for ever.)"""
+    nxt = _named(places, call.next_keeper)
+    if (nxt is None or call.secret_at is None or not _past(call.secret_at, now, NEXT_SECONDS)
+            or nxt.confirmed == call.confirmed):
+        return set()
+    if not any(p.confirmed == call.confirmed and p.passed_at is None for p in places if p.key_name != call.keeper):
+        return set()
+    nxt.passed_at = now
+    return {nxt.key_name}
+
+
+def _name_keepers(call, places, now, over) -> None:
+    ranked = [p.key_name for p in order(call, places, now)]
+    keeper = call.keeper if call.keeper in ranked and call.keeper not in over else None
+    nxt = call.next_keeper if call.next_keeper in ranked and call.next_keeper not in over else None
+    if keeper is None:
+        keeper, nxt = nxt or (ranked[0] if ranked else None), None
+    if nxt is None:
+        nxt = next((n for n in ranked if n != keeper), None)
+    call.keeper, call.next_keeper = keeper, nxt
+
+
+def _person(p) -> list:
+    return [str(p.user_id), p.shown or "", p.key_name]
+
+
+def _change(call, places, joined, left, was) -> dict:
+    """What everyone in the call is told: the number, the way, who came and who left, the keeper and the next. A full
+    key goes only with someone the others must now make a secret with: in a mesh whoever came, else a keeper or next
+    just named (both, when the two before left together)."""
+    if call.path == MESH:
+        fresh = joined
+    else:
+        fresh = [p for p in places if p.key_name in (call.keeper, call.next_keeper) and p.key_name not in was[:2]]
+    return {"n": call.number, "path": call.path, "joined": [_person(p) for p in joined], "left": left,
+            "keeper": call.keeper, "next": call.next_keeper, "keys": {p.key_name: p.key for p in fresh}}
+
+
+def listed(call, places) -> dict:
+    """The whole list, for someone in the call: its number, the way, each person with the name shown and the key's
+    name (in the order their keys came), the keeper and the next, who is out of step, and the full keys a page needs
+    (everyone's in a mesh, else the keeper's and the next's)."""
+    places = _in_order(places)
+    full = places if call.path == MESH else [p for p in places if p.key_name in (call.keeper, call.next_keeper)]
+    return {"n": call.number, "path": call.path, "people": [_person(p) for p in places], "keeper": call.keeper,
+            "next": call.next_keeper, "out": [p.key_name for p in places if p.out_under],
+            "keys": {p.key_name: p.key for p in full}}
+
+
+# --------------------------------------------------------------------------- the keeper's work
+
+def current(call, n) -> bool:
+    """Whether ``n`` is a number of the present keeper: from when it was named to the newest. (Not only the newest:
+    while people join one after another, a secret is for a list a moment old by the time it arrives.)"""
+    return call.keeper_since is not None and call.keeper_since <= n <= call.number
+
+
+def sent(call, n, now) -> None:
+    """The keeper sent a secret, or its tag, for number ``n``. What came after ``n`` it still owes, from now."""
+    if call.keeper_sent is None or n > call.keeper_sent:
+        call.keeper_sent = n
+        call.owed_at = None if n == call.number else now
+
+
+def silent(call, now) -> Optional[bool]:
+    """Whether the keeper is silent; None while it is too early to say."""
+    if call.owed_at is None:
+        return False
+    if (call.keeper_paired_at is not None and call.keeper_paired_at >= call.owed_at
+            and not _past(call.owed_at, now, PAIRING_SECONDS)):
+        return False
+    return True if _past(call.owed_at, now, SILENT_SECONDS) else None
+
+
+def _lone(call, now) -> bool:
+    """The one change of keeper in LONE_SECONDS that a single page can bring about, used up here."""
+    if not _past(call.lone_ask_at, now, LONE_SECONDS):
+        return False
+    call.lone_ask_at = now
+    return True
+
+
+def _may_take_over(call, places, now) -> bool:
+    return (_named(places, call.keeper) is not None and _named(places, call.next_keeper) is not None
+            and _past(call.took_over_at, now, TAKEOVER_SECONDS))
+
+
+def _take_over(call, places, now) -> Optional[dict]:
+    """Another keeper, under a new number. A next in line that is itself out of step does not take over while
+    somebody else holds the right secret."""
+    keeper, nxt = _named(places, call.keeper), _named(places, call.next_keeper)
+    passed = [keeper]
+    if nxt.out_under and any(_right(call, p, now) for p in places if p is not keeper and p is not nxt):
+        passed.append(nxt)
+    call.took_over_at = now
+    return settle(call, places, now, passed=passed)
+
+
+def ask(call, places, place, n, now) -> Optional[dict]:
+    """``place`` has no secret for number ``n``. The change to tell when the keeper is passed over for it."""
+    if not current(call, n) or place.key_name == call.keeper or (place.confirmed or 0) >= n:
+        return None
+    place.asked = n
+    quiet = silent(call, now)
+    if quiet is None or not _may_take_over(call, places, now):
+        return None
+    if not quiet:
+        others = any(p.asked and current(call, p.asked) and (p.confirmed or 0) < p.asked
+                     for p in places if p is not place and p.key_name != call.keeper)
+        if not others and not _lone(call, now):
+            return None
+    return _take_over(call, places, now)
+
+
+def tag(call, places, place, n, value, now) -> Tagged:
+    """``place`` holds, for number ``n``, the secret with this mark. Compared with the keeper's, whichever of the two
+    comes first; only a page's first mark for a number counts."""
+    if not current(call, n) or (place.tag_n or 0) >= n:
+        return Tagged(None, ())
+    place.tag_n, place.tag = n, value
+    keeper = _named(places, call.keeper)
+    if place is keeper:
+        sent(call, n, now)
+        call.confirmed, call.secret_at, place.confirmed = n, now, n
+        looked = [p for p in places if p is not keeper and p.tag_n == n]
+    elif keeper is not None and keeper.tag_n == n:
+        looked = [place]
+    else:
+        return Tagged(None, ())
+    steps, wrong = {}, False
+    for p in looked:
+        if p.tag == keeper.tag:
+            if p.out_under:
+                steps[p.key_name] = "in"
+            p.confirmed, p.out_under, p.out_cause = n, None, None
+        elif p.out_cause:
+            continue
+        elif p.out_under in (None, keeper.key_name):
+            if p.out_under is None:
+                steps[p.key_name] = "out"
+            p.out_under, wrong = keeper.key_name, True
+        else:
+            p.out_cause = True
+            steps[p.key_name] = "cause"
+    differ = [p for p in places if p is not keeper and p.tag_n == n and p.tag != keeper.tag]
+    # The keeper is the one that is wrong: more than half of the others, two at least, hold something else.
+    mostly = len(differ) > 1 and 2 * len(differ) > len(places) - 1
+    change = None
+    if (mostly or wrong) and _may_take_over(call, places, now) and (mostly or _lone(call, now)):
+        if mostly:
+            for p in differ:
+                if p.out_under == keeper.key_name and not p.out_cause:
+                    p.out_under = None
+                    steps[p.key_name] = "in"
+        change = _take_over(call, places, now)
+    return Tagged(change, tuple(steps.items()))
+
+
+# --------------------------------------------------------------------------- the check
+
+def begin_round(call, place, begun: int, now) -> tuple:
+    """(number of the round, whether it began now). A press while one runs joins it. ``begun``: how many this person
+    has begun in the call; (None, False) when that is all they may."""
+    if call.round_at is not None and not _past(call.round_at, now, ROUND_SECONDS):
+        return call.round, False
+    if begun >= ROUNDS_EACH:
+        return None, False
+    call.round = (call.round or 0) + 1
+    call.round_at = now
+    place.rounds_begun = (place.rounds_begun or 0) + 1
+    return call.round, True
