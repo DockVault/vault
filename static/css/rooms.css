@@ -166,6 +166,34 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 @media (max-height: 700px) {
     .rooms-body.rooms-split { min-height: 120px; }
 }
+/* What stands above the messages takes less of such a window: the room's name, the channel's actions in rows close
+   together, and the strip that offers a group call. With the line about the encryption key on top, they left the
+   message box no place, and no message. */
+@media (max-height: 700px) and (max-width: 760px), (max-height: 500px) {
+    .rooms-room-head { margin-bottom: 8px; }
+    .rooms-room-name { font-size: 1.1rem; }
+    .rooms-tabs { margin-bottom: 8px; }
+    .rooms-channel-bar { gap: 2px 8px; padding: 6px 10px; }
+    .rooms-channel-bar .rooms-actions { gap: 0 2px; }
+    .rooms-channel-bar .rooms-actions .btn { min-height: 28px; padding: 3px 7px; }
+    #rooms-section .group-call-bar { padding: 2px 10px; }
+    #rooms-section .group-call-start { align-items: center; gap: 0 4px; }
+    #rooms-section .group-call-start-btn { min-height: 28px; padding: 2px 7px; }
+}
+@media (max-height: 500px) {
+    .main-content:has(> #rooms-section.active) { padding-top: 6px; padding-bottom: 0; }
+    .rooms-room-head, .rooms-tabs { margin-bottom: 3px; }
+    .rooms-tabs .tab-btn { padding: 4px 12px; }
+    .rooms-channel-bar { gap: 0 8px; padding: 3px 10px; }
+    .rooms-channel-title { line-height: 1.3; }
+    #rooms-section .chat-composer { padding-top: 2px; padding-bottom: 6px; }
+    #rooms-section .chat-composer-foot { min-height: 0; padding-top: 0; }
+    #rooms-section .chat-hint { display: none; }                    /* what Enter does: read on a taller window */
+    #rooms-section .chat-typing:not(.is-on) { height: 0; }          /* no row kept free for who is typing */
+}
+@media (max-height: 500px) and (min-width: 761px) {
+    .rooms-body.rooms-split { grid-template-columns: 180px minmax(0, 1fr); }
+}
 /* The Files tab: the room's own vaults, then the channels' (static/js/rooms.js filesGroup). */
 .rooms-files-group { margin-bottom: var(--space-lg, 24px); }
 .rooms-files-title { margin: 0 0 var(--space-sm, 8px); font-size: 0.95rem; font-weight: 600; color: var(--text-secondary); }

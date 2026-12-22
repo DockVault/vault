@@ -258,6 +258,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
     padding: 0 24px 8px; background: var(--chat-canvas); scrollbar-width: thin;
     border-top: 1px solid var(--chat-canvas);   /* unseen; see .chat-day */
+    clip-path: inset(2px 0 0 0);                /* nor is the edge itself drawn; see .chat-day */
 }
 /* The space above the first message. Not the list's padding: the day at the top (.chat-day) sticks to its very edge. */
 .chat-scroll::before { content: ''; display: block; height: 12px; }
@@ -278,7 +279,9 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
    messages go under its edge, never half behind the day's name, and the next day's strip covers the one before it.
    It reaches 2px past the list's edge, and the list has a 1px border in its own colour: where a CSS pixel is not a
    whole number of the screen's (a display at 125 or 150 %, many phones), the browser rounds the strip and the list
-   apart, and without both a line of the message behind would show above the strip. */
+   apart, and without both a line of the message behind would show above the strip. Where the list begins between two
+   of the screen's pixels (under the line about the encryption key, say) it rounds what is cut off at the edge apart
+   as well, whatever the strip reaches: so the list's first 2px are not drawn, and the canvas behind them shows. */
 .chat-day {
     display: flex; align-items: center; justify-content: center;
     margin: 10px -8px 2px; padding: 10px 0 6px; background: var(--chat-canvas);

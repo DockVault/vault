@@ -139,7 +139,7 @@ RED_ROWS = """async (png) => {
 @pytest.mark.parametrize("scale", [1.25, 1.5, 2.625])
 def test_no_line_of_a_message_shows_above_the_day_at_the_top(browser, pair, scale):  # noqa: F811
     """A display at 125 or 150 %, and a phone's. Mutations: the strip flush with the list's edge; the list without its
-    border: caught."""
+    border; the list's own edge drawn (at 150 %, half a pixel or one lower): caught."""
     ada, bob = pair
     bob_c = _client(bob)
     cid = _direct(bob_c, ada)
@@ -173,8 +173,10 @@ def test_no_line_of_a_message_shows_above_the_day_at_the_top(browser, pair, scal
                     seen.append(top)
             return seen
         assert red_places() == []
-        rule(".chat-main .chat-scroll { margin-top: 1px !important; }")     # at 150 % it matters: an odd pixel, or even
-        assert red_places() == [], "with the list one pixel lower"
+        # Where the list begins matters: on an odd or an even pixel of the screen, or between two of them.
+        for lower in (0.5, 1, 1.5):
+            rule(".chat-main .chat-scroll { margin-top: %spx !important; }" % lower)
+            assert red_places() == [], f"with the list {lower} pixels lower"
         # The same look does see a message above the strip: the strip moved down by 3 pixels.
         rule(".chat-main .chat-day { top: 3px !important; }")
         assert len(red_places()) >= 6, "the picture would not show a line above the strip"

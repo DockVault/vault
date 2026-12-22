@@ -298,7 +298,7 @@ def test_the_main_vault_on_the_vaults_page(page: Page, pair, errors):
     first = page.locator("#vaults-list .vault-card").first
     expect(first).to_have_attribute("data-vault-id", main["vault_id"])
     expect(first.locator(".vault-name")).to_have_text(re.compile(r"^\S+'s Vault$"))
-    expect(first.locator(".vault-badge-main")).to_have_count(0)                   # its name says whose it is
+    expect(first.locator(".vault-badge-main")).to_have_text("Main")        # also where its name says whose it is
     expect(first.locator(".vault-del")).to_have_count(0)
 
     assert ada_c.get("/users/me/preferences").json().get("vaults_open") != "default"    # the list, to start

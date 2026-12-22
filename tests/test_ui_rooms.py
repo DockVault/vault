@@ -911,32 +911,67 @@ def test_on_a_phone_the_channels_and_a_channel_show_in_turns(page: Page, people,
     assert errors == []
 
 
-def test_a_short_window_keeps_the_message_box_in_view(page: Page, people, errors):
+def _every_strip_shown(page: Page):
+    """The page is told that this account still has to set its encryption key up and that group calls are on, whatever
+    the settings of the vault are when the test runs: the line and the strip above the messages both show."""
+    def told(route, change):
+        got = route.fetch()
+        body = got.json()
+        change(body)
+        route.fulfill(response=got, json=body)
+
+    def key(body):
+        body["encryption_key"] = "missing"
+
+    def calls(body):
+        body["settings"].update(calls=True, group_calls=True)
+    page.route("**/zk-enabled", lambda route: told(route, key))
+    page.route("**/notifications/unread-count?encryption_key=true", lambda route: told(route, key))
+    page.route("**/chat/config", lambda route: told(route, calls))
+
+
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_a_short_window_keeps_the_message_box_in_view(page: Page, people, errors, skin):
     """A phone turned sideways, or upright with the room's head on several lines, leaves the channel's frame little
-    height. Its floor was above that, so the message box sat below the window. On a short window the floor is low:
-    the box is in view without scrolling the page."""
+    height. Its floor was above that, so the message box sat below the window. On a short window the floor is low, and
+    the room's head, the channel's actions and the strip that offers a group call take less: the box is in view without
+    scrolling the page, with the end of the newest message above it, and with two lines of messages or more once the
+    line about the encryption key is put aside."""
     ada, ada_u = people("ada")
     room = _ok(ada.post("/rooms", json={"name": "Low room for the northern quay freight and pallet talks"}))
     rid = room["id"]
     cid = _channel(ada, rid, "Pricing")
     for i in range(20):
         _ok(ada.post(f"/chat/conversations/{cid}/messages", json={"text": f"line {i} about the made-up freight rate"}))
-    in_view = """() => { const c = document.querySelector('#rooms-section .chat-composer');
-        return !!c && c.getClientRects().length > 0 && c.getBoundingClientRect().bottom <= innerHeight; }"""
+    in_view = """(least) => { const c = document.querySelector('#rooms-section .chat-composer');
+        const frame = document.querySelector('.rooms-split').getBoundingClientRect();
+        const messages = document.querySelector('#rooms-section .chat-scroll').getBoundingClientRect();
+        return !!c && c.getClientRects().length > 0 && messages.height >= least
+            && c.getBoundingClientRect().bottom <= Math.min(innerHeight, frame.bottom); }"""
+    _every_strip_shown(page)
     page.set_viewport_size({"width": 844, "height": 390})
+    page.goto("/")
+    page.evaluate("(ui) => localStorage.setItem('ui', ui)", skin)
     _login(page, ada_u["_username"], ada_u["_password"])
     page.evaluate("() => navigateToSection('rooms')")
     page.locator(".rooms-card", has_text="Low room").click()
     page.locator(".rooms-channel-item", has_text="Pricing").click()
     expect(page.locator("#rooms-section .chat-text", has_text="line 19 about")).to_be_attached(timeout=10000)
-    page.evaluate("() => scrollTo(0, 0)")       # the page as it opens: a click may have scrolled it
-    page.wait_for_function(in_view, timeout=5000)
-    # Upright, the room's long name on several lines above the channel.
-    page.set_viewport_size({"width": 390, "height": 640})
-    expect(page.locator("section.rooms-channel")).to_be_visible()
-    assert page.locator(".rooms-room-head").bounding_box()["height"] > 60, "the head should wrap onto more lines"
-    page.evaluate("() => scrollTo(0, 0)")
-    page.wait_for_function(in_view, timeout=5000)
+    expect(page.locator(".key-line")).to_be_visible()
+    expect(page.locator("#rooms-section .group-call-start-btn").first).to_be_visible()
+
+    def every_size(least):
+        for width, height in ((844, 390), (740, 360), (667, 375), (932, 430), (390, 640)):
+            page.set_viewport_size({"width": width, "height": height})
+            page.evaluate("() => scrollTo(0, 0)")       # the page as it opens: a click may have scrolled it
+            page.wait_for_function(in_view, arg=least, timeout=5000)
+        # The last one is upright, with the room's long name on several lines above the channel.
+        expect(page.locator("section.rooms-channel")).to_be_visible()
+        assert page.locator(".rooms-room-head").bounding_box()["height"] > 60, "the head should wrap onto more lines"
+    every_size(24)
+    page.click("#key-line-not-now")
+    expect(page.locator(".key-line")).to_be_hidden()
+    every_size(60)
     assert errors == []
 
 
