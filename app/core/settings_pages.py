@@ -59,6 +59,7 @@ FIELDS: dict[str, tuple] = {
         ("session_timeout", A, "0.6.0"),
         ("session_renewal_max_hours", A, "0.35.0"),
         ("mfa_mode", E, "0.20.0"),
+        ("mfa_required_departments", E, "0.41.0"),
         ("mfa_sftp_policy", A, "0.20.0"),
         ("mfa_email_ttl", A, "0.20.0"),
         ("step_up_actions", A, "0.20.0"),

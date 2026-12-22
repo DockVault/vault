@@ -23,6 +23,8 @@ from app.api import api_server as api  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 class _Asked(Exception):
     """Raised by the stand-in step-up: the route asked for it."""
@@ -119,9 +121,10 @@ def test_a_group_the_second_factor_requirement_names_is_not_deleted(monkeypatch,
     with pytest.raises(HTTPException) as refused:
         _delete(db, gid)
     assert refused.value.status_code == 409 and refused.value.detail == api.GROUP_HOLDS_SECOND_FACTOR
-    # No page changes this setting, so the refusal names it and says how it is changed.
-    for named in ("second factor", "this department", "mfa_required_group_ids", "PUT /settings"):
-        assert named in refused.value.detail, named
+    # It names the setting as its page does, and the page has it.
+    named = "Departments that must use a second factor"
+    page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    assert f'"{named}" in the Security settings' in refused.value.detail and f"<label>{named}</label>" in page
     assert db.deleted == [] and db.commits == 0
 
 

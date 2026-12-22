@@ -145,6 +145,7 @@ READ = () => keyBox.textContent;
     "loadSftpPolicyGroups": ("Could not load departments — the confidentiality policies are read-only and will not "
                              "be changed on save.", r"""
 function renderSftpGroupPicker() {}
+function renderMfaGroupPicker() {}
 function renderStandardWhitelistPicker() {}
 """, "await loadSftpPolicyGroups();"),
 }

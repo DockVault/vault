@@ -374,6 +374,31 @@ await saveMfaPolicy(); const empty = $('mfa-policy-msg').textContent;
                    "empty": '"Email code lifetime (minutes)" cannot be empty. Enter a number and save again.'}
 
 
+def test_the_departments_that_must_use_a_second_factor_are_chosen_on_the_page():
+    """The rule could only be set with a request of one's own. A choice is sent alone; a department that is gone, and
+    a list of departments that could not be read, change nothing."""
+    got = _node(r"""
+Object.assign(server.settings, { mfa_mode: 'optional', mfa_sftp_policy: 'allow', mfa_email_code_ttl_minutes: 5,
+    mfa_required_group_ids: ['g1', 'gone'] });
+$('mfa-required-group-picker');
+await loadSettings(); await settle();
+const chips = () => $('mfa-required-group-picker').querySelectorAll('.chip').map((c) => c.textContent);
+const before = chips();
+await saveMfaPolicy(); const nothing = $('mfa-policy-msg').textContent;
+mfaRequiredGroups = [...mfaRequiredGroups, 'g3']; renderMfaGroupPicker();
+const picked = chips();
+await saveMfaPolicy(); const stored = copy(server.settings.mfa_required_group_ids);
+server['/groups'] = new Error('Busy.');
+await loadSettings(); await settle();
+$('setting-mfa-mode').value = 'required';
+mfaRequiredGroups = [];                                                   // whatever a page without the list holds
+await saveMfaPolicy();
+""", "{ sent: bodies(), before, nothing, picked, stored }")
+    assert got == {"before": ["One"], "nothing": "Nothing was changed, so nothing was saved.",
+                   "picked": ["One", "Three"], "stored": ["g1", "g3"],
+                   "sent": [{"mfa_required_group_ids": ["g1", "g3"]}, {"mfa_mode": "required"}]}
+
+
 def test_the_table_of_second_factor_actions_sends_the_toggles_changed():
     got = _node(r"""
 const table = document.createElement('div'); table.id = 'mfa-actions-table'; document.body.appendChild(table);

@@ -12214,6 +12214,7 @@ function resetNotifications() {
 let currentSettings = {};
 let settingsAllGroups = [];          // all departments, backing the policy pickers
 let sftpRequireTempCredGroups = [];  // selected department ids (string UUIDs); persisted on Save
+let mfaRequiredGroups = [];          // the same for the second factor; persisted on "Save MFA policy"
 let standardVaultAllowedGroups = []; // departments exempt from force-zero-knowledge
 let settingsGroupsLoaded = false;    // did GET /groups succeed? guards against wiping the policy
 // What the Settings form held when the settings were put on the page, or last saved from it. Save sends only the
@@ -13377,6 +13378,7 @@ let _mfaPolicyAsLoaded = null;
 function _mfaPolicyOnThePage() {
     return {
         mfa_mode: document.getElementById('setting-mfa-mode').value,
+        mfa_required_group_ids: mfaRequiredGroups.slice(),
         mfa_sftp_policy: document.getElementById('setting-mfa-sftp-policy').value,
         mfa_email_code_ttl_minutes: _numberOrNull('setting-mfa-email-ttl'),
     };
@@ -13390,6 +13392,7 @@ function loadMfaPolicy(settings) {
     if (mode) mode.value = (settings.mfa_mode === 'required') ? 'required' : 'optional';
     if (sftp) sftp.value = (settings.mfa_sftp_policy === 'temp_credential_only') ? 'temp_credential_only' : 'allow';
     if (ttl) ttl.value = settings.mfa_email_code_ttl_minutes || 5;
+    mfaRequiredGroups = (settings.mfa_required_group_ids || []).map(String);
     _mfaPolicyAsLoaded = (mode && sftp && ttl) ? _mfaPolicyOnThePage() : null;
     if (warn && sftp) _showMfaSftpWarning(warn, sftp.value);
     if (sftp && !sftp.dataset.wired) {
@@ -13409,7 +13412,9 @@ async function saveMfaPolicy() {
     document.getElementById('mfa-policy-msg').style.display = 'none';
     const loaded = _mfaPolicyAsLoaded;
     if (!loaded) { _mfaMsg('mfa-policy-msg', 'alert-error', SETTINGS_NOT_LOADED); return; }
-    const body = changedFields(_mfaPolicyOnThePage(), loaded);
+    const now = _mfaPolicyOnThePage();
+    const body = changedFields(now, loaded);
+    _dropDepartmentsNotChosenHere(body, ['mfa_required_group_ids'], now, loaded);
     if (!Object.keys(body).length) { _mfaMsg('mfa-policy-msg', 'alert-info', NOTHING_CHANGED); return; }
     if (body.mfa_email_code_ttl_minutes === null) {
         _mfaMsg('mfa-policy-msg', 'alert-error', _cannotBeEmpty('Email code lifetime (minutes)'));
@@ -14000,6 +14005,16 @@ function _settingsOnThePage() {
     return settings;
 }
 
+// Without the list of departments their pickers are read-only. With it they leave out a department that is gone, and
+// that alone is not a change made here.
+function _dropDepartmentsNotChosenHere(changes, keys, now, before) {
+    const known = new Set(settingsAllGroups.map(g => String(g.id)));
+    for (const key of keys) {
+        const were = { [key]: before[key].filter(id => known.has(id)) };
+        if (!settingsGroupsLoaded || !(key in changedFields({ [key]: now[key] }, were))) delete changes[key];
+    }
+}
+
 // What a save sends: the fields changed here, and of them only those this page may change now.
 function _settingsToSave(now) {
     const changes = changedFields(now, settingsAsLoaded);
@@ -14009,13 +14024,8 @@ function _settingsToSave(now) {
         const el = document.getElementById(elId);
         if (!el || el.disabled) delete changes[key];
     }
-    // Without the list of departments the two pickers are read-only. With it they leave out a department that is
-    // gone, and that alone is not a change made here.
-    const known = new Set(settingsAllGroups.map(g => String(g.id)));
-    for (const key of ['sftp_require_temp_cred_groups', 'standard_vault_allowed_groups']) {
-        const before = { [key]: settingsAsLoaded[key].filter(id => known.has(id)) };
-        if (!settingsGroupsLoaded || !(key in changedFields({ [key]: now[key] }, before))) delete changes[key];
-    }
+    _dropDepartmentsNotChosenHere(changes, ['sftp_require_temp_cred_groups', 'standard_vault_allowed_groups'], now,
+        settingsAsLoaded);
     // The server takes the email-change verification only once mail is set up; until then its switch is disabled.
     if (!accountsSmtpConfigured) delete changes.email_change_requires_verification;
     return changes;
@@ -14640,19 +14650,27 @@ async function loadSftpPolicyGroups() {
             + 'Could not load departments — the confidentiality policies are read-only and will not be changed on save.');
     }
     renderSftpGroupPicker();
+    renderMfaGroupPicker();
     renderStandardWhitelistPicker();
 }
 
 // Generic chip multi-select group picker used by the Settings confidentiality
 // policies. getArr/setArr read+write the backing id array; `rerender` is the
 // caller's own render fn (so add/remove refresh in place); addClass/removeClass
-// keep stable hooks per picker. Mutations stay local until "Save All Changes".
+// keep stable hooks per picker. Mutations stay local until the card or page is saved.
 function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, addClass, removeClass) {
     const host = document.getElementById(hostId);
     if (!host) return;
     const byId = {};
     settingsAllGroups.forEach(g => { byId[String(g.id)] = g; });
     host.replaceChildren();
+    // Drawn again after a choice, with the keyboard's place kept: on the list, or on what is left when all are chosen.
+    const choose = (ids) => {
+        setArr(ids);
+        rerender();
+        const next = host.querySelector('select, .chip-remove');
+        if (next) next.focus();
+    };
 
     // Department list unavailable: show the persisted policy READ-ONLY and don't
     // touch the selection. saveAllSettings omits the key in this state, so a
@@ -14699,7 +14717,7 @@ function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, add
             rm.className = 'chip-remove ' + removeClass;
             rm.setAttribute('aria-label', `Remove ${g.name}`);
             rm.appendChild(svgUseIcon('x', 'icon-sm'));
-            rm.addEventListener('click', () => { setArr(getArr().filter(x => x !== id)); rerender(); });
+            rm.addEventListener('click', () => choose(getArr().filter(x => x !== id)));
             chip.appendChild(rm);
             chipRow.appendChild(chip);
         });
@@ -14728,6 +14746,7 @@ function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, add
     row.className = 'add-group-row mt-sm';
     const select = document.createElement('select');
     select.className = 'form-control ' + addClass;
+    select.setAttribute('aria-label', 'Add a department');
     const ph = document.createElement('option');
     ph.value = '';
     ph.textContent = 'Add a department…';
@@ -14739,7 +14758,7 @@ function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, add
         select.appendChild(opt);
     });
     select.addEventListener('change', () => {
-        if (select.value && !getArr().includes(select.value)) { setArr([...getArr(), select.value]); rerender(); }
+        if (select.value && !getArr().includes(select.value)) choose([...getArr(), select.value]);
     });
     row.appendChild(select);
     host.appendChild(row);
@@ -14752,6 +14771,16 @@ function renderSftpGroupPicker() {
         () => sftpRequireTempCredGroups, v => { sftpRequireTempCredGroups = v; },
         'No departments require a temporary credential.', renderSftpGroupPicker,
         'sftp-group-add', 'sftp-group-remove'
+    );
+}
+
+// Second factor: which departments' members must use one. Saved with its own card, "Save MFA policy".
+function renderMfaGroupPicker() {
+    _renderGroupPickerInto(
+        'mfa-required-group-picker',
+        () => mfaRequiredGroups, v => { mfaRequiredGroups = v; },
+        'No department is chosen.', renderMfaGroupPicker,
+        'mfa-group-add', 'mfa-group-remove'
     );
 }
 

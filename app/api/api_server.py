@@ -17502,9 +17502,9 @@ async def update_group(
     return out
 
 
-GROUP_HOLDS_SECOND_FACTOR = ("The members of this department must use a second factor because they are in it: the "
-                             "setting mfa_required_group_ids names it. Take its id out of that setting first, then "
-                             "delete it. No page changes that setting: an administrator does, with PUT /settings.")
+GROUP_HOLDS_SECOND_FACTOR = ("The members of this department must use a second factor because they are in it. Take it "
+                             "out of \"Departments that must use a second factor\" in the Security settings first, "
+                             "then delete it.")
 GROUP_HOLDS_SFTP_TEMP_CREDENTIAL = ("The members of this department may use SFTP only with a temporary credential "
                                     "because they are in it. Take it out of \"Require a temporary credential for "
                                     "SFTP\" in the SFTP settings first, then delete it.")

@@ -90,7 +90,7 @@ function provider(name, policy, state) {
 
 
 SAVE = ("changedFields", "_numberOrNull", "collectAccountsPolicy", "_confirmSignUpListChange", "brandShowNameValue",
-        "_settingsOnThePage", "_settingsToSave", "_whyNotSaved", "saveAllSettings")
+        "_settingsOnThePage", "_dropDepartmentsNotChosenHere", "_settingsToSave", "_whyNotSaved", "saveAllSettings")
 
 
 def _node(scenario, names=SAVE, report=None):

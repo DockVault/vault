@@ -2370,6 +2370,11 @@
                                     </select>
                                     <small class="text-secondary">When required, every user is prompted to set up an authenticator app at their next sign-in.</small>
                                 </div>
+                                <div data-setting="mfa_required_departments" class="form-group">
+                                    <label>Departments that must use a second factor</label>
+                                    <p class="text-secondary text-sm mb-sm">For their members it is required even while the requirement above is optional: at their next sign-in they are asked to set one up. A department below a chosen one is not included, so choose it too.</p>
+                                    <div id="mfa-required-group-picker"></div>
+                                </div>
                                 <div class="form-group">
                                     <label>Allowed methods</label>
                                     <p class="text-secondary text-sm" style="margin-top:4px;">Authenticator app (TOTP) only. Email codes are not available yet.</p>
@@ -4848,7 +4853,7 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-8nXqDgX9b0QjP7DhXsl0qy2s5lb8y2GRbMF+Pq4ANOwhO+k8SMQMt1vPlwyhCbx/"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-v/jEnsGHIhK6LzWktGBvRrCc5cKc5B04+M4ZGBbwAQtpbH+n/+RJ+JIsqFwv8P6d"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-6f8L5+SuI9FhbF4vLKvh69ZQz56qAK3xE73QSPSnF99izQa6mMNS9vrBBlc3CrJ/"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-Hq0r1nL6t1lJNMO5A0Rf8XS9/a36/NtAEysENjRc2IMPT5V3TtYRDnOGMfmhoRjo"></script>

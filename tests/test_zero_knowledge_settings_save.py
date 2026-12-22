@@ -266,7 +266,7 @@ def test_the_settings_page_leaves_a_locked_switch_out_of_a_save():
     assert re.search(r"fzkEl\.checked = zkLock \? settings\.force_zero_knowledge_in_effect === true", shown)
     assert re.search(r"fzkEl\.disabled = !!zkLock;", shown)
     assert "zk-switches-locked-note" in shown
-    save = js[js.index("function _settingsToSave(now)"):js.index("// Without the list of departments the two")]
+    save = js[js.index("function _settingsToSave(now)"):js.index("_dropDepartmentsNotChosenHere(changes, ['sftp_")]
     assert "['setting-zero-knowledge-enabled', 'zero_knowledge_enabled']" in save
     assert "['setting-force-zero-knowledge', 'force_zero_knowledge']" in save
     assert "if (!el || el.disabled) delete changes[key];" in save
