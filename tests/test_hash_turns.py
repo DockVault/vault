@@ -4,7 +4,7 @@
     four sign-ins at once got the web server ended) and eight from 958 MiB; eight when nothing can be read;
   * the limit is the container's cgroup (v2 or v1); where it has none, or one above the host's memory, it is what
     the host had free as the vault started plus what the vault used then (read once, and said with the count), and
-    the start says when it is less than a vault needs to sign anyone in;
+    the start says when it is less than a vault needs to sign people in;
   * one hash takes PER_HASH_BYTES, the hasher's own memory cost;
   * at most that many hashes run at once, across the threads of a process and across processes (a lock file
     each);
@@ -227,7 +227,7 @@ def test_the_count_is_read_once_and_said_with_the_memory(tmp_path, monkeypatch, 
                                        "its container's limit\n")
 
 
-@pytest.mark.parametrize("sftp,mib,least", [("off", 240, 268), ("on", 336, 382)])
+@pytest.mark.parametrize("sftp,mib,least", [("off", 240, 284), ("on", 384, 398)])
 def test_below_what_a_sign_in_needs_the_start_says_so(tmp_path, monkeypatch, capsys, sftp, mib, least):
     monkeypatch.setenv("VAULT_COMBINED_SFTP", sftp)
     root = _system(tmp_path, max=f"{mib * MiB}\n", meminfo=_meminfo(32 * 1024, 30 * 1024))
@@ -237,7 +237,8 @@ def test_below_what_a_sign_in_needs_the_start_says_so(tmp_path, monkeypatch, cap
     H.say_the_count()
     assert capsys.readouterr().out == (
         f"Password hashes: 1 at once for the {mib} MiB this vault may use, less than the about {least} MiB a vault "
-        "needs to sign anyone in, counted from its container's limit. A sign-in may get the web server ended by the system\n")
+        "needs to sign people in, counted from its container's limit. A sign-in may get the web server ended by the "
+        "system\n")
 
 
 @pytest.mark.parametrize("sftp,mib,least,said", [

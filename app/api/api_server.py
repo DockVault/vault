@@ -411,7 +411,7 @@ async def _no_turn_handler(request: StarletteRequest, exc: hash_slots.Busy):
     """A password hash that got no turn within its wait or no thread (app/core/hash_slots.py), or a sign-in that got
     no place (app/core/auth_offload.py): busy, never a wrong password and never a 500. The log line says which. For a
     turn it says how many hashes run at once and for how much memory, and when that is less than a vault needs to
-    sign anyone in, so an operator sees why."""
+    sign people in, so an operator sees why."""
     return _busy_answer(request, _what_was_short(exc))
 
 

@@ -156,12 +156,12 @@ def test_a_burst_answered_busy_is_one_line_now_and_then_with_how_many_more(monke
 
 @pytest.mark.parametrize("mib, said", [
     (336, "1 at once for the 336 MiB this vault may use (POST"),
-    (240, "1 at once for the 240 MiB this vault may use, less than the about 268 MiB a vault needs to sign anyone "
+    (240, "1 at once for the 240 MiB this vault may use, less than the about 284 MiB a vault needs to sign people "
           "in (POST"),
 ])
 def test_the_busy_line_says_the_memory_and_when_it_is_less_than_a_sign_in_needs(mib, said, capsys):
     """An operator who reads that sign-ins are answered busy sees why: how many hashes run at once, for how much
-    memory, and when that is less than the vault needs to sign anyone in."""
+    memory, and when that is less than the vault needs to sign people in."""
     server = _server()
     from app.core import hash_slots
     hash_slots._turns = hash_slots._Turns(1, None, mib * 1024 * 1024)

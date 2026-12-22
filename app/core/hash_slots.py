@@ -19,10 +19,10 @@ on a vault limited to 512 MiB, its SFTP server beside it, at rest at 318 MiB: wi
 signing in at the same moment got the web server ended by the system; with two, 25 people were all in, but files
 sent and previewed at the same time got it ended; with one, four transfers and eight previews beside them peaked at
 469 MiB, and 25 people alone were in within 2.5 to 3.7 seconds, about as fast as with two. So such a vault hashes one
-at a time in 512 MiB, and eight from 958 MiB. A container with less than the vault at rest and one hash
-(least_to_sign_in) may lose its web server at a single sign-in: one is let in all the same, as nobody could sign in
-otherwise, and the start's line and the busy line say so. They also say it when the administration on demand would not
-fit beside the vault.
+at a time in 512 MiB, and eight from 958 MiB. A container with less than the vault at rest, one hash and what comes
+with it (least_to_sign_in) may lose its web server as people sign in: one is let in all the same, as nobody could sign
+in otherwise, and the start's line and the busy line say so. They also say it when the administration on demand would
+not fit beside the vault.
 
 The web server, the SFTP server and the administration's own process run in one container and share its memory, so
 they share the turns: each turn is an exclusive lock (flock) on a file of its own in a directory in the temporary
@@ -76,6 +76,9 @@ PER_HASH_BYTES = 64 * 1024 * 1024       # the hasher's memory_cost (65536 KiB); 
 WEB_AT_REST_BYTES = 204 * 1024 * 1024
 SFTP_AT_REST_BYTES = 114 * 1024 * 1024
 ADMIN_AT_REST_BYTES = admin_on_demand.AT_REST_BYTES
+# What a sign-in takes beside its hash: the page that opens and what it asks for. Of twenty vaults of 384 MiB with their
+# SFTP server four lost their web server to 25 people who signed in at once and did nothing else.
+BESIDE_A_HASH_BYTES = 16 * 1024 * 1024
 # And what is left to the rest of its work: files on their way, previews, the pages people load.
 ROOM_BYTES = 128 * 1024 * 1024
 LEAST = 1
@@ -89,8 +92,10 @@ _POLL_SECONDS = 0.02
 # A process that took the same turn this many times running, others of its own waiting behind each, leaves it free for
 # this long: longer than the pause between two looks of another process that waits for it.
 IN_A_ROW = 4
-JUST_NOW_SECONDS = 1.0
 LEFT_FREE_SECONDS = _POLL_SECONDS * 1.25
+# How long after a hash another is expected (_Turns.in_use): people sign in one after the other, and a page that opens
+# asks for more than one.
+JUST_NOW_SECONDS = 1.0
 
 BUSY_WORDS = "The vault is busy with this right now. Try again in a moment."
 
@@ -121,9 +126,10 @@ def at_rest(environ=None, *, administration: bool = True) -> int:
 
 
 def least_to_sign_in(*, administration: bool = False) -> int:
-    """The least this vault needs to sign anyone in: itself at rest, and one hash. ``administration``: to have the
-    administration on demand open beside it as well, somebody signed in there."""
-    return at_rest(administration=False) + (admin_on_demand.OPENING_BYTES if administration else PER_HASH_BYTES)
+    """The least this vault needs to sign people in: itself at rest, one hash and what comes with it.
+    ``administration``: to have the administration on demand open beside it as well, somebody signed in there."""
+    return at_rest(administration=False) + (admin_on_demand.OPENING_BYTES if administration
+                                            else PER_HASH_BYTES + BESIDE_A_HASH_BYTES)
 
 
 def turns_for(limit: Optional[int], used_at_rest: Optional[int] = None) -> int:
@@ -363,14 +369,14 @@ def say_the_count() -> None:
 
 def as_said(counted: Optional[_Turns] = None) -> str:
     """How many hashes run at once, and for how much memory: "1 at once for the 336 MiB this vault may use", with
-    the least a vault needs to sign anyone in where it has less (the busy line says it)."""
+    the least a vault needs to sign people in where it has less (the busy line says it)."""
     counted = counted or turns()
     if counted.limit is None:
         return f"{counted.count} at once"
     said = f"{counted.count} at once for the {memory_limit.describe(counted.limit)} this vault may use"
     if counted.limit < least_to_sign_in():
         said += (f", less than the about {memory_limit.describe(least_to_sign_in())} a vault needs to sign "
-                 f"anyone in")
+                 f"people in")
     elif admin_on_demand.on_demand(os.environ) and counted.limit < least_to_sign_in(administration=True):
         said += (f", less than the about {memory_limit.describe(least_to_sign_in(administration=True))} it needs with "
                  f"the administration on demand open")
