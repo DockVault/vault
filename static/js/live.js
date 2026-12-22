@@ -10,6 +10,7 @@
 
     const MOST = 99;
     const counts = {};          // by section, as last set
+    let marked = false;         // What's new has something for this person: a dot, and no number
 
     // What a number is written as, everywhere one is shown.
     function written(n) { return n > MOST ? `${MOST}+` : String(n); }
@@ -34,7 +35,7 @@
     // whose spoken name says the sum (named), and the sum before the tab's title.
     function drawTotal() {
         const n = total();
-        document.querySelectorAll('.menu-dot').forEach((dot) => { dot.hidden = !n; });
+        document.querySelectorAll('.menu-dot').forEach((dot) => { dot.hidden = !n && !marked; });
         drawTitle();
         window.dispatchEvent(new CustomEvent('dockvault:counts'));
     }
@@ -42,11 +43,19 @@
     // The spoken name of such a button.
     function named(label) {
         const n = total();
-        return n ? `${label}, ${written(n)} new` : label;
+        return (n ? `${label}, ${written(n)} new` : label) + (marked ? ". What's new has news." : '');
+    }
+
+    // The same dot for What's new (static/js/whats-new.js): nothing is counted for it, and the tab's title does not
+    // change.
+    function mark(on) {
+        marked = !!on;
+        drawTotal();
     }
 
     // Signed out: nothing is new to nobody.
     function reset() {
+        marked = false;
         Object.keys(counts).forEach((section) => setCount(section, 0));
         Array.from(lines.keys()).forEach(drop);
         flash(null);
@@ -396,6 +405,8 @@
     window.addEventListener('dockvault:signed-in', () => { someone = true; used(); turned(); });
     window.addEventListener('pagehide', () => { hold(FRONT, false); });
 
-    window.Live = { setCount, named, badge, inFront, there, news, seen, away, flash, reset, chime, inCall, ring,
-                    soundOn, setSound };
+    window.Live = {
+        setCount, mark, named, badge, inFront, there, news, seen, away, flash, reset, chime, inCall, ring,
+        soundOn, setSound,
+    };
 })();

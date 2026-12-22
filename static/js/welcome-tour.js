@@ -970,6 +970,8 @@
         open, close, afterSignIn, slides, shouldOpen, planSentence, readFeatures,
         isOpen: () => !!tour,
         current: () => (tour ? tour.index : -1),
+        // What its slides are made with, for What's new (static/js/whats-new.js).
+        parts: { el, add, icon, button, frame, pill, avatar, visible, within, dialogOpen },
     };
 
     function start() {

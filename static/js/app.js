@@ -4835,6 +4835,7 @@ function logout(how, reason) {
         try { DashboardActions.reset(); } catch (_) {}
     }
     if (window.Follow) { try { Follow.reset(); } catch (_) {} }    // the requests that waited for this administrator
+    if (window.WhatsNew) { try { WhatsNew.reset(); } catch (_) {} }    // what was new to this person
     // Upload-link and public-link URLs are bearer credentials. The ones minted in this session are
     // held in memory for the drop-vault card's Copy button and sit in the result field of three
     // dialogs, and the server cannot produce them again — so the next person on this tab must not
@@ -28851,6 +28852,7 @@ async function applyServerPreferences() {
     // Kept for the pages that read their own choices when they open (the Activity page's page size
     // and live updates).
     state.userPreferences = Object.assign({}, prefs);
+    if (window.WhatsNew) WhatsNew.take(prefs.whats_new);    // what an update brought (static/js/whats-new.js)
     applyNotesHidePref(prefs);
 
     // Per-user "never remember my vault password" preference (stored as 'on'/'off'). Apply it
@@ -29311,6 +29313,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     } else {
                         loadVaults().catch(err => console.error('Failed to load vaults:', err));
                     }
+                } else if (section === 'whats-new') {
+                    if (window.WhatsNew) window.WhatsNew.openPage();
                 } else if (section === 'chats') {
                     if (window.Chat) window.Chat.openPage();
                 } else if (section === 'rooms') {

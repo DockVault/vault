@@ -16,8 +16,8 @@ pytestmark = pytest.mark.ui
 
 WIDTHS = {"phone": (390, 844), "tablet": (768, 1024), "small-laptop": (1024, 768)}
 ADMIN_SECTIONS = ["dashboard", "vaults", "shared", "notes", "uploadlinks", "temp-creds", "users", "groups",
-                  "activity", "compliance", "settings"]
-USER_SECTIONS = ["dashboard", "vaults", "shared", "notes", "temp-creds"]
+                  "activity", "compliance", "settings", "whats-new"]
+USER_SECTIONS = ["dashboard", "vaults", "shared", "notes", "temp-creds", "whats-new"]
 SETTINGS_PAGES = ["general", "branding", "storage", "security", "accounts", "sftp", "sharing", "notelinks",
                   "uploadlinks", "email", "records", "logs"]
 OWNER_MESSAGE = ("A message long enough to wrap on a phone screen, twice over, so that its box is tested: "

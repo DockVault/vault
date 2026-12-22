@@ -1,0 +1,266 @@
+/* ============================================================================
+   What's new after an update (static/js/whats-new.js): the dot in the menu, the card on the dashboard, the window
+   with one highlight at a time and the page with every version.
+
+   Over both skins and both themes: every colour, radius and font comes from the theme tokens. The window is one of
+   the app's dialogs, and its picture, words and dots are the welcome tour's (static/css/welcome-tour.css); here is
+   only what is its own. The pictures are decorative (aria-hidden) and carry no controls.
+   ============================================================================ */
+
+.wn-window, .wn-page, .wn-card {
+    --wt-line: var(--line, var(--surface-3));
+    --wt-head: var(--thead-bg, color-mix(in srgb, var(--surface-1) 70%, var(--surface-0)));
+    --wt-pad: 24px;
+    --wn-brand: var(--brand-on-tint, var(--brand-strong));
+}
+
+/* ---- the dot in the menu --------------------------------------------------------------------------------- */
+
+.wn-dot {
+    flex: 0 0 auto; width: 8px; height: 8px; margin-left: auto; border-radius: 50%;
+    background: var(--brand-secondary);
+}
+.wn-dot[hidden] { display: none; }
+/* The folded menu has no room beside the icon: the dot sits on its corner. A phone's drawer always shows labels. */
+@media (min-width: 861px) {
+    .sidebar.collapsed .wn-dot { position: absolute; top: 6px; right: 6px; margin: 0; }
+}
+
+/* ---- the card on the dashboard --------------------------------------------------------------------------- */
+
+#whats-new-card[hidden] { display: none; }
+.wn-card {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-md);
+    margin-bottom: var(--space-lg); padding: var(--space-md) var(--space-lg);
+    border-color: color-mix(in srgb, var(--brand-secondary) 34%, var(--wt-line));
+}
+.wn-card:hover { transform: none; }
+.wn-card-tile {
+    display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+    width: 36px; height: 36px; border-radius: var(--radius-md);
+    background: color-mix(in srgb, var(--brand-secondary) 14%, transparent); color: var(--wn-brand);
+}
+.wn-card-words { flex: 1 1 20rem; min-width: 0; }
+.wn-card-title {
+    margin: 0 0 2px; font-size: var(--text-base); font-weight: 600; line-height: 1.4; color: var(--text-primary);
+}
+.wn-card-words p { margin: 0; max-width: 46rem; font-size: var(--text-sm); color: var(--text-secondary); }
+.wn-card-buttons { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.wn-dismissed { margin: 0 0 var(--space-lg); font-size: var(--text-sm); color: var(--text-secondary); }
+.wn-dismissed:focus { outline: none; }
+
+/* ---- the window ------------------------------------------------------------------------------------------ */
+
+/* The head and the buttons stay; what is between them scrolls where the window is short. */
+.wn-window .modal-content.modal-built { display: flex; flex-direction: column; max-width: 620px; }
+.wn-window .modal-header, .wn-window .modal-footer { flex: 0 0 auto; }
+.wn-window .modal-body { flex: 0 1 auto; min-height: 0; padding: 0; overflow-y: auto; }
+.wn-window .wt-stage { height: 232px; padding: 26px 36px 0; }
+.wn-body { padding: 20px var(--wt-pad) 18px; }
+.wn-tags { margin: 0 0 8px; }
+.wn-tags .icon, .wn-page .badge .icon { width: 12px; height: 12px; margin-right: 4px; }
+.wn-body .wt-text { max-width: 33rem; }
+.wn-alone {
+    display: flex; align-items: center; gap: 6px; margin: 12px 0 0; font-size: 13.5px; color: var(--text-secondary);
+}
+.wn-alone .icon { width: 15px; height: 15px; color: var(--success-strong, var(--success)); }
+
+.wn-show-me { display: inline-flex; align-items: center; gap: 6px; margin-top: 14px; }
+/* It does not lift under the mouse as the other buttons do: the mouse stands where "Back to What's new" was pressed,
+   and at this one's lower edge the lift would take it away from the mouse and back, over and over. */
+.wn-show-me:hover:not(:disabled) { transform: none; }
+
+.wn-also { padding: 14px var(--wt-pad); border-top: 1px solid var(--wt-line); background: var(--surface-1); }
+.wn-versions { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
+.wn-version, .wn-head {
+    display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 12px;
+    border: 1px solid var(--wt-line); border-radius: var(--radius-md); background: var(--surface-0);
+    color: var(--text-primary); font: inherit; text-align: left; cursor: pointer;
+    transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.wn-version:hover { border-color: color-mix(in srgb, var(--brand-secondary) 50%, var(--wt-line)); }
+.wn-version > .icon, .wn-head > .icon { flex: 0 0 auto; width: 16px; height: 16px; color: var(--text-tertiary); }
+.wn-version-words { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
+.wn-version-name { font-size: 14px; font-weight: 600; line-height: 1.35; }
+.wn-sub { font-size: 12.5px; color: var(--text-secondary); }
+.wn-number {
+    flex: 0 0 auto; min-width: 58px; padding: 2px 8px; text-align: center;
+    border: 1px solid var(--wt-line); border-radius: var(--radius-md); background: var(--surface-1);
+    font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; color: var(--text-primary);
+}
+.wn-number.is-here {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--brand-secondary) 15%, transparent); color: var(--wn-brand);
+}
+.wn-also-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+
+/* A quiet link or a button that reads like one. */
+.wn-link {
+    display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 0;
+    border: 0; border-radius: var(--radius-sm); background: none;
+    font: inherit; font-size: 13.5px; font-weight: 600; color: var(--wn-brand); text-decoration: none; cursor: pointer;
+}
+.wn-link:hover { text-decoration: underline; }
+.wn-link .icon { width: 14px; height: 14px; }
+.wn-link:focus-visible, .wn-version:focus-visible, .wn-head:focus-visible {
+    outline: none; box-shadow: var(--focus-ring);
+}
+
+.wn-window .modal-footer { align-items: center; }
+.wn-dots { flex: 1 1 auto; }
+.wn-next { min-width: 84px; }
+
+/* ---- "Show me": the page dimmed but for one thing, and the words beside it -------------------------------- */
+
+.wn-show { position: fixed; inset: 0; z-index: 1250; pointer-events: none; --wt-line: var(--line, var(--surface-3)); }
+.wn-show[hidden] { display: none; }
+/* Its hole (clip-path, set by the script) lets a press through to the thing itself. */
+.wn-show-veil { position: absolute; inset: 0; background: rgba(15, 23, 42, .55); pointer-events: auto; }
+[data-theme="dark"] .wn-show-veil { background: rgba(2, 6, 16, .68); }
+.wn-show-ring {
+    position: absolute; box-sizing: border-box; border: 2px solid var(--brand-secondary);
+    border-radius: var(--radius-md); box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand-secondary) 30%, transparent);
+}
+.wn-show-box {
+    position: absolute; box-sizing: border-box; width: min(340px, calc(100vw - 24px)); padding: 16px 18px;
+    border: 1px solid var(--wt-line); border-radius: var(--radius-lg); background: var(--surface-0);
+    box-shadow: var(--shadow-lg); pointer-events: auto; animation: wn-show-in .18s ease-out;
+}
+.wn-show-title { margin: 0 0 4px; font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--text-primary); }
+.wn-show-text { margin: 0 0 14px; font-size: 13px; line-height: 1.55; color: var(--text-secondary); }
+.wn-show-foot { display: flex; justify-content: flex-end; }
+@keyframes wn-show-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---- the pictures: rows and pieces the tour does not have ------------------------------------------------ */
+
+.wn-p-row {
+    display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 7px 12px;
+    border-bottom: 1px solid var(--wt-line);
+}
+.wn-p-row.is-new { background: color-mix(in srgb, var(--brand-secondary) 7%, transparent); }
+.wn-p-row.is-warning .wt-p-tile {
+    background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning-strong, var(--warning));
+}
+.wn-p-row > .wt-p-avatar { width: 26px; height: 26px; }
+.wn-p-row > .icon { flex: 0 0 auto; color: var(--text-tertiary); }
+.wn-p-main { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; gap: 1px; }
+.wn-p-sub {
+    overflow: hidden; font-size: 11.5px; color: var(--text-tertiary); text-overflow: ellipsis; white-space: nowrap;
+}
+.wn-p-dot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--brand-secondary); }
+.wn-p-switch {
+    position: relative; flex: 0 0 auto; width: 32px; height: 18px; border-radius: 999px;
+    background: var(--surface-3);
+}
+.wn-p-switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--surface-0); box-shadow: var(--shadow-sm);
+}
+.wn-p-switch.is-on { background: var(--brand-secondary); }
+.wn-p-switch.is-on::after { left: 16px; }
+.wn-p-photo { display: flex; align-items: center; gap: 14px; padding: 14px; border-bottom: 1px solid var(--wt-line); }
+.wn-p-photo .wt-p-btnrow { margin-top: 8px; }
+/* Somebody's photo, drawn: a head and shoulders before a light sky. */
+.wn-p-face {
+    flex: 0 0 auto; width: 66px; height: 66px; border-radius: 50%;
+    background:
+        radial-gradient(circle at 50% 38%, #f3c9a5 0 12px, transparent 13px),
+        radial-gradient(circle at 50% 31%, #5b3a29 0 15px, transparent 16px),
+        radial-gradient(ellipse at 50% 104%, #1f6f8b 0 27px, transparent 28px),
+        linear-gradient(to bottom, #cfe8f3, #eaf5ee);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08);
+}
+.wn-p-pad { display: flex; align-items: flex-end; gap: 10px; padding: 12px; }
+.wn-p-pad .wt-p-field { flex: 1 1 auto; }
+.wn-p-code {
+    display: flex; flex-direction: column; gap: 3px; margin: 12px; padding: 10px 12px; overflow: hidden;
+    border-radius: var(--radius-md); background: #10151d; color: #d5dce6;
+    font-family: var(--font-mono); font-size: 11.5px; white-space: nowrap;
+}
+.wn-p-code .is-done { color: #6ee7b7; }
+
+/* ---- the page: all versions ------------------------------------------------------------------------------ */
+
+.wn-page { max-width: 880px; }
+.wn-page-head {
+    display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-md);
+    margin-bottom: var(--space-lg);
+}
+.wn-lead { flex: 1 1 24rem; min-width: 0; }
+.wn-lead p { margin: 0 0 4px; color: var(--text-secondary); }
+.wn-older { margin: var(--space-md) 0 0; color: var(--text-secondary); }
+.wn-older .wn-link { min-height: 0; vertical-align: baseline; }
+.wn-empty { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-md); }
+.wn-timeline { margin: 0; padding: 0; list-style: none; }
+.wn-entry, .wn-divider { position: relative; padding: 0 0 var(--space-md) 30px; }
+/* The line and its nodes: filled for the version in use, ringed for a new one. */
+.wn-timeline > li::before {
+    content: ""; position: absolute; left: 7px; top: 0; bottom: 0; width: 2px; background: var(--wt-line);
+}
+.wn-timeline > li:first-child::before { top: 24px; }
+.wn-timeline > li:last-child::before { bottom: auto; height: 24px; }
+.wn-timeline > li:only-child::before { display: none; }
+.wn-entry::after {
+    content: ""; position: absolute; left: 0; top: 20px; width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid var(--text-tertiary); background: var(--surface-0);
+}
+.wn-entry.is-new::after { border-color: var(--brand-secondary); }
+.wn-entry.is-here::after { border-color: var(--brand-secondary); background: var(--brand-secondary); }
+.wn-entry-card { overflow: hidden; }
+.wn-entry-card:hover { transform: none; }
+.wn-entry-title { margin: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
+.wn-head { min-height: 56px; padding: 10px 16px; border: 0; border-radius: inherit; background: none; }
+.wn-head:hover { background: var(--hover-overlay); }
+.wn-head > .icon { transition: transform var(--transition-fast); }
+.wn-head[aria-expanded="true"] > .icon { transform: rotate(180deg); }
+.wn-head-tags { justify-content: flex-end; }
+.wn-head-tags:empty { display: none; }
+.wn-inside { padding: 4px 16px 12px; border-top: 1px solid var(--wt-line); }
+.wn-inside[hidden] { display: none; }
+.wn-items { margin: 0; padding: 0; list-style: none; }
+.wn-items > li { padding: 12px 0; }
+.wn-items > li + li { border-top: 1px solid var(--wt-line); }
+.wn-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 3px; }
+.wn-item-head .wn-tags { margin: 0; }
+.wn-item-title { margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.4; color: var(--text-primary); }
+.wn-items p { margin: 0; max-width: 42rem; font-size: 14px; line-height: 1.55; color: var(--text-secondary); }
+.wn-links { display: flex; flex-wrap: wrap; gap: 4px 20px; padding-top: 8px; border-top: 1px solid var(--wt-line); }
+.wn-divider span {
+    display: block; padding: 8px 0; border-top: 1px dashed var(--text-tertiary);
+    border-bottom: 1px dashed var(--text-tertiary); font-size: 13px; color: var(--text-secondary);
+}
+
+/* ---- a phone --------------------------------------------------------------------------------------------- */
+
+@media (max-width: 640px) {
+    .wn-window, .wn-page, .wn-card { --wt-pad: 18px; }
+    .wn-card { padding: var(--space-md); }
+    .wn-card-tile { align-self: flex-start; }
+    .wn-card-words { flex-basis: calc(100% - 36px - var(--space-md)); }
+    .wn-card-buttons { width: 100%; }
+    .wn-card-buttons .btn { flex: 1 1 auto; justify-content: center; min-height: 44px; }
+    .wn-window .wt-stage { height: 200px; padding: 18px 16px 0; }
+    .wn-window .wt-title { font-size: 1.25rem; }
+    .wn-link { min-height: 44px; }
+    .wn-dots { flex: 1 1 100%; }
+    .wn-dots .wt-dot { width: 26px; height: 32px; }
+    .wn-dots .wt-dot[aria-current="step"] { width: 38px; }
+    .wn-window .modal-footer .btn { flex: 1 1 0; min-height: 44px; justify-content: center; }
+    .wn-page-head .btn { width: 100%; min-height: 44px; justify-content: center; }
+    .wn-entry, .wn-divider { padding-left: 22px; }
+    .wn-head { flex-wrap: wrap; padding: 10px 12px; }
+    .wn-head .wn-version-words { flex: 1 1 calc(100% - 130px); }
+    .wn-head > .icon { order: 1; }
+    .wn-head-tags { order: 2; flex: 1 1 100%; justify-content: flex-start; }
+    .wn-inside { padding: 4px 12px 8px; }
+    .wn-show-me, .wn-show-foot .btn { min-height: 44px; }
+    .wn-show-foot .btn { flex: 1 1 auto; justify-content: center; }
+}
+
+/* A short screen (a phone on its side): a shorter picture, so the words stay in view. */
+@media (max-height: 620px) { .wn-window .wt-stage { height: 128px; } }
+
+@media (prefers-reduced-motion: reduce) {
+    .wn-window .wt-stage > *, .wn-window .wt-copy, .wn-show-box { animation: none; }
+    .wn-window .wt-dot, .wn-window .wt-dot::before, .wn-head > .icon { transition: none; }
+}

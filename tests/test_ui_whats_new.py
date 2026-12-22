@@ -1,0 +1,448 @@
+"""What's new after an update (static/js/whats-new.js), in real browsers: the dot, the card, the window, the page with
+every version and "Show me", in both interfaces, light and dark, on a desktop and on a phone.
+
+An update is made by setting the version a person last saw back in the database: the route only ever raises it. The
+texts of a version that is not running yet are looked at by answering the page's own question for it (``_told_all``),
+so every highlight and every place it points at is tried before the release. What a person is told, and that nobody is
+told more than is theirs, is in tests/test_whats_new.py; the page's own rules in tests/test_whats_new_page.py.
+"""
+import json
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from _account_change_helpers import psql
+from _settings_ui import settings_put_back
+from conftest import ApiClient, unique
+from test_api_receiver_upload import receivers_enabled  # noqa: F401
+from test_ui_accessibility import _findings, _said
+from test_ui_widths import OVERFLOW_JS
+
+pytestmark = pytest.mark.ui
+
+FILE = json.loads((Path(__file__).resolve().parent.parent / "static" / "whats-new.json").read_text(encoding="utf-8"))
+VERSIONS = FILE["versions"]
+NEWEST = VERSIONS[0]["version"]
+
+DESKTOP, PHONE, NARROW = ({"width": 1280, "height": 800}, {"width": 390, "height": 844}, {"width": 375, "height": 812})
+EVERYWHERE = pytest.mark.parametrize(
+    "skin,theme,size",
+    [("v1", "light", DESKTOP), ("v1", "dark", PHONE), ("v2", "dark", DESKTOP), ("v2", "light", NARROW)],
+    ids=["v1-light-desktop", "v1-dark-390", "v2-dark-desktop", "v2-light-375"])
+WINDOW, CARD, PAGE = "#whats-new-window", "#whats-new-card", "#whats-new-page"
+TITLE = f"{WINDOW} .wt-words > .wt-copy .wt-title"
+SHOW_ME = f"{WINDOW} .wt-words > .wt-copy .wn-show-me"
+RING, WORDS = ".wn-show-ring", ".wn-show-box"
+
+
+@pytest.fixture
+def person(admin):
+    """Somebody with a vault of their own, so there is one to put into a group."""
+    p = admin.create_user(role="user")
+    client = ApiClient()
+    client.login(p["_username"], p["_password"])
+    vault = client.create_vault(name=unique("Plans"))
+    p.update(client=client)
+    yield p
+    client.delete_vault(vault["id"])
+    admin.delete_user(p["id"])
+
+
+@pytest.fixture
+def newcomer(admin):
+    """Somebody with no vault of their own."""
+    p = admin.create_user(role="user")
+    yield p
+    admin.delete_user(p["id"])
+
+
+@pytest.fixture
+def upload_links_off(admin):
+    before = admin.get("/settings").json()["public_receivers_enabled"]
+    admin.put("/settings", json={"public_receivers_enabled": False}).raise_for_status()
+    yield
+    admin.put("/settings", json={"public_receivers_enabled": before}).raise_for_status()
+
+
+@pytest.fixture
+def an_administrator(admin):
+    a = admin.create_user(role="admin")
+    yield a
+    admin.delete_user(a["id"])
+
+
+def _told(person):
+    return person["client"].get("/users/me/preferences").json()["whats_new"]
+
+
+def _updated(person, seen="0.39.0"):
+    """The vault was updated since the person's last visit; answers what they are told."""
+    assert person["client"].post("/users/me/whats-new", json={"seen": "0.39.1"}).status_code == 200
+    psql(f"UPDATE user_preferences SET preferences = (preferences::jsonb - 'whats_new_dismissed' || "
+         f"'{{\"whats_new_seen\": \"{seen}\"}}'::jsonb)::json WHERE user_id = '{person['id']}'")
+    told = _told(person)
+    assert told["dot"] and told["card"] and told["new"][0] == told["version"], told
+    return told
+
+
+def _sign_in(page: Page, person, skin="v2", theme="light", size=None, motion="reduce"):
+    page.set_viewport_size(size or DESKTOP)
+    page.emulate_media(reduced_motion=motion)
+    page.add_init_script(f"localStorage.setItem('ui', '{skin}'); localStorage.setItem('theme', '{theme}');")
+    page.goto("/")
+    page.fill("#username", person["_username"])
+    page.fill("#password", person["_password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    expect(page.locator("#nav-whats-new")).to_have_css("display", "flex", timeout=15000)
+
+
+def _told_all(page: Page, administrators: bool):
+    """The page is told of every version of the file, as on the newest one after an update from before them all."""
+    items = {v["version"]: [h["id"] for h in v["highlights"] if administrators or h["for"] == "everyone"]
+             for v in VERSIONS}
+    block = {"version": NEWEST, "since": "0.39.0", "items": items, "off": [], "new": list(items), "dot": True,
+             "card": {"words": [h["short"] for h in VERSIONS[0]["highlights"][:3]], "more": True}}
+
+    def answer(route):
+        if route.request.method != "GET":
+            route.fallback()
+            return
+        came = route.fetch()
+        route.fulfill(response=came, json={**came.json(), "whats_new": block})
+    page.route("**/users/me/preferences", answer)
+    page.route("**/users/me/whats-new", lambda route: route.fulfill(json={"seen": NEWEST, "dismissed": None}))
+    return items
+
+
+def _fits(page: Page, inside: str, where: str):
+    """Nothing wider than the screen, and nothing of ``inside`` cut off at its sides."""
+    assert page.evaluate(OVERFLOW_JS) == [], where
+    cut = page.evaluate("""(sel) => { const w = document.documentElement.clientWidth;
+        const out = (r) => r.width && (r.right > w + 1 || r.left < -1);
+        return Array.from(document.querySelectorAll(sel + ', ' + sel + ' *'))
+            .filter((n) => out(n.getBoundingClientRect())).map((n) => String(n.className)); }""", inside)
+    assert cut == [], (where, cut)
+
+
+def _open_from_the_card(page: Page):
+    page.locator(f"{CARD} >> text=See what's new").click()
+    expect(page.locator(WINDOW)).to_be_visible()
+
+
+# --------------------------------------------------------------------------- the dot and the card
+
+@EVERYWHERE
+def test_after_an_update_a_dot_and_a_card_say_so_and_nothing_opens(page: Page, person, skin, theme, size):
+    told = _updated(person)
+    _sign_in(page, person, skin, theme, size)
+    card = page.locator(CARD)
+    expect(card).to_contain_text(f"Your vault was updated to {told['version']}")
+    dot = "#nav-whats-new-dot" if size is DESKTOP else "#mobile-nav-toggle .menu-dot"
+    expect(page.locator(dot)).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    assert page.locator(".modal.active, .wt-root, .toast").count() == 0, "nothing opens by itself"
+    _fits(page, CARD, "the card")
+    found = _findings(page, "the card", CARD)
+    assert not found, _said(found)
+
+    with page.expect_response("**/users/me/whats-new"):
+        page.click(f"{CARD} >> text=Dismiss")
+    expect(card).to_have_text("Dismissed. What's new stays in the menu, with its dot, until you open it.")
+    expect(card.locator("p")).to_be_focused()
+    expect(page.locator(dot)).to_be_visible()
+    now = _told(person)
+    assert now["card"] is None and now["dot"] is True, "put away for good, and the dot stays"
+    page.reload()
+    expect(page.locator(dot)).to_be_visible(timeout=15000)
+    expect(card).to_be_hidden()
+
+
+def test_the_dot_sits_on_the_folded_menus_icon(page: Page, person):
+    _updated(person)
+    _sign_in(page, person)
+    page.evaluate("() => document.getElementById('sidebar').classList.add('collapsed')")
+    expect(page.locator("#nav-whats-new-dot")).to_be_visible()
+    icon, dot = (page.locator(s).bounding_box() for s in ("#nav-whats-new .sidebar-icon", "#nav-whats-new-dot"))
+    bar = page.locator("#sidebar").bounding_box()
+    assert dot["x"] > icon["x"] and dot["x"] + dot["width"] <= bar["x"] + bar["width"], (icon, dot, bar)
+
+
+def test_a_new_account_is_told_nothing(page: Page, person):
+    _sign_in(page, person)
+    expect(page.locator("#nav-whats-new-dot")).to_be_hidden()
+    expect(page.locator(CARD)).to_be_hidden()
+    expect(page.locator("#mobile-nav-toggle .menu-dot")).to_be_hidden()
+
+
+def test_a_temporary_credential_gets_neither_entry_nor_dot_nor_card(page: Page, person):
+    _updated(person)
+    made = person["client"].post("/auth/temp-credentials", json={"validity_minutes": 30, "note": unique("new")})
+    assert made.status_code == 200, made.text
+    page.goto("/")
+    page.fill("#username", made.json()["temp_username"])
+    page.fill("#password", made.json()["credential"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    page.wait_for_load_state("networkidle")
+    for what in ("#nav-whats-new", "#nav-whats-new-dot", CARD):
+        expect(page.locator(what)).to_be_hidden()
+
+
+def test_the_switch_hides_dot_and_card_and_leaves_the_entry(page: Page, person, admin):
+    _updated(person)
+    kept = settings_put_back(admin, tell_whats_new=True)
+    next(kept)
+    try:
+        assert admin.put("/settings", json={"tell_whats_new": False}).status_code == 200
+        _sign_in(page, person)
+        page.wait_for_load_state("networkidle")
+        expect(page.locator("#nav-whats-new-dot")).to_be_hidden()
+        expect(page.locator(CARD)).to_be_hidden()
+        page.evaluate("() => navigateToSection('whats-new')")
+        expect(page.locator(f"{PAGE} .wn-entry").first).to_be_visible()
+    finally:
+        next(kept, None)
+    assert admin.get("/settings").json()["tell_whats_new"] is True
+
+
+def test_a_page_load_asks_for_nothing_more(page: Page, person):
+    _updated(person)
+    asked = []
+    page.on("request", lambda r: asked.append((r.method, r.url.split("/", 3)[-1])))
+    _sign_in(page, person)
+    page.wait_for_load_state("networkidle")
+    mine = [a for a in asked if "whats-new" in a[1]]
+    assert sorted(url.split("?")[0] for _m, url in mine) == ["static/css/whats-new.css", "static/js/whats-new.js"], mine
+
+
+# --------------------------------------------------------------------------- the window
+
+def test_the_window_by_keyboard_alone(page: Page, person):
+    told = _updated(person)
+    _sign_in(page, person)
+    first = VERSIONS[[v["version"] for v in VERSIONS].index(told["version"])]
+    titles = [h["title"] for h in first["highlights"] if h["id"] in told["items"][told["version"]]]
+    look = page.locator(f"{CARD} >> text=See what's new")
+    for _ in range(60):
+        page.keyboard.press("Tab")
+        if look.evaluate("n => n === document.activeElement || n.contains(document.activeElement) "
+                         "|| document.activeElement.contains(n) && document.activeElement !== document.body"):
+            break
+    with page.expect_response("**/users/me/whats-new"):
+        page.keyboard.press("Enter")
+    expect(page.locator(WINDOW)).to_be_visible()
+    expect(page.locator(TITLE)).to_have_text(titles[0])
+    expect(page.locator(f"{WINDOW} .wn-next")).to_be_focused()
+    seen = [titles[0]]
+    for title in titles[1:]:
+        page.keyboard.press("ArrowRight")
+        expect(page.locator(TITLE)).to_have_text(title)
+        seen.append(title)
+    expect(page.locator(f"{WINDOW} .wn-next")).to_have_text("Done")
+    page.keyboard.press("ArrowLeft")
+    expect(page.locator(TITLE)).to_have_text(titles[-2])
+    page.keyboard.press("Escape")
+    expect(page.locator(WINDOW)).to_have_count(0)
+    expect(page.locator("#nav-whats-new")).to_be_focused()
+    expect(page.locator("#nav-whats-new-dot")).to_be_hidden()
+    expect(page.locator(CARD)).to_be_hidden()
+    now = _told(person)
+    assert (now["since"], now["dot"], now["card"], now["new"]) == (told["version"], False, None, [])
+    page.reload()
+    expect(page.locator("#nav-whats-new")).to_have_css("display", "flex", timeout=15000)
+    page.wait_for_load_state("networkidle")
+    expect(page.locator("#nav-whats-new-dot")).to_be_hidden()
+
+
+@pytest.mark.parametrize("administrators", [False, True], ids=["people", "administrators"])
+@EVERYWHERE
+def test_every_highlight_fits_and_the_buttons_stay_where_they_are(page: Page, person, an_administrator, skin, theme,
+                                                                  size, administrators):
+    items = _told_all(page, administrators)
+    _sign_in(page, an_administrator if administrators else person, skin, theme, size)
+    for version in VERSIONS:
+        page.evaluate("(v) => WhatsNew.open(v)", version["version"])
+        places = []
+        shown = [h for h in version["highlights"] if h["id"] in items[version["version"]]]
+        for i, h in enumerate(shown):
+            where = f"{version['version']} {h['id']}"
+            expect(page.locator(TITLE)).to_have_text(h["title"])
+            _fits(page, WINDOW, where)
+            button = page.locator(f"{WINDOW} .wn-next").bounding_box()
+            assert button["y"] + button["height"] <= size["height"], f"{where}: Next is out of sight"
+            places.append(round(button["y"]))
+            cut = page.locator(f"{WINDOW} .wt-stage").evaluate("""(stage) => {
+                const edge = stage.getBoundingClientRect().right;
+                return Array.from(stage.querySelectorAll('.wn-p-row, .wt-p-head'))
+                    .filter((n) => n.getBoundingClientRect().right > edge).length; }""")
+            assert cut == 0, f"{where}: the picture is wider than its place"
+            if i < len(shown) - 1:
+                page.keyboard.press("ArrowRight")
+        assert len(set(places)) == 1, (version["version"], places)
+        found = _findings(page, f"the window at {version['version']}", WINDOW)
+        assert not found, _said(found)
+        page.keyboard.press("Escape")
+        expect(page.locator(WINDOW)).to_have_count(0)
+
+
+def test_a_finger_drawn_sideways_moves_between_the_highlights(page: Page, person):
+    _told_all(page, False)
+    _sign_in(page, person, size=PHONE)
+    _open_from_the_card(page)
+    titles = [h["title"] for h in VERSIONS[0]["highlights"] if h["for"] == "everyone"]
+    swipe = """(by) => { const n = document.querySelector('#whats-new-window .modal-body');
+        const at = (x) => [new Touch({ identifier: 1, target: n, clientX: x, clientY: 300 })];
+        const send = (type, touches, changedTouches) => n.dispatchEvent(
+            new TouchEvent(type, { touches, changedTouches, bubbles: true }));
+        send('touchstart', at(200), at(200));
+        send('touchend', [], at(200 + by)); }"""
+    page.evaluate(swipe, -90)
+    expect(page.locator(TITLE)).to_have_text(titles[1])
+    page.evaluate(swipe, -20)
+    expect(page.locator(TITLE)).to_have_text(titles[1])
+    page.evaluate(swipe, 90)
+    expect(page.locator(TITLE)).to_have_text(titles[0])
+
+
+def test_the_highlights_move_and_with_reduced_motion_they_do_not(page: Page, person):
+    _told_all(page, False)
+    _sign_in(page, person, motion="no-preference")
+    _open_from_the_card(page)
+    name = f"""() => ['.wt-stage > *', '.wt-words > .wt-copy'].map((s) =>
+        getComputedStyle(document.querySelector('{WINDOW} ' + s)).animationName)"""
+    assert "none" not in page.evaluate(name)
+    page.emulate_media(reduced_motion="reduce")
+    assert page.evaluate(name) == ["none", "none"]
+
+
+# --------------------------------------------------------------------------- the page
+
+@EVERYWHERE
+def test_all_versions(page: Page, person, skin, theme, size):
+    items = _told_all(page, False)
+    _sign_in(page, person, skin, theme, size)
+    outside = []
+    page.on("request", lambda r: outside.append(r.url) if "github" in r.url else None)
+    _open_from_the_card(page)
+    page.click("#whats-new-all")
+    expect(page.locator(WINDOW)).to_have_count(0)
+    entries = page.locator(f"{PAGE} .wn-entry")
+    expect(entries).to_have_count(len(items))
+    expect(entries.first).to_contain_text("You are on this version")
+    expect(page.locator(f"{PAGE} >> text=New since your last visit")).to_have_count(len(items))
+    links = page.locator(f"{PAGE} .wn-links a").evaluate_all("(all) => all.map((a) => [a.href, a.target, a.rel])")
+    assert links == [[f"https://github.com/DockVault/vault/releases/tag/v{v}", "_blank", "noopener noreferrer"]
+                     for v in items]
+    _fits(page, PAGE, "the page")
+    found = _findings(page, "all versions", "#whats-new-section")
+    assert not found, _said(found)
+    head = entries.nth(1).locator(".wn-head")
+    head.focus()
+    page.keyboard.press("Enter")
+    expect(head).to_have_attribute("aria-expanded", "false")
+    expect(entries.nth(1).locator(".wn-items")).to_be_hidden()
+    entries.nth(2).locator("text=See the highlights").click()
+    expect(page.locator(f"{WINDOW} .wt-words > .wt-copy .wt-eyebrow")).to_contain_text(VERSIONS[2]["version"])
+    assert outside == [], "only a link: the page fetches nothing from there"
+
+
+# --------------------------------------------------------------------------- "Show me"
+
+def _pointed(page: Page, where: str):
+    """What is pointed at: the ring around it, the words beside it and both on the screen."""
+    expect(page.locator(RING)).to_be_visible(timeout=15000)
+    expect(page.locator(f"{WORDS} button")).to_be_focused()
+    page.wait_for_timeout(250)                       # a page that is still being drawn moves it
+    ring, words = page.locator(RING).bounding_box(), page.locator(WORDS).bounding_box()
+    size = page.viewport_size
+    for box in (ring, words):
+        assert box["x"] >= 0 and box["y"] >= 0, (where, box)
+        assert box["x"] + box["width"] <= size["width"] and box["y"] + box["height"] <= size["height"], (where, box)
+    # The middle of the ring is the thing itself, not the veil: it can be pressed.
+    middle = [ring["x"] + ring["width"] / 2, ring["y"] + ring["height"] / 2]
+    assert page.evaluate("([x, y]) => !document.elementFromPoint(x, y).closest('.wn-show')", middle), where
+    apart = (words["x"] >= ring["x"] + ring["width"] or words["x"] + words["width"] <= ring["x"]
+             or words["y"] >= ring["y"] + ring["height"] or words["y"] + words["height"] <= ring["y"])
+    assert apart, (where, ring, words)
+    assert ring["height"] <= size["height"] / 2, f"{where}: {ring} is too large to be pointed at"
+    _fits(page, WORDS, where)
+
+
+@pytest.mark.usefixtures("receivers_enabled")
+@pytest.mark.parametrize("administrators", [False, True], ids=["people", "administrators"])
+@EVERYWHERE
+def test_show_me_goes_to_every_place_and_back(page: Page, person, an_administrator, skin, theme, size,
+                                              administrators):
+    """For everything that names a place, except what the person of the test does not have."""
+    _told_all(page, administrators)
+    _sign_in(page, an_administrator if administrators else person, skin, theme, size)
+    page.wait_for_load_state("networkidle")
+    been = set()
+    for version in VERSIONS:
+        for h in version["highlights"]:
+            if not h.get("target") or (h["for"] == "administrators") is not administrators:
+                continue
+            where = f"{version['version']} {h['id']} -> {h['target']}"
+            page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [version["version"], h["id"]])
+            expect(page.locator(TITLE)).to_have_text(h["title"])
+            expect(page.locator(SHOW_ME)).to_be_visible()
+            page.click(SHOW_ME)
+            expect(page.locator(WINDOW)).to_have_count(0)
+            _pointed(page, where)
+            expect(page.locator(".wn-show-title")).to_have_text(h["title"])
+            if h["target"] not in been:
+                found = _findings(page, where, WORDS)
+                assert not found, _said(found)
+            been.add(h["target"])
+            page.keyboard.press("Escape") if len(been) % 2 else page.click(f"{WORDS} button")
+            expect(page.locator(".wn-show")).to_have_count(0)
+            expect(page.locator(TITLE)).to_have_text(h["title"])
+            expect(page.locator(SHOW_ME)).to_be_focused()
+            expect(page.locator("#dashboard-section")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(page.locator(WINDOW)).to_have_count(0)
+            expect(page.locator(".profile-menu.active")).to_have_count(0)
+    named = {h["target"] for v in VERSIONS for h in v["highlights"]
+             if h.get("target") and (h["for"] == "administrators") is administrators}
+    assert been == named
+
+
+@pytest.mark.usefixtures("upload_links_off")
+def test_no_show_me_where_the_place_is_not_there(page: Page, newcomer):
+    """Upload links are off on this vault, and no vault but the main one is theirs."""
+    _told_all(page, False)
+    _sign_in(page, newcomer)
+    page.wait_for_load_state("networkidle")
+    for h in ("vault-groups", "links-terminal", "session-cookie"):
+        page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [NEWEST, h])
+        expect(page.locator(TITLE)).to_be_visible()
+        expect(page.locator(SHOW_ME)).to_have_count(0)
+        page.keyboard.press("Escape")
+        expect(page.locator(WINDOW)).to_have_count(0)
+
+
+def test_what_is_pointed_at_can_be_used_and_a_dialog_comes_first(page: Page, person):
+    _told_all(page, False)
+    _sign_in(page, person)
+    page.wait_for_load_state("networkidle")
+    page.evaluate("(v) => { WhatsNew.open(v, 'profile-photo'); }", NEWEST)
+    page.click(SHOW_ME)
+    _pointed(page, "my photo")
+    # A dialog of the app: the pointer waits behind it, and is there again after it.
+    page.evaluate("() => { showConfirm('Go on?', 'A question'); }")
+    expect(page.locator(".wn-show")).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(page.locator(RING)).to_be_visible()
+    # By keyboard: Tab goes from the words to the thing and back, and Enter opens it.
+    page.locator(f"{WORDS} button").focus()
+    page.keyboard.press("Tab")
+    expect(page.locator("#my-photo-btn")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(page.locator(f"{WORDS} button")).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Enter")
+    expect(page.locator(".wn-show")).to_have_count(0)
+    expect(page.locator(".modal.active")).to_contain_text("My photo")
+    expect(page.locator(WINDOW)).to_have_count(0)

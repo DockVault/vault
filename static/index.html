@@ -48,6 +48,8 @@
     <link rel="stylesheet" href="/static/css/account-menu.css?v=20261222a" integrity="sha384-mdf1UBsi6N1hlGrZJhxciQQaRLfou1sNt9ILR3OHyW6dVp1v08uvDfGek/zwDDPR">
     <!-- A person's own groups on the Vaults page (static/js/vault-groups.js). -->
     <link rel="stylesheet" href="/static/css/vault-groups.css?v=20261222a" integrity="sha384-gBkHDcMFmyGi6zX3981Zmynl2ZCNM0CC17wYm6vhSQ0SATdV0/wm/BHf3sa2sGPI">
+    <!-- What's new after an update (static/js/whats-new.js). -->
+    <link rel="stylesheet" href="/static/css/whats-new.css?v=20261222a" integrity="sha384-hBqtCk9ujqemKvIzjchQ/5Gb9G3B5ok/c8vxDUCBYFZr6oR1kLdA3LJLIAAHbscH">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-Tj5OmtMEnRYkKYoZSM9+K13L9iL5y53JC7sFuZhJNu3mUKi9z1z4703mfAYvJmH4">
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
@@ -140,6 +142,8 @@
         <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></symbol>
         <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></symbol>
         <symbol id="i-minimize" viewBox="0 0 24 24"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></symbol>
+        <symbol id="i-new" viewBox="0 0 24 24"><path d="M11 4.5l1.7 4.8 4.8 1.7-4.8 1.7L11 17.5l-1.7-4.8L4.5 11l4.8-1.7z"/><path d="M18.5 3v4M16.5 5h4"/><path d="M18 16.5v3M16.5 18h3"/></symbol>
+        <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
     </svg>
 
     <!-- Login Screen -->
@@ -496,6 +500,13 @@
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-dashboard"/></svg></span>
                         <span class="sidebar-text">Dashboard</span>
                     </a>
+                    <!-- Shown once the server says what is new to this person (static/js/whats-new.js). -->
+                    <a href="#" class="sidebar-item" data-section="whats-new" id="nav-whats-new" style="display:none;">
+                        <span class="sidebar-icon"><svg class="icon"><use href="#i-new"/></svg></span>
+                        <span class="sidebar-text">What's new</span>
+                        <span class="wt-sr-only" id="nav-whats-new-said" hidden>, new since your last visit</span>
+                        <span class="wn-dot" id="nav-whats-new-dot" aria-hidden="true" hidden></span>
+                    </a>
                     <a href="#" class="sidebar-item" data-section="vaults">
                         <span class="sidebar-icon"><svg class="icon"><use href="#i-vault"/></svg></span>
                         <span class="sidebar-text">Vaults</span>
@@ -565,6 +576,9 @@
                 <div id="dashboard-section" class="content-section active">
                     <h1 class="text-3xl font-bold mb-lg">Dashboard</h1>
                     <p class="text-secondary mb-lg" data-brand-template="Overview of your {name} system">Overview of your system</p>
+
+                    <!-- After an update, until it is dismissed or What's new is opened (static/js/whats-new.js). -->
+                    <section id="whats-new-card" aria-label="What's new" hidden></section>
 
                     <!-- Quick actions, by role and permission (static/js/dashboard-actions.js). -->
                     <div id="dashboard-quick-actions" class="quick-actions" role="group" aria-label="Quick actions" hidden></div>
@@ -786,6 +800,12 @@
                     </div>
 
                     <div id="vaults-list" class="grid" style="grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--space-md);"></div>
+                </div>
+
+                <!-- What's new: every version of the vault, newest first (static/js/whats-new.js). -->
+                <div id="whats-new-section" class="content-section">
+                    <h1 class="text-3xl font-bold mb-lg">What's new</h1>
+                    <div id="whats-new-page" class="wn-page"></div>
                 </div>
 
                 <!-- Chats (static/js/chat.js): the conversations, the one open, and its details. -->
@@ -4828,7 +4848,7 @@
     <script src="/static/js/client_task_views.js?v=20261221a" integrity="sha384-hTVnY5f1QzpVFd8ShgHPdY6fzKlqyRxJF9G0BmUNQQWesaQzLEPxU1pvU77Edp7F"></script>
     <script src="/static/js/client_task_admin.js?v=20261222a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-Zyw5rt39+SAHiNeC0RnabrZobm/hJ1KlNAwJ800n+Q3bJK3zelUX3PRL3gOy2DsY"></script>
-    <script src="/static/js/app.js?v=20261222a" integrity="sha384-WH4qIcr/04A4EeoPzk3OzH5/u+SHfId2Y2UrkJXyREp0slgRdej41+RfJEB2kGW7"></script>
+    <script src="/static/js/app.js?v=20261222a" integrity="sha384-5vKrJYZwyBcUfhM8ACU7Snw8ZSD+7TrVUtf+xAeE+lV5rNbSRovkrJZx2/Q8OJdM"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-6f8L5+SuI9FhbF4vLKvh69ZQz56qAK3xE73QSPSnF99izQa6mMNS9vrBBlc3CrJ/"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-HtF0pfVKPxGp84lh1uHrRVEXU+cR6YtNMi2GaHdpaJXI/bA1Pz/wqmIL5oTEL/or"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-Hq0r1nL6t1lJNMO5A0Rf8XS9/a36/NtAEysENjRc2IMPT5V3TtYRDnOGMfmhoRjo"></script>
@@ -4846,14 +4866,14 @@
     <script src="/static/js/settings-levels.js?v=20261221a" integrity="sha384-zIoCbET+3dR54DIQ3sF70R3Y7MvpZ1Ftk6UEKt4r97PBtJ5LVCiSpqO8jmrRnIkk"></script>
     <script src="/static/js/settings-menu.js?v=20261222a" integrity="sha384-ZMEiRbGYqDz467IynagW6m7MH+H4+qHdNMkmLAKLKxczCPaiivwasA8kZz8fYxU7"></script>
     <script src="/static/js/notice-banner.js?v=20261125a" integrity="sha384-Gwrp+h6U6MW6v1xH2Sv7QZRgVw93vTyahL2vae3U0S2uvqrM8Qlv+IOrJ13gCqxg"></script>
-    <script src="/static/js/welcome-tour.js?v=20261213a" integrity="sha384-pCeOE8Dg3byUnzBunRLWt67Zz1G5CCH95B/xVt4vYG9ZG5H69VfrVfgeO7Sqt+nz"></script>
+    <script src="/static/js/welcome-tour.js?v=20261213a" integrity="sha384-djqLbgo/XHmr/21MakkbS5AvJT71UdEnXoLttgsk85tJyh2oF70PSmEgHKCTiGnW"></script>
     <script src="/static/js/account-menu.js?v=20261222a" integrity="sha384-fiKb04iSs40JFjZpMfvxAgJ6o2ZF+ccQpnhZwMqA5kg4j8acocirX4a6jTNyW0ci"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-gGV+uUuZ6gGaTVcFB4up6eHVdMOumLZS2csg0F6HnINR7QAyyz4YGI8p4v4ey0Lw"></script>
     <script src="/static/js/compliance.js?v=20261222a" integrity="sha384-uVEHv/ar8RCy2ZPIAj3hwWDCNTSRoh82jL6cndGdTA9NUcfk6Z6PVThTffAtDgww"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-6OYdpzuGM8W3rexsBBLX22gnT/GG+MQSoIfo7MfXCeSo/KR6eauvL0ab2Ih7KAbW"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-Jy9PABdX7E4nGiRw6tk7BfQqnsxIdQCxEIRBGwpOLBbW3eAdD26mWQnA6WNKIqWd"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
-    <script src="/static/js/live.js?v=20261222a" integrity="sha384-dqfi6ZGGj0sPfg524owHelgsyubbcoLiPEi0VPQ4MXOHGfGZkk/jpnRkLCKruSlO"></script>
+    <script src="/static/js/live.js?v=20261222a" integrity="sha384-5W4hBE3YhnGO8tNdF+mrWCW8fjzELtVXm/OTkH8rfEQQQ9Ue+v/9ZeLx/zANsfgD"></script>
     <script src="/static/js/vault-groups.js?v=20261222a" integrity="sha384-+AgxEDtCNRG9QBM+GRnW/W3u0GV8s4yjFTnZxyStayb4MbNbJ0IAF6qWf44e9fvU"></script>
     <script src="/static/js/chat-picker.js?v=20261221a" integrity="sha384-TL9rRXw8JrNvCMr0vohgnXScOeshNE8UEFkOC5udioskYqZT5hHQa0RbMSRCZyiX"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
@@ -4872,6 +4892,7 @@
     <script src="/static/js/group_calls.js?v=20261222a" integrity="sha384-iiiv5vMj4p+K/Y3fTUdstarFVDJqlZJ97BRq8I2ioBPK/8nHyfamG4wtujBfMo09"></script>
     <script src="/static/js/search.js?v=20261222a" integrity="sha384-xTCFsO5XcRj/gahGz1OZNi5ad8mCYPrsFh5N4OBTyoZqCE6Os13lqmCQs54GJAAm"></script>
     <script src="/static/js/push.js?v=20261222a" integrity="sha384-PFAjHRoGWAhRZLPlSS2YReBBzP6b0cKO6pCKlcf/ToTHE+6nS+3I9FELBKVAVmVf"></script>
+    <script src="/static/js/whats-new.js?v=20261222a" integrity="sha384-KfooHY53Pe0MedyhLm3NfGAMWuLEvtwiM655DHhs4grku/B3qwbm9DNMCnma+5CP"></script>
 </body>
 </html>
 
