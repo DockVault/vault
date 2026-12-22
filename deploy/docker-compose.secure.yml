@@ -215,7 +215,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    mem_limit: 512m
+    # No swap (memswap_limit is memory and swap together, so it is the same figure): what is kept
+    # here about sessions stays off the server's disk.
+    mem_limit: &vault-redis-memory 512m
+    memswap_limit: *vault-redis-memory
     pids_limit: 128
     networks:
       - vault-network
@@ -326,7 +329,10 @@ services:
     # the 512 MiB default. Lower either on a small machine, and leave this container 512 MiB at
     # least where SFTP is on. Open SFTP handles cost a couple of records each. See
     # docs/resource-budgets.md.
-    mem_limit: 4g
+    # No swap (memswap_limit is memory and swap together, so it is the same figure): what this
+    # container holds in memory, keys and opened files among it, must not be written to the server's disk.
+    mem_limit: &vault-memory 4g
+    memswap_limit: *vault-memory
     pids_limit: 512
     cpus: 2.0
     networks:
@@ -432,7 +438,10 @@ services:
     # longer materialises the file in memory -- it is streamed -- so what to size against is
     # MAX_CONCURRENT_TRANSFERS (16 by default) rather than MAX_FILE_SIZE_MB.
     # Size per plan tier; see docs/resource-budgets.md.
-    mem_limit: 4g
+    # No swap (memswap_limit is memory and swap together, so it is the same figure): what this
+    # container holds in memory, keys and opened files among it, must not be written to the server's disk.
+    mem_limit: &vault-api-memory 4g
+    memswap_limit: *vault-api-memory
     pids_limit: 512
     cpus: 2.0
     networks:
@@ -534,7 +543,10 @@ services:
     # Downloads stream (fixed cost), and so do SFTP uploads by default. With streaming off, uploads
     # buffer their plaintext in the staging tmpfs above (a shared cap across concurrent uploads), so
     # then keep mem_limit above ~530 MB + SFTP_STAGING_TMPFS_MB.
-    mem_limit: 2g
+    # No swap (memswap_limit is memory and swap together, so it is the same figure): what this
+    # container holds in memory, keys and opened files among it, must not be written to the server's disk.
+    mem_limit: &vault-sftp-memory 2g
+    memswap_limit: *vault-sftp-memory
     pids_limit: 512
     cpus: 1.0
     networks:

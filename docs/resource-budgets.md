@@ -398,6 +398,11 @@ would pass it. A render beyond that waits for a place, at most 5 seconds, and
 then answers `503`, that the vault is busy, with the time to come back: the page asks again by itself while the
 preview is open. Its time limit starts with its own process, so a preview request waits at most 10 seconds in all. A vault's previews also hold a transfer slot while they wait and render.
 
+**No swap.** The compose files give the web server, the SFTP server and the cache as much memory and swap together
+(`memswap_limit`) as memory, which means no swap: what they hold in memory, keys and opened files among it, could be
+written to the server's disk otherwise. Change the memory figure in the file and both change. In a compose file of
+your own that raises `mem_limit`, set `memswap_limit` too: Docker does not start a container whose memory is above it.
+
 ## Signing in
 
 A password is checked with Argon2id (time cost 3, 64 MiB of memory, parallelism 4), and so is a new one hashed: each
