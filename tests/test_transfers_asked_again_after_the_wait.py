@@ -271,8 +271,9 @@ AT_THE_DOOR = {
     "copy": [("source password", None), ("dest password", None), ("source vault", "at-the-door"),
              ("item row", None), ("item scope", "at-the-door"), ("dest vault", "at-the-door"),
              ("capability file.upload", "at-the-door"), ("folder scope", "at-the-door"), ("replace", "at-the-door")],
-    "folder copy": [("source password", None), ("source vault", "at-the-door"), ("item row", None),
-                    ("item scope", "at-the-door"), ("folder scope", "at-the-door"),
+    # The scope before the row: a credential limited to some folders is not told whether another one is there.
+    "folder copy": [("source password", None), ("source vault", "at-the-door"), ("item scope", "at-the-door"),
+                    ("item row", None), ("folder scope", "at-the-door"),
                     ("capability file.download", "at-the-door"), ("capability file.upload", "at-the-door")],
 }
 AT_THE_DOOR["preview"] = AT_THE_DOOR["download"]
@@ -291,7 +292,7 @@ AFTER_THE_WAIT = {
         ("item row", None), ("item scope", "asked-again"), ("dest vault", "asked-again"), ("dest password", None),
         ("capability file.upload", "asked-again"), ("folder scope", "asked-again"), ("replace", "asked-again")]),
     "folder copy": _again("FOLDER_MANAGE", "folder.create", [
-        ("item row", None), ("item scope", "asked-again"), ("folder scope", "asked-again"),
+        ("item scope", "asked-again"), ("item row", None), ("folder scope", "asked-again"),
         ("capability file.download", "asked-again"), ("capability file.upload", "asked-again")]),
 }
 AFTER_THE_WAIT["preview"] = AFTER_THE_WAIT["download"]

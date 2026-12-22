@@ -321,6 +321,11 @@ def require_cap(user, vault_id, cap: str) -> None:
         )
 
 
+# Said of a file or folder outside the scope, and in the same words of one that is not in the vault: another answer
+# would tell whoever holds its id whether it is there.
+OUT_OF_SCOPE = "Scope does not permit this file or folder"
+
+
 def scope_ids(user, vault_id):
     """The ID-based per-file/folder restriction in effect for this principal on `vault_id`: a
     {"files": [...], "folders": [...]} dict, or None = the WHOLE vault (no id restriction, the
@@ -382,7 +387,7 @@ def require_scope(user, vault_id, target_id, ancestor_folder_ids, kind: str = "r
             user, vault_id, "id_scope_denied",
             {"reason": "target_out_of_scope", "kind": kind,
              "target_id": str(target_id) if target_id is not None else None})
-        raise PermissionDeniedError("Scope does not permit this file or folder")
+        raise PermissionDeniedError(OUT_OF_SCOPE)
 
 
 def require_create_vault_type(user, vault_type: str) -> None:

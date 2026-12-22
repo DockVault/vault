@@ -29380,12 +29380,13 @@ async def init_chunked_upload(
             folder_uuid = uuid.UUID(body.folder_id)
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid folder id")
+    # A scoped credential may only start an upload into an in-scope folder (root => denied), and is not told whether
+    # another one is there.
+    require_folder_scope(db, current_user, vault_id, body.folder_id)
+    if folder_uuid is not None:
         folder = db.query(Folder).filter(Folder.id == folder_uuid, Folder.vault_id == vault_id).first()
         if not folder:
             raise HTTPException(status_code=404, detail="Folder not found in vault")
-
-    # A scoped credential may only start an upload into an in-scope folder (root => denied).
-    require_folder_scope(db, current_user, vault_id, body.folder_id)
 
     # The same-name lock is taken below, once the session this request opens or continues is known,
     # and only after every other refusal: see _web_upload_name_lock.
@@ -32197,9 +32198,10 @@ async def move_folder_endpoint(
     audit_logger = AuditLogger(db)
     try:
         await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
+        # The scope first: a scoped credential is not told whether a folder outside it is there.
+        require_item_scope(db, current_user, vault_id, folder_id)
         if not db.query(Folder.id).filter(Folder.id == folder_id, Folder.vault_id == vault_id).first():
             raise HTTPException(status_code=404, detail="Folder not found in this vault")
-        require_item_scope(db, current_user, vault_id, folder_id)
         # Unconditional: denies the vault ROOT for an id-scoped temp (a no-op otherwise).
         require_folder_scope(db, current_user, vault_id, body.dest_parent_folder_id)
         folder = vault_service.move_folder(
@@ -32249,9 +32251,10 @@ async def copy_folder_endpoint(
                 user, _ = _admitted_again(db, token, vault_id, password, "FOLDER_MANAGE", "folder.create")
             else:
                 vault_service.get_vault(vault_id, user, x_vault_password, require_password=True)
+            # The scope first, as in a move.
+            require_item_scope(db, user, vault_id, folder_id)
             if not db.query(Folder.id).filter(Folder.id == folder_id, Folder.vault_id == vault_id).first():
                 raise HTTPException(status_code=404, detail="Folder not found in this vault")
-            require_item_scope(db, user, vault_id, folder_id)
             # Unconditional: denies the vault ROOT for an id-scoped temp (a no-op otherwise).
             require_folder_scope(db, user, vault_id, body.dest_parent_folder_id)
             # A recursive copy reads every descendant file and writes a duplicate, so a scoped temp needs

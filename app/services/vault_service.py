@@ -562,8 +562,9 @@ def require_folder_scope(db, user, vault_id, folder_id) -> None:
     """A scoped principal (temp credential OR share recipient) may act ON, or write INTO, folder
     `folder_id` only if it (or an ancestor) is in its ID scope. `folder_id` None = the vault ROOT,
     which no file/folder id-scope covers, so it is denied for a scoped principal. Fails closed on an
-    unknown/cross-vault folder."""
-    from app.core.temp_scope import scope_ids, require_scope
+    unknown/cross-vault folder, in the words said of one outside the scope. A route asks this before
+    it looks the folder up itself, whose answer to a missing one is another."""
+    from app.core.temp_scope import OUT_OF_SCOPE, scope_ids, require_scope
     if scope_ids(user, vault_id) is None:
         return
     if folder_id is None or str(folder_id) == "":
@@ -571,19 +572,20 @@ def require_folder_scope(db, user, vault_id, folder_id) -> None:
     try:
         folder_id = uuid.UUID(str(folder_id))  # callers may pass a str (upload/create) or a UUID
     except (ValueError, AttributeError, TypeError):
-        raise PermissionDeniedError("Scope does not permit this folder")
+        raise PermissionDeniedError(OUT_OF_SCOPE)
     d = db.query(Folder.id, Folder.parent_folder_id).filter(
         Folder.id == folder_id, Folder.vault_id == vault_id).first()
     if d is None:
-        raise PermissionDeniedError("Scope does not permit this folder")
+        raise PermissionDeniedError(OUT_OF_SCOPE)
     require_scope(user, vault_id, d[0], folder_ancestry(db, vault_id, d[1]))
 
 
 def require_item_scope(db, user, vault_id, item_id) -> None:
     """`item_id` may identify a FILE or a FOLDER (e.g. the rename endpoint is id-polymorphic --
     it renames whichever the id resolves to). Enforce the scope on whichever it is; fail closed if
-    it is neither. No-op for a non-scoped principal or a whole-vault grant (temp credential OR share)."""
-    from app.core.temp_scope import scope_ids, require_scope
+    it is neither, in the words said of one outside the scope. No-op for a non-scoped principal or a
+    whole-vault grant (temp credential OR share)."""
+    from app.core.temp_scope import OUT_OF_SCOPE, scope_ids, require_scope
     if scope_ids(user, vault_id) is None:
         return
     f = db.query(File.id, File.folder_id).filter(
@@ -596,7 +598,7 @@ def require_item_scope(db, user, vault_id, item_id) -> None:
     if d is not None:
         require_scope(user, vault_id, d[0], folder_ancestry(db, vault_id, d[1]))
         return
-    raise PermissionDeniedError("Scope does not permit this item")
+    raise PermissionDeniedError(OUT_OF_SCOPE)
 
 
 def _scope_nav_folder_ids(db, vault_id, scope) -> set:
