@@ -12793,9 +12793,7 @@ function refreshAccountsPolicyUI() {
         help.textContent = 'A user changing their own email must confirm a one-time code sent to the new address; '
             + 'administrators setting an email are exempt.'
             + (accountsSmtpConfigured ? ' On unless an administrator turns it off.'
-                : ' Configure email (SMTP) on the Email tab to enable this: it is then on unless an administrator '
-                    + 'turns it off.')
-            + ' While it is off, a person’s own address changes at once, without proof that the new address is theirs.';
+                : ' Configure email (SMTP) on the Email tab to enable this; it is then on by default.');
     }
     // Self-service reset emails a link built on the public address: with none set it sends nothing, which is
     // said beside its switch (on or off: it may be turned on before the address is set).

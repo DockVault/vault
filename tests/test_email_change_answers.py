@@ -369,12 +369,17 @@ def test_the_page_sends_the_default_back_with_the_box():
 
 
 def test_the_settings_page_says_what_off_means():
-    """Both places that word the help (the page as shipped, and the script that rewrites it) say it."""
+    """In a line of its own that always shows: a help text over forty words shows one sentence and keeps the rest under
+    "More" (static/js/settings-help.js), and the text the script writes there is never shortened again."""
+    import re
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent / "static"
-    page = (root / "index.html").read_text(encoding="utf-8").split('id="accounts-email-verify-help"', 1)[1]
+    page = (root / "index.html").read_text(encoding="utf-8")
+    line = page.split('id="accounts-email-verify-off">', 1)[1].split("</p>", 1)[0]
+    assert line == ("While it is off, a person’s own address changes at once, without proof that the new address is "
+                    "theirs.")
     script = (root / "js" / "app.js").read_text(encoding="utf-8").split("'accounts-email-verify-help'", 1)[1]
-    said = "While it is off, a person’s own address changes at once, without proof that the new address is theirs."
-    assert said in page.split("</p>", 1)[0]
-    # Said after either ending of the sentence before it, not in one of them.
-    assert ("'turns it off.')\n            + ' " + said + "';") in script[:900]
+    first, second, with_mail, without = re.findall(r"'([^']*)'", script.split("help.textContent = ", 1)[1])[:4]
+    assert "On unless an administrator" in with_mail and "Configure email" in without
+    for ending in (with_mail, without):
+        assert len((first + second + ending).split()) <= 40, first + second + ending
