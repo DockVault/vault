@@ -187,7 +187,7 @@ def test_refusals_are_each_recorded(world):
     content = f"/compliance/cases/{case['id']}/files/{world['files']['notes']}/content"
 
     r = olga_c.get(content)
-    assert r.status_code == 404 and r.json()["detail"]["reason"] == "not_your_case"
+    assert r.status_code == 404 and r.json()["detail"]["reason"] == "no_case", "as for a case that does not exist"
 
     tc = admin.post("/auth/temp-credentials", json={"note": unique("case-read")}).json()
     temp = ApiClient(BASE_URL)

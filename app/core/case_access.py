@@ -94,9 +94,11 @@ TEXTS = {
 STATUS = {NO_CASE: 404, NOT_AUDITOR: 404, NO_SUCH_FILE: 404, NO_SUCH_VAULT: 404, NO_SUCH_FOLDER: 404,
           OUT_OF_SCOPE: 404, OUT_OF_RANGE: 404, VIEW_RATE: 429, RECORD_FAILED: 503, TOO_LARGE: 413}
 
-# A file the case does not cover, answered as one that does not exist: its own reason would tell the auditor that a
-# file with that id is there, outside the case. The record (case_access_refused) keeps the reason itself.
-SAID = {OUT_OF_SCOPE: NO_SUCH_FILE, OUT_OF_RANGE: NO_SUCH_FILE}
+# Another auditor's case, and a file the case does not cover, answered as ones that do not exist: their own reason
+# would tell the auditor that a case with that id is there, or a file outside the case. The record
+# (case_access_refused) keeps the reason itself. An administrator, who has a list of the cases, is told NOT_AUDITOR
+# (case_for).
+SAID = {NOT_AUDITOR: NO_CASE, OUT_OF_SCOPE: NO_SUCH_FILE, OUT_OF_RANGE: NO_SUCH_FILE}
 
 # A listing, a view: recorded once per folder, per file, in this long.
 QUIET = timedelta(minutes=10)
@@ -115,17 +117,14 @@ MAX_UNLOCKED = 25
 
 class Refused(Exception):
     """A read refused: ``reason`` is one of the codes above (or case_rules'), which the record keeps; ``said`` the one
-    the answer gives (SAID); ``status`` what the route answers."""
+    the answer gives (SAID, unless it is given); ``status`` what the route answers."""
 
-    def __init__(self, reason: str, *, status: Optional[int] = None, record: bool = True):
+    def __init__(self, reason: str, *, status: Optional[int] = None, record: bool = True, said: Optional[str] = None):
         super().__init__(reason)
         self.reason = reason
         self.status = status or STATUS.get(reason, 403)
         self.record = record
-
-    @property
-    def said(self) -> str:
-        return SAID.get(self.reason, self.reason)
+        self.said = said or SAID.get(reason, reason)
 
     @property
     def text(self) -> str:
@@ -143,11 +142,14 @@ def _iso(value: Optional[datetime]) -> Optional[str]:
 # --------------------------------------------------------------------------- 1. the case
 
 def case_for(db, case_id, user, *, now: Optional[datetime] = None, lock: bool = False):
-    """The case ``user`` may read now, as its auditor. Raises Refused: no such case (also another auditor's: it
-    is not confirmed to exist), a temporary credential, or why the case gives no access now."""
+    """The case ``user`` may read now, as its auditor. Raises Refused: a temporary credential (whatever case it asks
+    for), no such case (also another auditor's: it is not confirmed to exist), or why the case gives no access now."""
     from app.core import cases
+    from app.core.admin_power import acts_as_admin
     from app.core.models import ComplianceCase
     now = now or utcnow()
+    if getattr(user, "_is_temp_session", False):
+        raise Refused(TEMPORARY)
     cid = rules.as_id(case_id)
     q = db.query(ComplianceCase).filter(ComplianceCase.id == cid) if cid is not None else None
     if q is not None and lock:
@@ -155,10 +157,8 @@ def case_for(db, case_id, user, *, now: Optional[datetime] = None, lock: bool = 
     case = q.first() if q is not None else None
     if case is None:
         raise Refused(NO_CASE)
-    if getattr(user, "_is_temp_session", False):
-        raise Refused(TEMPORARY)
     if not cases.is_auditor_of(case, user):
-        raise Refused(NOT_AUDITOR)
+        raise Refused(NOT_AUDITOR, said=NOT_AUDITOR if acts_as_admin(user) else None)
     live, _standing = cases.auditor_standing(db, case, now)
     why = rules.access_refusal(case.status, case.access_starts_at, case.access_ends_at, now=now,
                                access_enabled=cases.access_enabled(), auditor_live=live)

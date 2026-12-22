@@ -592,7 +592,8 @@ def test_every_reading_route_refuses_and_records_each_reason(db, people, storage
         for name, call in _every_route(db, people, case, f).items():
             before = len(_rows(db, "case_access_refused", "failure"))
             _, err = _call(call, who)
-            assert err is not None and err.status_code == status and err.detail["reason"] == reason, name
+            assert err is not None and err.status_code == status and err.detail["reason"] == ca.SAID.get(
+                reason, reason), name
             after = _rows(db, "case_access_refused", "failure")
             assert len(after) == before + 1 and after[-1].details["reason"] == reason, name
             assert after[-1].case_id == case.id, name
@@ -608,6 +609,34 @@ def test_an_unknown_case_is_not_found_on_every_route_and_recorded_without_a_case
         _, err = _call(call, people.uma)
         assert err.status_code == 404 and err.detail["reason"] == ca.NO_CASE, name
     assert {c for _r, c in _refused_rows(db)} == {None}
+
+
+def test_another_auditors_case_is_answered_as_one_that_does_not_exist_and_recorded_as_what_it_is(
+        db, people, storage):
+    """The answer said not_your_case for a case that exists and no_case for one that does not, so an auditor with an id
+    could learn that another auditor has a case; an auditor signed in with a temporary credential could too. An
+    administrator, who has a list of the cases, is told which it is. Mutations: the reason said as it is, and the
+    temporary credential refused after the case is looked for: each caught."""
+    f = _file(db, storage, people.v1)
+    case, ghost = _case(db, people, _vaults(people.v1)), SimpleNamespace(id=uuid.uuid4())
+
+    def answers(who, asked):
+        out = {}
+        for name, call in _every_route(db, people, asked, f).items():
+            _, err = _call(call, who)
+            out[name] = (err.status_code, err.detail)
+        return out
+    theirs = answers(people.mallory, case)
+    assert theirs == answers(people.mallory, ghost)
+    assert set(map(str, theirs.values())) == {str((404, {"reason": ca.NO_CASE, "text": ca.TEXTS[ca.NO_CASE]}))}
+    assert set(_refused_rows(db)) == {(ca.NOT_AUDITOR, case.id), (ca.NO_CASE, None)}, "the record keeps which it was"
+    assert {a[1]["reason"] for a in answers(people.bob, case).values()} == {ca.NOT_AUDITOR}
+    assert {a[1]["reason"] for a in answers(people.bob, ghost).values()} == {ca.NO_CASE}
+    people.mallory._is_temp_session = True
+    try:
+        assert answers(people.mallory, case) == answers(people.mallory, ghost)
+    finally:
+        people.mallory._is_temp_session = False
 
 
 def test_a_file_outside_the_case_is_answered_as_one_that_does_not_exist_and_recorded_as_what_it_is(

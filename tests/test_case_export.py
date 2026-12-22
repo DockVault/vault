@@ -174,7 +174,7 @@ def test_a_refused_export_costs_no_code_and_is_recorded(db, people, storage, cod
         _, err = _call(_prepare, db, people, case, [f, item])
         assert err.status_code == 403 and err.detail["reason"] == reason
     _, err = _call(_prepare, db, people, case, [f], who=people.mallory)
-    assert err.status_code == 404 and err.detail["reason"] == ca.NOT_AUDITOR
+    assert err.status_code == 404 and err.detail["reason"] == ca.NO_CASE, "not confirmed to exist; the record says it"
     assert _refused(db) == [ce.CASE_NO_EXPORT, ce.EXPORT_OFF, ca.ZERO_KNOWLEDGE, ca.LOCKED, ca.NOT_AUDITOR]
     # Malformed: nothing chosen, both chosen, too many. Answered, not recorded.
     for body in (cr.ExportRequest(), cr.ExportRequest(file_ids=[f.id], all=True)):
@@ -292,9 +292,9 @@ def test_an_export_is_fetched_once_by_its_maker_before_it_expires(db, people, st
     case = _case(db, people, _vaults(people.v1), can_export=True)
     out = _prepare(db, people, case, [f])
     _, err = _call(_fetch, db, people, case, out["export_id"], who=people.mallory)
-    assert err.status_code == 404 and err.detail["reason"] == ca.NOT_AUDITOR
+    assert err.status_code == 404 and err.detail["reason"] == ca.NO_CASE
     _, err = _call(_fetch, db, people, case, out["export_id"], who=people.bob)
-    assert err.status_code == 404
+    assert err.status_code == 404 and err.detail["reason"] == ca.NOT_AUDITOR, "an administrator is told which it is"
     _, err = _call(_fetch, db, people, case, uuid.uuid4())
     assert err.status_code == 404 and err.detail["reason"] == ce.NO_SUCH_EXPORT
     _body(_fetch(db, people, case, out["export_id"]))
