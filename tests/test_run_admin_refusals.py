@@ -766,7 +766,7 @@ def test_a_temporary_administrator_cannot_remove_a_managers_ssh_key(team):
 def test_a_temporary_administrator_cannot_add_an_ssh_key(team, monkeypatch):
     """A key for a person, for a manager or for itself: 403 and the sentence, on every deployment (under the personal
     profile too, where SFTP is off and the refusal is still its own), and no key written. The person adds their own,
-    and an administrator of its own adds one for them."""
+    once they gave their password again, and an administrator of its own adds one for them."""
     from app.core import deployment_profile
     w = team.w
     ann = _person(w, "ann")
@@ -778,7 +778,10 @@ def test_a_temporary_administrator_cannot_add_an_ssh_key(team, monkeypatch):
         personal.setattr(deployment_profile, "sftp_closed", lambda: True)
         _refused_and_unchanged(team, team.temporary, "POST", f"/users/{ann}/ssh-keys", body, ann,
                                run_admins.NO_SSH_KEY)
+    status, answer = _call(w, ann, "POST", f"/users/{ann}/ssh-keys", body)
+    assert status == 403 and answer["detail"]["action"] == "account.ssh_key.add", answer
     assert _rows(w, "user_ssh_keys") == []
+    monkeypatch.setattr(api, "_own_ssh_key_step_up", lambda *a, **k: None)
     status, answer = _call(w, ann, "POST", f"/users/{ann}/ssh-keys", body)
     assert status == 200 and len(_rows(w, "user_ssh_keys", user_id=ann)) == 1, answer
     bo = _person(w, "bo")
