@@ -24,6 +24,7 @@ from app.api.user_management_api import require_interactive_admin
 from app.core import admin_access
 from app.core import admin_access_settings as aas
 from app.core import fixed_step_up
+from app.core import run_admins
 from app.core import setting_changes
 from app.core import settings_registry as registry
 from app.core.database import get_db
@@ -80,6 +81,7 @@ def put_admin_access_setting(setting: str, body: AdminAccessValue, request: Requ
     key = setting
     limit_statements(db)
     spec = _spec_or_404(key)
+    run_admins.refuse_settings(db, current_user, (key,))
     value = aas.canonical(key, body.value)
     address, host = admin_access.saver(request)
     why = refusal(spec, value) or aas.save_refusal(key, value, address=address, host=host)

@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session, defer, joinedload
 
 from app.core.database import get_db
 from app.core.models import EmailAction, EmailProfile, EmailResource, EmailTemplate, User
-from app.core import email_sanitize, email_send, fixed_step_up, mail_relay
+from app.core import email_sanitize, email_send, fixed_step_up, mail_relay, run_admins
 from app.core.mail_relay import REFUSED_ACTION as RELAY_CHANGE_REFUSED
 from app.core.email_actions import LOCKED, SPEC_BY_KEY
 from app.core.security import encrypt_secret
@@ -72,9 +72,30 @@ async def require_interactive_admin(
     return _admin_or_403(db, current_user, interactive=True)
 
 
+# What a temporary administrator on a personal deployment may do here besides reading: see how a message looks, and send
+# itself a test (each of the three sends asks refuse_mail_to_others). The endpoints' names.
+_OPEN_TO_A_TEMPORARY_ADMINISTRATOR = frozenset(("preview_template", "test_profile", "test_action", "send_template"))
+# The setting an endpoint of the others belongs to, by the first part of its path below /email, for the record of a try.
+_SETTING_OF = {"profiles": "email_profiles", "templates": "email_templates", "resources": "email_templates",
+               "actions": "email_actions"}
+
+
+async def _settings_open_to(request: Request, admin: User = Depends(require_interactive_admin),
+                            db: Session = Depends(get_db)) -> None:
+    """The mail server, the wording of the messages and which message uses what decide where reset links and sign-in
+    codes go, so a temporary administrator on a personal deployment changes none of them (app/core/run_admins.py). On
+    the router, and by what stays open, so that a route added later is refused to it until somebody opens it."""
+    endpoint = getattr(request.scope.get("endpoint"), "__name__", "")
+    if request.method in ("GET", "HEAD") or endpoint in _OPEN_TO_A_TEMPORARY_ADMINISTRATOR:
+        return
+    path = request.url.path.split("/email/", 1)[-1].split("/", 1)[0]
+    run_admins.refuse_settings(db, admin, (_SETTING_OF.get(path, "email"),))
+
+
 # Router-level gate: EVERY route below requires an interactive admin session. Individual routes that
 # need the admin User object still add `Depends(require_interactive_admin)` as a parameter.
-router = APIRouter(tags=["Email Studio"], dependencies=[Depends(require_interactive_admin)])
+router = APIRouter(tags=["Email Studio"],
+                   dependencies=[Depends(require_interactive_admin), Depends(_settings_open_to)])
 
 # Creating, saving, deleting or testing a sending profile is under a step-up the matrix cannot switch off: the
 # administrator's password every time, and their second factor when they have one (app/core/mail_relay.py).
@@ -386,6 +407,10 @@ async def test_profile(payload: ProfileTestIn, request: Request,
                        admin: User = Depends(require_interactive_admin),
                        db: Session = Depends(get_db)):
     """Send a one-off test email through a profile's config WITHOUT saving anything."""
+    # A temporary administrator on a personal deployment tests a stored profile as it is, with a message to itself.
+    if payload.profile_id is None or payload.model_fields_set - {"profile_id", "to_addr"}:
+        run_admins.refuse_settings(db, admin, ("email_profiles",))
+    run_admins.refuse_mail_to_others(db, admin, [payload.to_addr or admin.email])
     # Courtesy throttle only (this is admin-gated, not a security boundary): an admin iterating on a
     # profile legitimately clicks "Send test" several times in a row. 30/min matches the bulk-send cap.
     _rate_limit(admin.id, limit=30, window=60, prefix="email_profile_test",
@@ -847,6 +872,7 @@ async def test_action(key: str, payload: ActionTestIn, request: Request,
     else:
         to_addr = (payload.to_addr or "").strip() or (admin.email or "").strip()
         to_username = admin.username or "admin"
+    run_admins.refuse_mail_to_others(db, admin, [to_addr])
     if not _valid_address(to_addr):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="Enter a valid recipient address (or set one on your admin account).")
@@ -1090,6 +1116,7 @@ async def send_template(template_id: uuid.UUID, payload: SendIn, request: Reques
         elif a.lower() not in seen_emails:
             seen_emails.add(a.lower())
             recipients.append({"email": a, "username": ""})
+    run_admins.refuse_mail_to_others(db, admin, [rec["email"] for rec in recipients])
     if not recipients:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail="No valid recipients to send to.")

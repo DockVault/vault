@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.api.managed_settings_router import limit_statements, refusal
 from app.api.user_management_api import require_interactive_admin
 from app.core import fixed_step_up
+from app.core import run_admins
 from app.core import setting_changes
 from app.core import settings_registry as registry
 from app.core import webauthn_settings as ws_settings
@@ -80,6 +81,7 @@ def put_sign_in_setting(setting: str, body: SignInValue, request: Request,
     key = setting
     limit_statements(db)
     spec = _spec_or_404(key)
+    run_admins.refuse_settings(db, current_user, (key,))
     why = refusal(spec, body.value) or ws_settings.save_refusal(db, key, body.value)
     if why:
         raise HTTPException(status_code=400, detail=why)

@@ -53,6 +53,7 @@ from app.core import audit_chain_policy as chain_policy
 from app.core import audit_chain_policy_seals as chain_seals
 from app.core import audit_integrity
 from app.core import fixed_step_up
+from app.core import run_admins
 from app.core import setting_changes
 from app.core import settings_registry as registry
 from app.core.database import get_db
@@ -269,6 +270,7 @@ def put_managed_setting(key: str, body: ManagedValue, request: Request,
     same transaction; every administrator is told."""
     limit_statements(db)
     spec = spec_or_404(key)
+    run_admins.refuse_settings(db, current_user, (key,))
     why = refusal(spec, body.value)
     if why:
         record_refusal(db, spec, body.value, why, current_user)

@@ -549,6 +549,9 @@ ACTIONS: Tuple[AuditAction, ...] = (
     # vault or shared item to them: refused, nobody added (app/core/run_admins.py refuse_opening).
     AuditAction("group_members_add_refused", "security", "Members not added to a department that opens vaults",
                 "warning"),
+    # The same account's try at somebody's sign-in details, at a setting that decides who can sign in or where the
+    # vault's mail goes, or at a message to somebody else: refused, nothing changed or sent (record_refusal there).
+    AuditAction("run_administrator_refused", "security", "Step refused to a temporary administrator", "warning"),
     # A detection (app/core/tripwire.py), written by the server with no one acting: the detector and the evidence its
     # filter lets through, never a decoy's value. A decoy's value in a response; the same value sent in a request,
     # where the response only echoes it; a check that fires each detector once with a value made for the test.

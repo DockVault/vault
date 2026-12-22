@@ -5768,6 +5768,8 @@ async def update_settings(
     An SMTP password is stored sealed, as a sending profile's is, and one that is not text is refused (400)."""
     if _mail_relay.password_not_text(payload):
         raise HTTPException(status_code=400, detail=_mail_relay.PASSWORD_NOT_TEXT)
+    from app.core import run_admins
+    run_admins.refuse_settings(db, current_user, payload)      # before a step-up is chosen or spent
     # A settings write is step-up-gated, choosing exactly ONE action so a single X-Second-Factor
     # receipt always suffices:
     #  * an MFA-policy change requires the account.second_factor step-up ("changing OTP settings
@@ -8107,7 +8109,7 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
     # The account's turn at its sessions before its row (cc.decide locks the row): a sign-in writes in that turn
     # and then needs the row, so taken the other way round the two would wait for each other.
     _sessions_turn(db, target.id)
-    run_admins.refuse_sign_in_details(db, actor, target)
+    run_admins.refuse_sign_in_details(db, actor, target, kind)
     try:
         last = cc.decide(db, requester_id=requester_id, target_id=target.id, now=now)
     except cc.NotAnAdministrator as refused:
@@ -9220,7 +9222,7 @@ async def admin_send_reset_link(user_id: uuid.UUID, request: Request,
         # _credential_change asks both again under the account's turn.
         from app.core import run_admins
         run_admins.refuse_its_sign_in_details(user)
-        run_admins.refuse_sign_in_details(db, current_user, user)
+        run_admins.refuse_sign_in_details(db, current_user, user, "reset_link")
     if not (user.email or "").strip():
         raise HTTPException(status_code=400, detail="That user has no email address to send a reset link to.")
     if not _smtp_configured(db):
@@ -15689,7 +15691,15 @@ async def list_second_factor_actions(
     ], "fixed": fixed_step_up.describe()}
 
 
-@app.put("/second-factor/actions/{key}")
+def _step_up_rules_may_change(current_user: User = Depends(require_interactive_admin),
+                              db: Session = Depends(get_db)) -> None:
+    """What the two routes below ask before their own step-up: which steps ask for a second factor is one of the
+    settings a temporary administrator does not change on a personal deployment (app/core/run_admins.py)."""
+    from app.core import run_admins
+    run_admins.refuse_settings(db, current_user, ("step_up_actions",))
+
+
+@app.put("/second-factor/actions/{key}", dependencies=[Depends(_step_up_rules_may_change)])
 @require_step_up("account.second_factor")
 async def update_second_factor_action(
     key: str,
@@ -15739,7 +15749,7 @@ class SecondFactorActionsBulk(BaseModel):
     actions: list = Field(default_factory=list)
 
 
-@app.put("/second-factor/actions")
+@app.put("/second-factor/actions", dependencies=[Depends(_step_up_rules_may_change)])
 @require_step_up("account.second_factor")
 async def update_second_factor_actions_bulk(
     body: SecondFactorActionsBulk,
@@ -16960,7 +16970,7 @@ async def approve_credential_request(
     # What a temporary administrator may not change itself it does not approve either (app/core/run_admins.py): an
     # approved reset link is handed to who approves it.
     from app.core import run_admins
-    run_admins.refuse_sign_in_details(db, current_user, target)
+    run_admins.refuse_sign_in_details(db, current_user, target, change.kind)
     refusal = cc.approval_refusal(db, change, current_user.id)
     if refusal is not None:
         requester, target_id = change.requested_by_name, change.target_user_id

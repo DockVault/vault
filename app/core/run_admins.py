@@ -22,6 +22,7 @@ deployment (app/core/deployment_profile.py) it is kept from the people's content
 import re
 import unicodedata
 from datetime import timedelta
+from itertools import chain
 
 PREFIX = "run-admin-"
 DRAWN = re.compile(r"run-admin-[0-9a-f]{20}")
@@ -110,6 +111,16 @@ NO_PERSONS_SIGN_IN = ("On this deployment a temporary administrator cannot chang
 NO_WAY_INTO_VAULTS = ("On this deployment a temporary administrator cannot add anyone to this department: it reaches "
                       "vaults or shared items they could then open. The owner of those can share them with the person, "
                       "or an administrator with an account of its own can add them.")
+# Under the personal profile it reads the settings that decide who can sign in and where the vault's mail goes, and
+# changes none of them (SETTINGS_OPEN, refuse_settings): reset links and sign-in codes go through that mail, so whoever
+# sets it can have anybody's sent to themselves. An administrator with an account of its own can, on the page; the mail
+# server and password reset, the server's operator on the host too (host_operator: mail-server, password-reset).
+NO_SETTINGS = ("On this deployment a temporary administrator cannot change how people sign in, or where messages and "
+               "links lead. An administrator with an account of its own can. The server's operator sets the mail "
+               "server and password reset on the host.")
+# What the Settings pages say beside such a setting (app/core/settings_catalogue.py ``kept``).
+SETTING_KEPT = "A temporary administrator can read this here, but not change it."
+NO_MAIL_TO_OTHERS = "On this deployment a temporary administrator can send a test message only to its own address."
 # After "<who> already changed <name>'s sign-in details on <date>. " (api_server._credential_change): refused at once,
 # never held, since nobody could approve it before its run ends.
 NO_SECOND_CHANGE = ("A temporary administrator cannot ask for a second change within 14 days: no one could approve it "
@@ -172,13 +183,10 @@ def kept_from_people(actor) -> bool:
     runs such a deployment does not read the files of the people on it, so an account made for one run of its
     administration is kept from them: it changes nobody's sign-in details but its own (refuse_sign_in_details), decides
     nothing about a vault that is somebody else's (rules_others_vaults), adds nobody to a department that opens one
-    (refuse_opening), and is not shown the words people wrote themselves (their vaults' names, their notes' titles,
-    what they wrote on their links). Ending sessions, and switching off, locking, unlocking or deleting an account,
-    stay open to it: none of them opens anything.
-
-    Not among these: the mail server and the wording of the emails, which are set in the administration alone. Reset
-    links and sign-in codes go through that server, so whoever sets it could have them sent to themselves; each such
-    change is recorded."""
+    (refuse_opening), changes no setting that decides who can sign in or where the vault's mail goes (refuse_settings),
+    and is not shown the words people wrote themselves (their vaults' names, their notes' titles, what they wrote on
+    their links). Ending sessions, and switching off, locking, unlocking or deleting an account, stay open to it: none
+    of them opens anything."""
     from app.core import deployment_profile
     return is_one(actor) and deployment_profile.is_personal()
 
@@ -265,12 +273,14 @@ def refuse_its_sign_in_details(target) -> None:
         raise _refused(ITS_PASSWORD)
 
 
-def refuse_sign_in_details(db, actor, target) -> None:
+def refuse_sign_in_details(db, actor, target, kind) -> None:
     """Refuse a temporary administrator ``actor`` a change to the sign-in details of ``target`` (403) when the
     administration admits it (NO_SIGN_IN_DETAILS), and under the personal profile whoever it is
-    (no_sign_in_details_here). Its own never come here (api_server._credential_change)."""
+    (no_sign_in_details_here), where the try is recorded (record_refusal) with its ``kind``, one of those of
+    app/core/credential_changes.py. Its own never come here (api_server._credential_change)."""
     here = no_sign_in_details_here(actor, target)
     if here is not None:
+        record_refusal(db, actor, kind, target=target)
         raise _refused(here)
     if is_one(actor) and reaches_a_manager(db, target):
         raise _refused(NO_SIGN_IN_DETAILS)
@@ -285,6 +295,134 @@ def no_sign_in_details_here(actor, target):
     if not kept_from_people(actor) or target is None or target.id == actor.id:
         return None
     return NO_SIGN_IN_DETAILS_HERE if holds_admin_role(target) else NO_PERSONS_SIGN_IN
+
+
+# The settings a temporary administrator may change on a personal deployment (kept_from_people), by why each is open.
+# Every other one is refused to it there (refuse_settings), so a setting added later is refused until somebody has asked
+# of it whether it decides who can sign in, or as whom, or where a message goes, and has put it here. Each under the
+# name it is saved under (PUT /settings, the settings registry) and, where the Settings pages call it something else
+# (app/core/settings_pages.py), under that one too. tests/test_run_admin_settings.py keeps both lists whole.
+SETTINGS_OPEN = {
+    "how the vault looks and what it is called": (
+        "app_name", "app_description", "app_full_name", "app_tagline", "company_name", "copyright_holder",
+        "show_name_beside_logo", "primary_color", "secondary_color", "accent_color", "success_color", "warning_color",
+        "error_color", "text_color", "background_color",
+        "brand_full_name", "brand_tagline", "brand_company_name", "brand_copyright_holder", "brand_show_name",
+        "brand_primary_color", "brand_secondary_color", "brand_accent_color", "brand_success_color",
+        "brand_warning_color", "brand_error_color", "brand_text_color", "brand_background_color", "brand_logo",
+        "brand_favicon"),
+    "how much people may keep, and what": (
+        "max_file_size", "allowed_file_types", "default_user_quota", "max_vaults_per_user", "max_vault_size",
+        "storage_counts_stored_bytes", "deployment_storage_limit_gb", "deployment_storage_limit"),
+    "what people may share, each with whom they choose, and who finds them": (
+        "sharing_enabled", "share_tags", "public_note_links_enabled", "public_file_links_enabled",
+        "public_receivers_enabled", "link_terminal_enabled", "public_note_link_user_cap", "public_receiver_user_cap",
+        "receiver_max_open_days", "receiver_keep_days_after_close", "note_max_chars", "link_tags", "receiver_tags",
+        "default_public_links_entitled", "directory_discovery", "directory_search_scope", "share_with_contacts_only",
+        "default_findable_by", "default_reachable_by", "download_sink_policy"),
+    # Whatever is set: an address and a number never, a full name only between accepted contacts (person_card.py).
+    "what people see of each other": (
+        "profile_photos_enabled", "people_see_full_name", "people_see_email", "people_see_phone",
+        "people_outside_see_details"),
+    "which kind of vault people make, and how their browsers treat its password": (
+        "zero_knowledge_enabled", "force_zero_knowledge", "default_zero_knowledge_entitled",
+        "standard_vault_allowed_groups", "zk_exempt_departments", "zk_idle_lock_minutes",
+        "force_no_remember_vault_password"),
+    "what a temporary credential may carry: only the person makes one, and only they are shown its password": (
+        "temp_passcodes_enabled", "temp_passcode_one_time_default", "temp_passcode_single_vault_only",
+        "temp_passcode_allow_custom", "temp_passcode_min_length", "temp_passcode_require_uppercase",
+        "temp_passcode_require_lowercase", "temp_passcode_require_numbers", "temp_passcode_require_special",
+        "temp_passcode_complexity", "temp_passcode_max_lifetime_minutes", "temp_passcode_max_lifetime",
+        "max_temp_creds_per_user", "temp_cred_allow_zk_vaults"),
+    "how people are encrypted for: it names methods, and opens nothing": (
+        "crypto_allowed_suites", "crypto_preferred_wrap_suite", "crypto_min_wrap_suite",
+        "crypto_require_pq_for_new_vaults", "crypto_rewrap", "crypto_required_key_suites", "crypto_envelope_kdf_cost",
+        "crypto_pq_experimental", "crypto_pq_vault_opt_in", "crypto_profile"),
+    "the chat between people, which it cannot join": (
+        "chat_enabled", "chat_reach", "chat_attachments_enabled", "chat_max_files_per_message", "chat_retention_days",
+        "chat_calls_enabled", "chat_call_video", "chat_call_screen_share", "chat_call_relay_only",
+        "chat_group_calls_enabled", "chat_groups_enabled", "chat_max_group_members", "chat_allow_edit",
+        "chat_edit_window_minutes", "chat_allow_delete_for_everyone", "chat_delete_window_minutes",
+        "chat_typing_indicators", "chat_read_receipts", "chat_presence", "chat_max_message_length",
+        "push_notices_enabled"),
+    "how long records are kept: a change that deletes some sooner is refused it anywhere (refuse_sooner)": (
+        "retention_reduction_delay_days", "audit_seal_lag_minutes", "audit_hot_days", "audit_archive_start_after_days",
+        "erase_blocked_by_protected_minimum", "logs_hold", "log_prune_interval_minutes", "log_prune_batch_rows",
+        "session_records_days", "credential_change_records_days", "rate_limit_records_hours", "audit_ip_full_days",
+        "audit_max_days", "audit_min_days", "audit_admin_min_days", "audit_max_mb", "security_record_days",
+        "security_alert_retention_days", "ended_invitation_days", "ended_one_time_proof_days",
+        "notification_retention_days", "log_pull_sink_max_mb"),
+    "what is recorded and what is noticed": (
+        "audit_levels", "tripwire_mode_response_hit", "tripwire_mode_decoy_presented", "log_components",
+        "log_hide_endpoint"),
+    "how many requests the vault takes, but for the ones that sign in": (
+        "rate_limit_api_default", "rate_limit_api_default_window", "rate_limit_api_upload",
+        "rate_limit_api_upload_window", "rate_limit_api_upload_chunk", "rate_limit_api_upload_chunk_window",
+        "rate_limit_api_download", "rate_limit_api_download_window", "rate_limit_api_poll",
+        "rate_limit_api_poll_window", "rate_limit_api_call", "rate_limit_api_call_window"),
+    "when it looks for a new version": ("update_check_interval",),
+}
+_OPEN = frozenset(chain.from_iterable(SETTINGS_OPEN.values()))
+
+
+def may_set(actor, key) -> bool:
+    """Whether ``actor`` may change the setting ``key`` as far as this rule goes: anybody but a temporary administrator
+    on a personal deployment, and one only a setting of SETTINGS_OPEN, by its exact name."""
+    return not kept_from_people(actor) or key in _OPEN
+
+
+def refuse_settings(db, actor, keys) -> None:
+    """Refuse ``actor``, when it is a temporary administrator on a personal deployment, a request that names a setting
+    it may not change there (may_set; 403, NO_SETTINGS), and record it (record_refusal). ``keys``: every setting the
+    request names, changed or not: what is in force decides nothing here, and the pages send only what was changed.
+    Every route that changes a setting asks this first, before a step-up is spent and before anything is written."""
+    kept = [key for key in keys if not may_set(actor, key)]
+    if kept:
+        record_refusal(db, actor, "settings", keys=kept)
+        raise _refused(NO_SETTINGS)
+
+
+def refuse_mail_to_others(db, actor, addresses) -> None:
+    """Refuse ``actor``, when it is a temporary administrator on a personal deployment, a message sent by hand to any
+    address but its own (403, NO_MAIL_TO_OTHERS), and record it."""
+    from app.core.email_identity import normalize_email
+    if not kept_from_people(actor):
+        return
+    own = normalize_email(actor.email)
+    if any(own is None or normalize_email(address) != own for address in addresses):
+        record_refusal(db, actor, "mail")
+        raise _refused(NO_MAIL_TO_OTHERS)
+
+
+# The audit row of a try refused on a personal deployment. Its ``kind``: which of somebody's sign-in details (the kinds
+# of app/core/credential_changes.py), "settings", or "mail" (a message sent by hand).
+REFUSED_ACTION = "run_administrator_refused"
+# A setting's name as a row may keep it. A request names whatever it likes, so any other name is only counted.
+_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_KEYS_SHOWN = 20
+
+
+def record_refusal(db, actor, kind, *, target=None, keys=()) -> None:
+    """Write that temporary administrator ``actor`` was refused a step of ``kind`` on this personal deployment: for
+    which account (``target``) or which settings (their names, never a value). Whatever the request had left in the
+    session is rolled back first, since writing the row commits. The refusal stands when the row cannot be written."""
+    from app.services.audit_logger import AuditLogger
+    details = {"kind": kind}
+    named = sorted({key for key in keys if isinstance(key, str) and _KEY.fullmatch(key)})
+    if named:
+        details["keys"] = named[:_KEYS_SHOWN]
+    unnamed = len(set(map(str, keys))) - len(details.get("keys", ()))
+    if unnamed:
+        details["count"] = unnamed
+    about = {}
+    if target is not None:
+        about = {"resource_type": "user", "resource_id": str(target.id)}
+        details["target_username"] = target.username
+    try:
+        db.rollback()
+        AuditLogger(db).log_action(action=REFUSED_ACTION, status="failure", user=actor, details=details, **about)
+    except Exception:  # noqa: BLE001 -- the refusal stands without its row
+        db.rollback()
 
 
 def refuse_opening(actor, opened) -> None:
@@ -492,6 +630,7 @@ CHANGES_NOTHING = frozenset((
     "device_access_denied", "endpoint_permission_denied", "id_scope_denied", "mail_relay_change_refused",
     "password_reset_link_refused", "vault_cap_denied", "vault_scope_denied", "vault_self_access_refused",
     "tripwire_mode_refused", "client_task_progress_mismatch", "group_members_add_refused",
+    "run_administrator_refused",
     # What a check or a detector found, and what the server did about it on its own.
     "audit_integrity_failed", "audit_rows_sealed_late", "tripwire_response_hit", "tripwire_decoy_presented",
     "tripwire_heartbeat_missing", "tripwire_expected", "device_secret_reuse_revoke", "device_secret_reuse_suspend",

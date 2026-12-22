@@ -78,16 +78,18 @@ def _as(user_id):
     """Requests through the application signed in as ``user_id`` (a session is taken as given: what is asked here is
     the route's own answer)."""
     from fastapi import Depends
+    from app.api import email_studio_router as studio
     from app.api import user_management_api as uma
+    each = (api.get_current_user, uma.get_current_user, studio.get_current_user)
 
     def user(db=Depends(api.get_db)):
         return db.get(m.User, user_id)
-    for dep in (api.get_current_user, uma.get_current_user):
+    for dep in each:
         api.app.dependency_overrides[dep] = user
     try:
         yield
     finally:
-        for dep in (api.get_current_user, uma.get_current_user):
+        for dep in each:
             api.app.dependency_overrides.pop(dep, None)
 
 
