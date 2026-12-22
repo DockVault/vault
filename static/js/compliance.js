@@ -337,7 +337,7 @@
         body.id = 'my-access-body';
         content.appendChild(body);
         modal.appendChild(content);
-        modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('active'); });
+        modal.addEventListener('click', (e) => { if (Dialogs.backdropRelease(e, modal)) modal.classList.remove('active'); });
         document.body.appendChild(modal);
         return modal;
     }
@@ -672,7 +672,7 @@
         modal.appendChild(content);
         const close = () => { modal.classList.remove('active'); setTimeout(() => modal.remove(), 0); };
         x.addEventListener('click', close);
-        modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+        modal.addEventListener('click', (e) => { if (Dialogs.backdropRelease(e, modal)) close(); });
         document.body.appendChild(modal);
         modal.classList.add('active');
         return { modal, body, foot, close };
@@ -1448,6 +1448,7 @@
         const scope = new Map();     // vault id -> {owner, label, custodian}
         (prefill.vaults || []).forEach((v) => scope.set(String(v.id), { owner: v.owner || null, label: v.label || ('Vault ' + String(v.id).slice(0, 8)) }));
 
+        const given = Array.from(scope.keys()).join();
         const also = new Map();      // 'kind:id' -> {kind, id, label, words, count}: a room's vaults, its channels, a person's chats
         const chatsIn = () => Array.from(also.values()).filter((a) => a.kind !== 'room');
         const vaultsIn = () => scope.size + Array.from(also.values()).filter((a) => a.kind === 'room').reduce((n, a) => n + a.count, 0);
@@ -1486,6 +1487,7 @@
                 b.checked = b.dataset.picks ? also.has(b.dataset.picks) : scope.has(b.dataset.vaultId);
             });
             if (!scope.size && !also.size) picked.appendChild(el('p', 'text-secondary text-sm', 'No vault chosen yet.'));
+            Dialogs.unsaved(s.modal, also.size > 0 || Array.from(scope.keys()).join() !== given);
             const asks = [];
             if (vaultsIn() || !chatsIn().length) asks.push('view files' + (exp.box.checked ? ' and export copies' : '') + ' in ' + plural(vaultsIn(), 'vault'));
             if (chatsIn().length) asks.push('read ' + (exp.box.checked ? 'and export ' : '') + chatsIn().map((a) => a.words).join(', and '));
@@ -1634,6 +1636,8 @@
         const owner = input('text', { placeholder: 'An owner\'s username', autocomplete: 'off' });
         const chosen = new Map();
         const also = new Map();
+        // Kept when another owner's vaults are listed, so no box on the screen may show them.
+        const picks = () => Dialogs.unsaved(s.modal, chosen.size + also.size > 0);
         const list = el('div', 'cmp-vault-picker');
         const msg = el('div');
         const find = button('Find vaults', 'btn-secondary', async () => {
@@ -1643,11 +1647,11 @@
                 out.vaults.forEach((v) => {
                     const ch = check((v.name || ('Vault ' + v.id.slice(0, 8))) + ' · ' + out.owner.username + ' · ' + plural(v.file_count, 'file'), chosen.has(v.id));
                     ch.box.dataset.vaultId = v.id;
-                    ch.box.addEventListener('change', () => { if (ch.box.checked) chosen.set(v.id, true); else chosen.delete(v.id); });
+                    ch.box.addEventListener('change', () => { if (ch.box.checked) chosen.set(v.id, true); else chosen.delete(v.id); picks(); });
                     list.appendChild(ch.label);
                 });
                 if (!out.vaults.length) list.appendChild(el('p', 'text-secondary text-sm', out.owner.username + ' owns no vault.'));
-                alsoPicker(out, false, also, () => {}).forEach((n) => list.appendChild(n));
+                alsoPicker(out, false, also, picks).forEach((n) => list.appendChild(n));
             } catch (e) { list.appendChild(el('div', 'alert alert-error', e.message)); }
         });
         const row = el('div', 'cmp-pick-row');

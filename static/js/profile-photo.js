@@ -366,6 +366,7 @@
         }
         nodes.push(actions);
         body.replaceChildren(...nodes);
+        Dialogs.unsaved(document.getElementById(MODAL), !!chosen);
         say('');
     }
 

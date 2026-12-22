@@ -6218,7 +6218,11 @@ async function openCreateShareModal(targetType, targetId, targetName) {
     // step, with nothing awaited between.
     if (seq !== _shareCreate.seq) return;
     _shareCreate.policy = policy;
+    // The tag the list starts with, and what comes with it, was not chosen by anybody.
+    const modal = document.getElementById('create-share-modal');
+    const touched = Dialogs.hasEdits(modal);
     populateShareTags();
+    if (!touched) Dialogs.retake(modal);
 }
 
 function populateShareTags() {
@@ -6320,7 +6324,14 @@ function _shareToggleRecipientGroups(aud) {
     if (aud === 'departments') renderShareDeptPicker();
 }
 
+// People and departments picked are chips, not fields: a click beside the dialog must not throw them away.
+function _shareNotePicks() {
+    Dialogs.unsaved(document.getElementById('create-share-modal'),
+        _shareCreate.userIds.length + _shareCreate.deptIds.length > 0);
+}
+
 function renderShareUserChips() {
+    _shareNotePicks();
     const host = document.getElementById('share-user-chips');
     host.replaceChildren(..._shareCreate.userIds.map(id => {
         const chip = _el('span', 'chip', _shareCreate.usersById[id] || id);
@@ -6373,6 +6384,7 @@ async function shareUserSearch(q) {
 }
 
 function renderShareDeptPicker() {
+    _shareNotePicks();
     _renderGroupPickerInto('share-dept-picker',
         () => _shareCreate.deptIds, v => { _shareCreate.deptIds = v; },
         'No departments selected', renderShareDeptPicker, 'share-dept-add', 'share-dept-remove');
@@ -11158,6 +11170,7 @@ function updateAddMembersCount(e) {
     if (countEl) countEl.textContent = n ? `${n} selected` : '';
     const confirmBtn = document.getElementById('add-members-confirm');
     if (confirmBtn) confirmBtn.disabled = n === 0;
+    Dialogs.unsaved(document.getElementById('add-members-modal'), n > 0);   // also those another search has hidden
 }
 
 async function confirmAddMembers() {
@@ -11369,6 +11382,7 @@ function _tplShowPick() {
     document.getElementById('group-template-review').hidden = true;
     document.getElementById('group-template-back').hidden = true;
     document.getElementById('group-template-create').hidden = true;
+    Dialogs.unsaved(document.getElementById('group-template-modal'), false);
     const err = document.getElementById('group-template-error');
     if (err) { err.hidden = true; err.textContent = ''; }
 }
@@ -11379,6 +11393,7 @@ function _tplChoose(tpl) {
     document.getElementById('group-template-review').hidden = false;
     document.getElementById('group-template-back').hidden = false;
     document.getElementById('group-template-create').hidden = false;
+    Dialogs.unsaved(document.getElementById('group-template-modal'), true);   // the draft lives in no field
     _tplRenderTree();
 }
 
@@ -25297,7 +25312,7 @@ async function openGroupMembersModal(groupId, groupName) {
         table.appendChild(tb); body.appendChild(table);
     }
     content.appendChild(header); content.appendChild(body); modal.appendChild(content);
-    modal.addEventListener('click', (ev) => { if (ev.target === modal) modal.remove(); });
+    modal.addEventListener('click', (ev) => { if (Dialogs.backdropRelease(ev, modal)) modal.remove(); });
     document.body.appendChild(modal);
 }
 
@@ -27820,7 +27835,7 @@ function openReceiverInfoModal(r) {
     editor.addEventListener('rc-retention-cancel', () => { editor.hidden = true; change.hidden = false; });
     body.appendChild(editor);
     content.appendChild(header); content.appendChild(body); modal.appendChild(content);
-    modal.addEventListener('click', (ev) => { if (ev.target === modal) modal.remove(); });
+    modal.addEventListener('click', (ev) => { if (Dialogs.backdropRelease(ev, modal)) modal.remove(); });
     document.body.appendChild(modal);
 }
 
@@ -28136,7 +28151,7 @@ function _rcShowMoveResult(r, out) {
     actions.appendChild(done);
     body.appendChild(actions);
     content.appendChild(header); content.appendChild(body); modal.appendChild(content);
-    modal.addEventListener('click', (ev) => { if (ev.target === modal) modal.remove(); });
+    modal.addEventListener('click', (ev) => { if (Dialogs.backdropRelease(ev, modal)) modal.remove(); });
     document.body.appendChild(modal);
 }
 
@@ -29860,6 +29875,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (sw) {
                 e.preventDefault();
                 setGroupColor(sw.getAttribute('data-color') || '');
+                Dialogs.unsaved(document.getElementById('group-modal'), true);
             }
         });
     }

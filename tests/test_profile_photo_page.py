@@ -42,6 +42,7 @@ global.API_BASE = '';
 global.authToken = 'session.x.sid-1';
 global.authHeaders = (marker) => ({ 'X-DV-Client': 'page', 'X-DV-Session': marker.split('.').pop() });
 global.currentUser = { id: 'me', username: 'ada' };
+global.Dialogs = { unsaved() {} };
 const V = (c) => c.repeat(32);
 const asked = [], revoked = [];
 let open = 0, most = 0, made = 0;

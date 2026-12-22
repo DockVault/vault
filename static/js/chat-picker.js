@@ -429,10 +429,11 @@
         foot.append(count, cancel, ok);
         box.append(head, crumbs, body, foot);
         modal.appendChild(box);
-        modal.addEventListener('click', (e) => { if (e.target === modal) finish(null); });
+        modal.addEventListener('click', (e) => { if (Dialogs.backdropRelease(e, modal)) finish(null); });
         modal.addEventListener('keydown', (e) => {
             if (e.key === 'Escape') { e.stopPropagation(); finish(null); }
         });
+        Dialogs.own(modal, () => { if (P && P.el && P.el.modal === modal) finish(null); });
         document.body.appendChild(modal);
         P.el = { modal, crumbs, list, count, ok, title };
         modal.classList.add('active');
@@ -458,6 +459,7 @@
                 resolve,
                 max: Math.max(1, o.max || 10),
                 picked: new Map((o.already || []).map((f) => [f.file_id, f])),
+                already: (o.already || []).map((f) => f.file_id).join(),
             };
             build('Attach files');
             P.el.ok.textContent = 'Attach';
@@ -492,6 +494,7 @@
         const n = P.picked.size;
         P.el.count.textContent = n ? `${n} of ${P.max} files picked` : `Pick up to ${P.max} files`;
         P.el.ok.disabled = !n;
+        Dialogs.unsaved(P.el.modal, Array.from(P.picked.keys()).join() !== P.already);
         P.el.list.querySelectorAll('.chat-picker-check').forEach((c) => {
             if (!c.checked) c.disabled = n >= P.max || c.dataset.blocked === '1';
         });
@@ -513,6 +516,7 @@
                     if (!P || !P.browser) return;
                     const at = P.browser.folder;
                     P.el.count.textContent = at ? `Into ${at.name}` : `Into the top of ${o.vault_name || 'the vault'}`;
+                    Dialogs.unsaved(P.el.modal, !!at);
                 },
             });
             P.el.ok.addEventListener('click', () => {

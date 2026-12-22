@@ -69,6 +69,8 @@ def test_the_add_members_dialog_searches_a_page_and_keeps_what_was_ticked():
 byId['add-members-list'] = new El('div');
 byId['add-members-count'] = new El('span');
 byId['add-members-confirm'] = new El('button');
+let holds = null;
+const Dialogs = { unsaved: (dialog, on) => { holds = on; } };
 const groupsView = { currentMemberIds: new Set(['m1']) };
 const asked = [];
 let hold = null;
@@ -96,7 +98,7 @@ const rowsOf = () => byId['add-members-list'].children.filter(r => r.tagName ===
     const after = Array.from(rowsOf(), r => [r.children[0].value, r.children[0].checked]);
     console.log(JSON.stringify({ asked, first, after, chosen: Array.from(addMembersState.chosen),
                                  count: byId['add-members-count'].textContent,
-                                 disabled: byId['add-members-confirm'].disabled }));
+                                 disabled: byId['add-members-confirm'].disabled, holds }));
 })().catch(e => { console.error(e); process.exit(1); });
 """
     got = _run(code)
@@ -105,6 +107,7 @@ const rowsOf = () => byId['add-members-list'].children.filter(r => r.tagName ===
     assert got["first"] == ["u2", "u3"], "the department's members are left out"
     assert got["after"] == [["u2", True], ["u3", False]], "the tick is kept; the overtaken answer is not drawn"
     assert got["chosen"] == ["u2"] and got["count"] == "1 selected" and got["disabled"] is False
+    assert got["holds"] is True, "a click beside the dialog must not lose the tick, also one the search has hidden"
 
 
 def test_a_tags_chips_name_only_the_people_it_holds():

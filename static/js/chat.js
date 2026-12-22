@@ -724,7 +724,7 @@
             cancel.addEventListener('click', () => done(null));
             me.addEventListener('click', () => done('me'));
             all.addEventListener('click', () => done('everyone'));
-            modal.addEventListener('click', (e) => { if (e.target === modal) done(null); });
+            modal.addEventListener('click', (e) => { if (Dialogs.backdropRelease(e, modal)) done(null); });
             modal.classList.add('active');
             // The focus starts on Cancel: Enter on opening deletes nothing.
             cancel.focus();
@@ -2983,6 +2983,7 @@
                     chips.appendChild(c);
                 });
                 ok.disabled = !picked.size || (nameInput && !nameInput.value.trim());
+                Dialogs.unsaved(modal, picked.size > 0);
             };
             let seq = 0;
             let timer = null;
@@ -3027,7 +3028,7 @@
             document.addEventListener('keydown', onKey, true);
             cancel.addEventListener('click', () => done(null));
             ok.addEventListener('click', () => done({ name: nameInput ? nameInput.value.trim() : null, people: Array.from(picked.values()) }));
-            modal.addEventListener('click', (e) => { if (e.target === modal) done(null); });
+            modal.addEventListener('click', (e) => { if (Dialogs.backdropRelease(e, modal)) done(null); });
             refresh();
             modal.classList.add('active');
             (nameInput || q).focus();

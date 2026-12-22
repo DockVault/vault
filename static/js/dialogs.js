@@ -7,11 +7,13 @@
 //
 // A dialog opens scrolled to the top. Escape closes the top dialog only. A press on a dialog's backdrop
 // that is released on the same backdrop closes that dialog only, and only when it is the top one and
-// its form holds nothing typed since it opened; a press that began inside the dialog (a text selection
-// dragged out of a field) closes nothing. A confirm or prompt closed either way is answered as cancelled,
-// so whoever asked it gets its answer. A dialog closed while it is the only one open closes as it always
-// did (closeModal: the preview's decrypted bytes are freed, credential fields are emptied, a pending
-// step-up is cancelled); a dialog closed while another stands under it leaves that one standing.
+// it holds nothing typed or picked since it opened (a field changed, a file chosen, or a pick that no field
+// holds, which its script reports with Dialogs.unsaved); a press that began inside the dialog (a text selection
+// dragged out of a field) closes nothing. A script's own backdrop handler asks Dialogs.backdropRelease. A confirm
+// or prompt closed either way is answered as cancelled, so whoever asked it gets its answer. A dialog closed while
+// it is the only one open closes as it always did (closeModal: the preview's decrypted bytes are freed, credential
+// fields are emptied, a pending step-up is cancelled); a dialog closed while another stands under it leaves that
+// one standing.
 //
 // A dialog opened from inside another (Extend from the list of your public links, say) is lifted just
 // above every dialog already open, so it is painted on top and takes the clicks and the keys, whatever
@@ -30,7 +32,7 @@
     const snapshots = new WeakMap();  // dialog -> its fields' values when it opened
     const openers = new WeakMap();    // dialog -> the element that had focus when it opened
     const lifted = new WeakMap();     // dialog -> its own inline z-index, while it is lifted over others
-    const built = new WeakMap();      // dialog -> what build() answered for it
+    const built = new WeakMap();      // dialog -> what build() answered for it, or {close} (see own)
     const LIFT_CEILING = 10000;       // a lift stays under this, so the session warning (10500) stays on top
     let labelCounter = 0;
 
@@ -90,11 +92,12 @@
 
     function fields(dialog) {
         return Array.from(dialog.querySelectorAll('input, textarea, select'))
-            .filter((el) => el.type !== 'hidden' && el.type !== 'file' && el.type !== 'button' && el.type !== 'submit');
+            .filter((el) => el.type !== 'hidden' && el.type !== 'button' && el.type !== 'submit');
     }
 
     function valueOf(el) {
         if (el.type === 'checkbox' || el.type === 'radio') return el.checked ? '1' : '0';
+        if (el.type === 'file') return Array.from(el.files || [], (f) => f.name).join('\n');
         return String(el.value == null ? '' : el.value);
     }
 
@@ -111,9 +114,34 @@
         some.forEach((el) => taken.set(el, valueOf(el)));
     }
 
+    // A field drawn after the dialog opened (a list that came from the server, the answers to a search) is not in the
+    // picture taken then. What it held before somebody used it is noted when the focus reaches it, or, for a tick
+    // that takes no focus (Safari), from the tick itself.
+    function noteLateField(e) {
+        const el = e.target;
+        const dialog = el && el.closest && el.closest('.modal');
+        const taken = dialog && snapshots.get(dialog);
+        if (!taken || taken.has(el) || !fields(dialog).includes(el)) return;
+        const ticked = e.type === 'change' && (el.type === 'checkbox' || el.type === 'radio');
+        taken.set(el, ticked ? (el.checked ? '0' : '1') : valueOf(el));
+    }
+    document.addEventListener('focusin', noteLateField, true);
+    document.addEventListener('change', noteLateField, true);
+
+    // For a script whose dialog holds what no field on the screen shows: people or files picked, a page of the dialog
+    // that is not drawn. It ends when the dialog closes; an answer that comes later does not mark the closed one, and
+    // with it the next opening.
+    function unsaved(dialog, on) {
+        if (!dialog) return;
+        if (on && isOpen(dialog)) dialog.dataset.unsaved = 'true'; else delete dialog.dataset.unsaved;
+    }
+
+    // For a dialog a script made itself and waits on: ``close`` runs however the dialog is closed, also by an Escape
+    // that never reaches it because the focus is on the page behind.
+    function own(dialog, close) { built.set(dialog, { close }); }
+
     // Whether anything was typed or chosen in the dialog since it opened.
     function hasEdits(dialog) {
-        // A dialog with pages keeps what was typed on a page that is not on screen, and says so itself.
         if (dialog && dialog.dataset && dialog.dataset.unsaved === 'true') return true;
         const taken = snapshots.get(dialog);
         if (!taken) return false;
@@ -177,6 +205,7 @@
 
     function closed(dialog) {
         settle(dialog);
+        unsaved(dialog, false);
         const made = built.get(dialog);
         if (made) made.close(null);         // closed by its class alone: answered and taken off the page too
         focusBack(dialog);
@@ -380,6 +409,6 @@
 
     // `retake`: a dialog that builds its fields again while it is open (a page of several, a form drawn again after a
     // save) calls it once they are built, so that what is typed in the new fields counts as typed.
-    window.Dialogs = { build, top, closeTop, closeLifted, backdropClick, backdropRelease, hasEdits, focusables, label,
-                       retake };
+    window.Dialogs = { build, top, closeTop, closeLifted, backdropClick, backdropRelease, hasEdits, unsaved,
+                       own, focusables, label, retake };
 })();

@@ -62,6 +62,7 @@ function _svgIcon() { return new El(null, 'svg'); }
 let deptPickerDrawn = null;   // the departments the picker was last drawn with
 function _renderGroupPickerInto(hostId, get) { deptPickerDrawn = get().slice(); }
 function openModal() {}
+const Dialogs = { hasEdits: () => false, retake() {}, unsaved() {} };
 const toasts = [];            // each toast shown: [sentence, kind]
 function showToast(m, k) { toasts.push([m, k]); }
 let groupsGate = null;        // a promise the next department-list read waits on
