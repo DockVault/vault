@@ -5471,7 +5471,7 @@ def _settings_changes_for_audit(existing: dict, merged: dict) -> dict:
 from app.core import fixed_step_up as _fixed_step_up  # noqa: E402 - the guard registers at import
 from app.core.second_factor_actions import AUTHENTICATOR_CHANGE as _AUTHENTICATOR_CHANGE  # noqa: E402
 _session_limits_step_up = _fixed_step_up.guard("admin.session_limits.write")
-# Registering a device, and creating a temporary credential, from the web app's page (_page_step_up, above).
+# Registering or restoring a device, and creating a temporary credential, from the web app's page (_page_step_up).
 from app.core.second_factor_actions import PAGE_DEVICE_REGISTER as _PAGE_DEVICE_REGISTER  # noqa: E402
 from app.core.second_factor_actions import PAGE_TEMP_CREDENTIAL as _PAGE_TEMP_CREDENTIAL  # noqa: E402
 _page_device_step_up = _fixed_step_up.guard(_PAGE_DEVICE_REGISTER)
@@ -11752,6 +11752,7 @@ async def revoke_device_grant_endpoint(
 @app.post("/devices/{device_id}/restore")
 async def restore_device_endpoint(
     device_id: uuid.UUID,
+    request: Request,
     current_user: User = Depends(require_interactive_user),
     db: Session = Depends(get_db)
 ):
@@ -11773,13 +11774,23 @@ async def restore_device_endpoint(
 
     Only the device's OWNER restores it: the answer carries a secret that signs the device in, so an
     administrator (a temporary one included) is answered 404 for another account's device, as for one
-    that does not exist. An administrator may still revoke or delete it."""
+    that does not exist. An administrator may still revoke or delete it.
+
+    From the web app's page it takes the step-up registering a device takes (_page_step_up): the answer carries a
+    device's secret all the same. It is asked before the row is locked, so that no lock is held meanwhile."""
     from app.core.models import Device
     from app.core.security import generate_device_secret, hash_device_secret
 
-    owned = db.query(Device.user_id).filter(Device.id == device_id).first()  # a plain read: owner + existence
+    not_restorable = HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="Device is not restorable (it is not suspended, or it has been revoked).")
+    # A plain read: owner, existence, and whether there is anything to ask the password for.
+    owned = db.query(Device.user_id, Device.suspended, Device.is_active).filter(Device.id == device_id).first()
     if owned is None or owned.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Device not found")
+    if not (owned.suspended and owned.is_active):
+        raise not_restorable
+    _page_step_up(_page_device_step_up, db, current_user, request)
     device = (db.query(Device).filter(Device.id == device_id, Device.user_id == current_user.id)
               .populate_existing().with_for_update().first())
     if device is None:
@@ -11794,9 +11805,7 @@ async def restore_device_endpoint(
     # waste a one-time rotated secret on an inert device). Restore clears ONLY `suspended` and never
     # sets is_active, so no path here can un-revoke.
     if not (device.suspended and device.is_active):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Device is not restorable (it is not suspended, or it has been revoked).")
+        raise not_restorable
 
     # ALWAYS rotate on restore. Mint a fresh secret and no-grace-kill the outgoing one: retire it
     # with retired_at=NULL so it is never grace-valid, yet a replay of it still trips reuse-detection.

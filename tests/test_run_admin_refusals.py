@@ -711,6 +711,38 @@ def test_only_its_owner_restores_a_suspended_device(team):
         assert row["suspended"] is False and row["secret_hash"] == hash_device_secret(answer["secret"])
 
 
+def test_restoring_a_device_from_the_page_asks_again_before_a_secret_is_made(team, monkeypatch):
+    """The answer carries a secret that signs the device in, from anywhere. A session the browser's cookie holds gives
+    the step-up registering a device takes; until then nothing of the device changes, and there is nothing to ask for
+    a device that is not suspended. A client that sends its own token is not asked."""
+    from fastapi import HTTPException
+    asked, page = [], [True]
+
+    def check(db, user, request):
+        asked.append((user.id, request.url.path))
+        raise HTTPException(status_code=403, detail={"second_factor_required": True, "action": "asked"})
+
+    monkeypatch.setattr(api, "_page_device_step_up", check)
+    monkeypatch.setattr(api, "_a_page_session", lambda request: page[0])
+    w = team.w
+    owner = _person(w, "ann")
+    device, live = _device_of(w, owner, suspended=True), _device_of(w, owner)
+    path, before = f"/devices/{device}/restore", _state(w, owner)
+    status, answer = _call(w, owner, "POST", path)
+    assert status == 403 and answer["detail"]["second_factor_required"] is True and asked == [(owner, path)]
+    assert _call(w, owner, "POST", f"/devices/{live}/restore")[0] == 409 and len(asked) == 1
+    assert _state(w, owner) == before
+
+    monkeypatch.setattr(api, "_page_device_step_up", lambda db, user, request: asked.append("given"))
+    status, answer = _call(w, owner, "POST", path)
+    assert status == 200 and answer["secret"] and asked[1:] == ["given"]
+    assert _state(w, owner) != before
+
+    page[0] = False                                 # a client that signed in itself, with a token of its own
+    status, answer = _call(w, owner, "POST", f"/devices/{_device_of(w, owner, suspended=True)}/restore")
+    assert status == 200 and answer["secret"] and asked[1:] == ["given"]
+
+
 def test_a_temporary_administrator_cannot_remove_a_managers_ssh_key(team):
     """The same targets: 403 and the sentence, the key kept. A person's key: removed. A manager's key, by an
     administrator of its own: removed."""

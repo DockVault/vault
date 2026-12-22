@@ -129,16 +129,17 @@ FIXED_STEP_UP_ACTIONS: dict = {
     # session that adds one gives the password again, plus any second factor the account has enrolled. An account
     # with no password it could type gives what it can, as for the two below.
     OWN_SSH_KEY_ADD: ("Add an SSH key to your account", "password_where_possible"),
-    # Registering a device (POST /devices) and creating a temporary credential (POST /auth/temp-credentials) from
-    # the web app's page, whose session is in the browser's cookie (app/core/session_cookie.py). A device's secret
-    # and a temporary credential sign in on their own, from anywhere, after the page has signed out. The cookie
-    # keeps a script on the page from taking the session away; this keeps it from making something to take away
-    # in its place: the session that makes one gives the password again, plus any second factor the account has
-    # enrolled. A client that signed in itself and sends its token in a header is not asked: it holds what signs
-    # in already. An account with no password it could type gives a fresh sign-in at its provider in its place;
-    # one whose provider cannot confirm it afresh gives its second factor alone, and one that has none is refused
-    # and told who can help (second_factor_policy.POLICY_PASSWORD_WHERE_POSSIBLE).
-    PAGE_DEVICE_REGISTER: ("Register a device from the web app", "password_where_possible"),
+    # Registering a device (POST /devices), restoring a suspended one (POST /devices/{device_id}/restore, which
+    # hands out a new secret) and creating a temporary credential (POST /auth/temp-credentials) from the web app's
+    # page, whose session is in the browser's cookie (app/core/session_cookie.py). A device's secret and a temporary
+    # credential sign in on their own, from anywhere, after the page has signed out. The cookie keeps a script on
+    # the page from taking the session away; this keeps it from making something to take away in its place: the
+    # session that makes one gives the password again, plus any second factor the account has enrolled. A client
+    # that signed in itself and sends its token in a header is not asked: it holds what signs in already. An account
+    # with no password it could type gives a fresh sign-in at its provider in its place; one whose provider cannot
+    # confirm it afresh gives its second factor alone, and one that has none is refused and told who can help
+    # (second_factor_policy.POLICY_PASSWORD_WHERE_POSSIBLE).
+    PAGE_DEVICE_REGISTER: ("Register or restore a device from the web app", "password_where_possible"),
     PAGE_TEMP_CREDENTIAL: ("Create a temporary credential in the web app", "password_where_possible"),
 }
 
