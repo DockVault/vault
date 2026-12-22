@@ -635,6 +635,7 @@ def test_add_files_opens_the_channels_vault_at_its_upload_picker(page: Page, peo
     _open_rooms(page)
     page.locator(".rooms-card", has_text="Berth room").click()
     page.locator(".rooms-channel-item", has_text="Manifests").click()
+    expect(page.locator(".rooms-channel-title")).to_have_text("Manifests")       # General's page and button until then
     add = _channel_bar_button(page, "Add files")
     expect(add).to_be_visible()
     # Before the channel has a vault: the click makes it, opens it, and starts its upload picker.
@@ -655,6 +656,7 @@ def test_add_files_shows_upload_ready_where_the_browser_would_not_open_the_picke
     _open_rooms(page)
     page.locator(".rooms-card", has_text="Slip room").click()
     page.locator(".rooms-channel-item", has_text="Waybills").click()
+    expect(page.locator(".rooms-channel-title")).to_have_text("Waybills")       # General's page and button until then
     add = _channel_bar_button(page, "Add files")
     expect(add).to_be_visible()
     # The moment after the click has passed by the time the vault is open (as on a slow connection).

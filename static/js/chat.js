@@ -490,7 +490,9 @@
     function visibleIn(id) {
         if (window.Live ? !window.Live.inFront() : document.hidden) return false;
         const rooms = document.getElementById('rooms-section');
-        if (S.channelView && S.channelView.id === id && rooms && rooms.classList.contains('active')) return true;
+        // A room's page drawn again leaves the view it had behind: what comes into that one nobody has seen.
+        if (S.channelView && S.channelView.id === id && S.channelView.root.isConnected
+            && rooms && rooms.classList.contains('active')) return true;
         if (S.floatView && S.floatView.id === id && !S.float.minimized) return true;
         const page = document.getElementById('chats-section');
         return !!(page && page.classList.contains('active') && S.activeId === id);
@@ -3747,7 +3749,7 @@
     // conversation view. One at a time; null when the chat is not available to this account.
     async function mountChannel(root, channel) {
         await start();
-        if (!S.ready || !root || !channel) return null;
+        if (!S.ready || !root || !root.isConnected || !channel) return null;
         const id = String(channel.id);
         S.channels.set(id, Object.assign({}, S.channels.get(id) || {}, channel));
         S.byId.set(id, S.channels.get(id));

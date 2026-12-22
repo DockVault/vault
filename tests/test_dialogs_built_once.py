@@ -21,7 +21,10 @@ def test_only_the_builder_makes_a_dialogs_box():
 
 def test_the_rooms_and_the_two_one_time_dialogs_are_made_by_the_builder():
     rooms = (JS / "rooms.js").read_text(encoding="utf-8")
-    assert "modal-content" not in rooms and rooms.count("Dialogs.build({") == 3
+    assert "modal-content" not in rooms and rooms.count("Dialogs.build({") == 4
+    link = rooms[rooms.index("function showLink("):]
+    link = link[:link.index("\n    }\n")]                        # an invitation's link, told once
+    assert "Dialogs.build({" in link and "once: true" in link and "dialog.saved()" in link
     app = (JS / "app.js").read_text(encoding="utf-8")
     for name in ("showTempCredsModal", "_showResetLinkModal"):
         body = app[app.index(f"function {name}("):]
