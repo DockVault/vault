@@ -347,7 +347,7 @@
     const RING = 'dockvault.ring';
     const TALK = 'dockvault.talking';       // held by a tab in such a call
     const RING_LOOK_MS = 300;               // between two looks at whether this tab may ring
-    const RING_BEHIND_MS = 400;             // what a tab not in front waits: a busy one in front hears of the call later
+    const RING_BEHIND_MS = 400;             // what a tab not in front waits: a busy one in front hears of it later
     let ringing = null;                     // this tab wants to ring: {over, sounds, stop, stopped}
 
     function ring(on) {
