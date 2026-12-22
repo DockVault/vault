@@ -55,7 +55,7 @@ _REGISTRY = {
         "upload_file": ("E", 3),                 # space reservation: skip the eval when open -> fallback
     },                                           # (the live sockets share one subscription: core/live_feed.py)
     "core/link_attempts.py": {                   # wrong PINs and passwords on a link: locked or refused, before the
-        "locked": ("B", 1), "record_wrong": ("B", 3), "forget_own": ("B", 1),   # socket, while the guard is open
+        "locked": ("B", 1), "record_wrong": ("B", 1), "forget_own": ("B", 1),   # socket, while the guard is open
     },
     "core/live_feed.py": {                       # the live sockets' one subscription: an asyncio client of
         "_subscribe": ("E", 2), "_listen": ("E", 2),   # its own, awaited, never a blocking call on the loop;

@@ -152,6 +152,31 @@ def test_a_form_that_is_not_whole_or_holds_more_is_refused(cut):
     assert refused(b"--" + EDGE.encode() + b"\r\n" + b"x: y\r\n" * 5000, headers, cut=cut or 1000) == said
 
 
+@pytest.mark.parametrize("cut", [None, 1, 1000])
+def test_a_file_full_of_the_forms_own_line_never_reaches_the_parser(cut, monkeypatch):
+    """The parser calls back for each of them, on the loop that answers everybody: a sender who chose both the boundary
+    and the file could hold up every other request. A second one is refused before the parser sees it."""
+    seen, write = [], link_terminal.MultipartParser.write
+
+    def counted(self, data):
+        seen.append(data)
+        return write(self, data)
+    monkeypatch.setattr(link_terminal.MultipartParser, "write", counted)
+    edge = "a" * 16
+    body, headers = form(f"\r\n--{edge}-".encode() * 5000, edge=edge)
+    assert refused(body, headers, cut=cut)[0] == 400
+    assert b"".join(seen).count(f"\r\n--{edge}".encode()) <= 1
+
+
+@pytest.mark.parametrize("length, taken", [(1, False), (15, False), (16, True), (70, True), (71, False)])
+def test_a_boundary_is_as_long_as_a_real_one(length, taken):
+    sent = form(edge="b" * length)
+    if taken:
+        assert read(*sent)[2] == [b"hello"]
+    else:
+        assert refused(*sent) == (400, "Send a file like this: -F file=@report.pdf")
+
+
 def test_nothing_is_read_past_a_form_that_begins_wrong():
     """Refused at its first bytes, before space is set aside for it: lines before the file's own part, which the parser
     itself would step over, and headers without an end, which are not collected in memory."""
@@ -442,17 +467,24 @@ def test_a_form_that_was_not_whole_or_held_more_leaves_nothing(upload, cut, afte
     (api.HTTPException(404, "This upload is not available."), 404, "This link is not available."),
     (api.HTTPException(507, "The vault's storage volume is almost full."), 507,
      "The vault's storage volume is almost full."),
-    (RuntimeError("a disk that is gone"), None, None)])
+    (RuntimeError("a disk that is gone"), 500, "The file could not be stored. Try again in a minute.")])
 def test_a_piece_that_is_refused_ends_the_upload(upload, failure, status, said):
     token = _make(upload.links, "upload")["token"]
     upload.store.fails = failure
-    if status is None:
-        with pytest.raises(RuntimeError):
-            upload(token)
-    else:
-        answer = upload(token)
-        assert (answer.status_code, line(answer)) == (status, said)
+    answer = upload(token)
+    assert (answer.status_code, line(answer)) == (status, said)
     assert upload.left() == NOTHING and upload.finished == []
+
+
+def test_a_staging_folder_that_cannot_be_made_leaves_nothing(upload, monkeypatch):
+    token = _make(upload.links, "upload")["token"]
+
+    def full(path):
+        raise OSError("read-only")
+    monkeypatch.setattr(api.durable_write, "make_directories", full)
+    answer = upload(token)
+    assert (answer.status_code, line(answer)) == (500, "The file could not be stored. Try again in a minute.")
+    assert upload.left() == NOTHING and upload.pieces == []
 
 
 def test_a_switch_turned_off_while_the_file_arrives_ends_the_upload(upload):

@@ -19077,7 +19077,8 @@ def _publiclink_failure_reason(exc: BaseException) -> str:
     return "internal_error"
 
 
-def _publiclink_refund_use(db, link_id, vault_id, file_id, reason: str, client_ip: str) -> bool:
+def _publiclink_refund_use(db, link_id, vault_id, file_id, reason: str, client_ip: str,
+                           via: Optional[str] = None) -> bool:
     """Give back the use a redeem spent, for a download the SERVER failed before the first byte of the
     file went out (the grant was used, nothing was delivered). Never for a client that left (the caller
     asks first, _publiclink_settle_failure), and never once a byte is on its way: those keep the use
@@ -19087,7 +19088,8 @@ def _publiclink_refund_use(db, link_id, vault_id, file_id, reason: str, client_i
     follows a grant that this download alone used up (the grant's single-winner delete), each grant
     follows one use its redeem recorded, so the uses given back never exceed the uses spent, and a link
     capped at N still delivers at most N. Recorded in the audit log either way, so the owner's counts
-    can be read against what happened. Returns whether a use was given back."""
+    can be read against what happened; ``via`` as on the rows of the download itself. Returns whether a use was
+    given back."""
     from sqlalchemy import update as _sa_update
     try:
         db.rollback()        # whatever failed may have left the session's transaction unusable
@@ -19111,7 +19113,8 @@ def _publiclink_refund_use(db, link_id, vault_id, file_id, reason: str, client_i
         AuditLogger(db).log_action(
             action="public_link_use_refunded", status="success" if refunded else "failure", user=None,
             resource_type="file", resource_id=str(file_id),
-            details={"vault_id": str(vault_id), "public_link_id": str(link_id), "reason": reason},
+            details={"vault_id": str(vault_id), "public_link_id": str(link_id), "reason": reason,
+                     **({"via": via} if via else {})},
             ip_address=client_ip)
     except Exception:
         pass
@@ -19152,7 +19155,7 @@ async def _publiclink_client_left(request) -> bool:
 
 
 async def _publiclink_settle_failure(request, db, link_id, vault_id, file_id, reason: str,
-                                     client_ip: str) -> bool:
+                                     client_ip: str, via: Optional[str] = None) -> bool:
     """A download the server failed before the first byte of its file: give the use back
     (_publiclink_refund_use), unless the client has already gone (_publiclink_client_left). A client
     that left keeps its use spent, and the download is recorded as ended with its client gone, nothing
@@ -19167,12 +19170,12 @@ async def _publiclink_settle_failure(request, db, link_id, vault_id, file_id, re
                 action="public_link_download_completed", status="failed", user=None,
                 resource_type="file", resource_id=str(file_id),
                 details={"vault_id": str(vault_id), "public_link_id": str(link_id), "bytes_sent": 0,
-                         "outcome": "disconnected", "reason": reason},
+                         "outcome": "disconnected", "reason": reason, **({"via": via} if via else {})},
                 ip_address=client_ip)
         except Exception:
             pass
         return False
-    return _publiclink_refund_use(db, link_id, vault_id, file_id, reason, client_ip)
+    return _publiclink_refund_use(db, link_id, vault_id, file_id, reason, client_ip, via)
 
 
 class _ClosingStreamingResponse(StreamingResponse):
@@ -20062,12 +20065,34 @@ async def download_from_a_terminal(token: str, request: Request, db: Session = D
                 refused = failed.status_code if isinstance(failed, HTTPException) else None
                 _publiclink_refund_use(db, link_id, vault_id, file_id,
                                        {429: "too_many_requests", 503: "busy"}.get(refused, "no_longer_available"),
-                                       opened.client_ip)
+                                       opened.client_ip, link_terminal.VIA)
             raise
-    except HTTPException as refused:
-        return link_terminal.refusal(refused, upload=False)
     except ClientDisconnect:                        # gone before the word came: nothing was asked, nobody reads this
         return link_terminal.answer(400, link_terminal.SEND_GET)
+    except Exception as failed:
+        return _refusal_in_a_terminal(request, failed, upload=False)
+
+
+def _refusal_in_a_terminal(request, failed: Exception, upload: bool):
+    """The one line for whatever ended a command of curl or wget on a link. An error that is no refusal is said and
+    logged as the app's own handlers do it, which would answer JSON: busy when a wait ran out, else that it failed,
+    with the error's class and place in the log and never its message."""
+    if isinstance(failed, HTTPException) and failed.status_code != 500:
+        return link_terminal.refusal(failed, upload)
+    if isinstance(failed, hash_slots.Busy):
+        waited_for = _what_was_short(failed)
+    elif isinstance(failed, _PoolTimeoutError):
+        waited_for = "no database connection was free"
+    elif getattr(getattr(failed, "orig", None), "pgcode", None) == LOCK_WAIT_RAN_OUT:
+        waited_for = "a lock was held for longer than a request waits"
+    else:
+        waited_for = _what_ran_out_beneath(failed)
+    if waited_for is not None:
+        _log_busy(waited_for, f"{request.method} {_route_for_a_log(request)}")
+        return link_terminal.refusal(HTTPException(status_code=503), upload)
+    from app.core.safe_log import log_failure
+    log_failure("A command on a link failed", failed)
+    return link_terminal.refusal(HTTPException(status_code=500), upload)
 
 
 def _publiclink_file_asked_for(opened: _OpenPublicLink, file_id: Optional[uuid.UUID], db):
@@ -20267,7 +20292,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
         try:
             transfer_slot = await transfer_admission.acquire()
         except TransferBusy as busy:
-            await _publiclink_settle_failure(request, db, link_id, vault_id, file_id, "busy", client_ip)
+            await _publiclink_settle_failure(request, db, link_id, vault_id, file_id, "busy", client_ip, via)
             raise _busy_response(busy)
         # Asked again with the slot held: the link may have been revoked, its owner removed, its vault given a
         # password, or the file deleted, replaced or moved out of the link's subtree while it waited. Nothing
@@ -20277,7 +20302,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
             transfer_admission.release(transfer_slot)
             transfer_slot = None
             await _publiclink_settle_failure(request, db, link_id, vault_id, file_id, "no_longer_available",
-                                             client_ip)
+                                             client_ip, via)
             _deny()
         link, vault, file_record = gated
         download = vault_service._open_stored_file(file_record, vault, file_id, whole=False)
@@ -20316,7 +20341,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
         if transfer_slot is not None:
             transfer_admission.release(transfer_slot)
         reason = _publiclink_failure_reason(exc)
-        await _publiclink_settle_failure(request, db, link_id, vault_id, file_id, reason, client_ip)
+        await _publiclink_settle_failure(request, db, link_id, vault_id, file_id, reason, client_ip, via)
         if reason == "internal_error":
             # Not a stored file that could not be served: say where, for the operator (the class and
             # the place, never the message, which can carry values), and answer as for any other.
@@ -21736,10 +21761,15 @@ def _receiver_open_session(admitted: _AdmittedReceiver, db, filename: Optional[s
         _receiver_release_bytes(db, receiver.id, size)
         raise HTTPException(status_code=500, detail="Could not start the upload; please try again.")
 
-    permission_service = PermissionService(db)
-    vault_service = VaultService(db, permission_service)
-    sdir = _upload_session_dir(vault_service, str(session.id))
-    durable_write.make_directories(sdir)
+    try:
+        sdir = _upload_session_dir(VaultService(db, PermissionService(db)), str(session.id))
+        durable_write.make_directories(sdir)
+    except OSError as failed:
+        # Nobody can send into this session: its space goes back now and not at the sweep.
+        if _receiver_refund_upload(db, receiver.id, _sid, size):
+            db.query(ChunkedUploadSession).filter(ChunkedUploadSession.id == _sid).delete(synchronize_session=False)
+            db.commit()
+        raise HTTPException(status_code=500, detail="Could not start the upload; please try again.") from failed
     if not session.temp_file_path:
         session.temp_file_path = str(sdir)
         db.commit()
@@ -22205,13 +22235,13 @@ async def upload_from_a_terminal(token: str, request: Request, db: Session = Dep
         begun = True
         await form.open()
         return await _receiver_take_the_form(token, form, admitted, receiver_id, request, db)
-    except HTTPException as refused:
+    except ClientDisconnect:
+        return link_terminal.answer(400, link_terminal.UNREADABLE_FORM)      # nobody reads it; the access log says so
+    except Exception as failed:
         if not begun and link_terminal.waits_to_send(request.headers):
             _release_db_before_streaming(db)
             await link_terminal.take_the_first(request.receive)
-        return link_terminal.refusal(refused, upload=True)
-    except ClientDisconnect:
-        return link_terminal.answer(400, link_terminal.UNREADABLE_FORM)      # nobody reads it; the access log says so
+        return _refusal_in_a_terminal(request, failed, upload=True)
 
 
 async def _receiver_take_the_form(token: str, form, admitted: _AdmittedReceiver, receiver_id, request, db):

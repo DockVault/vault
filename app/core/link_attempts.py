@@ -5,8 +5,9 @@ back only the wrong ones of its own address (``forget_own``). If it cleared the 
 the link, or a script that does so every minute, would hand somebody else fresh guesses.
 
 One key per link holds the counts, an address's in a field of its own, and expires a fixed time after the first wrong
-answer. A wrong answer is counted, the key's expiry set (EXPIRE with NX, which Redis has since 7.0) and the sum read in
-one transaction: answers given at the same moment are all counted, and a key is never left without its expiry.
+answer. A wrong answer is counted, a new key's expiry set and the counts read in one script: answers given at the same
+moment are all counted, and a key is never left without its expiry. The script works on every Redis the limiter's own
+works on. (EXPIRE with NX would need 7.0, and an older Redis would refuse it and count nothing.)
 
 A caller asks ``locked`` before it checks an answer, which takes a moment (Argon2), and again after it, before it accepts
 a right one. Without the second look, guesses sent together would all have passed the first one before any of them was
@@ -20,6 +21,15 @@ from app.core import redis_guard
 
 # What a locked link answers, whichever way it is opened.
 LOCKED_DETAIL = "Too many incorrect attempts. Try again later."
+
+# Count one wrong answer of an address and give back the counts of all. KEYS: the link's key. ARGV: the address, and how
+# long the key is kept from its first.
+_COUNT_ONE = """
+local first = redis.call('EXISTS', KEYS[1]) == 0
+redis.call('HINCRBY', KEYS[1], ARGV[1], 1)
+if first then redis.call('EXPIRE', KEYS[1], ARGV[2]) end
+return redis.call('HVALS', KEYS[1])
+"""
 
 
 class LinkAttempts:
@@ -53,14 +63,9 @@ class LinkAttempts:
             return self.limit
         key = self._key_of(token_hash)
 
-        def _count():
-            pipe = r.pipeline()
-            pipe.hincrby(key, address, 1)
-            pipe.expire(key, self.window, nx=True)
-            pipe.hvals(key)
-            return pipe.execute()[-1]
         try:
-            return sum(int(n) for n in redis_guard.timed_redis("LinkAttempts.record_wrong", _count))
+            return sum(int(n) for n in redis_guard.timed_redis(
+                "LinkAttempts.record_wrong", lambda: r.eval(_COUNT_ONE, 1, key, address, self.window)))
         except Exception:  # noqa: BLE001 -- not counted: answered as the one that locks the link
             return self.limit
 

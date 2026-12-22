@@ -31,7 +31,7 @@ WRONG, LOCKED, DOWN = 401, 429, 503
 
 
 class _Redis:
-    """The commands a link's count uses, on dicts: a hash per key, and an expiry that NX sets once."""
+    """The commands a link's count uses, on dicts: a hash per key, and an expiry a new key is given."""
 
     def __init__(self):
         self.hashes, self.expiry, self.down_after = {}, {}, None
@@ -54,35 +54,26 @@ class _Redis:
             self.hashes.pop(key, None)
             self.expiry.pop(key, None)
 
-    def pipeline(self):
-        return _Pipeline(self)
+    def eval(self, script, keys, key, address, seconds):
+        """The script, line by line as it is written (test_the_script_is_the_one_the_stand_in_plays)."""
+        self._reach()
+        first = key not in self.hashes
+        fields = self.hashes.setdefault(key, {})
+        fields[address] = fields.get(address, 0) + 1
+        if first:
+            self.expiry[key] = seconds
+        return [str(n).encode() for n in fields.values()]
 
 
-class _Pipeline:
-    def __init__(self, redis):
-        self.redis, self.steps = redis, []
-
-    def hincrby(self, key, field, by):
-        def step():
-            fields = self.redis.hashes.setdefault(key, {})
-            fields[field] = fields.get(field, 0) + by
-            return fields[field]
-        self.steps.append(step)
-
-    def expire(self, key, seconds, nx=False):
-        def step():
-            if nx and key in self.redis.expiry:
-                return False
-            self.redis.expiry[key] = seconds
-            return True
-        self.steps.append(step)
-
-    def hvals(self, key):
-        self.steps.append(lambda: self.redis.hvals(key))
-
-    def execute(self):
-        self.redis._reach()
-        return [step() for step in self.steps]
+def test_the_script_is_the_one_the_stand_in_plays():
+    """Run on a real Redis by the live tests of links; here its words, so that the stand-in above cannot differ from it
+    unnoticed. No command in it is newer than the scripts of the request limits (EXPIRE with NX would be)."""
+    from app.core import link_attempts
+    assert link_attempts._COUNT_ONE.split("\n") == [
+        "", "local first = redis.call('EXISTS', KEYS[1]) == 0",
+        "redis.call('HINCRBY', KEYS[1], ARGV[1], 1)",
+        "if first then redis.call('EXPIRE', KEYS[1], ARGV[2]) end",
+        "return redis.call('HVALS', KEYS[1])", ""]
 
 
 @pytest.fixture
@@ -183,14 +174,15 @@ def test_guesses_sent_together_get_no_more_than_five(kind, guess, token_of, redi
     assert counts == {ELSEWHERE: 12}, "each was counted, and the refused right one took back none"
 
 
-def test_an_address_is_counted_by_its_throttle_subject(guess, token_of, redis):
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_address_is_counted_by_its_throttle_subject(kind, guess, token_of, redis):
     """One IPv6 network is one address, as in every other count: a right answer from it takes back all of its own."""
-    token = token_of("file")
-    assert guess("file", token, "a-wrong-one", "2001:db8:1:2::a") == WRONG
-    assert guess("file", token, "a-wrong-one", "2001:db8:1:2::b") == WRONG
+    token = token_of(kind)
+    assert guess(kind, token, "a-wrong-one", "2001:db8:1:2::a") == WRONG
+    assert guess(kind, token, "a-wrong-one", "2001:db8:1:2::b") == WRONG
     (counts,) = redis.hashes.values()
     assert list(counts.values()) == [2]
-    assert guess("file", token, RIGHT, "2001:db8:1:2::c") == 200 and redis.hashes == {}
+    assert guess(kind, token, RIGHT, "2001:db8:1:2::c") == 200 and redis.hashes == {}
 
 
 @pytest.mark.parametrize("kind", KINDS)

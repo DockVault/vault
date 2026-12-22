@@ -1,6 +1,7 @@
 """What the tests of links from a terminal share: a request as curl or wget sends it, and a stand-in for Redis."""
 import asyncio
 import base64
+from types import SimpleNamespace
 
 from starlette.datastructures import Headers
 
@@ -15,6 +16,8 @@ def basic(password, user="link") -> dict:
 
 class Request:
     """The parts of a request the routes read. ``body`` arrives in the pieces given; ``read`` says whether it was."""
+
+    method, scope = "POST", {"route": SimpleNamespace(path="/a-link/{token}")}
 
     def __init__(self, body=b"", headers=None, address="192.0.2.10"):
         self.headers = Headers(headers or {})
@@ -67,28 +70,11 @@ class Redis:
     def hdel(self, key, field):
         self.hashes.get(key, {}).pop(field, None)
 
-    def pipeline(self):
-        redis = self
-
-        class Pipeline:
-            def __init__(self):
-                self.steps = []
-
-            def hincrby(self, key, field, by):
-                def step():
-                    fields = redis.hashes.setdefault(key, {})
-                    fields[field] = fields.get(field, 0) + by
-                self.steps.append(step)
-
-            def expire(self, key, seconds, nx=False):
-                self.steps.append(lambda: True)
-
-            def hvals(self, key):
-                self.steps.append(lambda: redis.hvals(key))
-
-            def execute(self):
-                return [step() for step in self.steps]
-        return Pipeline()
+    def eval(self, script, keys, key, address, seconds):
+        """The one script a link's count is kept with (app/core/link_attempts.py)."""
+        fields = self.hashes.setdefault(key, {})
+        fields[address] = fields.get(address, 0) + 1
+        return self.hvals(key)
 
     @property
     def wrong(self):

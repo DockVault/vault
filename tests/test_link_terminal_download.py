@@ -12,9 +12,11 @@ tests/test_api_link_terminal.py does the same with the real programs against a r
 import inspect
 import re
 import uuid
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
@@ -159,13 +161,15 @@ def _folder_link(L, **extra):
         db.flush()
         model = db.get(m.File, L.file)
         made = {}
-        for name, where, password in (("inside", folder.id, None), ("below", below.id, None),
+        for name, where, password in (("inside", folder.id, None), ("below", below.id, None), ("over", folder.id, None),
                                       ("locked", folder.id, "a-hash"), ("elsewhere", None, None)):
             columns = {c.name: getattr(model, c.key, None) for c in m.File.__table__.columns if c.name != "id"}
             row = {**columns, "folder_id": where, "password_hash": password}
             made[name] = uuid.uuid4()
             row.pop("name", None)
             row.pop("original_name", None)
+            if name == "over":                              # its own end has come, and no sweep has removed it yet
+                row["expires_at"] = datetime.utcnow() - timedelta(minutes=1)
             db.execute(m.File.__table__.insert().values(id=made[name], **row))
         folder_id = folder.id
         db.commit()
@@ -173,7 +177,7 @@ def _folder_link(L, **extra):
     token = _as(L.w, L.owen, api.create_public_link, request=_request(), payload=api.PublicLinkCreate(
         vault_id=L.vault, target_type="folder", target_folder_id=folder_id, tag_id=L.note_tag, ttl_hours=24,
         **extra))["token"]
-    return token, made["inside"], [made["below"], made["locked"], made["elsewhere"], uuid.uuid4()]
+    return token, made["inside"], [made["below"], made["over"], made["locked"], made["elsewhere"], uuid.uuid4()]
 
 
 def test_get_downloads_the_links_file_and_spends_one_use(terminal):
@@ -211,6 +215,7 @@ def test_a_folders_file_is_chosen_before_a_use_is_spent(terminal):
         answer = terminal(token, str(other).encode())
         assert answer.status_code == 404 and line(answer) == "This file is not available."
     assert terminal.uses() == (0, 0) and terminal.redis.values == {}
+    assert not [r for r in terminal.audit if r["action"] == "public_link_use_refunded"], "none was spent and given back"
     assert terminal(token, str(inside).encode()).bytes == BYTES and terminal.uses() == (1, 1)
 
 
@@ -282,7 +287,8 @@ def test_a_download_refused_before_it_began_gives_the_use_back_once(terminal, mo
         answer = terminal(token)
     assert answer.status_code == status and line(answer) == said and terminal.uses() == (0, 0)
     assert answer.headers.get("retry-after") == {429: "7", 503: "60"}.get(status)
-    assert [r["details"]["reason"] for r in terminal.audit if r["action"] == "public_link_use_refunded"] == [reason]
+    assert [(r["details"]["reason"], r["details"]["via"]) for r in terminal.audit
+            if r["action"] == "public_link_use_refunded"] == [(reason, "terminal")]
     assert terminal(token).bytes == BYTES, "the one use is still there"
 
 
@@ -296,7 +302,26 @@ def test_a_download_that_used_its_grant_settles_its_own_use(terminal, monkeypatc
     monkeypatch.setattr(api.VaultService, "_open_stored_file", missing)
     answer = terminal(token)
     assert answer.status_code == 404 and terminal.uses() == (1, 1)
-    assert sum(r["action"] == "public_link_use_refunded" for r in terminal.audit) == 1
+    assert [r["details"]["via"] for r in terminal.audit if r["action"] == "public_link_use_refunded"] == ["terminal"]
+
+
+@pytest.mark.parametrize("failure, status, said", [
+    (OSError("/app/storage/a-name.pdf is gone"), 500, "The file could not be sent. Try again in a minute."),
+    (api.HTTPException(500, "a-name.pdf"), 500, "The file could not be sent. Try again in a minute."),
+    (PoolTimeout("no connection"), 503, "The server is busy. Try again in a minute."),
+    (OperationalError("SELECT a-name.pdf", {}, SimpleNamespace(pgcode="55P03")), 503,
+     "The server is busy. Try again in a minute.")])
+def test_an_error_is_one_line_too_and_its_message_is_said_nowhere(terminal, monkeypatch, capsys, failure, status, said):
+    token = _make(terminal.links, "file")["token"]
+
+    async def fail(*a, **k):
+        raise failure
+    monkeypatch.setattr(api, "_publiclink_open", fail)
+    answer = terminal(token)
+    assert answer.status_code == status and line(answer) == said
+    log = capsys.readouterr().out
+    assert "a-name.pdf" not in log and token not in log
+    assert ("A command on a link failed" in log and type(failure).__name__ in log) == (status == 500)
 
 
 # --------------------------------------------------------------------------- the words, and the shared functions

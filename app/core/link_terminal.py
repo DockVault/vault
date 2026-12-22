@@ -52,6 +52,8 @@ SILENCE_SECONDS = 120
 FIRST_SECONDS = 5
 # The most the form may hold before the file's first byte: its first line and the part's headers.
 HEAD_MAX = 8 * 1024
+# How long a form's boundary may be: curl's has 40 or more characters, and RFC 2046 ends them at 70.
+BOUNDARY = range(16, 71)
 # The longest body of a download: ``get`` or a file's id.
 ASKED_MAX = 64
 # The name a downloaded file is given in the answer. The command names the file; curl told to take the server's name
@@ -212,12 +214,16 @@ class FormFile:
     ``size``; ``piece`` gives its next bytes; ``end`` reads the rest and refuses a form that was anything else than that
     one file of that size. The size is the form's length less what comes before the file and the closing line. The
     parser finds where the file really ends, so a second part, or a form closed in another way, is refused and never
-    taken for bytes of the file."""
+    taken for bytes of the file.
+
+    The parser is called for each line that begins as the form's boundary, on the loop that answers everybody, and the
+    sender chooses the boundary and the file. A form of one file has one such line, its last, so a second one is refused
+    before the parser sees it: a file full of them would hold up every other request."""
 
     def __init__(self, headers: Mapping[str, str], stream):
         kind, options = parse_options_header(headers.get("content-type"))
         boundary = options.get(b"boundary")
-        if kind != b"multipart/form-data" or not boundary:
+        if kind != b"multipart/form-data" or not boundary or len(boundary) not in BOUNDARY:
             raise Refused(status_code=400, detail=NOT_A_FORM)
         try:
             self._length = int(headers["content-length"])
@@ -227,7 +233,9 @@ class FormFile:
         self.size = 0
         self._stream = stream.__aiter__()
         self._opening = b"--" + boundary + b"\r\n"
-        self._closing = b"\r\n--" + boundary + b"--\r\n"
+        self._edge = b"\r\n--" + boundary
+        self._edges, self._tail = 0, b""        # how many came, and the end of the last bytes: one may be cut in two
+        self._closing = self._edge + b"--\r\n"
         self._ready: deque = deque()
         self._seen = 0
         self._parts = 0
@@ -291,6 +299,11 @@ class FormFile:
             raise Refused(status_code=408, detail=SILENT) from None
 
     def _read(self, data: bytes) -> None:
+        joined = self._tail + data
+        self._tail = joined[1 - len(self._edge):]
+        self._edges += joined.count(self._edge)
+        if self._edges > 1:
+            raise Refused(status_code=400, detail=ONE_FILE)
         try:
             self._parser.write(data)
         except FormParserError:
