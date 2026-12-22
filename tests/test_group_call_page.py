@@ -156,6 +156,112 @@ out([offers(), ada.made.length, pc.signalingState, vault.complete, id('group-cal
     assert got == [[[0, 1], [1, 1], [0, 2]], 2, "closed", True, "encrypted"]
 
 
+LOST = """
+fast(10);
+const started = Date.now();
+Date.now = () => started + performance.now();
+let sockets = 0;
+globalThis.renewAppSocket = () => { sockets += 1; };
+const words = (who, type) => ada.asked.filter(([path, body]) => path === 'signal' && body.data.type === type
+    && body.to_user === vault.idOf(who));
+let away = null;                                // whose words do not arrive, on the way to ada or from her
+vault.change = (tab, ev) => (away && ev.call_event === 'signal' && [tab.id, ev.actor_id].includes(vault.idOf(away))
+    ? null : ev);
+"""
+
+
+@pytest.mark.parametrize("offers", [True, False], ids=["offers", "asks"])
+def test_somebody_nothing_comes_from_is_asked_again_until_an_answer_comes(offers):
+    """The same connection with the same keys, however often: each offer again has a number of its own."""
+    come = ["await join('ben', 'tom');", "const ada = await page(vault, 'ada');", "await ada.joins();"]
+    got = run(LOST + "\n".join(come if offers else [*come[1:], come[0]]) + f"""
+await until(() => vault.complete);
+await rest(300);                                // read a few times
+const peer = ada.to('ben');
+const {{ secret }} = peer.link;
+const type = '{'offer' if offers else 'restart'}';
+const before = words('ben', type).length;
+[peer.pc.mute, away] = [true, 'ben'];
+await rest(1300);
+const asked = words('ben', type).slice(before);
+[peer.pc.mute, away] = [false, null];
+await until(() => peer.pc.signalingState === 'stable' && !peer.asked);
+await rest(500);
+const after = words('ben', type).length;
+await rest(800);
+out([asked.length >= 3, new Set(asked.map(([, body]) => body.data.half || '')).size,
+     asked.map(([, body]) => body.data.try || 0), words('ben', type).length - after, words('tom', type).length,
+     ada.to('ben') === peer, peer.link.secret === secret, vault.complete, sockets]);""")
+    tries = got.pop(2)
+    assert tries == ([*range(1, len(tries) + 1)] if offers else [0] * len(tries))
+    assert got == [True, 1, 0, 1 if offers else 0, True, True, True, 0]
+
+
+def test_with_nobody_else_in_the_call_the_socket_is_opened_anew_once_and_asked_through_again():
+    got = run(LOST + """await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+await rest(300);
+const { pc } = ada.to('ben');
+[pc.mute, away] = [true, 'ben'];
+await until(() => sockets > 0);
+await rest(900);                                // asked again meanwhile, and not opened anew each time
+const before = words('ben', 'offer').length;
+away = null;
+window.dispatchEvent({ type: 'dockvault:socket', detail: { state: 'open' } });
+await until(() => words('ben', 'offer').length > before && pc.signalingState === 'stable');
+pc.mute = false;
+await rest(1000);
+out([before > 3, words('ben', 'offer').length - before, sockets, vault.complete]);""")
+    assert got == [True, 1, 1, True]
+
+
+def test_an_offer_of_a_new_connection_that_is_lost_is_made_again_within_seconds():
+    """The one before was up, and its own encryption ended with a network: so may the new offer be lost with it."""
+    got = run(LOST + """await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+await rest(300);
+const made = ada.made.length;
+const old = ada.to('ben').pc;
+away = 'ben';
+old.connectionState = 'failed';                 // and the browser says nothing of it
+old.transport = { state: 'failed' };
+await until(() => ada.made.length > made);
+await rest(1000);
+const { gen } = ada.to('ben');
+const lost = words('ben', 'offer').filter(([, body]) => body.data.gen === gen).map(([, body]) => body.data.try || 0);
+away = null;
+const done = await until(() => vault.complete, 1000);
+out([old.signalingState, lost.slice(0, 3), done, ada.made.length - made]);""")
+    assert got == ["closed", [0, 1, 2], True, 1]
+
+
+def test_nothing_is_offered_into_a_network_that_is_gone_and_at_once_when_the_socket_opens():
+    got = run(LOST + """await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+await rest(300);
+const made = ada.made.length;
+window.dockvaultSocketState = 'closed';
+window.dispatchEvent({ type: 'offline' });
+away = 'ben';
+const old = ada.to('ben').pc;
+old.transport = { state: 'failed' };
+await until(() => ada.made.length > made);
+await rest(1000);
+const offers = () => words('ben', 'offer').filter(([, body]) => body.data.gen === ada.to('ben').gen).length;
+const gone = [offers(), ada.call.lost];
+[away, window.dockvaultSocketState] = [null, 'open'];
+window.dispatchEvent({ type: 'dockvault:socket', detail: { state: 'open' } });
+await rest(100);
+out([gone, offers(), await until(() => vault.complete && !ada.call.lost, 1500)]);""")
+    assert got == [[1, True], 2, True]
+
+
 def test_pictures_turned_off_during_the_call_come_off_through_the_encrypted_side():
     got = run("""
 const [ben] = await join('ben');

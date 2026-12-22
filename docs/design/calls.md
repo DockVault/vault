@@ -730,8 +730,12 @@ it, one name twice) ends the call on this device.
 **Who offers.** Whoever joins offers to each person already there. When two offers cross, the one of the larger user id
 stands; if it has not come 2 s later, it is made again. On another network the connection goes on with the same keys;
 where the browser says that the connection's own encryption has ended there (5c), that side offers a new one, whoever
-offered before. A text that was changed, a half that is missing or something that does not open ends or renews only the
-connection to that person, and their tile says so:
+offered before, and offers it again every three seconds while no answer comes, as an offer may be lost with the network.
+A page looks for that once a second itself, should the browser not say it. When nothing comes from one person, new
+addresses are offered or asked for in the same way: at once, and again every three seconds until an answer comes. If
+nobody at all is heard, the page's own socket may only look open, on the network that went: it is opened anew once for
+each such silence. A text that was changed, a half that is missing or something that does not open ends or renews only
+the connection to that person, and their tile says so:
 
 | What | Said on the tile |
 |---|---|
@@ -757,9 +761,10 @@ person checked. Once a number was different the line no longer says encrypted, f
 others press Same or Different on that person's tile. The call counts as checked for a person once they heard the number
 of everybody else. Somebody who joins, or comes back from another window, was not heard, so the call is unchecked again
 until they are; the others stay checked. No number is shown while a pair of this page is not connected, when somebody
-came or left during the check, or when a page did not take part or sent something that does not fit (it is named). What
-others pressed is shown as what they say. A page knows only its own connections, so two others who cannot connect to
-each other do not keep it from a check.
+came or left during the check, or when a page did not take part or sent something that does not fit (it is named).
+While the numbers are shown each tile is as high as its number and buttons need, and the tiles scroll where a window is
+too small for them. What others pressed is shown as what they say. A page knows only its own connections, so two others
+who cannot connect to each other do not keep it from a check.
 
 **What it costs.** Six people are the most, as in 5a: every page seals what it sends five times and opens what five
 people send.

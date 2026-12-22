@@ -37,6 +37,9 @@
     const CROSS_MS = 2000;
     // Nothing right comes and nothing goes: then it was changed on the way.
     const REFUSED_MS = 5000;
+    // An offer in the place of a connection that was up is made again when no answer came for this long: it may have
+    // gone over the network that ended the one before.
+    const UNANSWERED_MS = 3000;
     const BEAT_MS = 1000;
 
     // ---------------------------------------------------------------- the connections
@@ -53,12 +56,12 @@
     }
 
     /** What this tab has with one other tab on the list. ``wrong``: null, 'cannot-hear', 'no-keys' or 'changed';
-     *  ``late``: they offered nothing for NO_OFFER_MS. ``replaced``: how many offers of this side ended unanswered, so
-     *  how many answers may still be on their way that no longer open. */
+     *  ``late``: they offered nothing for NO_OFFER_MS. ``met``: a connection to them has been up. ``replaced``: how
+     *  many offers of this side ended unanswered, so how many answers may still be on their way that no longer open. */
     function withThem(entry, pair, broke) {
         return {
-            ...entry, pair, peer: null, wrong: null, late: false, anew: 0, replaced: 0, begunAt: -Infinity, timers: {},
-            held: [], turns: new Turns(broke),
+            ...entry, pair, peer: null, wrong: null, late: false, met: false, anew: 0, replaced: 0,
+            begunAt: -Infinity, timers: {}, held: [], turns: new Turns(broke),
         };
     }
 
@@ -357,17 +360,19 @@
 
         of(peer) { return Array.from(this.ones.values()).find((one) => one.peer === peer) || null; }
 
-        /** The browser said how a connection is (group_calls.js tells it each time). A new one takes its place when
-         *  the connection's own encryption has ended, not only the way to the other side: no new address brings that
-         *  back (Firefox called by Chromium, after another network). The other side may not know. */
+        /** How a connection is: told by group_calls.js when the browser says that it changed, and looked at with each
+         *  beat besides, should it not say so. A new one takes its place when the connection's own encryption has
+         *  ended, not only the way to the other side: no new address brings that back (Firefox called by Chromium,
+         *  after another network). The other side may not know. */
         moved(peer) {
             const { pc } = peer;
             const one = this.of(peer);
             // Connected once: only then has the other side taken this side's text, with the certificate the keys
             // belong to. It stays so over a gap of the same connection.
             if (pc.connectionState === 'connected') peer.met = true;
-            const over = !!one && !!peer.met && ['disconnected', 'failed'].includes(pc.connectionState)
-                && pc.getSenders().some(({ transport }) => !!transport && transport.state === 'failed');
+            if (!one || !peer.met) return;
+            one.met = true;
+            const over = pc.getSenders().some(({ transport }) => !!transport && transport.state === 'failed');
             if (over) this.inTurn(one, () => (one.peer === peer ? this.beginAnew(one) : null));
         }
 
@@ -619,6 +624,13 @@
                 const one = this.with(String(kept.events[0].actor_id));
                 if (one && !(one.peer && one.peer.link.flows)) this.ends(one, 'changed');
             }
+            this.ones.forEach((one) => {
+                const { peer } = one;
+                if (!peer) return;
+                this.moved(peer);
+                const waits = one.met && !peer.met && peer.offerer && peer.pc.signalingState === 'have-local-offer';
+                if (waits && now - peer.spokeAt >= UNANSWERED_MS) this.page.again(peer);
+            });
             // The page slept: the vault was not asked meanwhile, so it is asked first.
             if (now - this.beatAt > WOKE_MS) {
                 this.wokeAt = now;

@@ -623,7 +623,8 @@
             },
             offered(peer) { peer.offeredAt = Date.now(); watchConnect(call, peer); },
             answered(peer) { if (!peer.connected) watchAnswered(call, peer); },
-            again: (peer) => newAddresses(call, peer),
+            // Not into a network that is gone: again as the app's socket opens.
+            again: (peer) => { if (!call.lost || call.line.ready()) newAddresses(call, peer); },
             asks: () => { alive(call); },
             changed() {
                 if (G.call !== call) return;

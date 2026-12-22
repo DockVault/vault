@@ -12,7 +12,9 @@ const { Vault, Connection, fast, rest, run } = require('./mesh_of_tabs.js');
 const listeners = {};
 window.addEventListener = (type, f) => { (listeners[type] = listeners[type] || []).push(f); };
 window.removeEventListener = (type, f) => { listeners[type] = (listeners[type] || []).filter((one) => one !== f); };
+window.dispatchEvent = (e) => { (listeners[e.type] || []).slice().forEach((f) => f(e)); return true; };
 window.dockvaultSocketState = 'open';
+window.Sounds = { cue() {} };
 run('static/js/call_connection.js');
 
 class Track {
@@ -67,6 +69,11 @@ class PageConnection extends Connection {
         this.line(track ? track.kind : what, track, init);
     }
     getSenders() { return this.lines.map((l) => l.sender); }
+    // Something arrives all the time, unless ``mute`` says that nothing does.
+    async getStats() {
+        this.came = (this.came || 0) + (this.mute || this.connectionState !== 'connected' ? 0 : 100);
+        return new Map([['path', { type: 'transport', bytesReceived: this.came }]]);
+    }
     createDataChannel() { return { readyState: 'connecting', close() {}, send() {} }; }
     async setLocalDescription(d) {
         await super.setLocalDescription(d);
