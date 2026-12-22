@@ -7,7 +7,7 @@ import zlib
 import pytest
 import requests
 
-from conftest import BASE_URL, ApiClient, unique
+from conftest import ADMIN_SURFACE_URL, BASE_URL, ApiClient, unique
 
 pytestmark = pytest.mark.integration
 
@@ -65,7 +65,8 @@ def test_a_photo_from_adding_it_to_an_administrators_removal(admin, people):
     assert bob_c.get(f"/people/{ada['id']}/photo/{'0' * 32}").status_code == 404
     signed_out = requests.get(f"{BASE_URL}/people/{ada['id']}/photo/{version}", headers=kept, timeout=15)
     assert signed_out.status_code in (401, 403)
-    assert bob_c.delete(f"/users/{ada['id']}/photo").status_code == 403
+    # Where the administration has an address of its own, the web address does not have the route.
+    assert bob_c.delete(f"/users/{ada['id']}/photo").status_code == (404 if ADMIN_SURFACE_URL else 403)
 
     assert admin.delete(f"/users/{ada['id']}/photo").status_code == 200
     assert bob_c.get(f"/people/{ada['id']}/photo/{version}").status_code == 404

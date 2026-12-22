@@ -299,6 +299,9 @@ def test_the_browser_keeps_a_photo_without_asking_and_when_it_asks_is_told_304_o
         return [r.status, (await r.blob()).type];
     }"""
     _login(page, bob["_username"], bob["_password"])
+    # A browser with a route of a test's own keeps nothing: the suite's, which finishes the sign-in on a personal
+    # deployment, has done its work.
+    page.context.unroute_all(behavior="wait")
     assert page.evaluate(ask, [path, True, "default"]) == [200, "image/png"]
     page.reload()
     page.wait_for_selector("#dashboard-screen.active", timeout=15000)
