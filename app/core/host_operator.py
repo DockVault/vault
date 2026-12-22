@@ -177,22 +177,37 @@ web app; when the database does not answer in time the counts are null, ``counts
 providers stand.
 
 ``mail-server`` and ``password-reset`` are the vault's mail server and the self-service password reset
-(app/core/host_mail.py). They work on every deployment. On a personal one they are the only way to change either: a
-temporary administrator reads these settings there and changes none. ``mail-server set`` reads one JSON object from
+(app/core/host_mail.py). They work on every deployment. On a personal one without an administrator of its own they are
+the only way to change either: a temporary administrator reads these settings there and changes none. ``mail-server set`` reads one JSON object from
 standard input: ``host`` and ``from_address``, and as needed ``port`` (587, or 465 with ``security`` ``tls``),
 ``security`` (``starttls`` or ``tls``: the vault speaks TLS from the start on port 465 and STARTTLS on every other),
 ``username`` with ``password``, ``from_name`` and ``allow_unverified_certificate`` (``true`` for a mail server of your
 own with a certificate nobody signed). It writes the default sending profile whole: nothing of the server before is
-kept, its password least of all. ``mail-server show`` answers ``mail_server`` (null while none is set) with everything
-but the password (``has_password`` says whether there is one, ``problem`` why it cannot be used), ``others`` (every
-other sending profile, with the keys of the messages that go through it instead in ``sends``) and ``public_address``
-(the address links in a message are built on, the first of ALLOWED_HOSTS: null, and none is sent). ``mail-server clear``
-removes every sending profile, so the vault sends no mail; it answers how many went (``profiles``) and
+kept, its password least of all, nor of the mail settings of the time before there were sending profiles. An address
+is one address, with nothing beside it. ``mail-server show`` answers ``mail_server`` (null while none is set) with
+everything but the password (``has_password`` says whether there is one, ``problem`` why it cannot be used), ``others``
+(every other sending profile, with the keys of the messages that go through it instead in ``sends``) and
+``public_address`` (the address links in a message are built on, the first of ALLOWED_HOSTS: null, and none is sent).
+``mail-server clear`` removes every sending profile, so the vault sends no mail; it answers how many went (``profiles``) and
 ``password_reset_on``. ``mail-server test --to ADDRESS`` sends one short message and answers ``sent``, or the reason it
-could not. ``password-reset on`` lets a person ask the sign-in page for a reset link by email, and is refused while no
-mail server is set; ``off`` ends it; ``status`` answers ``on``, ``works`` (whether a person who asks is sent a link
-now), what that needs (``mail_server``, ``public_address``) and ``link_minutes``. Each change is recorded under
-``operator@host``, as an administrator's is.
+could not: within 20 seconds, or a second before the caller's alarm when that is sooner, also from a server that takes
+the connection and says nothing. ``password-reset on`` lets a person ask the sign-in page for a reset link by email, and
+is refused while no mail server is set, or while its stored password does not open (it is given again with
+``mail-server set``); ``off`` ends it; ``status`` answers ``on``, ``works`` (whether a person who asks is sent a link
+now), what that needs (``mail_server``: one is set, ``problem``: why its password cannot be used, given only then, and
+``public_address``) and ``link_minutes``. Each change is recorded under ``operator@host``, as an administrator's is.
+
+``settings show`` and ``settings set`` are people's sign-in rules (app/core/host_settings.py), which a temporary
+administrator of a personal deployment does not change: the password rules (``password_min_length``,
+``require_uppercase``, ``require_lowercase``, ``require_numbers``, ``require_special``), how long a sign-in lasts
+(``session_timeout`` in minutes, ``session_renewal_max_hours``), the second-factor rule (``mfa_mode``,
+``mfa_required_group_ids``, ``mfa_required_user_ids``, ``mfa_allowed_methods``, ``mfa_email_code_ttl_minutes`` and, for
+SFTP, ``mfa_sftp_policy``), the name people sign in with (``login_identifier``), whether an account needs an address
+(``email_requirement``), and which steps ask for more (``step_up_actions``: an object with, by the action's name,
+``require_otp`` and ``require_password``). ``show`` answers ``settings``, each as it is in force. ``set`` reads one JSON
+object with any of them from standard input, changes those and no other, all or none, by the checks and in the words of
+the web's Settings, and answers what ``show`` does with ``changed``, the names of what is not as it was. Any other name
+is refused by its name.
 
 ``admin-access`` shows where the administration can be reached from: ADMIN_ALLOWED_NETWORKS and
 ADMIN_ALLOWED_HOSTS, the narrowing administrators set in Settings, Security (app/core/admin_access_settings.py) as it
@@ -407,7 +422,7 @@ def build_parser():
                         "the account's audit row")
     p.add_argument("--link-taken", dest="link_taken", action="store_true",
                    help="admin-account remove --username: the account's link was used by someone else")
-    p.add_argument("--to", help="mail-server test: the address the test email goes to")
+    p.add_argument("--to", help="mail-server test: the address the test email goes to. It answers within 20 seconds")
     return p
 
 
@@ -799,8 +814,10 @@ def _wait_for_background_work(started_before, timeout=None):
     # The Activity page's signals for this run's audit rows go out first. Their publisher lives as long
     # as the process, so it is flushed, never joined: a join would always wait out the whole timeout.
     audit_signal.flush(min(timeout, 5.0))
+    # Nor is a mail server's test that was answered already waited for (host_mail.test).
     for t in threading.enumerate():
-        if t not in started_before and t is not threading.current_thread() and t.name != "audit-signal":
+        if (t not in started_before and t is not threading.current_thread()
+                and t.name not in ("audit-signal", "mail-test")):
             t.join(max(0.0, deadline - time.monotonic()))
     # The alerts this run's audit rows raised (a row written without the recording levels it should follow, a
     # detail nothing classifies). A server writes them from the thread that also refreshes the levels, which
@@ -1134,6 +1151,28 @@ def _admin_account(db, api, args):
     return _answer({"ok": True, **made})
 
 
+def _standard_input() -> str:
+    """What standard input holds, for an action that reads its JSON object there: at most a character more than it
+    takes (host_mail.INPUT_BYTES), so that too much is seen as such. Bytes that are no text in UTF-8 are refused, here
+    or, where Python reads them as halves of characters, by host_mail.json_object."""
+    from app.core import host_mail
+    try:
+        return sys.stdin.read(host_mail.INPUT_BYTES + 1) if sys.stdin is not None else ""
+    except UnicodeDecodeError:
+        raise host_mail.Refused(host_mail.NOT_UTF8)
+
+
+def _settings(db, api, args):
+    """settings show or set (app/core/host_settings.py)."""
+    from app.core import host_settings
+    try:
+        if args.what == "show":
+            return _answer({"ok": True, **host_settings.show(db, api)})
+        return _answer({"ok": True, **host_settings.set_from(db, api, _standard_input())})
+    except host_settings.Refused as refused:
+        return _answer(refused.answer, 2)
+
+
 def _mail_server(db, args):
     """mail-server set, show, clear or test (app/core/host_mail.py)."""
     from app.core import host_mail
@@ -1147,11 +1186,7 @@ def _mail_server(db, args):
             seconds = host_mail.TEST_SECONDS if left is None else min(host_mail.TEST_SECONDS,
                                                                       left - ALARM_MARGIN_SECONDS)
             return _answer({"ok": True, **host_mail.send_test(db, args.to, seconds=seconds)})
-        try:
-            text = sys.stdin.read(host_mail.INPUT_BYTES + 1) if sys.stdin is not None else ""
-        except UnicodeDecodeError:
-            return _refuse("Standard input is not text in UTF-8. Nothing was changed.")
-        return _answer({"ok": True, **host_mail.set_server(db, text)})
+        return _answer({"ok": True, **host_mail.set_server(db, _standard_input())})
     except host_mail.Refused as refused:
         return _answer(refused.answer, 2)
 

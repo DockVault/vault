@@ -26,6 +26,7 @@ from app.core.config import settings  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
+WAIT_FOR_BACKGROUND_WORK = host_operator._wait_for_background_work        # which ``world`` leaves out
 SECRET = "relay-Passw0rd-7431"
 SERVER = {"host": "smtp.example.com", "port": 2525, "security": "starttls", "username": "vault",
           "password": SECRET, "from_address": "vault@example.com", "from_name": "Our vault"}
@@ -184,8 +185,16 @@ def test_the_port_and_the_security_go_together_as_the_vault_speaks_them(vault, c
     ({**SERVER, "password": SECRET + "\n"}, "password holds a line break"),
     ({**SERVER, "from_name": "Vault\r\nBcc: eve@example.net"}, "from_name holds a line break"),
     ({**SERVER, "from_name": "x" * 121}, "from_name is longer than 120 characters."),
-    ({**SERVER, "from_address": ""}, "from_address must be an email address."),
-    ({**SERVER, "from_address": "vault @example.com"}, "from_address must be an email address."),
+    # An address is one address, by the rules an invitation's is read with, and nothing beside it.
+    *(({**SERVER, "from_address": address}, "from_address must be one email address.") for address in (
+        "", "vault @example.com", "vault@example.com,eve@example.net", "<vault@example.com>",
+        "Vault <vault@example.com>", "vault@example.com@example.net", "va\u200bult@example.com", "vault@",
+        "@example.com", "vault@[10.0.0.1]")),
+    # Half of a character pair, which JSON can spell and nothing can store: in any of them, and in what is read.
+    *(({**SERVER, name: "\ud800" + SERVER[name]}, f"{name} holds something that is not text in UTF-8.")
+      for name in ("host", "username", "password", "from_address", "from_name")),
+    ('{"host": "\udce9"}', "Standard input is not text in UTF-8."),
+    ("[" * 60000, "Standard input does not hold a JSON object."),
     ({**SERVER, "allow_unverified_certificate": "no"}, "allow_unverified_certificate is true or false."),
 ])
 def test_what_does_not_read_is_refused_and_changes_nothing(vault, capsys, monkeypatch, given, said):
@@ -242,6 +251,54 @@ def test_a_password_that_does_not_open_is_told(vault, capsys, monkeypatch):
     assert shown["has_password"] is True and shown["problem"] == "The stored SMTP password cannot be opened."
 
 
+def test_an_address_of_ones_own_network_is_taken(vault, capsys, monkeypatch):
+    """A mail server of one's own sends from a name only its network knows."""
+    for address in ("vault@files.local", "vault@localhost", "vault@intranet", "vault@home.arpa", "V.a+b@Example.com"):
+        answer, code, _err = _set(monkeypatch, capsys, {**SERVER, "from_address": address})
+        assert code == 0 and answer["mail_server"]["from_address"] == address
+
+
+def test_the_webs_sending_profiles_take_the_addresses_the_host_takes():
+    """One rule for both: what is no address there is none in Settings, Email, for a profile and for the sender of its
+    test, and half of a character pair in a password is refused, not a failure of the database."""
+    from fastapi import HTTPException
+    from app.api import email_studio_router as studio
+
+    def asked(sender, password=SECRET):
+        studio._validate_profile_fields(studio.ProfileIn(
+            name="Mail", smtp_server="smtp.example.com", smtp_port=587, smtp_username="vault", smtp_password=password,
+            from_email=sender, from_name="Vault"))
+    for sender in ("vault@example.com", "vault@files.local", "vault@intranet"):
+        asked(sender)
+    for sender in ("vault", "vault@example.com,eve@example.net", "<vault@example.com>", " vault@example.com",
+                   "Vault <vault@example.com>", "vault@example.com@example.net", "va\u200bult@example.com"):
+        with pytest.raises(HTTPException) as refused:
+            asked(sender)
+        assert (refused.value.status_code, refused.value.detail) == (
+            400, "From address must be a valid email address."), sender
+    with pytest.raises(HTTPException) as refused:
+        asked("vault@example.com", "\ud800")
+    assert (refused.value.status_code, refused.value.detail) == (400, "SMTP password must be text.")
+
+
+def test_a_new_server_leaves_nothing_of_the_settings_from_before_there_were_profiles(vault, capsys, monkeypatch):
+    """The password among them, which nothing used any more and nothing showed. What else the settings hold stays."""
+    with vault.factory() as s:
+        settings_store.write(s, settings_store.GLOBAL, {
+            "smtp_server": "old.example.com", "smtp_port": 2525, "smtp_username": "old", "smtp_password": "plain-old",
+            "smtp_allow_insecure_tls": True, "from_email": "old@example.com", "from_name": "", "note_max_chars": 500})
+        s.commit()
+    answer, code, _err = _set(monkeypatch, capsys, SERVER)
+    assert code == 0 and answer["mail_server"] == SHOWN
+    with vault.factory() as s:
+        assert settings_store.global_settings(s) == {"note_max_chars": 500}
+    (who, _status, details), = _rows(vault, "settings_updated")
+    assert (who, details) == (HOST, {"by": "host operator", "keys": [
+        "from_email", "smtp_allow_insecure_tls", "smtp_password", "smtp_port", "smtp_server", "smtp_username"]})
+    _set(monkeypatch, capsys, SERVER)
+    assert len(_rows(vault, "settings_updated")) == 1, "nothing of them is left to remove"
+
+
 # --------------------------------------------------------------------------- clear
 def test_clear_leaves_no_server_a_start_could_bring_back(vault, capsys, monkeypatch):
     with vault.factory() as s:
@@ -294,9 +351,10 @@ def test_a_test_that_fails_says_why(vault, capsys, monkeypatch):
     monkeypatch.setattr(email_send, "smtp_send", broken)
     answer, code, err = _host(capsys, "mail-server", "test", "--to", "ada@example.com")
     assert (code, answer["error"]) == (2, "The email could not be prepared or sent.") and SECRET not in err
-    for address in ("ada", "ada@example.com\nBcc: eve@example.net", "@", ""):
+    for address in ("ada", "ada@example.com\nBcc: eve@example.net", "@", "", "ada@example.com,eve@example.net",
+                    "<ada@example.com>", "ada@" + "x" * 60 + ".example" * 40):
         answer, code, _err = _host(capsys, "mail-server", "test", "--to", address)
-        assert code == 2 and "--to must be an email address" in answer["error"]
+        assert (code, answer["error"]) == (2, "--to must be one email address. Nothing was sent.")
     assert not _rows(vault, "email_profile_test_sent")
 
 
@@ -315,6 +373,30 @@ def test_a_server_that_does_not_answer_is_told_before_the_callers_alarm(vault, c
     assert waits == [2 - host_operator.ALARM_MARGIN_SECONDS]
     assert code == 2 and answer["error"].startswith(
         "The mail server at smtp.example.com:2525 did not answer in time, so it is not known whether the message left.")
+
+
+def test_the_command_ends_though_the_mail_server_still_holds_the_line(vault, capsys, monkeypatch):
+    """A mail server that takes the connection and says nothing keeps the thread that speaks to it for as long as the
+    vault's mail waits. The answer is out: the command does not wait for it as it does for an email of a change."""
+    _set(monkeypatch, capsys, SERVER)
+    never, joined = threading.Event(), []
+    monkeypatch.setattr(email_send, "smtp_send", lambda cfg, msg: never.wait(20))
+    monkeypatch.setattr(host_mail, "TEST_SECONDS", 0.05)
+    join = threading.Thread.join
+    monkeypatch.setattr(threading.Thread, "join", lambda self, timeout=None: (
+        joined.append(self.name), join(self, 0.05))[1])
+    held = threading.Thread(target=never.wait, args=(20,), name="an-email-of-a-change", daemon=True)
+    monkeypatch.setattr(host_operator, "load_the_stored_settings", held.start)
+    monkeypatch.setattr(host_operator, "_wait_for_background_work", WAIT_FOR_BACKGROUND_WORK)
+    try:
+        answer, code, _err = _host(capsys, "mail-server", "test", "--to", "ada@example.com")
+    finally:
+        never.set()
+    assert code == 2 and "did not answer in time" in answer["error"]
+    assert joined.count("mail-test") == 1, "waited for once, before the answer"
+    assert "an-email-of-a-change" in joined
+    said = " ".join(next(a.help for a in host_operator.build_parser()._actions if a.dest == "to").split())
+    assert "answers within 20 seconds" in said
 
 
 # --------------------------------------------------------------------------- the self-service password reset
@@ -347,6 +429,41 @@ def test_the_password_reset_needs_a_mail_server(vault, capsys, monkeypatch):
     assert _reset(_host(capsys, "password-reset", "off")) == ({**off, "changed": True}, 0)
 
 
+def test_a_stored_password_that_does_not_open_is_to_be_given_again(vault, capsys, monkeypatch):
+    """A mail server is set, and nothing can be sent through it: the answer is not that there is none."""
+    _set(monkeypatch, capsys, SERVER)
+    opened = email_send.opened_relay_password
+    why = "The stored SMTP password cannot be opened. Enter the password again."
+    monkeypatch.setattr(email_send, "opened_relay_password", lambda stored, row: {
+        "smtp_password": "", email_send.PASSWORD_REFUSED: why})
+    answer, code, _err = _host(capsys, "password-reset", "on")
+    assert (answer, code) == ({"ok": False, "error": (
+        f"{why} No reset link could be sent: set the mail server again with mail-server set, and give its password. "
+        "Nothing was changed.")}, 2)
+    assert not _rows(vault, "settings_updated")
+    state = {"on": False, "works": False, "mail_server": True, "public_address": "https://vault.example.com",
+             "link_minutes": 5, "problem": why}
+    assert _reset(_host(capsys, "password-reset", "status")) == (state, 0)
+    monkeypatch.setattr(email_send, "opened_relay_password", opened)
+    assert _reset(_host(capsys, "password-reset", "on"))[0]["works"] is True
+    monkeypatch.setattr(email_send, "opened_relay_password", lambda stored, row: {
+        "smtp_password": "", email_send.PASSWORD_REFUSED: why})
+    assert _reset(_host(capsys, "password-reset", "status")) == ({**state, "on": True}, 0)
+    assert _reset(_host(capsys, "password-reset", "off")) == ({**state, "changed": True}, 0), "off needs no server"
+
+
+def test_the_password_reset_changes_no_other_setting(vault, capsys, monkeypatch):
+    _set(monkeypatch, capsys, SERVER)
+    kept = {"note_max_chars": 500, "password_reset_ttl_minutes": 20, "login_identifier": "email"}
+    with vault.factory() as s:
+        settings_store.write(s, settings_store.GLOBAL, kept)
+        s.commit()
+    for word, on in (("on", True), ("off", False)):
+        assert _host(capsys, "password-reset", word)[1] == 0
+        with vault.factory() as s:
+            assert settings_store.global_settings(s) == {**kept, "password_reset_enabled": on}
+
+
 def test_the_password_reset_works_only_with_an_address_for_its_links(vault, capsys, monkeypatch):
     monkeypatch.setattr(settings, "allowed_hosts", "*")
     _set(monkeypatch, capsys, SERVER)
@@ -360,7 +477,7 @@ def test_the_password_reset_works_only_with_an_address_for_its_links(vault, caps
     (["password-reset"], host_operator.PASSWORD_RESET_WHAT),
     (["mail-server", "on"], "on goes with password-reset only. Nothing was done."),
     (["mail-server", "status"], "status goes with admin-surface or password-reset only. Nothing was done."),
-    (["password-reset", "set"], "set goes with mail-server only. Nothing was done."),
+    (["password-reset", "set"], "set goes with mail-server or settings only. Nothing was done."),
     (["lookup", "status", "--username", "ada"], "status goes with admin-surface or password-reset only."),
     (["mail-server", "test"], "Name the address the test goes to with --to. Nothing was sent."),
     (["mail-server", "show", "--to", "ada@example.com"], "--to goes with mail-server test only. Nothing was done."),

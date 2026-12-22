@@ -26,6 +26,7 @@ them, on SMTP settings another save changed after it was checked and confirmed, 
 always names its server, port and username. A test send sends what it read, as it read it, and needs no second
 check.
 """
+import re
 from typing import Mapping, NamedTuple, Optional, Union
 
 STEP_UP_ACTION = "admin.mail_relay.write"
@@ -132,6 +133,10 @@ def refused(before: Relay, after: Relay, *, password_stored: bool, password_kept
     return changes(before, after)
 
 
+# The end of an address in a network of its own, which nobody outside it can write to: vault@files.local.
+_OF_A_NETWORK = re.compile(r"([@.])(local|localhost|test|home\.arpa)\Z", re.IGNORECASE)
+
+
 def is_text(value) -> bool:
     """Whether ``value`` is text that can be stored: no number or list, and no character that cannot be written."""
     if not isinstance(value, str) or "\0" in value:
@@ -139,6 +144,21 @@ def is_text(value) -> bool:
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
+        return False
+    return True
+
+
+def is_an_address(value) -> bool:
+    """Whether ``value`` is one email address and nothing beside it, by the rules an invitation's address is read with
+    (email_validator). An address in a network of its own is one here too: the vault's mail may go through a server of
+    that network."""
+    import email_validator
+    if not isinstance(value, str) or not is_text(value):
+        return False
+    try:
+        email_validator.validate_email(_OF_A_NETWORK.sub(r"\1network", value), check_deliverability=False,
+                                       globally_deliverable=False)
+    except email_validator.EmailNotValidError:
         return False
     return True
 

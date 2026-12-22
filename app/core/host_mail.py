@@ -2,9 +2,9 @@
 
 ``mail-server set``, ``show``, ``clear`` and ``test``, and ``password-reset on``, ``off`` and ``status`` of the host
 command (app/core/host_operator.py). An administrator has the same settings on the web (Settings, Email and Accounts).
-On a personal deployment they are set here and nowhere else: the administration there is run by an account made for one
-run, which may read no person's files, and whoever chooses the server the vault's mail goes through reads the reset
-links it sends (app/core/run_admins.py, refuse_settings).
+On a personal deployment without an administrator of its own they are set here and nowhere else: the administration
+there is run by an account made for one run, which may read no person's files, and whoever chooses the server the
+vault's mail goes through reads the reset links it sends (app/core/run_admins.py, refuse_settings).
 
 What is set here is what the web shows and uses: the default sending profile (models.EmailProfile), and
 ``password_reset_enabled`` among the general settings. Each change is recorded in the same transaction, under
@@ -21,6 +21,7 @@ from app.core import mail_relay
 from app.core.host_accounts import BY, HOST, Refused
 
 NOTHING_CHANGED = "Nothing was changed."
+NOT_UTF8 = f"Standard input is not text in UTF-8. {NOTHING_CHANGED}"
 
 # What set reads: one JSON object, no longer than this, with these names and no other.
 INPUT_BYTES = 64 * 1024
@@ -38,6 +39,8 @@ SECURITY = ("starttls", "tls")
 # The mail settings of the time before sending profiles, still among the general settings: used while no profile is
 # the default one, and copied into one at a start that finds none (email_send.seed_default_profile).
 EARLIER = (*mail_relay.FIELDS, mail_relay.PASSWORD, "from_email", "from_name")
+
+NOT_AN_ADDRESS = "--to must be one email address. Nothing was sent."
 
 # How long test waits for the mail server before it answers that there was none.
 TEST_SECONDS = 20.0
@@ -58,11 +61,23 @@ def _text(given, name):
 
 
 def _address(value, name) -> str:
-    """``value`` when it reads as an address, as the web's sending profiles ask it; refused otherwise."""
-    local, _at, domain = value.partition("@")
-    if not local or not domain or any(c.isspace() for c in value):
-        raise Refused(f"{name} must be an email address. {NOTHING_CHANGED}")
+    """``value`` when it is one address, as the web's sending profiles ask it; refused otherwise."""
+    if not mail_relay.is_an_address(value):
+        raise Refused(f"{name} must be one email address. {NOTHING_CHANGED}")
     return value
+
+
+def _sender(address, name) -> str:
+    """The From address a message is sent from with ``name``, refused in the words of the sending
+    (email_send.sender_address) where it could never be one; and an address alone, as the name has a place of its
+    own."""
+    from app.core import email_send
+    try:
+        email_send.sender_address({"from_email": address, "from_name": name})
+    except ValueError as exc:
+        said = str(exc)
+        raise Refused(f"{said[:1].upper()}{said[1:]}. {NOTHING_CHANGED}") from None
+    return _address(address, "from_address")
 
 
 def _is_a_host(value) -> bool:
@@ -76,19 +91,28 @@ def _is_a_host(value) -> bool:
         return False
 
 
-def read_settings(text) -> dict:
-    """The mail server ``text`` describes, checked, under the names a sending profile stores it. A name this release
-    does not know is refused, never left out: a password under a misspelled name would be missed at the first email."""
+def json_object(text, no_input) -> dict:
+    """The JSON object ``text`` holds, as read from standard input; refused when it holds none, with ``no_input`` when
+    there is nothing at all. Never with the reader's own words: they quote what was read."""
     if not (text or "").strip():
-        raise Refused(NO_INPUT)
+        raise Refused(no_input)
     if len(text) > INPUT_BYTES:
         raise Refused(f"That is more than {INPUT_BYTES} characters. {NOTHING_CHANGED}")
+    if not mail_relay.is_text(text):
+        raise Refused(NOT_UTF8)
     try:
         given = json.loads(text)
     except (ValueError, RecursionError):
-        given = None                    # never the reader's own words: they quote what was read
+        given = None
     if not isinstance(given, dict):
         raise Refused(f"Standard input does not hold a JSON object. {NOTHING_CHANGED}")
+    return given
+
+
+def read_settings(text) -> dict:
+    """The mail server ``text`` describes, checked, under the names a sending profile stores it. A name this release
+    does not know is refused, never left out: a password under a misspelled name would be missed at the first email."""
+    given = json_object(text, NO_INPUT)
     unknown = sorted(set(given) - set(NAMES))
     if unknown:
         raise Refused(f"mail-server set reads {', '.join(NAMES)}, and nothing else. {NOTHING_CHANGED}")
@@ -116,7 +140,7 @@ def read_settings(text) -> dict:
                       f"password set before is not kept. {NOTHING_CHANGED}")
     return {"smtp_server": texts["host"], "smtp_port": port, "smtp_username": texts["username"] or None,
             "smtp_password": texts["password"], "smtp_allow_insecure_tls": insecure,
-            "from_email": _address(texts["from_address"], "from_address"), "from_name": texts["from_name"] or None}
+            "from_email": _sender(texts["from_address"], texts["from_name"]), "from_name": texts["from_name"] or None}
 
 
 def _shown(stored, *, password, problem=None) -> dict:
@@ -171,10 +195,25 @@ def show(db) -> dict:
     return {"mail_server": main, "others": others, "public_address": _public_address()}
 
 
+def _remove_the_earlier(db) -> tuple:
+    """Take the mail settings of the time before there were sending profiles out of the general settings, their
+    password among them, with a row of its own; the caller commits. ``(which were set, the settings as they were)``."""
+    from app.core import settings_store
+    from app.services.audit_logger import AuditLogger
+    stored = settings_store.fresh_global_settings(db, lock=True)
+    earlier = sorted(name for name in EARLIER if stored.get(name) not in (None, ""))
+    if earlier:
+        settings_store.write(db, settings_store.GLOBAL, {k: v for k, v in stored.items() if k not in EARLIER})
+        db.add(AuditLogger(db).build_row(action="settings_updated", status="success", user=HOST,
+                                         details={"keys": earlier, "by": BY}))
+    return earlier, stored
+
+
 def set_server(db, text) -> dict:
     """``mail-server set``: the vault's mail goes through the server ``text`` describes from now on. The default
     sending profile is written whole (nothing of the one before is kept, its password least of all), or made when
-    there is none. Answers what show answers."""
+    there is none, and the mail settings of the time before there were profiles go, so no earlier password stays.
+    Answers what show answers."""
     from app.core import email_send
     from app.core.models import EmailProfile
     from app.core.security import encrypt_secret
@@ -202,6 +241,7 @@ def set_server(db, text) -> dict:
         db.add(AuditLogger(db).build_row(
             action=action, status="success", user=HOST,
             details={"profile_id": str(profile.id), "name": profile.name, "changes": changes, "by": BY}))
+        _remove_the_earlier(db)
         db.commit()
     except IntegrityError:
         # An administrator made another profile the default one meanwhile: only one may be (its unique index).
@@ -214,7 +254,6 @@ def clear(db) -> dict:
     """``mail-server clear``: the vault sends no mail until a server is set again. Every sending profile is removed,
     and the mail settings of the time before there were profiles with them, so a start brings none back. Answers how
     many profiles went, and whether the self-service password reset is still on, which sends nothing then."""
-    from app.core import settings_store
     from app.core.models import EmailProfile, EmailTemplate
     from app.services.audit_logger import AuditLogger
     logger = AuditLogger(db)
@@ -225,12 +264,7 @@ def clear(db) -> dict:
         db.add(logger.build_row(action="email_profile_deleted", status="success", user=HOST,
                                 details={"profile_id": str(profile.id), "name": profile.name, "by": BY}))
         db.delete(profile)
-    stored = settings_store.fresh_global_settings(db, lock=True)
-    earlier = sorted(name for name in EARLIER if stored.get(name) not in (None, ""))
-    if earlier:
-        settings_store.write(db, settings_store.GLOBAL, {k: v for k, v in stored.items() if k not in EARLIER})
-        db.add(logger.build_row(action="settings_updated", status="success", user=HOST,
-                                details={"keys": earlier, "by": BY}))
+    earlier, stored = _remove_the_earlier(db)
     db.commit()
     return {"cleared": bool(profiles or earlier), "profiles": len(profiles),
             "password_reset_on": bool(stored.get(RESET))}
@@ -241,9 +275,9 @@ def send_test(db, to, *, seconds=TEST_SECONDS) -> dict:
     the reason when it could not be sent, or when the server did not answer within ``seconds``."""
     from app.core import email_send
     from app.services.audit_logger import AuditLogger
-    to = _address((to or "").strip(), "--to")
-    if any(ord(c) < 32 or ord(c) == 127 for c in to) or len(to) > TEXTS["from_address"]:
-        raise Refused("--to must be an email address. Nothing was sent.")
+    to = (to or "").strip()
+    if not mail_relay.is_an_address(to) or len(to) > TEXTS["from_address"]:
+        raise Refused(NOT_AN_ADDRESS)
     cfg = email_send.resolve_default_config(db)
     if cfg is None:
         raise Refused("No mail server is set: set one with mail-server set. Nothing was sent.")
@@ -262,6 +296,8 @@ def send_test(db, to, *, seconds=TEST_SECONDS) -> dict:
         except Exception as exc:  # noqa: BLE001 -- said without its words, which may hold what was sent
             email_send.log_send_failure("test send failed", exc)
             ended.append("The email could not be prepared or sent.")
+    # By this name the command knows the thread and does not wait for it once it has answered (host_operator.py): a
+    # server that takes the connection and says nothing would hold it for as long as the vault's mail waits for one.
     sending = threading.Thread(target=send, name="mail-test", daemon=True)
     sending.start()
     sending.join(max(0.0, seconds))
@@ -275,26 +311,38 @@ def send_test(db, to, *, seconds=TEST_SECONDS) -> dict:
     return {"sent": True, "to": to}
 
 
+def _mail_server_now(db) -> tuple:
+    """``(whether a mail server is set, why its stored password cannot be used or None)``."""
+    from app.core import email_send
+    cfg = email_send.resolve_default_config(db)
+    return cfg is not None, (cfg or {}).get(email_send.PASSWORD_REFUSED)
+
+
 def reset_state(db, api) -> dict:
     """``password-reset status``: ``on``, and ``works``: whether a person who asks is sent a link now. That takes a
-    mail server (``mail_server``), an address to build the link on (``public_address``: the first of ALLOWED_HOSTS)
-    and the key the links are stored under. ``link_minutes``: how long a link stands. Changes nothing."""
-    from app.core import email_send
+    mail server (``mail_server``) whose stored password opens (``problem`` says why it does not, when it does not), an
+    address to build the link on (``public_address``: the first of ALLOWED_HOSTS) and the key the links are stored
+    under. ``link_minutes``: how long a link stands. Changes nothing."""
     from app.core.password_reset import pepper_ok
     on, minutes = api._password_reset_policy(db)
-    server, address = email_send.smtp_configured(db), _public_address()
-    return {"on": on, "works": bool(on and server and address and pepper_ok(api._reset_pepper())),
-            "mail_server": server, "public_address": address, "link_minutes": minutes}
+    (server, problem), address = _mail_server_now(db), _public_address()
+    state = {"on": on, "works": bool(on and server and not problem and address and pepper_ok(api._reset_pepper())),
+             "mail_server": server, "public_address": address, "link_minutes": minutes}
+    return {**state, "problem": problem} if problem else state
 
 
 def set_reset(db, api, on: bool) -> dict:
     """``password-reset on`` and ``off``: whether a person may ask the sign-in page for a reset link by email. Turned on
-    only once a mail server is set. Answers what status answers, with ``changed``."""
-    from app.core import email_send, settings_store
+    only once a mail server is set, and its password opens. Answers what status answers, with ``changed``."""
+    from app.core import settings_store
     from app.services.audit_logger import AuditLogger
-    if on and not email_send.smtp_configured(db):
+    server, problem = _mail_server_now(db)
+    if on and not server:
         raise Refused("No mail server is set, so no reset link could be sent: set one first with mail-server set. "
                       f"{NOTHING_CHANGED}")
+    if on and problem:
+        raise Refused(f"{problem} No reset link could be sent: set the mail server again with mail-server set, and "
+                      f"give its password. {NOTHING_CHANGED}")
     stored = settings_store.fresh_global_settings(db, lock=True)
     changed = bool(stored.get(RESET)) != on
     if changed:

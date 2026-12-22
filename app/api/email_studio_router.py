@@ -190,6 +190,19 @@ class ProfileTestIn(_MailFields):
     smtp_allow_insecure_tls: Optional[bool] = None
 
 
+def _refuse_no_address(sender) -> None:
+    """A From address is one a message can be sent from (email_send.sender_address, which takes a name before it too),
+    and the address in it is one by the rules of an invitation's (mail_relay.is_an_address)."""
+    try:
+        read = email_send.sender_address({"from_email": sender})
+        usable = (sender or "").strip() == sender and mail_relay.is_an_address(read.addr_spec)
+    except ValueError:
+        usable = False          # every message sent with it would be refused
+    if not usable:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="From address must be a valid email address.")
+
+
 def _validate_profile_fields(p: ProfileIn) -> None:
     for label, value in (("name", p.name), ("From name", p.from_name),
                          ("From address", p.from_email), ("SMTP server", p.smtp_server),
@@ -197,14 +210,7 @@ def _validate_profile_fields(p: ProfileIn) -> None:
         if value and _CTRL_RE.search(value):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail=f"{label} contains invalid control characters.")
-    try:
-        email_send.sender_address({"from_email": p.from_email})
-        usable = (p.from_email or "").strip() == p.from_email
-    except ValueError:
-        usable = False          # every message sent with it would be refused
-    if not usable:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
-                            detail="From address must be a valid email address.")
+    _refuse_no_address(p.from_email)
 
 
 def _profile_out(p: EmailProfile) -> dict:
@@ -483,6 +489,8 @@ async def test_profile(payload: ProfileTestIn, request: Request,
         if value and _CTRL_RE.search(str(value)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail=f"{label} contains invalid control characters.")
+    if payload.from_email is not None:
+        _refuse_no_address((cfg.get("from_email") or "").strip())      # as the save would
     _step_up(db, admin, request)
     try:
         msg = email_send.build_message(
