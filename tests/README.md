@@ -266,6 +266,13 @@ A test that needs another value sets it with `monkeypatch.setattr(settings, ...)
 function-scoped fixture of its own. A value that a module- or session-scoped fixture sets on the
 settings is undone before each of its tests. `test_settings_isolation.py` holds all of this.
 
+## When the machine's network changes during a browser test
+
+A container that starts or stops on the machine makes Chromium drop every request it has under way
+(`net::ERR_NETWORK_CHANGED`): a script is missing ("People is not defined"), or a click seems to do nothing.
+To tell it from a real fault, log the page's `requestfailed` events: many fail in one second, and `journalctl -k`
+shows a `veth` line in that second. Without both, take the failure for a real one.
+
 ## When the stack stops during a run
 
 After a live test has failed, the run asks `VAULT_BASE_URL/health` once. If the stack gives no usable

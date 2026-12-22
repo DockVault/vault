@@ -4,8 +4,10 @@ A session that ends leaves every tab on the sign-in screen. The person signs in 
 themselves as that person, each where it was, with nothing asked. A tab that is signed in when the same person signs in
 again elsewhere carries on, its upload included. Another account, or a temporary credential, opens nobody else's tab.
 """
+import contextlib
+
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Error, Page, expect
 
 from _sf_helpers import enroll_totp
 from conftest import page_sign_in, personal, unique
@@ -23,8 +25,32 @@ SLEEPER = """(() => {
     const on = BroadcastChannel.prototype.addEventListener;
     BroadcastChannel.prototype.addEventListener = function (type, fn, how) {
         return on.call(this, type, heard(fn), how); };
+    for (const what of ['onmessage', 'onclose', 'onerror']) {              // the server says it too
+        const own = Object.getOwnPropertyDescriptor(WebSocket.prototype, what);
+        Object.defineProperty(WebSocket.prototype, what,
+            { configurable: true, get: own.get, set(fn) { own.set.call(this, fn && heard(fn)); } });
+    }
 })()"""
-WAKE = """() => { window.__asleep = false; document.dispatchEvent(new Event('visibilitychange')); }"""
+WAKE = """() => { window.__asleep = false; document.dispatchEvent(new Event('visibilitychange'));
+    if (authToken) apiRequest('/users/me').catch(() => {}); }"""       # signed in, the next thing it asks tells it
+
+
+def _sleep(tab: Page):
+    """The tab hears nothing and asks nothing, as one a phone has put aside. Returns what wakes it."""
+    held = []
+    asks = "**/*"
+    tab.wait_for_load_state("networkidle")
+    tab.route(asks, held.append)
+    tab.evaluate("() => { window.__asleep = true; }")
+
+    def wake():
+        assert tab.evaluate("() => window.__asleep") is True       # it is the page it was
+        tab.evaluate(WAKE)
+        for route in held:
+            with contextlib.suppress(Error):                        # of a page that is being replaced by now
+                route.continue_()
+        tab.unroute(asks)
+    return wake
 
 
 @pytest.fixture
@@ -143,20 +169,18 @@ def test_a_tab_that_slept_opens_when_it_wakes(page: Page, ana, errors, slept):
     tab = _another(page, SLEEPER)
     _in(tab, ana)
     if slept == "signed in":
-        tab.evaluate("() => { window.__asleep = true; }")
+        wake = _sleep(tab)
     _sign_out(page)
     _settled(page)
     if slept == "on the sign-in screen":
         _settled(tab)
-        tab.evaluate("() => { window.__asleep = true; }")
+        wake = _sleep(tab)
     _submit(page, ana)
     _in(page, ana)
     page.wait_for_timeout(1000)
     if slept == "on the sign-in screen":
         _out(tab)
-    tab.evaluate(WAKE)
-    if slept == "signed in":                                  # its own session is over: the next thing it asks says so
-        tab.evaluate("() => { apiRequest('/users/me').catch(() => {}); }")
+    wake()
     tab.wait_for_function("(mine) => typeof authToken !== 'undefined' && authToken === mine", arg=_marker(page),
                           timeout=20000)
     _in(tab, ana)
