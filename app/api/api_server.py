@@ -13063,8 +13063,8 @@ async def list_users(
     ``dir`` order the list, a page or the whole of it, by that column (_users_order); ``dir`` alone changes
     nothing.
     """
-    from app.core import run_admins
     page = paging.asked(page)
+    from app.core import run_admins
     # Full names kept back from whoever asks are not searched for them either: a search that finds the account by its
     # name tells it, a letter at a time.
     query = _users_narrowed(db, db.query(User), search=search, role=role,

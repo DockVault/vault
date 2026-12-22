@@ -61,9 +61,10 @@ A mail profile's SMTP password.
   send.
 - Row: the profile's `email_profiles.id`; for the earlier mail settings, `global`, the key of their settings
   row.
-- Sealed by `create_profile` and `update_profile` in `app/api/email_studio_router.py`, and by
-  `seal_relay_password` in `app/core/email_send.py`: for a save of the earlier mail settings, for their import into
-  the first mail profile, and, as the server starts, for a password that an earlier release stored as it was typed.
+- Sealed by `create_profile` and `update_profile` in `app/api/email_studio_router.py`, by `set_server` (the mail server
+  set from the host) in `app/core/host_mail.py`, and by `seal_relay_password` in `app/core/email_send.py`: for a save
+  of the earlier mail settings, for their import into the first mail profile, and, as the server starts, for a password
+  that an earlier release stored as it was typed.
 - Opened by `opened_relay_password` in `app/core/email_send.py`, for `test_profile` and `_profile_cfg` in
   `app/api/email_studio_router.py`, `_profile_to_cfg` and `_legacy_cfg` in `app/core/email_send.py`, and
   `send_test_email` in `app/api/api_server.py`.

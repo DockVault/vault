@@ -371,7 +371,7 @@ SETTINGS_OPEN = {
         "crypto_pq_experimental", "crypto_pq_vault_opt_in", "crypto_profile"),
     "the chat between people, which it cannot join": (
         "chat_enabled", "chat_reach", "chat_attachments_enabled", "chat_max_files_per_message", "chat_retention_days",
-        "chat_calls_enabled", "chat_call_video", "chat_call_screen_share", "chat_call_relay_only",
+        "chat_calls_enabled", "chat_call_video", "chat_call_screen_share", "chat_call_relay_only", "chat_call_sounds",
         "chat_group_calls_enabled", "chat_groups_enabled", "chat_max_group_members", "chat_allow_edit",
         "chat_edit_window_minutes", "chat_allow_delete_for_everyone", "chat_delete_window_minutes",
         "chat_typing_indicators", "chat_read_receipts", "chat_presence", "chat_max_message_length",

@@ -282,6 +282,7 @@ ITS_OWN_OR_ANY_ADMINISTRATORS = {
     "get_user_plan": "how much an account may hold",
     "get_user_activity": "the audit log's rows of one account, without names",
     "list_user_temp_credentials": "how many sign-ins an account made, without the words written on them",
+    "hidden_from": "hides the rows of the cases that concern the reader: it takes away, and opens nothing",
 }
 
 

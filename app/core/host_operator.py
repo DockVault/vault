@@ -238,7 +238,7 @@ ACTIONS = ("lookup", "list", "reset-password", "reset-second-factor", "approve",
            "clear-passkey-requirement", "restore-passkey-requirement", "passkey-addresses",
            "admin-access", "clear-admin-access", "admin-surface", "admin-account", "status",
            "invite", "revoke-invite", "suspend", "reactivate", "delete-person", "set-limits", "limits",
-           "set-entitlements", "crypto-inventory", "mail-server", "password-reset")
+           "set-entitlements", "mail-server", "password-reset", "crypto-inventory")
 
 # The actions on one account, which name it by its username or by its id (--account-id).
 ACCOUNT_ACTIONS = ("lookup", "limits", "reset-password", "reset-second-factor", "unlock", "release-key-hold",
