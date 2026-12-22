@@ -719,13 +719,16 @@ Both registry loaders, the server's (`app/core/crypto_suites.py`) and the browse
   `wrap-teampriv`, `wrap-index`, `wrap-linktoken`) and has no registry `label`. Its `params` hold
   `version` 3, `purpose` the purpose of its kind (section 4), `info_label`, and either `length` or both
   `min_length` and `max_length`: whole numbers from 1 to 8,192, the least not above the most;
-- every `info_label` keeps section 5.1: lowercase ASCII letters, digits and hyphens, 1 to 15 bytes; none
-  is another's or a prefix of another's, and none is a registry name or label.
+- a suite of kind `proof` whose `body` is `hpke` is a proof of possession (5.4): it has no registry `label`,
+  and its `params` hold exactly `info_label` and `challenge_length`, a whole number from 16 to 64;
+- every `info_label`, a wrap's or a proof's, keeps section 5.1: lowercase ASCII letters, digits and
+  hyphens, 1 to 15 bytes; none is another's or a prefix of another's, and none is a registry name or label.
 
 The proof that a submitted hybrid key is held is `0x0705`, `dv-proof-registration-hybrid-v1`, of kind
 `proof` (section 5.4); `0x0702` stays the P-384 proof only. It names the hybrid key as its `key_suite`, the
 components `kem` MLKEM1024-P384, `kdf` HKDF-SHA384, `aead` AES-256-GCM and `mac` HMAC-SHA384, and is reserved
-like the five wraps until its reader ships. The fingerprint of 3.4 is `0x0723`, `dv-fingerprint-sha384`.
+like the five wraps until its reader ships; it then takes `body` `hpke` with the `info_label` `dv-w3-pop`
+and the `challenge_length` 32. The fingerprint of 3.4 is `0x0723`, `dv-fingerprint-sha384`.
 
 ## 13. What an older reader does with each record
 

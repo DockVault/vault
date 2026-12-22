@@ -184,9 +184,36 @@ def _hpke_ready(d, name="dv-wrap-direct-mlkem1024-p384-v3", **params) -> dict:
 def _bad_hpke_no_body(d): w = _hpke_ready(d); del w["body"]; w["params"] = {}
 def _bad_hpke_kind(d):
     _hpke_ready(d)
+    _suite(d, "dv-keycheck-dek-v1").update(key_suite="dv-key-mlkem1024-p384-cg", body="hpke")
+def _bad_hpke_proof_wrap_params(d):
+    _hpke_ready(d)
     proof = _suite(d, "dv-proof-key-change-kem-v2")
     proof.update(status="allowed", source=["app/core/crypto_suites.py"], body="hpke",
                  params={"version": 3, "purpose": 1, "info_label": "dv-w3-kem", "length": 1721})
+
+
+def _hpke_proof_ready(d, **params) -> dict:
+    """Move the proof of possession out of reserved as section 12 of the hybrid wrap design says: body hpke, its
+    info_label and the length of its challenge, nothing else."""
+    key = _suite(d, "dv-key-mlkem1024-p384-cg")
+    key.update(status="allowed", source=["app/core/crypto_suites.py"])
+    proof = _suite(d, "dv-proof-registration-hybrid-v1")
+    proof.update(status="allowed", source=["app/core/crypto_suites.py"], body="hpke",
+                 params={"info_label": "dv-w3-pop", "challenge_length": 32, **params})
+    return proof
+
+
+def _bad_hpke_proof_extra(d): _hpke_proof_ready(d, length=1713)
+def _bad_hpke_proof_no_challenge(d): del _hpke_proof_ready(d)["params"]["challenge_length"]
+def _bad_hpke_proof_no_info_label(d): del _hpke_proof_ready(d)["params"]["info_label"]
+def _bad_hpke_proof_short(d): _hpke_proof_ready(d, challenge_length=15)
+def _bad_hpke_proof_long(d): _hpke_proof_ready(d, challenge_length=65)
+def _bad_hpke_proof_text(d): _hpke_proof_ready(d, challenge_length="32")
+def _bad_hpke_proof_info_label(d): _hpke_proof_ready(d, info_label="dv_w3_pop")
+def _bad_hpke_proof_label(d): p = _hpke_proof_ready(d); p["label"] = "MLKEM1024-P384-POP"; p["label_field"] = "x.y"
+def _bad_hpke_proof_info_label_of_a_wrap(d):
+    _hpke_ready(d)
+    _hpke_proof_ready(d, info_label="dv-w3-direct")
 def _bad_hpke_label(d): w = _hpke_ready(d); w["label"] = "MLKEM1024-P384-DIRECT"; w["label_field"] = "x.y"
 def _bad_hpke_no_params(d): _hpke_ready(d)["params"] = {}
 def _bad_hpke_version(d): _hpke_ready(d, version=2)
@@ -279,7 +306,22 @@ BROKEN = {
     "two_writers": (_bad_two_writers, 'the kind "wrap-direct" has one writer'),
     "order": (_bad_order, "suites must be listed in the order of their ids"),
     "hpke_no_body": (_bad_hpke_no_body, "a wrap in use that seals to a key_suite names its body"),
-    "hpke_kind": (_bad_hpke_kind, "a body of hpke is for a wrap kind with a version-3 form"),
+    "hpke_kind": (_bad_hpke_kind, "a body of hpke is for a wrap kind with a version-3 form, or a proof"),
+    "hpke_proof_wrap_params": (_bad_hpke_proof_wrap_params,
+                               "a proof whose body is hpke has params challenge_length and info_label only"),
+    "hpke_proof_extra": (_bad_hpke_proof_extra,
+                         "a proof whose body is hpke has params challenge_length and info_label only"),
+    "hpke_proof_no_challenge": (_bad_hpke_proof_no_challenge,
+                                "a proof whose body is hpke has params challenge_length and info_label only"),
+    "hpke_proof_no_info_label": (_bad_hpke_proof_no_info_label,
+                                 "a proof whose body is hpke has params challenge_length and info_label only"),
+    "hpke_proof_short": (_bad_hpke_proof_short, "params.challenge_length is a whole number from 16 to 64"),
+    "hpke_proof_long": (_bad_hpke_proof_long, "params.challenge_length is a whole number from 16 to 64"),
+    "hpke_proof_text": (_bad_hpke_proof_text, "params.challenge_length is a whole number from 16 to 64"),
+    "hpke_proof_info_label": (_bad_hpke_proof_info_label, "params.info_label is lowercase ASCII letters"),
+    "hpke_proof_label": (_bad_hpke_proof_label, "a body of hpke has no label"),
+    "hpke_proof_info_label_of_a_wrap": (_bad_hpke_proof_info_label_of_a_wrap,
+                                        'the info_label "dv-w3-direct" names both'),
     "hpke_label": (_bad_hpke_label, "a body of hpke has no label"),
     "hpke_no_params": (_bad_hpke_no_params, "a body of hpke has params.version 3"),
     "hpke_version": (_bad_hpke_version, "a body of hpke has params.version 3"),
@@ -318,11 +360,13 @@ BROKEN = {
 
 
 def _hpke_pair(d) -> None:
-    """Two version-3 wraps out of reserved, each as section 12 of the hybrid wrap design says."""
+    """Two version-3 wraps and the proof of possession out of reserved, each as section 12 of the hybrid wrap design
+    says."""
     _hpke_ready(d)
     params = _hpke_ready(d, "dv-wrap-teampriv-mlkem1024-p384-v3", info_label="dv-w3-teampriv")["params"]
     del params["length"]
     params.update(min_length=1926, max_length=8192)
+    _hpke_proof_ready(d)
 
 
 def test_a_suite_whose_body_is_hpke_loads_when_it_says_what_section_12_asks():
@@ -333,6 +377,9 @@ def test_a_suite_whose_body_is_hpke_loads_when_it_says_what_section_12_asks():
     assert dict(view.by_name("dv-wrap-teampriv-mlkem1024-p384-v3").params) == {
         "version": 3, "purpose": 3, "info_label": "dv-w3-teampriv", "min_length": 1926, "max_length": 8192}
     assert view.by_name("dv-wrap-direct-mlkem1024-p384-v3").usable
+    proof = view.by_name("dv-proof-registration-hybrid-v1")
+    assert proof.usable and proof.body == "hpke"
+    assert dict(proof.params) == {"info_label": "dv-w3-pop", "challenge_length": 32}
 
 
 @pytest.mark.parametrize("case", sorted(BROKEN))

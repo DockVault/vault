@@ -32,6 +32,11 @@ const CryptoSuites = (() => {
         'wrap-direct': 1, 'wrap-team': 2, 'wrap-teampriv': 3, 'wrap-index': 5, 'wrap-linktoken': 6,
     });
     const HPKE_MAX_WRAP = 8192;
+    // A proof whose body is hpke is a proof of possession (section 5.4): only its info_label and the length of
+    // the challenge the server seals.
+    const HPKE_PROOF = 'proof';
+    const HPKE_PROOF_PARAMS = Object.freeze(['challenge_length', 'info_label']);
+    const HPKE_CHALLENGE_LENGTHS = Object.freeze([16, 64]);
     const HPKE_MAX_INFO_LABEL = 15;
     const INFO_LABEL = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
     const SUITE_OPTIONAL = ['label', 'label_field', 'key_suite', 'body', 'params', 'source'];
@@ -194,21 +199,44 @@ const CryptoSuites = (() => {
 
     // What a suite whose body is hpke must say before it is read (the hybrid wrap design, section 12).
     function checkHpke(where, kind, label, params) {
-        if (!has(HPKE_PURPOSES, kind)) fail(`${where}: a body of hpke is for a wrap kind with a version-3 form`);
+        if (!has(HPKE_PURPOSES, kind) && kind !== HPKE_PROOF) {
+            fail(`${where}: a body of hpke is for a wrap kind with a version-3 form, or a proof`);
+        }
         if (label !== null) fail(`${where}: a body of hpke has no label (a row names its suite by id)`);
+        if (kind === HPKE_PROOF) {
+            checkHpkeProof(where, params);
+            return;
+        }
         if (params.version !== 3) fail(`${where}: a body of hpke has params.version 3`);
         if (params.purpose !== HPKE_PURPOSES[kind]) fail(`${where}: params.purpose is not the purpose of ${kind}`);
-        const infoLabel = params.info_label;
-        if (typeof infoLabel !== 'string' || !INFO_LABEL.test(infoLabel) || infoLabel.length > HPKE_MAX_INFO_LABEL) {
-            fail(`${where}: params.info_label is lowercase ASCII letters, digits and hyphens, 1 to `
-                + `${HPKE_MAX_INFO_LABEL} bytes`);
-        }
+        checkInfoLabel(where, params.info_label);
         const sizes = ['length', 'min_length', 'max_length'].filter(key => has(params, key)).sort();
         const shapeOk = (sizes.length === 1 && sizes[0] === 'length')
             || (sizes.length === 2 && sizes[0] === 'max_length' && sizes[1] === 'min_length');
         const inRange = key => isWholeNumber(params[key]) && params[key] >= 1 && params[key] <= HPKE_MAX_WRAP;
         if (!shapeOk || !sizes.every(inRange) || (sizes.length === 2 && params.min_length > params.max_length)) {
             fail(`${where}: a body of hpke gives length, or min_length and max_length, from 1 to ${HPKE_MAX_WRAP}`);
+        }
+    }
+
+    // A proof of possession sealed with hpke gives its info_label and the length of its challenge, nothing else.
+    function checkHpkeProof(where, params) {
+        const keys = Object.keys(params).sort();
+        if (keys.length !== HPKE_PROOF_PARAMS.length || keys.some((key, i) => key !== HPKE_PROOF_PARAMS[i])) {
+            fail(`${where}: a proof whose body is hpke has params challenge_length and info_label only`);
+        }
+        checkInfoLabel(where, params.info_label);
+        const [low, high] = HPKE_CHALLENGE_LENGTHS;
+        const length = params.challenge_length;
+        if (!isWholeNumber(length) || length < low || length > high) {
+            fail(`${where}: params.challenge_length is a whole number from ${low} to ${high}`);
+        }
+    }
+
+    function checkInfoLabel(where, infoLabel) {
+        if (typeof infoLabel !== 'string' || !INFO_LABEL.test(infoLabel) || infoLabel.length > HPKE_MAX_INFO_LABEL) {
+            fail(`${where}: params.info_label is lowercase ASCII letters, digits and hyphens, 1 to `
+                + `${HPKE_MAX_INFO_LABEL} bytes`);
         }
     }
 
