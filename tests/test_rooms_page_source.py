@@ -196,7 +196,7 @@ def test_a_rooms_vault_opens_from_the_rooms_page_and_back_returns_there():
     marked Vaults meanwhile: a room vault opens from Rooms, and Back reopens the room kept in memory, or in the tab's
     storage after a refresh."""
     rooms = _read("static", "js", "rooms.js")
-    assert "openVault(vaultId, { from: 'rooms' })" in _function(rooms, "openFiles")
+    assert "openVault(vaultId, { from: 'rooms', still:" in _function(rooms, "openFiles")
     app = _read("static", "js", "app.js")
     origins = app[app.index("const VAULT_ORIGIN_SECTIONS"):]
     assert "'rooms'" in origins[:origins.index("\n")]
@@ -205,7 +205,8 @@ def test_a_rooms_vault_opens_from_the_rooms_page_and_back_returns_there():
     assert close.index("navItemRefused(") < close.index("saveNavState(")
     # Kept with the account's id, and dropped at sign-out and on going back to the list.
     assert "user: myId()" in _function(rooms, "remember")
-    assert "forget()" in _function(rooms, "reset") and "forget()" in _function(rooms, "showList")
+    assert "forget()" in _function(rooms, "reset") and "forget()" in _function(rooms, "listPage")
+    assert "listPage(keep)" in _function(rooms, "showList")
 
 
 def test_without_mail_the_invitations_page_names_the_way_in_that_remains():

@@ -35,6 +35,17 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
     background: var(--surface-2); color: var(--text-primary);
 }
 .rooms-list > .rooms-empty { grid-column: 1 / -1; }
+/* While the page asked for is on its way (static/js/rooms.js setOff): the one being left takes no press and steps back
+   a little, what was picked is marked, and after a moment a small sign says so. The sign lies over the page, under the
+   top bar however far the window is scrolled, and moves nothing. */
+#rooms-section [aria-busy="true"] { opacity: .6; transition: opacity .2s .3s; }
+.rooms-card.is-opening { border-color: var(--brand-secondary); }
+#rooms-status { position: relative; }
+#rooms-status:has(> .rooms-opening) { position: sticky; top: calc(var(--navbar-height, 3rem) + .75rem); z-index: 15; }
+.rooms-opening {
+    position: absolute; top: 0; left: 50%; transform: translateX(-50%); padding: 4px 14px; border-radius: 999px;
+    border: 1px solid var(--surface-3); background: var(--surface-0); color: var(--text-secondary); font-size: .85rem;
+}
 
 .rooms-note { font-size: 0.85em; color: var(--text-secondary); }
 

@@ -1,12 +1,13 @@
 """UI: a secure room's page is one room's (static/js/rooms.js).
 
-  * what is pressed on it goes to the room it shows, also while another room is on its way; closing and erasing name it;
+  * a question asked on it is about the room it shows, whichever is open when it is answered (what is pressed while
+    another room is on its way: test_ui_room_next_press.py);
   * it is drawn whole or not at all: where a part cannot be read the page before it stays, and is asked for again;
   * a message that comes into a conversation no longer on the page is not read;
   * where nothing on it changed nothing is drawn again, and nothing is under an open dialog, so that the button the
     dialog came from has the focus back;
   * a change of the person's own leaves the message they are writing, as somebody else's does;
-  * the link of an invitation, which is shown once, goes only when the person does;
+  * the link of an invitation, which is shown once, stays through everything that leaves it good;
   * of two readings of a room the later one stands, whichever answer comes last;
   * a click that fails as one is taken out of the room does not leave the room on the page;
   * a face keeps its width beside a long name.
@@ -29,10 +30,12 @@ LINK = "#rooms-section .rooms-link input"
 
 
 def _tab(page: Page, name):
+    """The tab opened, and its page there: the tab is marked at once, and the page before it is set off until then."""
     now = page.locator(".rooms-tabs .tab-btn.active")
     if now.inner_text() != name:
         page.locator(".rooms-tabs .tab-btn", has_text=name).click()
     expect(now).to_have_text(name)
+    expect(page.locator("#rooms-section [aria-busy]")).to_have_count(0, timeout=8000)
 
 
 def _role(who, room, user, role):
@@ -84,141 +87,43 @@ def _marked(page: Page):
 
 # --------------------------------------------------------------------------- the room of the page
 
-@pytest.mark.parametrize("act", ["rename", "invite", "add someone", "role", "remove", "new channel", "message",
-                                 "close", "erase"])
-def test_what_is_pressed_goes_to_the_room_on_the_page_while_another_is_on_its_way(page: Page, people, errors, act):  # noqa: F811,E501
-    """A new message in Xenon is told in a line; Open is pressed on it, and before Xenon's answer is there something
-    is done on Yarrow's page. It went to Xenon: renamed, someone let in, or closed for good. Mutation: the room asked
-    for taken as the room of the page (want): caught in each but the message, which went to its own channel before."""
+@pytest.mark.parametrize("act", ["close", "erase"])
+def test_a_question_asked_on_a_rooms_page_is_about_that_room(page: Page, people, errors, act):  # noqa: F811
+    """Asked on Yarrow's page, answered with Xenon's behind it, which a line about a new message opened: the question
+    names Yarrow, and Yarrow is what closes. Mutation: the room open now taken as the one asked about (closeRoom,
+    eraseRoom): caught in both."""
     ada, bob_u, here = _admin_of(people, "Yarrow deal")
     there = _ok(ada.post("/rooms", json={"name": "Xenon deal"}))
     _add(ada, there, bob_u, "admin")
-    _cy, cy_u = people("cy")
-    _add(ada, here, cy_u)
-    _dan, dan_u = people("dan")
-    domain = _domain()
-    if act == "invite":
-        _ok(ada.post(f"/rooms/{here['id']}/allow", json={"kind": "domain", "value": domain}))
     if act == "erase":
         _ok(ada.post(f"/rooms/{here['id']}/close", json={}))
     before = _ok(ada.get(f"/rooms/{there['id']}"))
     _signed_in_and_listening(page, bob_u)
     _open(page, "Yarrow deal")
-    tab = {"invite": "Invitations", "add someone": "People", "role": "People", "remove": "People",
-           "new channel": "Channels", "message": "Channels"}.get(act, "Settings")
-    _tab(page, tab)
-    row = page.locator(ROW, has_text=cy_u["_username"])
-    _write(ada, there["general_id"])
-    line = page.locator(LINE)
-    expect(line).to_have_text(re.compile("Xenon deal"), timeout=6000)
-    held = _held(page, rf"/rooms/{there['id']}$")
-    sent = []
-    page.on("request", lambda r: sent.append((r.method, urlparse(r.url).path)) if r.method != "GET" else None)
-    line.locator(".toast-open").click()
-    _wait_for(page, lambda: held)
-    expect(page.locator(NAME)).to_have_text("Yarrow deal")
+    _tab(page, "Settings")
+    page.get_by_role("button", name="Close the room" if act == "close" else "Delete the room now").click()
     ask = page.locator("#confirm-modal")
-    if act == "rename":
-        page.get_by_label("Name of the room").fill("Yarrow phase two")
-        page.get_by_role("button", name="Rename", exact=True).click()
-    elif act == "invite":
-        page.get_by_label("Email address to invite").fill(f"eve@{domain}")
-        page.get_by_role("button", name="Invite", exact=True).click()
-        # Its page is about to go: the link, told this once, comes in a dialog.
-        dialog = page.locator(".modal.active")
-        assert "http" in dialog.get_by_label("Invitation link").input_value()
-        dialog.get_by_role("button", name="I've saved it").click()
-    elif act == "add someone":
-        page.get_by_role("button", name="Add someone from this vault").click()
-        prompt = page.locator(".modal.active")
-        prompt.locator("input").fill(dan_u["_username"])
-        page.keyboard.press("Enter")
-        pick = page.locator(".modal.active", has=page.locator(".rooms-pick"))
-        pick.locator(".rooms-pick-row", has_text=dan_u["_username"]).locator("input").check()
-        pick.get_by_role("button", name="Add").click()
-    elif act == "role":
-        row.get_by_label(f"Role of {cy_u['_username']}").select_option("manager")
-    elif act == "remove":
-        row.get_by_role("button", name=f"Remove {cy_u['_username']}").click()
-        page.click("#confirm-modal-confirm-btn")
-    elif act == "new channel":
-        page.locator(".rooms-new-channel").click()
-        page.get_by_label("Name of the channel").fill("Terms")
-        page.get_by_role("button", name="Make the channel").click()
-    elif act == "message":
-        page.locator("#rooms-section .chat-input").fill("for Yarrow")
-        page.keyboard.press("Enter")
-    else:
-        # Asked on Yarrow's page, answered with Xenon's behind it: the question says which room it is about.
-        page.get_by_role("button", name="Close the room" if act == "close" else "Delete the room now").click()
-        expect(ask).to_contain_text("Yarrow deal")
-        held.pop().continue_()
-        expect(page.locator(NAME)).to_have_text("Xenon deal", timeout=8000)
-        if act == "erase":
-            ask.locator("input").fill("Yarrow deal")
-        page.click("#confirm-modal-confirm-btn")
-    its = {here["id"], here["general_id"]}
-
-    def done_here():
-        return any(part in its for _method, path in sent for part in path.split("/"))
-    _wait_for(page, done_here)
-    for route in held:
-        route.continue_()
+    expect(ask).to_contain_text("Yarrow deal")
+    _write(ada, there["general_id"])
+    line = page.locator(LINE, has_text="Xenon deal")
+    expect(line).to_be_visible(timeout=6000)
+    line.locator(".toast-open").click()
     expect(page.locator(NAME)).to_have_text("Xenon deal", timeout=8000)
-    page.wait_for_timeout(500)
-    other = {there["id"], there["general_id"]}
-    assert [path for _method, path in sent if other & set(path.split("/")) and not path.endswith("/read")] == []
+    sent = []
+    page.on("request", lambda r: sent.append(urlparse(r.url).path) if r.method != "GET" else None)
+    if act == "erase":
+        ask.locator("input").fill("Yarrow deal")
+    page.click("#confirm-modal-confirm-btn")
+    _wait_for(page, lambda: any(here["id"] in path for path in sent))
+    page.wait_for_timeout(1000)
+    expect(page.locator(NAME)).to_have_text("Xenon deal")
+    assert [path for path in sent if there["id"] in path] == []
     now = _ok(ada.get(f"/rooms/{there['id']}"))
     assert (now["name"], now["state"], now["members"]) == ("Xenon deal", "active", before["members"])
-    assert _ok(ada.get(f"/rooms/{there['id']}/invitations"))["invitations"] == []
     if act == "erase":
         assert ada.get(f"/rooms/{here['id']}").status_code == 404
-    elif act in ("rename", "close"):
-        its_own = _ok(ada.get(f"/rooms/{here['id']}"))
-        assert (its_own["name"], its_own["state"]) == (("Yarrow phase two", "active") if act == "rename"
-                                                       else ("Yarrow deal", "closed"))
-    assert _ours(errors) == []
-
-
-@pytest.mark.parametrize("act", ["rename", "message", "delete"])
-def test_what_is_pressed_on_a_channel_goes_to_it_while_another_is_on_its_way(page: Page, people, errors, act):  # noqa: F811,E501
-    """Berths is picked in the list, and something is done on Quay's page before Berths is there. Mutation: the channel
-    asked for taken as the one of the page (renameChannel, deleteChannel): caught in both."""
-    ada, bob_u, room = _admin_of(people, "Pintail deal")
-    quay, berths = (_channel(ada, room["id"], name, [bob_u["id"]]) for name in ("Quay", "Berths"))
-    _signed_in_and_listening(page, bob_u)
-    _open(page, "Pintail deal")
-    title = page.locator(".rooms-channel-title")
-    page.locator(".rooms-channel-item", has_text="Quay").click()
-    expect(title).to_have_text("Quay")
-    held = _held(page, rf"/rooms/{room['id']}$")
-    page.locator(".rooms-channel-item", has_text="Berths").click()
-    _wait_for(page, lambda: held)
-    expect(title).to_have_text("Quay")
-    sent = []
-    page.on("request", lambda r: sent.append((r.method, urlparse(r.url).path)) if r.method != "GET" else None)
-    if act == "rename":
-        _channel_bar_button(page, "Rename").click()
-        expect(page.locator(".modal.active input")).to_have_value("Quay")
-        page.locator(".modal.active input").fill("Quayside")
-        page.keyboard.press("Enter")
-    elif act == "delete":
-        _channel_bar_button(page, "Delete").click()
-        expect(page.locator("#confirm-modal")).to_contain_text("Quay")
-        page.click("#confirm-modal-confirm-btn")
     else:
-        page.locator("#rooms-section .chat-input").fill("for Quay")
-        page.keyboard.press("Enter")
-    _wait_for(page, lambda: any(quay in path for _method, path in sent))
-    for route in held:
-        route.continue_()
-    expect(title).to_have_text("Berths", timeout=8000)
-    assert [path for _method, path in sent if berths in path and not path.endswith("/read")] == []
-    names = {"rename": ["Berths", "General", "Quayside"], "delete": ["Berths", "General"]}.get(
-        act, ["Berths", "General", "Quay"])
-    now = _ok(ada.get(f"/rooms/{room['id']}/channels"))["channels"]
-    assert sorted(c["title"] or "General" for c in now) == names
-    expect(page.locator(".rooms-channel-item")).to_have_count(len(names), timeout=6000)
+        assert _ok(ada.get(f"/rooms/{here['id']}"))["state"] == "closed"
     assert _ours(errors) == []
 
 
@@ -263,7 +168,7 @@ def test_what_was_asked_for_stands_when_rooms_is_pressed_before_it_is_there(page
     line.locator(".toast-open").click()
     _wait_for(page, lambda: held)
     page.click("#nav-rooms")
-    _wait_for(page, lambda: len(held) > 1)
+    page.wait_for_timeout(500)
     for route in held:
         route.continue_()
     expect(page.locator(".rooms-channel-title")).to_have_text("Plans", timeout=8000)
@@ -460,10 +365,11 @@ def _invite(page: Page, address):
     page.get_by_role("button", name="Invite", exact=True).click()
 
 
-def test_the_link_of_an_invitation_goes_only_when_the_person_does(page: Page, people, errors):  # noqa: F811
+def test_the_link_of_an_invitation_stays_while_it_opens_the_room(page: Page, people, errors):  # noqa: F811
     """The link is told once. The connection comes back; the room gets another channel, another name, another
-    invitation; the page is drawn again when asked; Rooms is pressed again; the room closes: the link stays through
-    all of it. Mutations: the link not carried over; the page's words not taken anew after the invitation: caught."""
+    invitation; the page is drawn again when asked; Rooms is pressed again: the link stays through all of it, and goes
+    as the room closes (what else ends it: test_ui_room_page_in_step.py). Mutations: the link not carried over; the
+    page's words not taken anew after the invitation: caught."""
     ada, bob_u, room = _admin_of(people, "Dotterel deal")
     domain = _domain()
     _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": domain}))
@@ -505,8 +411,6 @@ def test_the_link_of_an_invitation_goes_only_when_the_person_does(page: Page, pe
     assert link.input_value() == words
     _ok(ada.post(f"/rooms/{room['id']}/close", json={}))
     expect(page.locator(".rooms-room-head .rooms-chip", has_text="Closed")).to_be_visible(timeout=6000)
-    assert link.input_value() == words
-    _tab(page, "People")
     expect(link).to_have_count(0)
     assert errors == []
 
@@ -566,6 +470,40 @@ def test_an_older_reading_that_comes_last_is_dropped(page: Page, people, errors)
     page.wait_for_timeout(1000)
     expect(page.locator(NAME)).to_have_text("Dovekie two")
     expect(tabs).to_have_text(["Channels", "People", "Files"])
+    assert errors == []
+
+
+@pytest.mark.parametrize("then", ["a later reading", "a room opened"])
+def test_an_older_reading_of_the_list_is_dropped(page: Page, people, errors, then):  # noqa: F811
+    """The list of rooms is read again for a room this person was added to, and that answer comes after a later one, or
+    once a room is open. Mutation: followList's check of the turn and of the later reading taken out: caught in each."""
+    ada, _bob, bob_u, _room = _pair(people, "Godwit deal")
+    _signed_in_and_listening(page, bob_u)
+    page.click("#nav-rooms")
+    expect(page.locator(".rooms-card")).to_have_count(1)
+    page.wait_for_timeout(2500)
+    late = []
+
+    def first_is_late(route):
+        if late:
+            return route.continue_()
+        return late.append((route, route.fetch()))
+    page.route(re.compile(r"/rooms$"), first_is_late)
+    _add(ada, _ok(ada.post("/rooms", json={"name": "Whimbrel deal"})), bob_u)
+    _wait_for(page, lambda: late)
+    if then == "a room opened":
+        page.locator(".rooms-card", has_text="Godwit deal").click()
+        expect(page.locator(NAME)).to_have_text("Godwit deal", timeout=8000)
+    else:
+        _add(ada, _ok(ada.post("/rooms", json={"name": "Curlew deal"})), bob_u)
+        expect(page.locator(".rooms-card")).to_have_count(3, timeout=8000)
+    late[0][0].fulfill(response=late[0][1])
+    page.wait_for_timeout(1000)
+    if then == "a room opened":
+        expect(page.locator(NAME)).to_have_text("Godwit deal")
+        expect(page.locator(".rooms-card")).to_have_count(0)
+    else:
+        expect(page.locator(".rooms-card")).to_have_count(3)
     assert errors == []
 
 
