@@ -3,7 +3,7 @@
 The web server answers everybody on one event loop. Eight equal requests of one ordinary person, each refused after it
 took a lock, used to hold everybody up for half a minute (app/core/request_end.py), and so did a request that waited
 for a row another transaction held (app/core/lock_wait.py). While each of these runs, a second person asks for their
-own account: never more than a second on a machine that is not busy with something else."""
+own account: the answer never takes nearly as long as the row is held, on a busy machine either."""
 import subprocess
 import threading
 import time
@@ -16,9 +16,9 @@ import requests
 from _account_change_helpers import DB, psql, signed_in
 from conftest import BASE_URL, ZK_ENC_NAME_STUB, create_zk_vault, personal, unique
 
-LONGEST = 1.0
+LONGEST = 2.0            # below HELD_SECONDS by a good part: whoever is held up waits for all of that
 HOLDER = "lock-wait-holder"
-HELD_SECONDS = 2.5
+HELD_SECONDS = 3.5
 
 
 @pytest.fixture

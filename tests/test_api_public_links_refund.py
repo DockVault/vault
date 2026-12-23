@@ -438,22 +438,24 @@ def _ask_for(sock, base_url, token, file_id, grant):
 
 def test_a_client_that_gives_up_while_it_waits_for_a_slot_keeps_its_use_spent(admin, base_url,
                                                                                 files_enabled, vault):
-    """Every transfer slot is held by a download whose client reads nothing, and two more people wait
-    for a slot. One gives up and closes its connection while it waits; the other stays. When the wait
-    runs out, the one that stayed is told to come back (503) and its use is given back. The one that
-    left keeps its use spent, and its download is recorded as ended with its client gone, nothing sent.
-    The server must see that departure through the middleware the application really has."""
+    """Every transfer slot that links may hold (the last quarter is not theirs) is held by a download whose
+    client reads nothing, and two more people wait for a slot. One gives up and closes its connection while
+    it waits; the other stays. When the wait runs out, the one that stayed is told to come back (503) and its
+    use is given back. The one that left keeps its use spent, and its download is recorded as ended with its
+    client gone, nothing sent. The server must see that departure through the middleware the application
+    really has."""
     _until(admin, lambda flying, waiting, limit: flying == 0 and waiting == 0, "idle")
     limit = _transfers_now(admin)[2]
     assert limit and limit <= 64, f"a transfer ceiling this test cannot fill: {limit}"
     content = os.urandom(48 * MB)
     file_id = _upload(admin, vault["id"], unique("hold") + ".bin", content, chunk_size=MB)
-    holding = _link(admin, vault["id"], limit, file_id=file_id)
+    theirs = limit - max(1, limit // 4)
+    holding = _link(admin, vault["id"], theirs, file_id=file_id)
     waiting = _link(admin, vault["id"], 2, file_id=file_id)
     socks = []
     try:
         grants = []
-        for i in range(limit):
+        for i in range(theirs):
             if i % 9 == 0:
                 _clear_open_throttle()
             redeemed = _redeem(base_url, holding["token"])
@@ -463,14 +465,14 @@ def test_a_client_that_gives_up_while_it_waits_for_a_slot_keeps_its_use_spent(ad
             sock = _connect(base_url, receive_buffer=4096)
             socks.append(sock)
             _ask_for(sock, base_url, holding["token"], file_id, grant)
-        _until(admin, lambda flying, waiting_, limit_: flying == limit_ and waiting_ == 0, "every slot held")
+        _until(admin, lambda flying, waiting_, limit_: flying == theirs and waiting_ == 0, "every slot held")
 
         stays_grant, leaves_grant = (_redeem(base_url, waiting["token"]).json()["grant"] for _ in range(2))
         stays, leaves = _connect(base_url), _connect(base_url)
         socks += [stays, leaves]
         _ask_for(stays, base_url, waiting["token"], file_id, stays_grant)
         _ask_for(leaves, base_url, waiting["token"], file_id, leaves_grant)
-        _until(admin, lambda flying, waiting_, limit_: flying == limit_ and waiting_ == 2, "both waiting")
+        _until(admin, lambda flying, waiting_, limit_: flying == theirs and waiting_ == 2, "both waiting")
         leaves.close()
 
         stays.settimeout(180)
