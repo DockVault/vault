@@ -280,10 +280,10 @@ def test_a_move_within_a_vault_says_what_went(w, monkeypatch, what, went):
     table = (m.File if what == "a file" and went == "itself" else m.Folder).__table__
     real = vs.VaultService._commit_a_move
 
-    def commit(self, kind):
+    def commit(self, *given):
         with w.engine.begin() as c:
             c.execute(table.delete().where(table.c.id == (moved if went == "itself" else into)))
-        return real(self, kind)
+        return real(self, *given)
     monkeypatch.setattr(vs.VaultService, "_commit_a_move", commit)
     with w.factory() as db, pytest.raises(vs.FileServiceError) as refused:
         getattr(_service(db), "move_file" if what == "a file" else "move_folder")(moved, _me(db, w.otto), w.mine, into)

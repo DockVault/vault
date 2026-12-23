@@ -6,7 +6,7 @@
   * The deletion of a vault that meets the deletion or the rename of a file in it, or its move to where an expired file
     had its name (delete_vaults_rows_at_once): each held what the other waited for, and the database ended one of the
     two, an internal error. The deletion takes the rows of the vaults first now, as the others do: the second waits,
-    then finds what the first left.
+    then finds what the first left. A change that is done is told as done, though its row is gone at once.
 """
 import inspect
 import threading
@@ -129,6 +129,29 @@ def test_a_file_deleted_while_its_rename_waits_is_not_there(w):
     with pytest.raises(vs.FileNotFoundError, match="may have been deleted"):
         renaming.done()
     assert _names(w) == ["Older"]
+
+
+@pytest.mark.parametrize("change", ["a file renamed", "a folder renamed", "a file moved", "a folder moved"])
+def test_a_change_is_done_although_its_row_is_deleted_at_once(w, change):
+    """Whoever waited for it, the deletion of its vault for one, is let go by the commit, and can be done before the next
+    statement. The person was told of an internal error. Mutation: the row read again after the commit: caught."""
+    is_file = "file" in change
+    of = w.file if is_file else w.folder
+    with w.factory() as db:
+        me, service = _me(db, w.otto), _service(db)
+
+        def goes(_session):
+            with w.engine.begin() as c:
+                c.execute(text(f"DELETE FROM {'files' if is_file else 'folders'} WHERE id = :i"), {"i": of})
+        if "renamed" in change:
+            sa.event.listen(db, "after_commit", goes, once=True)
+            assert service.rename_file(of, "new.pdf", me, vault_id=w.vault)["new_name"] == "new.pdf"
+        else:
+            other = service.create_folder(w.vault, "Another", me).id
+            sa.event.listen(db, "after_commit", goes, once=True)
+            moved = (service.move_file if is_file else service.move_folder)(of, me, w.vault, other)
+            assert moved.id == of
+    assert ("contract.pdf" if is_file else "Older") not in _names(w) and "new.pdf" not in _names(w)
 
 
 # ------------------------------------------------------------- the deletion of a vault, and a change of a file in it

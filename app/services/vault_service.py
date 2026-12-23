@@ -3081,8 +3081,7 @@ class VaultService:
             folder.updated_at = datetime.now(timezone.utc)
             # Re-encrypt the new name at rest (Standard vaults).
             _seal_named_object(fvault, folder, is_file=False)
-            self.db.commit()
-            self.db.refresh(folder)
+            self.db.commit()                     # and then no look at the row: it may be deleted from here on
 
             return {
                 'old_name': old_name,
@@ -3145,9 +3144,8 @@ class VaultService:
 
         # Re-encrypt name/MIME at rest (Standard vaults) for the new name.
         _seal_named_object(fvault, file, is_file=True)
-        self.db.commit()
+        self.db.commit()                         # and then no look at the row: it may be deleted from here on
         self._remove_blobs(replaced_blobs)       # after the commit, as at an upload that replaces
-        self.db.refresh(file)
 
         return {
             'old_name': old_name,
@@ -3534,9 +3532,8 @@ class VaultService:
                                                         File.name_bi == src_file.name_bi) if src_file.name_bi else [])
             src_file.folder_id = dest_folder_id
             src_file.updated_at = datetime.now(timezone.utc)
-            self._commit_a_move("file")
+            self._commit_a_move("file", src_file)
             self._remove_blobs(expired_blobs)
-            self.db.refresh(src_file)
             return src_file
 
         # Cross-vault move = re-encrypt into the destination, then delete the source. Standard only.
@@ -3568,10 +3565,14 @@ class VaultService:
             raise DestinationGoneError(gone.gone, f"{gone} {_NOT_MOVED}") from None
         return new_file
 
-    def _commit_a_move(self, kind):
+    def _commit_a_move(self, kind, moved):
         """Commit a move within a vault (``kind``: a file or a folder). What was deleted while it waited is said as
-        that: a folder that went is not a name that is taken."""
+        that: a folder that went is not a name that is taken. ``moved``, its row, is read out before the commit and
+        leaves the session: whoever waited for the move may delete it at once, and the answer still names it."""
         try:
+            self.db.flush()
+            self.db.refresh(moved)
+            self.db.expunge(moved)
             self.db.commit()
         except StaleDataError:
             self.db.rollback()
@@ -3600,8 +3601,7 @@ class VaultService:
             return folder  # already there
         folder.parent_folder_id = dest_parent_folder_id
         folder.updated_at = datetime.now(timezone.utc)
-        self._commit_a_move("folder")
-        self.db.refresh(folder)
+        self._commit_a_move("folder", folder)
         return folder
 
     def copy_folder(self, folder_id, user, dest_vault_id, dest_parent_folder_id=None):
