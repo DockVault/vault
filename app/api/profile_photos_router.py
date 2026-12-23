@@ -75,9 +75,17 @@ def _audit(db, request, user, action: str, *, target=None) -> None:
         db.rollback()
 
 
-def _state(db, user) -> dict:
-    return {"enabled": profile_photo_settings.enabled(), "photo": profile_photos.own(db, user.id),
+def _state(db, user_id) -> dict:
+    """``user_id``, never the account's row: after a change is recorded, that row is read again from the database, where
+    an account deleted meanwhile is no more."""
+    return {"enabled": profile_photo_settings.enabled(), "photo": profile_photos.own(db, user_id),
             "size": photo_png.SIZE, "max_bytes": photo_png.MAX_STORED_BYTES}
+
+
+def _refuse_a_deleted_account(db, user_id) -> None:
+    """The answer the next request of an account deleted meanwhile gets."""
+    if db.query(User.id).filter(User.id == user_id).first() is None:
+        raise HTTPException(status_code=401, detail="Invalid authentication credentials") from None
 
 
 async def _body(request: Request, current_user: User = Depends(get_current_user)) -> bytes:
@@ -93,7 +101,7 @@ async def _body(request: Request, current_user: User = Depends(get_current_user)
 @router.get("/account/photo")
 def my_photo(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _own_session(current_user)
-    return JSONResponse(_state(db, current_user), headers={"Cache-Control": "no-store"})
+    return JSONResponse(_state(db, current_user.id), headers={"Cache-Control": "no-store"})
 
 
 @router.put("/account/photo", openapi_extra={"requestBody": {"required": True, "content": {
@@ -119,12 +127,14 @@ def set_my_photo(request: Request, raw: bytes = Depends(_body), current_user: Us
             # Another request made the row first, or took it away meanwhile: this photo is put in its place. Or the
             # account itself was deleted.
             db.rollback()
-            if db.query(User.id).filter(User.id == user_id).first() is None:
-                raise HTTPException(status_code=401, detail="Invalid authentication credentials") from None
+            _refuse_a_deleted_account(db, user_id)
     else:
         raise HTTPException(status_code=409, detail="Your photo was being changed elsewhere. Try again.")
     _audit(db, request, current_user, "profile_photo_set")
-    return _state(db, current_user)
+    state = _state(db, user_id)
+    if state["photo"] is None:                  # deleted since it was saved, and the photo with it
+        _refuse_a_deleted_account(db, user_id)
+    return state
 
 
 @router.delete("/account/photo")
@@ -132,11 +142,12 @@ def remove_my_photo(request: Request, current_user: User = Depends(get_current_u
     """Allowed while photos are turned off too: a person may always take their own away."""
     _own_session(current_user)
     _charge(current_user)
-    removed = profile_photos.remove(db, current_user.id)
+    user_id = current_user.id
+    removed = profile_photos.remove(db, user_id)
     db.commit()
     if removed:
         _audit(db, request, current_user, "profile_photo_removed")
-    return _state(db, current_user)
+    return _state(db, user_id)
 
 
 @router.get("/people/{user_id}/photo/{version}")

@@ -267,6 +267,29 @@ def test_an_account_from_outside_may_have_one(town, switch):
         assert _json("PUT", "/account/photo", png())[0] == 200
 
 
+@pytest.mark.parametrize("method,status", [("PUT", 401), ("DELETE", 200)])
+def test_an_account_deleted_after_its_photo_was_changed_is_answered_in_words(town, switch, monkeypatch, method, status):
+    """Between the change's commit and its record. Saving is answered as the next request of a deleted account is, and
+    a photo removed is removed. Mutations: the answer read from the account's row again: a program error, caught; the
+    account not looked for after a save: the answer says there is no photo, caught."""
+    from app.api import profile_photos_router as router
+    w = town
+    _photo(w, w.ada)
+    record = router._audit
+
+    def deleted_first(*a, **k):
+        with w.engine.begin() as c:
+            c.execute(w.md.tables["users"].delete().where(w.md.tables["users"].c.id == w.ada))
+        return record(*a, **k)
+    monkeypatch.setattr(router, "_audit", deleted_first)
+    with _as(w, w.ada):
+        got, out = _json(method, "/account/photo", png(20) if method == "PUT" else b"")
+    assert got == status, out
+    assert out == ({"detail": "Invalid authentication credentials"} if method == "PUT" else
+                   {"enabled": True, "photo": None, "size": 256, "max_bytes": 100 * 1024})
+    assert _rows(w, "person_photos") == []
+
+
 def test_a_deleted_account_takes_its_photo_with_it(town, switch):
     w = town
     _photo(w, w.ada)
