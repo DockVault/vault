@@ -286,9 +286,8 @@ def test_a_push_to_the_vaults_worker_shows_the_notice_the_server_sent(tab, perso
             "url": f"/#chat={cid}", "ring": False, "at": 1790000000000}
     cdp.send("ServiceWorker.deliverPushMessage", {"origin": BASE_URL, "registrationId": reg["registrationId"],
                                                    "data": json.dumps(sent)})
-    shown = _until(lambda: page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
-        .map((n) => ({ title: n.title, body: n.body, tag: n.tag, data: n.data }))"""),
-        "the worker showed no notice")
+    shown = _until(lambda: _notices(page, "({ title: n.title, body: n.body, tag: n.tag, data: n.data })"),
+                   "the worker showed no notice")
     assert shown == [{"title": "ada", "body": "Missed call", "tag": f"call-{cid}",
                       "data": {"url": f"/#chat={cid}", "ring": False, "at": 1790000000000, "seq": None,
                                "missed": True}}]
@@ -296,16 +295,12 @@ def test_a_push_to_the_vaults_worker_shows_the_notice_the_server_sent(tab, perso
     cdp.send("ServiceWorker.deliverPushMessage", {"origin": BASE_URL, "registrationId": reg["registrationId"],
                                                    "data": json.dumps(dict(sent, kind="answered",
                                                                            body="Answered on another device"))})
-    _until(lambda: page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
-        .map((n) => [n.tag, n.body, n.silent])""") == [[f"call-{cid}", "Answered on another device", True]],
+    _until(lambda: _notices(page, "[n.tag, n.body, n.silent]") == [[f"call-{cid}", "Answered on another device", True]],
            "the answer elsewhere did not replace the call's notice quietly")
     cdp.send("ServiceWorker.deliverPushMessage", {"origin": BASE_URL, "registrationId": reg["registrationId"],
                                                    "data": "not json"})
-    _until(lambda: len(page.evaluate("async () => (await (await navigator.serviceWorker.ready).getNotifications())"
-                                     ".map((n) => n.tag)")) == 2, "a push it could not read showed nothing")
-    tags = page.evaluate("async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => "
-                         "[n.tag, n.title, n.body])")
-    assert ["notice", "New notice", "Open the vault to see it."] in tags
+    _until(lambda: len(_notices(page, "n.tag")) == 2, "a push it could not read showed nothing")
+    assert ["notice", "New notice", "Open the vault to see it."] in _notices(page, "[n.tag, n.title, n.body]")
 
 
 def _listed_worker(page, cdp_found):
@@ -314,9 +309,15 @@ def _listed_worker(page, cdp_found):
     return reg["registrationId"]
 
 
+def _notices(page, each):
+    """``each`` (JavaScript, of a notice ``n``) of every notice the browser shows. Asked for in the turn the vault's
+    worker and pages take: a browser asked while it puts one up forgets that one (tests/test_push_one_at_a_time.py)."""
+    return page.evaluate("""async () => (await navigator.locks.request('dockvault.notices',
+        async () => (await navigator.serviceWorker.ready).getNotifications())).map((n) => %s)""" % each)
+
+
 def _shown(page):
-    return page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
-        .map((n) => [n.tag, n.body])""")
+    return _notices(page, "[n.tag, n.body]")
 
 
 def test_a_sign_out_the_person_asked_for_leaves_no_notice_shown_even_while_the_push_service_is_slow(tab, person):

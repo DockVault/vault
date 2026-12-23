@@ -39,6 +39,10 @@
     const ENDED_CALL_PREFIX = 'ended-call-';
     const CLOSE_READ_MS = 300;          // what is read in a moment is closed in one go
     const WORKER_ANSWERS_MS = 2000;
+    // The turn at the browser's notices, one for all pages and the worker (static/js/download-sw.js), and the longest
+    // wait for it.
+    const NOTICES_TURN = 'dockvault.notices';
+    const NOTICES_WAIT_MS = 1000;
 
     const P = {
         config: null,        // GET /push/config for this sign-in
@@ -139,12 +143,34 @@
         } catch (_) { /* storage refused: the server's checks still hold */ }
     }
 
+    // The notices ``reg`` shows (``filter``: of one tag) that ``which`` picks, closed. Never while the worker puts one
+    // up: the browser would lose that one (static/js/download-sw.js inTurn).
+    async function closeWhere(reg, which, filter) {
+        if (!reg || typeof reg.getNotifications !== 'function') return;
+        await inTurn(async () => {
+            const shown = await (filter ? reg.getNotifications(filter) : reg.getNotifications());
+            (shown || []).filter(which).forEach((n) => { try { n.close(); } catch (_) { /* gone already */ } });
+        });
+    }
+
+    async function inTurn(work) {
+        if (!navigator.locks) { await work(); return; }
+        const late = new AbortController();
+        const timer = setTimeout(() => late.abort(), NOTICES_WAIT_MS);
+        let begun = false;
+        try {
+            await navigator.locks.request(NOTICES_TURN, { signal: late.signal },
+                () => { begun = true; return work(); });
+        } catch (e) {
+            if (begun) throw e;
+            await work();                       // not given back in time: what has to go goes
+        } finally { clearTimeout(timer); }
+    }
+
     // The vault's notices this browser shows, closed: the next person at the computer sees none of the last one's.
     async function closeShown() {
         try {
-            const reg = await navigator.serviceWorker.getRegistration('/');
-            const shown = reg && typeof reg.getNotifications === 'function' ? await reg.getNotifications() : [];
-            (shown || []).forEach((n) => { try { n.close(); } catch (_) { /* gone already */ } });
+            await closeWhere(await navigator.serviceWorker.getRegistration('/'), () => true);
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
     }
 
@@ -186,13 +212,8 @@
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
     }
 
-    async function closeRing(reg, tag) {
-        const shown = await reg.getNotifications({ tag });
-        (shown || []).forEach((n) => {
-            if (n.tag === tag && n.data && n.data.ring === true) {
-                try { n.close(); } catch (_) { /* gone already */ }
-            }
-        });
+    function closeRing(reg, tag) {
+        return closeWhere(reg, (n) => n.tag === tag && n.data && n.data.ring === true, { tag });
     }
 
     // ------------------------------------------------------------------ read: its notice goes
@@ -224,12 +245,7 @@
 
     async function closeRead(read) {
         try {
-            const reg = await navigator.serviceWorker.getRegistration('/');
-            const shown = reg && typeof reg.getNotifications === 'function' ? await reg.getNotifications() : [];
-            (shown || []).forEach((n) => {
-                if (!isRead(n, read)) return;
-                try { n.close(); } catch (_) { /* gone already */ }
-            });
+            await closeWhere(await navigator.serviceWorker.getRegistration('/'), (n) => isRead(n, read));
         } catch (_) { /* nothing shown, or nothing that can be closed */ }
     }
 

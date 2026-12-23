@@ -213,6 +213,27 @@ function readNotice(data) {
     return shown;
 }
 
+// One at a time at the browser's notices: this worker, and every open page of the vault (static/js/push.js). Chromium
+// asked for its notices while it is putting one up strikes that one off its list, as it does not see it on the screen
+// yet. It then stands there and belongs to nobody: a click on it opens nothing, and neither what is read nor a sign-out
+// closes it. Waits NOTICES_WAIT_MS at most: a page that does not give the turn back holds up no notice.
+const NOTICES_TURN = 'dockvault.notices';
+const NOTICES_WAIT_MS = 1000;
+
+async function inTurn(work) {
+    const locks = self.navigator && self.navigator.locks;
+    if (!locks) return work();
+    const late = new AbortController();
+    const timer = setTimeout(() => late.abort(), NOTICES_WAIT_MS);
+    let begun = false;
+    try {
+        return await locks.request(NOTICES_TURN, { signal: late.signal }, () => { begun = true; return work(); });
+    } catch (e) {
+        if (begun) throw e;
+        return work();
+    } finally { clearTimeout(timer); }
+}
+
 // The notices of the messages read elsewhere, by their tags, closed: not one made after the reading (it tells of
 // something newer; the vault's own clock wrote both times).
 async function closeRead(data) {
@@ -230,7 +251,7 @@ self.addEventListener('push', event => {
     let data = null;
     try { data = event.data ? event.data.json() : null; } catch (_) { data = null; }
     if (data && data.v === 1 && data.kind === 'read') {
-        event.waitUntil(closeRead(data));
+        event.waitUntil(inTurn(() => closeRead(data)));
         return;
     }
     const notice = readNotice(data);
@@ -249,7 +270,7 @@ self.addEventListener('push', event => {
         requireInteraction: notice.ring,
         silent: notice.quiet,
     };
-    event.waitUntil(self.registration.showNotification(notice.title, options));
+    event.waitUntil(inTurn(() => self.registration.showNotification(notice.title, options)));
 });
 
 self.addEventListener('notificationclick', event => {

@@ -234,6 +234,14 @@ what was read elsewhere, which closes notices and shows nothing; it reads only t
 fields above, keeps a title to 80 characters and words to 120 without control or direction characters, accepts a
 tag and an address only of the shapes the server sends (an address of this origin), and otherwise shows "New notice".
 
+**One at a time at the notices** (from 0.41.0). Chromium keeps the notices it shows in a list of its own. Asked for
+them (`getNotifications`), it strikes off the list each one it does not see on the screen, and a notice it is just
+putting up is on the list a moment before it is on the screen. A notice struck off so stays on the screen and belongs to
+nobody: a click on it opens nothing, and the vault can close it neither once it is read nor at a sign-out. So the worker
+and every open page take turns, with a lock of the browser's (`dockvault.notices`): the worker for each notice it shows
+and for what was read elsewhere, a page for each closing. Whoever waits a second goes on without the turn, so a page
+that hangs holds up no notice.
+
 ## 4. What the push service learns
 
 That this server (its address) sent a notice to that browser, when, its urgency (high for an incoming call) and its

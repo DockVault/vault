@@ -20,7 +20,7 @@ from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import TAB_A, calls_on  # noqa: F401 -- calls are off until an administrator turns them on
-from test_ui_push import (FAKE_PUSH, _listed_worker, _turn_on, _until, notices_browser,  # noqa: F401
+from test_ui_push import (FAKE_PUSH, _listed_worker, _notices, _turn_on, _until, notices_browser,  # noqa: F401
                           person)  # noqa: F401 -- notices_browser and person are fixtures
 
 pytestmark = pytest.mark.ui
@@ -338,8 +338,7 @@ def _with_worker(page: Page, sign_in):
 
 
 def _shown(page: Page):
-    return sorted(page.evaluate("""async () => (await (await navigator.serviceWorker.ready).getNotifications())
-        .map((n) => n.tag)"""))
+    return sorted(_notices(page, "n.tag"))
 
 
 def _notice(cid, **more):
