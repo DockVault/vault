@@ -46,12 +46,15 @@ def test_account_password_change_via_modal(page: Page, admin):
         admin.delete_user(u["id"])
 
 
-def test_account_modal_hides_credentials_for_temp_credential(page: Page, admin):
+@pytest.mark.parametrize("scoped", [True, False])
+def test_account_modal_hides_credentials_for_temp_credential(page: Page, admin, scoped):
     scope = {"v": 1, "pages": ["dashboard", "vaults"], "caps": [],
              "vault_caps_default": ["vault.see_info"], "temp": {}}
     body = admin.post("/auth/temp-credentials", json={
-        "validity_minutes": 60, "scope": scope, "vault_access_mode": "all", "selected_vaults": []}).json()
+        "validity_minutes": 60, "scope": scope if scoped else None, "vault_access_mode": "all",
+        "selected_vaults": []}).json()
     _login(page, body["temp_username"], body["credential"])
+    page.wait_for_function("() => sessionAccess && sessionAccess.is_temp_session")
     open_account(page)
     expect(page.locator("#us-temp-note")).to_be_visible()
     expect(page.locator("#us-password-form")).to_be_hidden()

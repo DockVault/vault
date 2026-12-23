@@ -765,7 +765,7 @@
         const asked = AccountSaves.now();
         const wanted = to === 'sftp' && to !== chosen;
         leaving = false;
-        temporary = isScopedTemp || !!(sessionAccess && sessionAccess.is_scoped_temp);
+        temporary = isScopedTemp || !!(sessionAccess && sessionAccess.is_temp_session);
         clear();
         layOut();
         drawLines();
