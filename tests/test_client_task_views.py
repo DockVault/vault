@@ -117,6 +117,21 @@ def test_a_task_that_asks_holds_the_view_until_the_answer_and_runs_only_after_a_
     assert seen["afterSignOut"] == "asking"
 
 
+def test_a_task_put_off_keeps_its_button_while_another_starts(tmp_path):
+    """It was shown as about to run for a moment, without "Do it now", and the keyboard on that button was lost."""
+    seen = _run(tmp_path, """
+    await runner.at('sign-in', env);
+    await runner.answer('u1', 'later');
+    await runner.answer('u2', 'later');
+    const first = [];
+    runner.subscribe(() => first.push(shown(ClientTaskViews, runner).rows[0].actions.join()));
+    await runner.answer('u2', 'now');
+    seen.first = Array.from(new Set(first));
+    seen.now = shown(ClientTaskViews, runner).tasks.map((t) => t.status);
+""", [_t(id=u, trigger="consent", mode="background", consented_at=None) for u in ("u1", "u2")], run=DONE)
+    assert seen["first"] == ["now"] and seen["now"] == ["later", "done"]
+
+
 def test_a_task_the_person_already_said_yes_to_runs_without_asking(tmp_path):
     seen = _run(tmp_path, """
     await runner.at('sign-in', env);

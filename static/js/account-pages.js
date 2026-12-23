@@ -671,7 +671,7 @@
         if (page.busy || drawing !== page.drawing) return window.Follow.LATER;      // something was done meanwhile
         if (JSON.stringify(answers) === page.drawn) return undefined;
         const view = { boxes: [page.holder], row: '.contact-row', id: (el) => el.dataset.id };
-        window.Follow.redraw(view, (id, was, now) => was.isEqualNode(now), () => drawLists(page, answers));
+        window.Follow.redraw(view, window.Follow.equal, () => drawLists(page, answers));
         return undefined;
     }
 

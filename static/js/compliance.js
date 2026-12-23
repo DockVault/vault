@@ -850,7 +850,7 @@
             listed && shown !== null ? tab.read(read).then((data) => {
                 if (seq !== CP.seq || JSON.stringify(data) === shown) return;
                 const view = { boxes: [body], row: tab.row, id: (el) => el.dataset.caseId || el.dataset.grantId };
-                window.Follow.redraw(view, () => false, () => drawList(tab, body, data));
+                window.Follow.redraw(view, window.Follow.equal, () => drawList(tab, body, data));
             }) : null,
         ]);
         // Its first read is under way, and may have begun before the notice: asked again a little later. (A list opened

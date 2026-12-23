@@ -50,6 +50,12 @@ class Element extends Node {
     get type() { return this.attrs.type || ''; } set type(v) { this.attrs.type = v; }
     get value() { return this._value || ''; } set value(v) { this._value = String(v); }
     get placeholder() { return this.attrs.placeholder || ''; } set placeholder(v) { this.attrs.placeholder = v; }
+    // As in a browser: what a person can reach by itself counts from 0, anything else is -1 until it is given a place.
+    get tabIndex() {
+        if ('tabindex' in this.attrs) return Number(this.attrs.tabindex);
+        return /^(a|button|input|select|summary|textarea)$/.test(this.localName) ? 0 : -1;
+    }
+    set tabIndex(v) { this.attrs.tabindex = String(v); }
     get autocomplete() { return this.attrs.autocomplete || ''; } set autocomplete(v) { this.attrs.autocomplete = v; }
     get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
     get childElementCount() { return this.children.length; }
@@ -91,8 +97,17 @@ class Element extends Node {
     scrollIntoView() {}
     matches(sel) { return sel.split(',').some((part) => matchCompound(this, part.trim())); }
     closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }
+    get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
     get isConnected() { return this.ownerDocument.documentElement.contains(this); }
     isEqualNode(other) { return same(this, other); }
+    cloneNode(deep) {
+        const copy = new Element(this.ownerDocument, this.localName);
+        Object.assign(copy.attrs, this.attrs);
+        (deep ? this.childNodes : []).forEach((c) => {
+            copy.appendChild(c.nodeType === 1 ? c.cloneNode(true) : this.ownerDocument.createTextNode(c.textContent));
+        });
+        return copy;
+    }
     contains(other) { let n = other; while (n) { if (n === this) return true; n = n.parentNode; } return false; }
     querySelectorAll(sel) { return select(this, sel); }
     querySelector(sel) { return select(this, sel)[0] || null; }

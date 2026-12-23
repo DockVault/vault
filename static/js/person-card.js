@@ -458,6 +458,25 @@
         });
     }
 
+    // A copy of ``root`` without what is put on its names (above, and while a card is open), to tell whether two rows
+    // are the same: one that stands on the page has it, one just drawn has not.
+    function bare(root) {
+        const copy = root.cloneNode(true);
+        const within = (node, selector) => (node.matches(selector) ? [node] : [])
+            .concat(Array.from(node.querySelectorAll(selector)));
+        const names = within(root, NAME);
+        within(copy, NAME).forEach((name, i) => {
+            if (shown && shown.anchor === names[i] && shown.title) name.setAttribute('title', shown.title);
+            ['data-card-ready', 'tabindex', 'role', 'aria-haspopup', 'aria-expanded'].forEach((mark) => {
+                name.removeAttribute(mark);
+            });
+        });
+        within(copy, '[aria-keyshortcuts="Alt+Enter"]').forEach((control) => {
+            control.removeAttribute('aria-keyshortcuts');
+        });
+        return copy;
+    }
+
     const nameAt = (target) => (target && target.closest ? target.closest(NAME + '[data-card-ready]') : null);
     const inCard = (target) => !!(shown && target && shown.node.contains(target));
 
@@ -648,7 +667,7 @@
     }
     window.addEventListener('dockvault:signed-in', reset);
 
-    window.PersonCard = { open, close, ready, forget, reset, isOpen: () => !!shown };
+    window.PersonCard = { open, close, ready, bare, forget, reset, isOpen: () => !!shown };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => ready(document));
     else ready(document);
 })();

@@ -417,6 +417,48 @@ def test_message_menus_keyboard_search_and_a_link_to_the_conversation(page: Page
     assert errors == []
 
 
+def test_a_message_that_comes_does_not_turn_reply_into_delete(page: Page, pair, admin, errors):
+    """The keyboard is on a message's button when another message comes and the messages are drawn again. In a group the
+    writer's name opens a card, so it counted as a control before and not after: Reply became Delete."""
+    ada, bob = pair
+    cy = admin.create_user(username=unique("cy"))
+    try:
+        ada_c, bob_c = _client(ada), _client(bob)
+        made = bob_c.post("/chat/conversations", json={"people": [ada["id"], cy["id"]], "title": "Three"})
+        assert made.status_code in (200, 201), made.text
+        cid = made.json()["conversation"]["id"]
+
+        def says(client, text):
+            assert client.post(f"/chat/conversations/{cid}/messages", json={"text": text}).status_code in (200, 201)
+
+        says(bob_c, "the first one")
+        says(ada_c, "my own")
+        _login(page, ada["_username"], ada["_password"])
+        _open_chats(page)
+        page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
+        row = page.locator(".chat-main .chat-row", has_text="the first one")
+        expect(row.locator(".chat-sender")).to_have_attribute("role", "button")
+        on = "() => { const a = document.activeElement; return [a.title, a.closest('.chat-row').textContent]; }"
+        for i, name in enumerate(("Reply", "Delete", "More actions")):
+            row.locator(f".chat-act[title='{name}']").focus()
+            says(bob_c, f"and number {i}")
+            expect(page.locator(".chat-main .chat-row", has_text=f"and number {i}")).to_be_visible(timeout=10000)
+            page.wait_for_timeout(200)
+            title, words = page.evaluate(on)
+            assert title == name and "the first one" in words, (title, words)
+
+        # A button that is gone leaves the keyboard on its message.
+        own = page.locator(".chat-main .chat-row.is-mine")
+        own.locator(".chat-act[title=Edit]").focus()
+        gone = ada_c.post(f"/chat/messages/{own.get_attribute('data-message-id')}/delete", json={"scope": "everyone"})
+        assert gone.status_code == 200, gone.text
+        expect(own).to_contain_text("You deleted this message", timeout=10000)
+        expect(own).to_be_focused()
+        assert errors == []
+    finally:
+        admin.delete_user(cy["id"])
+
+
 def test_who_is_online_and_hiding_it(page: Page, pair, errors):
     ada, bob = pair
     bob_c = _client(bob)

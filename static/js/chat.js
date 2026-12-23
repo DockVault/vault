@@ -1385,12 +1385,15 @@
             const c = conv(this.id);
             this.older.hidden = !t.hasOlder;
             const wasAtEnd = this.stuckToBottom;
-            // What had the focus in the list (a message's button), found again in the message's new node.
+            // What had the focus in the list (a message's button), found again in the message's new node. By what it
+            // is, never by its number: a message has more buttons once its file arrived, and fewer once it is too old
+            // to edit, and Reply must not turn into Delete under someone's Enter. A button that is gone leaves the
+            // focus on its message.
             const active = document.activeElement;
             let restore = null;
             if (active && this.list.contains(active)) {
                 for (const [k, n] of this.nodes) {
-                    if (n.contains(active)) { restore = { k, i: focusablesIn(n).indexOf(active) }; break; }
+                    if (n.contains(active)) { restore = { k, find: Follow.again(focusablesIn(n), active) }; break; }
                 }
             }
             const said = [];
@@ -1445,7 +1448,7 @@
             if (!this.findBar.hidden) this.runFind(false);
             if (restore) {
                 const n = fresh.get(restore.k);
-                const target = n && (focusablesIn(n)[restore.i] || focusablesIn(n)[0]);
+                const target = n && (restore.find(focusablesIn(n)) || n);
                 if (target) target.focus({ preventScroll: true });
             }
             if (said.length) this.announcer.textContent = said.join('. ');

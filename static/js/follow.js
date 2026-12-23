@@ -18,6 +18,8 @@
 //   Follow.all()                 notices may have been lost: the bell, and the page that shows
 //   Follow.bell(draw)            the bell's list is drawn (draw), and the dashboard's "What's waiting for you" with it
 //   Follow.redraw(view, same, draw)   draws a list again and puts back what stayed the same (see below)
+//   Follow.equal(id, was, now)   a `same` for a list whose rows say all there is to them: they look the same
+//   Follow.again(all, at)        remembers which of some controls has the keyboard, to find it among those drawn anew
 //   Follow.requests(kind, shown, mine)   the Users page drew its requests (what it drew them from, how many of them
 //                                wait for this administrator): the number on the menu's Users
 //   Follow.reset()               signed out: nothing read for the account that left stays
@@ -49,7 +51,36 @@
     const NARROWED = 'input[type="search"][id], select.table-facet[id]';
 
     const boxesOf = (view) => view.boxes.map((b) => (typeof b === 'string' ? byId(b) : b)).filter(Boolean);
-    const equal = (id, was, now) => was.isEqualNode(now);
+    // Without what the cards of the names put on a row (static/js/person-card.js): one that stands has it, and an open
+    // card marks its name.
+    const bare = (row) => (window.PersonCard ? window.PersonCard.bare(row) : row);
+    const equal = (id, was, now) => bare(was).isEqualNode(bare(now));
+
+    // What a control is: its id, the name a screen reader says, what is written and what is drawn on it, and its name
+    // and writing without their numbers, which count something and move ("Recipients (3)").
+    function marksOf(control) {
+        const words = [control.id, control.getAttribute('aria-label'), control.textContent, control.innerHTML]
+            .map((said) => (said || '').replace(/\s+/g, ' ').trim());
+        return words.concat(words.slice(1, 3).map((said) => said.replace(/\d+/g, '').trim()))
+            .map((said) => said && control.tagName + ' ' + said);
+    }
+
+    // Remembers which of `all`, the controls of a row, is `at`. What it returns finds that one among the controls of
+    // the row drawn again, or says null. Someone may be about to press Enter, so no other control may stand in its
+    // place: it is known by what it is, where no other one is the same, and by its number in the row only where the
+    // row has the very same controls.
+    function again(all, at) {
+        const nth = all.indexOf(at);
+        const was = all.map(marksOf);
+        return (all_now) => {
+            if (nth < 0) return null;
+            const now = all_now.map(marksOf);
+            const known = was[nth].findIndex((mark, i) => mark
+                && [was, now].every((rows) => rows.filter((marks) => marks[i] === mark).length === 1));
+            if (known >= 0) return all_now[now.findIndex((marks) => marks[known] === was[nth][known])];
+            return text(was) === text(now) ? all_now[nth] : null;
+        };
+    }
 
     // Whether something is being written in `box`: a field has the keyboard, or holds text nobody has sent yet.
     function writing(box) {
@@ -95,13 +126,16 @@
             return {
                 box, rows, at,
                 focus: at && { id: row ? view.id(row) : null, part: part && view.partId(part),
-                    nth: controls(view, part || box, row).indexOf(at) },
+                    find: again(controls(view, part || box, row), at) },
                 top: pane && pane.scrollTop > 0 && firstSeen(view, rows, pane),
                 narrowed: Array.from(box.querySelectorAll(NARROWED)).map((f) => [f.id, f.value]),
             };
         });
         draw();
         held.forEach((h) => {
+            // The names just drawn open their cards at once, as those that stood there: one of them may have the
+            // keyboard.
+            if (window.PersonCard) window.PersonCard.ready(h.box);
             const find = (id) => Array.from(h.box.querySelectorAll(view.row)).find((r) => view.id(r) === id);
             h.rows.forEach((was) => {
                 const now = was.isConnected ? null : find(view.id(was));
@@ -119,8 +153,10 @@
                 // A heading's own control, wherever its heading stands now: never the same one of another heading.
                 const around = h.focus.part === null ? h.box
                     : Array.from(h.box.querySelectorAll(view.part)).find((p) => view.partId(p) === h.focus.part);
-                const again = around && (h.focus.id === null || row) ? controls(view, around, row)[h.focus.nth] : null;
-                const to = h.at.isConnected ? h.at : (again || row);
+                const one = around && (h.focus.id === null || row) ? h.focus.find(controls(view, around, row)) : null;
+                const to = h.at.isConnected ? h.at : (one || row);
+                // A control that is gone leaves the keyboard on its row, where Enter does nothing with it.
+                if (to && to === row && !(row.tabIndex >= 0)) row.tabIndex = -1;
                 if (to) to.focus({ preventScroll: true });
             }
             const row = h.top && find(h.top.id);
@@ -361,5 +397,5 @@
         [drawn, waits].forEach((kept) => Object.keys(kept).forEach((k) => { delete kept[k]; }));
     }
 
-    window.Follow = { notice, signedIn, all, bell, redraw, requests, reset, LATER };
+    window.Follow = { notice, signedIn, all, bell, redraw, equal, again, requests, reset, LATER };
 })();

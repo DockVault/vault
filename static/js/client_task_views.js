@@ -232,14 +232,16 @@ const ClientTaskViews = (() => {
         act(target.dataset.action, target.dataset.task);
     }
 
-    // Rebuild a box's children, giving the focus back to the same action when it was in the box.
+    // Rebuild a box's children, giving the focus back to the same action of the same task when it was in the box: the
+    // panel lists several tasks, and each has its own "Do it now".
     function refill(box, children) {
         const focused = document.activeElement;
-        const again = focused && box.contains(focused) && focused.dataset ? focused.dataset.action : null;
+        const { action, task } = (focused && box.contains(focused) && focused.dataset) || {};
         while (box.firstChild) box.removeChild(box.firstChild);
         for (const child of children) box.appendChild(child);
-        if (again) {
-            const found = box.querySelector(`[data-action="${again}"]`);
+        if (action) {
+            const found = Array.from(box.querySelectorAll(`[data-action="${action}"]`))
+                .find((b) => b.dataset.task === task);
             if (found) found.focus();
         }
     }

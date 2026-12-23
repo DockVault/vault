@@ -462,6 +462,9 @@ const ClientTasks = (() => {
             const tasks = answer.data.tasks.filter((t) => t && typeof t.id === 'string');
             if (!tasks.length && !views.length) return;
             views = Array.from(tasks, viewOf);
+            // One put off until the next sign-in says so from the start: drawn as about to run for a moment, it would
+            // lose its "Do it now", and the keyboard with it.
+            for (const v of views) if (v.status === 'pending' && answers[v.id] === 'later') v.status = 'later';
             listedById = Object.create(null);
             for (const task of tasks) listedById[task.id] = task;
             notify();

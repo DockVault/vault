@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGE = r"""
 (async () => {
 const { document, print } = require('./tests/js/whole_page.js').load(
-    { scripts: ['people.js', 'tables.js', 'live.js', 'follow.js', 'account-pages.js', 'compliance.js'],
+    { scripts: ['people.js', 'person-card.js', 'tables.js', 'live.js', 'follow.js', 'account-pages.js',
+                'compliance.js'],
       missing: ['cmp-body'] });
 
 const { Element } = require('./tests/js/mini_dom.js');
@@ -267,6 +268,47 @@ out.drawn_again = buttons('b')[1] !== second;
 out.on = buttons('b').indexOf(document.activeElement);
 """)
     assert got == {"drawn_again": True, "on": 1}
+
+
+# What stands in a row before and after it was drawn again, which of them has the keyboard, and which has it then
+# (None: none of them). A control is written as what it says, or as (its name for a screen reader, what it says).
+AGAIN = {
+    "a name before them no longer counts": (["ada", "Accept", "Decline"], 1, ["Accept", "Decline"], 0),
+    "one more before it": (["Reply", "Delete"], 1, ["Reply", "Edit", "Delete"], 2),
+    "it is gone, and another stands in its place": (["Reply", "Edit", "Delete"], 1, ["Reply", "Delete"], None),
+    "the only one is another now": (["Withdraw"], 0, ["Remove"], None),
+    "as many as before, and all of them others": (["Turn on", "Edit"], 0, ["Turn off", "Edit"], None),
+    "its name holds a word that changed": ([("Accept ada", "Accept"), ("Decline ada", "Decline")], 0,
+                                           [("Accept adele", "Accept"), ("Decline adele", "Decline")], 0),
+    "its number moved": (["Recipients (2)", "Revoke"], 0, ["Recipients (13)", "Revoke"], 0),
+    "two that differ by a number are two": (["Key 1", "Key 2"], 1, ["Key 2", "Key 3"], 0),
+    "two that differ by a number, one of them gone": (["Key 1", "Key 2"], 0, ["Key 2", "Key 3"], None),
+    "two of one name among the very same": (["Open", "Remove", "Remove"], 2, ["Open", "Remove", "Remove"], 2),
+    "two of one name and one more": (["Remove", "Remove"], 1, ["Remove", "Remove", "Remove"], None),
+    "one that says nothing": (["", "Open"], 0, ["", "Open"], 0),
+    "one that says nothing in another row": (["", "Open"], 0, ["", "Close"], None),
+}
+
+
+@pytest.mark.parametrize("case", list(AGAIN))
+def test_the_control_that_has_the_keyboard_is_known_by_what_it_is(case):
+    before, at, after, to = AGAIN[case]
+    got = _page("const before = %s, after = %s, at = %d;" % (json.dumps(before), json.dumps(after), at) + r"""
+const row = (all) => all.map((one) => {
+    const [name, words] = Array.isArray(one) ? one : [null, one];
+    const made = el('button');
+    made.textContent = words;
+    if (name) made.setAttribute('aria-label', name);
+    return made;
+});
+const was = row(before);
+const find = Follow.again(was, was[at]);
+const drawn = row(after);
+const to = find(drawn);
+out.to = to === null ? null : drawn.indexOf(to);
+out.elsewhere = Follow.again(was, document.body)(was);
+""")
+    assert got == {"to": to, "elsewhere": None}, case
 
 
 def test_the_recipients_of_a_card_stay_shown_and_are_read_again():
@@ -709,12 +751,12 @@ out.case_open = since();
     ("holds", "/compliance/holds",
      {"cases": [{"id": "9", "number": "C-9", "status": "active", "kept": {"files": 1, "bytes": 2}}]}),
     ("me", "/compliance/me",
-     {"grant": {"id": "9", "username": "ada", "status": "active", "live": True, "note": "two"}}),
+     {"grant": {"id": "9", "username": "ada", "status": "active", "live": True, "proposed_by": "bea"}}),
 ])
 def test_every_tab_of_the_compliance_page_follows(tab, before, after):
     got = _page(CASES + r"""
 signIn('admin');
-answers['/compliance/me'] = { grant: { id: '9', username: 'ada', status: 'active', live: true, note: 'one' } };
+answers['/compliance/me'] = { grant: { id: '9', username: 'ada', status: 'active', live: true, proposed_by: 'dee' } };
 open('compliance');
 await initCompliance(); await pass(0);
 rows('cmp-root', '.tab-btn').find((b) => b.dataset.cmpTab === TAB).click(); await pass(0);
@@ -765,6 +807,102 @@ out.closed_again = since();
 """)
     assert got == {"closed": [BELL], "asked": ["/contacts", "/contacts/requests", BELL], "names": ["1", "2", "7"],
                    "kept": True, "typed": ["half a na", True], "no_answer": ["1", "2", "7"], "closed_again": [BELL]}
+
+
+def test_a_contact_request_that_comes_does_not_move_the_keyboard_to_another_button():
+    """It moved from Accept to Decline, and Enter declined without a question: the name in a row that stands opens a
+    card, so it counted as a control, and in the row just drawn it did not yet."""
+    got = _page(CONTACTS + r"""
+answers['/contacts/requests'] = { incoming: [asks('7', 'dee'), asks('8', 'eve')], outgoing: [] };
+await AccountPages.openContacts(); await pass(0);
+const list = document.querySelector('.contact-lists');
+const row = (id) => list.querySelectorAll('.contact-row').find((r) => r.dataset.id === id);
+const dressed = () => PersonCard.ready(document);          // in a browser it follows every change of the page
+const on = () => { const at = document.activeElement; return [at.closest('.contact-row').dataset.id, at.textContent]; };
+const comes = async (...incoming) => {
+    answers['/contacts/requests'] = { incoming, outgoing: [] };
+    frame('#contacts'); await pass(9000); dressed();
+};
+dressed();
+const [accept, decline] = row('8').querySelectorAll('button');
+accept.focus();
+await comes(asks('9', 'fay'), asks('7', 'dee'), asks('8', 'eve'));
+out.accept = [on(), document.activeElement === accept];
+decline.focus();
+await comes(asks('9', 'fay'), asks('8', 'eve'));
+out.decline = [on(), document.activeElement === decline];
+row('8').querySelector('.contact-name').focus();
+await comes(asks('8', 'eve'));
+out.name = on();
+accept.focus();
+await comes(asks('8', 'evelyn'));                          // the row itself changed
+out.renamed = [on(), document.activeElement === accept];
+document.activeElement.closest('.contact-row').querySelector('.contact-name').focus();
+await comes(asks('8', 'evelyn'), asks('7', 'dee'));
+out.its_name = on();
+await comes({ ...asks('8', 'evelyn'), created_at: '2026-12-02T10:00:00' }, asks('7', 'dee'));   // drawn anew
+out.its_new_name = on();
+await comes(asks('7', 'dee'));                             // the request was taken back
+out.gone = document.activeElement === document.body;
+""")
+    assert got == {"accept": [["8", "Accept"], True], "decline": [["8", "Decline"], True], "name": ["8", "eve"],
+                   "renamed": [["8", "Accept"], False], "its_name": ["8", "evelyn"], "its_new_name": ["8", "evelyn"],
+                   "gone": True}
+
+
+def test_a_name_whose_card_is_open_keeps_its_row():
+    got = _page(r"""
+const name = People.card(el('span'), { id: 'u7', username: 'dee' });
+name.title = 'dee, since yesterday';
+const row = el('div');
+row.appendChild(name);
+const drawn = row.cloneNode(true);
+PersonCard.ready(row);
+const alike = () => Follow.equal('', row, drawn);
+out.marked = row.isEqualNode(drawn);
+out.alike = alike();
+PersonCard.open({ id: 'u7', username: 'dee' }, { anchor: name, plain: true });
+out.open = [name.getAttribute('aria-expanded'), name.hasAttribute('title')];
+out.alike_while_open = alike();
+drawn.firstElementChild.title = 'dee, since today';
+out.another = alike();
+// A name inside a button: the button opens the card with a key of its own, and says so.
+const button = el('button');
+button.appendChild(People.card(el('span'), { id: 'u8', username: 'eve' }));
+const fresh = button.cloneNode(true);
+PersonCard.ready(button);
+out.button = [button.getAttribute('aria-keyshortcuts'), Follow.equal('', button, fresh)];
+""")
+    assert got == {"marked": False, "alike": True, "open": ["true", False], "alike_while_open": True,
+                   "another": False, "button": ["Alt+Enter", True]}
+
+
+def test_a_hold_another_administrator_confirmed_does_not_put_the_keyboard_on_its_next_button():
+    """Confirm and Still needed act at once. A button that is gone leaves the keyboard on its row, and Enter there
+    does nothing."""
+    got = _page(r"""
+const can = (...names) => Object.fromEntries(names.map((n) => [n, { may: true }]));
+const hold = (id, status, ...may) => ({ id, number: 'C-' + id, status, started_by: 'ada', kept: { files: 1, bytes: 1 },
+    holds: [{ standing: true }], you_may: can(...may) });
+signIn('admin');
+answers['/compliance/holds'].cases = [hold('1', 'active', 'confirm', 'release'), hold('2', 'active', 'confirm')];
+open('compliance');
+await initCompliance(); await pass(0);
+rows('cmp-root', '.tab-btn').find((b) => b.dataset.cmpTab === 'holds').click(); await pass(0);
+const row = (id) => rows('cmp-root', '.cmp-hold').find((r) => r.dataset.caseId === id);
+const second = row('2');
+row('1').querySelector('.cmp-hold-confirm').focus();
+answers['/compliance/holds'].cases = [hold('1', 'active', 'review', 'release'), hold('2', 'active', 'confirm')];
+frame('#compliance'); await pass(9000);
+out.gone = document.activeElement === row('1');
+out.tab = row('1').getAttribute('tabindex');
+out.same = row('2') === second;
+row('1').querySelector('.cmp-hold-release').focus();
+answers['/compliance/holds'].cases = [hold('1', 'active', 'release'), hold('2', 'active', 'confirm')];
+frame('#compliance'); await pass(9000);
+out.stays = document.activeElement.textContent;
+""")
+    assert got == {"gone": True, "tab": "-1", "same": True, "stays": "Release"}
 
 
 def test_a_connection_that_was_lost_reads_the_page_that_shows_and_the_bell():

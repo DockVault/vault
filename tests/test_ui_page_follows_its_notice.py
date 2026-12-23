@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_change_helpers import make_independent
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, personal, unique
 
 pytestmark = pytest.mark.ui
 
@@ -204,6 +204,66 @@ def test_new_access_to_a_vault_brings_a_notice_that_opens_it(open_page, admin, a
         expect(page.locator("#vault-view-section")).to_contain_text(vault["name"])
     finally:
         admin.delete_vault(vault["id"])
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+def test_another_contact_request_leaves_the_keyboard_on_accept(open_page, admin, skin):
+    """The keyboard is on Accept of one request when another person's comes. The list is drawn again, and Enter still
+    accepts: it had moved to Decline of the same row, which asks no question."""
+    page, me = open_page()
+    page.evaluate("(skin) => localStorage.setItem('ui', skin)", skin)
+    page.reload()
+    page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
+    mine = ApiClient(BASE_URL)
+    mine.login(me["_username"], me["_password"])
+    people = [admin.create_user(username=unique(name)) for name in ("early", "later")]
+    try:
+        clients = [ApiClient(BASE_URL) for _ in people]
+        for client, person in zip(clients, people):
+            client.login(person["_username"], person["_password"])
+            if personal():                      # there the people of a test are made contacts of each other
+                assert client.delete(f"/contacts/{me['id']}").status_code in (200, 204)
+
+        def asks(client):
+            answer = client.post("/contacts/requests", json={"username": me["_username"]})
+            assert answer.status_code == 202, answer.text
+
+        early, later = (person["_username"] for person in people)
+        asks(clients[0])
+        page.evaluate("() => { AccountPages.openContacts(); }")
+        dialog = page.get_by_role("dialog", name="Contacts")
+        accept = dialog.get_by_role("button", name=f"Accept {early} as a contact")
+        accept.focus()
+        expect(accept).to_be_focused()
+        # The name before it is a control of the row too: it opens the person's card.
+        expect(dialog.locator(".contact-name", has_text=early)).to_have_attribute("tabindex", "0")
+        asks(clients[1])
+        expect(dialog.get_by_role("button", name=f"Accept {later} as a contact")).to_be_visible(timeout=15000)
+        page.wait_for_timeout(300)
+        on = page.evaluate("() => document.activeElement.getAttribute('aria-label')")
+        assert on == f"Accept {early} as a contact"
+        page.keyboard.press("Enter")
+        expect(dialog.get_by_role("status")).to_have_text(f"{early} is now your contact.", timeout=10000)
+        assert early in [c["username"] for c in mine.get("/contacts").json()["contacts"]]
+        assert [r["from"]["username"] for r in mine.get("/contacts/requests").json()["incoming"]] == [later]
+
+        # On the other button of the row it stays there too, and does not fall to the page.
+        decline = dialog.get_by_role("button", name=f"Decline the request from {later}")
+        decline.focus()
+        third = admin.create_user(username=unique("third"))
+        people.append(third)
+        client = ApiClient(BASE_URL)
+        client.login(third["_username"], third["_password"])
+        if personal():
+            assert client.delete(f"/contacts/{me['id']}").status_code in (200, 204)
+        asks(client)
+        expect(dialog.get_by_role("button", name=f"Accept {third['_username']} as a contact")).to_be_visible(
+            timeout=15000)
+        page.wait_for_timeout(300)
+        expect(decline).to_be_focused()
+    finally:
+        for person in people:
+            admin.delete_user(person["id"])
 
 
 def test_thirty_notices_do_not_ask_thirty_times(open_page, shares):

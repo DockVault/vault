@@ -356,6 +356,29 @@ def test_a_task_that_asks_shows_do_it_now_and_later(opened, skin):
 
 
 @pytest.mark.parametrize("skin", SKINS)
+def test_the_keyboard_stays_on_its_own_tasks_button_when_the_panel_is_drawn_again(opened, skin):
+    """Three tasks, each with a "Do it now". One starts while the keyboard is on the second's: it had moved to the first
+    one's, and Enter would have started that."""
+    asks = {"trigger": "consent", "mode": "background"}
+    stand = Stand(mine={"status": 200, "data": {"tasks": [_unit(id=f"u{n}", **asks) for n in (1, 2, 3)]}})
+    page = opened(skin, stand)
+    _settled(page, stand)
+    for n in (1, 2, 3):
+        page.locator(f"{VIEW} [data-action='later'][data-task='u{n}']").click()
+    expect(page.locator(VIEW)).to_have_count(0)
+    page.locator(INDICATOR).click()
+    panel = page.locator(PANEL)
+    expect(panel.locator("[data-action='now']")).to_have_count(3)
+    second = panel.locator("[data-action='now'][data-task='u2']")
+    second.focus()
+    panel.locator("[data-action='now'][data-task='u3']").evaluate("(b) => b.click()")
+    expect(panel.locator("[data-task='u3'] .ct-row-status")).to_have_text("Done.", timeout=10000)
+    expect(panel.locator("[data-action='now']")).to_have_count(2)
+    expect(second).to_be_focused()
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("skin", SKINS)
 def test_a_task_waiting_for_an_unlock_says_so_and_the_person_who_cannot_unlock_is_not_held(opened, skin):
     stand = Stand(mine={"status": 200, "data": {"tasks": [_unit(needs=["unlocked-key"], access_before_done="wait")]}})
     page = opened(skin, stand)
