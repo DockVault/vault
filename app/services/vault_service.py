@@ -26,7 +26,7 @@ from app.core.security import (
     calculate_file_checksum, verify_file_integrity,
     hash_password, sanitize_filename
 )
-from app.core.authorization import PermissionService, PermissionDeniedError
+from app.core.authorization import VAULT_NOT_FOUND, PermissionService, PermissionDeniedError
 from app.core.config import settings
 from app.core.database import redis_client
 from app.services.encrypted_file_storage import EncryptedFileStorage
@@ -964,7 +964,7 @@ class VaultService:
         vault = self.db.query(Vault).filter(Vault.id == vault_id).first()
 
         if not vault:
-            raise VaultNotFoundError(f"Vault not found: {vault_id}")
+            raise VaultNotFoundError(VAULT_NOT_FOUND)
 
         # Check permissions
         self.permission_service.require_vault_permission(
@@ -1128,7 +1128,7 @@ class VaultService:
         vault = self.db.query(Vault).filter(Vault.id == vault_id).first()
         
         if not vault:
-            raise VaultNotFoundError(f"Vault not found: {vault_id}")
+            raise VaultNotFoundError(VAULT_NOT_FOUND)
         
         # Only owner can update vault
         if vault.owner_id != user.id:
@@ -1268,7 +1268,7 @@ class VaultService:
         vault = self.db.query(Vault).filter(Vault.id == vault_id).first()
         
         if not vault:
-            raise VaultNotFoundError(f"Vault not found: {vault_id}")
+            raise VaultNotFoundError(VAULT_NOT_FOUND)
         
         # Owner-or-admin deletion — a read-only / shared member must not delete. NOTE:
         # the delete route runs get_vault() first, which gates READ with no
@@ -1523,7 +1523,7 @@ class VaultService:
         folder = self.db.query(Folder).filter(Folder.id == folder_id).first()
         
         if not folder:
-            raise FolderNotFoundError(f"Folder not found: {folder_id}")
+            raise FolderNotFoundError("Folder not found")
         
         # Check vault access
         self.permission_service.require_vault_permission(
@@ -2396,7 +2396,7 @@ class VaultService:
         # An expired file is gone for every reader, whatever the sweep has got round to (web
         # download and preview, SFTP open, and copy/move, which read through here).
         if not file or file_expiry.is_expired(file):
-            raise FileNotFoundError(f"File not found: {file_id}")
+            raise FileNotFoundError("File not found")
 
         # Check vault access
         self.permission_service.require_vault_permission(
@@ -2487,7 +2487,7 @@ class VaultService:
 
         storage_path = self.storage_path / file.storage_path
         if not storage_path.exists():
-            raise FileNotFoundError(f"File data not found on disk: {file_id}")
+            raise FileNotFoundError("The stored content of this file is missing.")
 
         if vault is not None and getattr(vault, 'type', 'standard') == 'zero_knowledge':
             # The blob is the client's ciphertext, stored verbatim, and the server holds no key for
@@ -2551,7 +2551,7 @@ class VaultService:
         storage_path = self.storage_path / file.storage_path
 
         if not storage_path.exists():
-            raise FileNotFoundError(f"File data not found on disk: {file_id}")
+            raise FileNotFoundError("The stored content of this file is missing.")
 
         is_zk = bool(vault) and getattr(vault, 'type', 'standard') == 'zero_knowledge'
         # A ZK file's real MIME is client-encrypted (enc_mime); the server must never serve a
@@ -2697,7 +2697,7 @@ class VaultService:
         file = self.db.query(File).filter(File.id == file_id).first()
         
         if not file:
-            raise FileNotFoundError(f"File not found: {file_id}")
+            raise FileNotFoundError("File not found")
         
         # Check vault access
         self.permission_service.require_vault_permission(
@@ -2715,7 +2715,7 @@ class VaultService:
         locked = (self.db.query(File.size_bytes, File.storage_path)
                   .filter(File.id == file_id).with_for_update().first())
         if locked is None:
-            raise FileNotFoundError(f"File not found: {file_id}")
+            raise FileNotFoundError("File not found")
 
         # Update stats, delete the row, and COMMIT before touching the blob. An irreversible
         # secure_delete sequenced BEFORE the commit would, on a commit failure, leave a live row
@@ -2756,7 +2756,7 @@ class VaultService:
         self._refuse_a_fixed_folder(folder_id)
         tree = self._folder_tree_ids(vault_id, folder_id, lock=False)
         if not tree:
-            raise FolderNotFoundError(f"Folder not found: {folder_id}")
+            raise FolderNotFoundError("Folder not found")
         file_ids = [fid for (fid,) in self.db.query(File.id)
                     .filter(File.folder_id.in_(tree)).order_by(File.id).all()]
         deleted = 0
@@ -3334,7 +3334,7 @@ class VaultService:
         vaults only (server cannot re-encrypt a ZK blob). Returns the new File."""
         src_file = self.db.query(File).filter(File.id == file_id).first()
         if not src_file or file_expiry.is_expired(src_file):
-            raise FileNotFoundError(f"File not found: {file_id}")
+            raise FileNotFoundError("File not found")
         src_vault = self.db.query(Vault).filter(Vault.id == src_file.vault_id).first()
         dest_vault = self.db.query(Vault).filter(Vault.id == dest_vault_id).first()
         if not dest_vault:
@@ -3356,7 +3356,7 @@ class VaultService:
         src_file = self.db.query(File).filter(File.id == file_id).first()
         # An expired file is gone: moving it -- even a reparent, which reads no bytes -- is refused.
         if not src_file or file_expiry.is_expired(src_file):
-            raise FileNotFoundError(f"File not found: {file_id}")
+            raise FileNotFoundError("File not found")
         dest_vault = self.db.query(Vault).filter(Vault.id == dest_vault_id).first()
         if not dest_vault:
             raise VaultNotFoundError("Destination vault not found")
@@ -3405,7 +3405,7 @@ class VaultService:
         """Move a folder within its vault (a reparent). Cross-vault folder moves are not supported."""
         folder = self.db.query(Folder).filter(Folder.id == folder_id).first()
         if not folder:
-            raise FolderNotFoundError(f"Folder not found: {folder_id}")
+            raise FolderNotFoundError("Folder not found")
         if str(dest_vault_id) != str(folder.vault_id):
             raise FileServiceError(
                 "Moving a folder to a different vault is not supported yet; move its files instead.")
@@ -3431,7 +3431,7 @@ class VaultService:
         only; cross-vault folder copies are not supported (copy the files instead)."""
         folder = self.db.query(Folder).filter(Folder.id == folder_id).first()
         if not folder:
-            raise FolderNotFoundError(f"Folder not found: {folder_id}")
+            raise FolderNotFoundError("Folder not found")
         if str(dest_vault_id) != str(folder.vault_id):
             raise FileServiceError(
                 "Copying a folder to a different vault is not supported yet; copy its files instead.")

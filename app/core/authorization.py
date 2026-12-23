@@ -32,6 +32,16 @@ class ResourceNotFoundError(AuthorizationError):
     pass
 
 
+# What a person reads when a vault is not theirs, or no longer there: on the page as it stands, in the row of an
+# upload under way, say. So no id in it: the vault's is in the request's address and in the audit log's record.
+VAULT_NOT_FOUND = "Vault not found. It may have been deleted."
+NO_VAULT_ACCESS = {
+    VaultPermissionEnum.READ: "You do not have access to this vault.",
+    VaultPermissionEnum.WRITE: "You do not have write access to this vault.",
+    VaultPermissionEnum.DELETE: "You do not have permission to delete in this vault.",
+}
+
+
 # Default role permissions mapping
 DEFAULT_ROLE_PERMISSIONS = {
     RoleEnum.ADMIN: {
@@ -788,7 +798,7 @@ class PermissionService:
         """
         vault = self.db.query(Vault).filter(Vault.id == vault_id).first()
         if not vault:
-            raise ResourceNotFoundError(f"Vault not found: {vault_id}")
+            raise ResourceNotFoundError(VAULT_NOT_FOUND)
 
         if not self.can_access_vault(user, vault_id, required_permission, allow_share=allow_share):
             # Audit the cross-tenant / membership read (or write) denial. This is the single
@@ -807,9 +817,7 @@ class PermissionService:
                 )
             except Exception:  # noqa: BLE001 — a lost audit row must never mask the 403
                 pass
-            raise PermissionDeniedError(
-                f"User lacks {required_permission.value} permission for vault {vault_id}"
-            )
+            raise PermissionDeniedError(NO_VAULT_ACCESS[required_permission])
     
     def can_modify_user(self, actor: User, target_user_id: uuid.UUID) -> bool:
         """

@@ -1,10 +1,13 @@
-"""An upload into a vault that is deleted meanwhile, answered in words, offline on a real
-database (SQLite).
+"""An upload into a vault that is deleted meanwhile, and a vault that is not one's own, answered in words, offline on
+a real database (SQLite).
 
 A vault's deletion takes its directory, and the file being written in it, while nothing holds the vault. The upload's
 last step then failed on a missing file or a missing row, and the sender was told of an internal error. Each step now
 asks whether the vault went (app/services/vault_service.py, said_when_its_vault_went).
 tests/test_upload_into_a_vault_being_deleted_live.py deletes a vault under a running upload.
+
+The refusals of a vault carried its id ("User lacks write permission for vault 3f2b..."), and the page shows them as
+they are: beside an upload whose vault was deleted, say. They are sentences now.
 """
 import ast
 import re
@@ -107,3 +110,31 @@ def test_the_plain_upload_asks_before_it_answers_with_an_internal_error():
     first = min(last, key=lambda h: len(ast.unparse(h))).body[0]
     assert ast.unparse(first.test) == "vault_is_gone(db, vault_id)"
     assert "HTTP_409_CONFLICT" in ast.unparse(first) and "_DESTINATION_GONE['vault']" in ast.unparse(first)
+
+
+# ------------------------------------------------------------------------------------------ words for people
+
+@pytest.mark.parametrize("wanted", list(m.VaultPermissionEnum))
+def test_a_vault_that_is_not_yours_is_refused_in_a_sentence_without_its_id(place, wanted):
+    """Mutation: the id back in the sentence: caught."""
+    w = place
+    with w.factory() as db:
+        with pytest.raises(PermissionDeniedError) as refused:
+            PermissionService(db).require_vault_permission(db.get(m.User, w.bob), w.vault, wanted)
+    said = str(refused.value)
+    assert said.startswith("You do not have") and said.endswith(" this vault.") and not ANY_ID.search(said)
+
+
+def test_a_vault_or_folder_that_is_not_there_is_said_without_an_id(place):
+    """Mutation: an id back in one of them: caught."""
+    w, gone = place, uuid.uuid4()
+    with w.factory() as db:
+        ada, may = db.get(m.User, w.ada), PermissionService(db)
+        service = vs.VaultService(db, may)
+        asked = [lambda: may.require_vault_permission(ada, gone, m.VaultPermissionEnum.READ),
+                 lambda: service.get_vault(gone, ada), lambda: service.delete_vault(gone, ada),
+                 lambda: service.update_vault(gone, ada, name="x"), lambda: service.get_folder(gone, ada)]
+        for ask in asked:
+            with pytest.raises((ResourceNotFoundError, vs.VaultNotFoundError, vs.FolderNotFoundError)) as refused:
+                ask()
+            assert "not found" in str(refused.value) and not ANY_ID.search(str(refused.value)), str(refused.value)
