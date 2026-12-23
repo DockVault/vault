@@ -806,7 +806,13 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         };
         const out = { answer: null, refused: {}, changed: {} };
         secrets = [];
+        lib._v3Open = async (...args) => {
+            const opened = await Library.prototype._v3Open.apply(lib, args);
+            secrets.push(opened);           // the challenge itself: whoever has it answers for this key
+            return opened;
+        };
         const text = await lib.answerPossession(good);
+        delete lib._v3Open;
         out.answer = toHex(Uint8Array.from(atob(text), c => c.charCodeAt(0)));
         out.secrets_seen = secrets.length > 0;
         out.secrets_left = secrets.filter(bytes => bytes.some(byte => byte !== 0)).length;
