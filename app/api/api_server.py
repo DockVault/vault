@@ -14259,16 +14259,21 @@ def _account_in_its_turn(db, user, request, *, password=None, proved=None):
             raise HTTPException(status_code=409, detail=PASSWORD_CHANGED_MEANWHILE)
         return now
     try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        on_the_loop = False
-    else:
-        on_the_loop = True
-    try:
-        return sign_in.with_a_short_wait(db, read) if on_the_loop else read()
+        return _with_the_wait_of_the_loop(db, read)
     except HTTPException:
         db.rollback()
         raise
+
+
+def _with_the_wait_of_the_loop(db, take):
+    """Run ``take``, which waits for a lock: with the short wait (app/services/sign_in.py with_a_short_wait) where this
+    runs on the server's one loop, which every other request waits for, and with the connection's own in a worker
+    thread."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return take()
+    return sign_in.with_a_short_wait(db, take)
 
 
 def _current_session_hash(request) -> Optional[str]:
@@ -33295,6 +33300,12 @@ def _end_web_session(db, session_token: str, user_id=None, keep_notices: bool = 
     ).first()
     if session is None or (user_id is not None and str(session.user_id) != str(user_id)):
         return None, False
+    return session, _end_the_session_of(db, session, keep_notices)
+
+
+def _end_the_session_of(db, session, keep_notices: bool = False) -> bool:
+    """End the session of the row ``session`` as _end_web_session says; whether this call ended it. Commits."""
+    from app.core.models import ActiveSession
     row = db.query(ActiveSession).filter(ActiveSession.id == session.id)
     ended = row.filter(ActiveSession.revoked == False).update(  # noqa: E712
         {ActiveSession.is_active: False, ActiveSession.revoked: True}, synchronize_session=False) == 1
@@ -33315,7 +33326,34 @@ def _end_web_session(db, session_token: str, user_id=None, keep_notices: bool = 
     elif ended:
         push_notices.end_unasked(db, session.id)
     db.commit()
-    return session, ended
+    return ended
+
+
+def _end_what_it_was_renewed_as(db, session, payload: dict):
+    """A sign-out the person asked for found its session, the row ``session``, ended already: when "Stay signed in"
+    ended it, by putting another session in its place, that one is ended now, and its row returned with True, as
+    _end_web_session returns them. Otherwise ``session`` with False, and nothing is written.
+
+    Whoever signs out while a renewal is on its way, or before its answer has come, holds the token before it, and
+    means the sign-in, not that token: the new session stayed open, and the downloads and uploads begun in it went on.
+
+    The account's turn at its sessions is taken first, as a renewal takes it: a further renewal is wholly before this,
+    and followed (app/core/live_session.py stands_as), or wholly after it, and finds its session ended. ``payload``,
+    the token's claims, must not have run out by its own time: a copy of a token kept from long ago ends no session of
+    today. A session ended in any other way names no other, so a sign-out sent twice ends nothing more."""
+    import time as _time
+    from app.core.models import ActiveSession
+    exp = payload.get("exp")
+    if not session.renewed_as or not isinstance(exp, (int, float)) or exp <= _time.time():
+        return session, False
+    stored, user_id = session.session_token, session.user_id
+    _with_the_wait_of_the_loop(db, lambda: _sessions_turn(db, user_id))
+    stands = live_session.stands_as(db, stored, user_id)
+    now = db.query(ActiveSession).filter(ActiveSession.session_token == stands).first() if stands else None
+    if now is None:
+        db.rollback()                       # gives the turn back
+        return session, False
+    return now, _end_the_session_of(db, now)
 
 
 def _positive_int(values: dict, key: str, default: int) -> int:
@@ -33473,6 +33511,8 @@ async def logout(
             # Invalidate session in database: durably revoked, so rejected per request even if the Redis
             # denylist read fails open during an outage (see _end_web_session).
             session, _ended = _end_web_session(db, session_token)
+            if session and not _ended:
+                session, _ended = _end_what_it_was_renewed_as(db, session, payload)
             if session and _ended:
                 # An ended session makes no provider logout: its logout hint (the encrypted ID token) goes with it.
                 try:
@@ -33527,11 +33567,14 @@ def _sign_out_session(db, request, payload: dict, keep_notices: bool = False):
     sign-out does: _end_web_session (only the account's own session: one naming another account's ends nothing;
     `keep_notices` as the sign-out route reads it), its token denylisted for what is left of its life, and, by the
     call that ends it, the sign-out recorded (the audit log's logout row, attributed to the temporary credential
-    when it is one, and the live event). Returns _end_web_session's (row, ended)."""
+    when it is one, and the live event). A session renewed a moment ago is ended as what it was renewed as
+    (_end_what_it_was_renewed_as), unless nobody asked for the sign-out. Returns _end_web_session's (row, ended)."""
     import time as _time
     from app.services.auth_service import denylist_token
     session_token, user_id = payload.get("session_token"), payload.get("sub")
     session, ended = _end_web_session(db, session_token, user_id=user_id, keep_notices=keep_notices)
+    if session is not None and not ended and not keep_notices:
+        session, ended = _end_what_it_was_renewed_as(db, session, payload)
     exp = payload.get("exp")
     ttl = int(exp - _time.time()) if isinstance(exp, (int, float)) else 0
     if session is not None and ttl > 0:
@@ -33639,6 +33682,8 @@ def sign_out(
     - A token this server signed is enough, expired or not (verify_access_token_for_sign_out): the page also
       signs out after its session has run out, and the row stays listed as signed in until it is ended. Ending
       a session is all it allows; it lets no request in.
+    - The token of a session that "Stay signed in" has just replaced ends the session in its place, while that token
+      has not run out itself (_end_what_it_was_renewed_as), and not where the page says nobody asked for it.
     - The account's state does not matter: a locked or deactivated account's session is ended as well.
     - Notices of calls and messages (app/core/push_notices.py): the devices of the session get no more, unless the
       page says in its body (``{"notices": "keep"}``) that the person did not ask for this sign-out (its session ran

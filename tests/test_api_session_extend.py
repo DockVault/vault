@@ -190,7 +190,8 @@ def test_a_temporary_credentials_session_knows_when_its_credential_ends(admin):
 
 
 @pytest.mark.parametrize("meanwhile,status", [("renewed", 200), ("renewed twice", 200), ("signed out", 401),
-                                              ("renewed, then signed out", 401)])
+                                              ("renewed, then signed out", 401),
+                                              ("renewed, then signed out with the token before", 401)])
 def test_a_piece_of_an_upload_on_its_way_while_the_session_is_renewed_is_kept(admin, meanwhile, status):
     """A piece may take a minute to arrive, and who sent it is asked again when it has. The person who pressed "Stay
     signed in" meanwhile is still signed in; the one who signed out is not. Mutation: the second ask as strict as the
@@ -218,7 +219,11 @@ def test_a_piece_of_an_upload_on_its_way_while_the_session_is_renewed_is_kept(ad
         token = client.token
         for _ in range({"renewed": 1, "renewed twice": 2, "signed out": 0}.get(meanwhile, 1)):
             token = _extend(token).json()["access_token"]
-        if "signed out" in meanwhile:
+        if meanwhile.endswith("the token before"):
+            ended = requests.post(f"{BASE_URL}/auth/sign-out", headers={"Authorization": f"Bearer {client.token}"},
+                                  json={}, timeout=15)
+            assert ended.status_code == 200 and ended.json()["session_ended"] is True, ended.text
+        elif "signed out" in meanwhile:
             assert requests.post(f"{BASE_URL}/api/logout", headers={"Authorization": f"Bearer {token}"},
                                  timeout=15).status_code == 200
         line.send(b"a" * (size - size // 2))

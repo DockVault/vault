@@ -153,6 +153,21 @@ def test_a_renewed_session_that_ends_takes_the_download_with_it(admin, reader, e
     assert seconds < 40, f"it ran on for {seconds:.0f} s"
 
 
+def test_a_sign_out_with_the_token_the_download_began_with_ends_it_after_a_renewal(reader):
+    """A client that renewed its sign-in and signs out with the token of before: the sign-out ended nothing, and the
+    download went on in the renewed session. Mutation: the session in its place not looked for: all of it is sent."""
+    client, _person, path = reader
+    began_with = client.session.headers["Authorization"]
+
+    def then():
+        r = requests.post(f"{BASE}/auth/sign-out", headers={"Authorization": began_with}, json={}, timeout=15)
+        assert r.status_code == 200 and r.json()["session_ended"] is True, r.text
+        assert client.get("/users/me").status_code == 401, "the renewed session"
+    got, promised, seconds = _read_slowly(client, path, {}, then, renewals=2)
+    assert promised == SIZE and got < promised, "all of it was sent"
+    assert seconds < 40, f"it ran on for {seconds:.0f} s"
+
+
 def _a_share_for_one_download(admin, person):
     """The path of a large file of the administrator's, shared with the person for one download."""
     from test_api_share_downloads import _claim, _enable_sharing, _make_share, _tag

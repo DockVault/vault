@@ -8,13 +8,15 @@ finds the session ended, and a crash before the commit leaves nothing.
 """
 import tempfile
 import threading
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import jwt
 import pytest
 import sqlalchemy as sa
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.orm import Query, sessionmaker
 from starlette.requests import Request
 
@@ -142,6 +144,142 @@ def test_what_began_in_the_old_session_goes_on_with_the_new_one_through_two_rene
     assert _row_of(db, claims["session_token"]).renewed_as is None
     api._end_web_session(db, claims["session_token"], user_id=user.id)
     assert live_session.stands_as(db, began, user.id) is None
+
+
+# ---------------------------------------------------- a sign-out sent with the token from before the renewal
+
+@pytest.fixture
+def sign_out(db, monkeypatch):
+    """``sign_out(claims, by=...)``: the sign-out of a token with those claims, by the page's route or by the one for
+    scripts, which lets in only a session that stands: there the renewal came after that check. (the route's word on
+    whether it ended a session, whose sign-outs were recorded so far)."""
+    recorded = []
+
+    class Audit:
+        def __init__(self, _db):
+            pass
+
+        def log_logout(self, user, _ip):
+            recorded.append(user.username)
+
+        def log_action(self, **_kw):
+            pass
+    monkeypatch.setattr(api, "AuditLogger", Audit)
+    monkeypatch.setattr(api, "broadcast_event", lambda *a, **k: None)
+    monkeypatch.setattr(auth_service, "is_session_denylisted", lambda stored: False)
+
+    def call(claims, *, by="the page", keep_notices=False):
+        request = Request({"type": "http", "method": "POST", "path": "/auth/sign-out", "raw_path": b"/",
+                           "query_string": b"", "client": ("127.0.0.1", 40000), "headers": [
+                               (b"authorization", f"Bearer {_signed(claims)}".encode())]})
+        if by == "the page":
+            token = HTTPAuthorizationCredentials(scheme="Bearer", credentials=_signed(claims))
+            answer = api.sign_out(request=request, response=Response(), db=db, keep_notices=keep_notices,
+                                  credentials=token)
+            return answer["session_ended"], recorded
+        user = db.query(User).filter(User.id == uuid.UUID(claims["sub"])).one()
+        answer = run_coroutine(api.logout(request=request, response=Response(), current_user=user, db=db))
+        return answer["session_invalidated"], recorded
+    return call
+
+
+def _signed(claims):
+    """The token of these claims, with their own end, as the server signs it."""
+    left = claims["exp"] - datetime.now(timezone.utc).timestamp()
+    return create_access_token({k: v for k, v in claims.items() if k not in ("exp", "iat")}, timedelta(seconds=left))
+
+
+def _renewed(db, user, claims, times=1):
+    for _ in range(times):
+        renewed = sign_in.renew(db, user, claims, client_ip="127.0.0.1")
+        claims = jwt.decode(renewed.access_token, options={"verify_signature": False})
+    return claims
+
+
+@pytest.mark.parametrize("by", ["the page", "a script"])
+@pytest.mark.parametrize("times", [1, 3])
+def test_a_sign_out_with_the_token_before_the_renewal_ends_the_session_in_its_place(db, sign_out, by, times):
+    """A client that renews and signs out at once, or whose renewal's answer was lost, holds the token before it: the
+    sign-out ended nothing, and the new session stayed open with everything begun in it. Mutations: the session in its
+    place not looked for; only the next one, not the last: caught."""
+    user, old = _signed_in(db)
+    last = _renewed(db, user, old, times)
+    ended, recorded = sign_out(old, by=by)
+    assert ended is True and recorded == [user.username]
+    assert all(row.revoked and not row.is_active for row in _rows(db)) and len(_rows(db)) == times + 1
+    from app.core import live_session
+    assert live_session.stands_as(db, hash_session_token(OLD), user.id) is None     # what was begun in it ends
+    with pytest.raises(HTTPException) as refused:
+        sign_in.renew(db, user, last, client_ip="127.0.0.1")
+    assert refused.value.status_code == 401
+    # Sent once more, it ends nothing and records nothing.
+    if by == "the page":
+        assert sign_out(old) == (False, [user.username])
+
+
+def test_a_token_that_has_run_out_ends_no_session_of_today(db, sign_out):
+    """A copy of a token kept from long ago signs nobody out. Mutation: its end not asked for: caught."""
+    user, old = _signed_in(db)
+    last = _renewed(db, user, old)
+    now = int(datetime.now(timezone.utc).timestamp())
+    assert sign_out({**old, "exp": now - 1}) == (False, [])
+    assert _row_of(db, last["session_token"]).revoked is False
+    assert sign_out(old)[0] is True, "the control: before its end it does"
+
+
+def test_a_sign_out_nobody_asked_for_leaves_the_renewed_session(db, sign_out):
+    """A page that finds its token refused signs out by itself ({"notices": "keep"}): another tab may have renewed the
+    sign-in and go on with it. Mutation: the page's word not asked for: that tab is signed out, caught."""
+    user, old = _signed_in(db)
+    last = _renewed(db, user, old)
+    assert sign_out(old, keep_notices=True) == (False, [])
+    assert _row_of(db, last["session_token"]).revoked is False
+
+
+def test_a_sign_out_with_an_ended_session_ends_no_other(db, sign_out):
+    """Signed out, then signed in anew: the token of the first sign-in is nobody's way to the second. Nor does one that
+    names somebody else's session, or a row that names another account's."""
+    user, old = _signed_in(db)
+    assert sign_out(old)[0] is True
+    db.add(ActiveSession(session_token=hash_session_token("signed-in-anew"), user_id=user.id, ip_address="127.0.0.1"))
+    db.commit()
+    assert sign_out(old)[0] is False and _row_of(db, "signed-in-anew").revoked is False
+    _signed_in(db, name="kim", plain="kims-session")
+    assert sign_out({**old, "session_token": "kims-session"})[0] is False
+    row = _row_of(db, OLD)
+    row.renewed_as = hash_session_token("kims-session")
+    db.commit()
+    assert sign_out(old)[0] is False and _row_of(db, "kims-session").revoked is False
+
+
+def test_the_turn_is_taken_before_the_session_in_its_place_is_looked_for(db, sign_out, monkeypatch):
+    """A renewal holds the account's turn: one more, on its way as the sign-out comes, is done before the sign-out looks
+    for the session that stands. Mutation: the turn left out: the one before it is ended, and the last stays, caught."""
+    user, old = _signed_in(db)
+    second = _renewed(db, user, old)
+    turn, last = api._sessions_turn, []
+
+    def with_one_more_before_it(db_, user_id):
+        if not last:
+            last.append(None)
+            last[0] = _renewed(db_, user, second)
+        turn(db_, user_id)
+    monkeypatch.setattr(api, "_sessions_turn", with_one_more_before_it)
+    assert sign_out(old)[0] is True
+    assert _row_of(db, last[0]["session_token"]).revoked is True
+
+
+def test_a_revocation_of_the_other_sessions_leaves_what_the_callers_own_was_renewed_as(db, monkeypatch):
+    """A new authenticator ends the account's other sessions. The caller's own, renewed while the request waited, was
+    one of the others then. Mutation: the caller's session taken as the token names it: signed out, caught."""
+    monkeypatch.setattr(auth_service, "is_session_denylisted", lambda stored: False)
+    user, old = _signed_in(db)
+    db.add(ActiveSession(session_token=hash_session_token("elsewhere"), user_id=user.id, ip_address="127.0.0.1"))
+    db.commit()
+    last = _renewed(db, user, old)
+    assert api._revoke_sessions(db, user_id=user.id, except_session_token=OLD) == 1
+    db.commit()
+    assert _row_of(db, last["session_token"]).revoked is False and _row_of(db, "elsewhere").revoked is True
 
 
 def test_a_password_changed_after_a_renewal_ends_what_began_before_it(db, monkeypatch):

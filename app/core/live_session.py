@@ -153,10 +153,11 @@ def stands_as(db, stored: str, user_id) -> Optional[str]:
     renew, which names it in renewed_as), that one, through as many renewals as there were.
 
     For what was let in with the session and is asked about again while it runs or waits: a download, an upload whose
-    body has just arrived, a transfer that waited for its turn. A renewal ends the old session, and the person is still
-    signed in. Never for letting a request in: there the token of a renewed session stays refused. A session ended in
-    any other way (signed out, a password changed, an administrator) names no other, so nothing brings it back, and a
-    sign-out after the renewal ends the session followed here.
+    body has just arrived, a transfer or a change of the person's own account that waited for its turn. A renewal ends
+    the old session, and the person is still signed in. Never for letting a request in: there the token of a renewed
+    session stays refused. A session ended in any other way (signed out, a password changed, an administrator) names
+    no other, so nothing brings it back, and a sign-out after the renewal ends the session followed here, also one
+    sent with the token from before it (app/api/api_server.py _end_what_it_was_renewed_as).
 
     The denylist is asked before the row: a renewal commits the rows first and then lists the old token, so a session
     found listed because it was renewed already says so in its row."""

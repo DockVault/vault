@@ -232,7 +232,8 @@ def test_the_rehash_runs_at_boot():
 
 # Where the hash itself is handed from one function to the next: a session is followed by it through its renewals, and
 # the plaintext of the later ones is known to nobody there. The module, and the one name that holds it.
-HANDED_ON_AS_THE_HASH = {"app/core/live_session.py": "stored", "app/core/session_end.py": "stored_token"}
+HANDED_ON_AS_THE_HASH = {"app/core/live_session.py": "stored", "app/core/session_end.py": "stored_token",
+                         "app/api/api_server.py": "stands"}
 
 
 def test_no_plaintext_session_token_comparison_survives():
@@ -269,7 +270,11 @@ def test_what_is_handed_on_as_the_hash_was_hashed_or_read_from_a_row():
         if module != ROOT / path:
             calls += re.findall(r"live_session\.(?:stands_as|running_stands_as|note_use)\(([^\n]+)",
                                 module.read_text(encoding="utf-8"))
-    assert calls and all("hash_session_token(" in call for call in calls), calls
+    api = _read("app/api/api_server.py")
+    assert len(calls) > 1 and [c for c in calls if "hash_session_token(" not in c] == ["db, stored, user_id)"], calls
+    # The one that hands on what a session's row holds, for a sign-out that found its session renewed.
+    assert api.count("    stored, user_id = session.session_token, session.user_id\n") == 1
+    assert re.findall(r"\bstands = (.+)", api) == ["live_session.stands_as(db, stored, user_id)"]
     assert "    return reason_of_stored(db, hash_session_token(session_token))\n" in _read("app/core/session_end.py")
     asked = re.findall(r"session_end\.(?:by_an_administrator|reason_of_stored)\(db, (.+)\)", "".join(
         module.read_text(encoding="utf-8") for module in sorted((ROOT / "app").glob("**/*.py"))))

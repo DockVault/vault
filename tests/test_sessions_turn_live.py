@@ -105,6 +105,39 @@ def test_a_sign_out_everywhere_waits_for_the_same_turn(admin):
         admin.delete_user(u["id"])
 
 
+def _sign_out(token):
+    return requests.post(f"{BASE_URL}/auth/sign-out", headers={"Authorization": f"Bearer {token}"}, json={}, timeout=30)
+
+
+def test_no_token_outlives_a_sign_out_that_races_a_renewal(admin):
+    """A client that renews its sign-in and signs out in the same moment, both with the token it has. Mutation: the
+    session in the renewed one's place not looked for: the renewal's token goes on working, caught."""
+    u = admin.create_user(role="user")
+    try:
+        outcomes = set()
+        for _round in range(15):
+            token, answers, start = _signed_in(u), {}, threading.Barrier(2)
+
+            def send(name, call, token=token, answers=answers, start=start):
+                start.wait()
+                answers[name] = call(token)
+            racers = [threading.Thread(target=send, args=pair) for pair in (("renewal", _extend), ("out", _sign_out))]
+            for racer in racers:
+                racer.start()
+            for racer in racers:
+                racer.join(timeout=60)
+            assert answers["out"].status_code == 200 and answers["out"].json()["session_ended"] is True, \
+                answers["out"].text
+            assert answers["renewal"].status_code in (200, 401), answers["renewal"].text
+            outcomes.add(answers["renewal"].status_code)
+            assert _me(token).status_code == 401
+            if answers["renewal"].status_code == 200:
+                assert _me(answers["renewal"].json()["access_token"]).status_code == 401
+        assert outcomes
+    finally:
+        admin.delete_user(u["id"])
+
+
 def test_no_token_outlives_a_sign_out_everywhere_that_races_a_renewal(admin):
     u = admin.create_user(role="user")
     try:
