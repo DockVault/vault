@@ -809,6 +809,16 @@ def test_each_channel_says_whether_its_reader_may_leave_it(deal):
         assert R.remove_from_channel(db, _me(db, w.bob), w.rid, staff, w.bob)
 
 
+def test_a_channel_deleted_while_the_list_is_read_is_no_error(deal, monkeypatch):
+    """Its row is gone when the list asks whether it may be left: it may not, and the others are answered."""
+    w = deal
+    listed = chat.list_for
+    monkeypatch.setattr(chat, "list_for", lambda *a, **k: listed(*a, **k) + [{"id": "gone", "title": "Gone"}])
+    with w.factory() as db:
+        said = {c["title"]: c["may_leave"] for c in R.channels(db, _me(db, w.ada), w.rid)}
+    assert said.pop("Gone") is False and said
+
+
 def _last(w, conv_id):
     with w.factory() as db:
         return int(db.get(m.ChatConversation, conv_id).last_seq or 0)

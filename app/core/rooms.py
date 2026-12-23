@@ -1244,8 +1244,8 @@ def channels(db, me, room_id) -> list:
     out = chat.list_for(db, me, room_id=room.id)
     rows = {str(c.id): c for c in db.query(ChatConversation).filter(ChatConversation.room_id == room.id)}
     for entry in out:
-        conv = rows[entry["id"]]
-        entry["may_leave"] = conv.channel != GENERAL and not _by_role(db, mine, me, conv)
+        conv = rows.get(entry["id"])       # None: deleted since the list was read
+        entry["may_leave"] = conv is not None and conv.channel != GENERAL and not _by_role(db, mine, me, conv)
     return out
 
 
