@@ -2155,7 +2155,7 @@ def _attachments_for(db, me, message_ids) -> dict:
     what the room lets them do in its vault, asked once per vault on the page; one in a vault they no longer read
     says nothing of where it is. A copy ``me`` received says whether it is still in their Shared folder
     (``in_shared``), asked once for the page, and whether they may move it to another folder (``can_move``: a move
-    needs the right to delete files)."""
+    needs the right to delete files). A file ``me`` sent says who did not get it (``undelivered``)."""
     from app.core import rooms
     from app.core.models import ChatAttachment, ChatConversation, ChatMessage, Vault
     if not message_ids:
@@ -2179,10 +2179,13 @@ def _attachments_for(db, me, message_ids) -> dict:
              .filter(ChatMessage.id.in_({a.message_id for a, _ in rows if a.vault_id in powers}))} if powers else {}
     in_shared = _in_shared_folder(db, {a.file_id for a, _ in rows
                                        if a.state == "delivered" and a.holder_id == me.id and a.file_id})
+    missed = _undelivered(db, me, rows, now)
     asked: dict = {}
     reached: dict = {}
     for a, written in rows:
         item = attachment_dict(a, written=written, now=now, me_id=me.id)
+        if a.state == "source":
+            item["undelivered"] = missed.get((a.message_id, a.position), [])
         if a.file_id in expired:
             _out_of_reach(item, gone=True)
         elif (a.state in ("source", "delivered") and a.holder_id == me.id and item["available"] and a.vault_id
@@ -2199,6 +2202,27 @@ def _attachments_for(db, me, message_ids) -> dict:
             item["in_shared"] = a.file_id in in_shared
             item["can_move"] = _may_move_files(db, me, a.vault_id, asked)
         out.setdefault(a.message_id, []).append(item)
+    return out
+
+
+def _undelivered(db, me, rows, now) -> dict:
+    """{(message id, place in it): the people who did not get their copy of that file}, for the files ``me`` sent among
+    ``rows``. Of each the id, the username, and whether sending it again may help (``again``: the delivery broke off).
+    Why a copy could not be made otherwise (no room, no main vault) is about the recipient's account, so only the
+    recipient reads it."""
+    from app.core.models import ChatAttachment, User
+    sent = {a.message_id: written for a, written in rows if a.state == "source" and a.holder_id == me.id}
+    if not sent:
+        return {}
+    out: dict = {}
+    for mid, place, state, reason, uid, name in (
+            db.query(ChatAttachment.message_id, ChatAttachment.position, ChatAttachment.state, ChatAttachment.reason,
+                     User.id, User.username).join(User, User.id == ChatAttachment.holder_id)
+            .filter(ChatAttachment.message_id.in_(list(sent)), ChatAttachment.state.in_(("failed", "pending")))
+            .order_by(User.username).all()):
+        if state == "failed" or _given_up(sent[mid], now):
+            out.setdefault((mid, place), []).append(
+                {"id": str(uid), "username": name, "again": state == "pending" or reason in ("error", "interrupted")})
     return out
 
 

@@ -122,9 +122,16 @@ deleted, or is in a vault the reader can no longer open, keeps its card with its
   (240 a minute), searches (60 a minute, and a name typed is also charged to the caller's address and answered no
   sooner than the people lookup's least time, as `GET /users/search` is) and conversation creation (20 a minute),
   failing closed (503) when the limiter cannot be reached; bounded bodies; bounded pages of history.
-- **Copies**: a recipient's copy is made in a delivery worker, after the answer. Before it starts and again once it
-  is written (its row locked), the copy goes only if the message still stands, the recipient is still in the
-  conversation, and the sender is still active and allowed to send files; otherwise the written copy is removed.
+- **Copies**: a recipient's copy is made in a delivery worker, after the answer. Before it starts and again as its row
+  is written (what decides locked, then read again), the copy goes only if the message still stands, the recipient is
+  still in the conversation, and the sender is still active and allowed to send files; otherwise nothing of it stays.
+  The copy's row, the attachment's and the audit row are one transaction, which takes its locks in one order (the main
+  vault, the two people, the conversation, the attachment), so the deletion of the vault or of an account comes wholly
+  before the copy or wholly after it. A try that fails is made twice more, within a few seconds; nothing arrives twice.
+  What a stopped server left unmade the next one takes up with its cleanup pass (a minute after the start, then by its
+  interval) and gives up an hour after the message. A copy that was given up says so on both sides: the recipient reads
+  why, and the sender reads who did not get the file, and whether sending it again may help. Why it could not be kept
+  (no room, no main vault) is about the recipient's account, so the sender is not told that.
 - **Races**: an edit is written only if the message is not deleted by then (a conditional update; a delete for
   everyone that lands first wins, and the edit answers 409); a group always has an owner (when none is left, the
   longest-standing member becomes it as soon as someone needs one, and is shown as it meanwhile); copies are made

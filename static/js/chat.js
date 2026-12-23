@@ -179,7 +179,7 @@
     }
 
     const REASONS = {
-        withdrawn: 'The message was deleted before the file arrived.',
+        withdrawn: 'The file was withdrawn before it arrived.',
         recipient_gone: 'The account is no longer active.',
         source_gone: 'The file is no longer there, or the sender can no longer read it.',
         no_room: 'There was no room for it in the main vault.',
@@ -190,7 +190,7 @@
         one_vault_not_adoptable: 'This account has no main vault to receive files in.',
         vault_limit: 'This account has no main vault to receive files in.',
         interrupted: 'The delivery was cut short. Ask for it to be sent again.',
-        error: 'The file could not be delivered.',
+        error: 'The file could not be delivered. Ask for it to be sent again.',
     };
 
     // ------------------------------------------------------------------ the store
@@ -1726,6 +1726,7 @@
             } else sub.textContent = [fileKind(f), bytes(f.size), f.state === 'delivered' && f.in_shared ? 'in your Shared folder' : '',
                 f.state === 'ref' && f.vault_label ? 'in ' + f.vault_label : ''].filter(Boolean).join(' · ');
             text.appendChild(sub);
+            if ((f.undelivered || []).length) text.appendChild(notDelivered(f.undelivered));
             card.append(ic, text);
             if (f.available && isImage(f) && !String(f.id).startsWith('local-')) thumbnail(f, card, ic);
             if (f.available && !String(f.id).startsWith('local-')) {
@@ -1977,6 +1978,16 @@
             this.stuckToBottom = true;
             await send(id, text, extra);
         }
+    }
+
+    // Under a file one sent: who did not get it, and what helps. Why is told to them alone, unless it only broke off.
+    function notDelivered(missed) {
+        const names = missed.map((p) => p.username);
+        const who = names.length > 3 ? `${names.length} people` : names.join(', ').replace(/, ([^,]*)$/, ' and $1');
+        const line = el('span', 'chat-file-missed', `Not delivered to ${who}. ` + (missed.some((p) => p.again)
+            ? 'Send it again.' : `${names.length === 1 ? 'Their chat says' : 'Their chats say'} why.`));
+        if (names.length > 3) line.title = names.join(', ');
+        return line;
     }
 
     function isImage(f) {

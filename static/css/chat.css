@@ -413,6 +413,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-file-name { font-weight: 500; font-size: var(--text-sm); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-file-sub { font-size: 11.5px; color: var(--chat-label); }
 .chat-file.is-failed .chat-file-sub { color: var(--error-strong, var(--error)); white-space: normal; }
+.chat-file-missed { font-size: 11.5px; color: var(--error-strong, var(--error)); }
 .chat-file.is-pending .chat-file-icon, .chat-file.is-sending .chat-file-icon { animation: chat-breathe 1.4s ease-in-out infinite; }
 .chat-file.is-openable { cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease; }
 .chat-file.is-openable:hover { border-color: color-mix(in srgb, var(--brand-accent) 45%, var(--chat-line)); }

@@ -792,6 +792,45 @@ def _menu_goes_to(page: Page, text, where):
     expect(menu).to_have_count(0)
 
 
+def test_the_sender_is_told_who_did_not_get_the_file(page: Page, pair, errors, browser):
+    """Bob has no room for it: his chat says so, and Ada's says that he did not get it, on the open page, without the
+    reason, which is about his account. One that only broke off she is asked to send again. Mutations: the pages not
+    told of a copy that failed (app/core/chat.py deliver_pending), or the card silent (fileCard): caught."""
+    from _account_change_helpers import psql
+    ada, bob = pair
+    ada_c, bob_c = _client(ada), _client(bob)
+    vault = ada_c.create_vault(name=unique("Projects"))
+    cid = _direct(bob_c, ada)
+    _send(ada_c, cid, "the plan", vault["id"], _upload_one(ada_c, vault["id"], "plan.txt", b"the plan"))
+    _copy_of(bob_c, cid, "plan.txt")                                    # his main vault is there, and this one arrives
+    main = bob_c.get("/vaults/default").json()["vault_id"]
+    psql(f"UPDATE vaults SET size_limit = 20 WHERE id = '{main}'")
+    _login(page, ada["_username"], ada["_password"])
+    _open_conversation(page, cid)
+    sent = page.locator(".chat-main .chat-file")
+    expect(sent).to_have_count(1)
+    _send(ada_c, cid, "the letter", vault["id"], _upload_one(ada_c, vault["id"], "letter.txt", b"a letter" * 9))
+    letter = sent.filter(has_text="letter.txt")
+    expect(letter).to_contain_text(f"Not delivered to {bob['_username']}. Their chat says why.", timeout=15000)
+    expect(sent.filter(has_text="plan.txt")).not_to_contain_text("Not delivered")
+    ctx = browser.new_context(base_url=BASE_URL)
+    try:
+        his = ctx.new_page()
+        _login(his, bob["_username"], bob["_password"])
+        _open_conversation(his, cid)
+        got = his.locator(".chat-main .chat-file", has_text="letter.txt")
+        expect(got).to_contain_text("There was no room for it in the main vault.")
+        expect(got).not_to_contain_text("Not delivered to")
+    finally:
+        ctx.close()
+    psql("UPDATE chat_attachments SET reason = 'error' WHERE state = 'failed' AND message_id IN "
+         f"(SELECT id FROM chat_messages WHERE conversation_id = '{cid}')")
+    page.reload()
+    _open_conversation(page, cid)
+    expect(letter).to_contain_text(f"Not delivered to {bob['_username']}. Send it again.")
+    assert errors == []
+
+
 def test_a_received_copy_moved_to_a_folder_keeps_its_card(page: Page, pair, admin, errors):
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)
