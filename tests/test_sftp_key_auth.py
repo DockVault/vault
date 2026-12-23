@@ -112,6 +112,21 @@ def test_password_auth_off_allows_key_blocks_password(admin, temp_user):
         _ls_root(t)
 
 
+def test_password_auth_off_ends_the_open_password_connection(admin, temp_user):
+    """The switch refused new sign-ins only: a connection the password had opened went on for as long as it was used.
+    The key's connection beside it stays."""
+    uid, uname, pw = temp_user["id"], temp_user["_username"], temp_user["_password"]
+    pk, pub = _gen_rsa()
+    assert admin.post(f"/users/{uid}/ssh-keys", json={"name": "k", "public_key": pub}).status_code == 200
+    with _pw_conn(uname, pw) as by_password, _key_conn(uname, pk) as by_key:
+        its, keys = (paramiko.SFTPClient.from_transport(t) for t in (by_password, by_key))
+        assert its.listdir("/") == keys.listdir("/") == []
+        assert admin.patch(f"/users/{uid}", json={"sftp_password_auth": False}).status_code == 200
+        with pytest.raises(_AUTH_ERR):
+            its.listdir("/")
+        assert keys.listdir("/") == []
+
+
 def test_sftp_disabled_blocks_password_and_key(admin, temp_user):
     uid, uname, pw = temp_user["id"], temp_user["_username"], temp_user["_password"]
     pk, pub = _gen_rsa()

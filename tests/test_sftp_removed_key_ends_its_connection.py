@@ -1,11 +1,12 @@
-"""What an SFTP connection is held to after it opened: the key that made it, and the session it runs under.
+"""What an SFTP connection is held to after it opened: the key or the password that made it, and the session it
+runs under.
 
 A connection an SSH key opened goes no further once the key is removed from the account: every operation
-asks for the key again, as it asks whether the account is still active. A connection a password opened is
-the password's, whatever key the client offered before it (the library asks about a key before any
-signature, and the server noted the key then). And a download under way asks now and then whether its
-session still stands, so an ended session stops it even when the signal that closes the connection did not
-arrive. Offline, on the SQLite copy of the model.
+asks for the key again, as it asks whether the account is still active. One a password opened goes no further once
+signing in there with the password is switched off, and it is the password's whatever key the client offered before
+it (the library asks about a key before any signature, and the server noted the key then). And a download under way
+asks now and then whether its session still stands, so an ended session stops it even when the signal that closes the
+connection did not arrive. Offline, on the SQLite copy of the model.
 """
 import contextlib
 import os
@@ -90,6 +91,24 @@ def test_a_key_of_another_account_holds_no_connection_open(db, no_other_rule):
 def test_a_temporary_credential_is_not_asked_for_a_key(db, no_other_rule):
     alice = _user(db, "alice")
     assert _principal(db, alice, key=uuid.uuid4(), temporary=True).id == alice.id
+
+
+def test_the_password_switched_off_ends_the_connection_it_opened(db, no_other_rule):
+    """Signing in to SFTP with the password was switched off while a connection it had opened was in use: a new sign-in
+    was refused and the open connection went on, now that one in use is never idle, for up to 31 days. Mutation: the
+    switch not asked for at an operation: the connection goes on."""
+    alice = _user(db, "alice")
+    laptop = _key(db, alice)
+    assert _principal(db, alice).id == alice.id
+    alice.sftp_password_auth = False
+    db.commit()
+    assert _principal(db, alice) is None
+    # A key's connection and a temporary credential's were not opened by that password.
+    assert _principal(db, alice, key=laptop.id).id == alice.id
+    assert _principal(db, alice, temporary=True).id == alice.id
+    alice.sftp_password_auth = True
+    db.commit()
+    assert _principal(db, alice).id == alice.id
 
 
 # --------------------------------------------------------------------------- a password's connection is the password's

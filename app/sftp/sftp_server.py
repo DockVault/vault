@@ -1293,6 +1293,10 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         from app.services import sso_freshness
         by_password = (not getattr(user, "_is_temp_session", False)
                        and getattr(self.server, "_key_id", None) is None)
+        # Signing in to SFTP with the password switched off, by the person or an administrator, ends what the password
+        # opened, as removing a key ends what the key opened. A temporary credential's password is its own.
+        if by_password and not user.sftp_password_auth:
+            return None
         if sso_freshness.closes_a_connection(db, user, by_password=by_password):
             return None
         # Carry the connection's client address on the principal so a scope-denial audit (which fires
