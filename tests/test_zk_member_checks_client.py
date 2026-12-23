@@ -76,7 +76,8 @@ def test_a_mismatch_blocks_and_everything_else_writes():
     verdict = _function("zkWriteKeyVerdict")
     assert "} catch (_) { /* not verifiable */ }" in verdict
     # The refusal reaches the person, where the write sites used to say only "encryption failed".
-    assert APP.count("showError(zkWriteFailureMessage(e));") == 3
+    said = re.findall(r"showError\((?:e && e\.noAnswer \? e\.message : )?zkWriteFailureMessage\(e\)\)", APP)
+    assert len(said) == APP.count("zkWriteFailureMessage(e)") - 1 == 4      # each call but the function's own line
     assert "if (e && e.zkKeyMismatch) return e.message;" in _function("zkWriteFailureMessage")
 
 
