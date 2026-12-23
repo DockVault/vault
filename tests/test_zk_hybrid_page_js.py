@@ -470,7 +470,8 @@ def test_the_same_person_later_gets_a_key_of_their_own_and_the_old_file_still_re
     ("early file, passphrase known", [RESTORE[0], NEWER, KNOWN]),
     ("early file, not confirmed", [RESTORE[0], NEWER, KNOWN, LOSS]),
     ("one link alone", [RESTORE[0], NEWER, KNOWN, LOSS]),
-    ("nobody else loses a file", [RESTORE[0], NEWER, KNOWN, LOSS]),
+    ("no file in what is lost", [RESTORE[0], NEWER, KNOWN, LOSS]),
+    ("a whole vault without a file", [RESTORE[0], NEWER, KNOWN, LOSS]),
     ("one file", [RESTORE[0], NEWER, KNOWN, LOSS]),
     ("not counted anywhere", [RESTORE[0], NEWER, KNOWN, LOSS]),
     ("counted in part", [RESTORE[0], NEWER, KNOWN, LOSS]),
@@ -499,22 +500,27 @@ def test_what_is_lost_is_named_and_must_be_typed(page):
     ends = " This cannot be undone. [LOSE ACCESS] <Restore anyway>"
     assert said["early file, not confirmed"] == (
         starts + "you lose for good what is in: Papers (all of it); Photos (a part of it); a vault without a name "
-        "(all of it). 15 files are lost for everybody, because nobody else can open them: 12 in Papers; 3 in a vault "
-        "without a name. 2 saved link addresses can no longer be shown." + ends)
-    assert said["nobody else loses a file"] == (
-        starts + "you lose for good what is in: Photos (a part of it). Somebody else can still open every file in "
-        "there." + ends)
+        "(all of it). 15 files may be lost for everybody, because DockVault knows of no other manager of the vault "
+        "who can open them: 12 in Papers; 3 in a vault without a name. 2 saved link addresses can no longer be "
+        "shown." + ends)
+    assert said["no file in what is lost"] == (
+        starts + "you lose for good what is in: Photos (a part of it). There are no files in what you would "
+        "lose." + ends)
+    assert said["a whole vault without a file"] == (
+        starts + "you lose for good what is in: Papers (all of it). There are no files in what you would lose." + ends)
     assert said["one file"] == (
-        starts + "you lose for good what is in: Papers (all of it). 1 file is lost for everybody, because nobody else "
-        "can open it: 1 in Papers." + ends)
+        starts + "you lose for good what is in: Papers (all of it). 1 file may be lost for everybody, because "
+        "DockVault knows of no other manager of the vault who can open it: 1 in Papers." + ends)
+    # Other members, whom the server does not count, may be able to open what is lost.
+    assert not [one for one in said.values() if "nobody else can" in one or "omebody else can" in one]
     assert said["not counted anywhere"] == (
-        starts + "you lose for good what is in: Papers (all of it). DockVault could not find out whether anybody else "
-        "can still open the files in: Papers." + ends)
+        starts + "you lose for good what is in: Papers (all of it). DockVault could not count the files in: "
+        "Papers." + ends)
     assert said["counted in part"] == (
         starts + "you lose for good what is in: Papers (all of it); Photos (a part of it); a vault without a name "
-        "(all of it); a vault this page has no name for (all of it). 14 files are lost for everybody, because nobody "
-        "else can open them: 12 in Papers; 2 in a vault this page has no name for. DockVault could not find out "
-        "whether anybody else can still open the files in: Photos; a vault without a name." + ends)
+        "(all of it); a vault this page has no name for (all of it). 14 files may be lost for everybody, because "
+        "DockVault knows of no other manager of the vault who can open them: 12 in Papers; 2 in a vault this page has "
+        "no name for. DockVault could not count the files in: Photos; a vault without a name." + ends)
     assert said["one link alone"] == starts + "1 saved link address can no longer be shown." + ends
 
 

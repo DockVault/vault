@@ -239,7 +239,9 @@ async function zkHybridVaultNames(step, ids, pem) {
     return new Map(names);
 }
 
-// `files` is how many files of a vault nobody at all could open afterwards, or null where the server did not count.
+// `files` is how many files are in what is lost of a vault, or null where the server could not count them in time. Lost
+// is what no other manager of the vault is known to have opened: other members may still open it, which the server does
+// not say. No files may mean an empty vault, never that somebody else can open it.
 // `fromFile`: before a restore; else before a changed passphrase.
 async function zkHybridAskLoss(step, { vaults, links_lost: links, kitSavedAt, madeAt, identityPem, fromFile }) {
     const names = await zkHybridVaultNames(step, vaults.map(v => v.vault_id), identityPem);
@@ -256,12 +258,12 @@ async function zkHybridAskLoss(step, { vaults, links_lost: links, kitSavedAt, ma
     }
     if (gone.length) {
         const all = gone.reduce((sum, v) => sum + v.files, 0);
-        said.push(`${all} ${all === 1 ? 'file is' : 'files are'} lost for everybody, because nobody else can open `
-            + `${all === 1 ? 'it' : 'them'}: ${gone.map(v => `${v.files} in ${called(v).short}`).join('; ')}.`);
-    } else if (vaults.length && !unsure.length) said.push('Somebody else can still open every file in there.');
+        said.push(`${all} ${all === 1 ? 'file' : 'files'} may be lost for everybody, because DockVault knows of no `
+            + `other manager of the vault who can open ${all === 1 ? 'it' : 'them'}: ${
+                gone.map(v => `${v.files} in ${called(v).short}`).join('; ')}.`);
+    } else if (vaults.length && !unsure.length) said.push('There are no files in what you would lose.');
     if (unsure.length) {
-        said.push('DockVault could not find out whether anybody else can still open the files in: '
-            + `${unsure.map(v => called(v).short).join('; ')}.`);
+        said.push(`DockVault could not count the files in: ${unsure.map(v => called(v).short).join('; ')}.`);
     }
     if (links) {
         said.push(`${vaults.length ? '' : 'If you go on, '}${links} saved link ${
