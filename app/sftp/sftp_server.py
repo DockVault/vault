@@ -87,6 +87,7 @@ from app.core.security import name_blind_index
 from app.core import upload_marker
 from app.core import file_expiry
 from app.core import item_names
+from app.core import live_session
 from app.core import admin_access
 from app.core import run_admins
 from app.core import hash_slots
@@ -581,6 +582,10 @@ class VaultSFTPHandle(paramiko.SFTPHandle):
         # TTL/10 (_MARKER_REFRESH_DIVISOR), so a hot write loop is not one Redis op per write; best-effort, never affects
         # the write result.
         self._refresh_marker()
+        # An upload asks for its session at its start and at its end only: one that takes longer than a session may be
+        # idle would find itself ended, and store nothing.
+        if self._interface is not None:
+            self._interface.note_use()
         if self.stream is not None:
             result = self.stream.write(offset, data)
             if result == paramiko.SFTP_OK:
@@ -1341,6 +1346,26 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         except PermissionDeniedError:
             return False
 
+    def note_use(self, db=None) -> None:
+        """Write that the connection's session is in use (app/core/live_session.py note_use), at most once in
+        USE_NOTED_SECONDS. A connection used for longer than a session may be idle was switched off by the cleanup, in
+        the middle of whatever it was sending or reading; one that is left alone still is. ``db``: the caller's
+        session, with nothing written on it."""
+        now = time.monotonic()
+        noted = getattr(self, "_use_noted_at", None)
+        token = getattr(self.server, "session_token", None)
+        if not token or (noted is not None and now - noted < live_session.USE_NOTED_SECONDS):
+            return
+        self._use_noted_at = now
+        try:
+            if db is not None:
+                live_session.note_use(db, hash_session_token(token))
+                return
+            with get_db_context() as own:
+                live_session.note_use(own, hash_session_token(token))
+        except Exception as e:  # noqa: BLE001 -- no connection to the database: written the next time
+            safe_event('session.use-not-noted', e)
+
     def _check_session_valid(self) -> bool:
         """Check the connection's session is still active (immediate revocation)."""
         token = getattr(self.server, "session_token", None)
@@ -1397,6 +1422,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     if getattr(tc, "slot_released_at", None) is not None:
                         safe_event('session.credential-finished', session=_session_ref(token))
                         return False
+                self.note_use(db)
                 return True
         except Exception as e:  # noqa: BLE001
             safe_event('session.check.failed', e)

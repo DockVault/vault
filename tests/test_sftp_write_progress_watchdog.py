@@ -70,8 +70,8 @@ def _handle(*, stream=None, reader=None):
     `reader` instead makes a DOWNLOAD handle, which is neither and must never be watched.
 
     The interface stands in for the session: the only thing the close path asks it is whether the
-    session is over. Using the real 700-line class here would couple every test in this file to
-    an unrelated constructor.
+    session is over, and a write tells it that the session is in use. Using the real 700-line class here
+    would couple every test in this file to an unrelated constructor.
     """
     handle = VaultSFTPHandle(flags=os.O_RDONLY if reader is not None else os.O_WRONLY)
     # The session token is deliberately LONGER than the prefix that goes into a log line, so a
@@ -79,6 +79,7 @@ def _handle(*, stream=None, reader=None):
     handle._interface = types.SimpleNamespace(
         _session_over=False,
         server=types.SimpleNamespace(session_token="sess1234efgh5678"),
+        note_use=lambda: None,
     )
     if reader is not None:
         handle.reader = reader

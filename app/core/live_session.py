@@ -178,16 +178,48 @@ def stands_as(db, stored: str, user_id) -> Optional[str]:
 def running_stands_as(db, claims: dict, stored: str) -> Optional[str]:
     """For a download under way: the session it goes on with (stands_as), or None when it has ended or its account no
     longer stands. ``stored`` is what the question before this one answered. A temporary credential's session is never
-    renewed: the checks at the door."""
+    renewed: the checks at the door, and the download counts as its use (note_use)."""
     from app.services.auth_service import is_session_denylisted
     user_id = _account_of(claims)
     if user_id is None:
         return None
-    if claims.get("is_temporary", False):
+    temporary = claims.get("is_temporary", False)
+    if temporary:
         stands = stored if not is_session_denylisted(stored) and _temporary_session_stands(db, stored) else None
     else:
         stands = stands_as(db, stored, user_id)
-    return stands if stands is not None and _account_stands(db, user_id) else None
+    if stands is None or not _account_stands(db, user_id):
+        return None
+    if temporary:
+        note_use(db, stands)
+    return stands
+
+
+# How old the last use on a session's record may be before a transfer under way writes a newer one.
+USE_NOTED_SECONDS = 60.0
+
+
+def note_use(db, stored: str) -> None:
+    """Write that the session ``stored`` is in use now, for what runs longer than the time a session may be idle
+    (TEMP_CRED_SESSION_GRACE_MINUTES): a temporary credential's download over the web, and a connection over SFTP.
+    Without it the session counts as idle from its sign-in on, however busy it is: the check above refuses it, and the
+    cleanup that runs every five minutes switches it off, which also ends the credential.
+
+    Only a session still active, in one statement: one that ended a moment ago stays ended. Nothing else is
+    lengthened, neither the session's own end nor the credential's. It commits ``db``. Never raises: a use that could
+    not be written is written at the next question."""
+    from app.core.models import ActiveSession
+    now = datetime.utcnow()
+    try:
+        db.query(ActiveSession).filter(
+            ActiveSession.session_token == stored, ActiveSession.is_active == True,  # noqa: E712
+            ActiveSession.last_activity < now - timedelta(seconds=USE_NOTED_SECONDS),
+        ).update({ActiveSession.last_activity: now}, synchronize_session=False)
+        db.commit()
+    except Exception as failed:  # noqa: BLE001 -- the transfer goes on
+        db.rollback()
+        from app.core.safe_log import safe_event
+        safe_event("session.use-not-noted", failed)
 
 
 # The most sessions sessions_live asks the database about in one statement.
@@ -303,6 +335,9 @@ class DownloadSession:
     a download may go on past it. When the database cannot say, the download goes on and asks again after the same
     time: a database that restarts must not end every download under way.
 
+    A temporary credential's session is asked about at the first piece already: let in in its last idle minute, the
+    download would find it idle at the first question, before its own use of it was written (note_use).
+
     ``ask(claims, stored)`` answers with the stored token of the session the download goes on with, or None."""
 
     def __init__(self, token: str, ask=None, clock=time.monotonic):
@@ -311,6 +346,8 @@ class DownloadSession:
         self._stored = hash_session_token(self._claims["session_token"]) if self._claims else None
         self._ask, self._clock = ask, clock
         self._asked_at = clock()     # the route that serves the download has just asked
+        if self._claims and self._claims.get("is_temporary", False):
+            self._asked_at -= DOWNLOAD_RECHECK_SECONDS
 
     def _due(self) -> bool:
         return self._clock() - self._asked_at >= DOWNLOAD_RECHECK_SECONDS

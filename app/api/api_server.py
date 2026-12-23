@@ -34050,7 +34050,9 @@ async def cleanup_expired_sessions():
                     db.rollback()
                     print(f"⚠ credential change expiry failed: {type(expire_err).__name__}")
 
-                # Find sessions that are still marked active but have expired
+                # Find sessions that are still marked active but have expired. A download by a temporary credential
+                # and a connection over SFTP write their use as they run (live_session.note_use), so neither is
+                # switched off in the middle of a transfer.
                 expired_sessions = db.query(ActiveSession).filter(
                     ActiveSession.is_active == True,
                     ActiveSession.last_activity < grace_cutoff
@@ -34109,9 +34111,10 @@ async def cleanup_expired_sessions():
 
                 # Backstop for the connection-close slot release: a SIGKILLed sync connection leaves
                 # its credential's slot unreleased. Release the slots of credentials past their
-                # VALIDITY window (deactivate_at) -- NEVER keyed on the never-updated last_activity --
-                # so a finished-but-orphaned credential shows released, not lingering. The validity
-                # bound already drops it from the cap; this records the state. Single-use untouched.
+                # VALIDITY window (deactivate_at) -- NEVER keyed on last_activity, which only a long
+                # transfer writes again -- so a finished-but-orphaned credential shows released, not
+                # lingering. The validity bound already drops it from the cap; this records the state.
+                # Single-use untouched.
                 from app.core.temp_cred_slot import release_expired_slots
                 from app.core.models import TemporaryCredential as _TC_slot
                 released_slots = release_expired_slots(db, _TC_slot, datetime.utcnow())

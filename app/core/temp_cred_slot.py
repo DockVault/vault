@@ -192,9 +192,9 @@ def release_ended_session_slots(db, cred_model, session_model, ended_cred_ids, w
 
 def release_expired_slots(db, cred_model, now: datetime) -> int:
     """Reaper BACKSTOP: release the slots of credentials whose VALIDITY window has ended but whose
-    close hook never fired — a SIGKILLed connection. Keyed on ``deactivate_at``, NEVER on the
-    never-updated ``last_activity`` column. The validity bound already drops these from the cap; this
-    records the finished state and bounds a SIGKILL orphan. Idempotent (only unreleased rows), and it
+    close hook never fired — a SIGKILLed connection. Keyed on ``deactivate_at``, NEVER on
+    ``last_activity``, which only a long transfer writes again. The validity bound already drops these from
+    the cap; this records the finished state and bounds a SIGKILL orphan. Idempotent (only unreleased rows), and it
     never touches ``is_used``. Returns rows released."""
     from sqlalchemy import func
     # Ends credentials' force without the ORM: their rollback row is brought in line at the commit.
