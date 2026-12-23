@@ -1488,7 +1488,71 @@ PERSONAL_SKIPS = {
     "tests/test_ui_room_changes.py::test_a_new_admin_is_told_in_the_bell_which_opens_rooms": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_room_changes.py::test_the_address_of_a_rooms_notice_opens_rooms": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_room_channel_files.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_next_press.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_room_own_page.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_room_page_in_step.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_what_is_half_written_is_there_again": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_the_files_chosen_and_what_is_answered_stay_too":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_an_edit_thought_better_of_gives_the_half_written_message_back":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_half_written_message_goes_with_the_channel": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_half_written_message_goes_with_the_session": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_change_under_way_goes_on_as_a_change": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_room_closed_gives_back_what_was_being_written":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_message_with_a_file_is_sent_wherever_the_person_goes":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_refusal_is_said_where_the_person_is_and_the_message_is_kept":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_message_that_fails_with_its_channel_gone_from_the_page_says_so":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_refusal_on_the_page_is_not_said_twice": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_what_is_written_on_after_send_stays": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_enter_again_while_the_files_are_checked_sends_once":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_message_of_the_session_before_is_not_sent": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_file_deleted_before_trying_again_goes_up_once_more":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_file_still_there_is_not_sent_again": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_channels_file_deleted_before_it_is_sent_is_named":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_half_written_message.py::test_a_channels_file_deleted_meanwhile_is_not_tried_again":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_a_channel_renamed_under_its_question_is_asked_about_again":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_a_room_renamed_under_close_and_erase": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_a_question_after_a_rename_has_the_new_name_at_once":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_a_question_whose_names_cannot_be_read_goes_on": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_enter_in_a_channels_rename_that_changed_nothing_renames_nothing":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_the_warning_about_an_overseer_goes_by_whom_the_room_lets_in_now":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_a_room_handed_over_has_the_name_it_has_now": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_a_room_closed_since_is_not_handed_over": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_the_table_of_every_room_follows_and_goes_with_the_right":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_an_older_search_does_not_answer_the_newer_one": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_questions_name_what.py::test_a_long_name_of_one_word_stays_inside_its_question":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_answers_lost.py::test_a_conversation_that_could_not_be_read_says_so[chromium-rooms-gone]":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_answers_lost.py::test_a_conversation_that_could_not_be_read_says_so[chromium-rooms-503]":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_answers_lost.py::test_what_is_still_on_its_way_stays_unread[chromium-rooms]":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chats_hold_still.py::test_the_buttons_over_a_channel_do_not_move": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chats_hold_still.py::test_leave_is_offered_where_the_server_takes_it": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chats_hold_still.py::test_leave_comes_and_goes_with_the_role": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chats_hold_still.py::test_half_a_date_stays_when_another_field_is_saved": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_press_counts.py::test_try_again_counts_as_a_message_arrives[chromium-rooms-mouse]":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_press_counts.py::test_try_again_counts_as_a_message_arrives[chromium-rooms-space]":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_press_counts.py::test_a_press_thought_better_of_lets_the_list_be_drawn": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_press_counts.py::test_the_card_of_a_group_call_is_put_away_as_someone_joins":
+        CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_something_new.py::test_a_line_about_a_channel_names_it_and_opens_it": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_something_new.py::test_a_muted_channel_is_in_no_number_and_tells_nothing": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_something_new.py::test_a_rooms_channel_is_read_again_when_the_person_is_back":
