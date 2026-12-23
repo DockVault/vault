@@ -2834,9 +2834,11 @@ class VaultService:
         """Delete a folder with what is in it, all of it here (deletion_of_folder_tree). Not for the event loop."""
         return self._at_once(self.deletion_of_folder_tree(vault_id, folder_id, user))
 
-    def deletion_of_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID, user: User):
+    def deletion_of_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID, user: User, *,
+                                so_far=lambda outcome: None):
         """A generator, as deletion_of_file: it yields the removal of each file's bytes, one after another, and
-        returns a FolderDeletion.
+        returns a FolderDeletion. ``so_far`` is called with one as soon as a file's row is gone, for whoever stops part
+        way and never gets the last one.
 
         Delete a folder, the folders under it and every file in them -- or, when a file cannot
         be deleted, stop and keep the folder.
@@ -2867,7 +2869,9 @@ class VaultService:
         deleted = 0
         for position, fid in enumerate(file_ids):
             try:
-                yield from self.deletion_of_file(fid, user)
+                for remove in self.deletion_of_file(fid, user):
+                    so_far(FolderDeletion(deleted + 1, len(file_ids) - position - 1, False))
+                    yield remove
             except FileNotFoundError:
                 # Deleted meanwhile by someone else (the expiry sweep, another request), who took its
                 # size off. Nothing is owed for it; the rollback lets go of the vault row.
@@ -2884,6 +2888,7 @@ class VaultService:
                 safe_event('folder-delete.file-failed', e, file=fid, vault=vault_id)
                 return FolderDeletion(deleted, len(file_ids) - position, False)
             deleted += 1
+            so_far(FolderDeletion(deleted, len(file_ids) - position - 1, False))
 
         try:
             # The vault row first, as every other writer takes it, then the folders from the top.

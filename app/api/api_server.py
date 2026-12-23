@@ -33182,28 +33182,43 @@ async def delete_folder(
         # the folders only when none is left. A file that cannot be deleted stops it and the folder
         # is kept: deleting it anyway would take that file's row with it and leave its bytes on disk
         # and its size in the vault's counters.
-        outcome = await _deleted_off_the_loop(
-            db, vault_service.deletion_of_folder_tree(vault_id, folder_id, current_user))
+        person_id, outcome = current_user.id, None
 
-        # A folder delete is the highest-throughput deletion vector — feed the whole subtree to the
-        # bulk-deletion detector as ONE record (not per-file, to avoid hammering the alert row), also
-        # when it stopped part way. Best-effort: monitoring must never fail the delete.
-        if outcome.deleted:
-            try:
-                from app.services.security_monitor import get_security_monitor
-                get_security_monitor(db).record_file_deletion(str(current_user.id), str(vault_id), file_count=outcome.deleted)
-            except Exception:
-                pass
+        def so_far(now):
+            nonlocal outcome
+            outcome = now
 
+        def report():
+            # A folder delete is the highest-throughput deletion vector: the whole subtree goes to the bulk-deletion
+            # detector as ONE record (not per file, to avoid hammering the alert row), also when it stopped part way.
+            # Best-effort: monitoring must never fail the delete.
+            if outcome.deleted:
+                try:
+                    from app.services.security_monitor import get_security_monitor
+                    get_security_monitor(db).record_file_deletion(str(person_id), str(vault_id),
+                                                                  file_count=outcome.deleted)
+                except Exception:
+                    pass
+            if not outcome.folder_deleted:
+                audit_logger.log_action(
+                    action='folder_delete', status='failure', user=current_user,
+                    resource_type='folder', resource_id=str(folder_id),
+                    details={'vault_id': str(vault_id), 'folder_name': folder_name,
+                             'files_deleted': outcome.deleted, 'files_left': outcome.left},
+                    error_message='The folder was kept',
+                    ip_address=get_client_ip(request)
+                )
+
+        try:
+            outcome = await _deleted_off_the_loop(
+                db, vault_service.deletion_of_folder_tree(vault_id, folder_id, current_user, so_far=so_far))
+        except BaseException:
+            # The server stops, or the permission was taken away meanwhile: what is deleted already is recorded.
+            if outcome is not None and outcome.deleted:
+                report()
+            raise
+        report()
         if not outcome.folder_deleted:
-            audit_logger.log_action(
-                action='folder_delete', status='failure', user=current_user,
-                resource_type='folder', resource_id=str(folder_id),
-                details={'vault_id': str(vault_id), 'folder_name': folder_name,
-                         'files_deleted': outcome.deleted, 'files_left': outcome.left},
-                error_message='The folder was kept',
-                ip_address=get_client_ip(request)
-            )
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=outcome.refusal())
 
         audit_logger.log_action(

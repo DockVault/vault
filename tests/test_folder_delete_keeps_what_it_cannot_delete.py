@@ -13,11 +13,14 @@ delete_folder_tree, the web route and the SFTP handler against an in-memory sess
 (tests/_memory_db.py) in which a row somebody else holds locked makes a locking read time out, and
 the failed statement leaves the transaction unusable until a rollback -- as Postgres does.
 """
+import asyncio
 import contextlib
 import inspect
 import json
 import shutil
 import subprocess
+import threading
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -290,6 +293,54 @@ def test_the_web_delete_of_a_folder_whose_files_all_go_succeeds(monkeypatch, tmp
     (row,) = audit.rows
     assert (row["action"], row["status"]) == ("folder_delete", "success")
     assert monitor == [4]
+
+
+def _slowly(monkeypatch, tmp_path):
+    """The web delete of folder A, each file taking 0.1 s: the call, the threads the files went in, and what came of it."""
+    import app.api.api_server as S
+    call, db, folders, files, totals, audit = _web_delete(monkeypatch, tmp_path)
+    seen = []
+    destroy = _Storage.secure_delete
+
+    def slow(self, path):
+        seen.append(threading.current_thread() is threading.main_thread())
+        time.sleep(0.1)
+        destroy(self, path)
+    monkeypatch.setattr(_Storage, "secure_delete", slow)
+    return S, call, db, folders, files, audit, seen
+
+
+def test_the_web_delete_answers_others_between_and_during_its_files(monkeypatch, tmp_path, monitor):
+    """Mutation: the files deleted on the event loop."""
+    S, call, db, folders, files, audit, seen = _slowly(monkeypatch, tmp_path)
+
+    async def both():
+        gaps, deletes = [], asyncio.ensure_future(call)
+        while not deletes.done():
+            began = time.monotonic()
+            await asyncio.sleep(0.005)
+            gaps.append(time.monotonic() - began)
+        return await deletes, max(gaps)
+    answer, longest = run_coroutine(both())
+    assert answer == {"message": 'Folder "A" deleted'}
+    assert seen == [False] * 4 and longest < 0.08
+
+
+def test_a_folder_delete_the_server_stops_records_what_it_deleted(monkeypatch, tmp_path, monitor):
+    """Mutation: the cancellation passed on without a record."""
+    S, call, db, folders, files, audit, seen = _slowly(monkeypatch, tmp_path)
+
+    async def go():
+        deletes = asyncio.ensure_future(call)
+        while len(seen) < 3:
+            await asyncio.sleep(0.01)
+        deletes.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await deletes
+    run_coroutine(go())
+    (row,) = audit.rows
+    assert (row["status"], row["details"]["files_deleted"]) == ("failure", 3) and monitor == [3]
+    assert _left(db, Folder) == _ids(folders.values()) and files["c1"].id in _left(db, File)
 
 
 def _sftp_rmdir(monkeypatch, tmp_path, *, held=()):
