@@ -51,6 +51,8 @@ env:
 
 jobs:
   preflight:
+    # Not on Dependabot's runs (tests.yml, above its concurrency group, says why and how a person starts it).
+    if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     uses: ./.github/workflows/preflight.yml
     with:
       expected_sha: ${{ inputs.expected_sha }}
@@ -60,6 +62,7 @@ jobs:
   scenarios:
     name: dockvault.py against real Docker
     needs: preflight
+    if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -880,7 +883,7 @@ jobs:
 
           python3 dockvault.py reset --non-interactive --confirm
           rm -f .env
-          python3 dockvault.py setup --non-interactive --image-source release \
+          python3 .github/scripts/with_api_token.py dockvault.py setup --non-interactive --image-source release \
             --server-name localhost \
             --admin-username "$ADMIN_USER" --admin-email admin@dockvault-matrix.com \
             --admin-password "$ADMIN_PASS" \
@@ -946,20 +949,24 @@ jobs:
         # author a .env pinned to an image that cannot be pulled — that would strand the operator
         # on a failure AFTER their configuration was written.
         shell: bash
+        env:
+          # Authenticated, as in Scenario I. An operator's setup reads the list without a token, from an
+          # address of their own; with_api_token.py adds this one to the tool's own request.
+          GH_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           cp VERSION "$RUNNER_TEMP/VERSION.checkout"
           printf '99.0.0\n' > VERSION
 
-          # Retried, like Scenario I. Setup reads GitHub's releases list without a token, and an
-          # answer it cannot read (a transient or degraded answer) leaves it nothing to compare
-          # with, so it goes on and pins the version it was given. Only an attempt that read the
-          # list can say 99.0.0 is not published. Five tries 10 s apart outlast a passing fault, not
-          # a spent hourly budget.
+          # Retried, like Scenario I. An answer setup cannot read (a transient or degraded one) leaves
+          # it nothing to compare with, so it goes on and pins the version it was given. Only an attempt
+          # that read the list can say 99.0.0 is not published. Five tries 10 s apart outlast a passing
+          # fault. The hourly budget of an address that every runner shares, which they do not outlast,
+          # is no longer the one that counts.
           for attempt in $(seq 1 5); do
             python3 dockvault.py reset --non-interactive --confirm
             rm -f .env
-            python3 dockvault.py setup --non-interactive --image-source release --no-start \
+            python3 .github/scripts/with_api_token.py dockvault.py setup --non-interactive --image-source release --no-start \
               --server-name localhost \
               --admin-username "$ADMIN_USER" --admin-email admin@dockvault-matrix.com \
               --admin-password "$ADMIN_PASS" \

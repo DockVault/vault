@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from _dependabot_runs import NOT_DEPENDABOTS
+
 
 pytestmark = pytest.mark.unit
 
@@ -168,7 +170,7 @@ def test_the_shards_are_the_recorded_ones_and_none_cancels_another():
     assert _SHARD["strategy"] == {"fail-fast": False,
                                   "matrix": {"shard": list(range(1, _SHARD_COUNT + 1))}}
     assert _SHARD["name"] == f"Full suite, shard ${{{{ matrix.shard }}}} of {_SHARD_COUNT} (API + browser + SFTP)"
-    assert "if" not in _SHARD and "needs" not in _SHARD and "continue-on-error" not in _SHARD
+    assert _SHARD["if"] == NOT_DEPENDABOTS and "needs" not in _SHARD and "continue-on-error" not in _SHARD
 
     (command,) = _pytest_commands(_SHARD)
     # A round shows up to 25 failures of each shard; the offline lanes still stop at their first.
@@ -247,8 +249,9 @@ def test_every_lane_keeps_its_report_under_a_name_of_its_own():
 
 def test_the_suite_report_reads_every_lane_and_cannot_be_skipped():
     assert _REPORT["needs"] == ["preflight", "integration", "fast"]
-    # Runs after a failed lane too, and on a tag: a job that was skipped counts as passed.
-    assert _REPORT["if"] == "${{ always() }}"
+    # Runs after a failed lane too, and on a tag: a job that was skipped counts as passed. Dependabot's runs have
+    # no shards to report on.
+    assert _REPORT["if"] == "${{ always() && (%s) }}" % NOT_DEPENDABOTS
     assert "continue-on-error" not in _REPORT
     assert 10 <= _REPORT["timeout-minutes"] <= 30
 

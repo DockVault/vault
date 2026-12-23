@@ -26,16 +26,18 @@ concurrency:
 
 jobs:
   fast:
+    # Not on Dependabot's runs (tests.yml, above its concurrency group, says why and how a person starts it).
+    if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     name: Python 3.14 / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    # The limit is there to end a hang, not to budget a normal run. The offline lane (about 11,000 tests)
-    # takes about 17 minutes on Linux and 53 to 69 on Windows, where the audit chain's tests spend most of
-    # their time on file opens, renames and lookups, and SQLite looks on the disk for a journal file at each
-    # statement. A limit of 25 minutes cancelled the Windows lane with no test failing, so Windows has 120,
-    # about twice a run there. A Linux run took 29 minutes with installing on 0.37.0's lane (about 17,500
-    # tests), and the lane has grown by about a fifth since, so Linux has 60. Those are times of the lane in
-    # one process; it now runs across the runner's CPUs on both systems and takes less, and the limits stay
-    # as they are until runs made that way on these runners have been timed.
+    # The limit is there to end a hang, not to budget a normal run. When the offline lane had about 11,000
+    # tests it took about 17 minutes on Linux and 53 to 69 on Windows, where the audit chain's tests spend
+    # most of their time on file opens, renames and lookups, and SQLite looks on the disk for a journal file
+    # at each statement. A limit of 25 minutes cancelled the Windows lane with no test failing, so Windows has
+    # 120. A Linux run took 29 minutes with installing on 0.37.0's lane (about 17,500 tests), so Linux has 60.
+    # Those are times of the lane in one process. It has about 29,700 tests at 0.41.0 and now runs across the
+    # runner's CPUs on both systems, which takes less; the limits stay as they are until runs made that way
+    # on these runners have been timed.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 60 }}
     strategy:
       fail-fast: false

@@ -16,6 +16,7 @@ import test_zk_vault as zk_vault
 import pytest
 import yaml
 
+from _dependabot_runs import NOT_DEPENDABOTS
 from conftest import skip_for_older_deployment
 
 
@@ -88,8 +89,8 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
     - a shard and the scenarios build the stack with the same setup, step for step, so a scenario
       still starts from the stack the suite runs on;
     - every scenario is in the scenarios' job and none is left behind in a shard;
-    - neither job can be skipped, because a release publishes only when every job of this workflow
-      succeeded, and neither waits for the other;
+    - neither job can be skipped but on Dependabot's own runs, because a release publishes only when every job
+      of this workflow succeeded, and neither waits for the other;
     - each job keeps its own logs, teardown and uniquely named failure pictures;
     - a shard's cap is 60 minutes.
     """
@@ -99,7 +100,8 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
     suite, scenarios = jobs["integration"], jobs["scenarios"]
 
     for job in (suite, scenarios):
-        assert "if" not in job                   # a skipped job counts as passed for publication
+        # A skipped job counts as passed for publication; this one is false on a pull request only.
+        assert job["if"] == NOT_DEPENDABOTS
         assert job["runs-on"] == "ubuntu-latest"
     assert "needs" not in suite and scenarios["needs"] == "preflight"
     assert suite["timeout-minutes"] == 60

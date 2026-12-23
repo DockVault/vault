@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from _dependabot_runs import NOT_DEPENDABOTS
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,9 +38,10 @@ def _command(job: dict, *words: str) -> list[str]:
 
 
 def test_the_tests_workflow_asks_the_engines_on_every_run():
-    """Nothing lets the job be left out: a job that is skipped counts as passed."""
+    """Nothing but Dependabot's own run lets the job be left out: a job that is skipped counts as passed."""
     tests = yaml.safe_load((_WORKFLOWS / "tests.yml").read_text(encoding="utf-8"))
     assert tests["jobs"]["browser-engines"] == {
+        "if": NOT_DEPENDABOTS,
         "uses": "./.github/workflows/browser-engines.yml",
         "with": {"expected_sha": "${{ inputs.expected_sha }}"},
         "permissions": {"contents": "read"},

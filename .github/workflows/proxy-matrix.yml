@@ -38,6 +38,8 @@ concurrency:
 
 jobs:
   proxy-matrix:
+    # Not on Dependabot's runs (tests.yml, above its concurrency group, says why and how a person starts it).
+    if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     name: Client address behind real proxies
     runs-on: ubuntu-latest
     # Measured at about three minutes for the matrix and one for the build; fifteen leaves room for

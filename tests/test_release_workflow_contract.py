@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from _dependabot_runs import NOT_DEPENDABOTS
+
 
 pytestmark = pytest.mark.unit
 
@@ -240,7 +242,7 @@ def test_publication_needs_the_suite_and_the_configuration_scenarios():
     publication for all of them -- as long as none can be skipped on a tag (a skipped job counts as a
     pass) and neither kind runs only after the other has passed (a scenario must not quietly depend
     on the suite's leftovers). The job that joins the shards' reports with the offline lane's is held
-    to the same: its only condition is one that always runs it.
+    to the same: on anything but Dependabot's own pull request run it always runs.
 
     One job is skipped on a tag on purpose: the scan of the images the setup files pin. It judges
     images built elsewhere by a database that changes every day, so on a tag it could fail a re-run
@@ -259,18 +261,19 @@ def test_publication_needs_the_suite_and_the_configuration_scenarios():
     }
     assert stack_jobs == {"integration", "scenarios"}
     for name in stack_jobs:
-        assert "if" not in jobs[name], name
+        assert jobs[name]["if"] == NOT_DEPENDABOTS, name       # false on a pull request only
     assert "needs" not in jobs["integration"]
     assert jobs["scenarios"]["needs"] == "preflight"
     assert set(jobs["suite-report"]["needs"]) >= {"preflight", "integration"}
     # Nothing a release's call would skip but the pinned images' scan: the other conditions are ones a
-    # tag satisfies, and the report job's, which runs it always.
+    # tag satisfies (tests/test_dependabot_runs.py works each of them out for a tag).
     assert {name: job["if"] for name, job in jobs.items() if "if" in job} == {
         "image-scan": "github.event_name != 'pull_request'",
         "pinned-images": "github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')",
         "fast": "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')",
         "proxy-matrix": "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')",
-        "suite-report": "${{ always() }}",
+        "browser-engines": NOT_DEPENDABOTS, "integration": NOT_DEPENDABOTS, "scenarios": NOT_DEPENDABOTS,
+        "suite-report": "${{ always() && (%s) }}" % NOT_DEPENDABOTS,
     }
     scenario_runs = " ".join(step.get("run", "") for step in jobs["scenarios"]["steps"])
     for scenario_file in (

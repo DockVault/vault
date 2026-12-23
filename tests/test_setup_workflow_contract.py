@@ -195,16 +195,18 @@ def test_the_published_release_scenario_installs_the_highest_release_not_above_t
 
 
 def test_the_unpublished_version_scenario_runs_setup_again_until_it_read_the_releases_list():
-    """Setup reads GitHub's releases list without a token and takes an answer it cannot read as nothing to compare
-    with, so it pins the version it was given: one rate-limited call failed this scenario. Like Scenario I, it tries
-    again, up to five times, until setup says the version is not published, and only then judges what setup did."""
+    """Setup takes an answer to its read of GitHub's releases list that it cannot read as nothing to compare with, so
+    it pins the version it was given: one failed call failed this scenario. Like Scenario I, it asks with the job's
+    token (tests/test_dependabot_runs.py) and tries again, up to five times, until setup says the version is not
+    published, and only then judges what setup did."""
     step = _step("Scenario I2 — an unpublished version falls back to a source build", "Deployment logs")
     start = step.index("for attempt in $(seq 1 5); do")
     end = step.index("\n          done\n", start)
     loop = step[start:end]
     assert step.index("printf '99.0.0\\n' > VERSION") < start
     for line in ("python3 dockvault.py reset --non-interactive --confirm", "rm -f .env",
-                 "python3 dockvault.py setup --non-interactive --image-source release --no-start",
+                 "python3 .github/scripts/with_api_token.py dockvault.py setup --non-interactive "
+                 "--image-source release --no-start",
                  "| tee /tmp/setup-unpublished.log", "python3 .github/scripts/mask_env_secrets.py .env"):
         assert step.count(line) == 1 and line in loop, line
     assert 'grep -qi "not published" /tmp/setup-unpublished.log && break' in loop

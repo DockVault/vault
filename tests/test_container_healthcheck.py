@@ -122,7 +122,7 @@ def test_the_previous_release_must_turn_healthy_under_the_compose_files_under_te
     run = steps[0]["run"]
     refused = run.index('! grep -q "did NOT report healthy" /tmp/setup-release.log')
     judged = run.index("{{.State.Health.Status}}' vault")
-    assert run.index("python3 dockvault.py setup") < refused < judged
+    assert run.index("dockvault.py setup") < refused < judged
     assert 'test "$state" = healthy' in run[judged:]
     assert judged < run.index("/health", judged)       # Docker's verdict, then the answering check
 

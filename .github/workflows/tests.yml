@@ -24,8 +24,17 @@ on:
 permissions:
   contents: read
 
+# Dependabot opens several pull requests in the same minute, and each took the six shards, the scenarios
+# and the browsers, so a person's own run waited behind them. Its runs are in one group of their own, where a
+# newer one ends the older, and take the light lane only: the preflight, which installs and audits the locks
+# and runs the offline lane. The jobs that ask `github.triggering_actor` below are skipped for it. A skipped
+# job counts as passed, so such a pull request that is green has NOT had the full suite: before it is merged,
+# a person starts it with "Re-run all jobs", or by pushing to its branch, and is then the one who triggered
+# it. The condition can be false on a pull request only, never on a push, a manual run or a release's call.
 concurrency:
-  group: tests-${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    tests-${{ github.workflow }}-${{ github.event_name == 'pull_request'
+    && github.triggering_actor == 'dependabot[bot]' && 'dependabot' || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -74,9 +83,11 @@ jobs:
     permissions:
       contents: read
   # Whether the vault's encryption works in every browser engine: Firefox, WebKit and Apple's
-  # Safari beside Chromium, which is all the suite's own browser tests run in. It has no condition:
-  # what a release's call skips counts as passed, and a pull request is the cheapest place to find out.
+  # Safari beside Chromium, which is all the suite's own browser tests run in. Only Dependabot's runs
+  # leave it out: what a release's call skips counts as passed, and a pull request is the cheapest place
+  # to find out.
   browser-engines:
+    if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     uses: ./.github/workflows/browser-engines.yml
     with:
       expected_sha: ${{ inputs.expected_sha }}
@@ -124,9 +135,10 @@ jobs:
   # A release calls this whole workflow (the `tests` job in release.yml), and a called workflow
   # succeeds only when every job in it succeeds, so publication waits for every shard, the
   # scenarios and the joined report. None of them may carry an `if` that would skip it on a tag: a
-  # skipped job counts as passed.
+  # skipped job counts as passed. The one they carry asks for a pull request first.
   integration:
     name: Full suite, shard ${{ matrix.shard }} of 6 (API + browser + SFTP)
+    if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     # The limit ends a hang; it is not a budget. On the recorded times a shard runs about 23
     # minutes of tests after about two of setup, on the slower of the two runners the single job was
@@ -421,6 +433,7 @@ jobs:
   scenarios:
     name: Configuration scenarios (API + browser + SFTP)
     needs: preflight
+    if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     # In the suite's job, setup took about two minutes and the six steps 7.4. 30 minutes is about
     # three times that: room for a slow day, and a hang is still reported in half an hour rather
@@ -1093,7 +1106,7 @@ jobs:
   suite-report:
     name: Full suite report (every test ran exactly once)
     needs: [preflight, integration, fast]
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     # Two collections of about a minute each, an install of about a minute, and scripts that take
     # seconds. The limit ends a hang.

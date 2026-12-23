@@ -20,8 +20,10 @@
 # Settings > Code security. This file cannot enable them.
 #
 # Majors are grouped nowhere on purpose: an unlisted dependency gets an individual PR, which is
-# exactly what a breaking-change upgrade needs. .github/workflows/tests.yml runs the full suite
-# against each of these, so every PR arrives with a real pass/fail instead of silence.
+# exactly what a breaking-change upgrade needs. Each PR arrives with the locks installed and audited and
+# the offline lane run (.github/workflows/tests.yml). The full suite does NOT run on Dependabot's own
+# runs, where it held the runners: before merging one, start it with "Re-run all jobs" or by pushing to
+# the branch, and wait for its result.
 version: 2
 updates:
   - package-ecosystem: "pip"
