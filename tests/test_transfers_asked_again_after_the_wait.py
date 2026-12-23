@@ -268,10 +268,10 @@ def _asks(log):
 AT_THE_DOOR = {
     "download": [("source password", None), ("source vault", "at-the-door"), ("file scope", "at-the-door"),
                  ("download scope", "at-the-door"), ("item row", None)],
+    # The scope before the row: a credential limited to some folders is not told whether what is outside them is there.
     "copy": [("source password", None), ("dest password", None), ("source vault", "at-the-door"),
-             ("item row", None), ("item scope", "at-the-door"), ("dest vault", "at-the-door"),
+             ("item scope", "at-the-door"), ("item row", None), ("dest vault", "at-the-door"),
              ("capability file.upload", "at-the-door"), ("folder scope", "at-the-door"), ("replace", "at-the-door")],
-    # The scope before the row: a credential limited to some folders is not told whether another one is there.
     "folder copy": [("source password", None), ("source vault", "at-the-door"), ("item scope", "at-the-door"),
                     ("item row", None), ("folder scope", "at-the-door"),
                     ("capability file.download", "at-the-door"), ("capability file.upload", "at-the-door")],
@@ -289,7 +289,7 @@ AFTER_THE_WAIT = {
     "download": _again("FILE_DOWNLOAD", "file.download", [
         ("file scope", "asked-again"), ("download scope", "asked-again"), ("item row", None)]),
     "copy": _again("FILE_DOWNLOAD", "file.download", [
-        ("item row", None), ("item scope", "asked-again"), ("dest vault", "asked-again"), ("dest password", None),
+        ("item scope", "asked-again"), ("item row", None), ("dest vault", "asked-again"), ("dest password", None),
         ("capability file.upload", "asked-again"), ("folder scope", "asked-again"), ("replace", "asked-again")]),
     "folder copy": _again("FOLDER_MANAGE", "folder.create", [
         ("item scope", "asked-again"), ("item row", None), ("folder scope", "asked-again"),

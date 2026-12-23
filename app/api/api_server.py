@@ -32287,11 +32287,12 @@ async def copy_file_endpoint(
             else:
                 # Source: access + password on the path vault.
                 vault_service.get_vault(vault_id, user, x_vault_password, require_password=True)
-            # The file belongs to the source vault, and the item is in scope.
+            # The file is in scope, and belongs to the source vault: in this order, so that a credential limited to
+            # some folders is not told whether a file outside them is there.
+            require_item_scope(db, user, vault_id, file_id)
             if not db.query(File.id).filter(File.id == file_id, File.vault_id == vault_id,
                                             file_expiry.live_clause()).first():
                 raise HTTPException(status_code=404, detail="File not found in this vault")
-            require_item_scope(db, user, vault_id, file_id)
             # Destination: access + password + the write cap + folder scope.
             _gate_move_copy_destination(db, vault_service, user, body.dest_vault_id, body.dest_folder_id,
                                         x_dest_vault_password, ["file.upload"], again=again,
@@ -32375,10 +32376,10 @@ async def move_file_endpoint(
                 user, _ = _admitted_again(db, token, vault_id, source_password, "FILE_DELETE", "file.delete")
             else:
                 vault_service.get_vault(vault_id, user, x_vault_password, require_password=True)
+            require_item_scope(db, user, vault_id, file_id)           # first, as a copy's
             if not db.query(File.id).filter(File.id == file_id, File.vault_id == vault_id,
                                             file_expiry.live_clause()).first():
                 raise HTTPException(status_code=404, detail="File not found in this vault")
-            require_item_scope(db, user, vault_id, file_id)
             _gate_move_copy_destination(db, vault_service, user, body.dest_vault_id, body.dest_folder_id,
                                         x_dest_vault_password, ["file.upload"], again=again,
                                         password_hash_before=dest_password if again else None)

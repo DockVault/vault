@@ -1,10 +1,10 @@
-"""A credential limited to some folders is not told whether another folder is there.
+"""A credential limited to some folders is not told whether another folder is there, or a file outside them.
 
 Whoever holds a folder's id could ask: an upload in parts, a move and a copy answered 404 for a folder that is not in
 the vault and 403 for a hidden one, and every other route said the refusal in other words for each.
 
 - The scope checks refuse both in the same words (app/services/vault_service.py), a folder of another vault among them.
-- The routes that look the folder up themselves ask for the scope first.
+- The routes that look the folder or the file up themselves ask for the scope first.
 - With a server, every route that takes a folder: tests/test_api_a_folder_that_is_gone.py.
 """
 import inspect
@@ -68,3 +68,11 @@ def test_a_route_asks_for_the_scope_before_it_looks_the_folder_up(route, check):
     source = inspect.getsource(inspect.unwrap(route))
     assert source.count("Folder not found in") == 1
     assert 0 < source.index(check) < source.index("Folder not found in")
+
+
+@pytest.mark.parametrize("route", [api.move_file_endpoint, api.copy_file_endpoint])
+def test_a_move_and_a_copy_ask_for_the_scope_before_they_look_the_file_up(route):
+    """Mutation: either the other way round, as it was: caught."""
+    source = inspect.getsource(inspect.unwrap(route))
+    assert source.count("File not found in this vault") == 1
+    assert 0 < source.index("require_item_scope(") < source.index("db.query(File.id)")
