@@ -276,6 +276,10 @@ def test_a_tab_told_late_opens_the_session_its_person_stored_since_in_another_ta
     token = tab_session(page)
     # A read of the page's loading that met the session ended below would sign the tab out before the message does.
     page.wait_for_load_state("networkidle")
+    # Nor does it send anything of its own while it is frozen (the unread count, the chats asked again): refused for
+    # the ended session, it would sign the tab out as one never told (the test below). It sends again once it is told.
+    page.evaluate("() => { const send = window.fetch; window.awake = false; window.fetch = (...request) => "
+                  "window.awake ? send(...request) : new Promise(() => {}); }")
     sent = []
     page.context.on("request", lambda r: _is_sign_out(r) and sent.append(r))
     # Signed in again since, in another tab, which stored its session for this browser and saved an upload.
@@ -288,10 +292,11 @@ def test_a_tab_told_late_opens_the_session_its_person_stored_since_in_another_ta
                           "schema: zkUploadStore.schemaVersion(), blob: zkUploadStore.neutralBlob(new Blob(['x'])) })")
     assert saved == {"ok": True}, saved
     assert page.evaluate(SAVED_SINCE) is True
-    # The message of the tab that ended this tab's session, delivered late.
+    # The message of the tab that ended this tab's session, delivered late: sent a moment after this call has its
+    # answer, for the page it reaches is replaced at once, and the call with it.
     mark_old(page)
-    page.evaluate("(tail) => new BroadcastChannel('dockvault-sign-out').postMessage({ type: 'signed-out', token: tail })",
-                  token.marker[-24:])
+    page.evaluate("(tail) => { setTimeout(() => { window.awake = true; new BroadcastChannel('dockvault-sign-out')"
+                  ".postMessage({ type: 'signed-out', token: tail }); }, 200); }", token.marker[-24:])
     # Replaced: the new page opens the session stored since.
     wait_new_page(page)
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
