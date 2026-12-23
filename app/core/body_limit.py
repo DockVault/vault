@@ -582,7 +582,8 @@ class BodyLimitMiddleware:
             received += len(chunk)
             count = len(chunk)
             if ask is not None and place is None and received > forms_in_memory.UNCOUNTED_TEXT:
-                ends.reschedule(None)
+                if not ends.expired():
+                    ends.reschedule(None)
                 self._short.pop(ends, None)
                 place, count = await ask(), received
                 if place is None:
@@ -614,7 +615,8 @@ class BodyLimitMiddleware:
         while together > SHORT_BODIES_TOGETHER:
             oldest = next(iter(self._short))
             together -= self._short.pop(oldest)
-            oldest.reschedule(0)
+            if not oldest.expired():     # else its own time has just come, in this turn of the loop
+                oldest.reschedule(0)
 
     async def _counted(self, scope, receive, send, limit, rule, place=None):
         """Pass the body through as it arrives, counting it. Past the limit, receive() raises and

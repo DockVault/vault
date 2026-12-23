@@ -720,6 +720,39 @@ def test_short_bodies_that_are_not_finished_hold_little_together(monkeypatch):
         assert _drive(app, "POST", "/auth/login", [b"x" * 60 * KiB])[0] == 200
 
 
+def test_an_old_short_body_whose_own_time_ends_as_another_passes_the_bound(monkeypatch):
+    """Both in one turn of the loop: the old one is told 408, and the one passing by is not told 500. Mutation: the old
+    one's time set again though it has ended: caught."""
+    monkeypatch.setattr(bl, "SHORT_BODY_SECONDS", 0.2)
+    monkeypatch.setattr(bl, "SHORT_BODIES_TOGETHER", 100_000)
+    mw, piece = bl.BodyLimitMiddleware(_App(), caller=_caller()), b"x" * 60_000
+
+    def begun(pieces):
+        said = []
+
+        async def send(message):
+            said.append(message)
+        return said, asyncio.ensure_future(mw(_scope("POST", "/auth/login", [(b"content-length", b"65536")]),
+                                              pieces.get, send))
+
+    async def go():
+        old, new = asyncio.Queue(), asyncio.Queue()
+        old.put_nowait({"type": "http.request", "body": piece, "more_body": True})
+        old_said, old_task = begun(old)
+        await asyncio.sleep(0.05)
+        new_said, new_task = begun(new)
+        await asyncio.sleep(0)
+        (ends,) = mw._short
+        # A timer due just before the old one's end: both run in the same turn, this one first.
+        asyncio.get_running_loop().call_at(ends.when() - 1e-7, new.put_nowait,
+                                           {"type": "http.request", "body": piece, "more_body": True})
+        await asyncio.wait_for(old_task, 5)
+        new.put_nowait({"type": "http.request", "body": b"x" * 5536, "more_body": False})
+        await asyncio.wait_for(new_task, 5)
+        return old_said[0]["status"], new_said[0]["status"]
+    assert run_coroutine(go()) == (408, 200)
+
+
 def test_a_request_without_a_body_goes_straight_through_unread():
     app = _App(read=False)
     status, _, reads, _ = _drive(app, "GET", "/vaults", [])
