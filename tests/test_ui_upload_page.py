@@ -91,6 +91,66 @@ def test_the_page_takes_several_files_and_gives_a_receipt(page: Page, admin, lin
     assert names == ["one (2).txt", "one.txt", "two.txt"]
 
 
+@pytest.mark.parametrize("at, sent", [("chunks/0", 0), ("complete", 0), ("chunks/0", 1)],
+                         ids=["while it is sent", "at its end", "after another file"])
+def test_a_link_whose_vault_is_deleted_while_a_file_is_sent_says_that_it_ended(page: Page, admin, link, at, sent):
+    """The page said "Failed while sending" and "try again" of a vault that was not there any more."""
+    page.goto(f"/u/{link['token']}")
+    expect(page.locator("#form")).to_be_visible(timeout=15000)
+    page.set_input_files("#file-input", files=[
+        {"name": f"{n}.txt", "mimeType": "text/plain", "buffer": b"words"} for n in range(sent + 1)])
+    asked = []
+
+    def gone(route):
+        asked.append(route.request.url)
+        if len(asked) == sent + 1:
+            admin.delete_vault(link["vault_id"])
+        route.continue_()
+    page.route(f"**/{at}", gone)
+    page.click("#upload-btn")
+    if sent:
+        expect(page.locator("#receipt")).to_be_visible(timeout=20000)
+        expect(page.locator("#receipt-rows tr")).to_have_count(sent)
+        expect(page.locator("#receipt")).to_contain_text("This link took no more files after these.")
+    else:
+        expect(page.locator("#notice")).to_have_text(
+            "This upload link ended while your file was sent. Nothing was stored.", timeout=20000)
+        expect(page.locator("#form")).to_be_hidden()
+
+
+def test_a_file_that_fails_while_the_link_is_open_can_still_be_sent_again(page: Page, admin, link):
+    page.goto(f"/u/{link['token']}")
+    expect(page.locator("#form")).to_be_visible(timeout=15000)
+    page.set_input_files("#file-input", files=[{"name": "one.txt", "mimeType": "text/plain", "buffer": b"one"}])
+    busy = [True]
+    page.route("**/chunks/0", lambda route: route.fulfill(status=503, json={"detail": "Busy."}) if busy[0]
+               else route.continue_())
+    page.click("#upload-btn")
+    expect(page.locator("#files li")).to_contain_text("Failed while sending", timeout=20000)
+    busy[0] = False
+    page.click("#upload-btn")
+    expect(page.locator("#receipt")).to_be_visible(timeout=20000)
+
+
+def test_the_receipt_of_what_was_delivered_says_nothing_beside_it(page: Page, admin, link):
+    """Of two files one goes. "Show the receipt for what was delivered" showed "[object PointerEvent]" above it."""
+    page.goto(f"/u/{link['token']}")
+    expect(page.locator("#form")).to_be_visible(timeout=15000)
+    page.set_input_files("#file-input", files=[
+        {"name": f"{n}.txt", "mimeType": "text/plain", "buffer": b"words"} for n in ("one", "two")])
+    sent = []
+
+    def second_fails(route):
+        sent.append(1)
+        route.continue_() if len(sent) == 1 else route.fulfill(status=503, json={"detail": "Busy."})
+    page.route("**/chunks/0", second_fails)
+    page.click("#upload-btn")
+    page.get_by_role("button", name="Show the receipt for what was delivered").click(timeout=20000)
+    expect(page.locator("#receipt")).to_be_visible()
+    expect(page.locator("#receipt-rows tr")).to_have_count(1)
+    expect(page.locator("#receipt-note")).to_be_hidden()
+
+
 def test_the_page_is_usable_from_the_keyboard_and_announces_the_receipt(page: Page, admin, link):
     """The file input is hidden (1x1, transparent), so the first Tab must show its focus on the drop zone;
     the page has one h1; when the upload finishes, focus moves to the receipt's heading and the count beside

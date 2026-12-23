@@ -679,6 +679,9 @@ FOLDER_GONE = ("The folder this file was going into was deleted or moved before 
                "Nothing has been stored.")
 
 
+VAULT_GONE = "Vault not found. It may have been deleted."
+
+
 def test_an_upload_whose_folder_is_gone_can_go_into_the_open_one():
     """It was stored at the top of the vault. Now nothing is, and Resume would only hear the same answer again: the
     row offers the folder that is open, in the vault the file was for, and the file goes there as a new upload."""
@@ -727,6 +730,24 @@ def test_an_upload_whose_folder_is_gone_can_go_into_the_open_one():
     assert len(said) == 2 and all('Open the vault "X" was going into' in line for line in said)
     assert (before, there, dismissed, after) == (0, True, True, False)
     assert out["sentOn"] == [[["X", 10]]] * 2, "sent under the row's name, once per press that counted"
+
+
+def test_an_upload_whose_vault_is_gone_while_its_parts_go_offers_no_resume():
+    """The server refused a part: the vault had been deleted. The row said so and still offered Resume, which could
+    only hear the same again."""
+    out = _serve("""
+    const run = async (status, body) => { fresh(ours({ replaces: null, received: new Set(), lastPut: null,
+            file: new File([new Uint8Array(10)], 'as picked') }));
+        server.puts = [{ ok: false, status, json: async () => body }]; await um._run('o');
+        const it = um.items.get('o');
+        return { status: it.status, error: it.error, sig: um._controlSig(it), session: it.sessionId,
+            calls: calls() }; };
+    out.vault = await run(404, { reason: 'vault_gone', detail: %s });
+    out.other = await run(503, { detail: 'The vault is busy. Try again in a moment.' });
+    """ % json.dumps(VAULT_GONE))
+    assert out["vault"] == {"status": "error", "error": VAULT_GONE, "sig": "cancel", "session": None,
+                            "calls": ["PUT /vaults/V/uploads/new-sess/chunks/0"]}
+    assert (out["other"]["sig"], out["other"]["session"]) == ("resume,cancel", "new-sess")
 
 
 def test_an_upload_that_may_not_begin_because_its_folder_is_gone_says_so_and_offers_the_open_one():

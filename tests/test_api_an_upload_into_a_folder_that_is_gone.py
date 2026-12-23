@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from conftest import unique
+from conftest import BASE_URL, ApiClient, unique
 from test_api_receivers import _mk_receiver, receivers_enabled  # noqa: F401 -- a fixture of this module too
 from test_api_upload_links_collect import _upload as _send_through_a_link
 from test_id_scope_enforcement import _file_id, _mkfolder, _scoped_client, _upload
@@ -122,6 +122,29 @@ def test_a_temporary_credential_does_not_learn_that_a_folder_outside_its_scope_i
         assert (there.status_code, nowhere.status_code) == (403, 403), (there.text, nowhere.text)
         assert "folder_gone" not in nowhere.text
     _nothing_happened(admin, vault)
+
+
+def test_an_upload_whose_vault_is_deleted_hears_which_thing_is_gone(admin, request):
+    """A page shows the sentence, and offers to go on with the upload unless the answer says that nothing can. A person
+    who may not see a vault is not told whether it is there."""
+    made = admin.create_vault(name=unique("going"))["id"]
+    other = admin.create_vault(name=unique("other"))["id"]
+    request.addfinalizer(lambda: admin.delete_vault(other))
+    begun = _begin(admin, made, None)
+    assert begun.status_code in (200, 201), begun.text
+    session = begun.json()["session_id"]
+    admin.delete_vault(made)
+    said = {"reason": "vault_gone", "detail": "Vault not found. It may have been deleted."}
+    piece = admin.put(f"/vaults/{made}/uploads/{session}/chunks/0", data=b"new",
+                      headers={"Content-Type": "application/octet-stream"})
+    for answer in (piece, _begin(admin, made, None)):
+        assert (answer.status_code, answer.json()) == (404, said), answer.request.url
+    person = admin.create_user()
+    request.addfinalizer(lambda: admin.delete_user(person["id"]))
+    theirs = ApiClient(BASE_URL)
+    theirs.login(person["_username"], person["_password"])
+    refused = _begin(theirs, other, None)
+    assert refused.status_code == 403 and "reason" not in refused.json(), refused.text
 
 
 def test_an_upload_link_keeps_to_the_top_of_its_own_vault(admin, receivers_enabled):  # noqa: F811

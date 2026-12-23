@@ -215,8 +215,9 @@ class FileServiceError(Exception):
 
 
 class VaultNotFoundError(FileServiceError):
-    """Raised when vault is not found."""
-    pass
+    """Raised when vault is not found. ``gone`` is what the answer names beside its sentence, as for
+    DestinationGoneError."""
+    gone = 'vault'
 
 
 class FolderNotFoundError(FileServiceError):

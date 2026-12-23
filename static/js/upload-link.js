@@ -161,7 +161,8 @@
   }
 
   // Sends one file. Resolves to "sent", "secret" (the link wants its code, nothing sent), "stop" (the link is
-  // not available: nothing more can be sent) or "failed" (this file did not go; the next may).
+  // not available: nothing more can be sent), "ended" (the same, seen while this file was sent) or "failed" (this
+  // file did not go; the next may).
   async function sendOne(q, position, count) {
     var file = q.file;
     setState(q, "Uploading…", null);
@@ -185,7 +186,7 @@
     for (var i = 0; i < total; i++) {
       var slice = file.slice(i * CHUNK, Math.min(file.size, (i + 1) * CHUNK));
       var cr = await putChunk(sid, i, slice);
-      if (cr.status !== 200) { setState(q, "Failed while sending", "error"); return "failed"; }
+      if (cr.status !== 200) { return notStored(q, "Failed while sending"); }
       var filePct = (i + 1) * 100 / total;
       setProgress(((position - 1) * 100 + filePct) / count);
       msg("Uploading " + position + " of " + count + "… " + Math.round(filePct) + "%", null);
@@ -200,8 +201,16 @@
       q.state = "sent";
       return "sent";
     }
-    if (fr.status === 409) { setState(q, await notFinalizedWhy(fr), "error"); return "failed"; }
-    setState(q, "Could not be finalized; try again", "error"); return "failed";
+    return notStored(q, fr.status === 409 ? await notFinalizedWhy(fr) : "Could not be finalized; try again");
+  }
+
+  // A file the server did not take, though the link was open when it began: where the link has ended meanwhile (its
+  // vault was deleted, its owner ended it), trying again would not help, and nothing says so.
+  async function notStored(q, why) {
+    var ended = await pageInfo().then(function (resp) { return resp.status === 404; }, function () { return false; });
+    if (ended) { setState(q, "Not stored", "error"); return "ended"; }
+    setState(q, why, "error");
+    return "failed";
   }
 
   // What a 409 from /complete says, by the server's own detail: parts missing, a size that did not match, or
@@ -221,12 +230,12 @@
     var btn = $("upload-btn");
     btn.disabled = true;
     msg("Starting…", null);
-    var stopped = false, needSecret = false, failed = 0;
+    var stopped = "", needSecret = false, failed = 0;
     try {
       for (var i = 0; i < waiting.length; i++) {
         var result = await sendOne(waiting[i], i + 1, waiting.length);
         if (result === "secret") { needSecret = true; break; }
-        if (result === "stop") { stopped = true; break; }
+        if (result === "stop" || result === "ended") { stopped = result; break; }
         if (result === "failed") { failed++; waiting[i].state = "failed"; }
       }
     } catch (e) {
@@ -237,7 +246,8 @@
     busy = false;
     if (stopped) {
       if (delivered.length) { showReceipt("This link took no more files after these."); return; }
-      notice("This upload link is not available."); return;
+      notice(stopped === "ended" ? "This upload link ended while your file was sent. Nothing was stored."
+                                 : "This upload link is not available."); return;
     }
     if (needSecret) { renderQueue(); return; }
     var sent = waiting.filter(function (q) { return q.state === "sent"; }).length;
@@ -248,7 +258,7 @@
       msg(sent + " delivered, " + failed + " not. The ones not delivered can be tried again.", "error");
       var more = document.createElement("button"); more.type = "button"; more.className = "quiet"; more.textContent = "Show the receipt for what was delivered";
       more.style.marginTop = ".75rem";
-      more.addEventListener("click", showReceipt);
+      more.addEventListener("click", function () { showReceipt(); });
       $("msg").appendChild(document.createElement("br")); $("msg").appendChild(more);
     } else if (failed) {
       msg("Nothing was delivered. Check the messages beside each file and try again.", "error");

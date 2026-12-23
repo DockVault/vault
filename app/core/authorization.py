@@ -28,8 +28,9 @@ class PermissionDeniedError(AuthorizationError):
 
 
 class ResourceNotFoundError(AuthorizationError):
-    """Raised when requested resource is not found."""
-    pass
+    """Raised when the vault asked for is not found. ``gone`` is what the answer names beside its sentence
+    (vault_service.DestinationGoneError)."""
+    gone = 'vault'
 
 
 # What a person reads when a vault is not theirs, or no longer there: on the page as it stands, in the row of an

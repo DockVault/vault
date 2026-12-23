@@ -23831,7 +23831,7 @@ const uploadManager = {
                 }
                 if (!r.ok) {
                     const e = await r.json().catch(() => ({}));
-                    throw new Error(typeof e.detail === 'string' ? e.detail : `Chunk ${i + 1} failed`);
+                    throw this._refusal(e, typeof e.detail === 'string' ? e.detail : `Chunk ${i + 1} failed`);
                 }
                 it.received.add(i);
                 // The server's own count after this chunk: what the fire point below goes by.

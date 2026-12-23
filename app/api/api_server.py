@@ -262,7 +262,7 @@ async def _authorization_error_handler(request: StarletteRequest, exc: Authoriza
         status_code = status.HTTP_403_FORBIDDEN
     else:
         status_code = status.HTTP_403_FORBIDDEN
-    return JSONResponse(status_code=status_code, content={"detail": str(exc)})
+    return JSONResponse(status_code=status_code, content={**_what_is_gone(exc), "detail": str(exc)})
 
 
 class RefusedWithMore(HTTPException):
@@ -275,9 +275,10 @@ class RefusedWithMore(HTTPException):
 
 
 def _what_is_gone(error) -> dict:
-    """What an answer says beside its sentence when the folder, the vault or the account a file was going to is gone
-    (DestinationGoneError): a reason a page can act on, "folder_gone" as the listing of a gone folder has it. Empty
-    for any other error, and where the database did not say which of them it was."""
+    """What an answer says beside its sentence when the vault asked for is gone (VaultNotFoundError), or the folder, the
+    vault or the account a file was going to (DestinationGoneError): a reason a page can act on, "folder_gone" as the
+    listing of a gone folder has it. Empty for any other error, and where the database did not say which of them it
+    was."""
     gone = getattr(error, "gone", None)
     return {"reason": f"{gone}_gone"} if gone in ("folder", "vault", "account") else {}
 
