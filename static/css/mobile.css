@@ -38,6 +38,7 @@
     }
     .sidebar.mobile-open { transform: none; visibility: visible; transition: transform .2s ease; }
     .sidebar-nav { flex-direction: column; margin-top: 0; padding: 0; gap: 2px; }
+    .sidebar-nav.sidebar-foot { background: var(--surface-0); }   /* the drawer's own */
     .sidebar-item, .sidebar.collapsed .sidebar-item {
         justify-content: flex-start; gap: var(--space-md); min-height: 44px; white-space: nowrap;
     }

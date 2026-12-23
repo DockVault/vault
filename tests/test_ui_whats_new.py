@@ -196,13 +196,17 @@ def test_the_entry_stands_on_its_own_at_the_foot_of_the_menu(page: Page, person,
     if size is PHONE:
         page.click("#mobile-nav-toggle")
         expect(page.locator("#sidebar")).to_be_in_viewport()
-    entry = page.locator("#nav-whats-new")
-    entry.scroll_into_view_if_needed()
-    rail, foot = page.locator("#sidebar").bounding_box(), entry.bounding_box()
-    others = page.locator("#sidebar .sidebar-item:visible:not(#nav-whats-new)")
-    last = max(box["y"] + box["height"] for box in (o.bounding_box() for o in others.all()))
-    assert foot["y"] - last >= 16, "apart from the last entry above it, also where the menu is longer than the window"
-    assert 0 <= rail["y"] + rail["height"] - foot["y"] - foot["height"] <= 48, (rail, foot)
+    entry, foot = page.locator("#nav-whats-new"), page.locator("#sidebar .sidebar-foot")
+    expect(entry).to_be_in_viewport(ratio=1)        # without any scrolling, also where the menu is longer than the window
+    rail, at = page.locator("#sidebar").bounding_box(), entry.bounding_box()
+    assert 0 <= rail["y"] + rail["height"] - at["y"] - at["height"] <= 16, (rail, at)
+    others = page.locator("#sidebar nav .sidebar-item:visible").all()
+    assert len(others) >= 5
+    for other in others:                            # and nothing of the menu stays behind it
+        other.evaluate("e => e.scrollIntoView({block: 'nearest'})")
+        box = other.bounding_box()
+        assert box["y"] + box["height"] <= foot.bounding_box()["y"] + 0.5, other.inner_text()
+        assert abs(entry.bounding_box()["y"] - at["y"]) < 1, "it stays where it is as the menu is scrolled"
     entry.click()
     expect(page.locator("#whats-new-section")).to_be_visible()
 
