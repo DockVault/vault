@@ -674,6 +674,27 @@ def test_an_upload_the_server_had_already_stored_is_finished_by_a_resume_and_sen
     assert out["reloaded"]["o"]["status"] == "done", out["reloaded"]
 
 
+def test_a_skipped_file_stays_in_the_list_until_it_is_cleared_and_holds_no_name():
+    js = APP_JS.read_text(encoding="utf-8")
+    more = ("noteSkipped(names, place) {", "_newId() {", "_clearFinished() {")
+    out = _node(SERVER % ("".join(_method(js, h) for h in LIFTED + DRAWN + more), MINI_DOM + """
+    const place = { vaultId: 'V', folderId: null }, rows = () => [...um.items.values()];
+    const names = () => tray._body.children.map((r) => seen(r.attrs['data-up-row']));
+    fresh(); um.noteSkipped([], place); out.none = um.items.size;
+    um.noteSkipped(['X'], place); um.noteSkipped(['a', 'b'], place);
+    out.drawn = names(); out.head = tray._label.textContent;
+    out.holds = um._sameNameRows({ id: 'n', vaultId: 'V', folderId: null, fileName: 'X' }).length;
+    um.items.set('u', sent('u', 'u-sess')); um.render(); out.beside = tray._label.textContent;
+    um._clearFinished(); out.left = rows().map((it) => it.id);
+    """))
+    assert out["none"] == 0
+    assert out["drawn"] == [{"buttons": ["cancel"], "sub": "Skipped, not uploaded"},
+                            {"buttons": ["cancel"], "sub": "Skipped, not uploaded: a, b"}]
+    assert (out["head"], out["beside"]) == ("Uploads", "Uploads · 1 active")
+    assert out["holds"] == 0, "a file that was never uploaded keeps its name from the next one"
+    assert out["left"] == ["u"]
+
+
 def test_the_fire_point_under_the_conditions_nothing_else_exercised():
     out = _serve("""
     // A session the server had expired: restarted under a new one, and the step still fires whole.
@@ -872,7 +893,9 @@ def test_what_landed_is_forgotten_at_sign_out_but_never_while_an_answer_is_owed(
     // With no replacement waiting on them, old landings are bounded.
     fresh(); for (let k = 0; k < 260; k++) um._noteLanded({ vaultId: 'V', folderId: null, fileName: 'other-' + k });
     out.bounded = um._landed.length;
-    um.items.set('z', sent('z', 'z-sess')); um.reset(); out.afterReset = { landed: um._landed.length, items: um.items.size, seq: um.seq > 100 };
+    um.items.set('z', sent('z', 'z-sess')); um.preparing = new Promise(() => {});
+    um.reset();
+    out.afterReset = { landed: um._landed.length, items: um.items.size, seq: um.seq > 100, waits: !!um.preparing };
     """)
     # (mutation: a flat shift at 200 -> the landing our replacement still has to ask about is
     # evicted, and it commits past the file that landed first -> red.)
@@ -880,7 +903,8 @@ def test_what_landed_is_forgotten_at_sign_out_but_never_while_an_answer_is_owed(
     assert COMPLETE not in out["standsAside"]["log"], out["standsAside"]
     assert out["bounded"] == 200
     # (mutation: reset leaves what landed -> the next account's tray knows the last one's names -> red.)
-    assert out["afterReset"] == {"landed": 0, "items": 0, "seq": True}, out["afterReset"]
+    # Nor do the next account's files wait for a question the last one never answered.
+    assert out["afterReset"] == {"landed": 0, "items": 0, "seq": True, "waits": False}, out["afterReset"]
 
 
 def test_two_resume_clicks_behind_a_full_gate_are_one_run_and_a_landed_row_is_never_run_again():
