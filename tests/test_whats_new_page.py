@@ -550,6 +550,29 @@ out({ away, same, dismissed, another, seen, quiet, line, words, open, signedOut,
     assert got["refused"] == [1, True, 3] and got["late"] is True and got["toasts"] == []
 
 
+def test_an_answer_for_the_last_person_is_not_taken_for_the_next():
+    """Signed out, and somebody else in, while the tab still waits for what it asked."""
+    got = _node("""
+let answer;
+global.apiRequest = (path) => (path === '/users/me/preferences' ? new Promise((r) => { answer = r; })
+    : Promise.resolve({}));
+const now = () => [!entry.children[1].hidden, !card.hidden];
+W.take(block());
+send('visibilitychange');
+W.reset();
+W.take(block());
+answer({ whats_new: block({ dot: false, new: [], card: null, since: '2.0.0' }) });
+await settled();
+const next = now();
+send('visibilitychange');
+answer({ whats_new: block({ dot: false, new: [], card: null, since: '2.0.0' }) });
+await settled();
+out({ next, theirs: now() });
+""")
+    assert got["next"] == [True, True], "what the next person was told stands"
+    assert got["theirs"] == [False, False], "and their own answer is taken"
+
+
 def test_a_refused_request_leaves_the_page_as_it_is():
     got = _node("""
 refuse = true;
@@ -800,6 +823,25 @@ out({ closed, early, now, tab: tab.defaultPrevented, there, round, other: other.
     assert (got["back"]["title"], got["back"]["focused"]) == ("Title of a", "Show me")
     assert got["went"] == [], "the person never left the page they were on"
     assert got["listeners"] == got["before"]
+
+
+def test_the_button_under_the_words_goes_back_and_leaves_the_thing_alone():
+    got = _node(PLACES + """
+let pressed = 0;
+document.getElementById('my-photo-btn').addEventListener('click', () => { pressed += 1; });
+W.take(all());
+await W.open();
+press('Show me');
+await wait(20);
+const back = pointer().querySelectorAll('button').map((b) => b.textContent);
+press("Back to What's new");
+await settled();
+out({ back, pressed, gone: !pointer(), menu: menu.classList.contains('active'), title: shown().title,
+      focused: shown().focused });
+""")
+    assert got["back"] == ["Back to What's new"]
+    assert got["gone"] is True and got["pressed"] == 0
+    assert (got["title"], got["focused"], got["menu"]) == ("Title of a", "Show me", False)
 
 
 def test_what_show_me_opens_is_not_in_front_of_the_person_until_they_are_back_or_go_on():
