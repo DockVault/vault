@@ -1240,8 +1240,10 @@ app.include_router(ecc_router, prefix="/ecc")
 # A person's post-quantum keys, under /ecc too, and their refusals. When the crypto library cannot do the step,
 # its error is a provider's failure, answered by _encryption_unavailable_handler above.
 from app.api.hybrid_key_routes import router as hybrid_key_router  # noqa: E402
+from app.api.key_loss_routes import router as key_loss_router  # noqa: E402
 from app.services import hybrid_keys as _hybrid_keys  # noqa: E402
 app.include_router(hybrid_key_router, prefix="/ecc")
+app.include_router(key_loss_router, prefix="/ecc")
 app.add_exception_handler(_hybrid_keys.HybridKeyRefusal, _hybrid_keys.refusal_handler)
 
 # Import and include Email Studio router (SMTP profiles / HTML templates / image resources)

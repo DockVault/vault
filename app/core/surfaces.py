@@ -239,6 +239,8 @@ ROUTES = {
     "POST /ecc/keys/hybrid/challenge": USER,
     "POST /ecc/keys/hybrid/pop": USER,
     "GET /ecc/keys/invites": USER,
+    "GET /ecc/keys/kept-rows": USER,
+    "GET /ecc/keys/loss": USER,
     "GET /ecc/keys/private": USER,
     "PUT /ecc/keys/private": USER,
     "POST /ecc/keys/private/challenge": USER,

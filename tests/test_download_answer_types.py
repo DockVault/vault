@@ -472,6 +472,7 @@ TYPED_ANSWERS = {
     "compliance_router.py": sorted(["media", "media", "'application/zip'"]),
     "email_studio_router.py": ["content_type"],                           # a picture typed by the server on upload
     "user_management_api.py": ["'application/json'"] * 4,
+    "key_loss_routes.py": ["'application/json'"],                         # a person's kept rows, written in pieces
     # the client tasks' export for administrators: a CSV typed by the server, an attachment
     "client_task_admin_router.py": ["'text/csv; charset=utf-8'"],
     # a person's photo, which the server wrote itself (app/core/photo_png.py)
