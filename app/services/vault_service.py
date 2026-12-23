@@ -1330,7 +1330,7 @@ class VaultService:
         it had none), when the caller asked for it; a vault whose password is another by now is not deleted."""
         # Read under its lock, which every deletion of a vault takes, and an owner's change: one that ended while this
         # waited for it leaves no vault here, or another's, and nothing to delete or to record a second time.
-        vault = self.db.query(Vault).filter(Vault.id == vault_id).with_for_update().populate_existing().first()
+        vault = self.db.query(Vault).filter(Vault.id == vault_id).populate_existing().with_for_update().first()
 
         if not vault:
             raise VaultNotFoundError(VAULT_NOT_FOUND)

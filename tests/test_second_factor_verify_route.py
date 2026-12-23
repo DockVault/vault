@@ -11,6 +11,7 @@ import pytest
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
+import _memory_db
 from _memory_db import MemoryDB
 
 pytestmark = pytest.mark.unit
@@ -28,6 +29,7 @@ def _the_provider_stands(monkeypatch):
     set_bare_api_env()
     from app.services import sign_in
     monkeypatch.setattr(sign_in, "refuse_unless_the_provider_stands", lambda db, result: None)
+    monkeypatch.setattr(_api().one_at_a_time, "as_it_stands", _memory_db.as_it_stands)
 
 
 def _api():

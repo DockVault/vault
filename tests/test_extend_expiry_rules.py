@@ -98,6 +98,8 @@ def quiet(monkeypatch):
     from app.core import rate_limiter
     monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", lambda **kw: (True, 0, 0))
     monkeypatch.setattr(api, "_current_session_hash", lambda request: request.headers.get("x-test-session"))
+    # The item is no row of a table here, so it is what it was.
+    monkeypatch.setattr(api.one_at_a_time, "as_it_stands", lambda db, row: row)
 
 
 @pytest.fixture

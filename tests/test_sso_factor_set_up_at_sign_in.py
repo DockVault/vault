@@ -14,6 +14,7 @@ from datetime import datetime
 
 import pytest
 
+import _memory_db
 from _webauthn_softauth import FLAG
 from test_passkey_second_factor import Harness as StepHarness, _call_h
 from test_passkey_settings import _mod, _resolving
@@ -49,6 +50,7 @@ class World:
         in_effect, effective = S._login_second_factor_in_effect, S._second_factor_effective
         self.h = h = StepHarness(monkeypatch, users)
         self.S, self.db, self.monkeypatch = S, h.db, monkeypatch
+        monkeypatch.setattr(S.one_at_a_time, "as_it_stands", _memory_db.as_it_stands)
         monkeypatch.setattr(S, "_login_second_factor_in_effect", in_effect)
         monkeypatch.setattr(S, "_second_factor_effective", effective)
         _resolving(monkeypatch, self.registry, {self.wss.MODE: passkeys})

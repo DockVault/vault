@@ -258,6 +258,7 @@ from fastapi import HTTPException  # noqa: E402
 
 import app.api.api_server as S  # noqa: E402
 import app.api.user_management_api as UM  # noqa: E402
+from app.api import ecc_router  # noqa: E402
 
 
 class _Rows:
@@ -370,13 +371,15 @@ def test_each_route_refuses_before_it_writes_when_no_admin_would_remain(route, t
 
 
 @pytest.mark.parametrize("route", sorted(_ROUTES))
-def test_the_same_call_goes_ahead_when_another_admin_remains(route, the_rule_says):
+def test_the_same_call_goes_ahead_when_another_admin_remains(route, the_rule_says, monkeypatch):
     """The control for the test above: with the rule answering no, the same call reaches the account
     (whatever the stand-in database then does to the rest of the route), so a refusal above is the
     rule's doing and not the stand-in's."""
     the_rule_says(False)
     target, actor = _admin_account(), _admin_account()
     before = dict(vars(target))
+    # It asks for the keys people were given meanwhile, which the stand-in cannot answer.
+    monkeypatch.setattr(ecc_router, "no_key_came_meanwhile", lambda db, user_id: None)
     db = _RecordingDB(target)
 
     try:

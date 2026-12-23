@@ -13,6 +13,7 @@ import pytest
 import _given_session
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
+import _memory_db
 from _memory_db import MemoryDB
 from _webauthn_softauth import SoftAuthenticator
 
@@ -101,6 +102,7 @@ class Harness:
                                      SecondFactorRecoveryCode, SystemSetting, User, WebAuthnCredential)
         from app.services import webauthn_service as ws
         self.S = S = _api()
+        monkeypatch.setattr(S.one_at_a_time, "as_it_stands", _memory_db.as_it_stands)
         self.user = user
         self.redis = FakeRedis()
         # An authenticator app the account set up long ago (older than any passkey a test here registers).

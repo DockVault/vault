@@ -299,3 +299,10 @@ class MemoryQuery:
             table.remove(r)
         self.db.log.append(("delete", self.model, len(rows)))
         return len(rows)
+
+
+def as_it_stands(db, row, *, to_delete=False):
+    """app/core/one_at_a_time.py as_it_stands for rows that are no mapped objects: the row itself while the stand-in's
+    tables hold it, None once it was taken out of them. That the real one reads again and locks is proven on
+    PostgreSQL (test_done_twice_at_once_pg.py)."""
+    return row if any(held is row for rows in db.tables.values() for held in rows) else None

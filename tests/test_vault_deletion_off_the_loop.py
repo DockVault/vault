@@ -194,10 +194,10 @@ def test_the_vaults_rows_go_in_a_few_statements_and_none_of_its_files_or_folders
             seen.append(" ".join(statement.split()))
     real = vault_service.VaultService.delete_vault_rows
 
-    def delete_vault_rows(self, vault_id, user):
+    def delete_vault_rows(self, vault_id, user, **how):
         recording.append(True)
         try:
-            return real(self, vault_id, user)
+            return real(self, vault_id, user, **how)
         finally:
             recording.clear()
     monkeypatch.setattr(S.VaultService, "delete_vault_rows", delete_vault_rows)
