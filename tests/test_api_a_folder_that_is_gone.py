@@ -36,6 +36,18 @@ def test_a_folder_that_is_not_in_the_vault_is_not_an_empty_one(admin, request):
     assert _list(admin, other["id"], elsewhere).status_code == 200
 
 
+def test_folders_too_deep_and_a_parent_that_is_no_id_are_refused_in_words(admin, request):
+    vault = admin.create_vault()
+    request.addfinalizer(lambda: admin.delete_vault(vault["id"]))
+    inner = None
+    for level in range(65):
+        inner = _mkfolder(admin, vault["id"], f"level {level + 1}", parent=inner)
+    for parent, words in ((inner, "Folders can be at most 65 deep, one inside the other."),
+                          ("not-an-id", "parent_folder_id must be a UUID")):
+        answer = admin.post(f"/vaults/{vault['id']}/folders", json={"name": "one more", "parent_folder_id": parent})
+        assert (answer.status_code, answer.json()["detail"]) == (400, words)
+
+
 def test_a_temporary_credential_cannot_tell_a_folder_it_may_not_see_from_one_that_is_not_there(admin, request):
     vault = admin.create_vault()
     vid = vault["id"]

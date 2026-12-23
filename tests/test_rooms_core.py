@@ -108,6 +108,29 @@ def _role(w, room_id, who):
         return None if mine is None else (mine.room_role, mine.overseer)
 
 
+def test_who_is_removed_as_they_close_the_room_is_told_there_is_no_such_room(place, monkeypatch):
+    """The room is closed and recorded, and then its maker is in it no more: an answer, not an internal error."""
+    from fastapi import HTTPException
+    from app.api import rooms_router
+    w = place
+    rid = _room(w)
+    recorded = []
+
+    def removed_meanwhile(db, request, user, action, **kw):
+        recorded.append(action)
+        with w.factory() as other:
+            other.query(m.RoomMember).filter_by(room_id=rid, user_id=w.ada).delete()
+            other.commit()
+    monkeypatch.setattr(rooms_router, "_audit", removed_meanwhile)
+    monkeypatch.setattr(rooms_router, "_charge", lambda *a: None)
+    monkeypatch.setattr(rooms_router, "_nudge_room", lambda *a, **kw: None)
+    with w.factory() as db, pytest.raises(HTTPException) as told:
+        rooms_router.close_room(str(rid), None, current_user=_me(db, w.ada), db=db)
+    assert (told.value.status_code, told.value.detail) == (404, R.NOT_FOUND)
+    with w.factory() as db:
+        assert db.get(m.Room, rid).state == R.CLOSED and recorded == ["room_closed"]
+
+
 # --------------------------------------------------------------------------- who may
 
 def test_turned_off_a_temporary_credential_and_an_inactive_account_are_refused(place):

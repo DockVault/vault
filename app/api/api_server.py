@@ -33519,7 +33519,10 @@ async def create_folder(
             raise HTTPException(status_code=400, detail=refused)
 
         # Parse parent folder ID if provided
-        parent_uuid = uuid.UUID(parent_folder_id) if parent_folder_id else None
+        try:
+            parent_uuid = uuid.UUID(str(parent_folder_id)) if parent_folder_id else None
+        except ValueError:
+            raise HTTPException(status_code=400, detail="parent_folder_id must be a UUID")
 
         # Create folder
         folder = vault_service.create_folder(
@@ -33573,6 +33576,8 @@ async def create_folder(
         # A client-supplied folder id that collided (a fresh-UUID race past the pre-check) -> 409.
         if "id already in use" in str(e):
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Folder id already in use")
+        if "nesting too deep" in str(e):
+            raise HTTPException(status_code=400, detail="Folders can be at most 65 deep, one inside the other.")
         raise
     except HTTPException:
         # Deliberate 4xx (e.g. ZK plaintext-name rejection, missing name) must propagate

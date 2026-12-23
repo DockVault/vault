@@ -108,8 +108,13 @@ def _tell_of_role(user_id, role: str, before: Optional[str], by) -> None:
 
 
 def _view(db, user, room_id) -> dict:
-    room, mine = rooms.find(db, user, room_id)
-    return rooms.view(db, room, mine)
+    """What ``user`` sees of the room now. Also the answer to a change that is stored already: somebody removed from the
+    room in that moment is told, as for any other request, that there is no such room."""
+    try:
+        room, mine = rooms.find(db, user, room_id)
+        return rooms.view(db, room, mine)
+    except rooms.RoomError as exc:
+        _raise(exc)
 
 
 # --------------------------------------------------------------------------- rooms
