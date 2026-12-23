@@ -128,9 +128,38 @@ _TEXT_SECRET_SUBS = _subs("(?<!/)", r"[^/\s?#\"']+", r"[^\s?#\"]+", r"(?:[/\s?#\
 # parameter whose name says it holds a secret, such as the legacy ?vault_password= an API client may
 # still send to POST /vaults/{id}/delete (the web app uses the X-Vault-Password header). The name is
 # matched loosely on purpose: masking a harmless value costs nothing.
-SECRET_QUERY_RE = re.compile(
-    r"(?i)([?&](?:invite|reset|room_invitation|[^=&#\s]*(?:password|passcode|secret|token)[^=&#\s]*)=)[^&#\s\"']+")
-INVITE_QUERY_RE = SECRET_QUERY_RE  # the earlier name, kept for callers and tests
+_SECRET_WORD_RE = re.compile("(?i)password|passcode|secret|token")
+_LINK_NAME_RE = re.compile("(?i)invite|reset|room_invitation")
+# Every request's query is asked about, whoever sent it, so it is read through once, part by part: a longer one costs
+# no more than its length.
+_QUERY_PART_RE = re.compile(r"([^=&#\s]*)([=&#\s]|\Z)")
+_QUERY_VALUE_RE = re.compile(r"[^&#\s\"']*")
+
+
+def _secret_values(text: str):
+    """Where each value of a secret begins and ends in ``text``, a query with its "?" or a line that holds some. A
+    parameter's name begins after a "&" or at a "?" (a second one may stand in a name)."""
+    if not _SECRET_WORD_RE.search(text) and not _LINK_NAME_RE.search(text):
+        return
+    at, after = 0, ""
+    while at < len(text):
+        part = _QUERY_PART_RE.match(text, at)
+        name, ended = part.groups()
+        at = part.end()
+        if ended == "=":
+            if after != "&":                                # what stands before the first "?" is no name's
+                name = name.partition("?")[2]
+            if _SECRET_WORD_RE.search(name) or _LINK_NAME_RE.fullmatch(name.rpartition("?")[2]):
+                end = _QUERY_VALUE_RE.match(text, at).end()
+                if end > at:
+                    yield at, end
+                    at, ended = end, ""
+        after = ended
+
+
+def names_a_secret(query: str) -> bool:
+    """True when ``query``, as it came and without its "?", holds the value of a secret."""
+    return next(_secret_values("?" + query), None) is not None
 
 
 def redact_log_path(path: str) -> str:
@@ -230,7 +259,11 @@ def redact_secret_urls_in_text(text: str) -> str:
     text = _WEBSOCKET_TARGET_RE.sub(lambda m: m.group(1) + read_back_target(m.group(2)) + m.group(3), text)
     for rx, repl in _TEXT_SECRET_SUBS:
         text = rx.sub(repl, text)
-    return SECRET_QUERY_RE.sub(r"\1<redacted>", text)
+    kept, at = [], 0
+    for begins, ends in _secret_values(text):
+        kept += (text[at:begins], "<redacted>")
+        at = ends
+    return "".join(kept) + text[at:]
 
 
 # The one request no log of the vault holds a line for, answered: a tab's word that it is still in a group call,

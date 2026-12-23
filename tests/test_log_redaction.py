@@ -12,7 +12,7 @@ import pytest
 
 from app.core.log_redaction import (
     redact_log_path, redact_access_path, redact_secret_urls_in_text, AccessLogRedactFilter,
-    INVITE_QUERY_RE, WebSocketLogRedactFilter,
+    WebSocketLogRedactFilter,
 )
 
 pytestmark = pytest.mark.unit
@@ -51,8 +51,8 @@ def test_redact_access_path(full, expected):
     assert TOKEN not in out
 
 
-def test_query_regex_is_case_insensitive():
-    assert INVITE_QUERY_RE.sub(r"\1<redacted>", f"?Reset={TOKEN}") == "?Reset=<redacted>"
+def test_the_names_of_a_querys_secrets_are_found_in_any_letter_case():
+    assert redact_secret_urls_in_text(f"?Reset={TOKEN}") == "?Reset=<redacted>"
 
 
 # ---- the uvicorn access-log filter ------------------------------------------------------------

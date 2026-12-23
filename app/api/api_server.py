@@ -642,7 +642,7 @@ from app.core.log_redaction import (  # noqa: E402
     access_target as _access_target,
     AccessLogRedactFilter as _AccessLogRedactFilter,
     WebSocketLogRedactFilter as _WebSocketLogRedactFilter,
-    SECRET_QUERY_RE as _SECRET_QUERY_RE,
+    names_a_secret as _names_a_secret,
     redact_log_path as _redact_log_path,
     unlogged_request as _unlogged_request,
 )
@@ -665,7 +665,7 @@ def _referrer_policy(path: str, query: str) -> str:
         from app.core import surfaces
         if surfaces.current_surface() == surfaces.ADMIN:
             return "no-referrer"
-    if _redact_log_path(path) != path or (query and _SECRET_QUERY_RE.search("?" + query)):
+    if _redact_log_path(path) != path or (query and _names_a_secret(query)):
         return "strict-origin"
     return "strict-origin-when-cross-origin"
 
