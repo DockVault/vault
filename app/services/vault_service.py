@@ -19,7 +19,7 @@ from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 
 from app.core.models import User, Vault, Folder, File, VaultPermissionEnum
 from app.core import durable_write, file_expiry
-from app.core import item_names, kept_tables
+from app.core import item_names, kept_tables, removal_notes
 from app.core import vault_access
 from app.core.safe_log import safe_event
 from app.core.security import (
@@ -1802,6 +1802,7 @@ class VaultService:
             self._adjust_vault_totals(vault, -(ex.size_bytes or 0), -1)
             self.db.delete(ex)
         if paths:
+            self._about_to_remove(paths)
             # Force the DELETEs to hit the DB NOW, before the caller inserts the replacement
             # row. SQLAlchemy's unit-of-work otherwise orders INSERTs ahead of DELETEs within
             # a flush, which would momentarily put the new row alongside the old one and trip
@@ -1832,6 +1833,22 @@ class VaultService:
                 return candidate
         return numbered_name(name, int(uuid.uuid4().hex[:8], 16))
 
+    _notes = ()             # of the files this one's transaction deletes, until their bytes are gone
+
+    def _about_to_remove(self, rel_paths) -> None:
+        """Note on the disk which bytes go once this transaction has committed, so that a stop of the server in
+        between leaves none for good (app/core/removal_notes.py). Before each commit that deletes files' rows."""
+        note = removal_notes.write(self.storage_path, rel_paths)
+        if note is not None:
+            self._notes = (*self._notes, note)
+
+    def _removed(self, rel_paths) -> None:
+        """The bytes at ``rel_paths`` are gone: the notes that name no others are done with."""
+        done = {str(rel) for rel in rel_paths}
+        for note in [note for note in self._notes if done.issuperset(note.rel_paths)]:
+            self._notes = tuple(other for other in self._notes if other is not note)
+            note.over()
+
     def _remove_blobs(self, rel_paths: List[str]) -> None:
         """Securely remove on-disk encrypted blobs by storage_path (relative to the storage
         root), except those a legal hold keeps. Best-effort: a failure here only orphans a blob,
@@ -1854,6 +1871,7 @@ class VaultService:
         Returns the paths kept."""
         gone, kept, kept_paths = self._what_no_hold_keeps(rel_paths)
         self._destroy(gone, fallback=fallback, path=path)
+        self._removed(rel_paths or [])
         if kept:
             self._record_kept(kept)
         return kept_paths
@@ -2831,6 +2849,8 @@ class VaultService:
         self._adjust_vault_totals_by_id(vault_id, -(locked.size_bytes or 0), -1)
         kept_tables.mark_deletes(self.db, reason, user)
         self.db.delete(file)
+        if not any(locked.storage_path in note.rel_paths for note in self._notes):      # its folder's note names it
+            self._about_to_remove([locked.storage_path])
         self.db.commit()
 
         # Secure delete with overwrite, falling back to a manual overwrite -- unless a legal hold
@@ -2840,6 +2860,7 @@ class VaultService:
             self._record_kept(kept)
         if gone:
             yield functools.partial(self._destroy, gone, fallback=True)
+        self._removed([locked.storage_path])
 
     def delete_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID,
                            user: User) -> "FolderDeletion":
@@ -2876,8 +2897,12 @@ class VaultService:
         tree = self._folder_tree_ids(vault_id, folder_id, lock=False)
         if not tree:
             raise FolderNotFoundError("Folder not found")
-        file_ids = [fid for (fid,) in self.db.query(File.id)
-                    .filter(File.folder_id.in_(tree)).order_by(File.id).all()]
+        files = (self.db.query(File.id, File.storage_path)
+                 .filter(File.folder_id.in_(tree)).order_by(File.id).all())
+        file_ids = [fid for fid, _path in files]
+        # One note for all of them. A file that is not deleted after all still has its row, and stays.
+        self._about_to_remove([path for _fid, path in files])
+        stored = {path for _fid, path in files}
 
         def lies_under_it(now):
             return str(folder_id) in folder_ancestry(self.db, vault_id, now)
@@ -2902,9 +2927,11 @@ class VaultService:
                 # more is deleted: this file and the ones after it stay, and so does every folder.
                 self.db.rollback()
                 safe_event('folder-delete.file-failed', e, file=fid, vault=vault_id)
+                self._removed(stored)
                 return FolderDeletion(deleted, len(file_ids) - position, False)
             deleted += 1
             so_far(FolderDeletion(deleted, len(file_ids) - position - 1, False))
+        self._removed(stored)
 
         try:
             # The vault row first, as every other writer takes it, then the folders from the top.
@@ -3250,6 +3277,7 @@ class VaultService:
         rows = self.db.query(*self._EXPIRED_ROW).filter(*due).with_for_update(of=File).all()
         if rows:
             self._delete_expired_rows(rows, now)
+            self._about_to_remove([r.storage_path for r in rows])
         return [r.storage_path for r in rows]
 
     def cleanup_expired_files(self, batch_size: int = 200,
@@ -3321,6 +3349,7 @@ class VaultService:
                 return []
 
             self._delete_expired_rows(rows, now)
+            self._about_to_remove([r.storage_path for r in rows])
             self.db.commit()
         except Exception:
             self.db.rollback()

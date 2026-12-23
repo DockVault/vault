@@ -66,6 +66,9 @@ SYNCED = {
     ("app/core/audit_head_record.py", "_write_file"): (
         ["tempfile.mkstemp", "os.fdopen", "os.replace"], "_write_file",
         {"make_directories", "sync_file", "sync_directory"}),
+    # Which files a deletion is about to remove: the note and its name synced before the deletion commits.
+    ("app/core/removal_notes.py", "write"): (
+        ["open", "os.rename"], "write", {"make_directories", "sync_file", "sync_directory"}),
     # The seals a discard deletes, saved beside the head record: the copy and its name synced before the deletion
     # commits.
     ("app/core/audit_chain_recovery.py", "_save_discarded"): (

@@ -311,7 +311,7 @@ def test_the_sweep_deletes_audits_and_only_then_destroys_the_bytes(tmp_path):
     assert [e for e in db.log if e[0] == "destroy"] == [("destroy", "a"), ("destroy", "b"),
                                                        ("destroy", "c")]
     assert min(i for i, k in enumerate(order) if k == "destroy") > commit
-    assert not any(tmp_path.iterdir())
+    assert not any(p.is_file() for p in tmp_path.rglob("*"))
 
 
 def test_the_sweep_locks_the_vault_before_the_file_and_never_waits(tmp_path):
@@ -371,7 +371,7 @@ def test_only_the_files_of_the_vaults_the_sweep_holds_are_deleted(tmp_path):
     assert db.rows_of(File) == [files[1], files[3]]
     assert svc.totals == {vaults[0].id: (-10, -1), vaults[2].id: (-12, -1)}
     assert sorted(a.resource_id for a in db.added) == sorted(str(files[i].id) for i in (0, 2))
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["f1", "f3"]
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["f1", "f3"]
 
 
 def test_a_failed_commit_rolls_back_and_destroys_nothing(tmp_path):

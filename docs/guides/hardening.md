@@ -17,9 +17,12 @@ recorded and who is told. It cannot protect against whoever runs the server:
 - **The host, its network, its disks and its backups are the operator's.** Disk encryption, patching, SSH access,
   firewalling and backup custody are outside the app.
 - **Old bytes of a deleted file can remain on the disk.** The vault fills a deleted file with random data where it lies
-  before it removes it; the files of a vault deleted as a whole are removed without that. On solid-state disks, on file
-  systems that copy on writing, and in snapshots and backups, old bytes can remain either way. Disk encryption is the
-  answer there.
+  before it removes it; **the files of a vault deleted as a whole are removed without that**. On solid-state disks, on
+  file systems that copy on writing, and in snapshots and backups, old bytes can remain either way. What protects there
+  is encryption: the old bytes are the encrypted file. Whoever finds them and has neither `ENCRYPTION_KEY` nor, for a
+  zero-knowledge vault, a member's key reads nothing in them. Whoever has the whole disk has `.env` with the key too, so
+  there the encryption of the disk is the answer. To have a vault's files overwritten, delete them before the vault.
+  A server that is stopped while it deletes finishes that shortly after its next start.
 - **Zero-knowledge rests on the code the server sends.** See the next section.
 
 Treat `.env` and the backups as the most sensitive things you hold.

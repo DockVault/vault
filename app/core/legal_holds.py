@@ -1276,6 +1276,8 @@ def purge(session_factory, *, now: Optional[datetime] = None, batch: int = 200,
     file's ``held_file_purged`` row in it), then destroy their blobs, and the kept folders and old names of
     vaults with nothing left to purge. Returns how many files."""
     from sqlalchemy import select
+    from app.core import removal_notes
+    from app.core.deleted_vault_dirs import storage_root
     from app.core.models import HeldFile, HeldFolder, HeldNameHistory, Vault
     from app.services.audit_logger import AuditLogger
     now = now or utcnow()
@@ -1315,6 +1317,7 @@ def purge(session_factory, *, now: Optional[datetime] = None, batch: int = 200,
                                                     "kept_at": _iso(r.kept_at)}))
                 if record:
                     record(db, len(rows), HeldFile.__tablename__)
+            note = removal_notes.write(storage_root(), [r.storage_path for r in rows])
             db.commit()
         except BaseException:
             db.rollback()
@@ -1323,6 +1326,8 @@ def purge(session_factory, *, now: Optional[datetime] = None, batch: int = 200,
         db.close()
         if rows:
             destroy([r.storage_path for r in rows])
+            if note is not None:
+                note.over()
             done += len(rows)
         if len(rows) < batch:
             break

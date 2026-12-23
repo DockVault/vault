@@ -92,6 +92,8 @@ CLASSIFIED = {
     # temporary file a failed write leaves, and the ones a run stopped between writing and moving left.
     ("app/core/internal_tls.py", "_write"): (["os.remove"], NOT_CONTENT),
     ("app/core/internal_tls.py", "_sweep"): (["os.remove"], NOT_CONTENT),
+    # The notes of deletions under way (app/core/removal_notes.py). The files they name go through the gate.
+    ("app/core/removal_notes.py", "_remove"): (["os.unlink"], NOT_CONTENT),
 }
 
 DESTRUCTIVE = {"unlink", "rmtree", "secure_delete", "rmdir", "removedirs"}
@@ -164,6 +166,10 @@ def test_the_committed_blob_destroyers_ask_the_kept_table_before_destroying():
     destroyers = {name: ast.unparse(n) for name, n in methods.items() if "self._destroy," in ast.unparse(n)
                   or "self._destroy(" in ast.unparse(n)}
     assert set(destroyers) == {"_destroy_blobs", "deletion_of_file"}
+    removal_notes = (ROOT / "app" / "core" / "removal_notes.py").read_text(encoding="utf-8")
+    asks = removal_notes.index("gone, _kept, _paths = _gate(db)._what_no_hold_keeps(free)")
+    assert asks < removal_notes.index("for rel in gone:") < removal_notes.index("service._destroy([rel], ")
+    assert removal_notes.count("._destroy(") == 1
     for name, body in destroyers.items():
         assert re.search(r"gone, kept, \w+ = self\._what_no_hold_keeps\(.*?self\._destroy[(,] ?gone, ",
                          body, re.S), name
@@ -411,14 +417,16 @@ def _secure_delete_fails(path):
 
 
 def test_delete_files_fallback_overwrite_is_on_the_disk_before_the_blob_is_unlinked(world, monkeypatch):
-    """The row's deletion commits first; then the fallback overwrites the blob, syncs the whole overwrite, and
+    """What is about to go is noted; the row's deletion commits; then the fallback overwrites the blob, syncs the whole overwrite, and
     only then unlinks it: the unlink can never reach the disk ahead of the overwrite."""
     rel = world.blob(b"evidence of a deleted file")
     f = world.file(rel)
     inode, size = (world.root / rel).stat().st_ino, (world.root / rel).stat().st_size
     disk = _Disk(world, monkeypatch)
     world.service(secure_delete=_secure_delete_fails).delete_file(f.id, world.owner)
-    assert disk.events == [("commit",), ("file", inode, size), ("unlink", Path(rel).name)]
+    noted, *then = disk.events
+    assert noted[0] == "file" and noted[1] != inode, "the note is on the disk before the commit"
+    assert then == [("commit",), ("file", inode, size), ("unlink", Path(rel).name)]
     assert not (world.root / rel).exists()
     assert world.db.query(m.File).filter(m.File.id == f.id).count() == 0
 
@@ -442,9 +450,10 @@ def test_a_kept_blob_is_neither_overwritten_nor_synced_nor_unlinked(world, monke
     rel = world.blob()
     f = world.file(rel)
     world.keep(rel, f.id)
+    inode = (world.root / rel).stat().st_ino
     disk = _Disk(world, monkeypatch)
     world.service(secure_delete=_secure_delete_fails).delete_file(f.id, world.owner)
-    assert [e for e in disk.events if e[0] != "commit"] == []
+    assert [e for e in disk.events if e[0] == "unlink" or inode in e] == []
     assert (world.root / rel).read_bytes() == b"evidence"
 
 

@@ -744,6 +744,13 @@ def sweep_deleted_vault_dirs(p: Pass) -> JobResult:
     return JobResult(deleted=deleted_vault_dirs.sweep(p).dirs_removed)
 
 
+def remove_deleted_files(p: Pass) -> JobResult:
+    """The bytes of deleted files that a stop of the server left on the disk (app/core/removal_notes.py), each
+    through the gate that asks the legal holds first. Not stopped by the hold switch, which is about records."""
+    from app.core import removal_notes
+    return JobResult(deleted=removal_notes.sweep(p))
+
+
 JOBS: list[Job] = [
     # First: cheap, and a pass whose time runs out on a long job later never leaves it out.
     Job("rollback_markers", "The rows that stop an earlier release while this one holds state it would open again",
@@ -791,7 +798,8 @@ JOBS: list[Job] = [
     Job("tripwire_expected", "Detections marked expected whose entry expired 30 days ago", prune_tripwire_expected),
     Job("tripwire_digest", "The weekly summary of the detectors, to every active administrator",
         send_tripwire_digest),
-    # Last: one directory can take a while to remove, and the jobs over records come first.
+    # Last: a large file or a directory can take a while to remove, and the jobs over records come first.
+    Job("deleted_files", "Bytes of deleted files that a stop of the server left on the disk", remove_deleted_files),
     Job("deleted_vault_dirs", "Directories deleted vaults left on the disk, an hour after the deletion",
         sweep_deleted_vault_dirs),
 ]

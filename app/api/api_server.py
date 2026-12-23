@@ -36513,6 +36513,7 @@ def _add_name_uniqueness():
                             stale_blobs.append(f.storage_path)
                             db.delete(f)
                             removed += 1
+                    vs._about_to_remove(stale_blobs)
                     db.commit()
                     vs._remove_blobs(stale_blobs)  # only after the rows are committed-deleted
                     print(f"[OK] Collapsed {removed} duplicate same-name file row(s) before adding the name unique index")

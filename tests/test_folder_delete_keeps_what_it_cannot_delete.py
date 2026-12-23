@@ -121,7 +121,7 @@ def _ids(rows):
 
 
 def _blobs(tmp_path):
-    return sorted(p.name for p in tmp_path.iterdir())
+    return sorted(p.name for p in tmp_path.iterdir() if p.is_file())
 
 
 def _deletes_of(db, model):
