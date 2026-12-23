@@ -64,6 +64,7 @@ STEPS = [
     (API, "_with_emptied_link_vault", "emptied_link_vaults.remove_if_emptied", ON_SESSION),
     (CHUNKS, "seal_stream_to_file", "durable_write.sync_file", PLAIN),
     (API, "delete_vault", "removal", REMOVAL),
+    (API, "delete_user", "removal", REMOVAL),
 ]
 
 
@@ -144,6 +145,23 @@ def test_a_vaults_deletion_hands_its_directorys_removal_off_the_loop_holding_no_
     ended = [n.lineno for n in statements if ast.unparse(n) == "db.rollback()" and n.lineno > gate[0].lineno]
     waits = [c.lineno for c in handed(node, "removal", REMOVAL)]
     assert ended and waits and min(ended) < min(waits), "the read transaction does not end before the wait"
+
+
+def test_an_accounts_deletion_hands_its_main_vaults_directorys_removal_off_the_loop_holding_no_transaction():
+    """As a vault's own deletion above. It was removed on the event loop: with 30,000 small files in the main vault,
+    every other request waited 13 seconds."""
+    node = _async_function((ROOT / API).read_text(encoding="utf-8"), "delete_user")
+    calls = [ast.unparse(c.func) for c in _on_the_loop(node) if isinstance(c, ast.Call)]
+    for removes in ("main_service.remove_vault_dir", "main_service._destroy_vault_dir", "removal", "shutil.rmtree"):
+        assert removes not in calls, f"delete_user: {removes} runs on the event loop"
+    statements = [(ast.unparse(n), n.lineno) for n in ast.walk(node) if isinstance(n, ast.stmt)]
+    (gate,) = [line for said, line in statements if said == "removal = main_service.vault_dir_removal(main_id)"]
+    (waits,) = [call.lineno for call in handed(node, "removal", REMOVAL)]
+    assert any(said == "db.rollback()" and gate < line < waits for said, line in statements), (
+        "the read transaction does not end before the wait")
+    told = [c.lineno for c in _on_the_loop(node) if isinstance(c, ast.Call)
+            and ast.unparse(c.func) in ("audit_logger.log_user_deleted", "_announce_lost_standing")]
+    assert len(told) == 2 and max(told) < gate, "a request stopped while it waits leaves its deletion unrecorded"
 
 
 def test_an_upload_links_finish_locks_its_link_only_in_its_turn_off_the_loop():

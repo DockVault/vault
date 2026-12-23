@@ -17911,17 +17911,21 @@ async def delete_user(
                                 detail="A legal hold placed meanwhile keeps this person's main vault: nothing was "
                                        "deleted.")
         raise
-    if main_service is not None:
-        # The directory once the rows are gone, never before (as a vault's own deletion removes it).
-        main_service.remove_vault_dir(main_id)
-
-    # Audit log
+    # Recorded as soon as the rows are gone, as a vault's own deletion is: what follows waits for the disk.
     audit_logger = AuditLogger(db)
     audit_logger.log_user_deleted(
         username, user_id, current_user, get_client_ip(request)
     )
     _announce_lost_standing(db, lost, request)
-    
+
+    if main_service is not None:
+        # The main vault's directory once the rows are gone, never before, and off the event loop: its removal goes
+        # through every file, and held every other request until it ended. See the vault's own deletion (delete_vault).
+        removal = main_service.vault_dir_removal(main_id)
+        db.rollback()
+        if removal is not None:
+            await off_loop.run_removal_to_end(removal)
+
     return {"message": f"User {username} deleted successfully"}
 
 
