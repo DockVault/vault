@@ -426,7 +426,7 @@ def test_nothing_is_deleted_where_the_disk_is_read_only(world, monkeypatch, way)
     try:
         delete()
     except removal_notes.ReadOnlyStorageError as refused:
-        assert "nothing was deleted" in str(refused)
+        assert "nothing was changed" in str(refused)
     else:
         assert way in (_expire, _purge), "a person is told"
     monkeypatch.undo()
@@ -435,13 +435,14 @@ def test_nothing_is_deleted_where_the_disk_is_read_only(world, monkeypatch, way)
     assert all((world.root / rel).read_bytes() == b"secret" for rel in paths)
 
 
-def test_the_two_routes_that_delete_say_that_the_disk_is_read_only():
+def test_the_routes_that_delete_or_replace_a_file_say_that_the_disk_is_read_only():
     source = inspect.getsource(api_server)
-    for route in ("async def delete_file(", "async def delete_folder("):
+    for route in ("async def delete_file(", "async def delete_folder(", "async def rename_file(",
+                  "async def move_file_endpoint("):
         body = source[source.index(route):]
         body = body[:body.index("\n@app.")]
         answer = body.index("except removal_notes.ReadOnlyStorageError")
-        assert "HTTP_503_SERVICE_UNAVAILABLE" in body[answer:body.index("except Exception as e:", answer)], route
+        assert "HTTP_503_SERVICE_UNAVAILABLE" in body[answer:body.index("    except ", answer + 8)], route
 
 
 def test_a_pass_whose_time_is_up_leaves_the_rest_for_the_next(world):

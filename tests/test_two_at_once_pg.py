@@ -289,6 +289,25 @@ def test_a_rename_and_the_deletion_of_its_vault_wait_beside_the_others(sessions,
         assert db.get(m.Vault, vault) is None and not db.query(m.File.id).filter_by(vault_id=vault).count()
 
 
+def test_a_file_deleted_as_it_is_renamed_is_not_found(sessions, engine, person, tmp_path, monkeypatch):
+    """The rename has found the file and waits; the row is gone when its turn comes. It ended as an internal error.
+    Mutation: the row not read again under its lock."""
+    vault, a, _b, _c = _three_files(sessions, person, tmp_path, monkeypatch)
+    waits, refresh = [], api.Session.refresh
+
+    def gone_meanwhile(self, instance, *args, **kwargs):
+        if isinstance(instance, m.File) and not waits:
+            waits.append(instance.id)
+            with sessions() as other:
+                other.query(m.File).filter(m.File.id == a).delete()
+                other.commit()
+        return refresh(self, instance, *args, **kwargs)
+    monkeypatch.setattr(api.Session, "refresh", gone_meanwhile)
+    with sessions() as db, pytest.raises(HTTPException) as said:
+        run_coroutine(_rename_to_wanted(person, vault, a)(db))
+    assert waits == [a] and said.value.status_code == 404
+
+
 def test_two_departments_put_under_each_other(sessions, engine, person):
     a, b = uuid.uuid4(), uuid.uuid4()
     with sessions() as db:

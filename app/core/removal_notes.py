@@ -62,7 +62,7 @@ class ReadOnlyStorageError(Exception):
     """The disk with the files is read-only: nothing on it can be deleted."""
 
     def __init__(self):
-        super().__init__("The server's storage is read-only at the moment, so nothing was deleted. "
+        super().__init__("The server's storage is read-only at the moment, so nothing was changed. "
                          "Tell whoever runs the server.")
 
 

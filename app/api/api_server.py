@@ -32774,6 +32774,9 @@ async def rename_file(
             status_code=status.HTTP_409_CONFLICT,
             detail="A file or folder with that name already exists in this location",
         )
+    except removal_notes.ReadOnlyStorageError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
     except HTTPException:
         # Deliberate 4xx (e.g. ZK plaintext-name / non-sealed-blob rejection) must
         # propagate as-is rather than be re-wrapped into a generic 500 below.
@@ -33088,6 +33091,9 @@ async def move_file_endpoint(
         raise _name_taken(db, current_user, db.get(Vault, body.dest_vault_id), e.standing) from None
     except DuplicateNameError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except removal_notes.ReadOnlyStorageError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
     except HTTPException:
         raise
     except IntegrityError:
