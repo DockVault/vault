@@ -318,6 +318,8 @@ const scenarios = {
                 ? refusal(503, undefined, 'busy', { retryAfterMs: 90000 }) : null) }, {}),
             from('refused at the end', { fault: (n, m, r) => (r.endsWith('/pop')
                 ? refusal(409, 'something-new', 'Not made here now.') : null) }, {}),
+            from('the check of the key cannot be read', { possession: async () => (
+                { challenge_id: randomUUID(), expires_at: 1766400000, sealed_challenge: 'x' }) }, {}),
             from('the note of the file is lost', { fault: (n, m, r) => (r.endsWith('/statements') ? 'before' : null) },
                 SAVE_KIT),
         ]);
@@ -367,6 +369,18 @@ const scenarios = {
                 : refusal(503, undefined, 'busy', { retryAfterMs: 90000 })) }),
             from('a set-up broke off', { hybrid: false }, UNLOCK, cut('/ecc/keys/hybrid')),
             from('a set-up broke off before the answer', { hybrid: false }, UNLOCK, cut('/ecc/keys/hybrid/pop')),
+            from('another tab finishes it first', { hybrid: false }, UNLOCK, async ({ server }) => {
+                const answer = server.request.bind(server);
+                let looks = 0;
+                server.request = async (route, options) => {
+                    const got = await answer(route, options);
+                    if (route === '/ecc/keys/envelope-wait' && (looks += 1) === 1) {
+                        server.request = answer;
+                        await flowsOf(server).setUp('old');
+                    }
+                    return got;
+                };
+            }),
             from('no file noted, twice', { rows: full.rows.map(r => ({ ...r, kit: null })) }, UNLOCK, async (p) => {
                 await p.zkEnsureUnlocked();
                 await p.looked();
@@ -425,6 +439,10 @@ const scenarios = {
                     return 'new';
                 } }),
             from('older server', { older: true }),
+            from('another way to unlock goes', {}, {}, { first: ({ lib }) => {
+                const write = lib.writePrivateEnvelope.bind(lib);
+                lib.writePrivateEnvelope = async (...given) => ({ ...await write(...given), droppedUnlocks: true });
+            } }),
             from('wrong passphrase', {}, { 'Change passphrase': 'x' }),
             from('typed differently', {}, { 'Confirm new passphrase': 'newer' }),
             from('after a lock', {}, {}, { first: async (p) => { await p.zkExportRecoveryKey(); p.lock(); } }),
@@ -477,6 +495,9 @@ const scenarios = {
                     return 'new';
                 } }),
             from('early file, older server', 'early', { hybrid: false, older: true }),
+            from('early file, older server, held back', 'early', { hybrid: false, older: true, heldBack: true }),
+            from('early file, held back, no answer about the key', 'early', { hybrid: false, heldBack: true,
+                fault: (n, m, r) => (r === '/ecc/keys/hybrid' ? refusal(500, undefined, 'x') : null) }),
             from('newest file, older server', 'newest', { hybrid: false, older: true }),
             from('early file, given up', 'early', { loss }, { ...giveUp, ...SAVE_KIT }),
             from('early file, newer one is there', 'early', { loss }, { [NEWER]: false }),
@@ -632,6 +653,9 @@ const scenarios = {
         const nameless = server => ({ fault: (n, m, r) => (m === 'GET' && r === '/ecc/keys/private'
             ? refusal(500, undefined, 'Internal Server Error') : null), server });
         await from('restore: the stored key cannot be read', nameless, 'restore', alone, files.early);
+        await from('restore: neither can be read', server => ({ fault: (n, m, r) => (m === 'GET'
+            && ['/ecc/keys/private', list].includes(r) ? refusal(500, undefined, 'x') : null), server }),
+        'restore', alone, files.early);
         for (const lacks of ['page', 'keys']) {
             await from(`setUp: without ${lacks}`, whole, 'setUp', { older: true }, null, { lacks });
             await from(`setUp: without ${lacks}, newer server`, whole, 'setUp', {}, null, { lacks });

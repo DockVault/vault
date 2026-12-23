@@ -1115,6 +1115,98 @@ const toy = {
         return out;
     },
 
+    /** Answers that are almost what the routes promise. */
+    async almost() {
+        const OWN = 'GET /ecc/keys/hybrid';
+        const LOST = 'GET /ecc/keys/loss?for=restore';
+        const PUT = 'PUT /ecc/keys/private';
+        // `lies` makes of a route's answer what the page gets instead; `then` comes before the page reads it.
+        const saying = (server, lies, then = async () => {}) => async (route, options = {}) => {
+            const got = await server.request(route, options);
+            const at = `${options.method || 'GET'} ${route}`;
+            if (!lies[at]) return got;
+            await then();
+            return lies[at](got);
+        };
+        const RECORDS = [{ generation: 1, seed: 'a' }];
+        const KEY = () => ({ text: toyEnvelope(RECORDS), last: 1, rows: [toyRow(1, 'a', 'active')] });
+        const WORK = {
+            'set-up': p => p.setUp('old'),
+            'change': p => p.changePassphrase('old', async () => 'new'),
+            'unlock': async (p, server) => { await p.unlock(server.text, 'old', PEM); return p.afterUnlock(); },
+            'window': p => p.status(),
+            'concerns': p => p.concerns(),
+        };
+        const one = async (given, lies, work, how, then) => {
+            const server = toyServer(given);
+            const p = page(server, { ...how, request: saying(server, lies, then && (() => then(server))) });
+            const before = server.text;
+            const got = await settle(() => work(p, server));
+            return { got, ...summary(server, p.lib), same: server.text === before,
+                opens: JSON.parse(server.text).pass };
+        };
+        const each = f => got => ({ ...got, components: got.components.map(c => ({ ...c, ...f })) });
+        const LISTS = {
+            'nothing': () => null,
+            'no list': () => ({}),
+            'no number': ({ next_generation: _, ...got }) => got,
+            'the number as a text': got => ({ ...got, next_generation: '2' }),
+            'a key given up': each({ status: 'retired' }),
+            'a status of a later release': each({ status: 'ACTIVE' }),
+            'no id': each({ component_id: undefined }),
+            'a type of a later release': each({ key_suite: '0x0103' }),
+            'the type as a number': each({ key_suite: 0x0102 }),
+        };
+        const lists = {};
+        for (const [name, lie] of Object.entries(LISTS)) {
+            lists[name] = {};
+            for (const [what, work] of Object.entries(WORK)) {
+                lists[name][what] = await one(KEY(), { [OWN]: lie }, work);
+            }
+        }
+        const vaults = [{ vault_id: 'one', whole: true, files: 1 }];
+        const LOSSES = {
+            'nothing': () => null,
+            'the links under another name': ({ links_lost: _, ...got }) => ({ ...got, links: 7 }),
+            'the links as a text': got => ({ ...got, links_lost: '7' }),
+            'fewer than no links': got => ({ ...got, links_lost: -1 }),
+            'a vault without an id': got => ({ ...got, vaults: [{ whole: true, files: 1 }] }),
+            'whole left open': got => ({ ...got, vaults: [{ vault_id: 'one', files: 1 }] }),
+            'no vault': got => ({ ...got, vaults: [null] }),
+            'another key': got => ({ ...got, component_id: randomUUID() }),
+        };
+        const losses = {};
+        for (const [name, lie] of Object.entries(LOSSES)) {
+            losses[name] = await one({ ...KEY(), loss: { vaults, links_lost: 7 } }, { [LOST]: lie },
+                p => p.restore(toyEnvelope(null, 'recovery'), 'recovery'), { ask: YES });
+        }
+        // Another tab changes the passphrase between the write and the look at what is stored.
+        const theirs = async (server) => { await page(server).changePassphrase('new', async () => 'theirs'); };
+        const writes = {};
+        for (const [name, lie] of Object.entries({
+            'as promised': got => got,
+            'no name': ({ envelope_sha256: _, ...got }) => got,
+            'nothing': () => null,
+            'the name in capitals': got => ({ ...got, envelope_sha256: got.envelope_sha256.toUpperCase() }),
+        })) writes[name] = await one(KEY(), { [PUT]: lie }, WORK.change, {}, theirs);
+        const steps = {};
+        for (const [name, lies] of [
+            ['the key is there, and the answer says nothing', { 'POST /ecc/keys/hybrid': () => null }],
+            ['the key is active, and the answer says nothing', { 'POST /ecc/keys/hybrid/pop': () => null }],
+            ['the check is not over', {}],
+        ]) {
+            const server = toyServer();
+            if (name === 'the check is not over') {
+                server.possess = async given => ({ component_id: given.component_id, status: 'pending-pop' });
+            }
+            const p = page(server, { request: saying(server, lies) });
+            let begun;
+            const got = await settle(() => p.setUp('old').catch((e) => { begun = !!e.begun; throw e; }));
+            steps[name] = { got, begun, ...summary(server, p.lib) };
+        }
+        return { lists, losses, writes, steps };
+    },
+
     async concerns() {
         const out = {};
         const ask = async (name, given, kit) => {

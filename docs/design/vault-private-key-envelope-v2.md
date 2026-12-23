@@ -667,6 +667,12 @@ binds only the AES-256-GCM of its slot and body, and the slot derives through th
    for post-quantum keys are needed only for a version-2 envelope or kit: where one did not load, only those ask
    for a reload. A first key set up while the server holds the envelope back (after an administrator changed the
    sign-in details) gets its post-quantum key at the next unlock, which asks for the emailed code anyway.
+   The page decides on an answer only in the promised form. The list of keys names keys in use (`active`) and
+   waiting (`pending-pop`), and `next_generation` as a number; with anything else in it no key is written, given
+   up or called lost. What giving up a key loses is `vaults`, each with `vault_id`, `whole` and `files`, and
+   `links_lost`, a number: without all of it (`files` may be null) the key is not given up. After a write that
+   the server stored differently, the page puts the earlier envelope back only where the answer to the write
+   names (`envelope_sha256`) the bytes that are stored now; otherwise another tab may have written them.
 
 ## 15. What this does not prevent
 

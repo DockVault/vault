@@ -78,11 +78,12 @@ def test_a_set_up_asks_for_the_new_key_only_where_there_can_be_one(page, name, t
 @pytest.mark.parametrize("name, says", [
     ("without the library", "This page could not load a part it needs for encryption."),
     ("refused", "Not made here now."), ("refused at the end", "Not made here now."),
+    ("the check of the key cannot be read", "The server's check of it could not be read."),
 ])
 def test_an_account_key_stands_when_the_post_quantum_key_cannot_be_made_and_the_person_is_told(page, name, says):
     got = page["setUp"][name]
     assert (got["got"], got["unlocked"], got["rows"], got["files"]) == (
-        "done", True, ["1 pending-pop"] if name == "refused at the end" else [], [])
+        "done", True, [] if name in ("without the library", "refused") else ["1 pending-pop"], [])
     assert len(got["warned"]) == 1 and says in got["warned"][0]
     assert got["warned"][0].startswith("Your encryption key is ready, but a post-quantum key could not be added")
 
@@ -162,7 +163,7 @@ def test_without_a_post_quantum_key_no_answer_about_one_changes_anything(page, o
     as on a server that never heard of such keys."""
     got = {name.split(": ")[1]: got for name, got in page["unanswered"].items() if name.startswith(f"{operation}: ")
            and "without" not in name and "newer server" not in name and "somebody" not in name}
-    assert len(got) == (10 if operation == "restore" else 9)
+    assert len(got) == (11 if operation == "restore" else 9)
     here = got.pop("none here")
     assert (here["got"], here["warned"], here["waits"], here["releases"], here["format"], here["console"]) == (
         "done", [], [], 0, "earlier", 0)
@@ -190,6 +191,24 @@ def test_a_key_that_is_there_is_never_dropped_for_want_of_an_answer(page, operat
         alone = page["unanswered"][name.replace("has one", "has one, alone")]
         assert (alone["same"], alone["rows"]) == (True, ["1 active"]), name
         assert operation == "exported" or alone["got"].startswith(NOT_KNOWN_YET), name
+
+
+def test_an_early_file_is_not_restored_over_a_key_of_an_unknown_form(page):
+    """The server holds the stored key back, so only its answer can say whether there is a post-quantum key."""
+    got = page["restore"]["early file, held back, no answer about the key"]
+    assert got["got"].startswith(UNKNOWN) and got["same"] and got["titles"] == RESTORE[:1]
+
+
+def test_a_changed_passphrase_says_which_ways_to_unlock_went_with_it(page):
+    got = page["change"]["another way to unlock goes"]
+    assert (got["got"], got["titles"], got["opensWithNew"]) == ("done", CHANGE, True)
+    assert got["warned"] == ["Other ways to unlock your key went with the old passphrase. Set them up again."]
+
+
+def test_a_key_another_tab_finished_first_still_asks_for_a_file(page):
+    got = page["unlock"]["another tab finishes it first"]
+    assert (got["rows"], got["writes"]) == (["1 active"], [])
+    assert [w[:len(REMINDER)] for w in got["warned"]] == [REMINDER]
 
 
 def test_an_early_file_is_not_restored_over_a_key_nobody_could_ask_about(page):
@@ -318,6 +337,7 @@ def test_a_passphrase_is_changed_without_the_post_quantum_key_only_after_both_qu
     ("early file, no post-quantum key", RESTORE, [], "earlier"),
     ("early file, no post-quantum key, held back", RESTORE, [], "earlier"),
     ("early file, older server", RESTORE, [], "earlier"),
+    ("early file, older server, held back", RESTORE, [], "earlier"),
     ("early file, given up", [RESTORE[0], NEWER, KNOWN, LOSS, *RESTORE[1:], OFFER, *KIT, FILE],
      ["1 retired", "2 active"], "v2"),
 ])

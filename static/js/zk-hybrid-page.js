@@ -70,6 +70,7 @@ function zkHybridBeside(kitFormat = null) {
     let begun = false;
     let looked = false;
     let storedV2 = false;
+    let held = false;
     // Before a restore, which does not open the stored key: its name, so that nothing another tab stored is written
     // over. The restore does not wait for it, or need it.
     const readStored = async () => {
@@ -82,6 +83,8 @@ function zkHybridBeside(kitFormat = null) {
             const name = await step(() => naming);
             beside.replaces = beside.replaces || name;
         } catch (e) {
+            // Held back by the server: its format is unknown, so a server that has not said must.
+            held = !!e && e.reason === 'zk-envelope-hold';
             beside.replaces = beside.replaces || (e && e.envelopeSha256) || null;
         }
     };
@@ -94,7 +97,8 @@ function zkHybridBeside(kitFormat = null) {
         // newer format (`v2`) the server must say, or this ends with the reason. For any other the flow goes on, and
         // asks again once the person has answered: by then the server mostly has too.
         async takes(v2 = false) {
-            if (!v2 && !storedV2 && (looked || !server.makes)) {
+            const mayBeV2 = v2 || storedV2 || (held && server.makes === null);
+            if (!mayBeV2 && (looked || !server.makes)) {
                 if (begun || looked) return false;
                 begun = true;
                 if (server.makes === null) beside.ask();
@@ -276,8 +280,8 @@ async function zkHybridAfterUnlock(passphrase) {
                 + `account, Encryption key, and restore from ${from}. If you have no such file, change your passphrase `
                 + 'there: DockVault then goes on without that key.', 'warning', 20000);
         } else if (got.ready) {
-            const { made, kitSavedAt } = await step(() => flows.setUp(passphrase));
-            if (made && !kitSavedAt) zkHybridRemindOfTheFile();
+            const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
+            if (now === 'active' && !kitSavedAt) zkHybridRemindOfTheFile();
         }
     } catch (e) {
         console.error('post-quantum key after an unlock:', (e && (e.code || e.reason || e.problem)) || 'UNCODED');
@@ -332,6 +336,8 @@ async function zkHybridSetUp(passphrase) {
 }
 
 function zkHybridSaid(e, flow = 'unlock') {
+    // What was sealed here is the server's check of the new key, not a vault's key.
+    if (isCodedCryptoError(e) && /^WRAP_/.test(e.code)) return 'The server\'s check of it could not be read.';
     return isCodedCryptoError(e) ? safeMessageForCode(e.code, flow) : ((e && e.message) || 'Try again later.');
 }
 
@@ -347,9 +353,10 @@ async function zkHybridChange(typed = null) {
     const step = _zkSteps();
     const current = typed === null ? await zkHybridAskCurrent(
         step, 'Enter your CURRENT encryption passphrase.', 'Change passphrase') : typed;
-    const { pem, passphrase, gaveUp } = await step(() => zkHybrid().changePassphrase(current,
+    const { pem, passphrase, gaveUp, unlocksDropped } = await step(() => zkHybrid().changePassphrase(current,
         () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.change, current, 'the one you have now')));
     await zkHybridKeep(step, pem);
+    if (unlocksDropped) showWarning('Other ways to unlock your key went with the old passphrase. Set them up again.');
     if (gaveUp) await zkHybridSetUp(passphrase);   // a new one in its place
 }
 

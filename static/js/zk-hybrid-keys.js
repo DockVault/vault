@@ -216,6 +216,21 @@ const ZkHybridKeys = (() => {
             method: 'POST', body: body === undefined ? undefined : JSON.stringify(body),
         });
 
+        /** The list of keys, checked before anything is decided on it. */
+        function checkedList({ components, next_generation: next }) {
+            const suite = `0x${lib.V3_HYBRID_KEY.toString(16).padStart(4, '0')}`;
+            if (components.some(c => c && typeof c.key_suite === 'string' && c.key_suite !== suite)) {
+                // Its secret is in the envelope under a type this page does not know, so it cannot speak for it.
+                throw Object.assign(new Error('a key of another type'), {
+                    isCryptoError: true, code: 'ENVELOPE_UNSUPPORTED', operation: 'components' });
+            }
+            if (!Number.isInteger(next) || next < 1 || !components.every(c => c && c.key_suite === suite
+                && ['active', 'pending-pop'].includes(c.status) && Number.isInteger(c.generation)
+                && typeof c.component_id === 'string' && typeof c.public_key === 'string')) {
+                throw problem('notUnderstood');
+            }
+        }
+
         /** The answer of a route an older server does not have, or null there. Errors carry `ofKeys`. */
         async function newer(path, by = send) {
             let answer = null;
@@ -224,12 +239,16 @@ const ZkHybridKeys = (() => {
                 if (!answer || !(path === KEYS ? Array.isArray(answer.components) : typeof answer.state === 'string')) {
                     throw problem('notUnderstood');
                 }
+                if (path === KEYS) {
+                    server.makes = true;
+                    checkedList(answer);
+                }
             } catch (e) {
                 if (!e || e.status !== 404 || e.reason !== undefined) {
-                    throw e && typeof e === 'object' ? Object.assign(e, { ofKeys: true }) : e;
+                    throw e && typeof e === 'object' ? Object.assign(e, { ofKeys: !e.isCryptoError }) : e;
                 }
+                if (path === KEYS && server.makes === null) server.makes = false;
             }
-            if (path === KEYS && server.makes === null) server.makes = answer !== null;
             return answer;
         }
 
@@ -326,12 +345,6 @@ const ZkHybridKeys = (() => {
             const own = await newer(KEYS);
             const wait = own && await newer('/ecc/keys/envelope-wait');
             const components = own ? own.components : [];
-            const suite = `0x${lib.V3_HYBRID_KEY.toString(16).padStart(4, '0')}`;
-            if (components.some(c => c.key_suite !== suite)) {
-                // Its secret is in the envelope under a type this page does not know, so it cannot speak for it.
-                throw Object.assign(new Error('a key of another type'), {
-                    isCryptoError: true, code: 'ENVELOPE_UNSUPPORTED', operation: 'components' });
-            }
             return {
                 known: !!(own && wait), wait, components, next: own ? own.next_generation : null, envelope,
                 pem: registered.public_key, userId: registered.user_id, fingerprint: registered.fingerprint || null,
@@ -442,8 +455,8 @@ const ZkHybridKeys = (() => {
          * Store a written envelope (it was opened again before it came here), and read back what is stored: that, and
          * not the answer to the write, says whether it was carried out. The one before is given up only then. Where the
          * server says it stored other bytes than were sent, the one before is put back, or this one is sent again where
-         * the one before is of an older format: no server lets that format replace this one. Where it stored them and
-         * shows others, somebody changed the key since, and theirs stays.
+         * the one before is of an older format: no server lets that format replace this one. Where the server does not
+         * name the bytes that are stored now, somebody may have changed the key since, and theirs stays.
          *
          * `givesUp` is the id of the key in use that the person agreed to lose, or null.
          */
@@ -471,7 +484,7 @@ const ZkHybridKeys = (() => {
                 // It is not stored, and may still arrive.
                 throw problem(now.sha256 === account.envelope.sha256 ? 'unconfirmed' : 'elsewhere', { cause: failed });
             }
-            if (answer.envelope_sha256 === written.sha256) throw problem('elsewhere');
+            if (now.sha256 === null || answer.envelope_sha256 !== now.sha256) throw problem('elsewhere');
             if (account.envelope.text === null) throw problem('notStored');
             const again = !newest(account.envelope.text);
             try {
@@ -524,9 +537,16 @@ const ZkHybridKeys = (() => {
             });
         }
 
+        /** An answer that does not say what became of the key is none: what the server holds is read again. */
+        function saysOf(answer, ...statuses) {
+            if (answer && typeof answer.component_id === 'string' && statuses.includes(answer.status)) return answer;
+            throw new Error(SAYS.notUnderstood);
+        }
+
         /** Tell the server of a key whose seed the stored envelope holds, and get the component's id and status. */
-        const register = (key, sha256) => post('/ecc/keys/hybrid', {
-            public_key: base64Of(key.publicKey), generation: key.generation, envelope_sha256: sha256 });
+        const register = async (key, sha256) => saysOf(await post('/ecc/keys/hybrid', {
+            public_key: base64Of(key.publicKey), generation: key.generation, envelope_sha256: sha256 }),
+        'pending-pop', 'active');
 
         /** Show the server that this browser holds the key: it opens a challenge sealed to it. */
         async function possess(account, identityPem, component, key, sha256) {
@@ -598,6 +618,7 @@ const ZkHybridKeys = (() => {
                 shown.add(component.component_id);
                 if (component.status !== 'active') {
                     await possess(account, opened.pem, component.component_id, key, sha256)
+                        .then(answer => saysOf(answer, 'active'))
                         .catch(e => { throw unanswered(e); });
                 }
                 return { state: 'active', made: true, kitSavedAt: null };
@@ -660,7 +681,7 @@ const ZkHybridKeys = (() => {
                     asked = inUse.component_id;
                     answered = true;
                 }
-                const loss = await lossOfGivingUp();
+                const loss = await lossOfGivingUp(asked);
                 const lostVaults = loss.vaults.map(v => v.vault_id).sort();
                 // Files come and go while the person reads. That some are now lost for everybody, or that nobody can
                 // tell any more, is asked again.
@@ -762,7 +783,7 @@ const ZkHybridKeys = (() => {
          * counts what nobody at all could open then, and is null where the server did not count. Without an answer
          * the key is not given up: nobody is asked to give up something this page cannot name.
          */
-        async function lossOfGivingUp() {
+        async function lossOfGivingUp(component) {
             const inTime = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
                 ? AbortSignal.timeout(LONGEST_COUNT_MS) : undefined;
             let loss;
@@ -771,9 +792,9 @@ const ZkHybridKeys = (() => {
             } catch (e) {
                 throw ended || LOOK_AGAIN.has(e && e.reason) ? e : problem('lossUnknown', { cause: e });
             }
-            if (!loss || !Array.isArray(loss.vaults) || !Number.isInteger(loss.links_lost)) {
-                throw problem('lossUnknown');
-            }
+            if (!loss || !Array.isArray(loss.vaults) || !Number.isInteger(loss.links_lost) || loss.links_lost < 0
+                || !loss.vaults.every(v => v && typeof v.vault_id === 'string' && typeof v.whole === 'boolean')
+                || ![undefined, component].includes(loss.component_id)) throw problem('lossUnknown');
             const counted = n => (Number.isInteger(n) && n >= 0 ? n : null);
             return { links_lost: loss.links_lost, vaults: loss.vaults.map(v => (
                 { vault_id: v.vault_id, whole: v.whole, files: counted(v.files) })) };

@@ -18416,7 +18416,7 @@ async function zkPutPrivateEnvelope(envelope, privateKey, registeredPublicKeyPem
             return;
         } catch (e) {
             if (attempt === 0 && zkIsPossessionChallengeRefusal(e)) continue;
-            if (e && ['components-not-kept', 'envelope-form-older'].includes(e.reason)) {
+            if (e && ['components-not-kept', 'envelope-form-older', 'replaces-required'].includes(e.reason)) {
                 e.message = 'Your account has a post-quantum key, and this page does not know of it yet. Nothing was '
                     + 'changed. Reload the page and try again.';
             }

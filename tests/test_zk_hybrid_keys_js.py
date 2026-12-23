@@ -38,7 +38,7 @@ def _run(*names) -> dict:
 def toy() -> dict:
     return _run("setUp", "broken", "startingPoints", "cost", "passphrase", "restore", "kit", "early", "unlock",
                 "concerns", "status", "sentences", "answers", "late", "meanwhile", "between", "without", "reasons",
-                "seedsAtTheEnd")
+                "seedsAtTheEnd", "almost")
 
 
 @pytest.fixture(scope="module")
@@ -304,6 +304,45 @@ def test_no_restore_gives_up_a_key_while_nobody_can_say_what_is_lost(toy, name):
     assert (_asked(got), got["got"]["failed"]) == (["knowsPassphrase"], "lossUnknown")
     assert "could not find out what you would lose" in got["got"]["said"]
     assert got["same"] and got["rows"] == ["1 active"] and got["puts"] == 0 and got["left"] == 0
+
+
+def test_a_list_of_keys_this_page_does_not_understand_decides_nothing(toy):
+    lists = toy["almost"]["lists"]
+    assert len(lists) == 9
+    for name, flows in lists.items():
+        # The key in use has a type of its own then, and is not called lost.
+        why = "ENVELOPE_UNSUPPORTED" if name == "a type of a later release" else "notUnderstood"
+        for flow, got in flows.items():
+            if flow == "concerns" and why == "notUnderstood":
+                assert got["got"]["failed"] == "keysUnknown", name
+            elif flow == "window":
+                assert got["got"] == {"active": None, "wait": None}, name
+            else:
+                assert got["got"]["failed"] == why, (name, flow)
+            assert got["same"] and got["rows"] == ["1 active"] and got["left"] == 0, (name, flow)
+
+
+def test_no_key_is_given_up_on_an_answer_that_is_not_the_promised_one(toy):
+    losses = toy["almost"]["losses"]
+    assert len(losses) == 8
+    for name, got in losses.items():
+        assert got["got"]["failed"] == "lossUnknown", name
+        assert got["same"] and got["rows"] == ["1 active"] and got["left"] == 0, name
+
+
+def test_what_another_tab_stored_since_is_not_written_over(toy):
+    """The earlier key is put back only where the server says that what is stored now is what it made of the write."""
+    for name, got in toy["almost"]["writes"].items():
+        assert (got["got"]["failed"], got["opens"], got["sound"]) == ("elsewhere", "theirs", True), name
+
+
+def test_a_step_of_a_set_up_is_done_when_the_server_says_so(toy):
+    steps = toy["almost"]["steps"]
+    for name in ("the key is there, and the answer says nothing", "the key is active, and the answer says nothing"):
+        assert steps[name]["got"] == MADE and steps[name]["rows"] == ["1 active"], name
+    got = steps["the check is not over"]
+    assert "could not read the server's answer" in got["got"]["said"] and got["begun"]
+    assert got["rows"] == ["1 pending-pop"] and got["left"] == 0
 
 
 def test_the_question_what_is_lost_waits_for_a_limited_time(toy):
