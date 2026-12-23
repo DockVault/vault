@@ -2470,6 +2470,8 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_whats_new_pointer.py::test_the_advanced_settings_are_hidden_again_unless_the_setting_was_used":
         "Settings",
     "tests/test_ui_whats_new_pointer.py::test_on_a_low_window_the_words_leave_a_settings_name_in_sight": "Settings",
+    "tests/test_ui_whats_new_pointer.py::test_a_page_that_scrolls_by_itself_keeps_the_thing_and_who_scrolls_is_left_"
+    "alone": "Settings",
     "tests/test_ui_sso_admin_requests.py": "Users",
     "tests/test_ui_users_sign_in_pause.py": "Users",
     "tests/test_ui_widths.py::test_every_settings_page_fits_the_screen": "Settings",

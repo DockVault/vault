@@ -389,7 +389,7 @@ def _names_stay_in_sight(page: Page, highlights, looks=3):
         expect(page.locator(TITLE)).to_have_text(h["title"])
         page.keyboard.press("Escape")
         expect(page.locator(WINDOW)).to_have_count(0)
-    assert once and bad == []
+    assert once and not bad, bad
 
 
 @pytest.mark.usefixtures("receivers_enabled")
@@ -403,6 +403,33 @@ def test_on_a_low_window_the_words_leave_a_settings_name_in_sight(page: Page, an
                                                                   theme):
     told = _ready(page, an_administrator, skin, theme, LOW[0], administrators=True)
     _names_stay_in_sight(page, [h for h in told if h["for"] == "administrators"], looks=8)
+
+
+def test_a_page_that_scrolls_by_itself_keeps_the_thing_and_who_scrolls_is_left_alone(page: Page,
+                                                                                     an_administrator):  # noqa: F811
+    """A page that is shorter while a list on it is drawn again scrolls by that, and does not scroll back."""
+    _ready(page, an_administrator, size=LOW[3], administrators=True)
+    _show(page, "step-up-groups")
+    _pointed(page)
+    there = _at_rest(page, 5)
+    assert there["name"] and there["page"][0] > 480, "it stands below the first screen"
+    scrolled = page.evaluate("""() => {
+        const page = document.querySelector('#settings-section');
+        page.style.display = 'none';
+        document.documentElement.getBoundingClientRect();       // measured meanwhile, as a page does that draws
+        page.style.display = '';
+        return window.scrollY; }""")
+    assert scrolled == 0
+    again = _at_rest(page, 5)
+    assert again["name"] == there["name"] and again["reached"], (there, again)
+    page.mouse.move(450, 240)
+    for _ in range(60):                         # a turn of the wheel at a time: Firefox takes no more than a page of it
+        page.mouse.wheel(0, -200)
+        page.wait_for_timeout(50)
+        if page.evaluate("() => window.scrollY") == 0:
+            break
+    page.wait_for_timeout(300)
+    assert page.evaluate("() => window.scrollY") == 0
 
 
 @BOTH_SKINS

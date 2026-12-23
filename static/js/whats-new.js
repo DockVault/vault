@@ -45,6 +45,7 @@
     const USABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), '
         + 'textarea:not([disabled])';
     const CALLS = '#call-incoming-stack, .call-root';    // a call that rings, and one that is on (static/js/calls.js)
+    const BY_HAND = ['wheel', 'touchmove', 'pointerdown'];    // how a person scrolls, but for the keys (onPointingKey)
 
     let told = null;            // what the server said this person is told (take), or null: no What's new for them
     let texts = null;           // the file's versions, once asked for (a promise)
@@ -724,7 +725,8 @@
         const p = pointing = {
             version, h, target: TARGETS[h.target], places: open.places,
             from, at: from, vault: from === 'vault-view' ? getNavState() : null, scrolled: window.scrollY,
-            until: Date.now() + COMES_WITHIN_MS, going: true, node: null, where: '', raised: '', stands: 0,
+            until: Date.now() + COMES_WITHIN_MS, going: true, node: null, where: '', raised: '', stands: 0, top: 0,
+            byHand: false,
             root: el('div', 'wn-show'), veil: el('div', 'wn-show-veil'), ring: el('div', 'wn-show-ring'),
             box: el('div', 'wn-show-box'), back: button('btn btn-primary btn-sm', "Back to What's new"),
         };
@@ -748,6 +750,7 @@
         document.addEventListener('keydown', onPointingKey, true);
         document.addEventListener('click', onUsed, true);
         document.addEventListener('input', onUsed, true);
+        BY_HAND.forEach((kind) => document.addEventListener(kind, onByHand, { capture: true, passive: true }));
         // After this press is over: it would close the account's menu again. The pointer comes when the page of the
         // place is open: Settings puts the focus on the setting itself, and the way back is to have it.
         setTimeout(async () => {
@@ -794,17 +797,19 @@
         p.until = now + GONE_AFTER_MS;
         const first = !p.node;
         if (first) p.line.gone();
-        // Where the thing stands on the page. When something is drawn above it, that changes, and in Safari the thing
-        // moves in the window by it: brought back when it left, unlike one the person scrolled away from, and placed
-        // as if it were new.
-        const stands = () => node.getBoundingClientRect().top + window.scrollY;
+        // The page may move the thing: something is drawn above it, which Safari does not make up for, or the page is
+        // shorter while a list is drawn again, and scrolls by that. It is placed as if it were new then, and brought
+        // back when it left. Not when the person scrolled away from it, unless it went to another place on the page
+        // since.
+        const top = () => node.getBoundingClientRect().top;
         const fresh = p.node !== node;
-        if (fresh || Math.abs(stands() - p.stands) > 1) {
+        const moved = Math.abs(top() + window.scrollY - p.stands) > 1;
+        if (fresh || moved || (!p.byHand && Math.abs(top() - p.top) > 1)) {
             p.node = node;
             p.raised = '';
             if (fresh || outOfSight(node)) bring(node, 'center');
         }
-        p.stands = stands();
+        p.stands = top() + window.scrollY;
         const r = node.getBoundingClientRect();
         const wide = document.documentElement.clientWidth;
         const high = window.innerHeight;
@@ -814,6 +819,7 @@
             p.root.hidden = false;
             drawPointer(p, wide, high);
         }
+        p.top = top();
         // The page may take the focus late, as Chats does for the message box: what is typed would go behind the veil.
         if (first || !mayHoldFocus(p, document.activeElement)) p.back.focus({ preventScroll: true });
     }
@@ -922,7 +928,14 @@
                 ...calls].filter(visible);
             const now = stops.indexOf(document.activeElement);
             stops[(now + (e.shiftKey ? stops.length - 1 : 1)) % stops.length || 0].focus();
+        } else {
+            onByHand();
         }
+    }
+
+    // From now on the person may have scrolled the page: with the wheel, a finger, the bar at its side or a key.
+    function onByHand() {
+        if (pointing) pointing.byHand = true;
     }
 
     // The thing itself was pressed, or written in: they go on from there.
@@ -939,6 +952,7 @@
         document.removeEventListener('keydown', onPointingKey, true);
         document.removeEventListener('click', onUsed, true);
         document.removeEventListener('input', onUsed, true);
+        BY_HAND.forEach((kind) => document.removeEventListener(kind, onByHand, true));
         p.root.remove();
         if (p.target.after && !used) p.target.after();
     }
