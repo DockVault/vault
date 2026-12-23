@@ -365,6 +365,28 @@ out({ cards: a.cards(), said: a.said, settings: asked('/chat/calls/config'), liv
     assert out == {"cards": [], "said": ["Calls are off."], "settings": 3, "live": 1}
 
 
+def test_a_call_is_taken_and_placed_though_the_settings_were_asked_for_too_often():
+    """All of a person's pages count together, and one that a call's notice opens asks several times by itself. Not
+    where they were never read. Mutations: the refusal passed on; any other failure taken for this one: caught (above)."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', { live: [] }), c = tab('c', { live: [] });
+a.on('dockvault:signed-in'); b.on('dockvault:signed-in');
+await settle();
+const often = Object.assign(new Error('Too many requests.'), { status: 429 });
+const placed = Object.assign(new Error('They are away.'), { status: 409 });
+[a, b, c].forEach((t) => { t.broken = (path) => (path === '/chat/calls/config' ? often
+    : (/\\/conversations\\/.*\\/calls?$/.test(path) ? placed : null)); });
+a.press('Accept');
+b.Calls.start(CID, 'audio');
+c.Calls.start(CID, 'audio');
+await new Promise((r) => setTimeout(r, 60));
+out({ said: [a.said, b.said, c.said], taken: !!a.Calls._state.call,
+      answered: a.asked.filter((p) => p.endsWith('/answer')).length });
+""" % RINGING)
+    assert out == {"said": [[], ["They are away."], ["Too many requests."]], "taken": True, "answered": 1}
+
+
 def test_a_tab_that_never_read_the_settings_asks_until_it_has_them():
     out = _node("""
 const a = tab('a', { live: [%s] });

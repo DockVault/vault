@@ -180,6 +180,12 @@
         return cfg;
     }
 
+    // The settings as a call is placed or taken. Asked for too often in the last minute (all pages of one person count
+    // together), those read before do: the vault was reached, and it holds the call to its settings itself.
+    function settingsNow() {
+        return loadConfig(true).catch((e) => { if (!C.config || !e || e.status !== 429) throw e; return C.config; });
+    }
+
     async function conversation(id) {
         const S = window.Chat && window.Chat._state;
         const known = S && S.byId && S.byId.get(String(id));
@@ -703,7 +709,7 @@
         if (C.call) { toast('You are already in a call.'); if (C.call.view === 'mini') expand(); return; }
         let cfg;
         try {
-            cfg = await loadConfig(true);
+            cfg = await settingsNow();
         } catch (e) {
             toast(e && e.status ? e.message || 'Calls are not available.'
                 : 'The vault could not be reached, so the call was not started.', 'error');
@@ -972,7 +978,7 @@
         window.Sounds.quiet();
         let cfg;
         try {
-            cfg = await loadConfig(true);
+            cfg = await settingsNow();
         } catch (e) {
             toast(whyNotTaken(e, 'Calls are not available.'), 'error');
             ringAgain(id);
