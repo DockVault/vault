@@ -4,6 +4,7 @@ or two changes that each count on what the other takes away are sent at once. Wi
 test fails: a removed member is a member again, a manager is lowered by another manager, nobody is left who could sign
 in, a requirement names a department that is gone, a log stays on, a room has no admin, a promotion is undone, and a
 withdrawn case is decided."""
+import asyncio
 import json
 import secrets
 import uuid
@@ -18,6 +19,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _async_run import run_coroutine  # noqa: E402
 from test_host_compliance import _case, _user  # noqa: E402
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine  # noqa: E402,F401
 from app.api import api_server as api, compliance_router, ecc_router, user_management_api as um  # noqa: E402
@@ -174,6 +176,173 @@ def test_an_administrator_reads_their_own_address_again_before_the_switch(sessio
     said = _at_once(sessions, engine, turn, _save(last, login_identifier="email"),
                     then=lambda on: on.execute(text(f"UPDATE users SET email = NULL WHERE id = '{last}'")))
     assert said == [400] and _global(sessions)["login_identifier"] == "username"
+
+
+# ---------------------------------------- the last administrator with an address, where people sign in by address
+
+def _patch(**fields):
+    return lambda who, me, db: _bare(api.update_user)(who, api.UserUpdate(**fields), None, None, me, db, _request())
+
+
+def _put(**fields):
+    return lambda who, me, db: _bare(um.update_user)(who, um.UserUpdateRequest(**fields), _request(), me, db)
+
+
+OUT = {
+    "PATCH, off": _patch(is_active=False), "PATCH, locked": _patch(is_locked=True), "PATCH, role": _patch(role="user"),
+    "PATCH, address": _patch(email=None),
+    "PUT, off": _put(is_active=False), "PUT, role": _put(role="user"), "PUT, address": _put(email=None),
+    "role": lambda w, me, db: _bare(um.change_user_role)(w, um.ChangeRoleRequest(new_role="user"), me, db, _request()),
+    "off and on": lambda w, me, db: _bare(um.toggle_user_active)(w, me, db, _request()),
+    "locked and open": lambda w, me, db: _bare(um.toggle_user_locked)(w, me, db, _request()),
+    "deleted": lambda w, me, db: _bare(api.delete_user)(w, me, db, _request()),
+}
+
+
+@pytest.fixture
+def by_address(sessions):
+    """The one administrator with an address, another without, and people who sign in by address only."""
+    with sessions() as db:
+        db.query(m.User).update({"email": None})
+        db.commit()
+    _settings(sessions, login_identifier="email")
+    yield SimpleNamespace(last=_person(sessions, m.RoleEnum.ADMIN, email=f"{secrets.token_hex(4)}@example.com"),
+                          other=_person(sessions, m.RoleEnum.ADMIN))
+    _settings(sessions, login_identifier="username")
+
+
+def _done(sessions, how, them):
+    with sessions() as db:
+        try:
+            run_coroutine(OUT[how](them.last, db.get(m.User, them.other), db))
+        except HTTPException as refused:
+            return refused.status_code, refused.detail
+    return "done", None
+
+
+@pytest.mark.parametrize("how", sorted(OUT))
+def test_the_last_administrator_with_an_address_stays_one(sessions, by_address, how):
+    """The other one could act, and could not sign in. Mutation: addresses not asked about."""
+    code, said = _done(sessions, how, by_address)
+    assert code == 400 and ("sign in by email address" in said or "sign-in identifier" in said), (code, said)
+    with sessions() as db:
+        them = db.get(m.User, by_address.last)
+        assert (them.role, them.is_active, bool(them.is_locked)) == (m.RoleEnum.ADMIN, True, False) and them.email
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_another_administrator_with_an_address_counts_only_if_they_can_act(sessions, by_address, locked):
+    _person(sessions, m.RoleEnum.ADMIN, email=f"{secrets.token_hex(4)}@example.com", is_locked=locked)
+    assert [_done(sessions, how, by_address)[0] for how in ("PATCH, address", "role")] == (
+        [400, 400] if locked else ["done", "done"])
+
+
+def test_where_people_sign_in_by_name_an_address_is_not_asked_about(sessions, by_address):
+    _settings(sessions, login_identifier="username")
+    assert _done(sessions, "role", by_address)[0] == "done"
+
+
+def test_people_do_not_begin_to_sign_in_by_an_address_only_a_locked_administrator_has(sessions, by_address):
+    _settings(sessions, login_identifier="username")
+    with sessions() as db:
+        db.get(m.User, by_address.last).is_locked = True
+        db.commit()
+        with pytest.raises(HTTPException) as refused:
+            run_coroutine(_save(by_address.other, login_identifier="email")(db))
+    assert refused.value.status_code == 400 and _global(sessions)["login_identifier"] == "username"
+
+
+def test_a_second_change_that_clears_the_last_address_is_refused_and_not_held(sessions, by_address):
+    """Mutation: the rule asked only when the change is made, which this one would wait days for."""
+    from app.core import credential_changes as cc
+    with sessions() as db:
+        cc.record_made(db, kind=cc.EMAIL, target_id=by_address.last, requester_id=by_address.other,
+                       requester_name="x", summary="Change the email address", now=cc.utcnow())
+        db.commit()
+    assert _done(sessions, "PUT, address", by_address)[0] == 400
+
+
+def test_disabling_the_last_one_with_an_address_is_not_offered_instead_of_a_deletion(sessions, by_address):
+    from app.core import host_accounts
+    with sessions() as db:
+        last, other = db.get(m.User, by_address.last), db.get(m.User, by_address.other)
+        assert (api._may_disable_instead(db, other, last), host_accounts.suspend_instead(db, last)) == (False, {})
+        _settings(sessions, login_identifier="username")
+    with sessions() as db:
+        last, other = db.get(m.User, by_address.last), db.get(m.User, by_address.other)
+        assert api._may_disable_instead(db, other, last) and host_accounts.suspend_instead(db, last)
+
+
+def test_the_last_one_with_an_address_goes_as_people_begin_to_sign_in_by_it(sessions, engine, by_address):  # noqa: F811
+    """Mutation: the turn at the addresses not taken for the demotion."""
+    _settings(sessions, login_identifier="username")
+
+    async def demote(db):
+        await OUT["role"](by_address.last, db.get(m.User, by_address.other), db)
+        return "demoted"
+    turn = "SELECT pg_advisory_xact_lock({}, {}) FROM users WHERE id = '{}'".format(*api.one_at_a_time.ADMIN_ADDRESSES,
+                                                                                    by_address.last)
+    said = _at_once(sessions, engine, turn, demote, _save(by_address.other, login_identifier="email"))
+    assert sorted(map(str, said)) in (["400", "demoted"], ["400", "saved"]), said
+
+
+def _held_clearing(sessions, them):
+    """Asked for while people signed in by name, and waiting for an approval."""
+    from app.core import credential_changes as cc
+    with sessions() as db:
+        change = cc.hold(db, kind=cc.EMAIL, target_id=them.last, requester_id=them.other, requester_name="x",
+                         summary="Remove the email address", payload={"email": None}, now=cc.utcnow())
+        db.commit()
+        return change.id
+
+
+def _approve(change_id, by):
+    async def ask(db):
+        change, target = api._open_credential_request(db, change_id)
+        api._approve_credential_change(db, change, target, approver=db.get(m.User, by))
+        return "approved"
+    return ask
+
+
+@pytest.mark.parametrize("another", [False, True])
+def test_a_held_clearing_is_judged_as_it_is_approved(sessions, by_address, another, monkeypatch):
+    """Mutation: the rule asked only when the change is asked for."""
+    monkeypatch.setattr(api, "_announce_decided_change", lambda *a, **k: None)
+    if another:
+        _person(sessions, m.RoleEnum.ADMIN, email=f"{secrets.token_hex(4)}@example.com")
+    held = _held_clearing(sessions, by_address)
+    with sessions() as db:
+        if another:
+            assert run_coroutine(_approve(held, by_address.other)(db)) == "approved"
+        else:
+            with pytest.raises(HTTPException) as refused:
+                run_coroutine(_approve(held, by_address.other)(db))
+            assert refused.value.status_code == 400
+    with sessions() as db:
+        assert (db.get(m.CredentialChange, held).status, bool(db.get(m.User, by_address.last).email)) == (
+            ("approved", False) if another else ("held", True))
+
+
+def test_a_held_clearing_approved_as_another_administrator_is_taken_out(sessions, engine, by_address,  # noqa: F811
+                                                                           monkeypatch):
+    """Mutation: the approval takes the turn at the addresses after the account's row, and the database ends one."""
+    monkeypatch.setattr(api, "_announce_decided_change", lambda *a, **k: None)
+    _person(sessions, m.RoleEnum.ADMIN, email=f"{secrets.token_hex(4)}@example.com")
+    held, out = _held_clearing(sessions, by_address), _person(sessions, m.RoleEnum.ADMIN)
+
+    async def take_out(db):
+        await OUT["role"](out, db.get(m.User, by_address.other), db)
+        return "demoted"
+
+    async def approve_second(db):
+        with engine.connect() as on:                                        # the other one asks for the turn first
+            waits = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+            while not on.execute(waits).scalar():
+                await asyncio.sleep(0.01)
+        return await _approve(held, by_address.other)(db)
+    turn = "SELECT pg_advisory_xact_lock({}, {}) FROM users WHERE id = '{}'".format(*api.one_at_a_time.ADMIN_ADDRESSES,
+                                                                                    out)
+    assert _at_once(sessions, engine, turn, take_out, approve_second) == ["demoted", "approved"]
 
 
 @pytest.mark.parametrize("key", ["sftp_require_temp_cred_groups", "mfa_required_group_ids"])

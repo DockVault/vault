@@ -23,7 +23,7 @@ from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
 from app.core import hash_slots
 from app.core.email_identity import email_in_use, normalize_email
-from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
+from app.core.last_admin import removes_last_admin, why_kept
 from app.core.models import User, TemporaryCredential, RoleEnum, AuditLog, ActiveSession
 from app.services.auth_service import AuthService
 from app.services.audit_logger import AuditLogger
@@ -606,7 +606,7 @@ def set_account_active(db: Session, user: User, active: bool, *, actor, request:
 
     # Never deactivate the last administrator who can act (see app/core/last_admin.py).
     if turning_off and holds_admin_role(user) and removes_last_admin(db, user):
-        raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
+        raise HTTPException(status_code=400, detail=why_kept(db, user))
 
     # An account deactivated here loses its standing (_account_lost_standing), before it is set.
     from app.api.api_server import _account_lost_standing
@@ -684,7 +684,7 @@ async def update_user(
         changes_role = update_data.role is not None and update_data.role != user.role
     if holds_admin_role(user) and (changes_role or update_data.is_active is False):
         if removes_last_admin(db, user):
-            raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
+            raise HTTPException(status_code=400, detail=why_kept(db, user))
 
     # Update fields
     held = []   # credential changes waiting for another administrator's approval
@@ -901,7 +901,7 @@ async def toggle_user_locked(
 
     # Never lock the last administrator who can act (see app/core/last_admin.py).
     if not user.is_locked and holds_admin_role(user) and removes_last_admin(db, user):
-        raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
+        raise HTTPException(status_code=400, detail=why_kept(db, user))
 
     new_locked = not user.is_locked
     # An account locked here loses its standing (_account_lost_standing), before the lock is set.
@@ -1419,7 +1419,7 @@ async def change_user_role(
     # old_role is read, because the check reloads the row under a lock.
     if (holds_admin_role(target_user) and not is_admin_role(request.new_role)
             and removes_last_admin(db, target_user)):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=why_kept(db, target_user))
 
     old_role = target_user.role.value
     new_role = request.new_role.value

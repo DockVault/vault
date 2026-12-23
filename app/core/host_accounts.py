@@ -898,14 +898,14 @@ def suspend_instead(db, user) -> dict:
     "Disable instead", app/api/api_server.py _may_disable_instead; read without locks, and suspend asks again). Else
     ``{}``, also when that cannot be read: it never raises, so the refusal it goes with is always given."""
     from app.core.admin_power import holds_admin_role
-    from app.core.last_admin import is_last_able_admin
+    from app.core.last_admin import is_last_able_admin, is_last_by_address
     from app.core.models import RoleEnum, User
     try:
         if not getattr(user, "is_active", False):
             return {}
         if holds_admin_role(user):
             admins = db.query(User).filter(User.role == RoleEnum.ADMIN).all()
-            if is_last_able_admin(admins, user.id):
+            if is_last_able_admin(admins, user.id) or is_last_by_address(db, admins, user.id):
                 return {}
     except Exception:  # noqa: BLE001 -- a hint, never in the way of the refusal
         return {}
@@ -934,7 +934,7 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
     from app.core import account_limits, hold_refusals
     from app.core.admin_power import holds_admin_role
     from app.core.authorization import PermissionService
-    from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
+    from app.core.last_admin import removes_last_admin, why_kept
     from app.core.models import File, User, Vault
     from app.services.audit_logger import AuditLogger
     from app.services.vault_service import VaultService
@@ -982,8 +982,9 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
     if not_a_manager:
         refuse_a_manager(db, user)
     if holds_admin_role(user) and removes_last_admin(db, user):
+        kept = why_kept(db, user)
         db.rollback()
-        raise Refused(LAST_ADMIN_DETAIL + NOTHING_DELETED, why=LAST_ADMINISTRATOR)
+        raise Refused(kept + NOTHING_DELETED, why=LAST_ADMINISTRATOR)
 
     files, size = (db.query(func.count(File.id), func.coalesce(func.sum(File.size_bytes), 0))
                    .filter(File.vault_id.in_(owned)).one()) if owned else (0, 0)

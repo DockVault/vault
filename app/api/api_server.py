@@ -97,7 +97,7 @@ from app.core import contacts
 from app.core import file_expiry
 from app.core import item_names
 from app.core.admin_power import acts_as_admin, acts_as_interactive_admin, holds_admin_role, is_admin_role
-from app.core.last_admin import LAST_ADMIN_DETAIL, removes_last_admin
+from app.core.last_admin import removes_last_admin, why_kept
 from app.core.email_identity import (
     EMAIL_LOWER_UNIQUE_INDEX, email_in_use, find_email_collisions, normalize_email,
 )
@@ -4988,16 +4988,9 @@ def _zk_idle_lock_minutes(db: Session) -> int:
 
 
 def _admin_can_email_login(db: Session, admin) -> bool:
-    """Whether this admin could actually sign in under email-only login. Judged by RESOLUTION, not
-    just "has a non-blank email": email login goes through find_user_by_email, which fails closed on
-    a case-insensitive duplicate (the legacy broken-index install), so a colliding email that can't
-    resolve to exactly this account does NOT count — otherwise the lockout guard would wave through a
-    total lockout it exists to prevent."""
-    from app.core.email_identity import find_user_by_email
-    if not (admin.email or "").strip():
-        return False
-    resolved = find_user_by_email(db, admin.email)
-    return resolved is not None and resolved.id == admin.id
+    """Whether this admin could actually sign in under email-only login (app/core/last_admin.py)."""
+    from app.core.last_admin import can_sign_in_by_address
+    return can_sign_in_by_address(db, admin)
 
 
 def _active_admins(db: Session):
@@ -5023,8 +5016,9 @@ def _admins_without_email(db: Session):
 
 def _active_admin_with_email_exists(db: Session) -> bool:
     """True if at least one active ADMIN could actually sign in by email — i.e. someone can still get
-    in under email-only login (resolution, not mere presence of a non-blank address)."""
-    return any(_admin_can_email_login(db, a) for a in _active_admins(db))
+    in under email-only login (resolution, not mere presence of a non-blank address). A locked one cannot."""
+    from app.core.last_admin import can_administer
+    return any(can_administer(a) and _admin_can_email_login(db, a) for a in _active_admins(db))
 
 
 def _email_login_would_lock_out_all_admins(db: Session) -> bool:
@@ -5044,7 +5038,8 @@ def _clearing_email_locks_out_all_admins(db: Session, target_user) -> bool:
     fires when the policy is set to 'email'; this covers the other half — an admin's email being
     cleared AFTER the switch. Only meaningful under login_identifier='email' (under 'username'/'either'
     a username still resolves). Computed as-if-applied: an admin can email-login afterward only if it
-    isn't the target (whose email is going away) and it currently resolves by email."""
+    isn't the target (whose email is going away), it can act (it is not locked) and it currently resolves by email."""
+    from app.core.last_admin import can_administer
     if _login_identifier(db) != "email" and not holds_admin_role(target_user):
         return False
     tid = getattr(target_user, "id", None)
@@ -5059,7 +5054,19 @@ def _clearing_email_locks_out_all_admins(db: Session, target_user) -> bool:
     others = [a for a in _active_admins(db) if a.id != tid]
     for other in others:
         db.refresh(other)
-    return not any(_admin_can_email_login(db, a) for a in others)
+    return not any(can_administer(a) and _admin_can_email_login(db, a) for a in others)
+
+
+def _refuse_clearing_the_last_address(db: Session, target_user, kind, payload) -> None:
+    """Refuse (400) a change to sign-in details that takes away the address of the last administrator who can sign in
+    by one. Asked when the change is asked for, and again when it is made: one that waited for an approval was asked for
+    while people may have signed in by name."""
+    from app.core import credential_changes as cc
+    if kind == cc.EMAIL and (payload or {}).get("email") is None and _clearing_email_locks_out_all_admins(
+            db, target_user):
+        raise HTTPException(status_code=400, detail=(
+            "This admin's email is the sign-in identifier for the deployment and can't be removed: it would lock "
+            "every administrator out."))
 
 
 def _users_without_email_count(db: Session) -> int:
@@ -8275,6 +8282,7 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
             details={"method": "administrator", "target_username": target.username, "email": target.email}))
         return {"old_email": target.email, "new_email": target.email, "confirmed_only": True}
     if kind == cc.EMAIL:
+        _refuse_clearing_the_last_address(db, target, kind, payload)
         new_email = payload.get("email")
         if new_email is not None and (email_in_use(db, new_email, exclude_user_id=target.id)
                                       or _email_has_pending_invite(db, new_email)):
@@ -8400,6 +8408,7 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
     from app.core.sso_only import read_again
     read_again(db, target, ["email", "email_confirmed_at", "email_confirmed_for"])
     run_admins.refuse_sign_in_details(db, actor, target, kind)
+    _refuse_clearing_the_last_address(db, target, kind, payload)       # with its turn, before the account's row too
     try:
         last = cc.decide(db, requester_id=requester_id, target_id=target.id, now=now)
     except cc.NotAnAdministrator as refused:
@@ -16961,7 +16970,7 @@ async def update_user(
             (user_update.role is not None and not is_admin_role(user_update.role))
             or user_update.is_active is False or user_update.is_locked is True):
         if removes_last_admin(db, user):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=why_kept(db, user))
 
     # Track changes for audit log
     changes = {}
@@ -16998,16 +17007,10 @@ async def update_user(
         # Don't let an admin assign an address a live invitation already reserved for someone else.
         if new_email is not None and _email_has_pending_invite(db, new_email):
             raise HTTPException(status_code=400, detail="That email address is already in use.")
-        # Removing an admin's email under email-only login can strand every admin — the total lockout
-        # the policy-switch guard prevents, reachable here by clearing an email afterward. Refuse it.
-        if new_email is None and _clearing_email_locks_out_all_admins(db, user):
-            raise HTTPException(
-                status_code=400,
-                detail="This admin's email is the sign-in identifier for the deployment and can't be "
-                       "removed: it would lock every administrator out.")
         # Someone else's address is a credential change: the second one within 14 days waits for
         # another administrator (app/core/credential_changes.py). Resaving the same address is not a
-        # change, and neither counts nor is recorded.
+        # change, and neither counts nor is recorded. One that takes away the address of the last administrator who
+        # can sign in by one is refused there (_refuse_clearing_the_last_address).
         if changes_address:
             outcome = _credential_change(
                 db, current_user, user, "email",
@@ -17523,11 +17526,15 @@ def _open_credential_request(db, change_id):
     decided (gone, already decided, or its seven days ran out)."""
     from app.core import credential_changes as cc
     from app.core.models import CredentialChange
-    # The order of the locks: the account's turn at its sessions, its row, then the request. Which account it
-    # is does not change, so it is read first without a lock.
-    named = db.query(CredentialChange.target_user_id).filter(CredentialChange.id == change_id).first()
+    # The order of the locks: the account's turn at its sessions, the turn at the administrators' addresses, the
+    # account's row, then the request. Which account it is and what it asks for do not change, so they are read first
+    # without a lock.
+    named = db.query(CredentialChange.target_user_id, CredentialChange.kind).filter(
+        CredentialChange.id == change_id).first()
     if named is not None and named[0] is not None:
         _sessions_turn(db, named[0])
+        if named[1] == cc.EMAIL:        # it may take an administrator's away (_refuse_clearing_the_last_address)
+            one_at_a_time.take_until_the_end(db, one_at_a_time.ADMIN_ADDRESSES)
         cc._lock_account(db, named[0])
     change = (db.query(CredentialChange).filter(CredentialChange.id == change_id)
               .with_for_update().first())
@@ -17713,14 +17720,14 @@ def _may_disable_instead(db, actor, user) -> bool:
     role is not below the account's, and an administrator's account not the last that can act (read here without the
     locks the route takes; it asks again under them)."""
     from app.core import account_authority
-    from app.core.last_admin import is_last_able_admin
+    from app.core.last_admin import is_last_able_admin, is_last_by_address
     if not getattr(user, "is_active", False) or user.id == getattr(actor, "id", None):
         return False
     if not acts_as_interactive_admin(actor) or account_authority.refusal(actor, user) is not None:
         return False
     if holds_admin_role(user):
         admins = db.query(User).filter(User.role == RoleEnum.ADMIN).all()
-        return not is_last_able_admin(admins, user.id)
+        return not (is_last_able_admin(admins, user.id) or is_last_by_address(db, admins, user.id))
     return True
 
 
@@ -17837,7 +17844,7 @@ async def delete_user(
 
     # Never delete the last administrator who can act (see app/core/last_admin.py).
     if holds_admin_role(user) and removes_last_admin(db, user):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=LAST_ADMIN_DETAIL)
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=why_kept(db, user))
 
     # A user who still owns vaults can't be hard-deleted: Vault.owner_id is NOT NULL and the
     # vaults_owned relationship nullifies-the-FK-then-fails, so db.delete would raise IntegrityError

@@ -4,7 +4,10 @@ Only an administrator can make another administrator, unlock an account or react
 change that removes the last administrator who can still sign in -- demoting them, deactivating,
 locking or deleting them -- leaves nobody able to undo it, and recovery needs direct access to the
 database. Every route that can make such a change asks :func:`removes_last_admin` first and refuses
-with :data:`LAST_ADMIN_DETAIL` when it answers True.
+with what :func:`why_kept` says when it answers True.
+
+Where people sign in by email address only, an administrator without one cannot sign in either, so there the last
+one who has an address stays too.
 
 Administrators cannot do any of those things to themselves either (each route refuses a change to
 your own account with its own message), so on its own this guard mostly catches two administrators
@@ -16,6 +19,8 @@ from app.core.models import RoleEnum, User
 
 LAST_ADMIN_DETAIL = ("This would leave no active administrator. Make another account an "
                      "administrator first.")
+LAST_ADDRESS_DETAIL = ("People sign in by email address here, and this would leave no active administrator who has "
+                       "one. Give another administrator an email address, or change how people sign in, first.")
 
 
 def can_administer(user) -> bool:
@@ -41,8 +46,38 @@ def is_last_able_admin(admins, target_id) -> bool:
     return able == [target_id]
 
 
+def can_sign_in_by_address(db, admin) -> bool:
+    """Whether this administrator could sign in where people sign in by email address only. Judged by what the address
+    leads to, not by whether there is one: a sign-in goes through find_user_by_email, which finds nobody for an
+    address that two accounts hold in another case (an install from before that was refused)."""
+    from app.core.email_identity import find_user_by_email
+    if not (admin.email or "").strip():
+        return False
+    found = find_user_by_email(db, admin.email)
+    return found is not None and found.id == admin.id
+
+
+def is_last_by_address(db, admins, target_id) -> bool:
+    """True if people sign in by email address only and ``target_id`` is the only one in ``admins`` who can act and
+    can sign in so."""
+    from app.core import settings_store
+    from app.core.account_policy import effective_account_policy
+    if effective_account_policy(settings_store.global_settings(db))["login_identifier"] != "email":
+        return False
+    return [a.id for a in admins if can_administer(a) and can_sign_in_by_address(db, a)] == [target_id]
+
+
+def why_kept(db, target) -> str:
+    """What to say when :func:`removes_last_admin` answered True for ``target``, whose rows it still holds."""
+    admins = db.query(User).filter(User.role == RoleEnum.ADMIN).all()
+    if not is_last_able_admin(admins, target.id) and is_last_by_address(db, admins, target.id):
+        return LAST_ADDRESS_DETAIL
+    return LAST_ADMIN_DETAIL
+
+
 def removes_last_admin(db, target) -> bool:
-    """True if taking ``target`` out of the administrators would leave none who can act.
+    """True if taking ``target`` out of the administrators would leave none who can act, or, where people sign in by
+    email address only, none of them who can sign in.
 
     Every administrator row is locked first, in id order. Two such changes made at the same moment
     could otherwise both pass, each counting the other as the one who remains; with the lock the
@@ -65,4 +100,4 @@ def removes_last_admin(db, target) -> bool:
     one_at_a_time.take_until_the_end(db, one_at_a_time.ADMIN_ADDRESSES)
     admins = (db.query(User).filter(User.role == RoleEnum.ADMIN).order_by(User.id)
               .populate_existing().with_for_update(key_share=True).all())
-    return is_last_able_admin(admins, getattr(target, "id", None))
+    return is_last_able_admin(admins, target_id) or is_last_by_address(db, admins, target_id)

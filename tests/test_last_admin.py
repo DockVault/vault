@@ -31,7 +31,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from app.core import last_admin as L  # noqa: E402
-from app.core.models import RoleEnum, User  # noqa: E402
+from app.core.models import RoleEnum, SystemSetting, User  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -89,6 +89,7 @@ def Session():
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'admins.db'}")
         User.__table__.create(engine)
+        SystemSetting.__table__.create(engine)                   # whether people sign in by email address only
         yield sessionmaker(bind=engine, autocommit=False, autoflush=False)
         engine.dispose()
 
@@ -209,7 +210,7 @@ def test_put_refuses_self_changes_and_asks_before_writing():
 def test_each_other_route_asks_before_it_writes(path, marker, check, write):
     body = _route(path, marker)
     _before(body, check, write)
-    assert "LAST_ADMIN_DETAIL" in body[body.index(check):body.index(write)]
+    assert "why_kept(db, " in body[body.index(check):body.index(write)]
 
 
 def test_no_other_route_changes_a_role_activity_lock_or_deletes_a_user():
