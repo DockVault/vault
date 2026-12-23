@@ -7087,7 +7087,7 @@ async def revoke_invite(
     inv = db.query(AccountInvitation).filter(AccountInvitation.id == iid).first()
     if not inv:
         raise HTTPException(status_code=404, detail="Invitation not found.")
-    if inv.revoked_at is None:
+    if inv.revoked_at is None and one_at_a_time.as_it_stands(db, inv) is not None and inv.revoked_at is None:
         inv.revoked_at = datetime.utcnow()
         inv.full_name = inv.phone = None
         db.commit()
