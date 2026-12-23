@@ -31,6 +31,8 @@ SIGN = "Encrypted between the people in this call"
 WAY = "() => { const { call } = window.GroupCalls._state; return call && call.mesh ? call.mesh.way : null; }"
 # The media server's container, for the tests that take it away; they are skipped without its name.
 MEDIA = os.environ.get("VAULT_MEDIA_CONTAINER", "")
+# The vault's own, for the test that restarts it under a call.
+VAULT = os.environ.get("VAULT_API_CONTAINER", "")
 MIXED = ("chromium", "firefox", "chromium")
 
 
@@ -95,6 +97,9 @@ def test_everybody_is_heard_and_seen_and_nothing_can_be_read(crew):  # noqa: F81
                 opened = [f for stream in got[m]["in", "out"] for f in stream]
                 assert m == n or any(f[i:i + 12] in pieces for f in opened
                                      for i in range(clear, max(clear, len(f) - 11))), (media, n, m)
+    # A connection that stands is not taken for a lost one, which the page would give up after a while.
+    assert [page.evaluate("""() => { const { call } = window.GroupCalls._state;
+        return [!!call.lost, call.mesh.lost, call.mesh.whole]; }""") for page in call.pages] == [[False, False, None]] * 3
     # One connection up and one down for each page, however many people there are.
     assert [page.evaluate("() => window.__pcs.filter((pc) => pc.signalingState !== 'closed').length")
             for page in call.pages] == [2, 2, 2]
@@ -155,6 +160,67 @@ def _sound_goes_on(call, *who, within=15):
         assert time.monotonic() < end, (short, first, now, [call.pages[n].evaluate(WAY) for n in who])
 
 
+# Each time a microphone or a camera is turned on, however it came about, with what the page shows just then.
+TURNED_ON = """(() => {
+    window.__on = [];
+    const whole = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'enabled');
+    Object.defineProperty(MediaStreamTrack.prototype, 'enabled', { ...whole, set(value) {
+        whole.set.call(this, value);
+        const { call } = (window.GroupCalls || { _state: {} })._state;
+        if (value && call && call.local && call.local.getTracks().includes(this)) {
+            window.__on.push([this.kind, this.kind === 'audio' ? !call.muted : call.camOn]);
+        }
+    } });
+})();"""
+
+
+def _muted_there(page, value):
+    """What the media server was told of this page's microphone and picture."""
+    page.wait_for_function("""(value) => {
+        const all = window.GroupCalls._state.call.mesh.room.live.localParticipant.getTrackPublications();
+        return all.length === 2 && all.every((p) => p.isMuted === value);
+    }""", arg=value, timeout=5000)
+
+
+def test_nobody_but_the_person_turns_a_microphone_or_a_camera_on(crew):  # noqa: F811
+    """The media server's client writes ``enabled`` on the tracks it is given. Muted stays muted: as the page moves
+    to the server, as it comes back to it, and as another microphone takes the place of one that went."""
+    call = crew("chromium", "firefox", has={n: {"init": [TURNED_ON]} for n in range(2)})
+    call.calls(0, 1, video=True)
+    _through_the_server(call, 0, 1)
+    local = """() => { const { call } = window.GroupCalls._state;
+        return call.local.getTracks().map((t) => [t.kind, t.enabled]).sort(); }"""
+    for n in (0, 1):
+        page = call.pages[n]
+        stage = page.locator(".group-call-stage")
+        stage.get_by_role("button", name="Mute", exact=True).click()
+        stage.get_by_role("button", name="Turn the camera off", exact=True).click()
+        _muted_there(page, True)
+        page.evaluate("() => { window.__on = []; }")
+        # The same tracks once more to a new passage, as after a break of the network.
+        page.evaluate("""async () => { const { room } = window.GroupCalls._state.call.mesh;
+            room.sending.audio = null; room.sending.video = null;
+            const me = room.live.localParticipant;
+            for (const p of me.getTrackPublications()) await me.unpublishTrack(p.track, false);
+            await room.sends(); }""")
+        # Another microphone in place of the one there, muted as the call is.
+        page.evaluate("""async () => { const { call } = window.GroupCalls._state;
+            const [was] = call.local.getAudioTracks();
+            const fresh = (await navigator.mediaDevices.getUserMedia({ audio: true })).getAudioTracks()[0];
+            fresh.enabled = false;
+            call.local.removeTrack(was); call.local.addTrack(fresh); was.stop();
+            await call.mesh.room.sends(); }""")
+        page.wait_for_timeout(1500)
+        assert page.evaluate(local) == [["audio", False], ["video", False]]
+        assert page.evaluate("() => window.__on") == []
+        stage.get_by_role("button", name="Unmute", exact=True).click()
+        stage.get_by_role("button", name="Turn the camera on", exact=True).click()
+        _muted_there(page, False)
+        assert page.evaluate(local) == [["audio", True], ["video", True]]
+    _sound_goes_on(call, 0, 1)
+    assert call.own_errors() == [], call.errors
+
+
 def test_a_screen_takes_the_place_of_the_camera(crew):  # noqa: F811
     """What is shown is told by the seal of its frames: a screen is a line of its own, with keys of its own."""
     call = crew(*MIXED, has={0: {"init": [SCREEN]}})
@@ -209,8 +275,33 @@ def test_without_the_media_server_the_call_goes_on_between_the_browsers(crew, me
     for n in (0, 1, 2):
         expect(call.pages[n].locator("#group-call-sign")).to_have_text(SIGN)
         expect(call.pages[n].locator("#group-call-trouble")).to_be_hidden()
-    # The browser and LiveKit's client each say that the passage closed.
-    assert [m for m in call.own_errors() if not re.search("websocket|/media/rtc", m, re.I)] == [], call.errors
+    # The browser says of itself that the passage closed.
+    assert [m for m in call.own_errors() if not re.search("websocket connection|failed to load resource|/media/rtc", m, re.I)] == [], call.errors
+
+
+def test_a_restart_of_the_vault_is_not_heard(crew):  # noqa: F811
+    """The sound goes between the pages and the media server. The vault carries only the words about the call: they
+    wait until it is back, and the call is the same one then."""
+    if not VAULT:
+        pytest.skip("VAULT_API_CONTAINER does not name the vault's container")
+    call = crew(*MIXED)
+    call.calls(0, 1, 2)
+    _through_the_server(call, 0, 1, 2)
+    which = "() => window.GroupCalls._state.call && window.GroupCalls._state.call.id"
+    before = [page.evaluate(which) for page in call.pages]
+    subprocess.run(["docker", "restart", "-t", "5", VAULT], check=True, capture_output=True, timeout=60)
+    _sound_goes_on(call, 0, 1, 2, within=5)
+    for page in call.pages:                                     # the words' passage is open again
+        page.wait_for_function("""() => { const { mesh } = window.GroupCalls._state.call;
+            return mesh.room && mesh.room.state === 'on'
+                && mesh.room.live.state === 'connected' && !mesh.room.lost; }""", timeout=60000)
+    _sound_goes_on(call, 0, 1, 2, within=10)
+    assert [page.evaluate(which) for page in call.pages] == before
+    # And whoever joins now is let in, by the list the vault kept.
+    call.leaves(2)
+    call.joins(2)
+    call.everyone(0, 1, 2)
+    _sound_goes_on(call, 0, 1, 2)
 
 
 @pytest.fixture

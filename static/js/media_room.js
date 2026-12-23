@@ -19,6 +19,7 @@
  *       call,                           the call's id
  *       where: () => ({ url, token }),  the vault's passage to the media server, and what goes into its address
  *       outgoing: () => ({ audio, video, shows }),      what this page sends now, as for a direct connection
+ *       isOn: (track) => boolean,       whether the person has this one on: not muted, the camera not turned off
  *       limits: () => ({ maxBitrate, maxFramerate }),   of the picture it sends
  *       sending: (sender) => ...,       the picture's sender has another track
  *       keys: async (data) => ...,      one message about the keys to the vault (CallSecret's ``send``)
@@ -82,6 +83,8 @@ const MediaRoom = (() => {
                 tag.onload = () => {
                     if (!window.LivekitClient) { failed(); return; }
                     clearTimeout(late);
+                    // It writes the call's and the people's names there to the browser's console otherwise.
+                    window.LivekitClient.setLogLevel('silent');
                     resolve(window.LivekitClient);
                 };
                 document.head.append(tag);
@@ -264,7 +267,7 @@ const MediaRoom = (() => {
                 this.isOn();
                 this.sends();
             } catch (_) {
-                if (!this.over && this.live === live) this.lost(live);
+                if (!this.over && this.live === live) this.dropped(live);
             }
         }
 
@@ -295,7 +298,7 @@ const MediaRoom = (() => {
             live.on('signalReconnecting', mine(() => this.asksServer()));
             live.on('reconnecting', mine(() => this.isAgain()));
             live.on('reconnected', mine(() => this.isOn()));
-            live.on('disconnected', mine(() => this.lost(live)));
+            live.on('disconnected', mine(() => this.dropped(live)));
             return live;
         }
 
@@ -312,7 +315,7 @@ const MediaRoom = (() => {
         }
 
         /** Out of the room without having asked for it. */
-        lost(live) {
+        dropped(live) {
             if (this.live !== live || this.again) return;
             this.live = null;
             if (live) { live.removeAllListeners(); live.disconnect(false).catch(() => {}); }
@@ -386,18 +389,33 @@ const MediaRoom = (() => {
             return this.turns;
         }
 
+        /**
+         * LiveKit turns on what it is given (as it takes a track, and again as another takes its place), some time
+         * after it was asked: a microphone muted meanwhile would be open while the page shows it muted. So a track
+         * given to it is on when this page says so, whoever writes, and for as long as the track lives.
+         */
+        kept(track) {
+            const { get, set } = Object.getOwnPropertyDescriptor(MediaStreamTrack.prototype, 'enabled');
+            const { on } = this;
+            Object.defineProperty(track, 'enabled', {
+                configurable: true, enumerable: true,
+                get() { return get.call(track); }, set() { set.call(track, on.isOn(track)); },
+            });
+            track.enabled = on.isOn(track);
+        }
+
         wants(kind) {
             const { audio, video, shows } = this.on.outgoing();
             const track = kind === 'audio' ? audio : video;
             return track && track.readyState !== 'ended'
-                ? { track, source: kind === 'audio' ? 'microphone' : shows, muted: !track.enabled } : null;
+                ? { track, source: kind === 'audio' ? 'microphone' : shows, muted: !this.on.isOn(track) } : null;
         }
 
         stands(kind) {
             const want = this.wants(kind);
             const now = this.sending[kind];
             if (!want || !now) return !want && !now;
-            return now.track === want.track && now.source === want.source && now.muted === want.muted;
+            return now.track === want.track && now.source === want.source && now.pub.isMuted === want.muted;
         }
 
         async settle(kind) {
@@ -413,6 +431,7 @@ const MediaRoom = (() => {
             }
             if (this.over || this.live !== live || !want) return;
             this.sources.set(want.track, want.source);
+            this.kept(want.track);
             const had = this.sending[kind];
             if (!had) {
                 const pub = await me.publishTrack(want.track, {
@@ -420,17 +439,16 @@ const MediaRoom = (() => {
                     ...(kind === 'video' ? { videoEncoding: this.on.limits(), videoCodec: 'vp8', backupCodec: false }
                         : { dtx: false, red: false }),
                 });
-                this.sending[kind] = { ...want, muted: false, pub };
+                this.sending[kind] = { track: want.track, source: want.source, pub };
             } else if (had.track !== want.track) {
                 if (!this.through(had.pub.track.sender)) { this.on.stop('alarm'); return; }
                 await had.pub.track.replaceTrack(want.track, true);
                 had.track = want.track;
             }
             const sent = this.sending[kind];
-            if (sent.muted !== want.muted) {
-                await (want.muted ? sent.pub.mute() : sent.pub.unmute());
-                sent.muted = want.muted;
-            }
+            // As the page has it by now. LiveKit also mutes a microphone that went away, and never unmutes the next.
+            const muted = !this.on.isOn(want.track);
+            if (sent.pub.isMuted !== muted) await (muted ? sent.pub.mute() : sent.pub.unmute());
             if (kind === 'video') this.on.sending(sent.pub.track.sender);
         }
 

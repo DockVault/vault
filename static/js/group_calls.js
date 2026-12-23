@@ -617,6 +617,8 @@
                 audio: call.local.getAudioTracks()[0] || null, video: outgoingPicture(call),
                 shows: call.sharing && call.screen ? 'screen' : 'camera',
             }),
+            isOn: (track) => (track.kind === 'audio' ? !call.muted
+                : call.camOn || !call.local.getVideoTracks().includes(track)),
             sending(peer) {
                 const t = own(peer) && pictureLine(peer);
                 if (t && t.sender.track) limitPicture(call, t.sender, peer);
@@ -2216,6 +2218,7 @@
         }
         call.muted = !call.muted;
         call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
+        if (call.mesh) call.mesh.turned();
         sendState(call);
         render(call);
         dock(call);
@@ -2324,6 +2327,7 @@
         if (!cam) return;
         call.camOn = !call.camOn;
         cam.enabled = call.camOn;
+        if (call.mesh) call.mesh.turned();
         sendState(call);
         render(call);
     }

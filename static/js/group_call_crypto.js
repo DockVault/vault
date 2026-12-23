@@ -86,6 +86,7 @@
      *    lines(peer)        the empty lines of a connection this side offers
      *    open(peer, sdp)    the lines of one it answers, open the ways this page uses
      *    outgoing()         { audio, video, shows }: the tracks to send, and what the picture shows
+     *    isOn(track)        whether the person has this one on (not muted, the camera not turned off)
      *    sending(peer)      the picture line has another track
      *    offered(peer), answered(peer)     the page watches whether it comes up
      *    again(peer)        new network addresses, now
@@ -228,6 +229,7 @@
             if (this.room) { await this.room.listed(change); return; }
             const room = this.room = new MediaRoom.Room({
                 ...this.page.room(), seal: this.seal, call: this.tab.call, outgoing: () => this.page.outgoing(),
+                isOn: (track) => this.page.isOn(track),
                 read: () => this.list.readNow(), heard: (n) => this.list.heard(n), changed: () => this.page.changed(),
                 flows: () => this.arrived(room), stop: (why) => this.stop(why),
             });
@@ -677,6 +679,12 @@
         /** What this page sends has changed. */
         sends() {
             this.ones.forEach((one) => { if (one.peer) this.puts(one.peer); });
+            if (this.room) this.room.sends();
+        }
+
+        /** The person turned the microphone or the camera on or off. The tracks stay what they are: only the media
+         *  server is told, which passes nothing on of what is muted. */
+        turned() {
             if (this.room) this.room.sends();
         }
 
