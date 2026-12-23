@@ -7458,6 +7458,14 @@ def ended_by_the_system(tool, shows=None):
     return said + "Try again when less is going on, or give the container more memory."
 
 
+# The vault's answer to a command it has too little memory free for, and nothing was done (app/core/host_process.py);
+# and its exit status, which is this tool's as well.
+NOT_ENOUGH_MEMORY = "not_enough_memory"
+NOT_ENOUGH_MEMORY_EXIT = 3
+ANYWAY_HELP = ("run it also where the vault's container may not have the memory for it (the system may then end it "
+               "before it answers, or the vault itself may restart); otherwise you are asked")
+
+
 def shows_what_an_account_tool_did(service, tool_args):
     """The command that says how things stand after ``tool_args`` of the account tool."""
     action = tool_args[0] if tool_args else ""
@@ -7738,6 +7746,9 @@ class DockVault:
     # Set by _recreate_stack when it started every container with INTERNAL_TLS on; _wait_secure_healthy acts on it.
     _tls_restarted = False
     _refusal_words = None
+    # What the command line said (main): run a command where the memory may not be enough for it, and never ask.
+    _anyway = False
+    _never_ask = False
 
     def __init__(self, pal, root=APP_ROOT):
         self.pal = pal
@@ -13567,7 +13578,30 @@ class DockVault:
             return None
         return None
 
+    def _with_the_memory_for_it(self, run):
+        """The answer of ``run(*more)``, which runs a program beside the vault with the arguments ``more`` added. When
+        the vault has too little memory free for it, nothing was done: the person decides whether it runs all the same.
+        Asked only after that answer, so an image that does not know --anyway is never given it. What was decided holds
+        for the rest of this command, which may be several programs."""
+        answer = run()
+        if not isinstance(answer, dict) or answer.get("reason") != NOT_ENOUGH_MEMORY:
+            return answer
+        if not self._anyway:
+            print(self.pal.paint("  " + (server_text(answer.get("error")) or "Not enough memory. Nothing was done."),
+                                 "yellow"))
+            if self._never_ask or not confirm("Run it all the same?", self.pal, False):
+                raise SystemExit(NOT_ENOUGH_MEMORY_EXIT)
+            self._anyway = True
+        return run("--anyway")
+
     def _run_account_tool(self, *tool_args, quiet=False):
+        """The account tool's answer (_ask_the_account_tool), asked about the memory first where it is short. The
+        administration on demand has an --anyway of its own (_admin_start)."""
+        if quiet or tool_args[:1] == ("admin-surface",):
+            return self._ask_the_account_tool(*tool_args, quiet=quiet)
+        return self._with_the_memory_for_it(lambda *more: self._ask_the_account_tool(*tool_args, *more))
+
+    def _ask_the_account_tool(self, *tool_args, quiet=False):
         """Run `python -m app.core.host_operator ...` inside the running web container and return its
         JSON answer. The one-container layout names the service `vault`, the split one `vault-api`.
         ``quiet``: None instead of failing when Docker, the container or an answer is missing (a line a
@@ -13719,18 +13753,21 @@ class DockVault:
         ok, why = docker_available()
         if not ok:
             self._fail("Docker is not available: %s" % why)
-        answer = None
-        for service in ("vault", "vault-api"):
-            try:
-                r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.audit_integrity", *tool_args,
-                                 timeout=3600)
-            except (OSError, subprocess.SubprocessError) as exc:
-                self._fail("could not run the audit check: %s" % type(exc).__name__)
-            answer = parse_operator_answer(getattr(r, "stdout", ""))
-            if answer is not None:
-                break
-            if getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
-                self._fail(ended_by_the_system("The audit check"))
+
+        def check(*more):
+            for service in ("vault", "vault-api"):
+                try:
+                    r = self._run_dc("exec", "-T", service, "python", "-m", "app.core.audit_integrity", *tool_args,
+                                     *more, timeout=3600)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    self._fail("could not run the audit check: %s" % type(exc).__name__)
+                answer = parse_operator_answer(getattr(r, "stdout", ""))
+                if answer is not None:
+                    return answer
+                if getattr(r, "returncode", 0) == ENDED_BY_THE_SYSTEM:
+                    self._fail(ended_by_the_system("The audit check"))
+            return None
+        answer = self._with_the_memory_for_it(check)
         if answer is None:
             self._fail("the audit check did not answer. Is the deployment running? (python dockvault.py status)")
         if not answer.get("ok"):
@@ -13756,6 +13793,11 @@ class DockVault:
             raise SystemExit(code)
 
     def _audit_tool(self, *tool_args, input_text=None):
+        """The audit tool's answer (_ask_the_audit_tool), asked about the memory first where it is short."""
+        return self._with_the_memory_for_it(
+            lambda *more: self._ask_the_audit_tool(*tool_args, *more, input_text=input_text))
+
+    def _ask_the_audit_tool(self, *tool_args, input_text=None):
         """Run `python -m app.core.audit_integrity ...` in the running web container; its JSON answer. With
         ``input_text`` the command reads it on standard input (an old key: never on a command line, where `ps`
         or `docker inspect` would show it). `exec` asks Compose no volume question, so this one call may feed
@@ -14424,6 +14466,10 @@ class DockVault:
             pal.paint("  " + advice, "yellow")]))
 
     def _run_case_tool(self, *tool_args):
+        """The compliance tool's answer (_ask_the_case_tool), asked about the memory first where it is short."""
+        return self._with_the_memory_for_it(lambda *more: self._ask_the_case_tool(*tool_args, *more))
+
+    def _ask_the_case_tool(self, *tool_args):
         """Run `python -m app.core.host_compliance ...` inside the running web container and return its JSON
         answer (the one-container layout names the service `vault`, the split one `vault-api`)."""
         ok, why = docker_available()
@@ -14562,6 +14608,10 @@ class DockVault:
             print(pal.paint("    %s" % server_text(result.get("error")), "red"))
 
     def _run_tripwire_tool(self, *tool_args):
+        """The detection tool's answer (_ask_the_tripwire_tool), asked about the memory first where it is short."""
+        return self._with_the_memory_for_it(lambda *more: self._ask_the_tripwire_tool(*tool_args, *more))
+
+    def _ask_the_tripwire_tool(self, *tool_args):
         """Run `python -m app.core.host_tripwire ...` inside the running web container and return its JSON answer
         (the one-container layout names the service `vault`, the split one `vault-api`)."""
         ok, why = docker_available()
@@ -14616,8 +14666,9 @@ class DockVault:
             action = "%s-%s" % (action, what)
         if minutes is not None and action != "start":
             self._admin_refused("--minutes goes with admin start only. Nothing was done.")
-        if anyway and action != "start":
-            self._admin_refused("--anyway goes with admin start only. Nothing was done.")
+        if anyway and action in ("stop", "status"):
+            self._admin_refused("--anyway does not go with admin %s, which needs little memory. Nothing was done."
+                                % action)
         if typed is not None and action != "access-clear":
             self._admin_refused("--confirm goes with admin access clear only. Nothing was done.")
         if username is not None and action != "account-remove":
@@ -14680,7 +14731,7 @@ class DockVault:
         answer = self._run_account_tool(*tool_args)
         if not answer.get("ok"):
             self._admin_refused(server_text(answer.get("error")) or "The vault refused it and said no more.",
-                                3 if answer.get("reason") == "not_enough_memory" else 2)
+                                NOT_ENOUGH_MEMORY_EXIT if answer.get("reason") == NOT_ENOUGH_MEMORY else 2)
         return answer
 
     def _admin_start(self, minutes, interactive, anyway=False):
@@ -15482,6 +15533,7 @@ def build_parser():
     ac.add_argument("--request-id", dest="request_id", help="approve: the waiting request (see --action list)")
     ac.add_argument("--temporary-password", dest="temporary_password", action="store_true",
                     help="reset-password: set a temporary password instead of creating a reset link")
+    ac.add_argument("--anyway", dest="anyway", action="store_true", help=ANYWAY_HELP)
     ac.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
 
     ad = parsers["admin"]
@@ -15498,7 +15550,7 @@ def build_parser():
                     help="start: for how long, 1 to ADMIN_ON_DEMAND_MAX_MINUTES as .env says (asked, 30 by default)")
     ad.add_argument("--anyway", dest="anyway", action="store_true",
                     help="start: start it also where the vault's memory may not be enough for it (the system may then "
-                         "end the administration, or the vault itself may restart)")
+                         "end the administration, or the vault itself may restart); account and access: " + ANYWAY_HELP)
     ad.add_argument("--confirm", dest="confirm",
                     help="access clear: the word %s typed again; nothing is cleared unless it matches"
                          % CLEAR_ADMIN_ACCESS)
@@ -15523,6 +15575,7 @@ def build_parser():
                     help="the account's username typed again; nothing changes unless it matches")
     cs.add_argument("--reason", dest="reason", help="reject: why (the auditor sees it); revoke-auditor: optional")
     cs.add_argument("--target", dest="target", help="downgrade-blockers: the version to go back to (X.Y.Z)")
+    cs.add_argument("--anyway", dest="anyway", action="store_true", help=ANYWAY_HELP)
     cs.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
 
     au = parsers["audit"]
@@ -15585,6 +15638,8 @@ def build_parser():
                     help="verify: check as an auditor without the key would (no key, no head record); with --anchor, "
                          "a later change to an hour the anchor covered shows as not authenticated")
 
+    au.add_argument("--anyway", dest="anyway", action="store_true", help=ANYWAY_HELP)
+
     lk = parsers["lock"]
     lk.add_argument("--passphrase-file", dest="passphrase_file", help="read the passphrase from this file (first line)")
     lk.add_argument("--passphrase-stdin", dest="passphrase_stdin", action="store_true", help="read the passphrase from stdin")
@@ -15640,6 +15695,7 @@ def build_parser():
     tw.add_argument("tripwire_action", nargs="?", choices=("test",),
                     help="test: fire each detector once with a test-only decoy and report what became of each output")
     tw.add_argument("--detector", dest="detector", help="test: the one detector to test, by its id (each by default)")
+    tw.add_argument("--anyway", dest="anyway", action="store_true", help=ANYWAY_HELP)
     tw.add_argument("--non-interactive", dest="non_interactive", action="store_true", help="use flags, never prompt")
     tl = parsers["tls"]
     tl.add_argument("tls_action", nargs="?", choices=("status", "on", "off", "renew"), default="status",
@@ -15682,6 +15738,8 @@ def main(argv=None):
         handler = app.handler(args.command)
         if handler is None:  # unreachable via argparse, but fail loud if the menu/parser drift
             parser.error("unknown command: %s" % args.command)
+        app._anyway = bool(getattr(args, "anyway", False))
+        app._never_ask = bool(getattr(args, "non_interactive", False))
         try:
             handler(args)
         except EnvNotReadable as exc:

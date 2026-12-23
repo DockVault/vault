@@ -316,7 +316,7 @@ def _container(monkeypatch, enter, report=None):
             return report(proposed)
         return {"settings": [], "pending": []}
 
-    monkeypatch.setattr(cli, "_server", lambda: (None, ai.ChainState()))
+    monkeypatch.setattr(cli, "_server", lambda _args: (None, ai.ChainState()))
     monkeypatch.setattr(ai, "ChainWriter", _Writer)
     monkeypatch.setattr(reg, "refresh", lambda *a, **k: None)
     monkeypatch.setattr(database, "SessionLocal", _session)

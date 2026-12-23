@@ -43,6 +43,8 @@ def build_parser():
     p = _Parser(prog="python -m app.core.host_tripwire")
     p.add_argument("action", choices=ACTIONS)
     p.add_argument("--detector", help="test: the one detector to test, by its id (every detector by default)")
+    from app.core import host_process
+    p.add_argument("--anyway", action="store_true", help=host_process.ANYWAY_HELP)
     return p
 
 
@@ -102,7 +104,11 @@ def run(argv=None) -> int:
             except SystemExit as done:              # --help, said on standard error
                 code = done.code if isinstance(done.code, int) else 2
                 answer = {"ok": True} if code == 0 else {"ok": False, "error": "The arguments do not read."}
-            if args is not None:
+            from app.core import host_process
+            refusal = host_process.no_room(args.anyway) if args is not None else None
+            if refusal is not None:
+                answer, code = refusal, host_process.NOT_ENOUGH_MEMORY_EXIT
+            elif args is not None:
                 # Sets up the configuration, the database and the cache, as the server does.
                 import app.api.api_server as api  # noqa: F401
                 started_before = set(threading.enumerate())

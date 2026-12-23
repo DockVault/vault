@@ -244,7 +244,7 @@ Safety:
     server's password comes no other way, is stored encrypted, and is never shown again.
 
 Answers are one JSON object on standard output; the exit status is 0 when it succeeded, 2 when it was
-refused (3 when there is too little memory to start the administration; the answer's ``error`` says why; ``busy`` is
+refused (3 when there is too little memory for it, below; the answer's ``error`` says why; ``busy`` is
 true when another change held what it needed for longer than it waits, which the web app answers busy too, and the
 operator tries again in a moment;
 ``starting`` is true when an action that changes something was asked before the vault's start was done for
@@ -253,6 +253,11 @@ this version, and nothing was changed: the operator runs it again once the vault
 answer is written before the tool waits for the emails a change sends, and that wait ends a second before the alarm
 the caller set (signal.alarm), so the alarm never takes the answer with it; nothing is written on standard output
 after the answer.
+
+Every action but ``status``, ``admin-surface`` and ``crypto-inventory`` loads the web app, about 160 MiB beside the
+vault. It looks first whether the container has them free, for up to five seconds (once under an alarm), and does
+nothing when it has not: exit status 3, ``reason`` ``not_enough_memory``, ``needs_mib`` and ``free_mib``. ``--anyway`` runs it
+all the same (app/core/host_process.py).
 """
 import argparse
 import json
@@ -434,7 +439,8 @@ def build_parser():
                         "show, clear or test; password-reset: on, off or status; settings: show or set")
     p.add_argument("--minutes", type=int, help="admin-surface start: for how long, in minutes")
     p.add_argument("--anyway", action="store_true",
-                   help="admin-surface start: start it also where the vault's memory may not be enough for it")
+                   help="admin-surface start, and every command that loads the web app: also where the vault's memory "
+                        "may not be enough for it")
     p.add_argument("--username", help="the account to act on")
     p.add_argument("--confirm-username", dest="confirm_username",
                    help="the same username again; nothing changes unless it matches")
@@ -964,8 +970,10 @@ def _parse(argv):
         return None, ({"ok": False, "error": WITHOUT_ITS_WORD[args.action]}, 2)
     if args.minutes is not None and (args.action, args.what) != ("admin-surface", "start"):
         return None, ({"ok": False, "error": "--minutes goes with admin-surface start only. Nothing was done."}, 2)
-    if args.anyway and (args.action, args.what) != ("admin-surface", "start"):
-        return None, ({"ok": False, "error": "--anyway goes with admin-surface start only. Nothing was done."}, 2)
+    if args.anyway and args.action in BEFORE_THE_APP and (args.action, args.what) != ("admin-surface", "start"):
+        said = " ".join(filter(None, (args.action, args.what)))
+        return None, ({"ok": False, "error": f"--anyway does not go with {said}, which needs little memory. "
+                                             "Nothing was done."}, 2)
     for option, name, actions in SOME_ACTIONS_OPTIONS:
         given = getattr(args, name)
         if given is not None and given is not False and args.action not in actions:
@@ -997,6 +1005,10 @@ def run(argv=None) -> int:
         return _say(*refused)
     if args.action in BEFORE_THE_APP:
         return _say(*before_the_app(args))
+    from app.core import host_process
+    refusal = host_process.no_room(args.anyway)
+    if refusal is not None:
+        return _say(refusal, host_process.NOT_ENOUGH_MEMORY_EXIT)
     answer = {"ok": False, "error": "The account tool stopped before it could answer."}
     code = 1
     # Standard output as the caller gave it: the answer goes there, once, and nothing after it.

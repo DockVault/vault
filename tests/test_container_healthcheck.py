@@ -74,11 +74,16 @@ def test_it_asks_where_the_container_serves(monkeypatch, https, port, url):
     assert (seen["context"] is not None) == (https == "true")
 
 
-def test_it_imports_only_the_standard_library():
-    tree = ast.parse((ROOT / "app" / "core" / "healthcheck.py").read_text(encoding="utf-8"))
-    names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-    names |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-    assert names == {"json", "os", "ssl", "sys", "urllib.request"}, names
+def test_it_imports_only_the_standard_library_and_the_one_step_that_makes_it_end_first():
+    def imported(module, nodes):
+        tree = ast.parse((ROOT / "app" / "core" / f"{module}.py").read_text(encoding="utf-8"))
+        names = {a.name for n in nodes(tree) if isinstance(n, ast.Import) for a in n.names}
+        return names | {f"{n.module}.{a.name}" for n in nodes(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    names = imported("healthcheck", ast.walk)
+    assert names == {"json", "os", "ssl", "sys", "urllib.request", "app.core.host_process"}, names
+    # Loaded by it every half minute, so that one brings nothing else of the vault with it as it loads.
+    names = imported("host_process", lambda tree: tree.body)
+    assert names == {"__future__.annotations", "time", "typing.Optional"}, names
 
 
 WEB_SERVICES = {

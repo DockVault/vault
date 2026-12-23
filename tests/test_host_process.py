@@ -1,5 +1,5 @@
 """A program run beside the vault, in its container, ends before the vault does when memory runs out, and dockvault.py
-says in words what happened (app/core/host_process.py)."""
+says in words what happened. A command that finds too little memory free does nothing (app/core/host_process.py)."""
 import json
 import re
 import subprocess
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import dockvault as dv
-from app.core import host_process
+from app.core import host_process, memory_limit
 
 pytestmark = pytest.mark.unit
 
@@ -86,6 +86,157 @@ def test_the_vaults_own_servers_never_offer_themselves():
         assert "host_process" not in (ROOT / server).read_text(encoding="utf-8"), server
 
 
+# ---- the look at free memory --------------------------------------------------------------------------------------
+
+MIB = 1 << 20
+
+
+class _Clock:
+    def __init__(self):
+        self.now, self.slept = 100.0, []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def _cgroup(tmp_path, limit=512 * MIB, used=300 * MIB, **stat):
+    """The files of a container's memory, as the kernel shows them (cgroup version 2)."""
+    at = tmp_path / "sys/fs/cgroup"
+    at.mkdir(parents=True, exist_ok=True)
+    (at / "memory.max").write_text(f"{limit}\n")
+    (at / "memory.current").write_text(f"{used}\n")
+    (at / "memory.stat").write_text("".join(f"{k} {v}\n" for k, v in stat.items()))
+    return str(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def no_alarm(monkeypatch):
+    """The test run's own time limit is an alarm."""
+    from app.core import host_operator
+    monkeypatch.setattr(host_operator, "_alarm_left", lambda: None)
+
+
+def _look(root, clock=None, **kw):
+    clock = clock or _Clock()
+    return host_process.no_room(root=root, clock=clock, sleep=clock.sleep, **kw)
+
+
+def test_with_the_memory_for_it_the_command_runs_at_once(tmp_path):
+    clock = _Clock()
+    assert _look(_cgroup(tmp_path, used=512 * MIB - 165 * MIB), clock) is None
+    assert clock.slept == []
+
+
+def test_without_it_nothing_is_done_and_the_answer_says_what_helps(tmp_path):
+    clock = _Clock()
+    refusal = _look(_cgroup(tmp_path, used=512 * MIB - 100 * MIB), clock)
+    assert (refusal["ok"], refusal["reason"], refusal["needs_mib"], refusal["free_mib"]) == (
+        False, "not_enough_memory", 165, 100)
+    for said in ("Nothing was done", "when less is going on", "after a restart of the vault", "--anyway"):
+        assert said in refusal["error"]
+    assert 4.5 <= clock.now - 100.0 <= 5.5
+
+
+def test_memory_the_system_takes_back_at_once_is_free(tmp_path):
+    """A vault that has served files all day: its container is full, of files the system read and may drop."""
+    assert _look(_cgroup(tmp_path, used=500 * MIB, file=200 * MIB, slab_reclaimable=10 * MIB)) is None
+    # Files that live in memory are not such files: nothing can be taken back of them.
+    assert _look(_cgroup(tmp_path, used=500 * MIB, file=200 * MIB, shmem=190 * MIB)) is not None
+
+
+def test_what_the_command_uses_already_is_part_of_what_it_needs(tmp_path):
+    root = _cgroup(tmp_path, used=512 * MIB - 150 * MIB)
+    assert _look(root)["free_mib"] == 150
+    status = tmp_path / memory_limit.OWN_STATUS
+    status.parent.mkdir(parents=True)
+    status.write_text(f"Name:\tpython\nRssAnon:\t{20 * 1024} kB\n")
+    assert _look(root) is None
+
+
+def test_room_that_comes_while_it_looks_is_enough(tmp_path):
+    clock = _Clock()
+    root = _cgroup(tmp_path, used=450 * MIB)
+
+    def sleep(seconds):
+        clock.sleep(seconds)
+        if len(clock.slept) == 3:
+            _cgroup(tmp_path, used=300 * MIB)
+    assert host_process.no_room(root=root, clock=clock, sleep=sleep) is None
+    assert len(clock.slept) == 3
+
+
+def test_it_is_told_to_run_all_the_same(tmp_path):
+    assert _look(_cgroup(tmp_path, used=510 * MIB), anyway=True) is None
+
+
+@pytest.mark.parametrize("files", ["none", "no limit", "no use"])
+def test_what_cannot_be_read_stops_nothing(tmp_path, files):
+    root = _cgroup(tmp_path, used=510 * MIB)
+    at = tmp_path / "sys/fs/cgroup"
+    if files == "none":
+        for f in at.iterdir():
+            f.unlink()
+    elif files == "no limit":
+        (at / "memory.max").write_text("max\n")
+        host = tmp_path / memory_limit.MEMINFO            # a host with little left: no reason to refuse either
+        host.parent.mkdir(parents=True)
+        host.write_text(f"MemTotal: {1024 * 1024} kB\nMemAvailable: {50 * 1024} kB\n")
+    else:
+        (at / "memory.current").unlink()
+    assert _look(root) is None
+
+
+def test_under_an_alarm_it_looks_once(tmp_path, monkeypatch):
+    from app.core import host_operator
+    monkeypatch.setattr(host_operator, "_alarm_left", lambda: 30.0)
+    clock = _Clock()
+    assert _look(_cgroup(tmp_path, used=510 * MIB), clock) is not None
+    assert clock.slept == []
+
+
+_REFUSES = """
+import sys
+from app.core import host_process
+host_process.LOOKS_SECONDS = 0
+real = host_process.no_room
+host_process.no_room = lambda anyway=False: real(anyway, root={root!r})
+import runpy
+sys.argv = ["program"] + {argv!r}
+try:
+    runpy.run_module("app.core." + {name!r}, run_name="__main__", alter_sys=True)
+finally:
+    print("loaded", "app.api.api_server" in sys.modules, file=sys.stderr)
+"""
+
+
+@pytest.mark.parametrize("name, argv", [
+    ("host_operator", ["restore-sftp", "--username", "ada", "--confirm-username", "ada"]),
+    ("host_operator", ["admin-access"]),
+    ("host_compliance", ["list"]),
+    ("host_tripwire", ["test"]),
+    ("audit_integrity", ["compact"]),
+    ("audit_integrity", ["verify", "--json"]),
+])
+def test_each_command_answers_so_before_it_loads_the_web_app(tmp_path, name, argv):
+    code = _REFUSES.format(root=_cgroup(tmp_path, used=500 * MIB), name=name, argv=argv)
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 3, done.stderr
+    answer = json.loads(done.stdout.strip().splitlines()[-1])
+    assert answer["reason"] == "not_enough_memory" and "Nothing was done" in answer["error"]
+    assert "loaded False" in done.stderr
+
+
+def test_the_audit_check_as_text_says_it_to_a_person(tmp_path):
+    code = _REFUSES.format(root=_cgroup(tmp_path, used=500 * MIB), name="audit_integrity", argv=["verify"])
+    done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 3 and done.stdout == ""
+    assert "Not enough memory" in done.stderr and "{" not in done.stderr
+
+
 # ---- what dockvault.py says --------------------------------------------------------------------------------------
 
 class _Proc:
@@ -97,6 +248,98 @@ class _Proc:
 def app(monkeypatch):
     monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
     return dv.DockVault(dv.Palette(False))
+
+
+SHORT = {"ok": False, "reason": "not_enough_memory", "needs_mib": 165, "free_mib": 90,
+         "error": "Not enough memory: 90 MiB. Nothing was done."}
+
+
+def _short_of_memory(app, monkeypatch, **confirmed):
+    """A vault that refuses for want of memory and does it with --anyway; what it was asked, and what the person was."""
+    asked, questions = [], []
+
+    def run(*args, **_):
+        asked.append(args)
+        return _Proc(0, json.dumps({"ok": True})) if "--anyway" in args else _Proc(3, json.dumps(SHORT))
+
+    def confirm(prompt, pal, default=True):
+        questions.append((prompt, default))
+        return confirmed["yes"]
+    monkeypatch.setattr(app, "_run_dc", run)
+    monkeypatch.setattr(dv, "confirm", confirm)
+    return asked, questions
+
+
+TOOLS = [lambda a: a._run_account_tool("restore-sftp", "--username", "ada", "--confirm-username", "ada"),
+         lambda a: a._run_case_tool("approve"), lambda a: a._run_tripwire_tool("test"),
+         lambda a: a._audit_tool("compact")]
+
+
+@pytest.mark.parametrize("run", TOOLS)
+def test_where_memory_is_short_the_person_decides(app, monkeypatch, capsys, run):
+    asked, questions = _short_of_memory(app, monkeypatch, yes=True)
+    assert run(app) == {"ok": True}
+    assert questions == [("Run it all the same?", False)]
+    assert "Nothing was done." in capsys.readouterr().out
+    assert asked[1] == asked[0] + ("--anyway",)
+
+
+@pytest.mark.parametrize("run", TOOLS)
+def test_a_person_who_says_no_changes_nothing(app, monkeypatch, run):
+    asked, _questions = _short_of_memory(app, monkeypatch, yes=False)
+    with pytest.raises(SystemExit) as end:
+        run(app)
+    assert end.value.code == 3 and len(asked) == 1
+
+
+def test_what_was_decided_holds_for_the_rest_of_the_command(app, monkeypatch):
+    _asked, questions = _short_of_memory(app, monkeypatch, yes=True)
+    app._run_account_tool("list")
+    app._run_account_tool("list")
+    assert len(questions) == 1
+
+
+@pytest.mark.parametrize("command, code, questions, runs", [
+    (["accounts", "--action", "list", "--non-interactive"], 3, 0, 1),
+    (["accounts", "--action", "list", "--non-interactive", "--anyway"], None, 0, 2),
+    (["accounts", "--action", "list", "--anyway"], None, 0, 2),
+])
+def test_a_script_is_never_asked(monkeypatch, command, code, questions, runs):
+    """main() hands the command line's two words on."""
+    made = []
+    real = dv.DockVault
+
+    def make(pal):
+        made.append(real(pal))
+        made.append(_short_of_memory(made[0], monkeypatch, yes=True))
+        return made[0]
+    monkeypatch.setattr(dv, "docker_available", lambda: (True, ""))
+    monkeypatch.setattr(dv, "DockVault", make)
+    try:
+        ended = dv.main(command) or None
+    except SystemExit as end:
+        ended = end.code
+    asked, said = made[1]
+    assert ended == code and len(said) == questions and len(asked) == runs
+
+
+def test_the_audit_check_asks_too(app, monkeypatch):
+    asked, questions = _short_of_memory(app, monkeypatch, yes=True)
+    app.audit(dv.build_parser().parse_args(["audit", "verify"]))
+    assert len(questions) == 1 and "--anyway" in asked[-1] and len(asked) == 2
+
+
+def test_a_line_of_status_neither_asks_nor_insists(app, monkeypatch):
+    asked, questions = _short_of_memory(app, monkeypatch, yes=True)
+    assert app._run_account_tool("status", quiet=True) == SHORT
+    assert questions == [] and len(asked) == 1
+
+
+def test_an_update_that_could_not_ask_for_want_of_memory_knows_that_it_did_not(app, monkeypatch):
+    """What stands in the way of an older version is then unknown, not nothing."""
+    asked, _questions = _short_of_memory(app, monkeypatch, yes=True)
+    monkeypatch.setattr(app, "_run_dc", lambda *a, **k: asked.append(a) or _Proc(3, json.dumps(SHORT)))
+    assert app._downgrade_blockers("0.40.0") == (None, [])
 
 
 def _ended(app, monkeypatch, answer=""):

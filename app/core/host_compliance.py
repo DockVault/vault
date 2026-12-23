@@ -25,7 +25,8 @@ characters of its id as ``list`` and ``show`` print it: a case has no number unt
 happens unless the two match. Answers are one JSON object on standard output; the exit status is 0 when it
 succeeded, 2 when it was refused (the answer's ``error`` says why; ``starting`` is true when a change was asked
 before the vault's start was done for this version, as the account tool answers it, app/core/host_operator.py),
-and 1 when something unexpected stopped it (the answer says it stopped; what happened is on standard error).
+3 when the container has too little memory free for it and nothing was done (app/core/host_process.py), and 1 when
+something unexpected stopped it (the answer says it stopped; what happened is on standard error).
 
 The case steps (approving and turning down a case, confirming a hold) are run by the code that runs them for an
 administrator: the module that owns each registers it in CASE_STEPS with register_case_step, and an action whose
@@ -80,6 +81,8 @@ def build_parser():
                    help="the account's username typed again; nothing changes unless it matches")
     p.add_argument("--reason", help="reject: why (shown to the auditor); revoke-auditor: why, optional")
     p.add_argument("--target", help="downgrade-blockers: the version to go back to (X.Y.Z)")
+    from app.core import host_process
+    p.add_argument("--anyway", action="store_true", help=host_process.ANYWAY_HELP)
     return p
 
 
@@ -199,6 +202,11 @@ def run(argv=None) -> int:
     import contextlib
     import threading
     args = build_parser().parse_args(argv)
+    from app.core import host_process
+    refusal = host_process.no_room(args.anyway)
+    if refusal is not None:
+        sys.stdout.write(json.dumps(refusal) + "\n")
+        return host_process.NOT_ENOUGH_MEMORY_EXIT
     answer = {"ok": False, "error": "The compliance tool stopped before it could answer."}
     code = 1
     with contextlib.redirect_stdout(sys.stderr):

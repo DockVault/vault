@@ -366,7 +366,7 @@ def test_minutes_outside_the_limit_are_refused_before_the_vault_is_asked(tmp_pat
 
 @pytest.mark.parametrize("argv, said", [
     (("stop", "--minutes", "5"), "--minutes goes with admin start only"),
-    (("stop", "--anyway"), "--anyway goes with admin start only"),
+    (("stop", "--anyway"), "--anyway does not go with admin stop"),
     (("status", "clear"), "clear goes with admin access only"),
     (("account", "clear"), "clear goes with admin access only"),
     (("start", "--confirm", "clear-admin-access"), "--confirm goes with admin access clear only"),

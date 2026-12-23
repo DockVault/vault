@@ -16,7 +16,9 @@
 
 Every command but verify and head answers with one JSON line on standard output (dockvault.py reads it):
 ``{"ok": true, ...}`` or ``{"ok": false, "error": ...}``; what the app prints while it starts goes to standard
-error. Exit codes: verify 0 clean, 1 failures or warnings, 2 cannot run; the others 0 done (or read), 2 refused.
+error. Exit codes: verify 0 clean, 1 failures or warnings, 2 cannot run; the others 0 done (or read), 2 refused; each
+3 when the container has too little memory free for it and nothing was done, which ``--anyway`` passes over
+(app/core/host_process.py).
 """
 from __future__ import annotations
 
@@ -26,15 +28,24 @@ import json
 import sys
 from typing import Callable, Optional
 
+from app.core.host_process import ANYWAY_HELP, NOT_ENOUGH_MEMORY_EXIT, no_room
+
 
 def _ai():
     from app.core import audit_integrity
     return audit_integrity
 
 
-def _server():
+class _NoRoom(Exception):
+    """There is too little memory for the command; its answer."""
+
+
+def _server(args):
     """Load the app's configuration and database as the server has them; the chain state of this process (the
     host tool, a separate process from the web server)."""
+    refusal = no_room(args.anyway)
+    if refusal is not None:
+        raise _NoRoom(refusal)
     import app.api.api_server  # noqa: F401
     from app.core.database import _require_engine
     ai = _ai()
@@ -73,6 +84,9 @@ def _answer(run: Callable[[], dict]) -> int:
             except host.Refused as why:
                 out.write(json.dumps({"ok": False, "error": str(why)}) + "\n")
                 return 2
+            except _NoRoom as why:
+                out.write(json.dumps(why.args[0]) + "\n")
+                return NOT_ENOUGH_MEMORY_EXIT
             except ai.ChainStopped as stop:
                 out.write(json.dumps({"ok": False, "error": f"{stop.kind}: {stop}"}) + "\n")
                 return 2
@@ -97,7 +111,7 @@ def _acknowledge(args) -> int:
 
     def run():
         from app.core import audit_chain_host as host
-        engine, st = _server()
+        engine, st = _server(args)
         if args.late_rows:
             return host.seal_late_rows(engine, st, fmt.parse_time_text(args.late_rows), expect=args.expect,
                                        read=args.read)
@@ -114,7 +128,7 @@ def _acknowledge(args) -> int:
 def _rekey(args) -> int:
     def run():
         from app.core import audit_chain_recovery as recovery
-        engine, st = _server()
+        engine, st = _server(args)
         old = _old_key(args)
         return recovery.rekey(engine, st, old_key=old, accept_unverified=args.accept_unverified_history,
                               confirm_return=args.confirm_return, expect=args.expect, read=args.read,
@@ -125,7 +139,7 @@ def _rekey(args) -> int:
 def _after_record(args) -> int:
     def run():
         from app.core import audit_chain_recovery as recovery
-        engine, st = _server()
+        engine, st = _server(args)
         return recovery.after_record(engine, st, discard=args.discard, discard_from=args.from_seq,
                                      old_key=_old_key(args), confirm_unverified=args.confirm_unverified,
                                      expect=args.expect, read=args.read)
@@ -135,7 +149,7 @@ def _after_record(args) -> int:
 def _accept_database_head(args) -> int:
     def run():
         from app.core import audit_chain_restore as restore
-        engine, st = _server()
+        engine, st = _server(args)
         return restore.accept_database_head(engine, st, old_key=_old_key(args), confirm=args.confirm or [],
                                              reseal=not args.no_reseal, expect=args.expect, read=args.read)
     return _answer(run)
@@ -144,7 +158,7 @@ def _accept_database_head(args) -> int:
 def _accept_restore(args) -> int:
     def run():
         from app.core import audit_chain_restore as restore
-        engine, st = _server()
+        engine, st = _server(args)
         return restore.accept_restore(engine, st, reseal=not args.no_reseal, expect=args.expect, read=args.read)
     return _answer(run)
 
@@ -154,7 +168,7 @@ def _removed_before(args) -> int:
 
     def run():
         from app.core import audit_chain_external as external
-        engine, st = _server()
+        engine, st = _server(args)
         return external.acknowledge_removed_before(engine, st, fmt.parse_time_text(args.before),
                                                    retention_days=args.retention_days, expect=args.expect,
                                                    read=args.read)
@@ -164,7 +178,7 @@ def _removed_before(args) -> int:
 def _unarchive(args) -> int:
     def run():
         from app.core import audit_archive
-        engine, st = _server()
+        engine, st = _server(args)
         try:
             first = audit_archive._parse_day(args.from_day)
             last = audit_archive._parse_day(args.to_day)
@@ -182,7 +196,7 @@ def _unarchive(args) -> int:
 def _compact(args) -> int:
     def run():
         from app.core import audit_archive
-        engine, _st = _server()
+        engine, _st = _server(args)
         return audit_archive.compact(engine)
     return _answer(run)
 
@@ -192,7 +206,7 @@ def _retention(args) -> int:
         from app.core import retention_report
         from app.core import settings_registry as registry
         from app.core.database import SessionLocal
-        engine, st = _server()
+        engine, st = _server(args)
         try:
             proposed = retention_report.parse_lines(args.set or [])
         except retention_report.Refused as why:
@@ -227,6 +241,12 @@ def _verify(args) -> int:
     from app.core import audit_chain_format as fmt
     from app.core import audit_chain_verify as v
     out = sys.stdout
+    refusal = no_room(args.anyway)
+    if refusal is not None:
+        # A report as JSON is read by a program, the head and the report as text by a person.
+        print(json.dumps(refusal) if getattr(args, "json", False) else refusal["error"],
+              file=out if getattr(args, "json", False) else sys.stderr)
+        return NOT_ENOUGH_MEMORY_EXIT
     try:
         with contextlib.redirect_stdout(sys.stderr):
             import app.api.api_server  # noqa: F401 -- the configuration and the database, as the server has them
@@ -355,6 +375,8 @@ def main(argv=None) -> int:
     rt = sub.add_parser("retention", help="how long records are kept, and a check of .env lines that change it")
     rt.add_argument("--set", action="append", metavar="NAME=VALUE",
                     help="a .env line to check (written by the host tool, never here)")
+    for command in sub.choices.values():
+        command.add_argument("--anyway", action="store_true", help=ANYWAY_HELP)
     args = p.parse_args(argv)
     handlers = {"acknowledge": _acknowledge, "rekey": _rekey, "after-record": _after_record,
                 "accept-database-head": _accept_database_head, "accept-restore": _accept_restore,

@@ -670,9 +670,15 @@ each change is recorded in Activity as `operator@host`; a change asked while the
 changes nothing, so run it again once the vault answers.
 
 These commands run beside the vault, in its container, and share its memory: `status` takes about 100 MB, one that
-loads the web app about 160 MB. When there is not that much left, Linux ends the command and the vault goes on. The
-command then prints no answer and exits with 137. If it was to change something, that may or may not have been done:
-look with `lookup`, or in Activity, before you run it again. `python dockvault.py` says so in words.
+loads the web app about 160 MB. Such a command looks first, for up to five seconds, whether that much is free in the
+vault's container. If not, it does nothing, answers `{"ok": false, "reason": "not_enough_memory", "needs_mib": ...,
+"free_mib": ..., "error": ...}` and exits with 3. Run it again when less is going on or after a restart of the vault,
+or add `--anyway`: then it runs all the same, and Linux may end it, or the vault itself may restart.
+`python dockvault.py` asks you instead, and takes `--anyway` too. A container without a memory limit is not looked at.
+
+When memory runs out while a command runs, Linux ends the command and the vault goes on. The command then prints no
+answer and exits with 137. If it was to change something, that may or may not have been done: look with `lookup`, or
+in Activity, before you run it again. `python dockvault.py` says so in words.
 
 The commands:
 

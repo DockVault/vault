@@ -739,7 +739,7 @@ def test_a_stop_while_it_is_off_writes_no_request(host):
     (["admin-surface", "start", "--minutes", "abc"], "The arguments do not read"),
     (["admin-surface", "restart"], "The arguments do not read"),
     (["admin-surface", "stop", "--minutes", "5"], "--minutes goes with admin-surface start only"),
-    (["admin-surface", "stop", "--anyway"], "--anyway goes with admin-surface start only"),
+    (["admin-surface", "stop", "--anyway"], "--anyway does not go with admin-surface stop"),
     (["lookup", "stop"], "stop goes with admin-surface only"),
 ])
 def test_what_cannot_be_done_is_refused_in_words_with_exit_2_and_nothing_started(host, argv, said):
