@@ -1,0 +1,341 @@
+"""What a write may replace, on a real PostgreSQL in a throwaway container (docker).
+
+The vault has no older versions, so a file that is replaced is gone for good. A write says which files it may replace
+(``replaces``: their ids, or "none"); when another one has the name, nothing is stored, nothing is removed, and the
+answer says what stands there. It is decided under the vault's row, so a file a colleague stores, renames or moves there
+in the last moment is seen too. An upload that is refused this way keeps everything it was sent, and can be finished
+under another name. A write that says nothing replaces whatever has the name, as before.
+
+The finish, its storage and its stand-ins are those of test_chunked_finish_cancelled_pg.py.
+"""
+import json
+import secrets
+import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import event, text
+
+from _async_run import run_coroutine
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from test_chunked_finish_cancelled_pg import MIB, REQUEST, _admit, _state, signed_in  # noqa: E402,F401
+from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,F401
+from test_upload_link_finish_pg import _session, _staging, world  # noqa: E402,F401
+from app.api import api_server as api  # noqa: E402
+from app.core import models as m  # noqa: E402
+from app.core.authorization import PermissionService  # noqa: E402
+from app.core.security import encrypt_object_field, name_blind_index  # noqa: E402
+from app.core.upload_chunk_crypto import seal_stream_to_file  # noqa: E402
+from app.services import vault_service as vs  # noqa: E402
+
+pytestmark = [pytest.mark.unit, pytest.mark.docker]
+
+
+def _open(w, name="plan.txt", data=b"the new one", vault=None, **row):
+    """An upload of ``data``, opened as ``name`` into the vault, with its one chunk staged. Its session id."""
+    vault = vault or w.vault
+    sid, now = uuid.uuid4(), datetime.utcnow()
+    held = dict(enc_name=encrypt_object_field(vault, sid, name, "name"), name_bi=name_blind_index(vault, name))
+    held.update(row)
+    db = _session(w)
+    try:
+        db.add(m.ChunkedUploadSession(
+            id=sid, vault_id=vault, user_id=w.owner, total_size=len(data), total_chunks=1, chunks_received=1,
+            bytes_received=len(data), created_at=now, last_chunk_at=now, expires_at=now + timedelta(hours=1),
+            status="active", **held))
+        db.commit()
+    finally:
+        db.close()
+    staged = _staging(w, sid)
+    staged.mkdir(parents=True)
+
+    async def body():
+        yield data
+    run_coroutine(seal_stream_to_file(body(), staged / "chunk_000000", len(data), sid, 0))
+    return sid
+
+
+def _finish(w, sid, vault=None, **said):
+    """Finish it, saying ``said`` in the request's body: the answer, or the refusal."""
+    async def body():
+        return json.loads(json.dumps(said))
+    request = SimpleNamespace(**{**vars(REQUEST), "json": body})
+    db = _session(w)
+    try:
+        return run_coroutine(api._complete_chunked_upload(
+            vault or w.vault, sid, request, db.get(m.User, w.owner), db, None, _admit))
+    except api.HTTPException as refused:
+        return refused
+    finally:
+        db.close()
+
+
+def _stored(w, name="plan.txt", data=b"the old one", **said):
+    return _finish(w, _open(w, name, data), **said)["id"]
+
+
+def _files(w, vault=None):
+    """{id: (name, content)} of the vault, each read as a download reads it."""
+    db = _session(w)
+    try:
+        service, me = vs.VaultService(db, PermissionService(db)), db.get(m.User, w.owner)
+        return {str(f.id): (f.original_name, service.download_file(f.id, me)[0])
+                for f in db.query(m.File).filter(m.File.vault_id == (vault or w.vault)).all()}
+    finally:
+        db.close()
+
+
+def _rename(w, file_id, name):
+    db = _session(w)
+    try:
+        vs.VaultService(db, PermissionService(db)).rename_file(uuid.UUID(file_id), name, db.get(m.User, w.owner))
+    finally:
+        db.close()
+
+
+def _nothing_lost(w, sid, refused, *standing):
+    """Refused as taken by ``standing``; the upload and its bytes are still there, and no stray file."""
+    assert refused.status_code == 409 and refused.more["reason"] == "name_taken", refused
+    assert refused.more["can_replace"] and [f["id"] for f in refused.more["standing"]] == list(standing)
+    after = _state(w)
+    assert after.sessions[sid] == "active" and after.blobs == after.paths
+    assert (_staging(w, sid) / "chunk_000000").exists()
+
+
+def test_a_name_that_is_taken_is_not_replaced_unasked(signed_in):
+    w = signed_in
+    old = _stored(w)
+    sid = _open(w)
+    refused = _finish(w, sid, replaces="none")
+    _nothing_lost(w, sid, refused, old)
+    there = refused.more["standing"][0]
+    with w.engine.connect() as c:
+        ada = c.execute(text("SELECT username FROM users WHERE id = :i"), {"i": w.owner}).scalar()
+    assert (there["size"], there["modified_by_name"]) == (len(b"the old one"), ada) and there["modified"]
+    assert _files(w) == {old: ("plan.txt", b"the old one")}
+    # Asked again, told to replace what stands there: the bytes that were sent are enough.
+    new = _finish(w, sid, replaces=[old])["id"]
+    assert _files(w) == {new: ("plan.txt", b"the new one")}
+
+
+def test_a_free_name_is_taken_whatever_was_said(signed_in):
+    w = signed_in
+    gone = str(uuid.uuid4())
+    for number, said in enumerate(({"replaces": "none"}, {"replaces": []}, {"replaces": gone}, {"replaces": [gone]}, {})):
+        assert _stored(w, f"{number}.txt", **said)
+    assert len(_files(w)) == 5
+
+
+def test_the_file_it_was_told_to_replace_was_put_aside_meanwhile(signed_in):
+    """A colleague renamed it, to keep it: it stays."""
+    w = signed_in
+    old = _stored(w)
+    sid = _open(w)
+    _rename(w, old, "plan of last year.txt")
+    new = _finish(w, sid, replaces=[old])["id"]
+    assert _files(w) == {old: ("plan of last year.txt", b"the old one"), new: ("plan.txt", b"the new one")}
+
+
+def test_another_file_has_the_name_than_the_one_it_was_told_to_replace(signed_in):
+    w = signed_in
+    old = _stored(w)
+    sid = _open(w)
+    _rename(w, old, "plan of last year.txt")
+    other = _stored(w, data=b"a colleague's")
+    _nothing_lost(w, sid, _finish(w, sid, replaces=[old]), other)
+    assert _files(w) == {old: ("plan of last year.txt", b"the old one"), other: ("plan.txt", b"a colleague's")}
+
+
+def _once(monkeypatch, method, before):
+    """``before`` runs once, as ``method`` of the service is reached."""
+    original, left = getattr(vs.VaultService, method), [before]
+
+    def reached(service, *args, **kwargs):
+        if left:
+            left.pop()()
+        return original(service, *args, **kwargs)
+    monkeypatch.setattr(vs.VaultService, method, reached)
+
+
+def test_a_file_stored_while_the_new_one_was_written_is_seen(signed_in, monkeypatch):
+    """After the first look, before the vault's row is locked."""
+    w, there = signed_in, []
+    sid = _open(w)
+    _once(monkeypatch, "finalize_streaming_upload", lambda: there.append(_stored(w, data=b"a colleague's")))
+    _nothing_lost(w, sid, _finish(w, sid, replaces="none"), *there)
+    assert _files(w) == {there[0]: ("plan.txt", b"a colleague's")}
+
+
+def test_a_file_renamed_to_the_name_in_the_last_moment_is_seen(signed_in, monkeypatch):
+    """A rename does not wait for the vault's row: this one comes after the look under the lock and before the old files
+    are deleted. It is not deleted with them, and the database's rule for names refuses the new one. Mutation: whatever
+    has the name deleted there: caught (the colleague's file gone)."""
+    w = signed_in
+    aside = _stored(w, "aside.txt", b"a colleague's")
+    sid = _open(w)
+    _once(monkeypatch, "_stage_same_name_replacement", lambda: _rename(w, aside, "plan.txt"))
+    _nothing_lost(w, sid, _finish(w, sid, replaces="none"), aside)
+    assert _files(w) == {aside: ("plan.txt", b"a colleague's")}
+
+
+def test_a_file_that_has_expired_is_in_nobodys_way(signed_in):
+    """It is gone for everybody already, whether or not its row was swept yet."""
+    w = signed_in
+    old = _stored(w)
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE files SET expires_at = now() - interval '1 day' WHERE id = :i"), {"i": old})
+    new = _finish(w, _open(w), replaces="none")["id"]
+    assert _files(w) == {new: ("plan.txt", b"the new one")}
+
+
+def test_a_finish_that_says_nothing_replaces_as_before(signed_in):
+    w = signed_in
+    _stored(w)
+    new = _finish(w, _open(w))["id"]
+    assert _files(w) == {new: ("plan.txt", b"the new one")}
+
+
+@pytest.mark.parametrize("said", ["", "all", ["none", "all"], [1], {"id": 1}, 7, ["none"] * 65])
+def test_what_cannot_be_read_is_refused_and_replaces_nothing(signed_in, said):
+    w = signed_in
+    old = _stored(w)
+    refused = _finish(w, _open(w), replaces=said)
+    assert refused.status_code == 400 and _files(w) == {old: ("plan.txt", b"the old one")}
+
+
+def test_kept_under_another_name_without_sending_it_again(signed_in):
+    w = signed_in
+    old = _stored(w)
+    second = _stored(w, "plan - 1.txt", b"a colleague's")
+    sid = _open(w)
+    _nothing_lost(w, sid, _finish(w, sid, replaces="none"), old)
+    # The free name the page offered is taken by now as well.
+    _nothing_lost(w, sid, _finish(w, sid, replaces="none", new_name={"file_name": "plan - 1.txt"}), second)
+    new = _finish(w, sid, replaces="none", new_name={"file_name": "plan\t - 2.txt"})
+    assert new["name"] == "plan - 2.txt"
+    assert _files(w) == {old: ("plan.txt", b"the old one"), second: ("plan - 1.txt", b"a colleague's"),
+                         new["id"]: ("plan - 2.txt", b"the new one")}
+
+
+@pytest.mark.parametrize("named", [
+    {}, {"file_name": ""}, {"file_name": "x" * 300}, "plan.txt", {"file_name": 5}, {"file_name": ".."},
+    {"file_name": "a/b.txt"}])
+def test_a_new_name_is_held_to_the_rules_of_the_first(signed_in, named):
+    w = signed_in
+    sid = _open(w)
+    assert _finish(w, sid, replaces="none", new_name=named).status_code == 400
+    assert _finish(w, sid, replaces="none")["name"] == "plan.txt"
+
+
+def test_a_new_name_of_a_type_that_is_not_allowed_is_refused(signed_in, monkeypatch):
+    w = signed_in
+    sid = _open(w)
+    monkeypatch.setattr(api, "_upload_policy", lambda db: ({".txt"}, 16 * MIB))
+    assert _finish(w, sid, new_name={"file_name": "plan.exe"}).status_code == 400
+    assert _files(w) == {}
+
+
+@pytest.mark.parametrize("how", ["no room", "the connection breaks", "the process is killed"])
+def test_a_finish_that_fails_leaves_the_file_it_was_to_replace(signed_in, monkeypatch, how):
+    w = signed_in
+    old = _stored(w)
+    sid = _open(w, data=b"n" * MIB)
+    if how == "no room":
+        with w.engine.begin() as c:
+            c.execute(text("UPDATE vaults SET size_limit = 1000 WHERE id = :i"), {"i": w.vault})
+        assert _finish(w, sid, replaces=[old]).status_code == 413
+    else:
+        # As the new row is about to be committed, the old one deleted in the same transaction.
+        def cut(session):
+            if any(isinstance(row, m.File) for row in session.new):
+                if how == "the process is killed":
+                    raise KeyboardInterrupt
+                with w.engine.begin() as c:
+                    c.execute(text("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> "
+                                   "pg_backend_pid() AND datname = current_database() AND state LIKE 'idle in%'"))
+        event.listen(vs.Session, "before_commit", cut)
+        try:
+            if how == "the process is killed":
+                with pytest.raises(KeyboardInterrupt):
+                    _finish(w, sid, replaces=[old])
+            else:
+                assert _finish(w, sid, replaces=[old]).status_code == 500
+        finally:
+            event.remove(vs.Session, "before_commit", cut)
+    assert _files(w) == {old: ("plan.txt", b"the old one")}
+
+
+def test_whoever_may_not_see_the_files_is_told_only_that_the_name_is_taken(signed_in, monkeypatch):
+    w = signed_in
+    _stored(w)
+    db = _session(w)
+    try:
+        user, vault = db.get(m.User, w.owner), db.get(m.Vault, w.vault)
+        standing = [row[0] for row in db.query(m.File.id).filter(m.File.vault_id == w.vault)]
+        assert len(api._name_taken(db, user, vault, standing).more["standing"]) == 1
+        user._is_temp_session, user._temp_vault_mode = True, "selected"
+        user._temp_scope = {"vaults": {str(w.vault): {"caps": ["file.upload"]}}, "caps": []}
+        told = api._name_taken(db, user, vault, standing).more
+        assert told == {"reason": "name_taken", "can_replace": False, "standing": []}
+        # Nor does naming a file it may not see help it, or one of another vault.
+        assert api._of_the_files_seen(db, user, vault, frozenset(standing)) == frozenset()
+        assert api._of_the_files_seen(db, user, vault, None) is None
+        user._temp_scope["vaults"][str(w.vault)]["caps"].append("vault.see_files")
+        assert api._of_the_files_seen(db, user, vault, frozenset(standing)) == frozenset(standing)
+        assert api._of_the_files_seen(db, user, SimpleNamespace(id=uuid.uuid4()), frozenset(standing)) == frozenset()
+    finally:
+        db.close()
+
+
+def test_a_zero_knowledge_name_is_found_under_every_index_it_may_have(signed_in):
+    """A file sealed before the vault's key changed has its name under the old index."""
+    w = signed_in
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE vaults SET type = 'zero_knowledge' WHERE id = :i"), {"i": w.vault})
+        old = uuid.uuid4()
+        c.execute(text("INSERT INTO files (id, vault_id, size_bytes, storage_path, name_bi, enc_name, is_encrypted, "
+                       "created_at, updated_at) VALUES (:i, :v, 3, 'x/files/y', 'an old index', 'sealed', true, "
+                       "now(), now())"), {"i": old, "v": w.vault})
+    db = _session(w)
+    try:
+        service, vault = vs.VaultService(db, PermissionService(db)), db.get(m.Vault, w.vault)
+
+        def look(may, *candidates):
+            return service.files_in_the_way(vault, w.vault, None, may, name_bi="new", name_bi_candidates=candidates)
+        assert look(frozenset()) == [] and look(frozenset(), "new", "an old index") == [old]
+        assert look(frozenset([old]), "new", "an old index") == []
+    finally:
+        db.close()
+
+
+def test_a_copy_and_a_move_say_it_too(signed_in):
+    w = signed_in
+    db = _session(w)
+    try:
+        service, me = vs.VaultService(db, PermissionService(db)), db.get(m.User, w.owner)
+        there = service.create_vault(name="there-" + secrets.token_hex(3), owner=me, description="d",
+                                     vault_type="standard", size_limit=16 * MIB).id
+        mine = uuid.UUID(_stored(w))
+        first = service.copy_file(mine, me, there, may_replace=frozenset(), replace_same_name=True).id
+        for act in (service.copy_file, service.move_file):
+            with pytest.raises(vs.NameTakenError) as refused:
+                act(mine, me, there, may_replace=frozenset(), replace_same_name=True)
+            assert refused.value.standing == [first]
+        assert set(_files(w, there)) == {str(first)} and set(_files(w)) == {str(mine)}
+        second = service.move_file(mine, me, there, may_replace=frozenset([first]), replace_same_name=True).id
+        assert set(_files(w, there)) == {str(second)} and _files(w) == {}
+        # Within a vault a move replaces nothing, and says what stands there.
+        folder = m.Folder(id=uuid.uuid4(), vault_id=w.vault, name="f")
+        db.add(folder)
+        db.commit()
+        top = uuid.UUID(_stored(w))
+        inside = service.copy_file(top, me, w.vault, folder.id).id
+        with pytest.raises(vs.NameTakenError) as refused:
+            service.move_file(top, me, w.vault, folder.id, may_replace=frozenset([inside]))
+        assert refused.value.standing == [inside] and len(_files(w)) == 2
+    finally:
+        db.close()

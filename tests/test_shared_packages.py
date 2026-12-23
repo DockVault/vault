@@ -329,6 +329,7 @@ READS_ITS_BODY = {
     ("api_server.py", "receiver_upload_chunk"):
         ["PUT /receivers/{token}/upload-session/{session_id}/chunks/{chunk_index}"],
     ("api_server.py", "upload_chunk"): ["PUT /vaults/{vault_id}/uploads/{session_id}/chunks/{chunk_index}"],
+    ("api_server.py", "_what_the_finish_says"): ["POST /vaults/{vault_id}/uploads/{session_id}/complete"],
     ("api_server.py", "_complete_chunked_upload"): ["POST /vaults/{vault_id}/uploads/{session_id}/complete"],
     ("api_server.py", "create_vault"): ["POST /vaults"],
     ("api_server.py", "_sign_out_keeps_notices"): ["POST /auth/sign-out"],

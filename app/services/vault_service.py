@@ -13,7 +13,7 @@ import uuid
 import mimetypes
 
 from sqlalchemy.orm import Session
-from sqlalchemy import and_, or_, func, select
+from sqlalchemy import and_, not_, or_, func, select
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 
@@ -438,6 +438,15 @@ class DuplicateNameError(FileServiceError):
     clash path deletes the prior row first; this surfaces only on a lost concurrent race
     (or a folder-create clash) and the API layer maps it to HTTP 409."""
     pass
+
+
+class NameTakenError(DuplicateNameError):
+    """The write said which files it may replace, and another one has the name. Nothing was stored and nothing removed.
+    ``standing``: the ids of the files that have it, read under the lock under which it was refused."""
+
+    def __init__(self, standing):
+        super().__init__("Another file with that name is in this folder now. Nothing was stored.")
+        self.standing = list(standing)
 
 
 def _files(n: int) -> str:
@@ -1756,11 +1765,43 @@ class VaultService:
         
         return file_info, context
     
+    @staticmethod
+    def _has_the_name(vault, filename=None, name_bi=None, name_bi_candidates=None):
+        """The condition for a file that has this name, or None where no name is given."""
+        candidate_vals = [c for c in dict.fromkeys(name_bi_candidates or []) if isinstance(c, str)]
+        if candidate_vals:
+            # Every row whose index is in the match set, not just the one at the uploader's current
+            # epoch -- an existing file sealed before a rotation carries an old-epoch index the single
+            # value would miss, leaving both rows under different name_bi values. A superset of the
+            # single-value match (name_bi is expected among the candidates), so it never matches
+            # fewer rows, only the older same-name ones.
+            return File.name_bi.in_(candidate_vals)
+        if name_bi is not None:
+            return File.name_bi == name_bi
+        if filename is not None:
+            return _name_match_filter(File, vault, filename)
+        return None
+
+    def files_in_the_way(self, vault, vault_id, folder_id, may_replace, *, filename=None, name_bi=None,
+                         name_bi_candidates=None, locked=False) -> list:
+        """The ids of the files that have the name in the folder (None: the vault's root) and are not among
+        ``may_replace``, the ones the write was told to replace. An expired file holds no name. ``locked``: their rows
+        are held until the transaction ends; the caller holds the vault's."""
+        match = self._has_the_name(vault, filename, name_bi, name_bi_candidates)
+        if match is None:
+            return []
+        found = self.db.query(File.id).filter(File.vault_id == vault_id, File.folder_id == folder_id, match,
+                                              file_expiry.live_clause())
+        if locked:
+            found = found.with_for_update(of=File)
+        return [fid for (fid,) in found.all() if fid not in may_replace]
+
     def _stage_same_name_replacement(self, vault, vault_id, folder_id, *,
                                      filename: Optional[str] = None,
                                      name_bi: Optional[str] = None,
                                      name_bi_candidates: Optional[list] = None,
-                                     actor=None, but_not: Optional[uuid.UUID] = None) -> List[str]:
+                                     actor=None, but_not: Optional[uuid.UUID] = None,
+                                     may_replace=None) -> List[str]:
         """Mark prior same-name File rows in (vault, folder) for deletion as part of the
         CALLER's open transaction (NO commit here) and return their on-disk blob paths,
         decrementing vault stats for each.
@@ -1772,21 +1813,11 @@ class VaultService:
         commit succeeds). Zero-knowledge matches on the client blind index; Standard matches
         the per-vault blind index OR the plaintext column (un-backfilled legacy rows). Under a legal
         hold the replaced row is kept as ``replaced`` by ``actor`` (app/core/kept_tables.py).
-        ``but_not``: a row that stays whatever it is called (the file a rename puts in the others' place)."""
-        candidate_vals = [c for c in dict.fromkeys(name_bi_candidates or []) if isinstance(c, str)]
-        if candidate_vals:
-            # Delete every prior row whose index is in the match set, not just the one at the
-            # uploader's current epoch -- an existing file sealed before a rotation carries an
-            # old-epoch index the single value would miss, leaving both rows under different
-            # name_bi values and the "duplicate" this replace exists to prevent. A superset of the
-            # single-value match (name_bi is expected among the candidates), so it never removes
-            # fewer rows, only the older same-name ones.
-            match = File.name_bi.in_(candidate_vals)
-        elif name_bi is not None:
-            match = (File.name_bi == name_bi)
-        elif filename is not None:
-            match = _name_match_filter(File, vault, filename)
-        else:
+        ``but_not``: a row that stays whatever it is called (the file a rename puts in the others' place).
+        ``may_replace``: said, only these go, and files that have expired. One renamed to the name after the caller's
+        look at what stands there is not among them: it stays, and the unique index refuses the insert."""
+        match = self._has_the_name(vault, filename, name_bi, name_bi_candidates)
+        if match is None:
             return []
         paths: List[str] = []
         files = []
@@ -1799,6 +1830,7 @@ class VaultService:
             File.folder_id == folder_id,
             match,
             *([File.id != but_not] if but_not is not None else []),
+            *([or_(File.id.in_(may_replace), not_(file_expiry.live_clause()))] if may_replace is not None else []),
         ).with_for_update(of=File).all():
             if not paths:
                 kept_tables.mark_deletes(self.db, "replaced", actor)
@@ -2266,7 +2298,7 @@ class VaultService:
                                   zk_name_bi_candidates: Optional[list] = None,
                                   replace_same_name: bool = False,
                                   rename_on_clash: bool = False,
-                                  under_lock=None, with_row=None,
+                                  under_lock=None, with_row=None, may_replace=None,
                                   _name_retries: int = 2):
         """
         Finalize a streaming upload by creating the File database record.
@@ -2289,6 +2321,9 @@ class VaultService:
                 old file). The CALLER must pre-authorize replacement (the upload paths gate
                 this on the principal's file.delete capability); when the principal cannot
                 replace, pass False and a same-name clash surfaces as DuplicateNameError (409).
+            may_replace: the ids of the files this write was told it may replace (an empty set: none). When any
+                other file has the name, nothing is stored and NameTakenError names it. None: nothing was
+                said, and whatever has the name is replaced, for programs that do not say.
             rename_on_clash: same-name policy = RENAME (Standard vaults; an anonymous drop, which
                 may neither replace nor be refused). The stored name is decided HERE, under the vault
                 row lock _claim_room takes, as the first free "name (2).ext" when the name is taken
@@ -2346,15 +2381,23 @@ class VaultService:
                 file_info['original_name'] = chosen
                 file_info['name'] = sanitize_filename(chosen)
 
+        # The write said which files it may replace: any other one with the name stops it. Under the vault's row, which
+        # every finish holds, and the files' own, for which a rename and a move wait; one that takes the name after
+        # this look, by a rename or a move, is refused by the unique index at the commit below.
+        named = dict(filename=None if is_zk else file_info['original_name'], name_bi=zk_name_bi if is_zk else None,
+                     name_bi_candidates=zk_name_bi_candidates if is_zk else None)
+        if may_replace is not None:
+            standing = self.files_in_the_way(vault_obj, file_info['vault_id'], file_info['folder_id'], may_replace,
+                                             locked=True, **named)
+            if standing:
+                self._give_up(file_info, NameTakenError(standing))
+
         # Replace-on-clash: delete any prior same-name row BEFORE inserting the new one,
         # within this transaction (blobs removed only after a successful commit, below).
         if replace_same_name:
             stale_blobs = self._stage_same_name_replacement(
                 vault_obj, file_info['vault_id'], file_info['folder_id'],
-                filename=None if is_zk else file_info['original_name'],
-                name_bi=zk_name_bi if is_zk else None,
-                name_bi_candidates=zk_name_bi_candidates if is_zk else None,
-                actor=file_info.get('uploaded_by'),
+                actor=file_info.get('uploaded_by'), may_replace=may_replace, **named,
             )
         elif file_info.get('expires_at') is not None:
             # A vault whose files expire: one that has, and is not swept yet, does not refuse this one its name.
@@ -2475,6 +2518,9 @@ class VaultService:
             self._remove_blobs([file_info['storage_path']])
             if gone:
                 raise DestinationGoneError(_gone_by(e)) from None
+            if may_replace is not None:
+                raise NameTakenError(self.files_in_the_way(vault_obj, file_info['vault_id'], file_info['folder_id'],
+                                                           may_replace, **named)) from None
             raise DuplicateNameError("A file with that name already exists in this folder.")
         except Exception:
             # The connection broke at the commit, which the database may have carried out all the same. Then the file is
@@ -3584,7 +3630,8 @@ class VaultService:
             source_file, user, dest_vault_id, dest_folder_id, **how)
 
     def _copy_file_record(self, source_file, user, dest_vault_id, dest_folder_id, *,
-                          source_file_password=None, replace_same_name=False, moving_within_owner=False):
+                          source_file_password=None, replace_same_name=False, moving_within_owner=False,
+                          may_replace=None):
         """Re-encrypt one file's content + name into dest as a NEW file; returns the new File.
 
         Content is read through open_download_stream (decrypts under the deployment key + the source
@@ -3657,7 +3704,7 @@ class VaultService:
         try:
             # The right to replace a file as it is now: it was asked before the whole file was written.
             new_file = self.finalize_streaming_upload(
-                file_info, total, hasher.hexdigest(),
+                file_info, total, hasher.hexdigest(), may_replace=may_replace,
                 replace_same_name=replace_same_name and self.permission_service.can_access_vault(
                     user, dest_vault_id, VaultPermissionEnum.DELETE),
             )
@@ -3675,7 +3722,7 @@ class VaultService:
         return new_file
 
     def copy_file(self, file_id, user, dest_vault_id, dest_folder_id=None, *,
-                  source_file_password=None, replace_same_name=False):
+                  source_file_password=None, replace_same_name=False, may_replace=None):
         """Copy a file into dest_vault_id/dest_folder_id, leaving the original in place. Standard
         vaults only (server cannot re-encrypt a ZK blob). Returns the new File."""
         src_file = self.db.query(File).filter(File.id == file_id).first()
@@ -3692,11 +3739,11 @@ class VaultService:
         # every re-encrypt path shares one check.
         return self._stream_copy_file_record(
             src_file, user, dest_vault_id, dest_folder_id,
-            source_file_password=source_file_password, replace_same_name=replace_same_name,
+            source_file_password=source_file_password, replace_same_name=replace_same_name, may_replace=may_replace,
         )
 
     def move_file(self, file_id, user, dest_vault_id, dest_folder_id=None, *,
-                  source_file_password=None, replace_same_name=False, still_to_remove=None):
+                  source_file_password=None, replace_same_name=False, may_replace=None, still_to_remove=None):
         """Move a file. Within the same vault this is a reparent (no re-encryption). Across vaults it
         re-encrypts into the destination (Standard↔Standard) and then deletes the source: that is not for the event
         loop. ``still_to_remove``: for a move within the vault, as rename_file's."""
@@ -3717,9 +3764,17 @@ class VaultService:
                 return src_file  # already there
             expired_blobs = (self._free_an_expired_name(dest_vault_id, dest_folder_id,
                                                         File.name_bi == src_file.name_bi) if src_file.name_bi else [])
+            name_bi = src_file.name_bi
             src_file.folder_id = dest_folder_id
             src_file.updated_at = datetime.now(timezone.utc)
-            self._commit_a_move("file", src_file)
+            try:
+                self._commit_a_move("file", src_file)
+            except DuplicateNameError:
+                if may_replace is None:
+                    raise
+                # A move within a vault replaces nothing: whoever asked is told what stands there.
+                raise NameTakenError(self.files_in_the_way(
+                    dest_vault, dest_vault_id, dest_folder_id, frozenset(), name_bi=name_bi)) from None
             self._remove_now_or_later(expired_blobs, still_to_remove)
             return src_file
 
@@ -3737,6 +3792,7 @@ class VaultService:
             new_file = self._stream_copy_file_record(
                 src_file, user, dest_vault_id, dest_folder_id,
                 source_file_password=source_file_password, replace_same_name=replace_same_name,
+                may_replace=may_replace,
                 moving_within_owner=((getattr(src_vault, 'owner_id', None) is not None
                                       and src_vault.owner_id == getattr(dest_vault, 'owner_id', None))
                                      or (getattr(src_vault, 'room_id', None) is not None

@@ -43,7 +43,7 @@ from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
-from pydantic import BaseModel, EmailStr, Field, RootModel, field_validator, model_validator
+from pydantic import BaseModel, EmailStr, Field, RootModel, ValidationError, field_validator, model_validator
 import sqlalchemy
 from sqlalchemy.orm import Session
 import io
@@ -111,7 +111,7 @@ from app.config.branding import branding
 from app.services.auth_service import AuthService, InvalidCredentialsError, AccountLockedError, SessionLimitExceededError, RateLimitExceededError as AuthRateLimitExceededError
 from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
-from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, DestinationGoneError, _name_match_filter, is_refundable_serve_failure
+from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, NameTakenError, DestinationGoneError, _name_match_filter, is_refundable_serve_failure
 from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
 from app.services.vault_service import name_as_kept, said_when_its_vault_went, vault_is_gone
 from app.core import live_session
@@ -28548,6 +28548,70 @@ def _reject_unreplaceable_upload(db, vault_id, folder_id, filename, user, name_b
         )
 
 
+_REPLACES = Field(
+    None, description="The ids of the files of this name that this write may replace, or \"none\". When another file "
+    "has the name, nothing is stored: 409, with \"reason\": \"name_taken\" and, in \"standing\", what is there now as "
+    "far as you may see it. Left out: a file of the name is replaced, as before.")
+
+
+def _told_to_replace(value) -> Optional[frozenset]:
+    """What a write said it may replace: the ids, none for "none" or an empty list; None when it said nothing. Anything
+    else is refused: taken for nothing said, it would replace whatever is there."""
+    if value is None:
+        return None
+    said = value.split(",") if isinstance(value, str) else value
+    if said == ["none"]:
+        return frozenset()
+    try:
+        if isinstance(said, list) and len(said) <= 64 and all(isinstance(one, str) for one in said):
+            return frozenset(uuid.UUID(one.strip()) for one in said)
+    except ValueError:
+        pass
+    raise HTTPException(status_code=400, detail="'replaces' must be the ids of files, or \"none\".")
+
+
+def _files_seen(db, user, vault, ids) -> list:
+    """The files of ``ids`` in ``vault`` that its lists show to ``user``: none to somebody whom they show nothing."""
+    if not ids or not _has_vault_cap(user, vault.id, "vault.see_files"):
+        return []
+    files = db.query(File).filter(File.id.in_(ids), File.vault_id == vault.id).all()
+    seen = []
+    for folder_id in {f.folder_id for f in files}:
+        seen += filter_listing_for_scope(db, user, vault.id, folder_id, [],
+                                         [f for f in files if f.folder_id == folder_id])[1]
+    return seen
+
+
+def _of_the_files_seen(db, user, vault, may_replace) -> Optional[frozenset]:
+    """What a write may replace, without the ids of files that are not in ``vault`` or that ``user`` may not see: they
+    are taken for not there, and nothing says so."""
+    return may_replace and frozenset(f.id for f in _files_seen(db, user, vault, may_replace))
+
+
+def _name_taken(db, user, vault, standing) -> RefusedWithMore:
+    """The answer to a write whose name another file has (NameTakenError): each file as its folder's list shows it to
+    ``user``, and none to somebody whom the list shows nothing."""
+    files = _files_seen(db, user, vault, standing)
+    member = _member_grade_principal(user, vault.id)
+    names = _names_found(db, user, vault, {f.modified_by or f.uploaded_by for f in files}) if member else {}
+    return RefusedWithMore(
+        status.HTTP_409_CONFLICT, detail="Another file with that name is in this folder now. Nothing was stored.",
+        more={"reason": "name_taken", "can_replace": _principal_can_replace_file(db, user, vault.id),
+              "standing": [{"id": str(f.id), "size": f.size_bytes, "modified": f.updated_at.isoformat(),
+                            "modified_by_name": names.get(f.modified_by or f.uploaded_by)} for f in files]})
+
+
+def _refuse_a_taken_name(db, user, vault, folder_id, may_replace, **named) -> Optional[frozenset]:
+    """Before any byte is written: the look finalize takes again under its lock. What the write may replace."""
+    may_replace = _of_the_files_seen(db, user, vault, may_replace)
+    if may_replace is not None:
+        standing = VaultService(db, PermissionService(db)).files_in_the_way(
+            vault, vault.id, folder_id, may_replace, **named)
+        if standing:
+            raise _name_taken(db, user, vault, standing)
+    return may_replace
+
+
 _MEDIA_TOKEN_CHARS = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+.^_`|~-")
 
@@ -28724,12 +28788,15 @@ async def upload_file(
     files: List[UploadFile],
     request: Request,
     folder_id: Optional[str] = None,
+    replaces: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None)
 ):
     """
     Upload one or more files to a vault with streaming support.
+    `replaces`: the ids (with commas between them) of the files these may replace, or "none". When another file has the
+    name of one, that one is not stored: 409 with "reason": "name_taken". Left out: a file of the name is replaced.
     Processes chunks in real-time, encrypts progressively, shows live progress.
     Requires vault password if vault is password-protected (via X-Vault-Password header).
     """
@@ -28742,6 +28809,7 @@ async def upload_file(
     # one transfer as far as memory goes -- the files are read and encrypted one after another --
     # and taking a slot per file would let a request commit its first file and then be refused
     # partway through, which is a worse answer than either accepting or refusing the whole thing.
+    may_replace = _told_to_replace(replaces)
     transfer_slot = None
 
     # Bound here, not where they are first used, because the teardown at the end of this function
@@ -28984,6 +29052,8 @@ async def upload_file(
                         detail=f"'{upload_file.filename}' is currently being uploaded by {_who}")
                 _direct_locked = _held is None
 
+                may_replace = _refuse_a_taken_name(db, current_user, vault, folder_uuid, may_replace,
+                                                   filename=upload_file.filename)
                 # Same-name policy = replace; reject up front if the uploader can't.
                 _reject_unreplaceable_upload(db, vault_id, folder_uuid, upload_file.filename, current_user)
 
@@ -29197,6 +29267,7 @@ async def upload_file(
                     total_size=final_size,
                     checksum=final_checksum,
                     replace_same_name=_principal_can_replace_file(db, current_user, vault_id),
+                    may_replace=may_replace,
                 )
 
                 uploaded_files.append({
@@ -29242,6 +29313,9 @@ async def upload_file(
             except HTTPException:
                 # Re-raise HTTP exceptions (size limit violations, cancellations, etc.)
                 raise
+
+            except NameTakenError as e:
+                raise _name_taken(db, current_user, vault, e.standing) from None
 
             except (DuplicateNameError, DestinationGoneError) as e:
                 # Lost a same-name replace race against the name unique index, or the folder is gone:
@@ -29870,6 +29944,73 @@ class ChunkedUploadInit(BaseModel):
     # vault has one). Bounded so a client cannot make the server hold an unbounded list; each is a
     # 64-char blind index. Absent falls back to matching the single `name_bi`.
     name_bi_candidates: Optional[List[str]] = Field(None, max_length=64)
+    # Asked now, before the bytes are sent; the finish asks again, and says it itself.
+    replaces: Optional[Union[str, List[str]]] = _REPLACES
+
+
+class UploadNewName(BaseModel):
+    """Another name for an upload whose bytes are all here: ``file_name`` in a Standard vault, the sealed name and its
+    index in a zero-knowledge one, as at the start."""
+    file_name: Optional[str] = None
+    enc_name: Optional[str] = Field(None, max_length=8192)
+    name_bi: Optional[str] = Field(None, max_length=64)
+    name_bi_candidates: Optional[List[str]] = Field(None, max_length=64)
+
+
+class UploadFinish(BaseModel):
+    file_id: Optional[uuid.UUID] = None
+    replaces: Optional[Union[str, List[str]]] = _REPLACES
+    new_name: Optional[UploadNewName] = Field(
+        None, description="Store it under this name instead of the one it was started with.")
+
+
+def _finish_body() -> dict:
+    """The schema of UploadFinish, whole: a body a route reads itself has no place for a model of its own beside it."""
+    schema = UploadFinish.model_json_schema()
+    named = schema.pop("$defs")["UploadNewName"]
+    of = schema["properties"]["new_name"]
+    of["anyOf"] = [named if "$ref" in one else one for one in of["anyOf"]]
+    return schema
+
+
+async def _what_the_finish_says(request) -> tuple:
+    """(what it may replace, its new name) of a finish's body. A body that is not an object says nothing, as before."""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 -- no body
+        return None, None
+    if not isinstance(body, dict):
+        return None, None
+    named = body.get("new_name")
+    if named is not None:
+        try:
+            named = UploadNewName.model_validate(named)
+        except ValidationError:
+            raise HTTPException(status_code=400, detail="'new_name' is not a name.") from None
+    return _told_to_replace(body.get("replaces")), named
+
+
+def _rename_the_upload(db, vault, session, named: UploadNewName) -> None:
+    """Give an upload another name before it is stored, by the rules its first one was held to (init_chunked_upload)."""
+    if _is_zk_vault(vault):
+        if not named.enc_name or not named.name_bi or named.file_name:
+            raise HTTPException(status_code=400, detail=(
+                "Zero-knowledge uploads require a client-encrypted name (enc_name + name_bi)."))
+        _require_zk_sealed_names(named.enc_name, session.enc_mime)
+        session.enc_name, session.name_bi = named.enc_name, named.name_bi
+        session.name_bi_candidates = named.name_bi_candidates or None
+    else:
+        from app.core.security import encrypt_object_field, name_blind_index
+        name = item_names.as_given(named.file_name)
+        refusal = item_names.not_text(name) or item_names.refusal(name)      # a person's own choice: as a rename's
+        if refusal:
+            raise HTTPException(status_code=400, detail=refusal)
+        _enforce_file_type(name, _upload_policy(db)[0])
+        _release_web_upload_name(vault.id, [session.folder_id], session.filename, session.id)
+        session.enc_name = encrypt_object_field(vault.id, session.id, name, 'name')
+        session.name_bi = name_blind_index(vault.id, name)
+    db.commit()
+    db.refresh(session)
 
 
 def _web_upload_lock_token(session_id) -> str:
@@ -30040,6 +30181,11 @@ async def init_chunked_upload(
         # A file from before that has control characters in its name is replaced under that name, never the one that
         # has the same name without them.
         body.file_name = name_as_kept(db, vault_id, folder_uuid, asked_name) or body.file_name
+
+    _refuse_a_taken_name(
+        db, current_user, vault, folder_uuid, _told_to_replace(body.replaces),
+        filename=None if is_zk else body.file_name, name_bi=body.name_bi if is_zk else None,
+        name_bi_candidates=body.name_bi_candidates if is_zk else None)
 
     # The same-name lock is taken below, once the session this request opens or continues is known,
     # and only after every other refusal: see _web_upload_name_lock.
@@ -30562,8 +30708,7 @@ async def upload_chunk(
 
 
 @app.post("/vaults/{vault_id}/uploads/{session_id}/complete", openapi_extra={"requestBody": {
-    "required": False, "content": {"application/json": {"schema": {
-        "type": "object", "properties": {"file_id": {"type": "string", "format": "uuid"}}}}}}})
+    "required": False, "content": {"application/json": {"schema": _finish_body()}}}})
 @require_endpoint_permission("FILE_UPLOAD")
 @require_vault_cap("file.upload")
 async def complete_chunked_upload(
@@ -30655,6 +30800,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     session.expires_at = datetime.utcnow() + timedelta(hours=_chunk_session_ttl_hours())
     db.commit()
 
+    may_replace, new_name = await _what_the_finish_says(request)
+
     # Everything above is authorization and validation, and costs nothing to answer. From here the
     # request reads the staged chunks and encrypts them, which is what the ceiling governs -- so
     # this is where it is applied, and a caller who is going to be told 403, 404, 409 or 410 is
@@ -30670,6 +30817,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         return _finished_upload(db, vault_id, current_user, session)
     if session.status != 'active':
         raise HTTPException(status_code=409, detail=f"Upload session is {session.status}")
+    if new_name is not None:
+        _rename_the_upload(db, vault, session, new_name)
 
     sdir = _upload_session_dir(vault_service, str(session.id))
     present = _received_chunk_indices(sdir)
@@ -30721,6 +30870,9 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     # Standard upload or an old client that sent none.
     zk_name_bi_candidates = session.name_bi_candidates if is_zk else None
 
+    may_replace = _refuse_a_taken_name(db, current_user, vault, folder_uuid, may_replace,
+                                       filename=None if is_zk else session.filename,
+                                       name_bi=zk_name_bi, name_bi_candidates=zk_name_bi_candidates)
     # Same-name policy = replace; reject up front if the uploader can't replace.
     _reject_unreplaceable_upload(db, vault_id, folder_uuid, session.filename, current_user,
                                  name_bi=zk_name_bi, name_bi_candidates=zk_name_bi_candidates)
@@ -30904,6 +31056,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
                 # Gated on the principal's real DELETE authority (cap + RBAC), not just the
                 # temp-cred cap — a write-but-no-delete member must not overwrite via upload.
                 replace_same_name=_principal_can_replace_file(db, current_user, vault_id),
+                may_replace=may_replace,
                 # The upload ends with the file's row, in one transaction, its row locked and looked at again: of
                 # two finishes of one upload the second stores nothing, and neither does one whose upload was
                 # cancelled before this.
@@ -30934,6 +31087,13 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         if done is not None:
             return done
         raise
+    except NameTakenError as e:
+        await _remove_orphan_blob()   # (as below)
+        done = _finished_meanwhile()
+        if done is not None:
+            return done
+        # The upload stays, with everything that was sent: the person says what to do with it now.
+        raise _name_taken(db, current_user, vault, e.standing) from None
     except (DuplicateNameError, DestinationGoneError) as e:
         await _remove_orphan_blob()   # (finalize already removed it on this path; no-op safety net)
         done = _finished_meanwhile()
@@ -32615,6 +32775,9 @@ class ItemMoveCopy(BaseModel):
     dest_vault_id: uuid.UUID
     dest_folder_id: Optional[uuid.UUID] = None
     replace_same_name: bool = False
+    # Said, a copy or a move to another vault replaces these alone (replace_same_name is not asked then). A move within
+    # a vault replaces nothing.
+    replaces: Optional[Union[str, List[str]]] = _REPLACES
 
 
 class FolderMoveCopy(BaseModel):
@@ -32740,11 +32903,12 @@ async def copy_file_endpoint(
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
+    told = _told_to_replace(body.replaces)
     transfer_slot = None
     try:
         def _admitted(user, again=False):
             """The copy's checks, at the door and (`again`) once more after its wait for a slot; returns the
-            principal and whether a same-name file in the destination may be replaced."""
+            principal, whether a same-name file in the destination may be replaced, and which."""
             if again:
                 user, _ = _admitted_again(db, token, vault_id, source_password, "FILE_DOWNLOAD", "file.download")
             else:
@@ -32763,7 +32927,9 @@ async def copy_file_endpoint(
             # Overwriting a same-name file in the destination DELETES it, so it needs delete authority on
             # the DESTINATION vault — the client flag alone must not let an upload-only principal destroy
             # another user's file (same rule as every other replace path, _principal_can_replace_file).
-            return user, body.replace_same_name and _principal_can_replace_file(db, user, body.dest_vault_id)
+            replace = ((body.replace_same_name or told is not None)
+                       and _principal_can_replace_file(db, user, body.dest_vault_id))
+            return user, replace, _of_the_files_seen(db, user, db.get(Vault, body.dest_vault_id), told)
 
         # Each vault's password hash, to compare with once the copy has its slot (_admitted_again). Read before the
         # door checks the passwords: a change committed between the two then fails that comparison, rather than
@@ -32778,10 +32944,10 @@ async def copy_file_endpoint(
         def _copy_and_record():
             # Asked again once the copy has its slot, here in the thread it runs in: the session, the scope, either
             # vault's access or password, or the file itself may have changed while it waited.
-            user, replace = _admitted(current_user, again=True)
+            user, replace, may_replace = _admitted(current_user, again=True)
             new_id = str(vault_service.copy_file(
                 file_id, user, body.dest_vault_id, body.dest_folder_id,
-                source_file_password=x_file_password, replace_same_name=replace).id)
+                source_file_password=x_file_password, replace_same_name=replace, may_replace=may_replace).id)
             audit_logger.log_action(
                 action='file_copy', status='success', user=user, resource_type='file',
                 resource_id=str(file_id),
@@ -32796,6 +32962,9 @@ async def copy_file_endpoint(
         # row commits there too (a commit on the loop waits for a disk the copies keep busy).
         new_id = await off_loop.run_to_end_on_session(db, _copy_and_record)
         return {'message': 'File copied', 'id': new_id}
+    except NameTakenError as e:
+        db.rollback()
+        raise _name_taken(db, current_user, db.get(Vault, body.dest_vault_id), e.standing) from None
     except DuplicateNameError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
@@ -32830,11 +32999,12 @@ async def move_file_endpoint(
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
+    told = _told_to_replace(body.replaces)
     transfer_slot = None
     try:
         def _admitted(user, again=False):
             """The move's checks, at the door and (`again`) once more after its wait for a slot; returns the
-            principal and whether a same-name file in the destination may be replaced."""
+            principal, whether a same-name file in the destination may be replaced, and which."""
             if again:
                 user, _ = _admitted_again(db, token, vault_id, source_password, "FILE_DELETE", "file.delete")
             else:
@@ -32848,7 +33018,9 @@ async def move_file_endpoint(
                                         password_hash_before=dest_password if again else None)
             # Same rule as copy: overwriting a same-name file in the destination needs delete authority
             # there, not just the client flag.
-            return user, body.replace_same_name and _principal_can_replace_file(db, user, body.dest_vault_id)
+            replace = ((body.replace_same_name or told is not None)
+                       and _principal_can_replace_file(db, user, body.dest_vault_id))
+            return user, replace, _of_the_files_seen(db, user, db.get(Vault, body.dest_vault_id), told)
 
         # Each vault's password hash, to compare with once the move has its slot (_admitted_again). Read before the
         # door checks the passwords: a change committed between the two then fails that comparison, rather than
@@ -32863,10 +33035,11 @@ async def move_file_endpoint(
         def _move_and_record(waited, still_to_remove=None):
             # A move that waited for its slot asks again, here in the thread it runs in: the session, the scope,
             # either vault's access or password, or the file itself may have changed while it waited.
-            user, replace = _admitted(current_user, again=True) if waited else at_the_door
+            user, replace, may_replace = _admitted(current_user, again=True) if waited else at_the_door
             new_id = str(vault_service.move_file(
                 file_id, user, body.dest_vault_id, body.dest_folder_id,
-                source_file_password=x_file_password, replace_same_name=replace, still_to_remove=still_to_remove).id)
+                source_file_password=x_file_password, replace_same_name=replace, may_replace=may_replace,
+                still_to_remove=still_to_remove).id)
             audit_logger.log_action(
                 action='file_move', status='success', user=user, resource_type='file',
                 resource_id=str(file_id),
@@ -32894,6 +33067,9 @@ async def move_file_endpoint(
         # (``source_vault_deleted``).
         return await _with_emptied_link_vault(db, {'message': 'File moved', 'id': new_id}, vault_id, current_user,
                                               request, key='source_vault_deleted')
+    except NameTakenError as e:
+        db.rollback()
+        raise _name_taken(db, current_user, db.get(Vault, body.dest_vault_id), e.standing) from None
     except DuplicateNameError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except HTTPException:
