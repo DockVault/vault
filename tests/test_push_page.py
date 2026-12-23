@@ -752,7 +752,9 @@ def test_a_page_that_takes_a_call_closes_only_that_calls_ringing_notice(seen):
     assert re.search(r"function dropIncoming\(id\) \{[^}]*\n        closeNotice\(id\);", calls_js)
     group_js = (ROOT / "static" / "js" / "group_calls.js").read_text(encoding="utf-8")
     assert re.search(r"function onEnded\(ev\) \{\s*closeNotice\(ev\.call_id\);", group_js)
-    assert re.search(r"async function joinCall\([^)]*\) \{\s*closeNotice\(card\.id\);", group_js)
+    # Once the join has been answered: until then the notice is a way into the call.
+    assert re.search(r"call\.id = out\.call\.id;\s*closeNotice\(call\.id\);", group_js)
+    assert "closeNotice(card.id)" not in group_js
     # Joined on another device of the person's.
     assert re.search(r"function onJoined\(ev\) \{\s*if \(String\(ev\.actor_id\) === me\(\)\) "
                      r"closeNotice\(ev\.call_id\);", group_js)

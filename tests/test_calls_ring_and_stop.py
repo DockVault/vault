@@ -9,7 +9,10 @@ handed to a tab as its own line would. So:
     when the page has asked again, and from the other tabs with it;
   * a call taken where the vault could not be reached is shown again in every tab, for as long as it rings there, also
     in a tab that reaches the vault for the calls and not for their settings, and in whatever order the tabs hear of it;
-  * a group call that could not be joined for the same reason keeps its card (static/js/group_calls.js);
+  * a request that hangs is given up, and all goes on as if it had failed; a call declined is told until it is heard;
+  * a call answered in another one hangs that one up only once the vault was reached;
+  * of two questions asked close together the later one's answer stands;
+  * a group call that could not be joined for the same reason keeps its card (static/js/group_calls.js), and its notice;
   * a call that nobody answered says that nobody is at the page, one that was taken or declined does not;
   * the tab says that it rings for as long as a card is there and it has no call of its own, and that somebody is there
     only once it has a call.
@@ -30,7 +33,9 @@ PRELUDE = r"""
 const fs = require('fs');
 const vm = require('vm');
 const SOURCES = {};
-for (const file of ['calls.js', 'group_calls.js']) SOURCES[file] = fs.readFileSync('static/js/' + file, 'utf8');
+for (const file of ['call_connection.js', 'calls.js', 'group_calls.js']) {
+    SOURCES[file] = fs.readFileSync('static/js/' + file, 'utf8');
+}
 const CID = '11111111-2222-4333-8444-555555555555';
 const settle = async () => { for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r)); };
 const channels = [];
@@ -67,17 +72,21 @@ function element(tag) {
 function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
     const heard = {};
     const t = { name, asked: [], rings: [], calls: [], closed: [], nobody: [], said: [], broken: null,
-        rungOut: [] };
+        rungOut: [], hung: { 5: [], 10: [] }, hangs: null };
     const body = element('body');
     const byId = (node, id) => (node.id === id ? node : node.children.reduce((f, c) => f || byId(c, id), null));
     const listen = (type, fn) => { (heard[type] = heard[type] || []).push(fn); };
     const ctx = {
         console, Promise, Math, JSON, Map, Set, Object, Array, Number, String, Error, Date, URL, isFinite,
-        // The card's own end after the time a call can ring comes when a test says so (rungOut).
-        setTimeout: (fn, ms) => (ms > 5000 ? t.rungOut.push(fn) && 0 : setTimeout(fn, Math.min(ms || 0, 5))),
+        // The card's own end after the time a call can ring comes when a test says so (rungOut), and so does the end
+        // of the wait for a request: after five seconds a question's, after ten a press's (hung).
+        setTimeout: (fn, ms) => {
+            if (ms === 5000 || ms === 10000) { t.hung[ms / 1000].push(fn); return 0; }
+            return ms > 5000 ? t.rungOut.push(fn) && 0 : setTimeout(fn, Math.min(ms || 0, 5));
+        },
         clearTimeout,
         setInterval: () => 0, clearInterval() {}, requestAnimationFrame: (fn) => setImmediate(fn),
-        performance: { now: () => 0 }, crypto: globalThis.crypto, BroadcastChannel: Channel,
+        performance: { now: () => 0 }, crypto: globalThis.crypto, BroadcastChannel: Channel, AbortController,
         MutationObserver: class { observe() {} disconnect() {} },
         ResizeObserver: class { observe() {} disconnect() {} },
         CustomEvent: class { constructor(type, o) { this.type = type; this.detail = o && o.detail; } },
@@ -94,6 +103,12 @@ function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
         apiRequest: async (path, o) => {
             t.asked.push(path);
             if (t.unanswered) return new Promise(() => {});
+            // A network that swallows the request: nothing comes until the page itself gives it up.
+            if (t.hangs && t.hangs(path)) {
+                await new Promise((_, no) => {
+                    if (o && o.signal) o.signal.addEventListener('abort', () => no(new Error('given up')));
+                });
+            }
             if (t.broken && t.broken(path)) throw t.broken(path);
             if (path === '/chat/calls/config') return { available: true, video: true, ring_seconds: 45 };
             if (path === '/chat/calls/live') {
@@ -112,11 +127,6 @@ function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
         Live: { inCall: (kind, on, has) => { t.calls.push([on, has]); }, ring: (on) => { t.rings.push(on); },
             nobody: () => { t.nobody.push(t.cards().length); }, flash() {} },
         Push: { closeCall: (id) => { t.closed.push(id); } },
-        CallConnection: {
-            line: () => ({}),
-            lostPanel: () => ({ node: element('div'), time: () => '', show: () => {}, hide: () => {},
-                remove: () => {} }),
-        },
         // A call is taken as far as the vault's answer: a microphone, and a connection that goes nowhere.
         RTCPeerConnection: class {
             constructor() { this.localDescription = null; }
@@ -131,7 +141,7 @@ function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
     ctx.navigator.mediaDevices.getUserMedia = async () => new ctx.MediaStream();
     ctx.window = ctx;
     vm.createContext(ctx);
-    new vm.Script(SOURCES[file], { filename: file }).runInContext(ctx);
+    ['call_connection.js', file].forEach((f) => new vm.Script(SOURCES[f], { filename: f }).runInContext(ctx));
     t.Calls = ctx.Calls;
     t.page = ctx;
     t.on = (type, detail) => (heard[type] || []).forEach((fn) => fn({ detail }));
@@ -405,6 +415,299 @@ out({ shown, asks, between, cards: [a.cards(), b.cards()], ringing: [a.ringing()
     assert out["cards"] == [[], []] and out["ringing"] == [False, False]
 
 
+@pytest.mark.parametrize("hangs, seconds", [("/chat/calls/config", 5), ("/chat/calls/c1/answer", 10)])
+def test_an_accept_that_hangs_is_given_up_and_the_call_shown_again(hangs, seconds):
+    """The network swallows the request: it never fails by itself, and no tab showed the call until it had ended."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', vault);
+a.on('dockvault:signed-in'); b.on('dockvault:signed-in');
+await settle();
+Object.values(a.hung).forEach((all) => all.splice(0));      // the waits of the questions answered
+a.hangs = (path) => path === '%s';
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 60));
+const hanging = [a.cards(), b.cards(), a.said.length];
+a.hangs = null;
+a.hung[%d].forEach((over) => over());
+await new Promise((r) => setTimeout(r, 60));
+const back = [a.cards(), b.cards(), a.ringing()];
+const free = !a.Calls._state.call;
+a.press('Accept');
+await settle();
+out({ hanging, back, free, said: a.said, call: !!a.Calls._state.call });
+""" % (RINGING, hangs, seconds))
+    assert out["hanging"] == [[], [], 0], "the request did not hang: the test shows nothing"
+    assert out["back"] == [["c1"], ["c1"], True] and out["free"] is True
+    assert out["said"] == ["The vault could not be reached, so the call was not answered."]
+    assert out["call"] is True, "the second press takes the call as ever"
+
+
+def test_a_question_that_hangs_is_given_up_and_asked_again():
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.hangs = (path) => path === '/chat/calls/live';
+new Channel('dockvault.calls').postMessage({ back: 'c1' });      // as another tab says it
+await new Promise((r) => setTimeout(r, 40));
+const before = a.cards();
+a.hangs = null;
+a.hung[5].forEach((over) => over());
+await new Promise((r) => setTimeout(r, 60));
+out({ before, after: a.cards() });
+""" % RINGING)
+    assert out == {"before": [], "after": ["c1"]}
+
+
+@pytest.mark.parametrize("way", ["fails", "hangs"])
+def test_a_decline_is_told_until_the_vault_has_heard_it(way):
+    """Lost on its way, the caller heard it ring on for a call that was declined."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+const said = () => a.asked.filter((p) => p === '/chat/calls/c1/decline').length;
+const drop = (path) => path.endsWith('/decline') && said() <= 2;            // the first two
+if ('%s' === 'fails') a.broken = (path) => (drop(path) ? new TypeError('Failed to fetch') : null); else a.hangs = drop;
+a.press('Decline');
+await new Promise((r) => setTimeout(r, 120));
+const heard = said();
+await new Promise((r) => setTimeout(r, 60));
+out({ heard, after: said(), left: a.Calls._state.declined.size, cards: a.cards() });
+""" % (RINGING, way))
+    assert out == {"heard": 3, "after": 3, "left": 0, "cards": []}
+
+
+def test_a_decline_is_not_told_on_with_the_session_of_whoever_signs_in_next():
+    out = _node("""
+const a = tab('a', { live: [%s] });
+a.on('dockvault:signed-in');
+await settle();
+a.broken = (path) => (path.endsWith('/decline') ? new TypeError('Failed to fetch') : null);
+a.press('Decline');
+await settle();
+a.Calls.reset();
+const said = () => a.asked.filter((p) => p.endsWith('/decline')).length;
+const then = said();
+await new Promise((r) => setTimeout(r, 60));
+out({ then, after: said() });
+""" % RINGING)
+    assert out["then"] == out["after"] >= 1
+
+
+def test_a_call_begun_while_the_settings_were_read_is_not_hung_up_for_the_one_answered():
+    """The call this tab was in had ended by then and another was begun: only the first would have been hung up."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 30));             // the card has left the page
+vault.live = [Object.assign({}, vault.live[0], { id: 'c2' })];
+a.live({ call_event: 'ring', kind: 'audio' }, 'c2');
+await settle();
+const answer = a.page.apiRequest;
+let go;
+a.page.apiRequest = async (path, o) => {
+    if (path === '/chat/calls/config') await new Promise((r) => { go = r; });
+    return answer(path, o);
+};
+a.press('Accept');
+await settle();
+const S = a.Calls._state;
+S.call = Object.assign({}, S.call, { id: 'c9' });
+a.asked.length = 0;
+go();
+await settle();
+out({ call: S.call && S.call.id, asked: a.asked.filter((p) => p.startsWith('/chat/calls/c')) });
+""" % RINGING)
+    assert out == {"call": "c9", "asked": ["/chat/calls/config", "/chat/calls/c2/decline"]}
+
+
+@pytest.mark.parametrize("fails, said", [
+    ("new TypeError('Failed to fetch')", "The vault could not be reached, so the call was not started."),
+    ("Object.assign(new Error('Calls are off.'), { status: 403 })", "Calls are off.")])
+def test_a_call_that_cannot_be_placed_says_why_in_plain_words(fails, said):
+    out = _node("""
+const a = tab('a', { live: [] });
+a.on('dockvault:signed-in');
+await settle();
+a.broken = (path) => (path === '/chat/calls/config' ? %s : null);
+await a.Calls.start(CID, 'audio');
+out(a.said);
+""" % fails)
+    assert out == [said]
+
+
+@pytest.mark.parametrize("reached", [True, False])
+def test_answering_a_second_call_hangs_up_the_first_only_when_the_vault_was_reached(reached):
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 30));             // the card has left the page
+vault.live = [Object.assign({}, vault.live[0], { id: 'c2' })];
+a.live({ call_event: 'ring', kind: 'audio' }, 'c2');
+await settle();
+const before = [a.Calls._state.call.id, a.cards()];
+a.asked.length = 0;
+if (!%s) a.broken = (path) => (path === '/chat/calls/config' ? new TypeError('Failed to fetch') : null);
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 60));
+const at = (path) => a.asked.indexOf(path);
+out({ before, call: a.Calls._state.call && a.Calls._state.call.id, cards: a.cards(), said: a.said,
+      order: [at('/chat/calls/config'), at('/chat/calls/c1/end'), at('/chat/calls/c2/answer')] });
+""" % (RINGING, "true" if reached else "false"))
+    assert out["before"] == ["c1", ["c2"]]
+    read, hung_up, answered = out["order"]
+    if reached:
+        assert out["call"] == "c2" and out["cards"] == [] and out["said"] == []
+        assert 0 <= read < hung_up < answered
+    else:
+        assert out["call"] == "c1" and out["cards"] == ["c2"], "the one call was ended and the other not taken"
+        assert hung_up == answered == -1
+        assert out["said"] == ["The vault could not be reached, so the call was not answered."]
+
+
+@pytest.mark.parametrize("first", ["older", "later"])
+def test_of_two_questions_asked_close_together_the_later_answer_stands(first):
+    """The older one still says that the call rings; it was answered elsewhere before the later one was asked, and the
+    word of that was lost. Whichever answer comes first, no card is left."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+const answer = a.page.apiRequest;
+const waits = [];
+a.page.apiRequest = async (path, o) => {
+    if (path !== '/chat/calls/live') return answer(path, o);
+    const now = vault.live.slice();
+    await new Promise((go) => waits.push(go));
+    return { calls: now };
+};
+a.on('dockvault:signed-in');
+await settle();
+vault.live = [];
+a.on('dockvault:catch-up');
+await settle();
+const asked = waits.length;
+const order = '%s' === 'older' ? [0, 1] : [1, 0];
+waits[order[0]]();
+await settle();
+const between = a.cards();
+waits[order[1]]();
+await settle();
+out({ asked, between, cards: a.cards(), ringing: a.ringing() });
+""" % (RINGING, first))
+    assert out["asked"] == 2
+    assert out["between"] == (["c1"] if first == "older" else [])
+    assert out["cards"] == [] and out["ringing"] is False
+
+
+def test_a_card_still_being_made_from_an_older_answer_never_shows():
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+const answer = a.page.apiRequest;
+let made;
+a.page.apiRequest = async (path, o) => {
+    if (path.startsWith('/chat/conversations/')) await new Promise((go) => { made = go; });
+    return answer(path, o);
+};
+a.on('dockvault:signed-in');
+await settle();
+const making = !!made;
+vault.live = [];
+a.on('dockvault:catch-up');
+await settle();
+made();
+await settle();
+out({ making, cards: a.cards() });
+""" % RINGING)
+    assert out == {"making": True, "cards": []}
+
+
+@pytest.mark.parametrize("hangs, seconds, said", [
+    ("/chat/calls/config", 5, "Calls are not available."),
+    ("/group-call", 10, "The vault could not be reached, so the call was not started.")])
+def test_a_group_call_whose_start_hangs_is_given_up_too(hangs, seconds, said):
+    out = _node("""
+const t = tab('t', { live: [] }, { file: 'group_calls.js' });
+const chat = { byId: new Map([[CID, { id: CID, kind: 'group', members: [{ id: 'ada', username: 'ada' }] }]]),
+    config: { settings: { calls: true, group_calls: true } } };
+t.page.Chat = { _state: chat };
+const bar = t.page.document.createElement('div');
+t.page.document.body.appendChild(bar);
+t.page.GroupCalls.attach(bar, CID);
+await settle();
+t.hangs = (path) => path.endsWith('%s');
+const words = (n) => [n.textContent].concat(...n.children.map(words)).filter(Boolean);
+const find = (n, text) => (n.on.click && words(n).includes(text) ? n
+    : n.children.reduce((f, c) => f || find(c, text), null));
+find(bar, 'Start a group call').on.click();
+await new Promise((r) => setTimeout(r, 60));
+const before = t.said.length;
+t.hung[%d].forEach((over) => over());
+await new Promise((r) => setTimeout(r, 60));
+out({ before, said: t.said, call: !!t.page.GroupCalls._state.call });
+""" % (hangs, seconds))
+    assert out == {"before": 0, "said": [said], "call": False}
+
+
+@pytest.mark.parametrize("way", ["taken", "refused", "lost", "hangs"])
+def test_the_notice_of_a_group_call_goes_only_once_it_is_joined(way):
+    """Until then it is a way into the call. A join given up may have got there all the same: its place is left."""
+    out = _node("""
+const way = '%s';
+const call = { id: 'g1', kind: 'audio', state: 'active', max_people: 6, people: [{ user_id: 'ada', device: 'x' }] };
+const t = tab('t', { live: [] }, { file: 'group_calls.js' });
+const chat = { byId: new Map([[CID, { id: CID, kind: 'group', members: [{ id: 'ada', username: 'ada' }] }]]),
+    config: { settings: { calls: true, group_calls: true } } };
+t.page.Chat = { _state: chat };
+t.on('dockvault:signed-in');
+const answer = t.page.apiRequest;
+let closedAtJoin = null;
+t.page.apiRequest = async (path, o) => {
+    if (path.endsWith('/group-call')) return { call };
+    if (path.endsWith('/join')) {
+        closedAtJoin = t.closed.length;
+        await answer(path, o);
+        return { call: Object.assign({}, call, { people: [] }) };
+    }
+    return answer(path, o);
+};
+if (way === 'refused') {
+    t.broken = (path) => (path.endsWith('/join') ? Object.assign(new Error('Full.'), { status: 409 }) : null);
+}
+if (way === 'lost') t.broken = (path) => (path.endsWith('/join') ? new TypeError('Failed to fetch') : null);
+if (way === 'hangs') t.hangs = (path) => path.endsWith('/join');
+const bar = t.page.document.createElement('div');
+t.page.document.body.appendChild(bar);
+t.page.GroupCalls.attach(bar, CID);
+await settle();
+const words = (n) => [n.textContent].concat(...n.children.map(words)).filter(Boolean);
+const find = (n, text) => (n.on.click && words(n).includes(text) ? n
+    : n.children.reduce((f, c) => f || find(c, text), null));
+find(bar, 'Join').on.click();
+await new Promise((r) => setTimeout(r, 60));
+const waiting = t.said.length === 0;
+t.hung[10].forEach((over) => over());
+await new Promise((r) => setTimeout(r, 60));
+out({ closedAtJoin, waiting, closed: t.closed, said: t.said, join: words(bar).includes('Join'),
+      left: t.asked.filter((p) => p === '/chat/group-calls/g1/leave').length });
+""" % way)
+    assert out["closedAtJoin"] == 0, "the notice went before the join was sent"
+    assert out["closed"] == (["g1"] if way == "taken" else [])
+    assert out["waiting"] is (way in ("taken", "hangs"))
+    said = {"taken": [], "refused": ["Full."]}
+    assert out["said"] == said.get(way, ["The vault could not be reached, so the call was not joined."])
+    assert out["join"] is (way != "taken")
+    assert out["left"] == (1 if way in ("lost", "hangs") else 0)
+
+
 @pytest.mark.parametrize("says, stays", [("{}", True), ("{ status: 503 }", True), ("{ status: 404 }", False)])
 def test_a_group_call_that_could_not_be_joined_keeps_its_card_unless_the_vault_says_otherwise(says, stays):
     """A Join lost with the network asks again who is in the call, which is lost too: the call goes on, and the way
@@ -433,7 +736,8 @@ await settle();
 out({ before, after: words(bar), said: t.said });
 """ % says)
     assert "Join" in out["before"] and "A group call is going on" in out["before"]
-    assert out["said"] == ["no"] or out["said"] == ["Calls are not available."], out
+    assert out["said"] == (["no"] if "status" in says
+                           else ["The vault could not be reached, so the call was not joined."]), out
     assert ("Join" in out["after"]) is stays and ("Start a group call" in out["after"]) is not stays
 
 

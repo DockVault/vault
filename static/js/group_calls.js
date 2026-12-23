@@ -219,7 +219,9 @@
     // The last ones stay until the new ones are in (a connection made meanwhile reads them), and on a failed read.
     async function freshConfig(ask) {
         try {
-            const cfg = await (ask || api)('/chat/calls/config');
+            const N = window.CallConnection;
+            const path = '/chat/calls/config';
+            const cfg = await (ask ? ask(path) : N.within(N.ASK_MS, (signal) => api(path, { signal })));
             cfg._at = Date.now();
             G.config = cfg;
             return cfg;
@@ -539,8 +541,8 @@
     async function startCall(conversationId, kind) {
         // Starting where a call goes on joins it: that call's id, when the card knows it.
         const known = (G.cards.get(String(conversationId)) || {}).id || null;
-        return enter(conversationId, kind, () => post(`/chat/conversations/${encodeURIComponent(conversationId)}/group-call`,
-            { kind, device: DEVICE }), known);
+        const path = `/chat/conversations/${encodeURIComponent(conversationId)}/group-call`;
+        return enter(conversationId, kind, () => press(path, { kind, device: DEVICE }), known);
     }
 
     // A group call's start rang as a notice on this device (static/js/push.js): joining it, on this device or another
@@ -551,9 +553,14 @@
         }
     }
 
+    // Given up when it hangs (CallConnection.within): the person is told, and can press again.
+    function press(path, body) {
+        const N = window.CallConnection;
+        return N.within(N.PRESS_MS, (signal) => api(path, { method: 'POST', body: JSON.stringify(body), signal }));
+    }
+
     async function joinCall(conversationId, card, kind) {
-        closeNotice(card.id);
-        return enter(conversationId, kind, () => post(`/chat/group-calls/${encodeURIComponent(card.id)}/join`,
+        return enter(conversationId, kind, () => press(`/chat/group-calls/${encodeURIComponent(card.id)}/join`,
             { device: DEVICE }), card.id);
     }
 
@@ -630,7 +637,11 @@
             if (G.call === call) G.call = null;
             tellLive();
             stopStream(call.local);
-            toast((e && e.message) || 'The call could not be joined.', 'error');
+            const lost = !e || !e.status;
+            toast(lost ? `The vault could not be reached, so the call was not ${known ? 'joined' : 'started'}.`
+                : e.message || 'The call could not be joined.', 'error');
+            // It may have got there and only its answer not: the place it took would stand empty until it goes silent.
+            if (lost && known) sayLeft(known, call.conversationId);
             refreshCard(call.conversationId);
             return;
         }
@@ -644,6 +655,7 @@
             return;
         }
         call.id = out.call.id;
+        closeNotice(call.id);          // taken now: until the join had got there, the notice was a way into the call
         noteVault(call, out.call);
         // Ended while the answer was on its way (a room's channel deleted meanwhile ends the call started in it, and
         // its end can be told before the start's answer comes): closed now, not when the first alive request finds

@@ -232,7 +232,13 @@ connections take it too.
 **The end, said until it is heard.** Hanging up without a network told nobody, and the other side waited 75 s. The page
 repeats the end of that call (`/end`, `/leave`, naming it) until the vault answers, for at most 80 s, and at once when
 the device or the app's socket is back, also when the page is in another call by then. A new call to the same
-person waits up to 3 s for it.
+person waits up to 3 s for it. A decline is repeated the same way.
+
+**A press that hangs.** A network can swallow a request without ever failing it. The page gives a question (the
+settings, the calls that ring) 5 s and a press (Accept, Join, starting a group call) 10 s, then goes on as if it had
+failed: it says so, asks the vault which calls there are, and the call shows again with its buttons while it rings or
+goes on. A join given up may have been heard, so its place is left. The notice of a group call on the device closes
+once the join has succeeded. Answering a second call hangs up the first only after the vault was reached.
 
 The page tells the vault that it is there at once when its connection is back, not at the next 15 s. The vault counts
 75 s of silence before it ends a call, or a place in a group call: 45 s of trying, 15 s that the last word can be

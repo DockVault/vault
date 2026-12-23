@@ -15,7 +15,8 @@
  *   everything without a word (a lift, a tunnel), requests hang, and those begun meanwhile hang on long after it is
  *   back. So a lost call asks nothing of the vault until the app's socket, opened anew again and again, opens.
  * - renewals() bounds how often one person's connection is made anew, of() ends the wait for a connection that was
- *   closed, and insist() repeats the end of a call until the vault has heard it.
+ *   closed, insist() repeats the end of a call until the vault has heard it, and within() gives up a request that
+ *   hangs, so that a person who pressed Accept or Join is told and can press again.
  * lostPanel() is what a call shows meanwhile, over its whole view: that the connection is lost, that it is being made
  * again, and for how long. It is read out once, as an alert.
  *
@@ -51,6 +52,10 @@
     // The end of a call is repeated for this long: by then the vault has ended it itself (STALE_SECONDS).
     const INSIST_MS = 80000;
     const HUNG_MS = 4000;
+    // A question (ASK_MS), and a press that the vault acts on (PRESS_MS: given up sooner, it might be taken all the
+    // same), are waited for this long.
+    const ASK_MS = 5000;
+    const PRESS_MS = 10000;
     // A request sent just after a change of network is given up, and sent again, after each of these (line).
     const AGAIN_MS = [1000, 2000, 3000];
     // The device's two ways to say that it is back (online, another kind of network) count as one within this long.
@@ -239,6 +244,17 @@
         return { answered, stop, enough };
     }
 
+    // One request, given up after ``ms`` as if it had failed on its way: on a network that swallows everything it would
+    // hang for minutes. ``send(signal)`` sends it.
+    function within(ms, send) {
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), ms);
+        const over = () => clearTimeout(timer);
+        const out = send(stop.signal);
+        out.then(over, over);
+        return out;
+    }
+
     // Whether the device says it has a network at all. (A browser that does not say counts as having one.)
     function online() { return navigator.onLine !== false; }
 
@@ -421,7 +437,7 @@
 
     window.CallConnection = {
         POLL_MS, PROBE_MS, STALL_MS, DOUBT_MS, DOUBT_FOR_MS, GIVE_UP_MS, UNANSWERED_MS, UNCONNECTED_MS, SOUND_MS,
-        RENEW_MOST,
-        received, flow, word, renewals, of, shut, insist, online, watch, line, lostPanel,
+        RENEW_MOST, ASK_MS, PRESS_MS,
+        received, flow, word, renewals, of, shut, insist, within, online, watch, line, lostPanel,
     };
 })();

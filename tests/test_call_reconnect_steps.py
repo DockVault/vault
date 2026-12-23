@@ -1820,15 +1820,17 @@ const join = run({{ G, call, known: null, setTimeout: clock.setTimeout, stopStre
 def test_an_end_is_said_no_more_once_the_other_side_has_ended_the_call_too():
     got = _node("""
 const stopped = [];
-const C = { call: null, endings: new Map(['a', 'b'].map((id) => [id, { enough: () => stopped.push(id) }])) };
+const said = (ids) => new Map(ids.map((id) => [id, { enough: () => stopped.push(id) }]));
+const C = { call: null, endings: said(['a', 'b']), declined: said(['c', 'd']) };
 const none = () => {};
 const onEnded = run(
     { C, unanswered: none, dropIncoming: none, tellTabs: none, finish: none, toast: none, me: () => 'x' },
     part(text('calls.js'), '    function onEnded(ev) {', '\\n    }\\n') + '\\n    }\\nreturn onEnded;');
 onEnded({ call_id: 'a', outcome: 'ended' });
+onEnded({ call_id: 'd', outcome: 'ended' });
 out(stopped);
 """)
-    assert got == ["a"], got
+    assert got == ["a", "d"], got
 
 
 def test_a_call_that_began_over_the_relay_alone_stays_so_on_every_connection():

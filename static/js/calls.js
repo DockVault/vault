@@ -40,6 +40,9 @@
         over: new Set(),       // the ids of the last calls that ring no more, here or anywhere
         rang: new Set(),       // the ids of the last calls that rang here and that nobody has taken or declined here
         endings: new Map(),    // the calls this tab has left and the vault has not heard so yet: id -> the repeated end
+        declined: new Map(),   // the calls declined here, the same way
+        asks: 0,               // how often the vault was asked which calls there are (catchUp), and the last of the
+        told: 0,               // questions whose answer was taken
         early: [],             // call frames that came before this tab learnt its new call's id
         root: null,
         gen: 0,                // counts sign-outs: work begun for one person is dropped for the next
@@ -153,9 +156,20 @@
 
     // ------------------------------------------------------------------ settings and people
 
+    // A question, and a press the vault acts on: given up when they hang (CallConnection.within).
+    function ask(path) {
+        const N = window.CallConnection;
+        return N.within(N.ASK_MS, (signal) => api(path, { signal }));
+    }
+
+    function press(path, body) {
+        const N = window.CallConnection;
+        return N.within(N.PRESS_MS, (signal) => api(path, { method: 'POST', body: JSON.stringify(body), signal }));
+    }
+
     async function loadConfig(fresh) {
         if (!fresh && C.config && Date.now() - C.config._at < 10 * 60 * 1000) return C.config;
-        const cfg = await api('/chat/calls/config');
+        const cfg = await ask('/chat/calls/config');
         cfg._at = Date.now();
         C.config = cfg;
         window.Sounds.vaultDefault(cfg.sounds);
@@ -684,7 +698,13 @@
     async function start(conversationId, kind) {
         if (C.call) { toast('You are already in a call.'); if (C.call.view === 'mini') expand(); return; }
         let cfg;
-        try { cfg = await loadConfig(true); } catch (e) { toast((e && e.message) || 'Calls are not available.', 'error'); return; }
+        try {
+            cfg = await loadConfig(true);
+        } catch (e) {
+            toast(e && e.status ? e.message || 'Calls are not available.'
+                : 'The vault could not be reached, so the call was not started.', 'error');
+            return;
+        }
         if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
         if (kind === 'video' && !cfg.video) kind = 'audio';
         const conv = await conversation(conversationId);
@@ -847,6 +867,7 @@
         if (C.incoming.has(info.id) || gen !== C.gen) return;
         // Answered, declined or given up while its card was made: it never shows and never rings.
         if (C.over.has(String(info.id))) return;
+        if (info.asked < C.told) return;            // from a question whose answer a later one has replaced (catchUp)
         const card = el('div', 'call-incoming');
         card.setAttribute('role', 'alertdialog');
         card.setAttribute('aria-label', `Incoming ${info.kind === 'video' ? 'video ' : ''}call from ${peer.username}`);
@@ -920,7 +941,19 @@
         C.rang.delete(String(id));
         dropIncoming(id);
         tellTabs(id);
-        try { await post(`/chat/calls/${encodeURIComponent(id)}/decline`); } catch (_) { /* it ends by itself */ }
+        await sayNo(id);
+    }
+
+    // That a call is declined, said until the vault has heard it: else it rings on for the caller.
+    function sayNo(id) {
+        const key = String(id);
+        if (!C.declined.has(key)) {
+            const no = window.CallConnection.insist((signal) => api(`/chat/calls/${encodeURIComponent(key)}/decline`,
+                { method: 'POST', body: '{}', signal }));
+            C.declined.set(key, no);
+            no.answered.then(() => C.declined.delete(key));
+        }
+        return C.declined.get(key).answered;
     }
 
     async function accept(id, withVideo) {
@@ -931,10 +964,7 @@
         C.rang.delete(String(id));
         dropIncoming(id);
         tellTabs(id);
-        if (C.call) {
-            // Answering a second call hangs up the first, as a phone does.
-            await hangUp('ended');
-        }
+        const first = C.call;
         window.Sounds.quiet();
         let cfg;
         try {
@@ -944,11 +974,14 @@
             ringAgain(id);
             return;
         }
+        // Answering a second call hangs up the first, as a phone does: only now that the vault was reached, or a press
+        // on a network that is gone would end the one call and not take the other.
+        if (first && C.call === first) await hangUp('ended');
         // A call placed meanwhile, while the settings were read: that one goes on, and this one is declined rather
         // than left ringing (taken too, the connection of the one replaced would be left open). Never the call this
         // press answers, taken by another press of its own.
         if (C.call) {
-            if (C.call.id !== id) post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
+            if (C.call.id !== id) sayNo(id);
             return;
         }
         const info = r.info;
@@ -960,7 +993,7 @@
         } catch (e) {
             dropFailed(call);
             toast(e.message, 'error');
-            post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
+            sayNo(id);
             return;
         }
         watchMic(call, call.local.getAudioTracks()[0]);
@@ -969,7 +1002,7 @@
         if (C.call !== call) { stopStream(call.local); return; }
         if (cfg.relay) {
             // The relay's credential comes only with a call; without it the call still tries directly.
-            try { relayGiven(call, await api(`/chat/calls/${encodeURIComponent(id)}/ice`)); } catch (_) { /* direct */ }
+            try { relayGiven(call, await ask(`/chat/calls/${encodeURIComponent(id)}/ice`)); } catch (_) { /* direct */ }
             if (C.call !== call) { stopStream(call.local); return; }
         }
         try {
@@ -979,11 +1012,12 @@
             // not left "connecting" with the microphone open.
             dropFailed(call);
             toast('The call could not be set up on this browser.', 'error');
-            post(`/chat/calls/${encodeURIComponent(id)}/decline`).catch(() => {});
+            sayNo(id);
             return;
         }
         try {
-            noteVault(call, ((await post(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE })) || {}).call);
+            const out = await press(`/chat/calls/${encodeURIComponent(id)}/answer`, { device: DEVICE });
+            noteVault(call, (out || {}).call);
         } catch (e) {
             dropFailed(call);
             toast(whyNotTaken(e, 'The call has ended.'), 'info');
@@ -1217,7 +1251,9 @@
         if (missed) unanswered(ev.call_id);
         dropIncoming(ev.call_id);
         tellTabs(ev.call_id, missed);
-        if (C.endings.has(String(ev.call_id))) C.endings.get(String(ev.call_id)).enough();
+        [C.endings, C.declined].forEach((said) => {
+            if (said.has(String(ev.call_id))) said.get(String(ev.call_id)).enough();
+        });
         const call = C.call;
         if (!call || call.id !== ev.call_id) return;
         const by = String(ev.actor_id || '') !== me();
@@ -1875,12 +1911,19 @@
 
     // True once the vault has answered; false when it could not be reached. The settings read before do where only
     // they could not be read now: a call that rings is shown for the vault's word on the calls, not for theirs.
+    // Of two asked close together the later one's answer stands: the other can be older, and would show a card for a
+    // call answered since. A card it has made goes by the later one's word.
     async function catchUp() {
+        C.asks += 1;
+        const n = C.asks;
         try {
             await loadConfig(true).catch((e) => { if (refused(e) || !C.config) throw e; });
             if (!C.config.available) return true;
             const shown = Array.from(C.incoming.keys());
-            const out = await api('/chat/calls/live');
+            const out = await ask('/chat/calls/live');
+            if (n < C.told) return true;
+            C.told = n;
+            C.incoming.forEach((r, id) => { if (r.info.asked < n && !shown.includes(id)) shown.push(id); });
             // A card whose call rings no more: its end came while the page was away. Not one that came since the
             // question was sent.
             const rings = new Set((out.calls || []).filter((c) => c.state === 'ringing').map((c) => String(c.id)));
@@ -1888,7 +1931,7 @@
             await Promise.all((out.calls || []).map((c) => {
                 if (C.call && C.call.id === c.id) answeredMeanwhile(C.call, c);
                 return c.state === 'ringing' && c.you === 'callee'
-                    ? showIncoming({ id: c.id, conversation_id: c.conversation_id, kind: c.kind }) : null;
+                    ? showIncoming({ id: c.id, conversation_id: c.conversation_id, kind: c.kind, asked: n }) : null;
             }));
             return true;
         } catch (e) {
@@ -1913,6 +1956,7 @@
         const ending = C.call ? hangUp('ended') : (C.endings.size ? ended(4000) : null);
         // Not said on with the session of whoever signs in next.
         if (ending) ending.then(() => C.endings.forEach((end) => end.stop()));
+        C.declined.forEach((no) => no.stop());
         Array.from(C.incoming.keys()).forEach(dropIncoming);
         C.over.clear();            // whoever signs in next is rung for a call that still rings
         C.rang.clear();
