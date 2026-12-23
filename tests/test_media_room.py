@@ -79,6 +79,51 @@ out([stream.getTracks().length, told.at(-1), room.of('ada')]);""")
     assert (last["op"], last["line"], last["from"]) == ("stream", None, None)
 
 
+def test_a_line_used_again_carries_what_is_on_it_now():
+    """LiveKit gives a line that ended to the next stream, and may say of the one before only afterwards that it is
+    gone. Mutation: looked up by the receiver, that word takes the screen away again, or finds nothing."""
+    got = run("""
+const { room, told, lists } = makes();
+await lists('me', 'ada', 'ben');
+const [live] = lives;
+const says = () => told.filter((m) => m.side === 'receive').map((m) => m.from).at(-1);
+const camera = live.comes('ada', 'camera');
+const line = live.track('ada', camera);
+const id = line.transform.options.stream;
+room.opens(id, 'camera');
+const shows = [room.of('ada').shows.video];
+const screen = live.comes('ada', 'screen_share');
+live.track('ada', screen, line);
+live.ends('ada', camera, { receiver: true });
+shows.push(says());
+room.opens(id, 'screen');
+shows.push(room.of('ada').shows.video, room.of('ada').stream.getTracks().length);
+live.ends('ada', screen);
+shows.push(room.of('ada').shows.video, room.of('ada').stream.getTracks().length, says());
+live.track('ben', live.comes('ben', 'camera'), line);
+shows.push(says());
+room.opens(id, 'camera');
+out([shows, room.of('ada').shows.video, room.of('ben').shows.video, room.carried.size]);""")
+    assert got == [["camera", "ada", "screen", 1, None, 0, None, "ben"], None, "camera", 1]
+
+
+def test_the_camera_that_ends_late_leaves_the_screen_there():
+    """Seen in Chromium: the screen has opened on a line of its own before the word comes that the camera is gone."""
+    got = run("""
+const { room, lists } = makes();
+await lists('me', 'ada');
+const [live] = lives;
+const camera = live.comes('ada', 'camera');
+const first = live.track('ada', camera);
+room.opens(first.transform.options.stream, 'camera');
+const second = live.track('ada', live.comes('ada', 'screen_share'));
+room.opens(second.transform.options.stream, 'screen');
+const both = room.of('ada').stream.getTracks().map((t) => t === second.track);
+live.ends('ada', camera);
+out([both, room.of('ada').shows.video, room.of('ada').stream.getTracks().map((t) => t === second.track)]);""")
+    assert got == [[True], "screen", [True]]
+
+
 def test_nine_pictures_a_screen_first_then_who_spoke_last():
     got = run("""
 const { room, lists } = makes();

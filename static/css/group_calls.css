@@ -227,9 +227,10 @@
 .group-call-check[data-state="wrong"]:has(> .group-call-check-numbers[hidden]) { right: .5rem; border-radius: 10px; }
 /* What is wrong with a connection comes under the check, never over it. */
 .group-call-tile:has(> .group-call-check:not([hidden])) .group-call-unreachable { top: auto; bottom: 2.6rem; }
-/* The small window says only that somebody may be listening. */
-.group-call-stage.is-mini .group-call-seal:not([data-state="wrong"]):not([data-state="unfinished"]) { display: none; }
-.group-call-stage.is-mini .group-call-seal > :not(.call-strip),
+/* The small window says only that somebody may be listening, and that nobody hears this person. */
+.group-call-stage.is-mini .group-call-seal:not([data-state="wrong"], [data-state="unfinished"], [data-trouble]),
+.group-call-stage.is-mini .group-call-seal > :not(.call-strip, #group-call-trouble),
+.group-call-stage.is-mini .group-call-seal:not([data-state="wrong"], [data-state="unfinished"]) > .call-strip,
 .group-call-stage.is-mini .group-call-seal .call-strip > :not(.call-checked) { display: none; }
 .group-call-stage.is-mini .group-call-check:not([data-state="wrong"]) { display: none; }
 .group-call-stage.is-mini .group-call-check-numbers { display: none; }

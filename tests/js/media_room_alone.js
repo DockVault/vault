@@ -160,14 +160,23 @@ class LiveRoom extends Events {
         return pub;
     }
 
-    /** Its track is there. ``as``: the name the media server gives it. */
-    track(identity, pub, as) {
-        const track = new MediaStreamTrack(pub.kind);
-        const receiver = { transform: null, bytes: 0, track };
+    /** Its track is there, on a line of its own or on one that carried another (``on``). */
+    track(identity, pub, on) {
+        const receiver = on || { transform: null, bytes: 0, track: new MediaStreamTrack(pub.kind) };
+        const { track } = receiver;
         receiver.getStats = async () => new Map([['t', { type: 'transport', bytesReceived: receiver.bytes }]]);
         this.engine.says('mediaTrackAdded', track, null, receiver);
-        this.says('trackSubscribed', { mediaStreamTrack: track, receiver }, pub, { identity: as || identity });
+        pub.track = { mediaStreamTrack: track, receiver };
+        this.says('trackSubscribed', pub.track, pub, { identity });
         return receiver;
+    }
+
+    /** It is received no more. LiveKit has often forgotten the receiver by the time it says so. */
+    ends(identity, pub, { receiver = false } = {}) {
+        const { track } = pub;
+        pub.track = null;
+        if (!receiver) track.receiver = undefined;
+        this.says('trackUnsubscribed', track, pub, { identity });
     }
 }
 Object.assign(LiveRoom, { encrypts: true, refuses: false, connecting: null, publishing: null });

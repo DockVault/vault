@@ -290,7 +290,7 @@ const MediaRoom = (() => {
             live.on('trackPublished', mine(() => this.chooses()));
             live.on('trackUnpublished', mine((pub, { identity }) => { this.shown(identity); this.chooses(); }));
             live.on('trackSubscribed', mine((track, pub, { identity }) => this.belongs(track, pub, identity)));
-            live.on('trackUnsubscribed', mine((track) => this.without(track)));
+            live.on('trackUnsubscribed', mine((track, pub) => this.without(pub)));
             live.on('trackMuted', mine((pub, { identity }) => this.shown(identity)));
             live.on('trackUnmuted', mine((pub, { identity }) => this.shown(identity)));
             live.on('activeSpeakersChanged', mine((all) => this.speak(all)));
@@ -465,7 +465,7 @@ const MediaRoom = (() => {
             if (had) return had;
             this.count += 1;
             const id = `${this.line} in ${this.count}`;
-            const it = { id, receiver, media: track.kind, name: null, track, source: null, opened: false };
+            const it = { id, receiver, media: track.kind, name: null, pub: null, track, source: null, opened: false };
             this.carried.set(id, it);
             this.wraps(receiver, id);
             this.hears(it);
@@ -488,24 +488,27 @@ const MediaRoom = (() => {
             const it = this.receiver(track.mediaStreamTrack, track.receiver);
             if (!this.people.has(name)) { this.asksFor(pub, false); return; }
             if (it.name !== name) Object.assign(it, { name, opened: false, source: null });
-            it.track = track.mediaStreamTrack;
+            Object.assign(it, { track: track.mediaStreamTrack, pub });
             this.hears(it);
             this.shown(name);
         }
 
-        without(track) {
-            for (const [id, it] of this.carried) if (it.receiver === track.receiver) this.loses(id, it);
+        /** What somebody published is received no more. The line may carry another by then: LiveKit uses it again, and
+         *  its word that the one before is gone can come after the first of the next. */
+        without(pub) {
+            for (const [id, it] of this.carried) if (it.pub === pub) this.loses(id, it);
             this.on.changed();
         }
 
         /** Whatever comes on this line next is somebody else's. */
         loses(id, it) {
             const one = this.people.get(it.name);
-            if (one) {
+            // Their next picture may be there already, on another line: that one stays.
+            if (one && one.stream.getTracks().includes(it.track)) {
                 one.stream.removeTrack(it.track);
-                if (it.opened) one.shows[it.media] = null;
+                one.shows[it.media] = null;
             }
-            Object.assign(it, { name: null, opened: false, source: null });
+            Object.assign(it, { name: null, pub: null, opened: false, source: null });
             if (!this.over) this.hears(it);
         }
 

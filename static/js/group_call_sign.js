@@ -514,6 +514,7 @@
                 : state.roundsLeft > FEW_LEFT ? '' : done ? 'This call cannot be checked any more.'
                 : `You can check this call ${state.roundsLeft} more ${state.roundsLeft === 1 ? 'time' : 'times'}.`);
             this.stop.hidden = !this.trouble;
+            this.node.toggleAttribute('data-trouble', !!this.trouble);
             say(this.stopText, this.trouble ? WHOLE[this.trouble.is] : '');
             this.join.hidden = !this.trouble || !this.trouble.again;
             this.drawNotes(state);
