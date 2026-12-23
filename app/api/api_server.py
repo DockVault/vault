@@ -17911,7 +17911,7 @@ async def delete_user(
     # rows, and comes before the last-administrator check, which locks every administrator's row: vault
     # rows are always locked first, since a rotation holding one goes on to write key rows, and writing a
     # key row locks the user it names (see _blacklist_user_vault_keys). A refusal below rolls it back.
-    from app.api.ecc_router import record_rotations_owed_by
+    from app.api.ecc_router import no_key_came_meanwhile, record_rotations_owed_by
     record_rotations_owed_by(db, user.id)
 
     # The account's turn at its sessions (the order of the locks, app/services/sign_in.py). A sign-in of the
@@ -17963,6 +17963,7 @@ async def delete_user(
                                              details={"main_vault": True, "with_account": str(user_id)}))
             # Its statements run now: the vaults trigger refuses here a hold placed after the checks above.
             main_service.delete_vaults_rows_at_once([main_id], current_user)
+        no_key_came_meanwhile(db, user.id)
         db.delete(user)
         db.commit()
     except (_OperationalError, _StaleDataError) as failed:

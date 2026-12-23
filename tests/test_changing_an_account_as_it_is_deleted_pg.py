@@ -7,14 +7,17 @@ request waits for the first and is then answered: the change made and the accoun
 deleted and the change answered 404. Taken in two orders, each would hold what the other waits for, and the database
 would end one of the two (40P01, deadlock detected).
 
-A second deletion of the account meets the first in the same way, and finds no account either.
+A second deletion of the account meets the first in the same way, and finds no account either. A key of a vault that is
+given to the account as its deletion starts is seen before the account goes.
 
 Each side runs in a thread with a connection of its own, held where it has its first turns until the other waits.
 """
 import time
+import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
 
 from _async_run import run_coroutine
 from test_deleting_an_account_as_its_main_vault_is_made_pg import (  # noqa: F401
@@ -118,3 +121,42 @@ def test_a_second_deletion_that_waited_for_the_first_finds_no_account(two, monke
     with two.engine.connect() as c:
         assert c.execute(text("SELECT count(*) FROM audit_logs WHERE action = 'user_deleted' AND resource_id = :i"),
                          {"i": str(two.cy)}).scalar() == 1
+
+
+@pytest.mark.parametrize("who", ["administrator", "host"])
+@pytest.mark.parametrize("team", [False, True], ids=["direct", "team"])
+def test_a_vaults_key_given_as_the_deletion_starts_is_not_forgotten(two, monkeypatch, who, team):
+    """The deletion had looked which vaults owe a rotation, and went on without this one: nothing told its owner that
+    somebody who had its key is gone. Mutation: not asked again before the account's row goes."""
+    vault, algorithm = uuid.uuid4(), sorted(ecc_router.TEAMPRIV_ALGOS if team else ecc_router.DIRECT_DEK_ALGOS)[0]
+    owed = f"SELECT rotation_owed_epoch FROM vaults WHERE id = '{vault}'"
+    with Session(two.engine) as db:
+        db.add(m.Vault(id=vault, name="v", owner_id=two.root, type="zero_knowledge", dek_version=2,
+                       team_key_version=3, key_wrapping_mode="hierarchical" if team else "direct"))
+        db.commit()
+    rotations, came = ecc_router.record_rotations_owed_by, []
+
+    def and_then_a_key(db, uid):
+        marked = rotations(db, uid)
+        if not came:
+            came.append(marked)
+            with Session(two.engine) as other:
+                other.add(m.VaultMemberKey(vault_id=vault, user_id=uid, encrypted_dek="x", ephemeral_public_key="x",
+                                           wrapping_algorithm=algorithm, key_version=3 if team else 2))
+                other.commit()
+        return marked
+    monkeypatch.setattr(ecc_router, "record_rotations_owed_by", and_then_a_key)
+    said = []
+    for _ in range(2):
+        deleting = _deletion(two, who)
+        deleting.start()
+        deleting.join(60)
+        said.append(deleting.outcome)
+        with two.engine.connect() as c:
+            said.append(c.execute(text(owed)).scalar())
+    assert came == [[]] and said[1:] == [None, ("ok", said[2][1]), 3 if team else 2], said
+    if who == "administrator":
+        assert said[0][0] == 503, said
+    else:                                       # which the host's command answers as busy (app/core/host_operator.py)
+        assert said[0][1].startswith("StaleDataError"), said
+    assert _left(two) == NOTHING

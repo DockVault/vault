@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 from pydantic import BaseModel, Field, StrictBool
 from typing import Any, Dict, Optional, List
 from dataclasses import dataclass
@@ -1106,6 +1107,20 @@ def record_rotations_owed_by(db: Session, user_id) -> List[str]:
         locked.rotation_owed_epoch = getattr(locked, axis, 1) or 1
         marked.append(vid)
     return marked
+
+
+def no_key_came_meanwhile(db: Session, user_id) -> None:
+    """The last question before the account's row goes: whether it was given a vault's key after
+    record_rotations_owed_by looked, so that the vault would not know of the rotation it owes. Then nothing is deleted
+    and the answer is busy (StaleDataError). With the row locked here no key can come any more."""
+    db.query(User.id).filter(User.id == user_id).with_for_update().first()
+    db.flush()
+    for vault in db.query(Vault).filter(Vault.id.in_(
+            db.query(VaultMemberKey.vault_id).filter(VaultMemberKey.user_id == user_id))).all():
+        axis = 'team_key_version' if _is_hierarchical(vault) else 'dek_version'
+        if _had_current_key(db, vault, user_id) and \
+                not _owed_since_a_holder_was_deleted(vault, getattr(vault, axis, 1) or 1):
+            raise StaleDataError("the account was given a vault's key meanwhile")
 
 
 def _team_rotation_owed(db: Session, vault: Vault) -> bool:

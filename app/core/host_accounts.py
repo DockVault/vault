@@ -930,7 +930,7 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
     itself (SYSTEM). ``not_a_manager``: refused when the account manages people or audits, judged first of all, and
     again in the account's turn (refuse_a_manager)."""
     from sqlalchemy import func
-    from app.api.ecc_router import record_rotations_owed_by
+    from app.api.ecc_router import no_key_came_meanwhile, record_rotations_owed_by
     from app.core import account_limits, hold_refusals
     from app.core.admin_power import holds_admin_role
     from app.core.authorization import PermissionService
@@ -1001,6 +1001,7 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
         # In a few statements, not a file at a time: a person within the free limits may hold tens of thousands of
         # files. The vaults trigger refuses a held vault's deletion as its statement runs.
         service.delete_vaults_rows_at_once(owned, getattr(by, "username", None))
+        no_key_came_meanwhile(db, user_id)
         db.delete(user)
         db.commit()
     except Exception as exc:
