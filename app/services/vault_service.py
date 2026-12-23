@@ -1325,8 +1325,10 @@ class VaultService:
         """delete_vault's rows: the vault and everything it holds, in a few statements
         (delete_vaults_rows_at_once), committed. The vault's directory stays for the caller to remove
         through the gate, after the commit."""
-        vault = self.db.query(Vault).filter(Vault.id == vault_id).first()
-        
+        # Read under its lock, which every deletion of a vault takes, and an owner's change: one that ended while this
+        # waited for it leaves no vault here, or another's, and nothing to delete or to record a second time.
+        vault = self.db.query(Vault).filter(Vault.id == vault_id).with_for_update().populate_existing().first()
+
         if not vault:
             raise VaultNotFoundError(VAULT_NOT_FOUND)
         

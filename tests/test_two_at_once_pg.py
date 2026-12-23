@@ -495,3 +495,33 @@ def test_an_administrator_taken_out_with_their_address_as_another_takes_their_ow
         return "taken out"
     turn = "SELECT pg_advisory_xact_lock({}, {}) FROM users WHERE id = '{}'".format(*one_at_a_time.ADMIN_ADDRESSES, by)
     assert _at_once(sessions, engine, turn, clear, take_out) == ["cleared", "taken out"]
+
+
+@pytest.mark.parametrize("meanwhile", ["deleted", "given to someone else"])
+def test_a_vaults_deletion_that_waited_looks_at_the_vault_again(sessions, engine, person, tmp_path, monkeypatch,
+                                                                meanwhile):
+    """Two deletions of one vault, or its ownership given away while one waits. Mutation: the vault not read under its
+    lock (delete_vault_rows): both answer that they deleted it and the log holds two rows of one deletion, or the
+    person who no longer owns it deletes it."""
+    monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
+    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
+    vault, other = uuid.uuid4(), _person(sessions)
+    with sessions() as db:
+        kept_tables.install(db)     # asked whether a legal hold keeps the vault
+        kept_chats.install(db)
+        db.add(m.Vault(id=vault, name="v", owner_id=person))
+        db.commit()
+
+    async def delete(db):
+        await _bare(api.delete_vault)(vault, _request(), None, None, db.get(m.User, person), db)
+        return "deleted"
+    held = f"SELECT 1 FROM vaults WHERE id = '{vault}'"
+    if meanwhile == "deleted":
+        assert sorted(map(str, _at_once(sessions, engine, held, delete, delete))) == ["404", "deleted"]
+    else:
+        give = text(f"UPDATE vaults SET owner_id = '{other}' WHERE id = '{vault}'")
+        assert _at_once(sessions, engine, held, delete, then=lambda on: on.execute(give)) == [403]
+    with sessions() as db:
+        assert db.query(m.Vault.id).filter_by(id=vault).count() == (meanwhile != "deleted")
+        assert db.query(m.AuditLog).filter_by(action="vault_deleted", resource_id=str(vault)).count() == \
+            (meanwhile == "deleted")
