@@ -11,6 +11,11 @@ which it then parses. Three bounds keep that cheap, for every WebSocket route:
   WS_MESSAGE_LIMIT, before the application reads it. The page sends one message, its sign-in
   {"type": "auth", "token": ...} with a token well under 1 KiB, and the server answers a ping; nothing
   a client legitimately sends comes near the limit.
+- What one socket may make the server keep or do (GuardedSocket, uvicorn's own protocol with these bounds): the
+  frames that came are read a little at a time, and no further while a message waits for the application or while
+  the client does not take what was written to it. So pings whose answers nobody reads stop being read, and
+  thousands of messages in one read wait as the bytes they came in. A message comes in at most WS_FRAGMENTS pieces:
+  empty ones count for nothing against its size, and had no end.
 - It also limits how often one address may open a socket: RATE_LIMIT_WS_CONNECT per
   RATE_LIMIT_WS_CONNECT_WINDOW seconds, an IPv6 address counted as its /64 (0 turns it off). The HTTP
   rate limiter never sees a WebSocket. A refused connect is closed before it is accepted, which the
@@ -22,6 +27,8 @@ imported only when first needed) so it is unit-testable offline.
 """
 from typing import Callable, Optional
 
+from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol
+
 KiB = 1024
 
 # The largest message the server accepts on any WebSocket. The application's own limit below is
@@ -30,6 +37,14 @@ WS_MAX_SIZE = 16 * KiB
 # The largest message the application reads: the page's sign-in message is under 1 KiB.
 WS_MESSAGE_LIMIT = 4 * KiB
 
+# The pieces of one message. Browsers send a small message whole.
+WS_FRAGMENTS = 64
+# What waits for a client to take it, before nothing more is read from it or written to it.
+WS_WRITE_BUFFER = 64 * KiB
+# Frames are read this much at a time, and this much in one turn of the event loop: a frame may be 6 bytes long.
+WS_PIECE = 1 * KiB
+WS_A_TURN = 16 * KiB
+
 CLOSE_POLICY = 1008      # policy violation: a connect refused before it is accepted
 CLOSE_TOO_BIG = 1009     # message too big
 
@@ -37,8 +52,96 @@ CONNECT_PREFIX = "rate_limit:ws_connect"
 
 
 def server_options() -> dict:
-    """uvicorn's WebSocket settings: small messages and no per-message compression."""
-    return {"ws_max_size": WS_MAX_SIZE, "ws_per_message_deflate": False}
+    """uvicorn's WebSocket settings: small messages, no per-message compression, and the protocol below."""
+    return {"ws_max_size": WS_MAX_SIZE, "ws_per_message_deflate": False, "ws": GuardedSocket}
+
+
+class GuardedSocket(WebSocketsSansIOProtocol):
+    """See the module docstring. tests/test_websocket_guard_protocol.py says loudly when a new uvicorn changes what
+    this leans on."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.spoke = False           # a whole message has come (app/core/request_guard.py asks)
+        self._rest = b""             # what came and was not read yet, from _at on
+        self._at = 0
+        self._stopped = False        # nothing is taken from the network because of it
+        self._soon = None
+
+    def connection_made(self, transport) -> None:
+        super().connection_made(transport)
+        transport.set_write_buffer_limits(high=WS_WRITE_BUFFER)
+
+    def data_received(self, data) -> None:
+        self._rest = self._rest[self._at:] + data if self._rest else data
+        self._at = 0
+        self._go_on()
+
+    def _go_on(self) -> None:
+        """Read what came, until something is in the way."""
+        if self._soon is not None:
+            self._soon.cancel()
+            self._soon = None
+        turn = 0
+        while self._rest and not self.read_paused and self.writable.is_set():
+            if self.transport.is_closing():
+                self._rest = b""
+                return
+            if turn >= WS_A_TURN:
+                self._soon = self.loop.call_soon(self._go_on)
+                break
+            piece = self._rest[self._at:self._at + WS_PIECE]
+            self._at += WS_PIECE
+            turn += WS_PIECE
+            if self._at >= len(self._rest):
+                self._rest, self._at = b"", 0
+            super().data_received(piece)
+        if self.transport.is_closing():
+            return
+        if self._rest or not self.writable.is_set():
+            self._stopped = True
+            self.transport.pause_reading()       # each time: uvicorn may have begun to read again
+        elif self._stopped:
+            self._stopped = False
+            if not self.read_paused:
+                self.transport.resume_reading()
+
+    async def receive(self):
+        message = await super().receive()
+        self._go_on()
+        return message
+
+    async def send(self, message) -> None:
+        await super().send(message)
+        if self.close_sent:
+            self._go_on()                        # to the client's own word that it closes
+
+    def pause_writing(self) -> None:
+        super().pause_writing()
+        self._go_on()
+
+    def resume_writing(self) -> None:
+        super().resume_writing()
+        self._go_on()
+
+    def handle_cont(self, event) -> None:
+        if len(self.frames) >= WS_FRAGMENTS:
+            if not self.close_sent:
+                self.conn.send_close(CLOSE_TOO_BIG, "Message in too many pieces")
+                self.handle_parser_exception()
+            return
+        super().handle_cont(event)
+
+    def send_receive_event_to_app(self) -> None:
+        self.spoke = True
+        super().send_receive_event_to_app()
+
+    def connection_lost(self, exc) -> None:
+        if self._soon is not None:
+            self._soon.cancel()
+            self._soon = None
+        self._rest, self._at = b"", 0
+        super().connection_lost(exc)
 
 
 def over_limit(message: dict, limit: int) -> bool:

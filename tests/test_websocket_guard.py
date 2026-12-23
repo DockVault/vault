@@ -361,7 +361,7 @@ def test_the_guard_is_installed_on_the_application():
 
 def test_the_server_options_are_small_messages_without_compression():
     options = wg.server_options()
-    assert options == {"ws_max_size": wg.WS_MAX_SIZE, "ws_per_message_deflate": False}
+    assert options == {"ws_max_size": wg.WS_MAX_SIZE, "ws_per_message_deflate": False, "ws": wg.GuardedSocket}
     assert wg.WS_MESSAGE_LIMIT <= wg.WS_MAX_SIZE <= 64 * KiB
 
 
