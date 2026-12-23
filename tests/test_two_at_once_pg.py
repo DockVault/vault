@@ -168,6 +168,48 @@ def test_two_departments_put_under_each_other(sessions, engine, person):
     assert sorted(map(str, said)) == ["400", "moved"]
 
 
+def test_what_a_removed_department_held_moves_up_one(sessions, person):
+    """Mutation: the sub-groups moved up on the objects this session read: they become roots."""
+    top, middle, low = (uuid.uuid4() for _ in range(3))
+    with sessions() as db:
+        for one, parent in ((top, None), (middle, top), (low, middle)):
+            db.add(m.Group(id=one, name=str(one), parent_id=parent))
+            db.flush()
+        db.commit()
+        assert [g.id for g in db.get(m.Group, middle).children] == [low]
+        run_coroutine(_bare(api.delete_group)(middle, db.get(m.User, person), db, _request()))
+    with sessions() as db:
+        assert db.get(m.Group, low).parent_id == top and db.get(m.Group, middle) is None
+
+
+def test_a_department_removed_as_its_parent_is_put_under_what_it_held(sessions, engine, person):
+    """Top holds middle, middle holds low. While middle goes (low is put under top), middle is moved out of top, and
+    top under low: each allowed by itself. The removal looks in the turn, so no two lie under each other."""
+    top, middle, low = (uuid.uuid4() for _ in range(3))
+    with sessions() as db:
+        for one, parent in ((top, None), (middle, top), (low, middle)):
+            db.add(m.Group(id=one, name=str(one), parent_id=parent))
+            db.flush()
+        db.commit()
+
+    async def gone(db):
+        return (await _bare(api.delete_group)(middle, db.get(m.User, person), db, _request())) and "gone"
+
+    async def moved(db):
+        route, me = _bare(api.update_group), db.get(m.User, person)
+        await route(middle, api.GroupUpdate(parent_id=None), me, db, _request())
+        await route(top, api.GroupUpdate(parent_id=low), me, db, _request())
+        return "moved"
+    said = _at_once(sessions, engine, f"SELECT 1 FROM groups WHERE id = '{low}'", gone, moved)
+    with sessions() as db:
+        lies = dict(db.query(m.Group.id, m.Group.parent_id).filter(m.Group.id.in_((top, middle, low))).all())
+    seen, at = set(), low
+    while at is not None:
+        assert at not in seen, (said, lies)
+        seen.add(at)
+        at = lies.get(at)
+
+
 @pytest.mark.parametrize("other", ["a passkey", "the authenticator app"])
 def test_the_two_last_second_factors_removed(sessions, engine, person, monkeypatch, other):
     monkeypatch.setattr(api, "_second_factor_effective", lambda db, user: {"required": True, "allowed": True})

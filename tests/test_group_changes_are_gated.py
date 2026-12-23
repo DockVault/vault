@@ -46,6 +46,12 @@ class _Db:
     def first(self):
         return self.group
 
+    def update(self, values, synchronize_session=None):
+        return 0                    # no sub-group to move up
+
+    def expire(self, row):
+        pass
+
     def delete(self, row):
         self.deleted.append(row)
 
@@ -58,7 +64,7 @@ def _caller():
 
 
 def _group(gid):
-    return SimpleNamespace(id=gid, name="Finance", children=[], parent_id=None)
+    return SimpleNamespace(id=gid, name="Finance", parent_id=None)
 
 
 class _Seen(list):

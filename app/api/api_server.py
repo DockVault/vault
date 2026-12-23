@@ -18171,9 +18171,10 @@ async def delete_group(
     held = _requirement_a_group_holds(db, group.id)
     if held:
         raise HTTPException(status_code=409, detail=held)
-    children = list(group.children)
-    for child in children:
-        child.parent_id = group.parent_id
+    # In the database, not on the objects: the removal below makes roots of the sub-groups this session has read.
+    children = db.query(Group).filter(Group.parent_id == group.id).update(
+        {Group.parent_id: group.parent_id}, synchronize_session=False)
+    db.expire(group)
     name = group.name
     # The single sign-on group mappings that name the department go with it (their rows cascade): counted
     # before, said in the answer and kept in the record, so that a provider's group that stops giving a
@@ -18183,7 +18184,7 @@ async def delete_group(
     db.delete(group)
     db.commit()
     _audit_change(db, current_user, "group_deleted", "group", group_id,
-                  {"name": name, "children_moved_up": len(children), "sso_group_mappings": mapped})
+                  {"name": name, "children_moved_up": children, "sso_group_mappings": mapped})
     return {"message": f"Group '{name}' deleted", "sso_group_mappings_removed": mapped}
 
 
