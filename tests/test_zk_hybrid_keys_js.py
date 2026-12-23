@@ -338,7 +338,8 @@ def test_what_another_tab_stored_since_is_not_written_over(toy):
 
 def test_a_step_of_a_set_up_is_done_when_the_server_says_so(toy):
     steps = toy["almost"]["steps"]
-    for name in ("the key is there, and the answer says nothing", "the key is active, and the answer says nothing"):
+    for name in ("the key is there, and the answer says nothing", "the key is there, and the answer does not name it",
+                 "the key is active, and the answer says nothing"):
         assert steps[name]["got"] == MADE and steps[name]["rows"] == ["1 active"], name
     got = steps["the check is not over"]
     assert "could not read the server's answer" in got["got"]["said"] and got["begun"]

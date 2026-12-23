@@ -1192,6 +1192,8 @@ const toy = {
         const steps = {};
         for (const [name, lies] of [
             ['the key is there, and the answer says nothing', { 'POST /ecc/keys/hybrid': () => null }],
+            ['the key is there, and the answer does not name it', { 'POST /ecc/keys/hybrid': () => (
+                { status: 'pending-pop' }) }],
             ['the key is active, and the answer says nothing', { 'POST /ecc/keys/hybrid/pop': () => null }],
             ['the check is not over', {}],
         ]) {

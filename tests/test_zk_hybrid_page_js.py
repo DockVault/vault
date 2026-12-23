@@ -205,6 +205,11 @@ def test_a_changed_passphrase_says_which_ways_to_unlock_went_with_it(page):
     assert got["warned"] == ["Other ways to unlock your key went with the old passphrase. Set them up again."]
 
 
+def test_what_goes_on_beside_an_unlock_waits_without_a_word(page):
+    got = page["unlock"]["busy for a moment"]
+    assert (got["rows"], [w[:len(REMINDER)] for w in got["warned"]]) == (["1 active"], [REMINDER])
+
+
 def test_a_key_another_tab_finished_first_still_asks_for_a_file(page):
     got = page["unlock"]["another tab finishes it first"]
     assert (got["rows"], got["writes"]) == (["1 active"], [])

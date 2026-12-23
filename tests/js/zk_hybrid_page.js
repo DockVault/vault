@@ -369,6 +369,11 @@ const scenarios = {
                 : refusal(503, undefined, 'busy', { retryAfterMs: 90000 })) }),
             from('a set-up broke off', { hybrid: false }, UNLOCK, cut('/ecc/keys/hybrid')),
             from('a set-up broke off before the answer', { hybrid: false }, UNLOCK, cut('/ecc/keys/hybrid/pop')),
+            from('busy for a moment', { hybrid: false, fault(n, m, r) {
+                if (r !== '/ecc/keys/envelope-wait' || this.once) return null;
+                this.once = true;
+                return refusal(503, undefined, 'busy', { retryAfterMs: 7000 });
+            } }),
             from('another tab finishes it first', { hybrid: false }, UNLOCK, async ({ server }) => {
                 const answer = server.request.bind(server);
                 let looks = 0;
