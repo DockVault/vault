@@ -3748,7 +3748,9 @@ class KeyWrap(Base):
     `linktoken` row is at epoch 0. Membership is never read from this table: a row is served only to its
     recipient, and only while the records an older release also keeps say the recipient is a member. A
     `linktoken` row carries the SHA-256 (lowercase hex) of the link's token it was written for; a row whose hash
-    differs from the link's present one is read as no wrap.
+    differs from the link's present one is read as no wrap. `kept_at` is set on a direct or team private-key row
+    kept, when its component was retired, as the last form of its epoch or generation: such a row is served to
+    nobody, counts toward nothing, is offered to its own recipient alone, and goes with its epoch.
     """
     __tablename__ = 'key_wraps'
 
@@ -3773,6 +3775,7 @@ class KeyWrap(Base):
     verified_at = Column(DateTime, nullable=True)
     verified_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
     failed_at = Column(DateTime, nullable=True)
+    kept_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         # NULLS NOT DISTINCT needs PostgreSQL 15 or later, the version the compose files run.
@@ -3798,6 +3801,7 @@ class KeyWrap(Base):
         ForeignKeyConstraint(['recipient_team_component_id', 'recipient_id'],
                              ['vault_team_key_components.id', 'vault_team_key_components.vault_id'],
                              ondelete='CASCADE', name='fk_key_wrap_team_component_vault'),
+        CheckConstraint("kept_at IS NULL OR kind IN ('direct', 'teampriv')", name='ck_key_wrap_kept_kind'),
         Index('idx_key_wrap_vault', 'vault_id'),
         Index('idx_key_wrap_subject', 'subject_type', 'subject_id'),
         Index('idx_key_wrap_user_component', 'recipient_user_component_id'),

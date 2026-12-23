@@ -160,6 +160,13 @@ REFUSALS_DESCRIPTION = [
     "A report-step change may also be switch-on (a key row switched on again, its activation count",
     "raised) and new-component (a person's new active component after their earlier one was retired);",
     "a report's holding is the reporter's key row with its activation count and their component.",
+    "protected-write: a wrap write by the vault's manager once the vault keeps no version-2 form, after",
+    "the change it comes with (add: a share's key row; team-rotation: a team rotation or the owner's",
+    "reset, with the new team key's P-384 scalar and each holder's new key row), decided against the",
+    "vault that change leaves; each row's wrap is named by its case in hybrid-wrap-v3/ (writes_cases).",
+    "A row of rows_after may be kept (kept: true): the last form of its epoch or generation, kept when its",
+    "component was retired. A report-step change may also be retire-old-epochs: a manager's retirement of",
+    "old epochs once nothing uses an epoch below lowest_in_use.",
 ]
 
 
@@ -1990,6 +1997,8 @@ def _row_state(row: pr.StoredRow) -> dict:
             out[name] = sorted(getattr(row, name))
     if row.closed:
         out["closed"] = [{"person_id": p, "wrap_sha256": io.hexval(s)} for p, s in sorted(row.closed)]
+    if row.kept:
+        out["kept"] = True
     return out
 
 
@@ -2029,6 +2038,8 @@ def run_step(vaults: dict, main: str, step: dict, limit: int) -> tuple:
         vault = pr.add_component(vault, step["person_id"], step["component_id"])
     elif change == "stop-managing":
         vault = pr.stop_managing(vault, step["person_id"])
+    elif change == "retire-old-epochs":
+        vault = pr.retire_old_epochs(vault, step["lowest_in_use"])
     else:
         vault = pr.retire_component(vault, step["component_id"])
     return None, {**vaults, main: vault}
@@ -2228,6 +2239,7 @@ def lost_epoch_vectors() -> list:
     later["dek_epoch"], later["v3_only_epoch"] = 9, 9
     later["epoch_generations"].append({"epoch": 9, "generation": 3})
     retired = {**lost, "version_2_team_keys": [], "version_2_team_epochs": []}
+    current = {**retired, "rows": [r for r in retired["rows"] if not (r["kind"] == "team" and r["epoch"] == 7)]}
     return [
         lost_epoch("a team data-key row of an epoch born version-3 only, while its generation keeps its version-2 "
                    "value", born_v3_only_vault(row=False), 8, pr.BACKFILL_STORED),
@@ -2237,8 +2249,171 @@ def lost_epoch_vectors() -> list:
                    later, 8, pr.BACKFILL_STORED),
         lost_epoch("a team data-key row of an epoch without its version-2 wrap, once no version-2 value is left",
                    retired, 5, pr.NO_VERSION_2_LEFT),
+        lost_epoch("a team data-key row of the current epoch, once no version-2 value is left", current, 7,
+                   pr.BACKFILL_STORED),
         lost_epoch("a team data-key row of an epoch that keeps its version-2 wrap", step_vault(team5=None), 5,
                    pr.BACKFILL_STORED),
+    ]
+
+
+# --------------------------------------------------------------------------------------------------------------
+# The writes a protected vault lives from (v3, 10.1 and 16.2): a share, a team rotation, the owner's reset and the
+# re-grant, version 3 only; and a write of an earlier epoch or generation, refused
+# --------------------------------------------------------------------------------------------------------------
+
+SHARED = named_uuid("a holder a share adds once the vault is protected")
+SHARED_COMPONENT = named_uuid("the component of the holder a share adds once the vault is protected")
+OWNER_NEW_COMPONENT = named_uuid("the owner's new component, before the owner's reset")
+MEMBER_NEW_COMPONENT = named_uuid("the member's new component, once the vault is protected")
+ROTATED_HYBRID, ROTATED_CLASSICAL = "team generation 4", "team classical generation 4"
+
+
+def protected_vault(*, components: dict = None) -> dict:
+    """The vault of the reports in order once it is protected: retirement's first transaction made epoch 7, born
+    version-3 only (``retirement_epoch`` and ``v3_only_epoch`` are 7), and its second set every version-2 value to
+    NULL. ``components`` gives a person's components anew ({person: [(component id, status)]}); the rows sealed to a
+    component no longer active are gone with it."""
+    entry = step_vault()
+    entry.update({"version_2_team_keys": [], "version_2_team_epochs": [], "retirement_epoch": 7, "v3_only_epoch": 7})
+    for person, given in (components or {}).items():
+        entry["person_components"] = [c for c in entry["person_components"] if c["person_id"] != person] + [
+            {"component_id": c, "person_id": person, "status": s} for c, s in given]
+    active = {c["component_id"] for c in entry["person_components"] if c["status"] == "active"}
+    entry["rows"] = [r for r in entry["rows"] if r["kind"] == "team" or r["component"] in active]
+    return entry
+
+
+def _protected_row(kind: str, epoch: int, recipient: str, component, source: str) -> dict:
+    label = f"protected {kind} {epoch} {recipient} {component}"
+    if kind == "team" and epoch == 7:
+        label = TEAM7
+    return {"row_id": named_uuid("row " + label), "kind": kind, "epoch": epoch, "recipient_id": recipient,
+            "component": component, "blob": backfill_blob(source), "wrap_case": source}
+
+
+def rotated_components() -> list:
+    """Generation 4's two components, which a team rotation or the owner's reset of the protected vault writes: the
+    classical one is the new team public key."""
+    return [{"generation": 4, "kind": "hybrid",
+             "public_key": v3.HybridKey.from_seed(v3.named_hybrid_seed(ROTATED_HYBRID)).public_key},
+            {"generation": 4, "kind": "classical",
+             "public_key": kp.point(_pem_of_scalar(v3.named_p384_scalar(ROTATED_CLASSICAL)))}]
+
+
+def team_rotation_change(source: str) -> dict:
+    """A team rotation of the protected vault into generation 4 and epoch 8 (``pr.team_rotation_keys``): each holder
+    of generation 3 gets a new key row; ``source`` is ``lineage`` (a proven rotation) or ``owner_reset``."""
+    holders = [h["person_id"] for h in step_vault()["holders"] if 3 in h["generations"]]
+    return {"change": "team-rotation", "source": source,
+            "team_classical_scalar": io.hexval(v3.named_p384_scalar(ROTATED_CLASSICAL)),
+            "key_rows": [{"person_id": p, "key_row_id": named_uuid(f"key row of {p} at generation 4")}
+                         for p in sorted(holders)]}
+
+
+def protected_change(vault, change: dict):
+    """The vault after the change a write comes with, by the reference's own functions."""
+    if change["change"] == "add":
+        return pr.add_member(vault, change["person_id"], {g: change["key_row_id"] for g in change["generations"]})
+    assert change["change"] == "team-rotation"
+    pem = _pem_of_scalar(io.hexjoin(change["team_classical_scalar"]))
+    return pr.team_rotation_keys(vault, pem, {k["person_id"]: k["key_row_id"] for k in change["key_rows"]})
+
+
+def protected_write(name: str, vault: dict, rows: list, answer: str, *, change: dict = None,
+                    components: list = ()) -> dict:
+    """A wrap write by the vault's manager once the vault is protected, after ``change`` (a share's key row, or a team
+    rotation's): ``pr.write_decision`` against the vault the change leaves. Each row's wrap is named by its case in
+    hybrid-wrap-v3/; only its header is read."""
+    body = pr.wrap_write_body(VAULT, rows, components)
+    after = proof_vault(vault)
+    if change is not None:
+        after = protected_change(after, change)
+    got = pr.write_decision(after, PERSON, body)
+    assert got == answer, (name, got)
+    return {"name": name, "kind": "protected-write", "vault": vault, **({"change": change} if change else {}),
+            "writer": PERSON, "body": io.hexval(body), "writes_cases": [r["wrap_case"] for r in rows],
+            "answer": answer}
+
+
+def _rotation_rows(components: dict) -> list:
+    """The rows a team rotation into generation 4 writes: a ``0x0223`` of it to each holder of generation 3, sealed
+    to their active component (``components``), and the ``0x0213`` of epoch 8."""
+    return [*(_protected_row("teampriv", 4, p, c, BACKFILL_LIST) for p, c in sorted(components.items())),
+            _protected_row("team", 8, VAULT, 4, BACKFILL_TEAM)]
+
+
+def protected_writes() -> list:
+    """After protection the current and newer epochs stay writable, version 3 only: a share's row to a new holder of
+    the current generation, a team rotation's and an owner's reset's new generation with its components and rows,
+    and the re-grant of earlier generations to a member's new component. A write of an earlier epoch's team data-key
+    row, or of an earlier generation's components, is refused (``no-version-2-form-left``), and an epoch that was
+    current is an earlier one once a team rotation has made the next."""
+    member = backfill_member()
+    holders = {PERSON: COMPONENT, THIRD: THIRD_COMPONENT, member: MEMBER_COMPONENT}
+    shared = protected_vault(components={SHARED: [(SHARED_COMPONENT, "active")]})
+    reset = protected_vault(components={PERSON: [(COMPONENT, "retired"), (OWNER_NEW_COMPONENT, "active")]})
+    moved = protected_vault(components={member: [(MEMBER_COMPONENT, "retired"), (MEMBER_NEW_COMPONENT, "active")]})
+    without_2 = protected_vault()
+    without_2["rows"] = [r for r in without_2["rows"] if r["epoch"] not in (2, 5)]
+    without_2["team_components"] = [{"generation": 3, "status": "active"}]
+    without_2["classical_components"] = [c for c in without_2["classical_components"] if c["generation"] == 3]
+    without_2["component_writers"] = [w for w in without_2["component_writers"] if w["generation"] == 3]
+    without_5 = protected_vault()
+    without_5["rows"] = [r for r in without_5["rows"] if not (r["kind"] == "team" and r["epoch"] == 5)]
+    return [
+        protected_write("a share once the vault is protected: the new holder's team private-key row of the current "
+                        "generation", shared, [_protected_row("teampriv", 3, SHARED, SHARED_COMPONENT, BACKFILL_LIST)],
+                        pr.PROOF_ACCEPTED, change={"change": "add", "person_id": SHARED, "generations": [3],
+                                                   "key_row_id": named_uuid("key row of the shared holder at 3")}),
+        protected_write("a team rotation once the vault is protected: generation 4's components and rows",
+                        protected_vault(), _rotation_rows(holders), pr.PROOF_ACCEPTED,
+                        change=team_rotation_change("lineage"), components=rotated_components()),
+        protected_write("the owner's reset once the vault is protected: generation 4's components and rows, the "
+                        "owner's to their new component", reset,
+                        _rotation_rows({**holders, PERSON: OWNER_NEW_COMPONENT}), pr.PROOF_ACCEPTED,
+                        change=team_rotation_change("owner_reset"), components=rotated_components()),
+        protected_write("the re-grant once the vault is protected: a member's team private-key rows of both "
+                        "generations, to their new component", moved,
+                        [_protected_row("teampriv", g, member, MEMBER_NEW_COMPONENT, BACKFILL_LIST) for g in (2, 3)],
+                        pr.PROOF_ACCEPTED),
+        protected_write("an earlier generation's components once the vault is protected", without_2,
+                        [_protected_row("teampriv", 2, member, MEMBER_COMPONENT, BACKFILL_LIST)],
+                        pr.NO_VERSION_2_LEFT, components=team_components(2, "team generation 2", CLASSICAL_KEYS[2])),
+        protected_write("an earlier epoch's team data-key row once the vault is protected", without_5,
+                        [_protected_row("team", 5, VAULT, 2, BACKFILL_TEAM)], pr.NO_VERSION_2_LEFT),
+        protected_write("after a team rotation of the protected vault, a team data-key row of the epoch before it",
+                        protected_vault(), [_protected_row("team", 7, VAULT, 3, BACKFILL_TEAM)], pr.NO_VERSION_2_LEFT,
+                        change=team_rotation_change("lineage")),
+    ]
+
+
+KEPT_CASE = "a component retired once the vault is protected: the rows sealed to it, each the last form of its " \
+            "generation, are kept"
+NOT_LAST_CASE = "a component retired once the vault is protected: a row another holder's row of its generation " \
+                "also opens is deleted, and the last form of the other generation is kept"
+
+
+def kept_row_steps() -> list:
+    """The kept last row (v3, 3.1): once the vault is protected, the member's component is retired. Each of their team
+    private-key rows that is the last form of its generation (no version-2 value of it is left, and no other row of
+    it is served) stays, kept: it is served to nobody, so a verification of it is not taken, even from its own
+    recipient with a new component; a retirement of old epochs below epoch 7 takes the kept row of generation 2
+    with its epoch 5 and leaves generation 3's. Where the third holder has a served row of generation 3 too, the
+    member's row of it is deleted as before."""
+    member = backfill_member()
+    list2, list3 = (named_uuid("row " + label) for label in ("generation 2 list", "generation 3 list"))
+    retire = {"change": "retire-component", "component_id": MEMBER_COMPONENT}
+    third = protected_vault()
+    third["rows"].append(_with_state(stored_row_entry("generation 3 list of the third holder", "teampriv", 3,
+                                                      MEMBER_COMPONENT, LIST_V3), created_by=PERSON))
+    third["rows"][-1]["recipient_id"], third["rows"][-1]["component"] = THIRD, THIRD_COMPONENT
+    return [
+        report_steps(KEPT_CASE, protected_vault(), [
+            (retire, None),
+            ({"change": "new-component", "person_id": member, "component_id": MEMBER_NEW_COMPONENT}, None),
+            (_say(member, "verified", list3), pr.NOT_REPORTABLE),
+            ({"change": "retire-old-epochs", "lowest_in_use": 7}, None)]),
+        report_steps(NOT_LAST_CASE, third, [(retire, None)]),
     ]
 
 
@@ -2908,7 +3083,8 @@ def later_refusals() -> list:
             *survivor_refusals(by_name), *counting_refusals(), *components_retirement(), *registration_bodies(),
             *amendment_refusals(by_name), *report_step_vectors(), *replacement_vectors(), *lost_epoch_vectors(),
             *components_first_vectors(by_name), *v3_only_mark_vectors(), *foundation_refusals(by_name),
-            *foundation_replacements(), *foundation_steps(), *envelope_retire_refusals()]
+            *foundation_replacements(), *foundation_steps(), *envelope_retire_refusals(), *protected_writes(),
+            *kept_row_steps()]
 
 
 def proof_refusals() -> list:

@@ -247,6 +247,25 @@ def test_a_link_wrap_and_only_a_link_wrap_names_the_links_address(make):
         db.rollback()
 
 
+def test_only_a_direct_or_team_private_key_wrap_is_kept(make):
+    """A wrap kept as the last form of its epoch or generation, its component retired, is a direct or team
+    private-key wrap (design section 3.3): `kept_at` on any other kind is refused, and it is empty by default."""
+    db = make()
+    ada = _person(db)
+    comp = _component(db, ada, status="retired")
+    vault = _vault(db, ada)
+    plain = _wrap(db, vault, comp, epoch=1)
+    assert plain.kept_at is None
+    _wrap(db, vault, comp, epoch=2, kept_at=NOW)
+    _wrap(db, vault, comp, kind="teampriv", epoch=2, kept_at=NOW)
+    db.commit()
+    link = {"kind": "linktoken", "epoch": 0, "link_token_sha256": "0" * 64}
+    for values in ({"kind": "team"}, {"kind": "index"}, link):
+        with pytest.raises(IntegrityError):
+            _wrap(db, vault, comp, kept_at=NOW, **{"epoch": 3, **values})
+        db.rollback()
+
+
 def test_a_challenge_for_a_proof_of_possession_names_its_key_and_the_others_do_not(make):
     db = make()
     ada = _person(db)

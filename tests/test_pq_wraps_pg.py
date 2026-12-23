@@ -228,6 +228,31 @@ def test_deleting_an_account_takes_its_keys_and_clears_its_id_elsewhere(pg):
     assert reports == [(bob_id, None, NOW)], "the account's report goes; its close of another's is cleared"
 
 
+def test_a_kept_wrap_sealed_to_a_retired_key_goes_with_the_account_and_with_its_vault(pg):
+    """A wrap kept, its component retired, as the last form of its epoch (design section 3.3) stays while its
+    component does, and goes with the account (erasure deletes the components, and the wrap with its component) or
+    the vault. On PostgreSQL too, only a direct or team private-key wrap is kept."""
+    db = pg.factory()
+    ada, bob = _person(db), _person(db, "bob")
+    vault, other = _vault(db, bob), _vault(db, bob)
+    comp = _component(db, ada, status="retired")
+    kept = _wrap(db, vault, user_component=comp, kept_at=NOW)
+    _wrap(db, other, user_component=comp, kind="teampriv", kept_at=NOW)
+    db.commit()
+    with pytest.raises(IntegrityError, match="ck_key_wrap_kept_kind"):
+        _wrap(db, vault, user_component=comp, kind="index", epoch=2, kept_at=NOW)
+    db.rollback()
+    ids = {"a": ada.id, "w": kept.id, "v": other.id}
+    db.close()
+    assert _count(pg, "key_wraps", "kept_at IS NOT NULL") == 2
+    with pg.engine.begin() as c:
+        c.execute(text("DELETE FROM vaults WHERE id = :v"), ids)
+    assert _count(pg, "key_wraps", "kept_at IS NOT NULL") == 1, "a kept wrap goes with its vault"
+    with pg.engine.begin() as c:
+        c.execute(text("DELETE FROM users WHERE id = :a"), ids)
+    assert _count(pg, "key_wraps", "id = :w", **ids) == 0, "a kept wrap goes with the account"
+
+
 def test_deleting_the_writer_of_team_keys_keeps_them_and_clears_who_wrote_them(pg):
     """Mutation: CASCADE in place of SET NULL (the components go), or no ON DELETE (the delete fails): caught."""
     db = pg.factory()

@@ -333,6 +333,217 @@ def test_mutant_a_team_rotation_that_reaches_a_removed_person(monkeypatch):
         ("beyond-reach", ["the manager removes the holder", LOSS, m.RESET_TEXT]), violation
 
 
+def _protected_world(people: tuple, managers: set, *, cheat=None, removable=(), rotations: int = 2) -> m.WorldSpec:
+    """A hierarchical vault of one generation held by ``people``, protected (``m.protected_start``), whose honest
+    manager may rotate the team key ``rotations`` times, version 3 only."""
+    names = " and ".join(m.name(p) for p in people)
+    return m.WorldSpec(f"protected team vault of {names}", (m.protected_start(people, managers),),
+                       tuple(p for p in people if p != cheat), cheat, removable=removable,
+                       protected_rotations=rotations)
+
+
+# Each world, with the depth it is walked to by default and with ``PQ_ROW_LIFE_DEEP=1`` (None: to the end).
+PROTECTED_WORLDS = {
+    "the manager alone": (lambda: _protected_world((m.MANAGER,), {m.MANAGER}), None, None),
+    "the manager and a holder who may be removed":
+        (lambda: _protected_world((m.MANAGER, m.HOLDER), {m.MANAGER}, removable=(m.HOLDER,)), None, None),
+    "the manager, a holder and a dishonest managing operator":
+        (lambda: _protected_world((m.MANAGER, m.HOLDER, m.CHEAT), {m.MANAGER, m.CHEAT}, cheat=m.CHEAT,
+                                  removable=(m.CHEAT,)), 6, 8),
+}
+PROTECTED_ROTATIONS = (m.PROTECTED_ROTATION_TEXT, m.PROTECTED_RESET_TEXT)
+
+
+def _rotated_once_protected(result: m.Walk) -> list:
+    return [n for n in range(result.size) if any(text in PROTECTED_ROTATIONS for text in result.trace(n))]
+
+
+@pytest.mark.timeout(3600)
+@pytest.mark.parametrize("key", sorted(PROTECTED_WORLDS))
+def test_a_protected_vault_rotates_its_team_key_version_3_only(key):
+    """v3 sections 10.1 and 16.2: once the vault is protected, the current and newer epochs stay writable, version 3
+    only. The honest manager's team rotation goes through the store's rules (its components and the ``0x0213`` of its
+    epoch are of the current generation and epoch), reaches every holder of the generation before it, gives nobody
+    more than they held, and no state breaks a rule."""
+    build, by_default, deep = PROTECTED_WORLDS[key]
+    depth = deep if DEEP else by_default
+    world = build()
+    assert world.starts[0].phase == "protected" and not pr.keeps_a_version_2_form(world.starts[0].vault)
+    result = m.walk(world, **({} if depth is None else {"max_depth": depth}))
+    if depth is None:
+        assert result.complete, m.summary(result)
+    assert not result.violations, "\n".join(str(v) for v in result.violations[:3])
+    print(m.summary(result))
+    rotated = _rotated_once_protected(result)
+    assert rotated, m.summary(result)
+    assert any(sum(text in PROTECTED_ROTATIONS for text in result.trace(n)) == 2 for n in rotated), \
+        "a second rotation, of the epoch the first one made"
+
+
+def test_a_team_rotation_of_a_protected_vault_step_by_step():
+    """The manager removes the holder from the protected vault and rotates the team key: generation 2 and epoch 3,
+    born version-3 only, with the manager's ``0x0223`` and the ``0x0213`` of epoch 3, nothing of them in version 2; the
+    holder gets nothing of them. Epoch 3 then takes a ``0x0213`` row; epoch 2, now an earlier one, does not, nor would
+    a generation without components before it."""
+    world = PROTECTED_WORLDS["the manager and a holder who may be removed"][0]()
+    start = world.starts[0]
+    vault = start.vault
+    assert (vault.dek_epoch, vault.team_epoch, vault.retirement_epoch, vault.v3_only_epoch) == (2, 1, 2, 2)
+    assert pr.lost_epoch_decision(vault, 2) == pr.BACKFILL_STORED
+    assert pr.lost_epoch_decision(vault, 1) == pr.NO_VERSION_2_LEFT
+    node = _apply(start, world, "the manager removes the holder")
+    rotated = _apply(node, world, m.PROTECTED_ROTATION_TEXT)
+    vault = rotated.vault
+    assert (rotated.phase, rotated.rotations) == ("protected", 1)
+    assert (vault.dek_epoch, vault.team_epoch, vault.retirement_epoch, vault.v3_only_epoch) == (3, 2, 2, 3)
+    assert not pr.keeps_a_version_2_form(vault) and vault.keys.holders == {m.MANAGER: {1, 2}}
+    assert pr.stored_at(vault, "team", 3, m.VAULT, 2) and pr.stored_at(vault, "teampriv", 2, m.MANAGER,
+                                                                       m.COMPONENT[m.MANAGER])
+    assert {("epoch", 3), ("generation", 2)} <= m.readable(rotated, m.MANAGER)
+    assert pr.lost_epoch_decision(vault, 3) == pr.BACKFILL_STORED
+    assert pr.lost_epoch_decision(vault, 2) == pr.NO_VERSION_2_LEFT
+    assert pr.generation_components_decision(vault, m.MANAGER, 2) == pr.COMPONENT_REFUSED, "stored already"
+    without = replace(vault, keys=replace(vault.keys, team_components={2: "active"}), classical_components={})
+    assert pr.generation_components_decision(without, m.MANAGER, 1) == pr.NO_VERSION_2_LEFT
+    again = _apply(rotated, world, "the manager adds the holder again")
+    assert _answer(again, world, m.PROTECTED_ROTATION_TEXT)[0] == pr.PROOF_ACCEPTED
+
+
+def test_mutant_no_write_of_a_new_generation_once_the_vault_is_protected(monkeypatch):
+    """The older rule refused every write of components and every ``0x0213`` row once no version-2 form was left:
+    a protected vault's team rotation is then refused (``no-version-2-form-left``) and the walk reaches no state
+    through one."""
+    components, lost = pr.generation_components_decision, pr.lost_epoch_decision
+
+    def older_components(vault, writer, generation):
+        answer = components(vault, writer, generation)
+        return pr.NO_VERSION_2_LEFT if answer == pr.PROOF_ACCEPTED and not pr.keeps_a_version_2_form(vault) \
+            else answer
+
+    monkeypatch.setattr(pr, "generation_components_decision", older_components)
+    monkeypatch.setattr(pr, "lost_epoch_decision", lambda vault, epoch: pr.NO_VERSION_2_LEFT
+                        if not pr.keeps_a_version_2_form(vault) else lost(vault, epoch))
+    world = PROTECTED_WORLDS["the manager alone"][0]()
+    assert _answer(world.starts[0], world, m.PROTECTED_ROTATION_TEXT) == (pr.NO_VERSION_2_LEFT, None)
+    assert not _rotated_once_protected(m.walk(world))
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The kept last row (v3, 3.1): a component lost once the vault is protected, its last form of a generation kept for
+# its recipient alone, a newer kit found later, the old epochs retired
+# ----------------------------------------------------------------------------------------------------------------
+
+def _kept_world(people: tuple, managers: set, losers: tuple, *, removable=()) -> m.WorldSpec:
+    """A protected vault (``m.protected_start``) of one generation held by ``people``; each of ``losers`` may lose
+    their component once, and find the newer kit later; the honest manager may rotate the team key once and then
+    retire the old epochs."""
+    names = " and ".join(m.name(p) for p in people)
+    return m.WorldSpec(f"protected team vault of {names}, {', '.join(m.name(p) for p in losers)} may lose a "
+                       f"component", (m.protected_start(people, managers),), people, None, removable=removable,
+                       losers=losers, protected_loss=True, protected_rotations=1)
+
+
+# Each world, and whether it is walked only with ``PQ_ROW_LIFE_DEEP=1``: the last one, where either person may lose
+# their component, is about 112,000 states (some 5 minutes); every world is walked to the end.
+KEPT_WORLDS = {
+    "the manager alone": (lambda: _kept_world((m.MANAGER,), {m.MANAGER}, (m.MANAGER,)), False),
+    "the manager, who may lose it, and a holder who may be removed":
+        (lambda: _kept_world((m.MANAGER, m.HOLDER), {m.MANAGER}, (m.MANAGER,), removable=(m.HOLDER,)), False),
+    "the manager and a holder, either of whom may lose it":
+        (lambda: _kept_world((m.MANAGER, m.HOLDER), {m.MANAGER}, (m.MANAGER, m.HOLDER), removable=(m.HOLDER,)),
+         True),
+}
+KEPT_MUTANT_WORLD = "the manager, who may lose it, and a holder who may be removed"
+PROTECTED_LOSS = "the manager loses their component (an older kit) and has a new one"
+FOUND = f"the manager {m.FOUND_TEXT}"
+
+
+def _has_kept(node: m.Node) -> bool:
+    return any(r.kept for r in node.vault.rows.values())
+
+
+@pytest.mark.timeout(3600)
+@pytest.mark.parametrize("key", sorted(KEPT_WORLDS))
+def test_a_kept_last_row_keeps_every_rule(key):
+    """A loss once the vault is protected keeps the row sealed to the lost component exactly when it is the last form
+    of its generation; the kept row is served to nobody, counts toward nothing, is offered to its own recipient
+    alone and goes with its epoch; the newer kit found later gives its recipient back only what they held. The walk
+    reaches a kept row, the kit found, and a retirement of old epochs after a reset, with no violation and no state
+    stuck."""
+    make, deep_only = KEPT_WORLDS[key]
+    if deep_only and not DEEP:
+        pytest.skip("walked with PQ_ROW_LIFE_DEEP=1")
+    world = make()
+    result = m.walk(world)
+    assert result.complete and not result.violations, \
+        m.summary(result) + "\n" + "\n".join(str(v) for v in result.violations[:3])
+    assert not m.stuck_states(result), m.summary(result)
+    print(m.summary(result))
+    traces = [result.trace(n) for n in range(result.size)]
+    assert any(FOUND in t for t in traces)
+    assert any(FOUND in t and m.RETIRE_BEFORE_TEXT in t for t in traces)
+    assert any(m.PROTECTED_RESET_TEXT in t for t in traces)
+
+
+def test_a_kept_last_row_step_by_step():
+    """The manager alone loses their component once the vault is protected. Their team private-key row of generation
+    1, the last form of it, is kept: offered to them alone, served to nobody, and of no use until the newer kit is
+    found. The owner's reset makes generation 2 and epoch 3. The kit found gives the manager generation 1 and epochs 1
+    and 2 back, and only to them; the retirement of the epochs before epoch 3 takes the kept row with them."""
+    world = KEPT_WORLDS["the manager alone"][0]()
+    lost = _apply(world.starts[0], world, PROTECTED_LOSS)
+    (kept,) = [r for r in lost.vault.rows.values() if r.kept]
+    assert (kept.kind, kept.epoch, kept.recipient_id, kept.component) == (
+        "teampriv", 1, m.MANAGER, m.COMPONENT[m.MANAGER])
+    assert pr.offered(lost.vault, m.MANAGER, kept) and not pr.served(lost.vault, kept)
+    assert not any(pr.offered(lost.vault, p, kept) for p in m.NAMES if p != m.MANAGER)
+    assert m.readable(lost, m.MANAGER) == frozenset()
+    assert {e.label for e in m.events(lost, world) if e.kind == "team-rotation"} == {m.PROTECTED_RESET_TEXT}
+    reset = _apply(lost, world, m.PROTECTED_RESET_TEXT)
+    assert m.readable(reset, m.MANAGER) == {("generation", 2), ("epoch", 3)}
+    found = _apply(reset, world, FOUND)
+    assert m.readable(found, m.MANAGER) == {("generation", 1), ("epoch", 1), ("epoch", 2), ("generation", 2),
+                                            ("epoch", 3)}
+    retired = _apply(found, world, m.RETIRE_BEFORE_TEXT)
+    assert not _has_kept(retired) and retired.vault.keys.epoch_generations == {3: 2}
+    early = _apply(lost, world, FOUND)
+    assert {("generation", 1), ("epoch", 2)} <= m.readable(early, m.MANAGER)
+    assert {e.label for e in m.events(early, world) if e.kind == "team-rotation"} == {m.PROTECTED_ROTATION_TEXT}
+
+
+@pytest.mark.parametrize("mutant, prop", [("deleted-as-before", "last-form-deleted"),
+                                          ("kept-always", "kept-row-not-last"),
+                                          ("served", "kept-row-counts"),
+                                          ("offered-to-all", "kept-row-offered"),
+                                          ("outlives-its-epoch", "kept-row-outlives-its-epoch")])
+def test_mutant_the_kept_last_row(monkeypatch, mutant, prop):
+    """Each part of the rule, mutated, is a violation the walk finds: the last form deleted with its component as
+    before; a row kept that is not the last form; a kept row served; a kept row offered to anyone; a kept row left
+    behind by a retirement of old epochs."""
+    if mutant == "deleted-as-before":
+        monkeypatch.setattr(pr, "last_form", lambda vault, stored: False)
+    elif mutant == "kept-always":
+        monkeypatch.setattr(pr, "last_form", lambda vault, stored: stored.kind in ("direct", "teampriv"))
+    elif mutant == "served":
+        served = pr.served
+        monkeypatch.setattr(pr, "served", lambda vault, stored: stored.kept or served(vault, stored))
+    elif mutant == "offered-to-all":
+        offered = pr.offered
+        monkeypatch.setattr(pr, "offered", lambda vault, person, stored: stored.kept or offered(vault, person, stored))
+    else:
+        retire = pr.retire_old_epochs
+
+        def keeps_the_kept(vault, lowest):
+            after = retire(vault, lowest)
+            return replace(after, rows={**after.rows, **{i: r for i, r in vault.rows.items() if r.kept}})
+
+        monkeypatch.setattr(pr, "retire_old_epochs", keeps_the_kept)
+    world = KEPT_WORLDS[KEPT_MUTANT_WORLD][0]()
+    result = m.walk(world, stop_at_first=True)
+    assert result.violations and result.violations[0].prop == prop, \
+        m.summary(result) + "\n" + "\n".join(str(v) for v in result.violations[:1])
+
+
 def test_mutant_the_old_epochs_retired_only_below_the_epoch_retirement_made(monkeypatch):
     """Retiring only the epochs that still open through version 2 keeps the epoch retirement made, whose files open
     for nobody, and its generation: retirement then runs while the manager holds that generation through no row, and

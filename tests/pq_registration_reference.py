@@ -980,7 +980,9 @@ class StoredRow:
     (person, the SHA-256 of the wrap their report named) for each report a manager closed. ``holdings`` holds
     (person, holding) for each report in ``failed_by`` or ``recorded_by``: the holding through which its reporter
     held the row's key when they made it (``report_holding``); the report is open or counted only while that same
-    holding is active."""
+    holding is active. ``kept`` marks a row kept as the last form of its epoch or generation when its component was
+    retired (``retire_component``, v3 3.1; ``kept_at`` in ``key_wraps``): it is served to nobody, counts toward
+    nothing, is offered to its own recipient alone (``offered``) and goes when a manager retires its epoch."""
 
     row_id: str
     vault_id: str
@@ -996,6 +998,7 @@ class StoredRow:
     recorded_by: frozenset = frozenset()
     closed: frozenset = frozenset()
     holdings: frozenset = frozenset()
+    kept: bool = False
 
 
 @dataclass(frozen=True)
@@ -1329,7 +1332,10 @@ def holds_row_key(vault, person: str, stored: StoredRow) -> bool:
     component of their own (the generation's hybrid seed reaches them only through a ``0x0223`` sealed to it); any
     other row's while it is sealed to their own ``active`` component at an epoch (direct), generation (team private
     key) or name-index version they hold actively. Removing them, switching their key row off or retiring their
-    component ends it. A row of a kind the vault's mode does not hold has no holder."""
+    component ends it. A row of a kind the vault's mode does not hold has no holder, and a kept row (``kept``) has
+    none either: its component is retired."""
+    if stored.kept:
+        return False
     if stored.kind == "index":
         return stored.recipient_id == person and \
             _person_components(vault).get(stored.component) == (person, "active") and \
@@ -1352,10 +1358,25 @@ def holds_row_key(vault, person: str, stored: StoredRow) -> bool:
 def served(vault, stored: StoredRow) -> bool:
     """Whether a row is served as usable (v3, 3.3): a team data-key row while it is sealed to the ``active`` hybrid
     component of its epoch's own generation; any other row while its recipient holds its key (``holds_row_key``).
-    A failure report never stops a row being served; an open one only stops it counting."""
+    A failure report never stops a row being served; an open one only stops it counting. A kept row (``kept``) is
+    never served."""
+    if stored.kept:
+        return False
     if isinstance(vault, ProofVault) and stored.kind == "team":
         return generation_row_counts(vault.keys, "team", stored.epoch, stored.recipient_id, stored.component)
     return holds_row_key(vault, stored.recipient_id, stored)
+
+
+def offered(vault, person: str, stored: StoredRow) -> bool:
+    """Whether the server gives ``person`` the row ``stored`` to open (v3, 3.3): a served row whose key they hold
+    (``holds_row_key``); or a kept row (``kept``) sealed to them while they still hold its epoch (direct) or
+    generation (team private key), which only the private key of their retired component opens, as a newer recovery
+    kit found later gives back. A kept row is given to nobody else, and is never served as usable."""
+    if stored.kept:
+        number = stored.epoch
+        held = vault.members.get(person, ()) if isinstance(vault, DirectVault) else vault.keys.holders.get(person, ())
+        return stored.recipient_id == person and number in held
+    return served(vault, stored) and holds_row_key(vault, person, stored)
 
 
 def holds_a_key(vault, person: str) -> bool:
@@ -1852,15 +1873,16 @@ def wrap_write_decision(vault: ProofVault, writer: str, value: dict, vaults: Opt
 
 def generation_components_decision(vault: ProofVault, writer: str, generation: int) -> str:
     """Whether a write may add ``generation``'s two components (v3, 3.2): a generation the vault had, held by the
-    writer, and, when it has components stored already, only by the replacement of ``generation_replaceable``; and
-    only while the vault keeps a version-2 form (``no-version-2-form-left``): the re-grant after protection writes
-    no component."""
+    writer, and, when it has components stored already, only by the replacement of ``generation_replaceable``. Once
+    the vault keeps no version-2 form, an earlier generation's components are refused (``no-version-2-form-left``):
+    the re-grant after protection writes no component. The current generation, which a team rotation or an owner
+    reset made after protection, takes its components as before, version 3 only (v3, 16.2)."""
     keys = vault.keys
     stored_component = generation in keys.team_components or generation in vault.classical_components
     if generation not in set(keys.epoch_generations.values()) or generation not in keys.holders.get(writer, ()) or \
             (stored_component and not generation_replaceable(vault, generation, writer)):
         return COMPONENT_REFUSED
-    if not keeps_a_version_2_form(vault):
+    if not keeps_a_version_2_form(vault) and generation < vault.team_epoch:
         return NO_VERSION_2_LEFT
     return PROOF_ACCEPTED
 
@@ -2225,13 +2247,15 @@ def keeps_a_version_2_form(vault) -> bool:
 
 
 def lost_epoch_decision(vault: ProofVault, epoch: int) -> str:
-    """Whether the store takes a ``0x0213`` row of epoch ``epoch`` in a wrap write (v3, 10.1): not once the vault
-    keeps no version-2 form of the four kinds (``no-version-2-form-left``): after protection only the re-grant is
-    taken, which writes no ``0x0213`` row; and not for an epoch that lost its version-2 wrap
+    """Whether the store takes a ``0x0213`` row of epoch ``epoch`` in a wrap write (v3, 10.1): not of an earlier
+    epoch once the vault keeps no version-2 form of the four kinds (``no-version-2-form-left``): after protection
+    the back-fill is over, and of the writes of an earlier epoch only the re-grant is taken, which writes no
+    ``0x0213`` row; the current epoch, which a team rotation or an owner reset made after protection, takes its
+    row, version 3 only (v3, 16.2). And not for an epoch that lost its version-2 wrap
     (``epoch-lost-its-version-2-wrap``). No version-2 form of it is left to check the row against, so a failure
     report on the row would only be recorded and the row could never be written again; once stored it would be the
     epoch's only copy, which holds back every replacement of its generation's components."""
-    if not keeps_a_version_2_form(vault):
+    if not keeps_a_version_2_form(vault) and epoch < vault.dek_epoch:
         return NO_VERSION_2_LEFT
     return LOST_EPOCH_ROW if epoch_lost_its_wrap(vault, epoch) else BACKFILL_STORED
 
@@ -2455,13 +2479,32 @@ def add_component(vault, person: str, component_id: str):
     return replace(vault, keys=replace(vault.keys, person_components=people))
 
 
+def last_form(vault, stored: StoredRow) -> bool:
+    """Whether ``stored``, a direct or team private-key row, is the last form of its epoch or team generation (v3,
+    3.1): the epoch or generation keeps no version-2 form, and no other row of it is served without an open failure
+    report on it (as ``seed_reaches_nobody`` reads a generation). Once it goes, nobody opens that epoch or
+    generation through the vault. A name-index row is never one: its version is neither an epoch nor a
+    generation."""
+    if stored.kind not in ("direct", "teampriv") or _keeps_version_2(vault, stored):
+        return False
+    return not any(row.row_id != stored.row_id and row.kind == stored.kind and row.epoch == stored.epoch and
+                   served(vault, row) and not open_reporters(vault, row) for row in vault.rows.values())
+
+
 def retire_component(vault, component_id: str):
-    """A person's component retired: the rows sealed to it are deleted in the same transaction (v3, 3.1). Their
-    failure reports lapse, and stay lapsed once they have another ``active`` component."""
+    """A person's component retired: the rows sealed to it are deleted in the same transaction (v3, 3.1), but a row
+    that is the last form of its epoch or generation (``last_form``, judged on the vault before the change), which
+    is kept, marked (``kept``): served to nobody, counting toward nothing, offered to its own recipient alone
+    (``offered``), and deleted when a manager retires its epoch (``retire_old_epochs``), when its recipient leaves
+    the vault or their account is deleted. Their failure reports lapse, and stay lapsed once they have another
+    ``active`` component."""
     people = dict(_person_components(vault))
     person, _ = people[component_id]
     people[component_id] = (person, "retired")
-    rows = _without_rows(vault, lambda r: r.kind == "team" or r.component != component_id)
+    sealed = [r for r in vault.rows.values() if r.kind != "team" and r.component == component_id]
+    kept = {r.row_id for r in sealed if r.kept or last_form(vault, r)}
+    rows = {i: (replace(r, kept=True) if i in kept else r) for i, r in vault.rows.items()
+            if r.kind == "team" or r.component != component_id or i in kept}
     if isinstance(vault, DirectVault):
         return replace(vault, person_components=people, rows=rows)
     return replace(vault, keys=replace(vault.keys, person_components=people), rows=rows)

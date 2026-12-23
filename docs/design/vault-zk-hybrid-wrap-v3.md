@@ -208,7 +208,8 @@ kit acknowledgement, before the rate budget is charged.
 its seed out, which carries the person's identity key proof (envelope design, section 9), or by the
 person's erasure. Nothing else retires one: not a report, not a seed found missing at unlock (section 13),
 not the server on its own. In the transaction that retires a component, every `key_wraps` row sealed to
-it is deleted (3.3).
+it is deleted (3.3), but for one that is the last form of its epoch or generation, which is kept (3.3,
+"The kept last row").
 
 The kit acknowledgement is reported with the identity key proof, as an account statement (operation
 `0x08` of `docs/design/vault-zk-key-proof-v1.md`, section 14.3). A session without the identity key
@@ -340,6 +341,7 @@ One row per version-3 wrap:
 | `created_at`, `created_by` | when, and the person whose browser sealed it |
 | `verified_at`, `verified_by` | when, and who reported that it opened to the right key, checked in the order of 10.1 |
 | `failed_at` | when a failure report on it took effect (10.1); whether one is open is read from its reports |
+| `kept_at` | when its component was retired and the row kept as the last form of its epoch or generation, or empty |
 
 Unique on (`kind`, `subject_type`, `subject_id`, `recipient_type`, `recipient_id`,
 `recipient_user_component_id`, `recipient_team_component_id`, `epoch`, `wrap_suite_id`), with nulls not
@@ -396,10 +398,34 @@ progress) only if all three hold:
   its count.
 
 A row sealed to a retired component is never served: it is deleted in the transaction that retires the
-component (3.1). The active-row condition matters because deactivating an account switches its key rows
+component (3.1), or kept, below. The active-row condition matters because deactivating an account switches its key rows
 off and keeps its membership, and reactivating it does not switch them on again: without it, a
 reactivated person, or a member removed and added again before a sweep, would open through version 3 what
 version 2 keeps closed to them.
+
+**The kept last row.** A direct or team private-key row sealed to a component being retired is kept, not
+deleted, when it is the last form of its epoch (direct) or generation (team private key): that epoch or
+generation keeps no version-2 form, and no other row of it is served without an open failure report on it.
+Its deletion would leave the epoch's files, or the generation, open for nobody, though a newer recovery kit
+the person finds later still holds the retired component's private key. Judged in the same transaction,
+under the vault row lock, on the rows as they are before it; a name-index or link-token row is never kept.
+The kept row:
+
+- has `kept_at` set, and its bytes, ids and reports stay as they were; its reports lapse with the component;
+- is never served as usable and never counts toward any check (the preconditions and the state of section
+  16, a key authority, a task's progress, a generation's seed reaching someone, 10.1): every rule above
+  takes only rows whose `kept_at` is empty;
+- is offered to its own recipient alone, while their version-2 table row at its epoch or generation is
+  active, on a read of its own that answers only the caller's kept rows and names each one's retired
+  component, never among the rows served for use. Their browser opens it only with that component's private key,
+  from a newer recovery kit found later. It is never verified, reported, closed or written again: each such
+  statement on it is refused (`not-reportable`, 10.1);
+- is deleted with its epoch when a manager retires the old epochs (10.1), when its recipient's key rows are
+  switched off, as above, and when their account is deleted (its components go, and the rows sealed to them).
+
+What the found kit gives back is what the person held, through their own key, and nothing more: the
+epoch's data key, or the generation's team private key, which a manager or the person, if they may manage
+the vault's keys, re-grants to their new component (10.1, "The re-grant after protection").
 
 **Reach.** A member opens through version 3 exactly what they open through version 2. A direct vault: the
 epochs of their active `vault_member_keys` rows, which start at their addition. A hierarchical vault: the
@@ -889,9 +915,11 @@ only when all of these hold, checked under the vault row lock:
   of a share, with its body bound (`docs/design/vault-zk-key-proof-v1.md`, section 14.4); a temporary
   credential is refused;
 - the vault still keeps a version-2 form of one of the four kinds of section 16 (it may be `retiring`);
-  otherwise a write of a generation's components, or of a `0x0213` row, is refused
-  (`no-version-2-form-left`). The re-grant after protection (below) is the one write taken then, and it
-  writes neither;
+  otherwise a write of an earlier generation's components, or of a `0x0213` row of an earlier epoch, is
+  refused (`no-version-2-form-left`). The re-grant after protection (below) is the one write of an earlier
+  epoch or generation taken then, and it writes neither. The current generation and epoch stay writable,
+  version 3 only: a share's rows, and a team rotation's or an owner reset's new generation with its
+  components and rows (16.2);
 - the epoch or generation is one the vault had;
 - for a team data-key (`0x0213`) wrap, its epoch has not lost its version-2 wrap. An epoch that keeps no
   entry of `vaults.team_key` while its generation still keeps its version-2 value, and that was not born
@@ -1073,32 +1101,35 @@ offered, such as deleting only the lost epoch's row while an older epoch is stil
 is kept from its floor up, which the earlier-files grant and the re-grant read, and the start's deletion
 and the retirement of old epochs keep agreeing on what goes.
 
-**A manager's seed withheld, or a component lost.** When a generation's components were written with no
-good `0x0223` row for a manager, so that the seed reaches them through nothing they can open, the way out is
-that the manager makes an honest holder of the generation a manager, who then writes the manager's `0x0223`
-row again. This works only once the person who withheld the seed no longer manages the vault's keys,
-removed or with that right taken away: while they manage them, they write the manager's `0x0223` row again
-after each failure report the manager makes, which ends the report that the promoted holder's write needs.
-When the seed reaches nobody, because no `0x0223` row of the generation is served without an open failure
-report on it, any manager who holds the generation replaces its components with their rows, their writer
-too, and a `0x0213` row of it that counts does not stop that (3.2). That covers a person who loses their
-component, by a restore from an older recovery kit or a reset of the key: the rows sealed to it go with it
-(3.1), and with them, in a vault they alone hold, every way to the seed. Where the components still cannot be
+**A manager's seed withheld, or a component lost.** When a generation's components were written with no good
+`0x0223` row for a manager, so that the seed reaches them through nothing they can open, the way out is that
+the manager makes an honest holder of the generation a manager, who then writes the manager's `0x0223` row
+again. This works only once the person who withheld the seed no longer manages the vault's keys, removed or
+with that right taken away: while they manage them, they write the manager's `0x0223` row again after each
+failure report the manager makes, which ends the report that the promoted holder's write needs. When the seed
+reaches nobody, because no `0x0223` row of the generation is served without an open failure report on it, any
+manager who holds the generation replaces its components with their rows, their writer too, and a `0x0213` row
+of it that counts does not stop that (3.2). That covers a person who loses their component, by a restore from
+an older recovery kit or a reset of the key: the rows sealed to it go with it (3.1), and with them, in a vault
+they alone hold, every way to the seed. Once the vault keeps no version-2 form, the last form of each epoch or
+generation is kept instead (3.3, "The kept last row"): it counts toward nothing, so the way out below is the
+same, but a newer kit found later opens it for that person alone. Where the components still cannot be
 replaced, the generation stays on version 2, as above. During `retiring` (16.2) one more thing holds the
-replacement back: the epoch the rotation made, born version-3 only, has a `0x0213` row that cannot be
-written again, so a loss then is not settled by a replacement. Its way out is the one for a generation
-left on version 2. The vault's owner resets its key (`docs/design/vault-zk-key-proof-v1.md`, section 4.4): a
-version-3-only team rotation that makes a new generation, with components the person reaches through their new
-component, and a new epoch, which `v3_only_epoch` marks (3.3). No proven rotation can make it: the current epoch
-opens only through the seed that reaches nobody, and a proven rotation's lineage tag needs that epoch's key. The
-files of every epoch before the new one are then uploaded again or deleted: those of the epochs that still open
-through version 2 can be uploaded again, and those of the epochs born version-3 only, the epoch retirement made
-among them, open for nobody and are deleted. A manager retires the old epochs, every one before the new epoch,
-and the generations before the new one go with them, their components and rows included (3.3). Retiring only
-the epochs that still open through version 2 is not enough: the generation of the epoch retirement made would
-stay, held through no row by the person who lost their component, and retirement would remove its version-2
-team private key with nothing in its place. Then retirement runs again, by its second transaction or again from
-its first.
+replacement back: the epoch the rotation made, born version-3 only, has a `0x0213` row that cannot be written
+again, so a loss then is not settled by a replacement. Its way out is the one for a generation left on version
+2. The vault's owner resets its key (`docs/design/vault-zk-key-proof-v1.md`, section 4.4): a version-3-only
+team rotation that makes a new generation, with components the person reaches through their new component, and
+a new epoch, which `v3_only_epoch` marks (3.3). No proven rotation can make it: the current epoch opens only
+through the seed that reaches nobody, and a proven rotation's lineage tag needs that epoch's key. The files of
+every epoch before the new one are then uploaded again or deleted: those of the epochs that still open through
+version 2 can be uploaded again, and those of the epochs born version-3 only, the epoch retirement made among
+them, open for nobody: a manager deletes them, by hand, once the vault has told them how many there are.
+Nothing deletes a file by itself because nobody can open it today. A manager retires the old epochs, every one
+before the new epoch, and the generations before the new one go with them, their components and rows included
+(3.3). Retiring only the epochs that still open through version 2 is not enough: the generation of the epoch
+retirement made would stay, held through no row by the person who lost their component, and retirement would
+remove its version-2 team private key with nothing in its place. Then retirement runs again, by its second
+transaction or again from its first.
 
 Verification is required only for rows that still keep a version-2 form, which is what retirement
 removes: by epoch (direct or team data-key row) or generation (team private-key row), or by version for a
