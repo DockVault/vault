@@ -214,7 +214,8 @@ def test_a_folder_and_a_file_deleted_at_once_wait_for_a_lock_beside_the_others(s
         return ask
     said = _at_once(sessions, engine, f"SELECT 1 FROM vaults WHERE id = '{vault}'",
                     delete("deletion_of_folder_tree", vault, folder), delete("deletion_of_file", beside))
-    assert said == [True, "gone"] and not list(tmp_path.iterdir())
+    # Neither their bytes nor a note of them (app/core/removal_notes.py), whose directory stays.
+    assert said == [True, "gone"] and [path for path in tmp_path.rglob("*") if path.is_file()] == []
     with sessions() as db:
         assert db.query(m.File.id).filter_by(vault_id=vault).count() == 0
         kept = db.get(m.Vault, vault)
