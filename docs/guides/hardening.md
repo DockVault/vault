@@ -116,6 +116,12 @@ newest.
   vault that holds data.
 - **Terminate TLS in front of the app**, and name your reverse proxy in `TRUSTED_PROXIES` so the audit log and the
   sign-in limits see real addresses.
+- **Limit connections and requests for each address in front of the vault,** in the reverse proxy (nginx:
+  `limit_conn`, `limit_req`) or the firewall. The vault keeps some places free of any one address, but where everybody
+  reaches it through one, such as a proxy or Docker's gateway, it cannot tell one person's connections from another's:
+  only what stands in front can. Have the proxy pass the real address on in `X-Forwarded-For` and name it in
+  `TRUSTED_PROXIES`, and the vault's own limits on requests count each person again. An office behind one address counts
+  as one: leave it room for six connections a person.
 - **Check the key exchange.** The vault's own HTTPS uses the post-quantum hybrid X25519MLKEM768 with current
   browsers; behind a reverse proxy, the proxy decides. `python dockvault.py status` says which applies, and
   [Post-quantum HTTPS](#post-quantum-https) below says how to check a proxy.
