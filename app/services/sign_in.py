@@ -121,7 +121,8 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #       made at a first sign-in is written before the deletion reads it, or is not made;
 #   3. the account's turn at its sessions (take_sessions_turn there; api_server._sessions_turn);
 #   3a. the turn at the administrators' addresses (app/core/one_at_a_time.py ADMIN_ADDRESSES), taken where one is
-#       cleared while people sign in by address only;
+#       cleared while people sign in by address only, and where an administrator is taken out (app/core/last_admin.py
+#       removes_last_admin, which goes on to lock every administrator's row);
 #   4. the account's row (users), read under a lock or written;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
 #      its standing has its open requests and its auditor right locked: after its turn, on every route);

@@ -10,6 +10,7 @@ Administrators cannot do any of those things to themselves either (each route re
 your own account with its own message), so on its own this guard mostly catches two administrators
 removing each other at the same moment. That is why it counts under a row lock.
 """
+from app.core import one_at_a_time
 from app.core.admin_power import holds_admin_role
 from app.core.models import RoleEnum, User
 
@@ -53,12 +54,15 @@ def removes_last_admin(db, target) -> bool:
 
     The routes that ask go on to end ``target``'s sessions (a lock, a deactivation, a demotion), which takes the
     account's turn at its sessions: that turn comes before any account's row (app/services/sign_in.py, "The order
-    of the locks"), so it is taken here first. The rows are locked with their keys left free, so a row that names
-    an administrator, written meanwhile, waits for nothing."""
+    of the locks"), so it is taken here first. After it the turn at the administrators' addresses, whether the change
+    names one or not: the same save may take the target's address away, which asks for that turn, and another
+    administrator who takes their own away holds it and goes on to a row locked here. The rows are locked with their
+    keys left free, so a row that names an administrator, written meanwhile, waits for nothing."""
     target_id = getattr(target, "id", None)
     if target_id is not None:
         from app.core import sign_in_lockout
         sign_in_lockout.take_sessions_turn(db, target_id)
+    one_at_a_time.take_until_the_end(db, one_at_a_time.ADMIN_ADDRESSES)
     admins = (db.query(User).filter(User.role == RoleEnum.ADMIN).order_by(User.id)
               .populate_existing().with_for_update(key_share=True).all())
     return is_last_able_admin(admins, getattr(target, "id", None))

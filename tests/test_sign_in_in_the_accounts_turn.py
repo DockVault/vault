@@ -434,13 +434,14 @@ def test_the_locks_on_an_accounts_row_leave_its_key_free():
         assert [(k.arg, getattr(k.value, "value", None)) for k in locks[0].keywords] == [("key_share", True)]
 
 
-def test_the_last_administrator_guard_takes_the_accounts_turn_before_any_row(db, monkeypatch):
-    from app.core import last_admin
+def test_the_last_administrator_guard_takes_its_turns_before_any_row(db, monkeypatch):
+    from app.core import last_admin, one_at_a_time
     ada, bea = _user(db, "ada", RoleEnum.ADMIN), _user(db, "bea", RoleEnum.ADMIN)
     ada_id, order = ada.id, []
     assert bea.id != ada_id
     monkeypatch.setattr(sign_in_lockout, "take_sessions_turn",
                         lambda db_, user_id, busy=False: order.append(("turn", user_id)))
+    monkeypatch.setattr(one_at_a_time, "take_until_the_end", lambda db_, lock: order.append(("turn", lock)))
 
     @sa.event.listens_for(db.get_bind(), "before_cursor_execute")
     def _statement(conn, cursor, statement, parameters, context, executemany):
@@ -450,7 +451,7 @@ def test_the_last_administrator_guard_takes_the_accounts_turn_before_any_row(db,
         assert last_admin.removes_last_admin(db, ada) is False
     finally:
         sa.event.remove(db.get_bind(), "before_cursor_execute", _statement)
-    assert order == [("turn", ada_id), ("the administrators' rows", None)]
+    assert order == [("turn", ada_id), ("turn", one_at_a_time.ADMIN_ADDRESSES), ("the administrators' rows", None)]
 
 
 def test_every_sign_in_the_application_builds_says_what_its_first_proof_read():

@@ -28,7 +28,7 @@ set_bare_api_env()
 from _async_run import run_coroutine  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.api import api_server as api  # noqa: E402
-from app.core import lock_wait, models as m, otp_service, webauthn_settings  # noqa: E402
+from app.core import lock_wait, models as m, one_at_a_time, otp_service, webauthn_settings  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.services.vault_service import FileServiceError, VaultService  # noqa: E402
@@ -349,3 +349,29 @@ def test_the_addresses_of_the_last_two_administrators_who_sign_in_by_address(ses
         return ask
     said = _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id IN ({ids})", clear(both[0]), clear(both[1]))
     assert sorted(said) == ["cleared", "refused"]
+
+
+@pytest.mark.parametrize("more", [{"is_locked": True}, {"is_active": False}, {"role": "user"}])
+def test_an_administrator_taken_out_with_their_address_as_another_takes_their_own_away(sessions, engine, more):
+    """The first locks every administrator's row, the second holds the turn at their addresses and writes its own row.
+    Mutation: the turn asked for after the rows, and the database ends one of the two."""
+    out, own, by = (_person(sessions, m.RoleEnum.ADMIN, email=f"{secrets.token_hex(4)}@example.com") for _ in range(3))
+
+    async def clear(db):
+        user = db.get(m.User, own)
+        assert not api._clearing_email_locks_out_all_admins(db, user)
+        user.email = None
+        db.commit()
+        return "cleared"
+
+    async def take_out(db):
+        me = db.get(m.User, by)
+        with engine.connect() as on:                                 # the other one asks for the turn first
+            waits = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+            while not on.execute(waits).scalar():
+                await asyncio.sleep(0.01)
+        change = api.UserUpdate(email=None, **more)
+        await _bare(api.update_user)(out, change, None, None, me, db, _request())
+        return "taken out"
+    turn = "SELECT pg_advisory_xact_lock({}, {}) FROM users WHERE id = '{}'".format(*one_at_a_time.ADMIN_ADDRESSES, by)
+    assert _at_once(sessions, engine, turn, clear, take_out) == ["cleared", "taken out"]
