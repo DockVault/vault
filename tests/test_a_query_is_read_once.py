@@ -66,10 +66,11 @@ OVER_AND_OVER = (
 def test_a_long_query_costs_no_more_than_its_length(piece):
     """The limits are many times what a slow machine needs. Mutation: the one pattern of before: caught."""
     for length in (6_000, 60_000):                          # the shorter one first: a slow answer is told soon
-        query = (piece * length)[:length]
-        for asked in (lambda: names_a_secret(query), lambda: api._referrer_policy("/health", query),
-                      lambda: access_target("/health", query), lambda: redact_secret_urls_in_text("?" + query),
-                      lambda: redact_secret_urls_in_text(f'"GET /health?{query} HTTP/1.1" 200 OK')):
-            began = time.process_time()
-            asked()
-            assert time.process_time() - began < 2, f"{length} characters of {piece!r}"
+        long = (piece * length)[:length]
+        for query in (long, long + "token", long + "&token=1"):         # alone, and with a word it looks for at the end
+            for asked in (lambda: names_a_secret(query), lambda: api._referrer_policy("/health", query),
+                          lambda: access_target("/health", query), lambda: redact_secret_urls_in_text("?" + query),
+                          lambda: redact_secret_urls_in_text(f'"GET /health?{query} HTTP/1.1" 200 OK')):
+                began = time.process_time()
+                asked()
+                assert time.process_time() - began < 2, f"{length} characters of {piece!r}"
