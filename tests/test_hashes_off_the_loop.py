@@ -29,9 +29,9 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "app" / "api" / "api_server.py"
-# What hashes: a password's, a code's, a passkey's first proof, and a promotion's new password nobody knows.
+# What hashes: a password's, a code's and a passkey's first proof.
 HASHING = {"hash_password", "verify_password", "wrong_password", "check_second_factor", "generate_recovery_codes",
-           "_passkey_first_proof", "_take_back_password_at_promotion"}
+           "_passkey_first_proof"}
 
 
 def _calls_on_the_loop(path):
@@ -108,11 +108,63 @@ def test_an_invitation_accepted_through_a_provider_makes_its_account_off_the_loo
 
 @pytest.mark.parametrize("module", ["api_server", "sso_router", "user_management_api"])
 def test_no_route_hashes_on_the_event_loop(module):
-    """Nor is a vault made there with a password, which its service hashes."""
+    """Nor is a vault or an account made there with a password, which its service hashes."""
     on_the_loop = sorted({f"{fn}: {_name(c)}" for fn, c in _calls_on_the_loop(ROOT / "app" / "api" / f"{module}.py")
-                          if _name(c) in HASHING or _name(c) == "create_vault" and any(
+                          if _name(c) in HASHING or _name(c) in ("create_vault", "create_user") and any(
                               k.arg == "password" for k in c.keywords)})
     assert on_the_loop == [], on_the_loop
+
+
+# ---- a hash is made before anything is locked ---------------------------------------------------------------------
+
+# What takes a lock of the database, or writes a row (which locks it), in the routes below.
+_LOCKS = {"_create_in_turn", "_sessions_turn", "take_vault_turn", "_blacklist_user_vault_keys", "removes_last_admin",
+          "_credential_change", "_enforce_user_cap", "flush", "update", "with_for_update", "_record_admin_grant",
+          "_held_to_the_cap", "create_user"}
+
+
+def _locks(call):
+    """Whether ``call`` locks: a check of the plan's cap or of an invitation's maker does only when told to."""
+    name, given = _name(call), {k.arg: ast.unparse(k.value) for k in call.keywords}
+    if name == "_enforce_user_cap":
+        return given.get("written") == "True"
+    if name == "_held_to_the_cap":
+        return given.get("in_turn") == "True"
+    return name in _LOCKS or given.get("lock") == "True" or ast.unparse(call.func) == "db.add"
+
+
+@pytest.mark.parametrize("file, function, hashing", [
+    (SERVER, "create_user", {"hash_password"}), (SERVER, "update_user", {"hash_password"}),
+    (SERVER, "_accept_invite", {"hash_password"}), (SERVER, "_self_signup", {"hash_password"}),
+    (SERVER, "do_reset", {"hash_password"}),
+    (SERVER, "create_note_link", {"hash_password"}), (SERVER, "create_public_link", {"hash_password"}),
+    (SERVER, "create_receiver", {"hash_password"}),
+    (ROOT / "app" / "services" / "auth_service.py", "create_temporary_credential", {"hash_password", "wrong_password"}),
+])
+def test_a_route_makes_its_hash_before_it_locks_anything(file, function, hashing):
+    """A hash may wait for its turn for seconds: made under a lock, it keeps everybody who waits for that lock too, one
+    who holds the turn it waits for among them."""
+    tree = ast.parse(file.read_text(encoding="utf-8"))
+    fn, = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == function]
+    inside = {id(n) for d in ast.walk(fn) if d is not fn and isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef))
+              for n in ast.walk(d)}
+    calls = [n for n in ast.walk(fn) if isinstance(n, ast.Call) and id(n) not in inside]
+    hashes = [c.lineno for c in calls if any(isinstance(n, ast.Name) and n.id in hashing for n in ast.walk(c.func))
+              or _name(c) in hashing or any(isinstance(a, ast.Name) and a.id in hashing for a in c.args)]
+    locks = [c.lineno for c in calls if _locks(c)]
+    assert hashes and locks, (hashes, locks)
+    assert max(hashes) < min(locks), (function, hashes, locks)
+
+
+def test_what_makes_an_account_nobody_can_type_a_password_for_hashes_nothing():
+    """Promotions, unlinks and sign-ins through a provider write such a password under the account's locks."""
+    for path, function in (("api/api_server.py", "_take_back_password_at_promotion"),
+                           ("core/sso_only.py", "a_password_nobody_knows"), ("core/sso_only.py", "make_sso_only"),
+                           ("core/sso_only.py", "allow_password_sign_in"), ("core/run_admins.py", "make"),
+                           ("services/sso_sign_in.py", "accept_invitation")):
+        tree = ast.parse((ROOT / "app" / path).read_text(encoding="utf-8"))
+        fn, = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function]
+        assert not HASHING & {_name(c) for c in ast.walk(fn) if isinstance(c, ast.Call)}, function
 
 
 def test_a_files_own_password_is_checked_off_the_loop():

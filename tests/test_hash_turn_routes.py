@@ -193,7 +193,7 @@ def test_a_sign_in_place_that_did_not_come_is_the_same_busy_answer(monkeypatch):
     run_coroutine(run())
 
 
-# ---- the routes that always hash -----------------------------------------------------------------------------------
+# ---- the routes that hash, always or with a password given ---------------------------------------------------------
 
 # A route that always hashes takes its turn before its database session; one that hashes again after it has spent
 # something (a code, a receipt) keeps it to the end. The routes that hash only sometimes hand the hash to a thread.
@@ -203,8 +203,13 @@ _ALWAYS_HASHING = [
     ("change_vault_password", "keep_for_request"), ("request_email_change", "take_for_request"),
     ("enroll_totp", "take_for_request"), ("passkey_register_options", "take_for_request"),
     ("grant_device_vault_endpoint", "take_for_request"),
+    # A password set for something the person makes or manages: one such request at a time in the line.
+    ("create_user", "take_to_set_for_request"), ("update_user", "a_turn_to_edit_an_account"),
+    ("create_vault", "a_turn_to_make_a_vault"), ("create_note_link", "a_turn_to_make_a_note_link"),
+    ("create_public_link", "a_turn_to_make_a_public_link"), ("create_receiver", "a_turn_to_make_an_upload_link"),
 ]
-_RESOLVERS_THAT_QUERY = {"get_db", "get_current_user", "require_interactive_user", "get_enrolling_principal"}
+_RESOLVERS_THAT_QUERY = {"get_db", "get_current_user", "require_interactive_user", "require_interactive_admin",
+                         "get_enrolling_principal"}
 
 
 @pytest.mark.parametrize("endpoint,dependency", _ALWAYS_HASHING)
@@ -258,6 +263,48 @@ def test_a_change_of_ones_own_account_waits_for_a_turn_only_with_a_password_to_c
         return free, hashed
 
     assert run_coroutine(run()) == ((None, "hashed") if takes else (0, None))
+    assert turns.try_take() == 0
+
+
+_AN_ID = "5f2b7d0e-6f0b-4a53-9a53-0d6f0f9a1c11"
+
+
+@pytest.mark.parametrize("dependency, model, without, given", [
+    ("a_turn_to_edit_an_account", "UserUpdate", {"full_name": "Ada"}, {"password": "a new password"}),
+    ("a_turn_to_make_a_vault", "VaultCreate", {"name": "Plans"}, {"password": "its password"}),
+    ("a_turn_to_make_a_note_link", "NoteLinkCreate", {"note_id": _AN_ID, "tag_id": _AN_ID}, {"pin": "123456"}),
+    ("a_turn_to_make_a_note_link", "NoteLinkCreate", {"note_id": _AN_ID, "tag_id": _AN_ID},
+     {"password": "its password"}),
+    ("a_turn_to_make_a_public_link", "PublicLinkCreate", {"vault_id": _AN_ID, "tag_id": _AN_ID, "target_type": "file"},
+     {"pin": "123456"}),
+    ("a_turn_to_make_a_public_link", "PublicLinkCreate", {"vault_id": _AN_ID, "tag_id": _AN_ID, "target_type": "file"},
+     {"password": "its password"}),
+    ("a_turn_to_make_an_upload_link", "ReceiverCreate", {"tag_id": _AN_ID}, {"pin": "123456"}),
+    ("a_turn_to_make_an_upload_link", "ReceiverCreate", {"tag_id": _AN_ID}, {"password": "its password"}),
+])
+def test_what_a_person_makes_waits_for_a_turn_only_with_a_password(dependency, model, without, given, monkeypatch):
+    """With one, the hash the route hands to a thread runs on that turn, so it is never refused for want of one."""
+    server = _server()
+    from app.core import hash_slots as H
+    turns = H._Turns(1, None)
+    monkeypatch.setattr(H, "_turns", turns)
+
+    async def run(body):
+        taken = getattr(server, dependency)(getattr(server, model)(**body))
+        await taken.__anext__()
+        free = turns.try_take()
+        if free is not None:
+            turns.give_back(free)
+        hashed = (await H.off_the_loop(_hash_on_a_turn, H)) if free is None else None
+        back = turns.try_take()                     # given back once it has hashed, not at the request's end
+        assert back == 0
+        turns.give_back(back)
+        with pytest.raises(StopAsyncIteration):
+            await taken.__anext__()
+        return free, hashed
+
+    assert run_coroutine(run(without)) == (0, None)
+    assert run_coroutine(run({**without, **given})) == (None, "hashed")
     assert turns.try_take() == 0
 
 

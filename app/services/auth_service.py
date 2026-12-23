@@ -481,12 +481,13 @@ class AuthService:
         self,
         username: str,
         email: Optional[str],
-        password: str,
+        password: Optional[str] = None,
         role: RoleEnum = RoleEnum.USER,
         created_by: Optional[uuid.UUID] = None,
         before_commit=None,
         takes_a_place: bool = True,
         admin_run_id: Optional[str] = None,
+        password_hash: Optional[str] = None,
     ) -> User:
         """
         Create a new user account.
@@ -509,7 +510,9 @@ class AuthService:
             email: User email address, or None for an account with no email. Stored canonically
                 (trimmed and lowercased); uniqueness is checked case-insensitively, and any number
                 of email-less accounts may coexist.
-            password: Plain text password (will be hashed)
+            password: Plain text password (will be hashed), where ``password_hash`` is not given
+            password_hash: The password's hash, made beforehand by a caller that must not hash here (on the
+                server's event loop, or under a lock)
             role: User role
             created_by: UUID of user creating this account
             
@@ -567,8 +570,8 @@ class AuthService:
         if email_in_use(self.db, normalized_email):
             raise ValueError(f"Email '{normalized_email}' already exists")
 
-        # Hash password
-        password_hash = hash_password(password)
+        if password_hash is None:
+            password_hash = hash_password(password)
 
         # Create user, storing the canonical (trimmed, lowercased) address.
         user = User(
@@ -1201,12 +1204,20 @@ class AuthService:
         # mints directly or through a delegated child — which is the delegation-abuse vector the finding
         # cares about (a non-admin cannot amplify past the cap by minting children).
         _max_temp = _tp_policy.get("max_temp_creds_per_user", 0)
+        _capped = False
         if _max_temp > 0:
             _owner = self.db.query(User).filter(User.id == user_id).first()
-            _exempt = _owner is not None and acts_as_admin(_owner)
-            if not _exempt:
+            _capped = not (_owner is not None and acts_as_admin(_owner))
+
+        def _held_to_the_cap(in_turn: bool) -> None:
+            if not _capped:
+                return
+            if in_turn:
                 # Serialize concurrent mints for THIS user across the cap COUNT and the INSERT+commit
-                # below (no commit intervenes), so two at the boundary cannot both pass. A
+                # below (no commit intervenes), so two at the boundary cannot both pass. Taken only once
+                # the vaults' passwords are checked and the passcodes hashed: each of those may wait for
+                # its turn at the password hashes, and this user's other mints would wait for this lock
+                # meanwhile, each with a thread and a connection. A
                 # transaction-scoped ADVISORY lock (auto-released on commit/rollback) -- not a row
                 # lock -- does this without touching the users row, so it never conflicts with the FK
                 # KEY SHARE the 'temp_credential_created' audit insert takes on that row. A different
@@ -1217,23 +1228,25 @@ class AuthService:
                     _sql_text("SELECT pg_advisory_xact_lock(:cls, hashtext(:uid))"),
                     {"cls": _TEMP_CRED_CAP_ADVISORY_CLASS, "uid": str(user_id)})
                 settings_store.forget(self.db)
-                _active_temp = self.db.query(TemporaryCredential).filter(
-                    TemporaryCredential.user_id == user_id,
-                    *outstanding_conditions(TemporaryCredential, datetime.utcnow()),
-                ).count()
-                if _active_temp >= _max_temp:
-                    # ROLL BACK before raising: this runs in the offload thread and still holds the
-                    # advisory lock (and an open transaction); without the rollback the lock would
-                    # live until get_db's finally closes the session ON THE EVENT LOOP, and a
-                    # concurrent on-loop DB write could block on it and freeze the loop.
-                    self.db.rollback()
-                    # 409 (not 400): the request is well-formed; it conflicts with the current state
-                    # (already at the active-credential cap). Matches the per-user vault-count cap so
-                    # the two resource-count limits answer with the same status.
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=(f"You already have the maximum of {_max_temp} active temporary "
-                                f"credential(s). Revoke one, or ask an administrator to raise the limit."))
+            _active_temp = self.db.query(TemporaryCredential).filter(
+                TemporaryCredential.user_id == user_id,
+                *outstanding_conditions(TemporaryCredential, datetime.utcnow()),
+            ).count()
+            if _active_temp >= _max_temp:
+                # ROLL BACK before raising: this runs in the offload thread and may still hold the
+                # advisory lock (and an open transaction); without the rollback the lock would
+                # live until get_db's finally closes the session ON THE EVENT LOOP, and a
+                # concurrent on-loop DB write could block on it and freeze the loop.
+                self.db.rollback()
+                # 409 (not 400): the request is well-formed; it conflicts with the current state
+                # (already at the active-credential cap). Matches the per-user vault-count cap so
+                # the two resource-count limits answer with the same status.
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(f"You already have the maximum of {_max_temp} active temporary "
+                            f"credential(s). Revoke one, or ask an administrator to raise the limit."))
+
+        _held_to_the_cap(in_turn=False)     # before any vault's password is checked
 
         # Resolve each selected grant before any database mutation. Every later
         # persistence decision consumes this canonical plan.
@@ -1448,7 +1461,7 @@ class AuthService:
                 # Shared fail-closed counter: Redis when healthy, the durable DB fallback during a
                 # Redis outage — never a skip, which would leave the mint password proof unthrottled.
                 if vault_attempt_throttle.over_limit(_rl_key, _rl_limit, _rl_window):
-                    self.db.rollback()  # release the cap advisory lock before raising (offload thread)
+                    self.db.rollback()  # end the transaction before raising (offload thread)
                     raise HTTPException(
                         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                         detail="Too many vault password attempts. Please try again later.",
@@ -1456,7 +1469,7 @@ class AuthService:
                 supplied = plan['request'].get('password')
                 # A wrong one is counted there, on the shared (vault, account) counter.
                 if vault_attempt_throttle.wrong_password(_rl_key, _rl_window, supplied, vault.password_hash):
-                    self.db.rollback()  # release the cap advisory lock before raising (offload thread)
+                    self.db.rollback()  # end the transaction before raising (offload thread)
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=(f"Vault '{vault.name}' is password-protected — its correct "
@@ -1559,6 +1572,8 @@ class AuthService:
                         "max_uses": max_uses, "expires_at": p_expires,
                     }
                     passcode_reveal.append({"vault_id": vid, "passcode": plain, "kind": kind})
+
+        _held_to_the_cap(in_turn=True)
 
         # Persist the credential and every selected grant in one database transaction.
         # Redis is written only after the relational state is complete.

@@ -2281,6 +2281,18 @@ async def a_token_of_this_vault(credentials: HTTPAuthorizationCredentials = Depe
         raise _not_signed_in()
 
 
+@contextlib.asynccontextmanager
+async def _a_turn_where(secret):
+    """For a signed-in person's route that hashes ``secret`` only where the request brings one: the turn of its hash
+    (hash_slots.take_to_set_for_request), taken as a dependency before the database session. With no secret nothing is
+    hashed, and it waits for no turn."""
+    if not secret:
+        yield
+        return
+    async with contextlib.asynccontextmanager(hash_slots.take_to_set_for_request)():
+        yield
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(session_security),
     db: Session = Depends(get_db),
@@ -7123,7 +7135,7 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
         raise generic_miss
     # An administrator's invitation whose maker is no longer an administrator who can act is refused,
     # like a revoked one (_invitation_inviter_can_act).
-    if not _invitation_inviter_can_act(db, inv, lock=True):
+    if not _invitation_inviter_can_act(db, inv):
         _audit_accept_failure(db, prefix, client_ip, reason="inviter_not_admin")
         raise generic_miss
     # An invitation made before its name was kept for erased records or for the server's own rows (an older
@@ -7232,8 +7244,13 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
     except ValueError:
         _audit_accept_failure(db, prefix, client_ip, reason="bad_role")
         raise HTTPException(status_code=400, detail="This invitation cannot be completed.")
-    # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
     password_hash = await _hash_off_the_loop(hash_password, payload.password)
+    # The inviter asked again, their row held from here to the commit. After the hash, which may wait for its turn:
+    # whoever changes an administrator would wait for this row meanwhile.
+    if not _invitation_inviter_can_act(db, inv, lock=True):
+        _audit_accept_failure(db, prefix, client_ip, reason="inviter_not_admin")
+        raise generic_miss
+    # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
     user = User(username=account_username, email=acct_email,
                 password_hash=password_hash,
                 role=role, created_by=inv.created_by,
@@ -9595,6 +9612,9 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     if getattr(user, "sso_only", False):
         _refuse_reset_link(db, r, user, "sso_only", ip=ip)
         raise HTTPException(status_code=404, detail="This reset link is invalid or has expired.")
+    # Hashed here, before the account's turn and the rows below are held: the hash may wait for its turn, and the
+    # person's sign-ins, or another change of the account, would wait for these meanwhile.
+    password_hash = await _hash_off_the_loop(hash_password, body.new_password)
     # A link someone else made is judged again as its maker and the account stand now, under a share lock
     # on both rows until the password is set: refused exactly like an unknown one, revoked, and recorded
     # (_reset_link_refusal). A promotion made after the link was made is seen here. Judged before the
@@ -9619,7 +9639,7 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
     if not claimed:
         db.rollback()
         raise HTTPException(status_code=404, detail="This reset link is invalid or has expired.")
-    user.password_hash = await _hash_off_the_loop(hash_password, body.new_password)
+    user.password_hash = password_hash
     # Whose password it now is: a link another account made could have been used by its maker, so the
     # password counts as theirs; one the person asked for (or the host operator made) is the person's own.
     from app.core import legal_holds, password_origin
@@ -13067,6 +13087,9 @@ async def websocket_monitor_endpoint(websocket: WebSocket):
 @require_step_up("admin.user.manage")
 async def create_user(
     user_create: UserCreate,
+    _a_token: None = Depends(a_token_of_this_vault),
+    # The account's password is hashed: its turn is taken here, holding nothing while it waits.
+    _hash_turn: None = Depends(hash_slots.take_to_set_for_request),
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
     request: Request = None
@@ -13092,6 +13115,9 @@ async def create_user(
     # Admin password policy (min length + complexity) beyond the model's 8-char floor.
     _validate_password_policy(db, user_create.password)
 
+    from app.core.security import hash_password
+    password_hash = await _hash_off_the_loop(hash_password, user_create.password)
+
     creates_admin = is_admin_role(user_create.role)
 
     def _before_commit(u):
@@ -13109,7 +13135,7 @@ async def create_user(
         new_user = auth_service.create_user(
             username=user_create.username,
             email=user_create.email,
-            password=user_create.password,
+            password_hash=password_hash,
             role=user_create.role,
             created_by=current_user.id,
             before_commit=_before_commit,
@@ -16427,12 +16453,19 @@ async def get_user_plan(
     return account_limits.plan_of(db, user)
 
 
+async def a_turn_to_edit_an_account(user_update: UserUpdate):
+    async with _a_turn_where(user_update.password):
+        yield
+
+
 @app.patch("/users/{user_id}", response_model=UserResponse, responses={202: {"model": UserWithHeldChanges}})
 @require_endpoint_permission("USER_MANAGE")
 @require_step_up("admin.user.manage")
 async def update_user(
     user_id: uuid.UUID,
     user_update: UserUpdate,
+    _a_token: None = Depends(a_token_of_this_vault),
+    _hash_turn: None = Depends(a_turn_to_edit_an_account),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     request: Request = None
@@ -16508,6 +16541,27 @@ async def update_user(
         if user_update.is_locked is True:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                                 detail="Cannot lock your own account")
+
+    password_hash = None
+    if user_update.password is not None:
+        # Setting your OWN password here would sidestep the re-proof its sibling requires.
+        # PATCH /users/me demands the current password before a password or email change,
+        # precisely so a hijacked live session cannot take the account over -- and addressing
+        # the same account by id instead of "me" reached the same field with no proof at all.
+        # That is the whole of the control, so the id form refuses and says where to go.
+        #
+        # An admin resetting SOMEONE ELSE's password is a different act and still allowed: it is
+        # a reset, performed by a party who is already trusted with the account, and no password
+        # of the target's exists to re-prove.
+        if is_self:
+            raise HTTPException(
+                status_code=400,
+                detail="Change your own password from account settings, which requires your "
+                       "current password.",
+            )
+        _validate_password_policy(db, user_update.password)
+        # Hashed before anything below is locked: whoever waits for the account would wait for the hash too.
+        password_hash = await _hash_off_the_loop(hash_password, user_update.password)
 
     # A change of the account's own extras is written in the person's turn at the vaults they own, held until the
     # commit, as the host's set-entitlements writes it: a zero-knowledge create already under way reads the answer
@@ -16642,23 +16696,7 @@ async def update_user(
                 changes['email_confirmed'] = {'old': False, 'new': True}
                 made.append(("email", outcome))
 
-    if user_update.password is not None:
-        # Setting your OWN password here would sidestep the re-proof its sibling requires.
-        # PATCH /users/me demands the current password before a password or email change,
-        # precisely so a hijacked live session cannot take the account over -- and addressing
-        # the same account by id instead of "me" reached the same field with no proof at all.
-        # That is the whole of the control, so the id form refuses and says where to go.
-        #
-        # An admin resetting SOMEONE ELSE's password is a different act and still allowed: it is
-        # a reset, performed by a party who is already trusted with the account, and no password
-        # of the target's exists to re-prove.
-        if is_self:
-            raise HTTPException(
-                status_code=400,
-                detail="Change your own password from account settings, which requires your "
-                       "current password.",
-            )
-        _validate_password_policy(db, user_update.password)
+    if password_hash is not None:
         # A credential change like the address above. Applying it also ends the account's sessions:
         # a stolen token must not survive the response to a suspected compromise.
         if getattr(user, "sso_only", False):
@@ -16667,7 +16705,7 @@ async def update_user(
                 "password sign-in on the provider first."))
         outcome = _credential_change(
             db, current_user, user, "password", summary=_request_summary("password"),
-            payload={"password_hash": await _hash_off_the_loop(hash_password, user_update.password)}, request=request)
+            payload={"password_hash": password_hash}, request=request)
         if outcome.held:
             held.append(outcome)
         else:
@@ -16725,7 +16763,7 @@ async def update_user(
             # rule; a demotion drops the record (app/core/admin_grants.py).
             if is_admin_role(user_update.role) and not holds_admin_role(user):
                 _record_admin_grant(db, user, by=current_user)        # refuses an SSO-only account (409)
-                taken_back = await _hash_off_the_loop(_take_back_password_at_promotion, db, user, by=current_user)
+                taken_back = _take_back_password_at_promotion(db, user, by=current_user)
                 admin_granted = True
             elif not is_admin_role(user_update.role) and holds_admin_role(user):
                 from app.core import admin_grants as _grants
@@ -18970,11 +19008,18 @@ class NoteLinkRedeem(BaseModel):
     peek: bool = False
 
 
+async def a_turn_to_make_a_note_link(payload: NoteLinkCreate):
+    async with _a_turn_where(payload.pin or payload.password):
+        yield
+
+
 @app.post("/note-links")
 @require_step_up("public_link.create")
 async def create_note_link(
     payload: NoteLinkCreate,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
+    _hash_turn: None = Depends(a_turn_to_make_a_note_link),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -19871,11 +19916,18 @@ class PublicLinkCreate(BaseModel):
     message: Optional[str] = None
 
 
+async def a_turn_to_make_a_public_link(payload: PublicLinkCreate):
+    async with _a_turn_where(payload.pin or payload.password):
+        yield
+
+
 @app.post("/public-links")
 @require_step_up("public_link.create")
 async def create_public_link(
     payload: PublicLinkCreate,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
+    _hash_turn: None = Depends(a_turn_to_make_a_public_link),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -21252,11 +21304,18 @@ def _refuse_main_vault_resize(db: Session, vault, user: User) -> None:
             "Your main vault's size is your storage limit and follows it; it cannot be set here."))
 
 
+async def a_turn_to_make_an_upload_link(payload: ReceiverCreate):
+    async with _a_turn_where(payload.pin or payload.password):
+        yield
+
+
 @app.post("/receivers")
 @require_step_up("receiver.create")
 async def create_receiver(
     payload: ReceiverCreate,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
+    _hash_turn: None = Depends(a_turn_to_make_an_upload_link),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -25155,11 +25214,18 @@ def _size_for_create(db: Session, user: User, size_limit_gb) -> int:
     return requested
 
 
+async def a_turn_to_make_a_vault(vault_create: VaultCreate):
+    async with _a_turn_where(vault_create.password):
+        yield
+
+
 @app.post("/vaults", response_model=VaultResponse)
 @require_endpoint_permission("VAULT_CREATE")
 async def create_vault(
     vault_create: VaultCreate,
     request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
+    _hash_turn: None = Depends(a_turn_to_make_a_vault),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):

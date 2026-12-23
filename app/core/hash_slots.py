@@ -41,16 +41,21 @@ Waiting is short and holds nothing:
     when the first hash run on it ends (a sign-in: what follows its check is database work), keep_for_request when
     the request ends (a request that hashes again after it has spent something, a step-up's code, so that a later
     hash of it is never refused);
-  * a route that hashes only sometimes (a link's password, an administrator's edit) hands its hash to a thread of
-    its own (off_the_loop), where it waits at most THREAD_WAIT_SECONDS. So many run or wait there at once at most
-    (HAND_OFFS_AT_MOST), as such a request holds a database connection; one more waits in line for a place at most
-    PLACE_WAIT_SECONDS, without a thread, and the check of a vault's password without a connection;
+  * a signed-in person's request that sets a password for something they make or manage (an account, a vault, a link)
+    takes it the same way, one such request at a time in the line (take_to_set_for_request);
+  * a route that hashes only sometimes (the check of a vault's or a link's password, signing up) hands its hash to a
+    thread of its own (off_the_loop), where it waits at most THREAD_WAIT_SECONDS. So many run or wait there at once
+    at most (HAND_OFFS_AT_MOST), as such a request holds a database connection; one more waits in line for a place at
+    most PLACE_WAIT_SECONDS, without a thread, and the check of a vault's password without a connection;
   * a hash run on the server's event loop never waits for a turn once the server serves requests (the loop answers
     every one of them): with none free it is refused at once. No route hashes there now; a hash that ever does is
     refused, not waited for. Before then (a web server's start, which makes the first administrator on the loop) it
     waits as a thread's does: no request is waiting on the loop yet. Any other loop (a thread's own asyncio.run)
     waits as a thread does;
   * a hash run in another thread waits at most THREAD_WAIT_SECONDS;
+
+nothing waits for a turn while it holds a lock of the database: a route makes its hash before it takes one, and the
+password nobody knows of an account that has none is made without hashing (app/core/security.hash_nobody_knows);
 
 and a hash that gets no turn raises Busy: a 503 with Retry-After, in the vault's words (the sign-in's on a sign-in).
 """
@@ -536,6 +541,33 @@ async def keep_for_request():
     spent something (a step-up's recovery or authenticator code, a password change's step-up receipt), so that a
     later hash of it never waits or is refused once the first is done."""
     held = await _a_turn_for_the_request(once=False)
+    try:
+        yield
+    finally:
+        held.release()
+
+
+# Requests of signed-in people that set a password for something they make or manage (an account, a vault, a link)
+# enter the line of the turns one at a time; the others wait in a line of their own, as long as a sign-in waits for its
+# place (app/core/auth_offload.py). An administrator's program that makes thirty accounts at once so stands before a
+# sign-in with one of them, not with thirty, which would take longer than the sign-in waits.
+SETTING_WAIT_SECONDS = 15.0
+_setting = asyncio.Semaphore(1)
+
+
+async def take_to_set_for_request():
+    """As take_for_request, for a signed-in person's request that sets a password for something they make or manage:
+    it waits, with no thread and no connection, first for the one before it to have its turn (at most
+    SETTING_WAIT_SECONDS), then for its own. Declare it before ``get_db`` and after the check of the request's
+    token."""
+    try:
+        await asyncio.wait_for(_setting.acquire(), SETTING_WAIT_SECONDS)
+    except asyncio.TimeoutError:
+        raise Busy("others that set a password waited for a turn before it") from None
+    try:
+        held = await _a_turn_for_the_request(once=True)
+    finally:
+        _setting.release()
     try:
         yield
     finally:

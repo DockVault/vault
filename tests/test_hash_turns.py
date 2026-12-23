@@ -597,6 +597,110 @@ def test_the_requests_turn_is_the_one_its_offloaded_hash_runs_on(one_turn):
     one_turn.give_back(0)
 
 
+# ---- those that set a password for something they make -------------------------------------------------------------
+
+def _setting_line(monkeypatch, wait=5.0):
+    monkeypatch.setattr(H, "_setting", asyncio.Semaphore(1))
+    monkeypatch.setattr(H, "SETTING_WAIT_SECONDS", wait)
+
+
+async def _one(dependency, name, order, hold=0.0):
+    taken = dependency()
+    await taken.__anext__()
+    order.append(name)
+    await asyncio.sleep(hold)
+    with pytest.raises(StopAsyncIteration):
+        await taken.__anext__()
+
+
+def test_thirty_accounts_made_at_once_put_one_of_them_before_a_sign_in(one_turn, monkeypatch):
+    """Those that make them wait in a line of their own, one of them in the line of the turns: a sign-in that comes
+    after all thirty has its turn after two, the one that runs and the one before it. All thirty get theirs."""
+    _setting_line(monkeypatch)
+
+    async def run():
+        order = []
+        making = [asyncio.create_task(_one(H.take_to_set_for_request, f"account {n}", order, 0.01)) for n in range(30)]
+        await asyncio.sleep(0.005)
+        signing_in = asyncio.create_task(_one(H.take_for_request, "sign-in", order))
+        await asyncio.gather(signing_in, *making)
+        return order
+
+    order = run_coroutine(run())
+    assert order.index("sign-in") <= 2, order
+    assert [o for o in order if o != "sign-in"] == [f"account {n}" for n in range(30)]
+    assert one_turn.try_take() == 0
+
+
+def test_one_that_has_its_turn_lets_the_next_into_the_line(monkeypatch):
+    """Where more than one hash may be made at a time, two people who set a password have theirs together."""
+    turns = H._Turns(2, None)
+    monkeypatch.setattr(H, "_turns", turns)
+    _setting_line(monkeypatch, wait=0.5)
+
+    async def run():
+        order = []
+        await asyncio.gather(*(_one(H.take_to_set_for_request, n, order, hold=1.0) for n in range(2)))
+        return order
+
+    assert run_coroutine(run()) == [0, 1]           # the second would be busy, waiting for the first to end
+
+
+def test_one_that_sets_a_password_waits_as_long_as_a_sign_in():
+    from app.core import auth_offload
+    assert H.SETTING_WAIT_SECONDS == auth_offload.SLOT_ACQUIRE_TIMEOUT_SECONDS
+
+
+def test_one_that_sets_a_password_and_gets_no_turn_is_busy_and_leaves_both_lines(one_turn, monkeypatch):
+    _setting_line(monkeypatch, wait=0.1)
+    monkeypatch.setattr(H, "REQUEST_WAIT_SECONDS", 0.3)
+    index = one_turn.try_take()
+
+    async def run():
+        first = asyncio.create_task(H.take_to_set_for_request().__anext__())
+        await asyncio.sleep(0.02)
+        started = time.monotonic()
+        with pytest.raises(H.Busy) as behind:           # the first still waits for its turn
+            await H.take_to_set_for_request().__anext__()
+        waited = time.monotonic() - started
+        with pytest.raises(H.Busy):
+            await first
+        gone = asyncio.create_task(H.take_to_set_for_request().__anext__())
+        await asyncio.sleep(0.02)
+        gone.cancel()                                   # its client went away
+        with pytest.raises(asyncio.CancelledError):
+            await gone
+        one_turn.give_back(index)
+        order = []
+        await _one(H.take_to_set_for_request, "the next", order)
+        return waited, str(behind.value.detail), order
+
+    waited, _said, order = run_coroutine(run())
+    assert 0.05 <= waited < 0.3
+    assert order == ["the next"]
+    assert one_turn.try_take() == 0
+
+
+# ---- a password nobody knows ---------------------------------------------------------------------------------------
+
+def test_a_password_nobody_knows_is_stored_as_every_password_is_and_made_without_a_turn(one_turn):
+    from app.core import security, stand_in_hashes
+    index = one_turn.try_take()
+    try:
+        made = {security.hash_nobody_knows() for _ in range(50)}        # none is free: a hash would wait
+    finally:
+        one_turn.give_back(index)
+    assert len(made) == 50
+    real = security.hash_password("a password")
+    for stored in made:
+        assert stand_in_hashes.parameter_set(stored) == stand_in_hashes.CURRENT
+        assert [len(part) for part in stored.split("$")] == [len(part) for part in real.split("$")]
+        assert not security.password_needs_upward_rehash(stored)
+    stored = made.pop()
+    assert security.password_matches("a password", stored) is False     # a refusal, not "could not be told"
+    assert security.password_matches("", stored) is False
+
+
 def test_a_request_waits_for_its_turn_holding_no_thread_and_is_busy_after_its_wait(one_turn, monkeypatch):
     monkeypatch.setattr(H, "REQUEST_WAIT_SECONDS", 0.3)
     index = one_turn.try_take()

@@ -919,12 +919,12 @@ def make(db, api, *, operator_ref=None, now=None) -> dict:
 
     Returns ``username``, ``path`` (where the link is opened: ``/#reset=<token>``, the only place the token is
     given), ``token_expires_at``, ``run_id``, ``run_until`` and ``told`` (the administrators told in the app)."""
-    import secrets
     from datetime import datetime, timedelta, timezone
     from app.core import admin_grants, admin_run, password_origin, sftp_switches
     from app.core.credential_changes import HOST_OPERATOR
     from app.core.models import RoleEnum
     from app.core.password_reset import pepper_ok
+    from app.core.security import hash_nobody_knows
     from app.core.username_identity import username_holder
     from app.services.audit_logger import AuditLogger
     from app.services.auth_service import AuthService
@@ -975,7 +975,7 @@ def make(db, api, *, operator_ref=None, now=None) -> dict:
         if username_holder(db, name) is None:
             break
     try:
-        user = AuthService(db).create_user(name, None, secrets.token_urlsafe(48), role=RoleEnum.ADMIN,
+        user = AuthService(db).create_user(name, None, password_hash=hash_nobody_knows(), role=RoleEnum.ADMIN,
                                            before_commit=with_it, takes_a_place=False, admin_run_id=run_id)
     except Exception:
         db.rollback()
@@ -1254,10 +1254,9 @@ def _keep(db, api, user_id, reason, *, by_operator: bool, link_taken: bool = Fal
     when the host says its link was taken (``link_taken``), that row, in the same transaction. Commits, then tells what
     its loss of standing did. Returns DISABLED, LEFT_KEPT when it was kept already (nothing written, but the row of
     the link taken when none says it yet), or None when it is gone or no temporary administrator."""
-    import secrets
     from app.core import admin_grants, password_origin
     from app.core.models import RoleEnum, User
-    from app.core.security import hash_password
+    from app.core.security import hash_nobody_knows
     api._sessions_turn(db, user_id)
     user = db.query(User).filter(User.id == user_id).populate_existing().first()
     if user is None or not is_one(user):
@@ -1279,7 +1278,7 @@ def _keep(db, api, user_id, reason, *, by_operator: bool, link_taken: bool = Fal
     user.locked_until = None
     if not password_origin.nobody_knows(user):
         password_origin.note_it_was_known(user)
-        user.password_hash = hash_password(secrets.token_urlsafe(32))
+        user.password_hash = hash_nobody_knows()
         password_origin.mark_nobody_knows(user)
     if link_taken:
         _say_link_taken(db, user)

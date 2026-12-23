@@ -216,6 +216,23 @@ def _another_case_meanwhile(name):
     return write
 
 
+def _between_the_look_and_the_write(w, monkeypatch, write):
+    """As _meanwhile, for an administrator's create: its password is hashed before its first look at the name, so
+    ``write`` is committed just after that look."""
+    from app.services import auth_service
+    done, real = [], auth_service.email_in_use
+
+    def looked(db, address):
+        if not done:
+            done.append(True)
+            with w.factory() as other:
+                write(other)
+                other.commit()
+        return real(db, address)
+    monkeypatch.setattr(auth_service, "email_in_use", looked)
+    return done
+
+
 @pytest.fixture(params=[-1, 5], ids=["no limit", "a limit"])
 def turns(w, monkeypatch, request):
     """The places' turns taken, counted, with the plan's limit set to the parameter."""
@@ -232,10 +249,10 @@ def turns(w, monkeypatch, request):
 
 @pytest.mark.parametrize("path", ["signup", "create", "chosen", "invited", "first_sign_in", "invited_through"])
 def test_an_account_made_meanwhile_in_another_case_is_found_under_the_turn(w, monkeypatch, capsys, turns, path):
-    """MONA is made by another session while the path hashes the password, after its first look found the name
-    free: the path writes "mona" (another name, byte for byte, so its write goes through) and judges it again
-    under the places' turn, taken for it even with no limit, and refuses in the words of a name taken at the same
-    moment. Nothing of it is made. Mutations: the judgment under the turn left out: "mona" was made beside MONA; the
+    """MONA is made by another session after the path's first look found the name free (as it hashes the password):
+    the path writes "mona" (another name, byte for byte, so its write goes through) and judges it again under the
+    places' turn, taken for it even with no limit, and refuses in the words of a name taken at the same moment.
+    Nothing of it is made. Mutations: the judgment under the turn left out: "mona" was made beside MONA; the
     turn and the judgment skipped where the plan sets no limit: made; each caught."""
     provider = _provider(w)
     if path == "chosen":
@@ -244,7 +261,8 @@ def test_an_account_made_meanwhile_in_another_case_is_found_under_the_turn(w, mo
     elif path in ("invited", "invited_through"):
         made = _invite(w, "mona")
     turns.clear()
-    done = _meanwhile(w, monkeypatch, _another_case_meanwhile("MONA"))
+    done = (_between_the_look_and_the_write if path == "create" else _meanwhile)(
+        w, monkeypatch, _another_case_meanwhile("MONA"))
     failures = "account_invitation_accept_failed"
     if path == "signup":
         assert _refused(lambda: _signup(w, "mona")) == (400, RACE)

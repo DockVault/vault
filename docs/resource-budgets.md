@@ -464,6 +464,16 @@ takes only the first of the web server's turns, which the web server takes last.
   is database work. A route that hashes again after it has spent something keeps its turn to its end: the step-up
   after a recovery or authenticator code, a password change after a step-up's receipt, the ten recovery codes after
   an authenticator's code.
+- A signed-in person who sets a password for something they make or manage (an administrator who adds an account or
+  sets somebody's password, a new vault with a password, a link or an upload link with a PIN or a password) takes the
+  turn before anything else too, and waits as long as a sign-in: in a line of their own, at most 15 seconds, from which
+  one at a time joins the line of the turns, where it waits at most 10. So thirty accounts added at once put at most one
+  of them in front of a sign-in; those that do not get through in their time read "busy" and can be sent again.
+- No hash is made while a row or a lock of the database is held (but the first administrator's, at the first start,
+  before anybody is served): somebody else may wait for that lock, one who holds the turn this hash waits for among
+  them. A password nobody knows (an account that signs in only through a provider, one
+  whose password was taken back at a promotion or an unlink) is stored as random bytes in the form of a hash, so
+  making it needs no turn; no password matches it, and a check against it costs what every check costs.
 - What a sign-in or a step-up spends, it finishes in the thread that spent it: the check of a password, of a
   temporary credential or of a code, and all that follows it (the session, the token, the step-up's receipt, the
   audit row) run in one thread, where a database connection is waited for (see below). So a spent code or credential
@@ -480,11 +490,9 @@ takes only the first of the web server's turns, which the web server takes last.
   in front of, say, a stranger who gives an upload link's password.
   The web page sends an upload's requests and a vault's reads again after a busy answer, when it asks to, four times
   at most. A request that holds its turn already has threads of its own (8) and is not
-  counted among them. These are opening a vault with its password or a temporary credential's passcode, making a
-  vault with a password, a file's own password, setting or checking a link's or receiver's password, a reset link,
-  an administrator's edit of an account, signing up, accepting an invitation, the second step of a sign-in, and a
-  first sign-in through a provider, which makes the account. No password hash runs on the event loop, so other
-  requests are answered meanwhile.
+  counted among them. These are opening a vault with its password or a temporary credential's passcode, a file's own
+  password, checking a link's or receiver's password, a reset link, signing up, accepting an invitation and the second
+  step of a sign-in. No password hash runs on the event loop, so other requests are answered meanwhile.
 - With no turn within the wait, no place for a sign-in or no thread, the answer is `503` with `Retry-After: 5`, in the sign-in's words on a sign-in
   ("Signing in is busy right now. Try again in a moment.", which the sign-in page shows) and in the vault's
   elsewhere ("The vault is busy with this right now. Try again in a moment."). That answer also comes through a

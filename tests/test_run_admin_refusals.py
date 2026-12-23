@@ -20,6 +20,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+import _given_session  # noqa: E402
 from test_host_accounts import _insert, _person, _rows, _session, _vault, world  # noqa: E402,F401
 from test_run_admin_link import _ask, _serve_the_administration, linked  # noqa: E402,F401
 from test_run_admins import _by_hand, running  # noqa: E402,F401
@@ -86,10 +87,11 @@ def _as(user_id):
         return db.get(m.User, user_id)
     for dep in each:
         api.app.dependency_overrides[dep] = user
+    api.app.dependency_overrides.update(_given_session.answers())
     try:
         yield
     finally:
-        for dep in each:
+        for dep in (*each, *_given_session.answers()):
             api.app.dependency_overrides.pop(dep, None)
 
 
