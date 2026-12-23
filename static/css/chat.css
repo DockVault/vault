@@ -295,7 +295,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 }
 
 .chat-system {
-    align-self: center; margin: 8px 0; padding: 3px 10px;
+    align-self: center; margin: 8px 0; padding: 3px 10px; overflow-wrap: anywhere;
     font-size: 12px; color: var(--chat-label);
     background: var(--chat-hover); border-radius: 999px;
 }
@@ -320,8 +320,8 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-col { display: flex; flex-direction: column; max-width: min(68%, 640px); min-width: 0; }
 .chat-row.is-mine .chat-col { align-items: flex-end; }
 .chat-msg-head { display: flex; align-items: baseline; gap: 8px; margin: 0 4px 4px; font-size: 12px; }
-.chat-sender { font-weight: 600; color: var(--text-primary); }
-.chat-msg-head .chat-time { color: var(--chat-label); font-variant-numeric: tabular-nums; }
+.chat-sender { font-weight: 600; color: var(--text-primary); min-width: 0; overflow-wrap: anywhere; }
+.chat-msg-head .chat-time { flex: none; color: var(--chat-label); font-variant-numeric: tabular-nums; }
 
 .chat-bubble {
     position: relative; padding: 8px 12px;

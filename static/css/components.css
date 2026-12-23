@@ -1910,6 +1910,8 @@ details summary:hover {
 
 .toast-content {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;      /* a long name without a break stays inside, and the X in its place */
 }
 
 .toast-title {
@@ -2464,7 +2466,6 @@ details summary:hover {
     cursor: pointer;
 }
 .toast-open .toast-title { margin: 0; }
-.toast-open .toast-message { overflow-wrap: anywhere; }
 .toast-open:hover .toast-message { text-decoration: underline; }
 .toast-open:focus-visible, .toast-news .toast-close:focus-visible {
     outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm);
