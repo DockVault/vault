@@ -2,13 +2,15 @@
 
 No app imports, so it unit-tests in isolation; the caller reads the SystemSetting('global') blob and
 passes it in (mirrors password_policy.py / upload_policy.py). FAIL-CLOSED where it matters: the feature
-master switch defaults OFF and stays OFF for any non-bool stored value; the passcode length is floored;
+master switch defaults OFF and stays OFF for any non-bool stored value; the passcode length is kept in its bounds;
 allowing a zero-knowledge vault in a temp credential's scope defaults ON (today's behavior — only an
 explicit stored False denies). No enforcement lives here; redemption/mint read these values.
 """
 
 MIN_FLOOR = 8        # hard floor for a passcode length (mirrors password_policy.HARD_FLOOR)
+MAX_LENGTH = 128     # the longest that may be asked for: every generated passcode is made this long, and typed
 DEFAULT_LENGTH = 16  # default generated length when unset
+MAX_LIFETIME = 525600  # the longest lifetime that may be set, in minutes (a year); past it, no cap of its own
 
 # Boolean policy keys -> their default when unset. This is a namespace SEPARATE from the
 # account-password policy so the two are independently tunable.
@@ -37,24 +39,24 @@ def allow_zk_vaults(cfg) -> bool:
 
 def min_length(cfg) -> int:
     """Effective minimum length for a custom passcode AND the length of a generated one: default 16,
-    floored at 8 (any stored value below the floor is raised to it)."""
+    floored at 8 and at most 128 (a stored value outside is brought to the nearer one)."""
     try:
         n = int((cfg or {}).get("temp_passcode_min_length"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         n = 0
     if n <= 0:
         n = DEFAULT_LENGTH
-    return max(MIN_FLOOR, n)
+    return min(MAX_LENGTH, max(MIN_FLOOR, n))
 
 
 def max_lifetime_minutes(cfg) -> int:
-    """Optional ceiling (minutes) on a passcode's TTL; 0 (default / non-positive / unparseable) means
-    no extra cap beyond the credential's own lifetime."""
+    """Optional ceiling (minutes) on a passcode's TTL; 0 (default / non-positive / unparseable / longer
+    than MAX_LIFETIME, which no credential reaches) means no extra cap beyond the credential's own lifetime."""
     try:
         n = int((cfg or {}).get("temp_passcode_max_lifetime_minutes"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         n = 0
-    return n if n > 0 else 0
+    return n if 0 < n <= MAX_LIFETIME else 0
 
 
 DEFAULT_MAX_TEMP_CREDS = 10  # per-user cap on simultaneously-ACTIVE temp credentials (0 = unlimited)

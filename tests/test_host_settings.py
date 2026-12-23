@@ -41,7 +41,7 @@ RULES = {key: {"require_otp": key in ("login", "account.second_factor"), "requir
 OTHER = {
     "password_min_length": 14, "require_uppercase": True, "require_lowercase": True, "require_numbers": True,
     "require_special": True, "session_timeout": 45, "session_renewal_max_hours": 10, "mfa_mode": "required",
-    "mfa_required_user_ids": ["0a1b2c3d-0000-4000-8000-00000000000a"], "mfa_email_code_ttl_minutes": 9,
+    "mfa_email_code_ttl_minutes": 9,
     "mfa_sftp_policy": "temp_credential_only", "login_identifier": "either", "email_requirement": "optional"}
 
 
@@ -101,7 +101,8 @@ def test_each_rule_is_set_and_applied(world, capsys, monkeypatch):  # noqa: F811
         group = m.Group(id=uuid.uuid4(), name="Accounts")
         s.add(group)
         s.commit()
-        other = {**OTHER, "mfa_required_group_ids": [str(group.id)]}
+        other = {**OTHER, "mfa_required_group_ids": [str(group.id)],
+                 "mfa_required_user_ids": [str(_person(world, "ada"))]}
     assert set(other) | {"mfa_allowed_methods"} == set(host_settings.KEYS), "one a rule, but the only method there is"
     for key, value in other.items():
         answer, code, _err = _set(monkeypatch, capsys, {key: value})
@@ -184,6 +185,7 @@ def test_names_that_are_sent_are_said_back_only_as_names(world, capsys, monkeypa
     {"session_timeout": True}, {"session_timeout": 43201}, {"session_timeout": 1.5}, {"session_renewal_max_hours": 721},
     {"session_timeout": 600, "session_renewal_max_hours": 2}, {"mfa_mode": "off"}, {"mfa_allowed_methods": ["email"]},
     {"mfa_allowed_methods": []}, {"mfa_sftp_policy": "deny"}, {"mfa_email_code_ttl_minutes": 61},
+    {"password_min_length": 129}, {"mfa_required_user_ids": ["7f9d0f4e-0000-4000-8000-000000000001"]},
     {"mfa_required_user_ids": "ada"}, {"mfa_required_group_ids": ["7f9d0f4e-0000-4000-8000-000000000000"]},
     {"mfa_required_group_ids": "all"}, {"login_identifier": "phone"}, {"email_requirement": "maybe"},
 ])
@@ -219,6 +221,41 @@ def test_a_rule_that_does_not_read_is_refused(world, capsys, monkeypatch, rules,
     ('{"mfa_mode": "\udce9"}', "Standard input is not text in UTF-8." + NOTHING)])
 def test_what_is_no_json_object_with_a_rule_is_refused(world, capsys, monkeypatch, text, said):  # noqa: F811
     assert _set(monkeypatch, capsys, text)[:2] == ({"ok": False, "error": said}, 2)
+
+
+def test_an_id_of_nobody_is_named_and_one_saved_already_is_taken(world, capsys, monkeypatch):  # noqa: F811
+    """An id with a wrong character left out the person it was meant for, without a word. One whose account was deleted
+    since it was saved is taken when the list is sent back: refused, nothing on the list could be changed any more."""
+    ada, gone, nobody = str(_person(world, "ada")), str(uuid.uuid4()), str(uuid.uuid4())
+    key = "mfa_required_user_ids"
+    said = f"No account has the id {nobody} ({key}).{NOTHING}"
+    for given in ([nobody], [ada, nobody]):
+        assert _set(monkeypatch, capsys, {key: given})[:2] == ({"ok": False, "error": said}, 2)
+    assert _stored(world) == {} and nobody in _in_settings(world, {key: [ada, nobody]})
+    with world.factory() as s:
+        settings_store.write(s, settings_store.GLOBAL, {key: [gone]})
+        s.commit()
+    answer, code, _err = _set(monkeypatch, capsys, {key: [gone, ada]})
+    assert (code, answer["settings"][key]) == (0, [gone, ada])
+    assert _set(monkeypatch, capsys, {key: [gone, nobody]})[:2] == ({"ok": False, "error": said}, 2)
+    assert _set(monkeypatch, capsys, {key: []})[1] == 0 and _stored(world)[key] == []
+
+
+def test_the_settings_are_read_under_their_lock_before_anything_is_checked(  # noqa: F811
+        world, capsys, monkeypatch):
+    """What a change is checked against and merged into cannot be saved over meanwhile: the row is locked by the read
+    whose value is then written. Unlocked, a save of an administrator's between the two would be lost."""
+    read, seen = settings_store.fresh_global_settings, []
+
+    def fresh(db, **how):
+        seen.append(("read", how))
+        return read(db, **how)
+    checked, stored = api._validate_settings_payload, api.store_settings
+    monkeypatch.setattr(settings_store, "fresh_global_settings", fresh)
+    monkeypatch.setattr(api, "_validate_settings_payload", lambda *a, **k: seen.append("checked") or checked(*a, **k))
+    monkeypatch.setattr(api, "store_settings", lambda *a, **k: seen.append("stored") or stored(*a, **k))
+    assert _set(monkeypatch, capsys, {"require_numbers": True})[1] == 0
+    assert [s for s in seen if s in ("checked", "stored") or s[1]] == [("read", {"lock": True}), "checked", "stored"]
 
 
 def test_a_setting_the_deployment_locked_stays_as_it_is(world, capsys, monkeypatch):  # noqa: F811

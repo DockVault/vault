@@ -144,3 +144,52 @@ def test_a_saved_override_of_a_locked_bucket_never_reaches_the_general_api_polic
             db.close()
             engine.dispose()
     assert replaced == [{"rate_limit_api_poll": 170}]
+
+
+def test_the_save_keeps_a_limit_and_its_window_together(monkeypatch, tmp_path):
+    """PUT /settings: a limit alone, with a longer window saved before there was a most, is refused with 400 and
+    nothing of it is saved; one that goes with the window as the page shows it is saved with that window."""
+    from types import SimpleNamespace
+
+    import sqlalchemy as sa
+    from sqlalchemy.orm import sessionmaker
+
+    from _async_run import run_coroutine
+    from app.core.models import AuditLog, SystemSetting, User
+
+    limit, window = "rate_limit_api_default", "rate_limit_api_default_window"
+    monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    admin = SimpleNamespace(id=None, username="admin", role=api.RoleEnum.ADMIN)
+    engine = sa.create_engine(f"sqlite:///{tmp_path / 'settings.db'}")
+    for model in (SystemSetting, User, AuditLog):
+        model.__table__.create(engine)
+    db = sessionmaker(bind=engine)()
+
+    def save(payload):
+        run_coroutine(api.update_settings(
+            payload=payload, request=SimpleNamespace(headers={}, client=None, state=SimpleNamespace()),
+            current_user=admin, db=db))
+        return db.query(SystemSetting).filter_by(key="global").populate_existing().one().value
+    try:
+        assert rls.resolve(limit, {limit: 1000, window: 300}) == 200
+        db.add(SystemSetting(key="global", value={limit: 1000, window: 300}))
+        db.commit()
+        assert save({limit: 150}) == {limit: 150, window: 60}
+        monkeypatch.setattr(rls, "pairs_to_save", lambda *_a: (_ for _ in ()).throw(ValueError("Not together.")))
+        with pytest.raises(HTTPException) as refused:
+            save({limit: 170})
+        assert (refused.value.status_code, refused.value.detail) == (400, "Not together.")
+        assert db.query(SystemSetting).filter_by(key="global").one().value == {limit: 150, window: 60}
+    finally:
+        db.close()
+        engine.dispose()
+
+
+@pytest.mark.parametrize("key, most", [("temp_passcode_min_length", 128), ("password_min_length", 128),
+                                       ("temp_passcode_max_lifetime_minutes", 525600)])
+def test_a_length_or_a_lifetime_past_what_anybody_can_use_is_refused(key, most):
+    """A passcode a million characters long is made each time one is asked for, a password past 1,024 nobody can
+    choose, and a lifetime past the last date there is ends every new passcode in an error."""
+    assert _refusal({key: most}) is None
+    refused = _refusal({key: most + 1})
+    assert refused is not None and (refused.status_code, refused.detail) == (400, f"{key} must be at most {most}")

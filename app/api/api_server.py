@@ -4260,6 +4260,28 @@ def _validate_group_id_list(payload: dict, key: str, db: Session) -> None:
             )
 
 
+def _refuse_ids_of_nobody(payload: dict, key: str, db: Session) -> None:
+    """Refuse, naming them, the ids in the list ``payload[key]`` that are no account's: a mistyped one would leave the
+    person it was meant for out, without a word. One that is saved already is taken: its account was deleted since, and
+    a save of the whole page sends it back."""
+    def read(values) -> dict:
+        out = {}
+        for value in values if isinstance(values, list) else ():
+            try:
+                out[uuid.UUID(str(value))] = str(value)
+            except ValueError:
+                pass            # the list's own check says so (second_factor_policy.validate_policy)
+        return out
+    wanted = read(payload[key])
+    known = {row[0] for row in db.query(User.id).filter(User.id.in_(wanted)).all()} if wanted else set()
+    missing = set(wanted) - known
+    if missing:
+        missing -= set(read(_settings_blob(db).get(key)))
+    if missing:
+        raise HTTPException(status_code=400,
+                            detail=f"No account has the id {', '.join(sorted(wanted[i] for i in missing))} ({key})")
+
+
 _DIRECTORY_SEARCH_SCOPES = ("deployment", "same_department")
 
 
@@ -5297,10 +5319,14 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
 
     # Account-password policy: minimum length + the four complexity toggles (enforced on user
     # create/password-change; the model keeps an 8-char hard floor the stored minimum can only raise).
+    from app.core import password_policy, temp_passcode_policy
     if "password_min_length" in payload and payload["password_min_length"] is not None:
         v = payload["password_min_length"]
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             raise HTTPException(status_code=400, detail="password_min_length must be a non-negative integer")
+        if v > password_policy.MOST:
+            raise HTTPException(status_code=400,
+                                detail=f"password_min_length must be at most {password_policy.MOST}")
     for bkey in ("require_uppercase", "require_lowercase", "require_numbers", "require_special"):
         if bkey in payload and not isinstance(payload[bkey], bool):
             raise HTTPException(status_code=400, detail=f"{bkey} must be true or false")
@@ -5359,6 +5385,10 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
             v = payload[int_key]
             if isinstance(v, bool) or not isinstance(v, int) or v < 0:
                 raise HTTPException(status_code=400, detail=f"{int_key} must be a non-negative integer")
+            most = {"temp_passcode_min_length": temp_passcode_policy.MAX_LENGTH,
+                    "temp_passcode_max_lifetime_minutes": temp_passcode_policy.MAX_LIFETIME}.get(int_key)
+            if most is not None and v > most:
+                raise HTTPException(status_code=400, detail=f"{int_key} must be at most {most}")
 
     # Account-onboarding policy (email requirement, invitation/signup switches, invite TTL, domain
     # gate, login identifier). Validated by a pure helper so the same rules are unit-testable; the one
@@ -5393,6 +5423,8 @@ def _validate_settings_payload(payload: dict, db: Session) -> None:
             raise HTTPException(status_code=400, detail=str(exc))
         if "mfa_required_group_ids" in payload:
             _validate_group_id_list(payload, "mfa_required_group_ids", db)
+        if "mfa_required_user_ids" in payload:
+            _refuse_ids_of_nobody(payload, "mfa_required_user_ids", db)
         payload.update({k: _mfa_norm[k] for k in _sfpol.DEFAULTS if k in payload})
 
 
@@ -5469,6 +5501,10 @@ async def get_settings(
     # and which the deployment locked (app/core/contacts.py).
     data.update(contacts.values_in_force(_settings_blob(db)))
     data["discovery_locked"] = contacts.locked_keys()
+    # The least length in force: the page sends back what it was shown, and one saved before there was a most
+    # (password_policy.MOST) would have every save of the page refused.
+    if data.get("password_min_length") is not None:
+        data["password_min_length"] = _password_policy_view(db)["min_length"]
     # The EFFECTIVE per-file SFTP upload limit (MB). A BUFFERED SFTP upload cannot exceed the RAM
     # staging tmpfs, so with streaming off the limit is min(the file-size limit,
     # SFTP_STAGING_TMPFS_MB) — which can be BELOW the web limit. Surface it so the admin sees why SFTP

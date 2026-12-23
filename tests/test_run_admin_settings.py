@@ -581,3 +581,17 @@ def test_it_cannot_shut_everybody_out_with_a_request_limit(settings, monkeypatch
         assert status == 400 and "nobody could open the page to put it right" in answer["detail"], (body, answer)
     assert settings.stored() == before
     assert _call(w, settings.temporary, "PUT", "/settings", {"rate_limit_api_default": 100})[0] == 200
+
+
+def test_a_least_password_length_nobody_can_choose_is_shown_as_the_one_in_force(settings):
+    """The page sends back every field it was shown: shown as an earlier release stored it, the length would have
+    every save of the page refused, whatever was changed. One that was never saved is still not in the answer."""
+    from app.core import settings_store
+    w, shown = settings.w, lambda: _call(settings.w, settings.root, "GET", "/settings")[1].get("password_min_length")
+    before = shown()
+    for saved, now in ((200, 128), (12, 12), (3, 8)):
+        with w.factory() as s:
+            settings_store.write(s, settings_store.GLOBAL, {"password_min_length": saved})
+            s.commit()
+        assert shown() == now, saved
+    assert before is None

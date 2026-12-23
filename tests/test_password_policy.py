@@ -63,3 +63,14 @@ def test_view_toggle_is_strict_true_only():
 def test_view_non_dict_is_defaults():
     assert pp.password_policy_view(None)["min_length"] == 8
     assert pp.password_policy_view(["x"])["require_uppercase"] is False
+
+
+def test_the_least_length_saved_is_never_one_nobody_can_choose():
+    """A new password has 1,024 characters at most: past them nobody could choose one. A least length saved before
+    there was a most is read as the most, by the check and by what the page is told."""
+    from app.core import password_policy as policy
+    for saved, least in ((3, 8), (14, 14), (128, 128), (129, 128), (10**9, 128), (float("inf"), 8), (None, 8)):
+        cfg = {"password_min_length": saved}
+        assert policy.password_policy_view(cfg)["min_length"] == least, saved
+        assert policy.password_policy_errors("a" * least, cfg) == []
+        assert policy.password_policy_errors("a" * (least - 1), cfg) == [f"be at least {least} characters long"]

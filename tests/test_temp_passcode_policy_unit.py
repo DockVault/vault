@@ -39,6 +39,9 @@ def test_min_length_default_and_floor():
     assert tpp.min_length({"temp_passcode_min_length": 24}) == 24
     assert tpp.min_length({"temp_passcode_min_length": 4}) == 8   # floored to 8
     assert tpp.min_length({"temp_passcode_min_length": 0}) == 16
+    # Every generated passcode is made this long: one saved before there was a most is read as the most.
+    assert [tpp.min_length({"temp_passcode_min_length": n}) for n in (128, 129, 10**9)] == [128, 128, 128]
+    assert tpp.min_length({"temp_passcode_min_length": float("inf")}) == 16
     assert tpp.min_length({"temp_passcode_min_length": "x"}) == 16
 
 
@@ -46,6 +49,9 @@ def test_max_lifetime_default_and_bad_values():
     assert tpp.max_lifetime_minutes({}) == 0
     assert tpp.max_lifetime_minutes({"temp_passcode_max_lifetime_minutes": 120}) == 120
     assert tpp.max_lifetime_minutes({"temp_passcode_max_lifetime_minutes": -5}) == 0
+    # A year at most: past the last date there is, adding it to now ends in an error and no passcode is made.
+    assert [tpp.max_lifetime_minutes({"temp_passcode_max_lifetime_minutes": n}) for n in (525600, 525601, 10**15)] == [
+        525600, 0, 0]
     assert tpp.max_lifetime_minutes({"temp_passcode_max_lifetime_minutes": "x"}) == 0
 
 

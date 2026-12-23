@@ -1008,7 +1008,7 @@ SHOWN_SETTINGS = {"zero_knowledge_enabled", "force_zero_knowledge", "directory_s
                   "public_note_links_enabled", "public_note_link_user_cap", "public_file_links_enabled",
                   "public_receivers_enabled", "public_receiver_user_cap", "receiver_max_open_days",
                   "receiver_keep_days_after_close", "note_max_chars", "show_name_beside_logo",
-                  "link_terminal_enabled", "tell_whats_new"}
+                  "link_terminal_enabled", "tell_whats_new", "password_min_length"}
 # The same, where the source names them by a constant or a loop's variable: the settings each stands for.
 SHOWN_BY_NAME = {"account_limits.STORED_KEY": {account_limits.STORED_KEY},
                  "_key": set(account_limits.ENTITLEMENT_DEFAULTS.values()),
@@ -1136,6 +1136,7 @@ AS_SAVED = {"stored_settings", "_settings_blob", "_global_settings_blob", "globa
 READS_AS_SAVED = {
     ("api/api_server.py", "_validate_settings_payload"): "the body of a save, checked before it is stored",
     ("api/api_server.py", "store_settings"): "the body of a save",
+    ("api/api_server.py", "_refuse_ids_of_nobody"): "the ids saved already, which a save may send back; none pinned",
     ("core/account_policy.py", "validate_account_policy"): "the body of a save",
     ("core/account_policy.py", "settle_email_change"): "the body of a save",
     ("core/note_link_policy.py", "validate_settings"): "the body of a save",
