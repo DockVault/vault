@@ -5,9 +5,9 @@ They may not know which case it is (app/core/cases.py: may_see, hidden_from). So
 vault's owner that could not be sent names no case, and one written before 0.41.0 is given out without it; the
 analysis of a person's actions leaves the case's rows out, as the person's list in Activity does; both lists of the
 Compliance page leave out every case that may_see refuses them; and a refused deletion of a secure room's vault says
-that a legal hold keeps it, never of which case. An administrator the case does not concern is told what they always
-were. test_hold_refusals.py has the same for a vault's deletion and its older key versions, test_owner_notices.py the
-alert as it is written.
+that a legal hold keeps it, never of which case, unless they were told of it as one who runs the room. An administrator
+the case does not concern is told what they always were. test_hold_refusals.py has the same for a vault's deletion and
+its older key versions, test_owner_notices.py the alert as it is written.
 """
 # ruff: noqa: F811 -- the fixtures of _case_access_helpers are imported by name and used as parameters
 import json
@@ -31,6 +31,7 @@ from app.api import compliance_router as cr  # noqa: E402
 from app.core import cases, hold_refusals  # noqa: E402
 from app.core import legal_holds as holds  # noqa: E402
 from app.core import models as m  # noqa: E402
+from app.core import owner_notices  # noqa: E402
 from app.core import rooms as R  # noqa: E402
 from app.services.audit_logger import AuditLogger  # noqa: E402
 from app.services.security_monitor import SecurityMonitor  # noqa: E402
@@ -203,3 +204,60 @@ def test_a_rooms_admin_told_of_a_hold_on_the_vault_by_name_reads_its_case_as_bef
     keeping = hold_refusals.vault_keeping(db, room.vault.id, holds.utcnow())
     assert keeping.standing == [(case.id, case.number)]
     assert f"until case {case.number} ends" in R._vault_answer(db, rita, room.vault.id, keeping)
+
+
+def test_who_came_to_run_the_room_after_the_notice_reads_no_case(db, people):
+    """The case names the room's vault, and its admin otto was told. rita, an administrator, and petra came to run the
+    room afterwards: nobody told them, and rita may not read the case, so neither is given its number. Once a step of
+    the case tells them too, they read what otto does."""
+    room = _room(db, people.otto)
+    case = _case(db, people, _vaults(room.vault), hold=True)
+    rita, petra = _user(db, "rita", m.RoleEnum.ADMIN), _user(db, "petra", m.RoleEnum.USER)
+    for who in (rita, petra):
+        db.add(m.RoomMember(room_id=room.id, user_id=who.id, room_role="admin"))
+    db.commit()
+    keeping = hold_refusals.vault_keeping(db, room.vault.id, holds.utcnow())
+    assert not cases.may_see(db, case, rita)
+
+    def answer(who):
+        return R._vault_answer(db, who, room.vault.id, keeping)
+    assert f"until case {case.number} ends" in answer(people.otto)
+    assert answer(rita).startswith("This vault is under a legal hold until a case ends:") and "C-20" not in answer(rita)
+    assert answer(petra) == R.ROOM_KEPT
+    owner_notices.tell_owners(db, case, owner_notices.HOLD_CONFIRMED, {str(w.id): {"vaults": 1} for w in (rita, petra)})
+    db.commit()
+    assert answer(rita) == answer(petra) == answer(people.otto)
+
+
+def test_who_was_told_of_one_of_two_cases_reads_neither(db, people):
+    """Two cases name the vault. petra came to run the room between them: the second told her, the first never did, and
+    a sentence that names both would tell her of it."""
+    room = _room(db, people.otto)
+    first = _case(db, people, _vaults(room.vault), hold=True)
+    petra = _user(db, "petra", m.RoleEnum.USER)
+    db.add(m.RoomMember(room_id=room.id, user_id=petra.id, room_role="admin"))
+    db.commit()
+    second = _case(db, people, _vaults(room.vault), hold=True)
+    keeping = hold_refusals.vault_keeping(db, room.vault.id, holds.utcnow())
+    assert {number for _id, number in keeping.standing} == {first.number, second.number}
+    assert hold_refusals.told_of(db, petra, [second.id]) and not hold_refusals.told_of(db, petra, [first.id])
+    assert not hold_refusals.told_of(db, petra, []), "a kept row that names no case told nobody"
+    assert R._vault_answer(db, petra, room.vault.id, keeping) == R.ROOM_KEPT
+    assert f"cases {first.number} and {second.number}" in R._vault_answer(db, people.otto, room.vault.id, keeping)
+
+
+def test_an_administrator_whom_one_of_two_cases_concerns_is_told_of_neither(db, people):
+    """Both cases hold olga2's vault. The one she may read is asked about first in one order and last in the other: a
+    refusal that looked only at the first case would name both."""
+    vault = _vault(db, people.olga)
+    one, two = (_case(db, people, _vaults(vault), hold=True) for _ in range(2))
+    keeping = hold_refusals.vault_keeping(db, vault.id, holds.utcnow())
+    assert [case_id for case_id, _number in keeping.standing] == [one.id, two.id]
+    for mine in (one, two):
+        carla = _user(db, f"carla{mine.number[-1]}", m.RoleEnum.ADMIN)
+        db.add(m.ComplianceCasePerson(case_id=mine.id, user_id=carla.id, why="named"))
+        db.commit()
+        assert not hold_refusals.named_to(db, carla, keeping), mine.number
+        said = hold_refusals.vault_text(keeping, named=hold_refusals.named_to(db, carla, keeping))
+        assert "until a case ends" in said and "C-20" not in said
+    assert hold_refusals.named_to(db, people.bob, keeping)

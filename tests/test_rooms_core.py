@@ -3420,8 +3420,9 @@ def test_a_case_that_asked_for_a_rooms_vaults_keeps_those_made_in_it_after_the_c
 
 
 def test_a_room_admin_is_told_of_a_hold_only_when_a_case_placed_it_on_that_vault_by_name(deal):
-    """The room's admin deleting a room vault a case named and holds is told of the hold, as a vault's owner is; a
-    hold the vault has only through the room (someone held in it) is told only as the room being kept."""
+    """The room's admin deleting a room vault a case named and holds is told of the hold, as a vault's owner is, when
+    they were told of the case; a hold the vault has only through the room (someone held in it) is told only as the
+    room being kept."""
     w = deal
     w.carl = _person(w, "carl")
     papers = _vault_of(w, w.rid, w.ada)
@@ -3433,6 +3434,11 @@ def test_a_room_admin_is_told_of_a_hold_only_when_a_case_placed_it_on_that_vault
         db.flush()
         db.add(m.ComplianceCaseScope(case_id=case.id, kind="vault", target_id=papers))
         db.add(m.LegalHoldVault(case_id=case.id, vault_id=papers, placed_by_username="carl"))
+        db.commit()
+        case_id = case.id
+    with w.factory() as db:                 # nobody told ada of it: she came to run the room after the case's last step
+        assert _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers) == (409, R.ROOM_KEPT)
+        db.add(m.ComplianceNoticeOutbox(case_id=case_id, user_id=w.ada, kind="hold_placed", dedup_key="told-ada"))
         db.commit()
     with w.factory() as db:
         status, said = _status(R.delete_vault, db, _me(db, w.ada), w.rid, papers)

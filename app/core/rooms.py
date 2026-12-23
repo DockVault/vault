@@ -1821,9 +1821,10 @@ def _held_meanwhile(db, me, ids) -> str:
 
 
 def _vault_answer(db, me, vault_id, keeping) -> str:
-    """What a refused deletion of a room vault tells ``me``. The vault's own sentence for a hold a case placed on this
-    vault by name (its scope names the vault: the room's admins are told of those, as a vault's owner is), or for the
-    vault's administrators, to whom it names the case only when they may read it. Any other hold, one through the
+    """What a refused deletion of a room vault tells ``me``. The vault's own sentence, with its case, for a hold a case
+    placed on this vault by name (its scope names the vault: the room's admins are told of those, as a vault's owner
+    is) and to one who was told of it (hold_refusals.told_of): who came to run the room later was not. The same
+    sentence for the vault's administrators, naming the case only when they may read it. Any other hold, one through the
     room (a case naming the room, or someone held in it) or one of messages that point at its files, is told only as
     the room being kept (_kept_answer): it must not tell the others in the room that someone among them is being
     investigated."""
@@ -1835,7 +1836,7 @@ def _vault_answer(db, me, vault_id, keeping) -> str:
     cases = {case_id for case_id, _number in keeping.standing + keeping.waiting}
     named = {c for (c,) in db.query(S.case_id).filter(S.kind == "vault", S.target_id == vault_id,
                                                          S.case_id.in_(cases))} if cases else set()
-    if cases and named == cases and not keeping.messages_point:
+    if cases and named == cases and not keeping.messages_point and hold_refusals.told_of(db, me, cases):
         return hold_refusals.vault_text(keeping)
     if acts_as_admin(me):
         return hold_refusals.vault_text(keeping, named=False)

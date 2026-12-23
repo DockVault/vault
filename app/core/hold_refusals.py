@@ -313,6 +313,18 @@ def named_to(db, actor, keeping: Keeping, *, owner_id=None) -> bool:
     return host_accounts.cases_named_for(db, actor, [case_id for case_id, _number in said]) is not None
 
 
+def told_of(db, person, case_ids) -> bool:
+    """Whether ``person`` was told of every one of the cases ``case_ids`` as somebody who answers for a vault in it: a
+    notice of the case was written to them (owner_notices.tell_owners writes a row for each, sent by email or not,
+    kept as long as the case). An admin of a secure room was, when they were one at a step of the case; one who came
+    to run the room after the last step was not."""
+    from app.core.models import ComplianceNoticeOutbox as O
+    cases = {c for c in case_ids if c is not None}
+    if not cases:
+        return False
+    return cases == {c for (c,) in db.query(O.case_id).filter(O.user_id == person.id, O.case_id.in_(cases)).distinct()}
+
+
 def vault_text(keeping: Keeping, *, named: bool = True) -> str:
     """Why the vault cannot be deleted. ``named`` False (named_to): "a case", and no date of a released hold's purge,
     as account_text."""
