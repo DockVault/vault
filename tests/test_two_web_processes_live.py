@@ -16,7 +16,8 @@ What it does not show: the background loops' passes (each pass takes a turn of i
 and leaves nothing here to read), and anything about a load balancer in front of two processes.
 
 Opt-in (VAULT_TWO_WEB_PROCESSES_TEST=1): it stops and starts the web container and makes a second container named
-after it (VAULT_API_CONTAINER plus "-second"), which it removes at the end, with docker.
+after it (VAULT_API_CONTAINER plus "-second"), which it removes at the end, with docker. The scenarios job of
+.github/workflows/tests.yml runs it.
 """
 import json
 import os

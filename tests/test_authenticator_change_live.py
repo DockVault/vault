@@ -127,7 +127,8 @@ def test_of_two_changes_confirmed_at_once_one_is_made(enrolled):
 def test_an_administrator_who_signs_in_to_the_administration_there_cannot_turn_the_app_off(admin):
     """At either address: the administration would set up whichever app the next to type the password brings."""
     if not personal():
-        pytest.skip("an administration that is always served asks for a code only where its settings say so")
+        pytest.skip("an administration that is always served asks for a code only where its settings say so (this runs "
+                    "with DEPLOYMENT_PROFILE=personal)")
     made = admin.create_user(role="admin")
     try:
         client = PersonalAdminClient()

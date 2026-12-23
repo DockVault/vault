@@ -3,7 +3,8 @@ runs directly (the split/dev shape, where run_combined is NOT the launcher and u
 pull permanently empty).
 
 Runs only when the log-pull ceiling is enabled on the deployment (PLAN_LOG_PULL + a strong
-LOG_TOKEN_PEPPER); skips cleanly otherwise, so a normal round and CI are unaffected.
+LOG_TOKEN_PEPPER), as one step of the scenarios job in .github/workflows/tests.yml starts it; skipped
+otherwise.
 """
 import os
 import time

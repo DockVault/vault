@@ -21,7 +21,8 @@ def _refused_sign_ins():
 
 def test_a_person_who_administers_nothing_is_made_and_used_with_no_refused_sign_in(admin):
     if not personal():
-        pytest.skip("where one address serves both, no sign-in is made at an administration of its own")
+        pytest.skip("where one address serves both, no sign-in is made at an administration of its own "
+                    "(this runs with DEPLOYMENT_PROFILE=personal)")
     before = _refused_sign_ins()
     person = admin.create_user(role="user")
     try:
@@ -44,7 +45,8 @@ def _held_answer(side, username, password):
 
 def test_the_administration_signs_in_with_a_code(admin):
     if not personal():
-        pytest.skip("where one address serves both, no sign-in is made at an administration of its own")
+        pytest.skip("where one address serves both, no sign-in is made at an administration of its own "
+                    "(this runs with DEPLOYMENT_PROFILE=personal)")
     manager = admin.create_user(role="admin")
     try:
         client = PersonalAdminClient()
@@ -70,7 +72,8 @@ def test_the_administration_signs_in_with_a_code(admin):
 def test_calls_and_rooms_are_off_and_an_administrator_cannot_turn_them_on(admin):
     """What the tests of calls and rooms skip for on such a deployment (conftest.CALLS_AND_ROOMS_PINNED)."""
     if not personal():
-        pytest.skip("elsewhere an administrator turns calls and rooms on and off")
+        pytest.skip("elsewhere an administrator turns calls and rooms on and off (this runs with "
+                    "DEPLOYMENT_PROFILE=personal)")
     for key in ("chat_calls_enabled", "chat_group_calls_enabled", "rooms_enabled"):
         refused = put_chat_setting(admin, key, True)
         if refused.status_code == 200:          # not left on for the tests after this one

@@ -17,7 +17,8 @@ The numbers (opening times, delivery, the close after the sign-out, threads, Red
 "[many sockets]".
 
 Opt-in (VAULT_LIVE_SOCKETS_TEST=1): it signs in twenty accounts and holds 160 sockets on the stack for a minute and
-a half. It needs the containers' names (VAULT_API_CONTAINER, VAULT_REDIS_CONTAINER) and docker.
+a half. The scenarios job of .github/workflows/tests.yml runs it. It needs the containers' names
+(VAULT_API_CONTAINER, VAULT_REDIS_CONTAINER) and docker.
 """
 import asyncio
 import json

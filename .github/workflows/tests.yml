@@ -439,8 +439,10 @@ jobs:
     # three times that: room for a slow day, and a hang is still reported in half an hour rather
     # than consuming the suite's cap. The seventh, the size accounting with no storage ceiling,
     # adds about a minute and a half (its file took 39 seconds when measured, plus two recreates
-    # of the API).
-    timeout-minutes: 30
+    # of the API). With eight steps the job took 13 minutes; the four between the size accounting and
+    # the Redis outage add about five (four of them the many sockets and the slow upload, measured on
+    # a machine of 8 cores). 40 minutes is about twice the whole.
+    timeout-minutes: 40
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -657,7 +659,11 @@ jobs:
             fi
             sleep 3
           done
-          VAULT_TRANSFER_LIMIT_IS_ONE=1 python -m pytest tests/test_transfer_admission_live.py --maxfail=1
+          VAULT_TRANSFER_LIMIT_IS_ONE=1 python -m pytest tests/test_transfer_admission_live.py --maxfail=1 \
+            --junitxml=transfer-junit.xml
+          # The one test for the opposite setting, a queue: the suite's stack has one and runs it.
+          python .github/scripts/tests_ran.py transfer-junit.xml tests/test_transfer_admission_live.py \
+            --may-skip test_a_burst_of_downloads_is_served_rather_than_refused
           # Put the shipped values back before the next step, which recreates the API again and
           # would otherwise run its own tests against a deployment that refuses every second
           # transfer.
@@ -723,9 +729,10 @@ jobs:
           done
 
       # The log-pull endpoint sits behind a process-start ceiling that defaults off and is
-      # set in no workflow, so seven checks across four files -- including the ones asserting
-      # that a web-scoped token is refused on sftp -- have never run with it on. Same shape
-      # as the transfer ceiling above: turn it on, run, put it back.
+      # set in no other lane, so eleven checks across six files -- including the ones asserting
+      # that a web-scoped token is refused on sftp, and that the lines served hold no value of a
+      # request's query -- run with it on here only. Same shape as the transfer ceiling above:
+      # turn it on, run, put it back. The report must show that every one of them ran.
       #
       # The pepper is not decoration. Without a strong one the vault starts normally and
       # log-pull stays off with only a warning on stderr, which is how these tests came to
@@ -775,7 +782,13 @@ jobs:
           print("log ceiling confirmed on")
           PY
           python -m pytest tests/test_api_log_pull.py tests/test_api_log_sink_availability.py \
-            tests/test_ui_log_access.py tests/test_ui_log_token_usage.py --maxfail=1
+            tests/test_api_web_log_pull.py tests/test_log_read_back_live.py \
+            tests/test_ui_log_access.py tests/test_ui_log_token_usage.py --maxfail=1 --junitxml=log-junit.xml
+          python .github/scripts/tests_ran.py log-junit.xml \
+            tests/test_api_log_pull.py tests/test_api_log_sink_availability.py \
+            tests/test_api_web_log_pull.py tests/test_log_read_back_live.py \
+            tests/test_ui_log_access.py tests/test_ui_log_token_usage.py \
+            --may-skip test_log_gating_ceiling_off_disables_generator
           # Back to the shipped default. The ceiling-off assertions live in the same files and
           # ran in the main pass, so nothing below needs it on.
           sed -i '/^PLAN_LOG_PULL=/d;/^LOG_TOKEN_PEPPER=/d' .env
@@ -814,7 +827,8 @@ jobs:
           # The flag tells the test that this round staged the restriction, so that skipping
           # the forbid path here is a failure rather than a deployment it cannot exercise.
           VAULT_TYPE_ALLOWLIST_RESTRICTED=1 \
-            python -m pytest tests/test_vault_type_allowlist.py --maxfail=1
+            python -m pytest tests/test_vault_type_allowlist.py --maxfail=1 --junitxml=types-junit.xml
+          python .github/scripts/tests_ran.py types-junit.xml tests/test_vault_type_allowlist.py
           sed -i '/^PLAN_ALLOWED_VAULT_TYPES=/d' .env
           docker compose up -d --force-recreate vault-api
           for attempt in $(seq 1 40); do
@@ -906,6 +920,113 @@ jobs:
             if curl -fsS --max-time 5 http://127.0.0.1:8200/health >/dev/null 2>&1; then break; fi
             if [ "$attempt" -eq 40 ]; then
               echo "::error::vault-api did not return after restoring the storage ceiling"
+              exit 1
+            fi
+            sleep 3
+          done
+
+      # Two measurements on the stack as it is, each behind an opt-in no lane set: 160 live sockets held by one
+      # web process for over a minute, and a slow upload that must hold no database transaction open. The suite's
+      # shards leave them out: they take two minutes and count threads, sockets and open transactions, which other
+      # tests beside them would move.
+      - name: Exercise many live sockets and a slow upload
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          VAULT_LIVE_SOCKETS_TEST=1 VAULT_POOL_PIN_LIVE=1 \
+            python -m pytest tests/test_live_sockets_live.py tests/test_upload_stream_pool_live.py \
+            --maxfail=1 --junitxml=sockets-junit.xml
+          python .github/scripts/tests_ran.py sockets-junit.xml \
+            tests/test_live_sockets_live.py tests/test_upload_stream_pool_live.py
+
+      # A second web container beside the stack's, on its database, its cache and its volumes. The test stops and
+      # starts the first and removes the second; the health gate after it is for the steps that follow.
+      - name: Exercise two web processes on one database and one cache
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          VAULT_TWO_WEB_PROCESSES_TEST=1 \
+            python -m pytest tests/test_two_web_processes_live.py --maxfail=1 --junitxml=two-web-junit.xml
+          python .github/scripts/tests_ran.py two-web-junit.xml tests/test_two_web_processes_live.py
+          for attempt in $(seq 1 40); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8200/health >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 40 ]; then
+              echo "::error::vault-api did not return after the second web process"
+              exit 1
+            fi
+            sleep 3
+          done
+
+      # The audit log's integrity warnings are about hours already sealed, and an hour is sealed once it has
+      # closed: a job this short may see none close. So the log so far is moved one hour back and the chain begun
+      # again over it, as the first start on an older log begins it; its hour has then closed, and is sealed at the
+      # first pass (AUDIT_SEAL_LAG_MINUTES=0; an hour later with the shipped value).
+      - name: Exercise the audit log's integrity warnings over an hour that has closed
+        shell: bash
+        run: |
+          set -euo pipefail
+          sed -i '/^AUDIT_SEAL_LAG_MINUTES=/d' .env
+          echo 'AUDIT_SEAL_LAG_MINUTES=0' >> .env
+          docker compose stop vault-api
+          docker compose exec -T vault-db psql -U sftp_user -d sftp_db -v ON_ERROR_STOP=1 \
+            -c "TRUNCATE audit_seals" \
+            -c "UPDATE audit_logs SET timestamp = timestamp - interval '1 hour'"
+          docker compose run --rm --no-deps -T --entrypoint sh vault-api \
+            -c 'rm /app/keys/audit-chain-head.json'
+          docker compose up -d --force-recreate vault-api
+          for attempt in $(seq 1 40); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8200/health >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 40 ]; then
+              echo "::error::vault-api did not come back with its audit log begun an hour earlier"
+              exit 1
+            fi
+            sleep 3
+          done
+          python -m pytest tests/test_audit_integrity_admin_live.py --maxfail=1 --junitxml=integrity-junit.xml
+          python .github/scripts/tests_ran.py integrity-junit.xml tests/test_audit_integrity_admin_live.py
+          sed -i '/^AUDIT_SEAL_LAG_MINUTES=/d' .env
+          docker compose up -d --force-recreate vault-api
+          for attempt in $(seq 1 40); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8200/health >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 40 ]; then
+              echo "::error::vault-api did not return after restoring the shipped audit seal lag"
+              exit 1
+            fi
+            sleep 3
+          done
+
+      # Two settings the suite's stack cannot have, each with one test that waits for it: no public address
+      # (ALLOWED_HOSTS empty: passkeys and single sign-on are refused in words), and settings the deployment locked
+      # (SETTINGS_LOCKED_KEYS: the pages show them as set by the provider).
+      - name: Exercise a deployment without an address that locks two settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp .env .env.before
+          sed -i '/^ALLOWED_HOSTS=/d;/^SETTINGS_LOCKED_KEYS=/d' .env
+          echo 'SETTINGS_LOCKED_KEYS=audit_hot_days,rate_limit_vault_attempts' >> .env
+          docker compose up -d --force-recreate vault-api
+          for attempt in $(seq 1 40); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8200/health >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 40 ]; then
+              echo "::error::vault-api did not come back without its address"
+              exit 1
+            fi
+            sleep 3
+          done
+          python -m pytest --maxfail=1 --junitxml=address-junit.xml \
+            tests/test_sign_in_addresses_live.py::test_without_an_address_passkeys_and_single_sign_on_are_refused_in_words \
+            tests/test_ui_settings_levels.py::test_the_fold_lists_what_the_deployment_locked
+          python .github/scripts/tests_ran.py address-junit.xml \
+            tests/test_sign_in_addresses_live.py tests/test_ui_settings_levels.py
+          mv .env.before .env
+          docker compose up -d --force-recreate vault-api
+          for attempt in $(seq 1 40); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8200/health >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 40 ]; then
+              echo "::error::vault-api did not return after its address was put back"
               exit 1
             fi
             sleep 3

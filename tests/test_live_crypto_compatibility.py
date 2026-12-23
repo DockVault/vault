@@ -65,7 +65,8 @@ def _require_declared_round() -> None:
     if not present:
         pytest.skip(
             "no candidate round is declared; set the crypto compatibility round "
-            "variables to bind this evidence to an exact container, image and tree"
+            "variables (CRYPTO_COMPAT_ROUND_ID and the others) to bind this evidence to an exact "
+            "container, image and tree"
         )
     missing = [n for n in _ROUND_DECLARATION_VARS if n not in present]
     if missing:

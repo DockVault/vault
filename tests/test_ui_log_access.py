@@ -41,7 +41,7 @@ def test_log_access_tab_generate_and_disable(page: Page, admin_creds, admin):
     if not _endpoint_present(admin):
         skip_for_older_deployment("running vault image predates the log-pull endpoint")
     if not _ceiling_on(admin):
-        pytest.skip("the mint UI is now gated on the log ceiling; needs a ceiling-on instance")
+        pytest.skip("the mint UI is gated on the log ceiling, which is off here (PLAN_LOG_PULL)")
 
     _login(page, admin_creds["username"], admin_creds["password"])
     _open_log_tab(page)
@@ -157,7 +157,7 @@ def test_log_gating_ceiling_off_disables_generator(page: Page, admin_creds, admi
     if not _endpoint_present(admin):
         skip_for_older_deployment("running vault image predates the log-pull endpoint")
     if _ceiling_on(admin):
-        pytest.skip("this instance has the log ceiling ON; needs a ceiling-off instance")
+        pytest.skip("this instance has the log ceiling on (PLAN_LOG_PULL); needs one that has it off")
     _login(page, admin_creds["username"], admin_creds["password"])
     _open_log_tab(page)
     expect(page.locator("#log-token-generate-btn")).to_be_disabled()
@@ -176,7 +176,7 @@ def test_log_gating_ceiling_on_component_hint_and_reveal_warning(page: Page, adm
     if not _endpoint_present(admin):
         skip_for_older_deployment("running vault image predates the log-pull endpoint")
     if not _ceiling_on(admin):
-        pytest.skip("this instance has the log ceiling OFF; needs a ceiling-on instance")
+        pytest.skip("this instance has the log ceiling off (PLAN_LOG_PULL)")
     before = admin.get("/settings/logs").json().get("flags", {})
     try:
         # ensure both components are disabled so a minted token is guaranteed 'not enabled'

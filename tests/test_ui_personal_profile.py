@@ -61,7 +61,8 @@ def personal_stack():
     except Exception as exc:  # noqa: BLE001 -- no stack: nothing to run against
         pytest.skip(f"no vault answers at {BASE_URL}: {type(exc).__name__}")
     if info.get("surface") != "user" or features.get("signup", {}).get("enabled") is not False:
-        pytest.skip("the vault under test is not the web address of a personal, on-demand deployment")
+        pytest.skip("the vault under test is not the web address of a personal, on-demand deployment "
+                    "(DEPLOYMENT_PROFILE=personal)")
 
 
 def host(*args):

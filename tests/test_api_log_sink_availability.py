@@ -103,7 +103,7 @@ def test_sftp_is_not_advertised_as_collected_when_sftp_does_not_run(admin, logs_
     before, minted = logs_state
     data = _settings(admin)
     if not data.get("ceiling"):
-        pytest.skip("log ceiling is off on this build")
+        pytest.skip("log ceiling is off on this build (PLAN_LOG_PULL)")
 
     admin.put("/settings/logs", json={"flags": {"sftp": True}})
     token = _mint(admin, minted, ["sftp"])

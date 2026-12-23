@@ -10,17 +10,16 @@ The instrument is validated in the same run: a transaction is deliberately left 
 the API container (the app's own engine, the same route the API uses), and the poll must see it.
 An instrument that cannot see the fault it is meant to catch proves nothing by seeing none.
 
-Runs in CI's full-suite job against the live stack (no marker filter there); reaches the database
-through ``docker exec``, the way every other live module here does.
+It reaches the database through ``docker exec``, the way every other live module here does.
 
-QUARANTINED: OPT-IN ONLY, via VAULT_POOL_PIN_LIVE=1. By default this module SKIPS at collection,
-before any fixture runs, so it is structurally incapable of holding the shared suite. The live
-measurement behind this claim has NOT BEEN TAKEN IN CI. The claim ships on the offline evidence in
-tests/test_upload_stream_holds_no_connection.py -- a stand-in Session whose instrument reported the
-connection held ([1, 1, 1, 1]) on the code before the change and released ([0, 0, 0, 0]) after it,
-plus eleven mutations -- and this test is a hand-run for a person against their own stack.
+OPT-IN ONLY, via VAULT_POOL_PIN_LIVE=1: by default this module SKIPS at collection, before any
+fixture runs, so it cannot hold the shared suite. The scenarios job of .github/workflows/tests.yml
+sets it, in a step with a deadline of its own, and the step fails when the test did not run. The
+same claim is held offline by tests/test_upload_stream_holds_no_connection.py -- a stand-in Session
+whose instrument reported the connection held ([1, 1, 1, 1]) on the code before the change and
+released ([0, 0, 0, 0]) after it, plus eleven mutations.
 
-WHAT IS KNOWN, for whoever picks it up: every blocking call in this module carries a timeout
+WHY THE DEADLINE: every blocking call in this module carries a timeout
 (the constants below; the child's stdout is pumped into a queue and waited on with a timeout; the
 poll, the control's exit and the PUT are bounded; the sampler never dies in a poll), their sum is
 about seven minutes worst case -- and the module still held a CI job for THIRTEEN minutes of total
@@ -50,8 +49,8 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
         os.environ.get("VAULT_POOL_PIN_LIVE") not in ("1", "true", "yes"),
-        reason="quarantined live measurement, NOT run in CI: set VAULT_POOL_PIN_LIVE=1 to hand-run it "
-               "against your own stack (it has held a shared job past its cap; see the module docstring)",
+        reason="opt-in live measurement: set VAULT_POOL_PIN_LIVE=1 to run it by itself on a stack "
+               "(it has held a shared job past its cap; see the module docstring)",
     ),
 ]
 

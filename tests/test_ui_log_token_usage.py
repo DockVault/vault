@@ -28,7 +28,7 @@ def test_log_token_reveal_shows_usage_curl(page: Page, admin_creds, admin):
     if r.status_code != 200:
         skip_for_older_deployment("running vault image predates the log-pull endpoint")
     if not bool(r.json().get("ceiling")):
-        pytest.skip("the mint UI is gated on the log ceiling; needs a ceiling-on instance")
+        pytest.skip("the mint UI is gated on the log ceiling, which is off here (PLAN_LOG_PULL)")
     _login(page, admin_creds["username"], admin_creds["password"])
     page.click('[data-section="settings"]')
     page.click('#sidebar .sidebar-settings-item[data-tab="logs"]')

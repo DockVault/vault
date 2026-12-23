@@ -41,7 +41,7 @@ def _answer_in(page: Page, offered: bool):
 
 def test_a_personal_deployment_offers_no_way_in_to_temporary_credentials(page: Page, person):
     if _offered():
-        pytest.skip("the vault under test offers temporary credentials (not a personal deployment)")
+        pytest.skip("the vault under test offers temporary credentials (not DEPLOYMENT_PROFILE=personal)")
     asked = []
     page.on("request", lambda req: asked.append(req.url))
     name, password = person()
