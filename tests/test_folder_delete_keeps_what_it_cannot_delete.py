@@ -380,6 +380,7 @@ const showError = (m) => said.push(['error', m]);
 const loadVaultFiles = async () => { reloaded += 1; };
 const apiRequest = async () => { if (answer) throw answer; return {}; };
 console.error = () => {};
+const errorKind = () => '';
 %s
 const failing = (message, status) => { const e = new Error(message); e.status = status; return e; };
 (async () => {

@@ -36,6 +36,7 @@ let authToken = 'token-of-the-person';
 const currentUser = { role: ROLE };
 function _dashboardSessionGone(who) { return !who || authToken !== who; }
 function tempCredsOfferedKnown() { return Promise.resolve(OFFERED); }
+const errorKind = () => '';
 const asked = [];
 async function apiRequest(path) {
     asked.push(path);

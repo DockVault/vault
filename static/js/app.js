@@ -75,7 +75,7 @@ try {
     }
     isScopedTemp = storage.getItem('isScopedTemp') === '1';
 } catch (e) {
-    console.error('Failed to parse stored data:', e);
+    console.error('Failed to parse stored data:', errorKind(e));
     storage.removeItem('currentUser');
     storage.removeItem('userPermissions');
 }
@@ -342,7 +342,7 @@ async function loadUserPermissions() {
         // Update UI based on permissions
         updateUIForPermissions();
     } catch (error) {
-        console.error('Error loading permissions:', error);
+        console.error('Error loading permissions:', errorKind(error));
         userPermissions = [];
     }
 }
@@ -416,7 +416,7 @@ async function loadSessionAccess() {
         // Fail CLOSED: if we couldn't fetch the precise allowlist but we KNOW this
         // is a temp session, still hide the admin surfaces it can never have, and
         // re-gate the action buttons (which now default to hidden without caps).
-        console.warn('Failed to load session access:', e);
+        console.warn('Failed to load session access:', errorKind(e));
         hideAdminNavForTempSession();
         updateActionButtonPermissions();
         navDecided('uploadlinks');   // not asked about: the item stays as it is
@@ -1481,7 +1481,7 @@ async function _apiRequestNow(endpoint, options = {}) {
         return data || response;
     } catch (error) {
         if (!silent) {
-            console.error('API Error:', error);
+            console.error(`API Error: ${endpoint}`, errorKind(error));
         }
         throw error;
     }
@@ -2520,7 +2520,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         clientTasksAt('sign-in');
 
     } catch (error) {
-        console.error('Login error:', error);
+        console.error('Login error:', errorKind(error));
         // The passkey's sign-in is over (too many wrong passwords, or it ran out): back to an ordinary sign-in.
         if (_passwordStage && /start again/i.test(error.message || '')) _cancelPasswordStage();
         errorDiv.textContent = error.message;
@@ -5046,7 +5046,7 @@ async function loadDashboardCounts(who) {
         } catch (error) {
             // Refused (an administrator's temporary credential: the summary is an interactive session's): the
             // credentials it can list are counted as anyone's are, below; the accounts stay uncounted.
-            console.log('Dashboard summary not accessible:', error);
+            console.log('Dashboard summary not accessible:', errorKind(error));
         }
     }
     // An account from outside that may not see temporary credentials asks for none: the answer is a refusal.
@@ -5058,7 +5058,7 @@ async function loadDashboardCounts(who) {
         if (_dashboardSessionGone(who)) return false;
         show('dashboard-temp-creds-count', (Array.isArray(tempCreds) ? tempCreds : []).filter(c => c.is_active).length);
     } catch (error) {
-        console.log('Temp creds endpoint not accessible:', error);
+        console.log('Temp creds endpoint not accessible:', errorKind(error));
     }
     return true;
 }
@@ -5102,7 +5102,7 @@ async function loadDashboardStats() {
                 await loadRecentEvents();
                 if (_dashboardSessionGone(who)) return;
             } catch (error) {
-                console.log('Events endpoint not available:', error);
+                console.log('Events endpoint not available:', errorKind(error));
             }
         } else {
             const eventsFeed = document.getElementById('events-feed');
@@ -5125,7 +5125,7 @@ async function loadDashboardStats() {
         try {
             sharedWithMe = await apiRequest('/shares/shared-with-me', { silent: true }) || [];
         } catch (error) {
-            console.log('Shared-with-me not available:', error);
+            console.log('Shared-with-me not available:', errorKind(error));
         }
         if (_dashboardSessionGone(who)) return;
         // Zero-knowledge vaults by their real names when the key is unlocked, else by their labels;
@@ -5138,7 +5138,7 @@ async function loadDashboardStats() {
         // Quick actions, the attention lane and the administrators' checklist (static/js/dashboard-actions.js).
         if (window.DashboardActions) {
             try { await DashboardActions.render({ vaults, sharedWithMe }); }
-            catch (error) { console.error('Failed to render dashboard actions:', error); }
+            catch (error) { console.error('Failed to render dashboard actions:', errorKind(error)); }
             if (_dashboardSessionGone(who)) return;
         }
 
@@ -5148,7 +5148,7 @@ async function loadDashboardStats() {
         updateSystemStatus();
 
     } catch (error) {
-        console.error('Failed to load dashboard stats:', error);
+        console.error('Failed to load dashboard stats:', errorKind(error));
     }
 }
 
@@ -5177,7 +5177,7 @@ function renderDashboardLanes(vaults, sharedWithMe) {
                   'Vaults you open will show up here.');
         renderWaitingLane(sharedWithMe);
     } catch (error) {
-        console.error('Failed to render dashboard lanes:', error);
+        console.error('Failed to render dashboard lanes:', errorKind(error));
     }
 }
 
@@ -5346,7 +5346,7 @@ async function loadRecentEvents() {
             return item;
         }));
     } catch (error) {
-        console.log('Failed to load events:', error);
+        console.log('Failed to load events:', errorKind(error));
         const eventsFeed = document.getElementById('events-feed');
         if (eventsFeed) {
             const box = document.createElement('div');
@@ -6098,7 +6098,7 @@ function switchSharedTab(which) {
     const byMe = document.getElementById('shared-tab-by-me');
     if (withMe) withMe.style.display = which === 'with-me' ? '' : 'none';
     if (byMe) byMe.style.display = which === 'by-me' ? '' : 'none';
-    if (which === 'by-me') loadSharedByMe().catch(err => console.error('Failed to load shared-by-me:', err));
+    if (which === 'by-me') loadSharedByMe().catch(err => console.error('Failed to load shared-by-me:', errorKind(err)));
 }
 
 async function loadSharedByMe() {
@@ -6950,7 +6950,7 @@ async function showCreateVault() {
                 if (sel) sel.value = 'standard';
             }
         } catch (e) {
-            console.warn('Could not check zero-knowledge availability:', e);
+            console.warn('Could not check zero-knowledge availability:', errorKind(e));
             grp.style.display = 'none';  // fail safe: standard only if we can't confirm
             if (note) note.style.display = 'none';
             if (sel) sel.value = 'standard';
@@ -7980,7 +7980,7 @@ async function loadTempCreds() {
         tempCredsLimit = 50;
         renderTempCreds();
     } catch (error) {
-        console.error('Failed to load temp creds:', error);
+        console.error('Failed to load temp creds:', errorKind(error));
         tempCredsAll = [];
         container.innerHTML = emptyTempCredsState();
     }
@@ -8297,7 +8297,7 @@ async function showTempCredPassword(username) {
         
         // Copy to clipboard
         navigator.clipboard.writeText(response.password).catch(err => {
-            console.error('Failed to copy:', err);
+            console.error('Failed to copy:', errorKind(err));
         });
     } catch (error) {
         showError('Failed to retrieve password: ' + error.message);
@@ -8498,7 +8498,7 @@ async function loadUsers() {
         if (asked !== usersView.asked) return;
         usersView.focusSort = null;         // nothing was drawn: a later page takes no focus for this one
         usersView.focus = null;
-        console.error('Failed to load users:', error);
+        console.error('Failed to load users:', errorKind(error));
         container.innerHTML = `<div class="alert alert-error">Failed to load users: ${escapeHtml(error.message)}</div>`;
     }
 }
@@ -10829,7 +10829,7 @@ async function loadGroups() {
             renderGroupDetailEmpty();
         }
     } catch (error) {
-        console.error('Failed to load groups:', error);
+        console.error('Failed to load groups:', errorKind(error));
     }
 }
 
@@ -11637,7 +11637,7 @@ function openAppSocket() {
     try {
         ws = new WebSocket(wsUrl);
     } catch (error) {
-        console.error('Failed to open the socket:', error);
+        console.error('Failed to open the socket:', errorKind(error));
         setAppSocketState('error');
         scheduleAppSocketReconnect();
         return null;
@@ -11673,7 +11673,7 @@ function openAppSocket() {
                 appSocketTaken(ws, line);
             } else if (ws === appSocket) handleSocketFrame(frame);
         } catch (error) {
-            console.error('Failed to read a socket frame:', error);
+            console.error('Failed to read a socket frame:', errorKind(error));
         }
     };
     ws.onerror = () => {
@@ -14150,7 +14150,7 @@ async function saveAllSettings() {
         // Unless the page was loaded again meanwhile: then the form holds what that load read.
         if (settingsAsLoaded === loaded) settingsAsLoaded = { ...loaded, ...changes };
     } catch (error) {
-        console.error('Failed to save settings:', error);
+        console.error('Failed to save settings:', errorKind(error));
         showError('Failed to save settings: ' + error.message);
     }
 }
@@ -16459,7 +16459,7 @@ async function loadVaultFiles(how = {}) {
 
         return true;
     } catch (error) {
-        console.error('Failed to load files:', error);
+        console.error('Failed to load files:', errorKind(error));
 
         // Return false so callers (openVault) know the load failed and can decide
         // what to do — do NOT navigate away from here, or a wrong password ends up
@@ -18179,6 +18179,15 @@ function safeMessageForCode(code, flow) {
 // than with instanceof, which does not survive the classic-script / require split.
 function isCodedCryptoError(e) {
     return !!(e && e.isCryptoError === true && e.code);
+}
+
+// What the console says of a failure: its kind, never the error itself. A printed error brings its call stack, and a
+// message can quote what was being read (JSON.parse does).
+function errorKind(e) {
+    if (isCodedCryptoError(e)) return e.code;
+    if (e && typeof e.status === 'number') return `HTTP ${e.status}`;
+    const known = ['TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AbortError', 'TimeoutError', 'Error'];
+    return e && known.includes(e.name) ? e.name : 'UNCODED';
 }
 
 // The single writer for every private-key envelope this app produces: first registration,
@@ -21113,7 +21122,7 @@ async function _downloadFile(fileId, fileName) {
             return;
         }
         // A coded crypto failure keeps its cause off the console, as every crypto path does.
-        console.error('Download failed:', isCodedCryptoError(error) ? error.code : error);
+        console.error('Download failed:', errorKind(error));
         // A refusal the server explained (a view-only share, a scoped credential) is shown in its words,
         // and a coded crypto failure (a file or a grant from a newer version) in the contract's.
         showError((error && error.refusal)
@@ -22012,7 +22021,7 @@ async function deleteVaultItem(itemId, itemName, type) {
         // Reload files
         await loadVaultFiles();
     } catch (error) {
-        console.error('Delete failed:', error);
+        console.error('Delete failed:', errorKind(error));
         if (type === 'folder' && error && error.status === 409) {
             // The folder was kept because a file in it could not be removed, and the files before
             // that one are gone. Say so in the server's words, and show what is left.
@@ -25333,7 +25342,7 @@ async function loadVaultInfo() {
         else refreshZkKeyChecks();
 
     } catch (error) {
-        console.error('Failed to load vault info:', error);
+        console.error('Failed to load vault info:', errorKind(error));
     }
 }
 
@@ -25464,7 +25473,7 @@ async function loadVaultPermissions() {
         });
 
     } catch (error) {
-        console.error('Failed to load permissions:', error);
+        console.error('Failed to load permissions:', errorKind(error));
         tbody.innerHTML = `
             <tr>
                 <td colspan="6" style="text-align: center; padding: 20px; color: var(--error);">
@@ -25489,7 +25498,7 @@ async function changeVaultPermissionLevel(userId, level) {
         });
         showSuccess(`Access updated to ${level === 'write' ? 'Read & write' : 'Read only'}`);
     } catch (error) {
-        console.error('Failed to update permission level:', error);
+        console.error('Failed to update permission level:', errorKind(error));
         showError('Failed to update access: ' + error.message);
         await loadVaultPermissions();  // re-sync the dropdown to the server truth
     }
@@ -25579,7 +25588,7 @@ async function revokeVaultPermission(userId) {
         await loadVaultPermissions();
         if (zk) { refreshZkRekeyNotice(); refreshZkKeyChecks(); }
     } catch (error) {
-        console.error('Failed to revoke permission:', error);
+        console.error('Failed to revoke permission:', errorKind(error));
         showError('Failed to revoke permission: ' + error.message);
     }
 }
@@ -26046,7 +26055,7 @@ async function loadVaultSettings() {
         setupVaultSettingsButtons();
 
     } catch (error) {
-        console.error('Failed to load vault settings:', error);
+        console.error('Failed to load vault settings:', errorKind(error));
     }
 }
 
@@ -26424,7 +26433,7 @@ async function handleChangeVaultPassword(e) {
         await loadVaultSettings();
         
     } catch (error) {
-        console.error('Failed to change password:', error);
+        console.error('Failed to change password:', errorKind(error));
         showError(error.message || 'Failed to change vault password');
     }
 }
@@ -26510,7 +26519,7 @@ async function handleSetExpiry(e) {
         await loadVaultSettings();
 
     } catch (error) {
-        console.error('Failed to save vault policies:', error);
+        console.error('Failed to save vault policies:', errorKind(error));
         showError(error.message || 'Failed to save vault policies');
     }
 }
@@ -29337,7 +29346,7 @@ async function enterAuthedSession() {
         if (asked !== _sessionsEnded) return;
         // Couldn't reach the server to verify — fail safe to login rather than a
         // half-loaded app on a dead/expired session. That is no refusal of the session: this tab only.
-        console.error('Session verification failed:', e);
+        console.error('Session verification failed:', errorKind(e));
         logout(SIGN_OUT_THIS_TAB);
         return 'unanswered';
     }
@@ -29365,7 +29374,7 @@ async function enterAuthedSession() {
     let restored = false;
     try {
         restored = openActivityFromHash() || openChatFromHash() || openRoomsFromHash() || await restoreLastView();
-    } catch (e) { console.error('Restore failed:', e); }
+    } catch (e) { console.error('Restore failed:', errorKind(e)); }
     if (!restored) loadDashboardStats();
 
     // Load the notification bell after a refresh too.
@@ -29874,7 +29883,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (window.MainVault && window.MainVault.opensByDefault()) {
                         window.MainVault.openMain({ fallback: true });
                     } else {
-                        loadVaults().catch(err => console.error('Failed to load vaults:', err));
+                        loadVaults().catch(err => console.error('Failed to load vaults:', errorKind(err)));
                     }
                 } else if (section === 'whats-new') {
                     if (window.WhatsNew) window.WhatsNew.openPage();
@@ -29883,17 +29892,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 } else if (section === 'rooms') {
                     if (window.Rooms) window.Rooms.openPage();
                 } else if (section === 'shared') {
-                    loadShared().catch(err => console.error('Failed to load shared items:', err));
+                    loadShared().catch(err => console.error('Failed to load shared items:', errorKind(err)));
                 } else if (section === 'notes') {
-                    loadNotes().catch(err => console.error('Failed to load notes:', err));
+                    loadNotes().catch(err => console.error('Failed to load notes:', errorKind(err)));
                 } else if (section === 'uploadlinks') {
-                    loadMyReceivers().catch(err => console.error('Failed to load upload links:', err));
+                    loadMyReceivers().catch(err => console.error('Failed to load upload links:', errorKind(err)));
                 } else if (section === 'temp-creds') {
-                    loadTempCreds().catch(err => console.error('Failed to load temp creds:', err));
+                    loadTempCreds().catch(err => console.error('Failed to load temp creds:', errorKind(err)));
                 } else if (section === 'users') {
-                    loadUsers().catch(err => console.error('Failed to load users:', err));
+                    loadUsers().catch(err => console.error('Failed to load users:', errorKind(err)));
                 } else if (section === 'groups') {
-                    loadGroups().catch(err => console.error('Failed to load groups:', err));
+                    loadGroups().catch(err => console.error('Failed to load groups:', errorKind(err)));
                 } else if (section === 'activity') {
                     if (typeof initActivity === 'function') initActivity();
                 } else if (section === 'compliance') {

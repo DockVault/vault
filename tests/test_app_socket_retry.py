@@ -46,6 +46,7 @@ def _section() -> str:
 
 
 HARNESS = r"""
+const errorKind = () => '';
 const timers = [];
 let nextTimer = 1;
 global.setTimeout = (fn, ms) => { const t = { id: nextTimer++, fn, ms, live: true }; timers.push(t); return t.id; };

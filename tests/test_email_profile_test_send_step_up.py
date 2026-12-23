@@ -52,6 +52,7 @@ globalThis.fetch = async (url, init) => {
 // The step-up prompt: what it was asked for, and the person's answer (a receipt, or null for Cancel).
 const prompts = [];
 globalThis.requestStepUpReceipt = async (action, methods) => { prompts.push({ action, methods }); return RECEIPT; };
+globalThis.errorKind = () => '';
 vm.runInThisContext(FORM_SRC, { filename: 'app-email-form.js' });
 openEmailProfileModal({ id: 'p-1', name: 'Relay', smtp_server: 'mail.example.test', smtp_port: 587,
                         smtp_username: 'relay-user', from_email: 'vault@example.test', has_password: true,

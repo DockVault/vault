@@ -203,6 +203,7 @@ global.fetch = async () => ({
 });
 console.log = () => {};
 console.error = () => {};
+const errorKind = () => '';
 const out = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 """
 
@@ -266,6 +267,7 @@ const showWarning = (m) => toasts.push(['warning', m]);
 const loadUsers = async () => { listed += 1; };
 console.log = () => {};
 console.error = () => {};
+const errorKind = () => '';
 const out = (value) => process.stdout.write(JSON.stringify(value) + '\n');
 """
 

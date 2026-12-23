@@ -166,6 +166,7 @@ def test_the_decoys_card_lists_rotates_after_the_password_and_refuses_a_fifth_ep
     assert ("POST", f"/detection/decoys/{ROW}/rotate") in read, sorted(read)
     # The refusals the browser logs for the step-up's 403 and the last rotation's 409 are the only errors.
     assert not [e for e in errors if not e.startswith("Failed to load resource")
-                and not (e.startswith("API Error: ") and f"already looked for at {MOST} epochs" in e)], errors
+                and not (e.startswith(f"API Error: /detection/decoys/{ROW}/rotate")
+                         and (f"already looked for at {MOST} epochs" in e or e.endswith(" HTTP 409")))], errors
     for error in errors:
         assert found.scan(error.encode()) is None

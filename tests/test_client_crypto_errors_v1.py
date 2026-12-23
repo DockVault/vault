@@ -664,23 +664,37 @@ def test_every_seam_branch_is_reachable_from_some_call_site() -> None:
     assert not unreachable, f"the interface handles codes nothing can produce: {unreachable}"
 
 
-def test_no_console_call_on_a_crypto_path_logs_the_error_object() -> None:
-    """The error now RETAINS the platform exception as its cause, and developer tools expand that.
-    Logging the object is therefore a leak route that did not exist before this contract."""
-    app = APP_JS.read_text(encoding="utf-8")
+def test_no_console_call_of_the_page_hands_over_an_error() -> None:
+    """An error KEEPS the platform exception as its cause, and developer tools expand that; elsewhere it prints its
+    call stack and its message, which can quote what was read. The console gets the error's kind (errorKind)."""
+    handed = re.compile(r"console\.\w+\((?:[^;\n]*[\s(,:?])?(?:e|err|error)(?:\.(?:message|stack|cause))?\s*\)*;")
+    offenders = [f"{path.name}: {line.strip()}"
+                 for path in sorted((ROOT / "static" / "js").glob("*.js"))
+                 for line in path.read_text(encoding="utf-8").splitlines()
+                 if handed.search(re.sub(r"errorKind\(\w+\)", "''", line))]
+    # The library's own debug line, printed only where a developer has switched DEBUG on.
+    assert offenders == ["ecc_crypto.js: console.error(`crypto ${operation} ${code}`, err);"]
 
-    # A "crypto path" is a function that actually touches the library. Elsewhere in the app an
-    # error is a plain Error with no cause, and logging it is both harmless and useful.
-    blocks = re.split(r"\n(?=(?:async )?function )", app)
-    offenders = []
-    for block in blocks:
-        if "eccLib()" not in block:
-            continue
-        name = re.match(r"(?:async )?function (\w+)", block)
-        for line in block.splitlines():
-            if re.search(r"console\.error\([^)]*,\s*(e|err|error)\s*\)", line):
-                offenders.append(f"{name.group(1) if name else '?'}: {line.strip()}")
-    assert not offenders, f"logs an error object on a crypto path: {offenders}"
+
+def test_the_console_is_told_the_kind_of_a_failure() -> None:
+    app = APP_JS.read_text(encoding="utf-8")
+    cut = "\n".join(app[(at := app.index(f"function {name}(")): app.index("\n}", at) + 2]
+                    for name in ("isCodedCryptoError", "errorKind"))
+    out = _node(cut + """
+  const said = [];
+  for (const thrown of [() => { throw new TypeError('Failed to fetch'); }, () => JSON.parse('my secret'),
+                        () => { throw new DOMException('no', 'AbortError'); },
+                        () => { throw new DOMException('no', 'OperationError'); },
+                        () => { throw Object.assign(new Error('Vault "Payroll" is locked'), { status: 409 }); },
+                        () => { throw Object.assign(new Error('x'), { isCryptoError: true, code: 'KEY_UNUSABLE' }); },
+                        () => { throw Object.assign(new Error('x'), { code: 'my code' }); },
+                        () => { throw 'my text'; }, () => { throw null; }]) {
+    try { thrown(); } catch (e) { said.push(errorKind(e)); }
+  }
+  out(JSON.stringify({ said }));
+""")
+    assert out["said"] == ["TypeError", "SyntaxError", "AbortError", "UNCODED", "HTTP 409", "KEY_UNUSABLE", "Error",
+                           "UNCODED", "UNCODED"]
 
 
 def test_the_listing_swallow_all_still_reports_an_unusable_platform() -> None:

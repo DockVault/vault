@@ -129,3 +129,17 @@ def test_the_page_console_carries_no_platform_detail(signed_in: Page) -> None:
     for line in seen:
         for leak in ("DOMException", "OperationError", "InvalidCharacterError", "    at "):
             assert leak not in line, f"platform detail reached the production console: {line}"
+
+
+def test_a_request_cut_off_is_one_line_in_the_console_without_a_call_stack(signed_in: Page) -> None:
+    """A page that is left, or a network that goes, cuts requests off: that is no fault to show a call stack for."""
+    page = signed_in
+    seen: list[str] = []
+    page.route("**/vaults*", lambda route: route.abort())
+    page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
+
+    page.evaluate("() => loadDashboardStats()")
+
+    said = [line for line in seen if not line.startswith("Failed to load resource")]
+    assert "Failed to load dashboard stats: TypeError" in said, said
+    assert all("\n" not in line and "    at " not in line for line in said), said

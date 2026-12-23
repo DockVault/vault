@@ -309,7 +309,9 @@
     }
 
     function emit(kind, id) {
-        S.views.forEach((v) => { try { v.changed(kind, id); } catch (e) { console.error(e); } });
+        S.views.forEach((v) => {
+            try { v.changed(kind, id); } catch (e) { console.error('A chat view:', errorKind(e)); }
+        });
         if (kind === 'list' || kind === 'conversation') renderList();
     }
 
@@ -329,7 +331,7 @@
             setConversations(out.conversations || []);
         } catch (e) {
             if (e && e.status === 403) return;
-            console.warn('Chats could not be read', e && e.message);
+            console.warn('Chats could not be read:', errorKind(e));
         }
     }
 

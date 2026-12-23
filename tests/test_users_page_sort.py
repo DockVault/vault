@@ -132,6 +132,7 @@ def test_a_route_called_directly_sorts_nothing():
 # --------------------------------------------------------------------------- the page, in Node
 
 HEADERS = r"""
+globalThis.errorKind = () => '';
 const Th = (col, text) => { const th = new El('th'); th.attrs['data-col'] = col; th._text = text; return th; };
 const ths = [Th('user', 'User'), Th('role', 'Role'), Th('signin-methods', 'Sign-in methods'),
              Th('departments', 'Departments'), Th('status', 'Status'), Th('mfa', 'MFA'),

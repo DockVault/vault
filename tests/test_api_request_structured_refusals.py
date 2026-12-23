@@ -22,6 +22,7 @@ const json = (status, body) => ({ ...answer(status, body),
 route = (url) => Promise.resolve(url.endsWith('/auth/temp-credentials') ? json(STATUS, BODY) : answer(200, {}));
 console.error = () => {};
 console.warn = () => {};
+globalThis.errorKind = () => '';
 const shown = [];
 globalThis.showPermissionDenied = (m) => shown.push(m);
 let got = null;

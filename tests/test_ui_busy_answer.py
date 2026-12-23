@@ -54,6 +54,7 @@ const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
 const print = console.log.bind(console);
 console.log = () => {}; console.error = () => {}; console.warn = () => {};
+const errorKind = () => '';
 var API_BASE = '/api';
 var authToken = 'the-token';
 var currentUser = { id: 'me', username: 'dana', role: 'admin' };

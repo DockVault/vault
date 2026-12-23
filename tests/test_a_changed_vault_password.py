@@ -50,6 +50,7 @@ const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
 const print = console.log.bind(console);
 console.log = () => {}; console.error = () => {}; console.warn = () => {};
+const errorKind = () => '';
 globalThis.CustomEvent = class { constructor(type, how) { this.type = type; this.detail = how.detail; } };
 const told = [];
 document.dispatchEvent = (e) => { told.push(e); return true; };

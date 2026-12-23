@@ -38,6 +38,7 @@ def _seam(js: str) -> str:
         _const(js, "const ZK_AUTH_SENTENCE = {"),
         _fn(js, "function safeMessageForCode("),
         _fn(js, "function isCodedCryptoError("),
+        _fn(js, "function errorKind("),
     ])
 
 
@@ -198,8 +199,8 @@ def test_a_failed_download_logs_a_coded_error_by_its_code_alone(downloads) -> No
     failed = [entry for entry in logged if entry[0] == "Download failed:"]
     assert failed == [["Download failed:", "CONTENT_UNSUPPORTED"]], logged
     assert not [part for entry in logged for part in entry if part.startswith("<")], logged
-    # The control: an error that is not a coded crypto failure is still logged whole, and the harness sees it.
-    assert downloads["unreachable"]["logged"] == [["Download failed:", "<TypeError>"]], downloads["unreachable"]
+    # The control: an error that is not a coded crypto failure is named by its type, and the harness sees it.
+    assert downloads["unreachable"]["logged"] == [["Download failed:", "TypeError"]], downloads["unreachable"]
 
 
 def test_a_later_blob_never_reaches_the_version_two_reader(downloads) -> None:

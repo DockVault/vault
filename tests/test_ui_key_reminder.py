@@ -383,8 +383,7 @@ def test_the_chat_still_ends_above_the_windows_edge(page: Page, person):
     _enter(page, person())
     _told(page)
     item = page.locator('.sidebar-item[data-section="chats"]')
-    if not item.is_visible():
-        pytest.skip("the chat is off on this deployment")
+    expect(item).to_be_visible(timeout=15000)   # shown once the chat has said that it is on
     item.click()
     expect(page.locator(".chat-shell")).to_be_visible(timeout=15000)
     bottom = page.evaluate("() => document.querySelector('.chat-shell').getBoundingClientRect().bottom")
