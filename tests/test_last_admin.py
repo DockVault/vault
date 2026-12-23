@@ -293,7 +293,7 @@ class _RecordingDB:
         self.writes = []
 
     def query(self, model, *more):
-        return _Rows(self.target if model is User else None)
+        return _Rows(self.target if model is User or model is User.id else None)
 
     def __getattr__(self, name):
         if name in ("add", "delete", "merge", "execute", "flush", "commit"):
