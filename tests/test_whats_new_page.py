@@ -1522,8 +1522,11 @@ def test_the_page_loads_the_script_after_what_it_draws_with():
         < INDEX.index("/static/css/mobile.css?")
     entry = INDEX[INDEX.index('id="nav-whats-new"'):]
     assert entry.startswith('id="nav-whats-new" style="display:none;"'), "hidden until the server says what is new"
-    assert INDEX.index('data-section="dashboard"') < INDEX.index('data-section="whats-new"') \
-        < INDEX.index('data-section="vaults"')
+    rail = INDEX[INDEX.index('id="sidebar"'):]
+    rail = rail[:rail.index("</aside>")]
+    menu, foot = rail.split("</nav>")
+    assert 'data-section="settings"' in menu and "whats-new" not in menu
+    assert re.findall(r'data-section="([^"]+)"', foot) == ["whats-new"], "on its own, after the menu"
 
 
 def test_the_app_hands_it_the_answer_and_clears_it_at_a_sign_out():
