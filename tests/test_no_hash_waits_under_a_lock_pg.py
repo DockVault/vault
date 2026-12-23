@@ -51,9 +51,10 @@ PASSWORD = "Accept-Passw0rd!123"
 POLICY = {"invite_enabled": True, "signup_enabled": True, "email_requirement": "optional",
           "login_identifier": "username", "invite_ttl_hours": 24}
 # What the requests hold: an advisory lock, or a transaction id (given to a transaction that writes or locks a row).
+# Of the connections somebody opened: the database's own housekeeping (autovacuum) holds a transaction id as well.
 HELD = text("""SELECT l.locktype, l.mode, a.state, left(a.query, 90) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
                WHERE a.datname = current_database() AND a.pid <> pg_backend_pid() AND l.granted
-               AND l.locktype IN ('advisory', 'transactionid', 'tuple')""")
+               AND a.backend_type = 'client backend' AND l.locktype IN ('advisory', 'transactionid', 'tuple')""")
 
 
 @pytest.fixture(scope="module")
