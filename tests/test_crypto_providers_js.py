@@ -592,14 +592,15 @@ def test_a_classical_private_key_has_one_form(seen):
     (mutation: read the point from the bytes, or compare fewer than all of them -> red.)
     """
     c = seen["classical"]
-    assert len(c["refused"]) == 11
+    assert len(c["refused"]) == 13
     assert set(c["refused"].values()) <= {"uncoded TypeError: not the one form of this key",
                                           "uncoded TypeError: not a P-384 private key"}
     assert c["read"]["point"] is True and c["read"]["length"] == 185
     assert _usages_sorted({"key": c["read"]["key"]})["key"] == _key(
         "private", False, {"name": "ECDH", "namedCurve": "P-384"}, ["deriveBits"])
-    assert c["written"] == {"the one form": True, "without its public point": True, "with curve parameters": True}
-    assert len(c["not_written"]) == 5
+    assert c["written"] == {"the one form": True, "without its public point": True, "with curve parameters": True,
+                            "without its first zero": True, "in full": True, "with a zero more": True}
+    assert len(c["not_written"]) == 7
     assert all(answer.startswith("uncoded TypeError") for answer in c["not_written"].values()), c["not_written"]
 
 

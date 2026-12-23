@@ -759,7 +759,11 @@ of an old name -- takes its key through one checked path, which asks, once per k
   vault's team public key? It is compared while it is unwrapped (`unwrapTeamPrivateKeyWithCheck` in
   `static/js/ecc_crypto.js`), since it is non-extractable afterwards. The browser reads the scalar out of the
   unwrapped bytes itself and imports a form it made of that scalar: engines differ on oddly written keys, and
-  whoever gave the member the key chose how it is written. Bytes that hold no P-384 scalar give no key.
+  whoever gave the member the key chose how it is written. Bytes that hold no P-384 scalar give no key. The scalar is
+  read as a number, with fewer or more zero bytes in front than the 48 that RFC 5915 asks for: one key in 256 begins
+  with a zero byte, and an engine that leaves it out wrote the same key. (Firefox did until version 67, for a key it
+  had taken in and gave out again: NSS before 3.45 stripped the zeros of an imported EC key. Firefox, Chromium and
+  WebKit of 2026 write 48 bytes, for keys they made and keys they took in; so do the test vectors of every release.)
 
 A key that does not match is refused: nothing is written with it, the person is told "The key you were given for
 this vault does not match it", and the vault's owner is told (§11.3). **Only a positive mismatch blocks.** An epoch

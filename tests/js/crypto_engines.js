@@ -100,18 +100,26 @@ window.check = async () => {
     '-----BEGIN PRIVATE KEY-----\n' + b64(await mixed(owner.pem)) + '\n-----END PRIVATE KEY-----', owner.pem);
 
   // A stranger's team key whose bytes are written oddly, beside the team's public point. Some engines take a scalar of
-  // 47 or 49 bytes, others one that is not below the group's order, so the page reads the scalar itself: none is used.
+  // 47 or 49 bytes, others one that is not below the group's order, so the page reads the scalar itself: none is taken
+  // for the team's.
   const { odd } = VECTORS.scalars;
   const teamPoint = bytes(teamPem.replace(/-----[^-]+-----|\s/g, '')).subarray(-97);
   out.odd_team_keys = {};
-  for (const [name, [before, scalar, between]] of Object.entries(odd)) {
-    const form = Uint8Array.from([...hex(before + scalar + between), ...teamPoint]);
+  const taken = async (form, pem) => {
     const wrap = await lib._v2SealBytes('wrap.teampriv', form, await lib.importPublicKeyPEM(member.pem),
       lib._v2TeamPrivTranscript(vaultId, member.id));
-    out.odd_team_keys[name] = [await lib.compareTeamPrivateKeyToPublic(form, teamPem), await refusal(
-      () => lib.unwrapTeamPrivateKeyWithCheck(b64(wrap.bytes), wrap.ephemeralPublicKey, member.key,
-        { vaultId, recipientUserId: member.id }, teamPem))];
+    return [await lib.compareTeamPrivateKeyToPublic(form, pem), await lib.unwrapTeamPrivateKeyWithCheck(
+      b64(wrap.bytes), wrap.ephemeralPublicKey, member.key, { vaultId, recipientUserId: member.id }, pem)
+      .then(got => got.matchesPublic, e => e.code || String(e))];
+  };
+  for (const [name, [before, scalar, between]] of Object.entries(odd)) {
+    out.odd_team_keys[name] = await taken(
+      Uint8Array.from([...hex(before + scalar + between), ...teamPoint]), teamPem);
   }
+  // An honest key whose scalar begins with a zero byte, from an engine that wrote it without: it is the team's.
+  const [short, shortPoint] = VECTORS.scalars.short;
+  out.short_team_key = await taken(hex(short), await lib.exportPublicKeyPEM(await crypto.subtle.importKey('raw',
+    hex(shortPoint), { name: 'ECDH', namedCurve: 'P-384' }, true, [])));
 
   // The public point of a private scalar, which no engine gives. Each key goes in with another key's point beside
   // it, or with none, and comes out with its own.

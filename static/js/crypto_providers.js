@@ -770,8 +770,10 @@ const CryptoProviders = (() => {
     // What was given is no P-384 private key. A caller tells it from an engine that fails by `notAKey`.
     const notAKey = why => Object.assign(new TypeError(why), { notAKey: true });
 
-    // The private scalar inside a P-384 private key the platform wrote out as PKCS#8 (RFC 5958, RFC 5915). What
-    // comes after the scalar differs from engine to engine, and is not read.
+    // The private scalar inside a P-384 private key the platform wrote out as PKCS#8 (RFC 5958, RFC 5915), as a number
+    // of 48 bytes. The standard asks a writer for all 48, and some have dropped the zeros in front or put one more
+    // there, so one key in 256 of theirs is of another length; it is the same key. What comes after the scalar differs
+    // from engine to engine, and is not read.
     function scalarOfPkcs8(curve, der) {
         let at = 0;
         const enter = tag => {
@@ -798,8 +800,13 @@ const CryptoProviders = (() => {
         enter(0x30);
         pass(0x02);
         const length = enter(0x04);
-        if (length !== curve.coordinate) throw notAKey('not a P-384 private key');
-        return der.slice(at, at + length);
+        const more = length - curve.coordinate;
+        if (more > 0 && der.subarray(at, at + more).some(byte => byte !== 0)) {
+            throw notAKey('not a P-384 private key');
+        }
+        const scalar = new Uint8Array(curve.coordinate);
+        scalar.set(der.subarray(at + Math.max(more, 0), at + length), Math.max(-more, 0));
+        return scalar;
     }
 
     // What `use` makes of the scalar inside a private key written as PKCS#8, once it is one of this curve.

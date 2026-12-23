@@ -434,7 +434,7 @@ async function points() {
     out.half = {};
     exports.length = 0;
     // The copies of the scalar the module makes for itself, which nothing else shows.
-    const { slice } = Uint8Array.prototype;
+    const { slice, set: fill } = Uint8Array.prototype;
     const scalars = [];
     for (const [name, der] of [['its own point', null], ["another key's point", beside(peer)],
         ['a point off the curve', beside(new Uint8Array(flip(peer)))], ['no point', pkcs8Alone(whole.slice(35, 83))]]) {
@@ -445,11 +445,16 @@ async function points() {
                 if (part.length === 48) scalars.push(part);
                 return part;
             };
+            Uint8Array.prototype.set = function filled(...args) {
+                if (this.length === 48) scalars.push(this);
+                return fill.apply(this, args);
+            };
             let half;
             try {
                 half = await kem.publicOfPrivate(pair.privateKey);
             } finally {
                 Uint8Array.prototype.slice = slice;
+                Uint8Array.prototype.set = fill;
             }
             if (toHex(await kem.publicToRaw(half)) !== own) throw new Error('other');
         });
@@ -1168,7 +1173,23 @@ async function classical() {
         out.written[name] = toHex(await kem.classicalToPkcs8(bytes)) === toHex(der);
     }
     out.not_written = {};
-    for (const name of ['as SEC1', 'one byte short', 'a scalar of zero', 'a scalar of the order', 'no bytes']) {
+    // A scalar that begins with a zero, from an engine that leaves it out, and one with a zero too many: the same key.
+    const small = joined([0], scalar.subarray(1));
+    const full = await kem.classicalToPkcs8(joined(hex(head), small, hex('a00706052b81040022a164036200'), point));
+    const bare = (secret) => {
+        const n = secret.length;
+        return joined([0x30, 0x1e + n, 2, 1, 0], hex('301006072a8648ce3d020106052b81040022'),
+            [4, 7 + n, 0x30, 5 + n, 2, 1, 1, 4, n], secret);
+    };
+    for (const [name, secret] of Object.entries({ 'without its first zero': small.subarray(1), 'in full': small,
+        'with a zero more': joined([0], small) })) {
+        out.written[name] = toHex(await kem.classicalToPkcs8(bare(secret))) === toHex(full);
+        if (name !== 'in full') out.refused[name] = await settle(() => kem.classicalFromPkcs8(bare(secret)));
+    }
+    forms['with a one in front'] = bare(joined([1], scalar));
+    forms['a scalar of no bytes'] = bare(new Uint8Array(0));
+    for (const name of ['with a one in front', 'a scalar of no bytes',
+        'as SEC1', 'one byte short', 'a scalar of zero', 'a scalar of the order', 'no bytes']) {
         out.not_written[name] = await settle(() => kem.classicalToPkcs8(forms[name]));
     }
     return out;

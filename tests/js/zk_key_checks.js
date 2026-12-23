@@ -149,8 +149,9 @@ async function main() {
         return importKey.call(subtle, format, data, ...rest);
     };
     for (const [what, der] of [
-        ['49 bytes of scalar', pkcs8(Buffer.concat([Buffer.from([0]), strangers]))],
-        ['47 bytes of scalar', pkcs8(strangers.subarray(1))],
+        ['49 bytes of scalar with something in front', pkcs8(Buffer.concat([Buffer.from([1]), strangers]))],
+        ["the vault's own scalar with something in front", pkcs8(Buffer.concat([Buffer.from([1]), teams]))],
+        ['no bytes of scalar', pkcs8(Buffer.alloc(0))],
         ["a small scalar and the group's order", pkcs8(number(order + 5n))],
         ["the group's order itself", pkcs8(number(order))],
         ['a scalar of zero', pkcs8(Buffer.alloc(48))],
@@ -166,6 +167,38 @@ async function main() {
             note(code === 'WRAP_FAILED', `team: a wrap that holds ${what} gives no key (${how})`);
         }
         note(!given.includes(text(der)), `team: no engine is given ${what}`);
+    }
+    // A scalar is read as the number it is, whoever wrote it with more or fewer zeros in front. The engine is only
+    // given the form made of that number, so it is the number that was compared.
+    for (const [what, der] of [
+        ['49 bytes, the first a zero', pkcs8(Buffer.concat([Buffer.from([0]), strangers]))],
+        ['47 bytes', pkcs8(strangers.subarray(1))],
+        ['one byte', pkcs8(Buffer.from([2]))],
+    ]) {
+        const out = await lib.unwrapTeamPrivateKeyWithCheck(...await sealed(der), ctx, pemB);
+        note(out.matchesPublic === false && (await lib.compareTeamPrivateKeyToPublic(der, pemB)) === false,
+             `team: a stranger's scalar in ${what} is a mismatch`);
+        note(!given.includes(text(der)), `team: no engine is given a scalar in ${what}`);
+    }
+    // One honest key in 256 begins with a zero byte. An engine that dropped it, or put one more in front of any key,
+    // wrote the key all the same, and the vault opens with it.
+    const small = Buffer.concat([Buffer.from([0]), teams.subarray(1)]);
+    const kem = lib._crypto().kem('key');
+    const smallKey = await kem.privateFromPkcs8(await kem.oneFormOfPkcs8(pkcs8(small)), true, ['deriveBits']);
+    const smallPem = await lib.exportPublicKeyPEM(await kem.publicOfPrivate(smallKey));
+    const smallDek = await lib.wrapTeamDEKV2(await lib.generateVaultDEK(), await lib.importPublicKeyPEM(smallPem),
+        { vaultId: VAULT, dekEpoch: 7 });
+    for (const [what, der] of [
+        ['without its first zero', pkcs8(small.subarray(1))], ['in full', pkcs8(small)],
+        ['with a zero more', pkcs8(Buffer.concat([Buffer.from([0]), small]))],
+        ['with three zeros more', pkcs8(Buffer.concat([Buffer.alloc(3), small]))],
+    ]) {
+        const out = await lib.unwrapTeamPrivateKeyWithCheck(...await sealed(der), ctx, smallPem);
+        note(out.matchesPublic === true && (await lib.compareTeamPrivateKeyToPublic(der, smallPem)) === true,
+             `team: the team's own key written ${what} is its key`);
+        const opened = await lib.unwrapVaultDEK(smallDek.wrappedDEK, smallDek.ephemeralPublicKey, out.privateKey,
+            { vaultId: VAULT, dekEpoch: 7, teamMode: true }).then(() => true, () => false);
+        note(opened, `team: the vault opens with the team's own key written ${what}`);
     }
     const beside = await lib.unwrapTeamPrivateKeyWithCheck(...await sealed(pkcs8(strangers)), ctx, pemB);
     note(beside.matchesPublic === false, "team: a stranger's scalar beside the vault's public point is a mismatch");

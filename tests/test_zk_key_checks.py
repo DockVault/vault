@@ -86,6 +86,21 @@ def test_a_team_key_comparison_that_cannot_run_is_not_a_mismatch(run):
     _ok(run, "team: an answer that is neither true nor false is recorded as a comparison that could not run")
 
 
+def test_a_teams_own_key_opens_however_many_zeros_were_written_in_front_and_a_strangers_never_does(run):
+    """An older Firefox dropped the zeros in front of a private key it had taken in: one key in 256. The member would
+    lose the vault with the page that refused it. A stranger's key in such a form stays a stranger's."""
+    for how in ("without its first zero", "in full", "with a zero more", "with three zeros more"):
+        _ok(run, f"team: the team's own key written {how} is its key")
+        _ok(run, f"team: the vault opens with the team's own key written {how}")
+    for how in ("49 bytes, the first a zero", "47 bytes", "one byte"):
+        _ok(run, f"team: a stranger's scalar in {how} is a mismatch")
+        _ok(run, f"team: no engine is given a scalar in {how}")
+    for what in ("49 bytes of scalar with something in front", "the vault's own scalar with something in front",
+                 "a small scalar and the group's order", "no bytes of scalar"):
+        _ok(run, f"team: {what} is a mismatch, not a check that could not run")
+        _ok(run, f"team: a wrap that holds {what} gives no key (checked)")
+
+
 @pytest.mark.parametrize("case", [
     "lineage: a rotation by a holder of the previous key",
     "lineage: a tag made with another key fails",
