@@ -108,6 +108,7 @@ REFUSED = {
     "generation zero": (dict(base="registration", component__generation=0), "generation"),
     "a generation as text": (dict(base="registration", component__generation="1"), "generation"),
     "a public key one byte short": (dict(base="registration", publicKeyHex="00" * 1664), "publicKey"),
+    "a public key that is no key": (dict(base="registration", publicKeyHex="00" * 1665), "recipient-key"),
     "no private key": (dict(base=STATEMENT, privateKey=None), "identity"),
 }
 
@@ -117,6 +118,7 @@ def seen() -> dict:
     items = [{"name": name, **item} for name, (item, _) in FROZEN.items()]
     items.append(_item("retire", STATEMENT, op="envelope_retire", bodyString=RETIRE_BODY))
     upper = FROZEN[STATEMENT][0]["params"]["challenge"]["challenge_id"].upper()
+    items.append(_item("a second key", "registration", component__generation=2))
     items.append(_item("an id in capitals", STATEMENT, challenge__challenge_id=upper))
     items += [_item(name, change["base"], **{k: v for k, v in change.items() if k != "base"})
               for name, (change, _) in REFUSED.items()]
@@ -158,5 +160,21 @@ def test_the_operation_bytes_are_the_designs_and_no_other_proofs():
 
 @pytest.mark.parametrize("name", sorted(REFUSED))
 def test_an_input_the_proof_cannot_bind_is_refused(seen, name):
-    assert seen[name]["answer"] == {"code": BAD, "operation": f"computeAccountProof.{REFUSED[name][1]}"}
+    code = "KEY_UNUSABLE" if REFUSED[name][1] == "recipient-key" else BAD
+    assert seen[name]["answer"] == {"code": code, "operation": f"computeAccountProof.{REFUSED[name][1]}"}
     assert seen[name]["seen"] == 0, "refused before a secret was made"
+
+
+def test_a_key_of_a_later_generation_is_bound_with_its_number(seen):
+    """Every frozen registration is of generation 1. (mutation: bind generation 1 whatever the key's is -> red.)"""
+    case = next(c for c in VECTORS["cases"] if c["kind"] == "key-proof")
+    item = FROZEN["registration"][0]
+    params = item["params"]
+    challenge = params["challenge"]
+    transcript = pr.hybrid_key_transcript(
+        challenge_id=challenge["challenge_id"], nonce_b64=challenge["nonce"], user_id=params["userId"],
+        component_id=params["component"]["id"], key_suite=0x0102, generation=2, identity_pem=params["identityPem"],
+        public_key=bytes.fromhex(item["publicKeyHex"]), body=params["bodyString"].encode("utf-8"))
+    identity = kp.private_from_scalar(case["identity_scalar_hex"])
+    mac = kp.role_mac("identity", identity, challenge["server_ephemeral_public_key"], transcript)
+    assert seen["a second key"]["answer"] == pr.hybrid_key_proof_header(challenge["challenge_id"], mac)

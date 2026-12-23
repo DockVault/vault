@@ -179,6 +179,12 @@ const LIES = {
             const sent = noble.ml_kem1024.encapsulate(...a);
             return { cipherText: sent.cipherText, sharedSecret: flipOne(sent.sharedSecret, 9) };
         } }) },
+    // The known answer is right, and what a writer seals with a fresh pair of its own opens for nobody.
+    'a fresh key pair gives another point than its own': {
+        family: 'kem-hybrid', change: { generateKey: async (f, algorithm, ...rest) => {
+            const pair = await f(algorithm, ...rest);
+            return { privateKey: pair.privateKey, publicKey: (await f(algorithm, ...rest)).publicKey };
+        } } },
     'ML-KEM receives another secret': {
         family: 'kem-hybrid',
         library: lyingKem({ decapsulate: (...a) => flipOne(noble.ml_kem1024.decapsulate(...a), 9) }) },

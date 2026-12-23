@@ -166,10 +166,11 @@ def test_every_family_passes_on_this_platform(seen):
         name: BY_WEBCRYPTO if place == "kem-hybrid" else "WebCrypto platform" for place, name in PLACES.items()}
 
 
-def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
-    """A page that fixes its random source in a test sees the same draws with the providers as without."""
+def test_the_self_tests_draw_nothing_from_the_page_and_make_one_key_pair(seen):
+    """A page that fixes its random source in a test sees the same draws with the providers as without. The one pair
+    is the platform's own, for the hybrid key type: what is sealed to somebody else is never opened by its writer."""
     effects = seen["effects"]
-    assert effects["generateKey"] == 0
+    assert effects["generateKey"] == 1
     assert effects["getRandomValues"] == 0
     assert effects["report"] == {f: "passed" for f in PLACES}
     # Every family checked itself, and did so once: a later report asks nothing of the platform.
@@ -209,6 +210,7 @@ def test_the_self_tests_make_no_key_and_draw_no_randomness(seen):
     "ML-KEM makes another public key",
     "ML-KEM sends another ciphertext",
     "ML-KEM sends another secret",
+    "a fresh key pair gives another point than its own",
     "ML-KEM receives another secret",
     "ML-KEM does not look at the ciphertext",
 ])
@@ -229,7 +231,7 @@ def test_a_platform_that_answers_wrongly_loses_that_family_and_only_that_one(see
 
 def test_every_family_has_a_wrong_answer_its_self_test_catches(seen):
     assert {result["family"] for result in seen["lies"].values()} == set(PLACES)
-    assert len(seen["lies"]) == 32
+    assert len(seen["lies"]) == 33
 
 
 def test_no_point_off_the_curve_reaches_the_platform_in_any_form(seen):

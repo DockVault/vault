@@ -311,6 +311,37 @@ def test_every_catch_that_judges_its_input_lets_unavailable_crypto_through() -> 
     assert "err.isCryptoError === true" in helper and "CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE" in helper
 
 
+def test_a_platform_that_fails_says_nothing_about_a_vaults_key_check() -> None:
+    """The page offers the owner a reset of the vault's key where the check does not open. So only an authentication
+    failure is WRAP_FAILED, and only bytes that are no key WRAP_INVALID."""
+    out = _node(_READERS % json.dumps(str(CRYPTO_JS)) + """
+  let at = null;
+  const failing = new Proxy(webcrypto.subtle, {
+    get: (t, k) => async (...args) => {
+      if (at && at(k, args)) throw Object.assign(new Error('out of order'), { name: 'UnknownError' });
+      return t[k](...args);
+    },
+  });
+  global.window = { crypto: Object.assign({}, random, { subtle: failing }) };
+  const c = new Lib();
+  const read = (sealed, pem, key) => answer(() => c.openKeyProofKey(sealed, pem, key || dek, VAULT, 1));
+  const said = { good: await read(s.sealedKey, s.publicKeyPem) };
+  said.another_dek = await read(s.sealedKey, s.publicKeyPem, await lib.generateVaultDEK());
+  said.no_public_key = await read(s.sealedKey, 'no key');
+  at = k => k === 'decrypt';
+  said.open = await read(s.sealedKey, s.publicKeyPem);
+  at = (k, args) => k === 'importKey' && args[0] === 'pkcs8';
+  said.key = await read(s.sealedKey, s.publicKeyPem);
+  at = k => k === 'verify';
+  said.point = await read(s.sealedKey, s.publicKeyPem);
+  out(JSON.stringify(said));
+""")
+    failed = "CRYPTO_OPERATION_FAILED @ openKeyProofKey"
+    assert out == {"good": "read", "another_dek": "WRAP_FAILED @ openKeyProofKey.auth",
+                   "no_public_key": "WRAP_INVALID @ openKeyProofKey.publicKey",
+                   "open": f"{failed}.auth", "key": f"{failed}.key", "point": f"{failed}.key"}
+
+
 # ---------------------------------------------------------------------------------------------
 # The shapes the rest of the system depends on
 # ---------------------------------------------------------------------------------------------

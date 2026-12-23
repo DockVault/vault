@@ -510,6 +510,21 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             if (wrong) got.sharedSecret[0] ^= 1;
             return got;
         } } });
+        // One that gives another point than the pair's own, for a wrap that its writer never opens.
+        const strange = new Library();
+        let astray = false;
+        strange.pqLoader = async () => halved;
+        strange._subtle = () => new Proxy(subtle, { get: (target, name) => (typeof target[name] !== 'function'
+            ? target[name] : async (...args) => {
+                const got = await target[name](...args);
+                if (astray && name === 'exportKey' && args[0] === 'raw') new Uint8Array(got)[96] ^= 1;
+                return got;
+            }) });
+        await strange.sealWrapV3('direct', key, { ...right, recipientPublicKey });
+        astray = true;
+        out.refused['a platform that gives a point off the curve'] = await settle(
+            () => strange.sealWrapV3('direct', key, { ...right, recipientPublicKey }));
+
         const self = await failing.hybridKeyFromSeed(marked(indexOf('member')), recipientPublicKey);
         const attempt = () => settle(() => failing.sealAndOpenWrapV3('direct', key, { ...right, privateKey: self }));
         out.refused['a library that seals rightly'] = await attempt();
@@ -532,6 +547,12 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
             one => one._fail('CRYPTO_UNAVAILABLE', 'platform'),
             (one, mine) => one.openWrapV3('direct', b64(hex(named('direct').wrap)),
                 { ...right, suiteId: named('direct').suite, privateKey: mine }));
+        // One's own wrap is read back with a key that a lock may have taken meanwhile.
+        out.refused["one's own: a key forgotten before it is read back"] = await altered('_unsealV3',
+            async (one, real, kind, wrapped, options, ...rest) => {
+                await one.forgetHybridKey(options.privateKey);
+                return real(kind, wrapped, options, ...rest);
+            }, (one, mine) => one.sealAndOpenWrapV3('direct', key, { ...right, privateKey: mine }));
         let shared = null;
         await altered('_teamKeyList', (one, real, ...args) => {
             shared = real(...args);
@@ -656,6 +677,19 @@ const hybridWrapV3 = async ({ Library, noble, vectors: VECTORS, refusals: REFUSA
         // A list's classical key has a second way in where an engine refuses the first, so there a failure may be none.
         out["a call that fails while a team's list is opened"] = (await atEach('teampriv', b64(hex(team.wrap)), teams,
             team.recipient_key, failing('OperationError'))).filter(answer => answer !== 'accepted');
+
+        // A platform that takes any signature leaves two points for one scalar: its fault, and no word on the list.
+        const credulous = new Library();
+        credulous.pqLoader = async () => halved;
+        let anything = false;
+        credulous._subtle = () => new Proxy(slow, { get: (target, name) => (typeof target[name] !== 'function'
+            ? target[name] : async (...args) => (anything && name === 'verify' ? true : target[name](...args))) });
+        const reader = await credulous.hybridKeyFromSeed(marked(indexOf(team.recipient_key)),
+            publicKey(team.recipient_key));
+        await credulous.openWrapV3('teampriv', b64(hex(team.wrap)), { ...teams, privateKey: reader });
+        anything = true;
+        out["a team's list on a platform that takes any signature"] = await settle(
+            () => credulous.openWrapV3('teampriv', b64(hex(team.wrap)), { ...teams, privateKey: reader }));
 
         const mac = await subtle.importKey(
             'raw', new Uint8Array(32), { name: 'HMAC', hash: 'SHA-256' }, true, ['sign']);

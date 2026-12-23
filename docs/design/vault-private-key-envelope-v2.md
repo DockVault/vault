@@ -389,7 +389,8 @@ waits for its possession check, and retire that key: a session is enough to regi
 
 Every write draws its salt and nonces from a cryptographic random source, never carries a salt or nonce
 forward from an earlier envelope, and uses each nonce once. A writer derives with a PBKDF2 suite only, at a
-cost from the writer's floor to the reader's ceiling (section 4).
+cost from the writer's floor to the reader's ceiling (section 4), and never below the cost of the envelope or
+the kit it writes from: whoever chose a higher one keeps it.
 
 **Restoring from a recovery kit is not a rewrite.** The person cannot open the stored envelope (that is why
 they restore), so its slots cannot be kept: they hold an envelope key the restore does not have. The restore
@@ -406,8 +407,10 @@ offers a new recovery kit for download:
    from a key it already holds, and opens the slot and the body;
 3. it holds the records it reads to the records it meant to write, byte for byte and in order, and every
    outer record it meant to keep to the bytes it kept;
-4. it checks the account key against the registered public key (step 13), and every record of a key type it
-   implements by that type's own check;
+4. it checks the account key against the registered public key (step 13). A hybrid key drawn in this write is
+   made from the very seed step 3 compares, so the public key given out for registration is that seed's. A
+   record kept from before is held to its bytes and to nothing else: a seed that gives no key was so before,
+   and must not stop a change of the passphrase. It is checked against the listed public key when it is used;
 5. only then does it send the text, through the proof-bound replacement, whose proof binds the digest of these
    exact bytes;
 6. it then fetches the stored envelope and compares it byte for byte with what it sent. Until that passes it

@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { webcrypto } = require('crypto');
 
 const secrets = [];
@@ -23,13 +24,18 @@ const subtle = new Proxy(webcrypto.subtle, {
 });
 global.window = { crypto: { subtle, getRandomValues: a => webcrypto.getRandomValues(a) } };
 console.error = () => {};
-const ECCCryptoLibrary = require(path.resolve(__dirname, '../../static/js/ecc_crypto.js'));
+const js = path.resolve(__dirname, '../../static/js');
+const ECCCryptoLibrary = require(path.join(js, 'ecc_crypto.js'));
+const noble = vm.runInThisContext('(() => {' + fs.readFileSync(path.join(js, 'vendor/noble/noble-pq.js'), 'utf8')
+    + '\nreturn DockVaultNoble; })()', { filename: 'noble-pq.js' });
 
 (async () => {
     const { items } = JSON.parse(fs.readFileSync(0, 'utf8'));
     const lib = new ECCCryptoLibrary();
+    lib.pqLoader = async () => noble;
     const out = {};
-    // The first proof also checks the providers, with secrets of public vectors: not counted.
+    // The providers check themselves first, with secrets of public vectors: not counted.
+    await lib._crypto().report();
     await lib.computeAccountProof(items[1].params, await lib.importPrivateKeyPEM(items[1].privateKey, false));
     for (const { name, privateKey, params, publicKeyHex } of items) {
         const key = privateKey && await lib.importPrivateKeyPEM(privateKey, false);
@@ -39,7 +45,10 @@ const ECCCryptoLibrary = require(path.resolve(__dirname, '../../static/js/ecc_cr
         secrets.length = 0;
         let answer;
         try {
-            answer = await lib.computeAccountProof(params, key);
+            const proof = lib.computeAccountProof(params, key);
+            // The caller goes on with its own buffer while the proof is made: the header is of the key it gave.
+            if (params.component && params.component.publicKey) params.component.publicKey.fill(0);
+            answer = await proof;
         } catch (e) {
             answer = { code: e.code, operation: e.operation || null };
         }

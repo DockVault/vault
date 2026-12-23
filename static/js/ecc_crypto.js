@@ -102,6 +102,14 @@ function _isUnavailable(err) {
         || err.code === CRYPTO_ERROR_CODES.CRYPTO_NOT_LOADED));
 }
 
+/**
+ * Whether an error says that what was given is no key: the provider's own reading says so, or the platform's import
+ * did (a DataError). Any other failure of a step with a key is the platform's, and no verdict on the key.
+ */
+function _isNoKey(err) {
+    return !!err && (err.notAKey === true || err.name === 'DataError');
+}
+
 /** The seeds of an opened envelope's hybrid keys, by the handles openPrivateEnvelope() gave for them. */
 const _envelopeSeeds = new WeakMap();
 
@@ -1623,9 +1631,9 @@ class ECCCryptoLibrary {
             classical = await kem.classicalFromPkcs8(records.classical);
         } catch (error) {
             if (_isUnavailable(error)) throw error;
-            // The provider says TypeError of bytes that are no key in the one form. Anything else is the platform's
-            // trouble, and no verdict on a wrap that has opened.
-            if (error && error.name === 'TypeError') invalid(error);
+            // The provider marks bytes that are no key in the one form. Anything else is the platform's trouble, and
+            // no verdict on a wrap that has opened.
+            if (error && error.notAKey === true) invalid(error);
             this._fail(CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, where + '.plaintext', error);
         }
         if (!this._sameBytes(classical.publicKey, teamKeys.classical)) failed();
@@ -1775,7 +1783,8 @@ class ECCCryptoLibrary {
      * Proves that this browser holds a hybrid key that was just registered: opens the challenge the server sealed to
      * it and answers with a MAC over the person, the key and the challenge (section 5.4 of the version-3 design).
      * The context is made from what the caller registered and from the challenge's id and expiry, never from bytes
-     * the server gives as a context.
+     * the server gives as a context. Whether the challenge has expired is the server's to say: a device whose clock is
+     * wrong would refuse a good one here.
      *
      * @param {{sealedChallenge: string, challengeId: string, expiry: number, personId: string,
      *          componentId: string, generation: number, privateKey: object}} proof
@@ -1925,6 +1934,8 @@ class ECCCryptoLibrary {
                     { suiteId: sealed.suiteId, context, privateKey, teamKeys }, W)).plain;
             } catch (error) {
                 if (_isUnavailable(error)) throw error;
+                // A key the page forgot meanwhile, at a lock: nothing went wrong.
+                if (error && error.code === E.KEY_UNUSABLE) throw error;
                 this._fail(E.CRYPTO_OPERATION_FAILED, W + '.read-back', error);
             }
             if (!this._bytesEqual(opened, plain)) this._fail(E.CRYPTO_OPERATION_FAILED, W + '.read-back');
@@ -1976,6 +1987,8 @@ class ECCCryptoLibrary {
         }
         const { kemOutput, shared } = await kem.encapsulate(recipient, n => this._randomBytes(n));
         try {
+            // What a reader refuses before it opens anything, looked at before it is sent.
+            await kem.checkKemOutput(kemOutput);
             const { key, nonce } = await this._hpkeSchedule(use, shared, info);
             const sealed = new Uint8Array(await this._crypto().aead(use).seal(key, nonce, plain, new Uint8Array(0)));
             const bytes = this._concatBytes([wrap.header, kemOutput, sealed]);
@@ -2536,9 +2549,8 @@ class ECCCryptoLibrary {
      * kind that is not a key or a signature is refused.
      * @private
      */
-    _v2Records(plain) {
+    _v2Records(plain, records) {
         const E = CRYPTO_ERROR_CODES;
-        const records = [];
         let pos = 0;
         while (pos < plain.length) {
             if (pos + 10 > plain.length) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.head');
@@ -2566,7 +2578,6 @@ class ECCCryptoLibrary {
             if (kind !== null && !this.PRIV_ENVELOPE_V2_RECORD_KINDS.includes(kind))
                 this._fail(E.ENVELOPE_INVALID, 'envelope.v2.record.kind');
         }
-        return records;
     }
 
     /**
@@ -2606,53 +2617,61 @@ class ECCCryptoLibrary {
         }
         let envelopeKey;
         const rawKey = forWriting ? sealedKey.slice() : null;
+        // Whatever refuses the envelope from here on, its secrets do not stay behind.
+        const records = [];
+        let plain = null;
+        let answered = false;
         try {
-            envelopeKey = await aead.importRaw(sealedKey, false, ['decrypt']);
-        } finally {
-            sealedKey.fill(0);
-        }
-
-        // The body's associated data is every byte before its nonce: the header and every outer record.
-        const body = p.binary.subarray(p.bodyAt);
-        let plain;
-        try {
-            plain = new Uint8Array(await aead.open(envelopeKey, body.subarray(0, this.AES_IV_LENGTH),
-                body.subarray(this.AES_IV_LENGTH), p.binary.subarray(0, p.bodyAt)));
-        } catch (e) {
-            if (e && e.isCryptoError === true) throw e;
-            if (e && e.isTransportError === true) throw e;
-            // The passphrase opened the slot, so a body that does not open was changed after it was
-            // sealed: never the passphrase.
-            this._fail(e && e.name === 'OperationError' ? E.ENVELOPE_INVALID : E.CRYPTO_OPERATION_FAILED,
-                       'envelope.v2.body', e);
-        }
-        const records = this._v2Records(plain);
-        plain.fill(0);
-
-        // Step 13.
-        const accounts = records.filter(r => r.suite === this.PRIV_ENVELOPE_V2_ACCOUNT_KEY);
-        if (!accounts.length) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.account.none');
-        const kem = await this._crypto().kem('key').ready();
-        let account = null;
-        for (const record of accounts) {
-            let point;
             try {
-                const key = await kem.privateFromPkcs8(record.secret, true, ['deriveBits']);
-                point = new Uint8Array(await kem.publicToRaw(await kem.publicOfPrivate(key)));
-            } catch (e) {
-                if (_isUnavailable(e)) throw e;
-                this._fail(E.KEY_UNUSABLE, 'envelope.v2.account.key', e);
+                envelopeKey = await aead.importRaw(sealedKey, false, ['decrypt']);
+            } finally {
+                sealedKey.fill(0);
             }
-            if (account === null && this._sameBytes(point, registeredPoint)) account = record;
+
+            // The body's associated data is every byte before its nonce: the header and every outer record.
+            const body = p.binary.subarray(p.bodyAt);
+            try {
+                plain = new Uint8Array(await aead.open(envelopeKey, body.subarray(0, this.AES_IV_LENGTH),
+                    body.subarray(this.AES_IV_LENGTH), p.binary.subarray(0, p.bodyAt)));
+            } catch (e) {
+                if (e && e.isCryptoError === true) throw e;
+                if (e && e.isTransportError === true) throw e;
+                // The passphrase opened the slot, so a body that does not open was changed after it was
+                // sealed: never the passphrase.
+                this._fail(e && e.name === 'OperationError' ? E.ENVELOPE_INVALID : E.CRYPTO_OPERATION_FAILED,
+                           'envelope.v2.body', e);
+            }
+            this._v2Records(plain, records);
+
+            // Step 13.
+            const accounts = records.filter(r => r.suite === this.PRIV_ENVELOPE_V2_ACCOUNT_KEY);
+            if (!accounts.length) this._fail(E.ENVELOPE_INVALID, 'envelope.v2.account.none');
+            const kem = await this._crypto().kem('key').ready();
+            let account = null;
+            for (const record of accounts) {
+                let point;
+                try {
+                    point = await this._rawPointFromPkcs8(record.secret);
+                    await kem.privateFromPkcs8(record.secret, true, ['deriveBits']);
+                } catch (e) {
+                    if (_isUnavailable(e)) throw e;
+                    this._fail(_isNoKey(e) ? E.KEY_UNUSABLE : E.CRYPTO_OPERATION_FAILED, 'envelope.v2.account.key', e);
+                }
+                if (account === null && this._sameBytes(point, registeredPoint)) account = record;
+            }
+            if (account === null) this._fail(E.KEY_MISMATCH, 'envelope.v2.account.mismatch');
+            answered = true;
+            return {
+                pem: this._formatPEM(this._arrayBufferToBase64(account.secret), 'PRIVATE KEY'),
+                generation: account.generation,
+                records,
+                kept: p.outer.filter(o => o.type !== this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT),
+                ...(forWriting ? { rawKey } : {}),
+            };
+        } finally {
+            if (plain) plain.fill(0);
+            if (!answered) this._forgetOpened({ records, rawKey });
         }
-        if (account === null) this._fail(E.KEY_MISMATCH, 'envelope.v2.account.mismatch');
-        return {
-            pem: this._formatPEM(this._arrayBufferToBase64(account.secret), 'PRIVATE KEY'),
-            generation: account.generation,
-            records,
-            kept: p.outer.filter(o => o.type !== this.PRIV_ENVELOPE_V2_PASSPHRASE_SLOT),
-            ...(forWriting ? { rawKey } : {}),
-        };
     }
 
     /** The account's registered P-384 key as its point. Without one a version-2 read fails closed. @private */
@@ -2747,7 +2766,8 @@ class ECCCryptoLibrary {
      *   fromKit             true where the source is a kit's envelope; it needs newPassword
      *   newHybridKey        a generation: a new hybrid key is made and kept in the envelope under it
      *   withoutHybridKeys   generations of the hybrid keys to leave out, each of which must be there
-     *   iterations          the work factor, where the deployment asks for more than PBKDF2_ITERATIONS
+     *   iterations          the work factor, where the deployment asks for more than PBKDF2_ITERATIONS. A present
+     *                       envelope that has a higher one keeps it
      * @returns {Promise<{text: string, sha256: string, hybridGenerations: number[], droppedUnlocks: boolean,
      *                    newKey: null|{generation: number, publicKey: Uint8Array, privateKey: object}}>}
      *   text is what to send, exactly; newKey's private key is a handle, as hybridKeyFromSeed() gives
@@ -2763,8 +2783,9 @@ class ECCCryptoLibrary {
         if (newHybridKey !== null && !(this._isInt(newHybridKey) && newHybridKey >= 1
             && newHybridKey <= this.PRIV_ENVELOPE_V2_MAX_GENERATION)) invalid('newHybridKey');
         this._writerIterations(iterations, W);
+        const present = this.parsePrivateEnvelope(source);
         const point = await this._registeredPoint(registeredPublicKeyPEM);
-        const held = await this._openForWriting(source, password, point, W);
+        const held = await this._openForWriting(present, password, point, W);
         let made = null;
         let written = false;
         try {
@@ -2786,8 +2807,8 @@ class ECCCryptoLibrary {
             }
             const anew = held.rawKey === null || fromKit || newPassword !== password;
             const kept = anew ? [] : held.kept;
-            const text = await this._sealEnvelopeV2(held.records, newPassword, iterations, kept,
-                anew ? null : held.rawKey);
+            const text = await this._sealEnvelopeV2(held.records, newPassword, Math.max(iterations, held.iterations),
+                kept, anew ? null : held.rawKey);
             await this._readEnvelopeBack(text, newPassword, point, held.records, kept, W);
             const sha256 = await this.envelopeDigest(text);
             written = true;
@@ -2815,9 +2836,15 @@ class ECCCryptoLibrary {
         if (typeof recoveryPassword !== 'string' || !recoveryPassword)
             this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.password');
         const { userId, fingerprint } = account || {};
+        // The file names its account: a person with two files tells them apart by it.
+        if (typeof userId !== 'string' || !userId || typeof fingerprint !== 'string')
+            this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.account');
+        // One passphrase for both would make the file open whatever the envelope opens to who learns it.
+        if (recoveryPassword === password) this._fail(CRYPTO_ERROR_CODES.INVALID_INPUT, W + '.same-passphrase');
         this._writerIterations(iterations, W);
+        const present = this.parsePrivateEnvelope(source);
         const point = await this._registeredPoint(registeredPublicKeyPEM);
-        const held = await this._openForWriting(source, password, point, W);
+        const held = await this._openForWriting(present, password, point, W);
         try {
             const text = JSON.stringify({
                 type: this.RECOVERY_KIT_TYPE,
@@ -2826,7 +2853,8 @@ class ECCCryptoLibrary {
                 fingerprint,
                 public_key: registeredPublicKeyPEM,
                 recovery: JSON.parse(
-                    await this._sealEnvelopeV2(held.records, recoveryPassword, iterations, [], null)),
+                    await this._sealEnvelopeV2(held.records, recoveryPassword,
+                        Math.max(iterations, held.iterations), [], null)),
             }, null, 2);
             let envelope;
             try {
@@ -2844,16 +2872,17 @@ class ECCCryptoLibrary {
     }
 
     /**
-     * What a writer keeps of an envelope of any version: its key records, its other outer records, and its envelope
-     * key (null for an earlier version, which has none). An earlier version's key is stored as the bytes inside its
-     * PEM armour, and is the account's: KEY_MISMATCH otherwise, as the reader of version 2 says.
+     * What a writer keeps of an envelope of any version, already parsed: its key records, its other outer records, its
+     * work factor, and its envelope key (null for an earlier version, which has none). An earlier version's key is
+     * stored as the bytes inside its PEM armour, and is the account's: KEY_MISMATCH otherwise, as the reader of
+     * version 2 says.
      * @private
      */
-    async _openForWriting(source, password, registeredPoint, where) {
-        const p = this.parsePrivateEnvelope(source);
+    async _openForWriting(p, password, registeredPoint, where) {
+        const iterations = p.iter;
         if (p.format === 'v2') {
             const { records, kept, rawKey } = await this._openPrivateEnvelopeV2(p, password, registeredPoint, true);
-            return { records, kept, rawKey };
+            return { records, kept, rawKey, iterations };
         }
         const pem = await this._openEarlierEnvelope(p, password);
         let own;
@@ -2868,7 +2897,7 @@ class ECCCryptoLibrary {
         }
         const secret = new Uint8Array(this._base64ToArrayBuffer(pem.replace(/-----[A-Z ]+-----|\s/g, '')));
         const account = { suite: this.PRIV_ENVELOPE_V2_ACCOUNT_KEY, generation: 1, secret };
-        return { records: [account], kept: [], rawKey: null };
+        return { records: [account], kept: [], rawKey: null, iterations };
     }
 
     /** From the writer's floor to the reader's ceiling. @private */
@@ -3467,7 +3496,8 @@ class ECCCryptoLibrary {
             point = await this._rawPointFromPublicPEM(publicKeyPem);
         } catch (error) {
             if (_isUnavailable(error)) throw error;
-            this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.publicKey', error);
+            this._fail(error && error.code === CRYPTO_ERROR_CODES.KEY_UNUSABLE ? CRYPTO_ERROR_CODES.WRAP_INVALID
+                : CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, W + '.publicKey', error);
         }
         const t = await this._v2KeyProofKeyTranscript(vaultId, dekEpoch, point);
         const raw = await this._dekRawBytes(dek, W);
@@ -3479,7 +3509,9 @@ class ECCCryptoLibrary {
             pkcs8 = new Uint8Array(await aead.open(key, bytes.slice(8, 20), bytes.slice(20), t.aad));
         } catch (error) {
             if (_isUnavailable(error)) throw error;
-            this._fail(CRYPTO_ERROR_CODES.WRAP_FAILED, W + '.auth', error);
+            // Only an authentication failure says that the DEK does not open it.
+            this._fail(error && error.name === 'OperationError' ? CRYPTO_ERROR_CODES.WRAP_FAILED
+                : CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, W + '.auth', error);
         }
         try {
             let recovered;
@@ -3487,7 +3519,8 @@ class ECCCryptoLibrary {
                 recovered = await this._rawPointFromPkcs8(pkcs8);
             } catch (error) {
                 if (_isUnavailable(error)) throw error;
-                this._fail(CRYPTO_ERROR_CODES.WRAP_INVALID, W + '.key', error);
+                this._fail(_isNoKey(error) ? CRYPTO_ERROR_CODES.WRAP_INVALID
+                    : CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED, W + '.key', error);
             }
             if (!this._bytesEqual(recovered, point)) {
                 this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, W + '.point');
@@ -3746,7 +3779,8 @@ class ECCCryptoLibrary {
             }
             if (!(publicKey instanceof Uint8Array) || publicKey.length !== 1665) this._fail(BAD, W + '.publicKey');
             fields.push(uuid(id, 'component'), new Uint8Array([0x01, 0x02]), this._u32(generation));
-            newKeyHash = [new Uint8Array(await this._crypto().hash('fingerprint.sha384').digest(publicKey))];
+            const checked = await this._v3Recipient('key.hybrid', publicKey, W);    // a copy, taken before it waits
+            newKeyHash = [new Uint8Array(await this._crypto().hash('fingerprint.sha384').digest(checked))];
         }
         fields.push(await this._sha256(use, await this._rawPointFromPublicPEM(identityPem)), ...newKeyHash,
             await this._sha256(use, enc.encode(bodyString)));
@@ -5283,7 +5317,7 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     // checks that answer a question return false rather than throw; they are listed so the table
     // stays a full statement of the public surface.
     sealKeyProofKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
-    openKeyProofKey: CRYPTO_ERROR_CODES.WRAP_FAILED,
+    openKeyProofKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     dekCheck: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     keyLineageTag: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     verifyKeyLineageTag: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,

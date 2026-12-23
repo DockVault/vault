@@ -10,7 +10,9 @@
 //   secretsSeen   how many of them there were
 //   keysMade, keysLeft   after a refusal, the hybrid keys it had made and how many of them still work
 // "spoil" changes one step on its way, so that only the read-back can notice: "body", "record", "dropped record",
-// "another seed", "kept", "one more unlock" or "slot".
+// "another seed", "kept", "one more unlock" or "slot". "sourceOf" takes what an earlier item wrote as the source, a
+// kit's envelope for a kit. "overwrite" gives the source as an object and changes it while the call runs. "trouble" has
+// the platform fail at the account key once its checks are passed: "import", or "verify", which says yes to all.
 
 const fs = require('fs');
 const path = require('path');
@@ -18,12 +20,17 @@ const vm = require('vm');
 const { webcrypto } = require('crypto');
 
 let derivations = 0;
+let trouble = null;
+const isKey = (name, args) => name === 'importKey' && args[0] === 'pkcs8';
 const subtle = new Proxy(webcrypto.subtle, {
     get(target, name) {
         const value = target[name];
         if (typeof value !== 'function') return value;
         return (...args) => {
             if (name === 'deriveKey' && args[0].name === 'PBKDF2') derivations += 1;
+            if (trouble === 'verify' && name === 'verify') return Promise.resolve(true);
+            if (trouble === 'import' && isKey(name, args))
+                return Promise.reject(Object.assign(new Error('out of order'), { name: 'OperationError' }));
             return value.apply(target, args);
         };
     },
@@ -49,6 +56,27 @@ function watched(lib, spoil) {
         secrets.push(...got.records.map(r => r.secret));
         if (got.rawKey) secrets.push(got.rawKey);
         return got;
+    };
+    // What was read before the envelope was refused, too.
+    const read = lib._v2Records;
+    lib._v2Records = (plain, records) => {
+        secrets.push(plain);
+        try {
+            return read.call(lib, plain, records);
+        } finally {
+            secrets.push(...records.map(r => r.secret));
+        }
+    };
+    const forget = lib._forgetOpened;
+    lib._forgetOpened = (held) => {
+        if (held.rawKey) secrets.push(held.rawKey);
+        return forget.call(lib, held);
+    };
+    const join = lib._concatBytes;
+    lib._concatBytes = (parts) => {
+        const bytes = join.call(lib, parts);
+        if (parts.some(part => secrets.includes(part))) secrets.push(bytes);     // what is about to be sealed
+        return bytes;
     };
     const draw = lib._randomBytes;
     lib._randomBytes = (n) => {
@@ -92,7 +120,7 @@ function watched(lib, spoil) {
     return { secrets, drawn, made, openings: () => opening };
 }
 
-async function one(item, registered) {
+async function one(item, registered, earlier) {
     const lib = new ECCCryptoLibrary();
     lib.pqLoader = async () => (item.library === false
         ? lib._fail('CRYPTO_UNAVAILABLE', 'provider.library') : noble);
@@ -101,14 +129,24 @@ async function one(item, registered) {
     derivations = 0;
     let out;
     let text = '';
+    let { source } = item;
+    if (item.sourceOf) {
+        source = earlier[item.sourceOf].text;
+        if (JSON.parse(source).recovery) source = JSON.stringify(JSON.parse(source).recovery);
+    }
+    if (item.overwrite) {
+        source = JSON.parse(source);
+        Promise.resolve().then(() => { source.env = 'AAAA'; });
+    }
+    trouble = item.trouble || null;
     try {
         if (item.make === 'kit') {
-            const got = await lib.writeRecoveryKit(item.source, item.password, registered, item.recoveryPassword,
+            const got = await lib.writeRecoveryKit(source, item.password, registered, item.recoveryPassword,
                                                    item.account, item.iterations);
             ({ text } = got);
             out = got;
         } else {
-            const got = await lib.writePrivateEnvelope(item.source, item.password, registered, item.change);
+            const got = await lib.writePrivateEnvelope(source, item.password, registered, item.change);
             ({ text } = got);
             const { newKey } = got;
             out = { ...got, newKey: newKey && {
@@ -119,6 +157,7 @@ async function one(item, registered) {
     } catch (e) {
         out = e && e.isCryptoError ? { code: e.code, operation: e.operation } : { code: 'THROWN', said: String(e) };
     }
+    trouble = null;
     out.derivations = derivations;
     if (out.code) {
         out.keysLeft = 0;
@@ -141,6 +180,9 @@ async function one(item, registered) {
 /** What an opened envelope gives: the hybrid keys by handle, each used once and then gone. */
 async function opened({ text, password, registered, publicKey, other }) {
     const lib = new ECCCryptoLibrary();
+    const records = [];
+    const read = lib._v2Records;
+    lib._v2Records = (plain, into) => { read.call(lib, plain, into); records.push(...into); };
     const settle = async (run) => {
         try {
             return await run();
@@ -153,6 +195,7 @@ async function opened({ text, password, registered, publicKey, other }) {
     const out = {};
     let got = await open();
     out.format = got.format;
+    out.left = records.map(r => [r.suite === lib.V3_HYBRID_KEY, r.secret.some(byte => byte !== 0)]);
     out.handles = got.hybridKeys.map(held => JSON.stringify(held));
     const [held] = got.hybridKeys;
     lib.pqLoader = async () => lib._fail('CRYPTO_UNAVAILABLE', 'provider.library');
@@ -180,7 +223,9 @@ async function main() {
     for await (const chunk of process.stdin) chunks.push(chunk);
     const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     const out = {};
-    for (const item of request.items || []) out[item.name] = await one(item, item.registered || request.registered);
+    for (const item of request.items || []) {
+        out[item.name] = await one(item, item.registered || request.registered, out);
+    }
     if (request.opened) out.opened = await opened(request.opened);
     process.stdout.write(JSON.stringify(out));
 }

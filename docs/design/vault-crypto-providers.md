@@ -381,10 +381,13 @@ data is changed), RFC 3394 section 4.6 (wrapped, unwrapped, a changed wrap refus
 providers of the version-3 formats have Wycheproof's HKDF-SHA384 (as bytes and as a key), RFC 4231 Test Case 2
 with SHA-384, SHA-384 of "abc", and the first MLKEM1024-P384 vector of `draft-irtf-cfrg-concrete-hybrid-kems`: the
 seed's expansion, the public key, the KEM output and the shared secret, sent and opened, and another secret from a
-changed KEM output, and that one to its bytes; before it, the public point of the CAVP scalar. The
+changed KEM output, and that one to its bytes; before it, the public point of the CAVP scalar. The hybrid
+KEM is then used once as a writer uses it, with a fresh key pair of the platform's: what it sealed must open
+with the known seed, since a wrap for somebody else is never opened by the page that wrote it. The
 80,000 iterations run once a page, the first time the family is used: tens of milliseconds, where unlocking an
 envelope runs 600,000 or more. These are the cases of the vector files of section 5,
-and a test holds `KNOWN_ANSWERS` to them. The checks generate no key and draw no randomness. A
+and a test holds `KNOWN_ANSWERS` to them. The checks draw nothing from the page's random source, and that one
+pair is the only key they generate. A
 family that answers any of them wrongly, or throws, is dropped for the life of the page: every use of
 it fails with `CRYPTO_UNAVAILABLE @ provider.selfTest`, and nothing falls back to anything. A page with
 no crypto at all is not a failed check: the use gets the accessor's own error, `CRYPTO_UNAVAILABLE @

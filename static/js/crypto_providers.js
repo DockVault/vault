@@ -13,8 +13,10 @@
  * known answers the first time it is used; one that gives a wrong answer, or throws, is dropped, and from
  * then on every operation that needs it fails closed, with CRYPTO_UNAVAILABLE. Nothing falls back to
  * something else. What the version-3 formats alone need is in providers of its own, so a page where one of
- * those fails still opens everything it opened before. The checks draw nothing from the page's random source
- * and generate no key, so a page that fixes its random source in a test sees the same draws it saw before.
+ * those fails still opens everything it opened before. The checks draw nothing from the page's random source,
+ * so a page that fixes it in a test sees the same draws it saw before. The check of the hybrid key type alone
+ * lets the platform make one key pair: a wrap for somebody else is never opened here, so what the platform says
+ * of a fresh pair is looked at before the first one is sealed.
  *
  * Keys cross this interface as handles, never as bytes, so a key that should not leave the page never
  * does: every platform handle keeps the extractability and the usages its caller asked for, and a hybrid
@@ -749,7 +751,8 @@ const CryptoProviders = (() => {
                 const key = await subtle().importKey('raw', point, ecdsa, false, ['verify']);
                 if (await subtle().verify(signing, key, signature, message)) verified.push(point);
             }
-            if (verified.length !== 1) throw new TypeError('no single point for this scalar');
+            // Every scalar in range has one point, so this is the platform's fault and says nothing about the key.
+            if (verified.length !== 1) throw new Error('the platform gives no single point for a scalar');
             return verified[0];
         }
 
@@ -1017,11 +1020,11 @@ const CryptoProviders = (() => {
                 let form = null;
                 try {
                     if (scalar.length !== curve.coordinate || !scalarInRange(scalar, hex(curve.order))) {
-                        throw new TypeError('not a P-384 private key');
+                        throw notAKey('not a P-384 private key');
                     }
                     const { point, key } = await pairOf(curve, scalar);
                     form = pkcs8Of(curve, scalar, point);
-                    if (!same(form, der)) throw new TypeError('not the one form of this key');
+                    if (!same(form, der)) throw notAKey('not the one form of this key');
                     return { publicKey: point, privateKey: key };
                 } finally {
                     scalar.fill(0);
@@ -1056,6 +1059,9 @@ const CryptoProviders = (() => {
                 changed[0] ^= 0x01;
                 expect(same(await provider.decapsulate(suite, key, changed), hex(a.rejected)),
                     'the hybrid KEM receiving a changed output');
+                const fresh = await provider.encapsulate(suite, recipient, () => hex(a.message));
+                expect(same(await provider.decapsulate(suite, key, fresh.kemOutput), fresh.shared),
+                    'a hybrid KEM output with a fresh pair');
                 provider.forget(suite, key);
             },
         };

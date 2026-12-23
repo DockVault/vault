@@ -91,7 +91,24 @@ def _items() -> list:
         {"name": "more work", **minimal, "change": {"iterations": 700000}},
         {"name": "kit with more work", "make": "kit", **minimal, "recoveryPassword": RECOVERY, "account": ACCOUNT,
          "iterations": 700000},
+        {"name": "more work kept", "sourceOf": "more work", "password": minimal["password"], "change": {}},
+        {"name": "more work kept under a new passphrase", "sourceOf": "more work", "password": minimal["password"],
+         "change": {"newPassword": NEW, "iterations": 650000}},
+        {"name": "kit of an envelope of more work", "make": "kit", "sourceOf": "more work",
+         "password": minimal["password"], "recoveryPassword": RECOVERY, "account": ACCOUNT},
+        {"name": "a restore from a kit of more work", "sourceOf": "kit with more work", "password": RECOVERY,
+         "change": {"newPassword": NEW, "fromKit": True}},
+        {"name": "overwritten meanwhile", **full, "overwrite": True, "change": {}},
+        {"name": "kit overwritten meanwhile", "make": "kit", **full, "overwrite": True, "recoveryPassword": RECOVERY,
+         "account": ACCOUNT},
         # Refused.
+        {"name": "a kit under the envelope's own passphrase", "make": "kit", **full,
+         "recoveryPassword": full["password"], "account": ACCOUNT},
+        {"name": "a kit for nobody", "make": "kit", **full, "recoveryPassword": RECOVERY, "account": None},
+        {"name": "a kit without a fingerprint", "make": "kit", **full, "recoveryPassword": RECOVERY,
+         "account": {"userId": ACCOUNT["userId"]}},
+        {"name": "a platform that takes no key", **full, "trouble": "import", "change": {}},
+        {"name": "a platform that takes any signature", **full, "trouble": "verify", "change": {}},
         {"name": "work below the floor", **minimal, "change": {"iterations": 599999}},
         {"name": "work above the ceiling", **minimal, "change": {"iterations": 10000001}},
         {"name": "a kit below the floor", "make": "kit", **minimal, "recoveryPassword": RECOVERY, "account": ACCOUNT,
@@ -260,6 +277,12 @@ def test_a_kit_holds_every_record_in_an_envelope_of_its_own(written):
     ("work above the ceiling", "INVALID_INPUT @ writePrivateEnvelope.iterations"),
     ("a kit below the floor", "INVALID_INPUT @ writeRecoveryKit.iterations"),
     ("a kit with an empty passphrase", "INVALID_INPUT @ writeRecoveryKit.password"),
+    ("a kit under the envelope's own passphrase", "INVALID_INPUT @ writeRecoveryKit.same-passphrase"),
+    ("a kit for nobody", "INVALID_INPUT @ writeRecoveryKit.account"),
+    ("a kit without a fingerprint", "INVALID_INPUT @ writeRecoveryKit.account"),
+    # The platform's trouble is no word about the key: called unusable, it would send its owner to a recovery key.
+    ("a platform that takes no key", "CRYPTO_OPERATION_FAILED @ envelope.v2.account.key"),
+    ("a platform that takes any signature", "CRYPTO_OPERATION_FAILED @ envelope.v2.account.key"),
     ("a new key without the library", "CRYPTO_NOT_LOADED @ provider.load"),
     ("a kit with a field that is too long", "CRYPTO_OPERATION_FAILED @ writeRecoveryKit.read-back"),
 ])
@@ -288,6 +311,20 @@ def test_the_work_factor_a_deployment_asks_for_is_the_one_written(written):
     assert _read(written, "kit with more work", RECOVERY).iterations == 700000
 
 
+def test_an_envelope_of_more_work_never_becomes_one_of_less(written):
+    """Whoever wrote it asked for that much, and a page that knows of a lower number does not take it back."""
+    assert _read(written, "more work kept", v2._case("minimal")["passphrase"]).iterations == 700000
+    assert _read(written, "more work kept under a new passphrase", NEW).iterations == 700000
+    assert _read(written, "kit of an envelope of more work", RECOVERY).iterations == 700000
+    assert _read(written, "a restore from a kit of more work", NEW).iterations == 700000
+
+
+def test_the_envelope_written_is_of_the_one_given_whatever_the_caller_does_with_it_meanwhile(written):
+    before = _encoded(v2._opened("full").records)
+    assert _encoded(_read(written, "overwritten meanwhile", v2._case("full")["passphrase"]).records) == before
+    assert _encoded(_read(written, "kit overwritten meanwhile", RECOVERY).records) == before
+
+
 def test_a_write_without_a_new_hybrid_key_needs_no_library(written):
     assert _read(written, "a rewrite without the library", v2._case("full")["passphrase"])
 
@@ -296,6 +333,14 @@ def test_no_secret_outlives_the_call(written):
     left = {name: got["secretsLeft"] for name, got in written.items() if "secretsLeft" in got and got["secretsLeft"]}
     assert not left
     assert written["next hybrid key"]["secretsSeen"] > 6 and written["spoiled: body"]["secretsSeen"] > 3
+    # An envelope that opens and is refused had been read: its text, its records and its envelope key.
+    assert written["another account's key"]["secretsSeen"] > 4
+
+
+def test_an_opened_envelope_leaves_only_the_seeds_its_handles_stand_for(written):
+    left = written["opened"]["left"]
+    assert {held for hybrid_key, held in left if not hybrid_key} == {False}
+    assert {held for hybrid_key, held in left if hybrid_key} == {True}
 
 
 def test_a_write_derives_three_keys_and_a_refused_source_one(written):
@@ -306,7 +351,8 @@ def test_a_write_derives_three_keys_and_a_refused_source_one(written):
 
 
 def test_an_opened_envelope_gives_its_hybrid_key_once_and_never_its_seed(written):
-    assert written["opened"] == {
+    got = {name: said for name, said in written["opened"].items() if name != "left"}
+    assert got == {
         "format": "v2", "handles": [json.dumps({"generation": g}, separators=(",", ":")) for g in _generations("full")],
         "withoutLibrary": "CRYPTO_NOT_LOADED @ provider.load", "afterwards": True,
         "twice": "INVALID_INPUT @ hybridKeyOfEnvelope.input",

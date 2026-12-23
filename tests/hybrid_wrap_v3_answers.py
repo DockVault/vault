@@ -142,6 +142,8 @@ NOT_WRITTEN = {
     "a team's keys: a classical key that cannot be read out": "KEY_UNUSABLE @ sealWrapV3.payload",
     "one's own: right": "accepted",
     "one's own: another stored key": "KEY_MISMATCH @ sealAndOpenWrapV3.own-key",
+    "one's own: a key forgotten before it is read back": "KEY_UNUSABLE @ sealAndOpenWrapV3.own-key",
+    "a platform that gives a point off the curve": "CRYPTO_OPERATION_FAILED @ sealWrapV3",
     "one's own: no key": "KEY_UNUSABLE @ sealAndOpenWrapV3.own-key",
     "shared: right": "accepted",
     "shared: nobody": "KEY_UNUSABLE @ shareTeamKeysV3.recipient-key",
@@ -192,6 +194,7 @@ MEANWHILE = {
     "a call that fails in another way": [
         True, *sorted([*STEPS_THAT_FAIL, "CRYPTO_OPERATION_FAILED @ openWrapV3.open"])],
     "a call that fails while a team's list is opened": [True, *STEPS_THAT_FAIL, "WRAP_FAILED @ openWrapV3.open"],
+    "a team's list on a platform that takes any signature": "CRYPTO_OPERATION_FAILED @ openWrapV3.plaintext",
     "a key of another algorithm": "INVALID_INPUT @ sealWrapV3.payload",
     "a recipient as a plain list": "KEY_UNUSABLE @ sealWrapV3.recipient-key",
     "a suite as a list": "WRAP_INVALID @ openWrapV3.suite",
