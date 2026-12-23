@@ -156,7 +156,8 @@ def make(local: Path | None) -> dict[Path, bytes]:
     out: dict[Path, bytes] = {}
     for name, text in texts.items():
         out[RECORD_OUT / f"LICENSE-{short(name)}"] = text.encode("utf-8")
-        out[RECORD_OUT / short(name) / "package.json"] = member(tarballs[name], "package.json")
+        # Some end without a line feed, which every text file of this repository has.
+        out[RECORD_OUT / short(name) / "package.json"] = member(tarballs[name], "package.json").rstrip(b"\n") + b"\n"
     released = member(tarballs[CLIENT], TAKEN)
     body = SOURCE_MAP.sub("", released.decode("utf-8")) + "\n"
     out[OUT] = (notice(texts) + body).encode("utf-8")
