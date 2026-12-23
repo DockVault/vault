@@ -21,6 +21,8 @@ LOOK = ["GET /ecc/keys/public", "GET /ecc/keys/private", "GET /ecc/keys/hybrid",
 STORE = ["POST /ecc/keys/private/challenge", "PUT /ecc/keys/private", "GET /ecc/keys/private"]
 SHOW = ["POST /ecc/keys/hybrid/challenge", "POST /ecc/keys/hybrid/pop"]
 
+MADE = {"state": "active", "made": True, "kitSavedAt": None}
+
 
 def _run(*names) -> dict:
     node = shutil.which("node")
@@ -35,7 +37,8 @@ def _run(*names) -> dict:
 @pytest.fixture(scope="module")
 def toy() -> dict:
     return _run("setUp", "broken", "startingPoints", "cost", "passphrase", "restore", "kit", "early", "unlock",
-                "concerns", "status", "sentences")
+                "concerns", "status", "sentences", "answers", "late", "meanwhile", "between", "without", "reasons",
+                "seedsAtTheEnd")
 
 
 @pytest.fixture(scope="module")
@@ -45,7 +48,7 @@ def real() -> dict:
 
 def test_the_whole_way_with_the_pages_own_cryptography(real):
     way = real["wholeWay"]
-    assert way["may"] is True and way["setUp"] == {"state": "active", "made": True} and way["rows"] == ["1 active"]
+    assert way["may"] is True and way["setUp"] == MADE and way["rows"] == ["1 active"]
     assert way["acknowledged"] and way["changed"] and way["restored"] and way["sameKey"]
     assert way["unlocked"]
     assert way["oldRefused"] == "AUTH_FAILED" and way["after"] == "held"
@@ -55,7 +58,7 @@ def test_the_whole_way_with_the_pages_own_cryptography(real):
 
 
 def test_a_key_given_up_by_name_is_followed_by_a_new_one(real):
-    assert real["gaveUp"] == {"gaveUp": True, "again": {"state": "active", "made": True},
+    assert real["gaveUp"] == {"gaveUp": True, "again": MADE,
                               "rows": ["1 retired", "2 active"]}
 
 
@@ -101,13 +104,18 @@ def test_a_set_up_that_broke_off_anywhere_is_finished_by_the_next(toy):
     ("busy twice", "active", ["1 active"], [1]),
     ("busy at the answer", "active", ["1 active"], [1]),
     ("stored otherwise than sent", "active", ["1 active"], [1]),
+    ("the answer about the key is lost", "active", ["1 active"], [1]),
+    ("a wait without a time", "active", ["1 active"], [1]),
+    ("one of the two routes", "none", [], []),
+    ("active already, with a kit", "active", ["1 active"], [1]),
 ])
 def test_a_set_up_goes_on_from_what_is_stored(toy, name, state, rows, records):
     got = toy["startingPoints"][name]
     assert (got["got"]["state"], got["rows"], got["records"], got["sound"]) == (state, rows, records, True)
     assert got["left"] == 0, "a private key outlived the set-up"
     if state == "active":
-        assert got["got"]["made"] is (name != "active already"), "a recovery kit is owed for a key just made"
+        assert got["got"]["made"] is not name.startswith("active already"), "a recovery kit is owed for a key just made"
+        assert got["got"]["kitSavedAt"] == ("a day" if name.endswith("with a kit") else None)
 
 
 def test_what_is_stored_already_is_used_and_not_written_again(toy):
@@ -136,8 +144,22 @@ def test_a_new_passphrase_leaves_behind_what_an_earlier_one_may_have_planted(toy
     assert toy["restore"]["a kit with a waiting key and a seed nobody registered"]["seeds"] == ["a"]
 
 
+def test_one_more_key_always_fits(toy):
+    """An envelope holds 16 records. The oldest seeds of keys given up make room, and only as many as are needed."""
+    records = {name: toy["startingPoints"][name]["records"]
+               for name in ("room for one more", "an envelope that is full", "full with a stray seed")}
+    assert records == {"room for one more": [*range(1, 16)], "an envelope that is full": [*range(2, 17)],
+                       "full with a stray seed": [*range(1, 16)]}
+    assert all(toy["startingPoints"][name]["got"]["state"] == "active" for name in records)
+
+
+def test_the_code_of_a_held_envelope_is_asked_for_once(toy):
+    got = toy["startingPoints"]["held back for good"]
+    assert (got["got"]["failed"], got["releases"]) == ("zk-envelope-hold", 1)
+
+
 @pytest.mark.parametrize("name, failed, said", [
-    ("wrong passphrase", "AUTH_FAILED", None),
+    ("wrong passphrase", "elsewhere", None),
     ("a key type of a later release", "ENVELOPE_UNSUPPORTED", None),
     ("busy for good", "busy", "busy"),
     ("a long wait", "slow", "slow"),
@@ -160,6 +182,7 @@ def test_nothing_is_tried_more_than_three_times(toy):
     assert logs["busy for good"].count(STORE[0]) == 3
     assert logs["a long wait"].count(STORE[0]) == 1
     assert toy["startingPoints"]["busy twice"]["pauses"] == [1000, 1000]
+    assert toy["startingPoints"]["a wait without a time"]["pauses"] == [2000]
     assert logs["busy at the answer"].count(SHOW[0]) == 2, "a challenge was used again after a wait"
     assert toy["passphrase"]["proof always refused"]["log"].count(STORE[1]) == 2
     assert toy["restore"]["the server names another list for good"]["puts"] == 3
@@ -185,15 +208,17 @@ def test_the_work_factor_is_the_servers_from_the_floor_to_the_ceiling_and_never_
     ("held back at the read-back", None, "new", [1, 2], ["1 retired", "2 active"]),
     ("changed by another tab first", None, "new", [2], ["1 retired", "2 active"]),
     ("first proof refused", None, "new", [1, 2], ["1 retired", "2 active"]),
-    ("key in use missing", "missing", "old", [], ["1 retired", "2 active"]),
-    ("request lost", "Failed to fetch", "old", [1, 2], ["1 retired", "2 active"]),
+    ("request lost", "unconfirmed", "old", [1, 2], ["1 retired", "2 active"]),
     ("error page of a proxy, stored", None, "new", [1, 2], ["1 retired", "2 active"]),
-    ("error page of a proxy, not stored", "Bad Gateway", "old", [1, 2], ["1 retired", "2 active"]),
+    ("error page of a proxy, not stored", "unconfirmed", "old", [1, 2], ["1 retired", "2 active"]),
     ("wrong passphrase", "AUTH_FAILED", "old", [1, 2], ["1 retired", "2 active"]),
     ("locked, and then refused", "locked", "old", [1, 2], ["1 retired", "2 active"]),
     ("older server", "ENVELOPE_UNSUPPORTED", "old", [1, 2], ["1 retired", "2 active"]),
     ("proof always refused", "Proof of possession failed", "old", [1, 2], ["1 retired", "2 active"]),
     ("changed by another tab after", "elsewhere", "theirs", [2], ["1 retired", "2 active"]),
+    ("the answer lost, changed by another tab after", "elsewhere", "theirs", [2], ["1 retired", "2 active"]),
+    ("another passphrase meanwhile", "elsewhere", "theirs", [2], ["1 retired", "2 active"]),
+    ("stored otherwise than sent, a waiting key given up", "putBack", "old", [1, 2], ["2 active", "3 retired"]),
     ("stored otherwise than sent", "putBack", "old", [1, 2], ["1 retired", "2 active"]),
     ("stored otherwise twice", "unconfirmed", "old", [1, 2], ["1 retired", "2 active"]),
     ("read-back impossible", "unconfirmed", "new", [1, 2], ["1 retired", "2 active"]),
@@ -206,14 +231,18 @@ def test_a_new_passphrase(toy, name, failed, opens_with, records, rows):
 
 
 def test_an_envelope_that_was_not_replaced_is_the_one_from_before_to_the_byte(toy):
-    for name in ("key in use missing", "request lost", "older server", "proof always refused",
-                 "stored otherwise than sent"):
+    for name in ("request lost", "older server", "proof always refused",
+                 "stored otherwise than sent", "stored otherwise than sent, a waiting key given up"):
         assert toy["passphrase"][name]["same"], name
+
+
+def test_an_envelope_put_back_does_not_claim_the_key_given_up_with_the_first_write(toy):
+    assert toy["passphrase"]["stored otherwise than sent, a waiting key given up"]["named"] == ["2 active"]
 
 
 def test_the_new_passphrase_is_asked_for_once_and_only_when_the_current_one_opened_the_key(toy):
     asked = {name: got["asked"] for name, got in toy["passphrase"].items()}
-    never = ("wrong passphrase", "older server", "key in use missing")
+    never = ("wrong passphrase", "older server", "key in use missing")   # that one asks another question first
     assert asked == {name: 0 if name in never else 1 for name in asked}
 
 
@@ -237,12 +266,14 @@ def _asked(got) -> list:
     ("a file is added meanwhile", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
     ("no longer counted", ["knowsPassphrase", "loss", "newPassphrase", "loss"], True, ["1 retired"]),
     ("not counted", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
+    ("a part becomes all", ["knowsPassphrase", "loss", "newPassphrase", "loss"], True, ["1 retired"]),
 ])
 def test_a_restore_asks_what_it_must_and_nothing_else(toy, name, asked, gave_up, rows):
     got = toy["restore"][name]
     assert _asked(got) == asked
     assert got["got"].get("gaveUp") is gave_up, got["got"]
     assert (got["rows"], got["opensWith"], got["sound"], got["left"]) == (rows, "new", True, 0)
+    assert got["fromKit"], "the writer was not told that it writes from a kit"
 
 
 def test_the_question_names_every_vault_that_is_lost(toy):
@@ -285,6 +316,12 @@ def test_a_restore_that_stops_changes_nothing(toy, name, asked, failed):
     assert got["same"] and got["rows"] == ["1 active"] and got["left"] == 0
 
 
+def test_a_restore_put_back_says_that_the_key_stays_given_up(toy):
+    got = toy["restore"]["given up, and stored otherwise"]
+    assert (got["got"]["failed"], got["rows"], got["opensWith"]) == ("putBackWithout", ["1 retired"], "forgotten")
+    assert "stays given up" in got["got"]["said"] and "Nothing has changed" not in got["got"]["said"]
+
+
 def test_a_restore_that_was_stored_otherwise_says_to_keep_the_kit(toy):
     got = toy["restore"]["stored otherwise than sent, held back"]["got"]
     assert got["failed"] == "notStored" and "keep your recovery key file" in got["said"]
@@ -294,17 +331,25 @@ def test_a_kit_is_reported_saved_only_when_the_page_says_so_and_only_for_the_key
     kept = toy["kit"]["kept"]
     assert (kept["before"], kept["said"], kept["statements"], kept["acknowledged"], kept["named"]) == (
         0, "said", 1, [True], [True])
+    assert kept["asked"] == 1 and toy["kit"]["a higher cost"]["cost"] == 800000
     for name in ("key in use missing", "no key yet", "older server"):
         got = toy["kit"][name]
         assert (got.get("failed"), got["offered"], got["statements"]) == (None, False, 0), name
         assert got["opensWith"] == "recovery", name
-    assert {name: got["lacks"] for name, got in toy["kit"].items()} == {
-        "kept": False, "key in use missing": True, "no key yet": False, "older server": False}
+    assert [name for name, got in toy["kit"].items() if got.get("lacks")] == ["key in use missing"]
+
+
+def test_what_is_noted_of_a_kit_is_read_and_not_guessed_from_the_answer(toy):
+    assert toy["kit"]["the note arrives, its answer does not"]["said"] == "said"
+    for name in ("the note does not arrive", "the note does not arrive, an earlier one did"):
+        assert toy["kit"][name]["said"]["failed"] == "Failed to fetch", name
 
 
 @pytest.mark.parametrize("name, may, got, after", [
     ("offered", True, "chosen", "active"),
     ("answer lost", True, "chosen", "active"),
+    ("answer busy, chosen", True, "chosen", "active"),
+    ("offered after the wait", False, None, "active"),
     ("not offered", False, None, "waiting"),
     ("off", False, None, "off"),
     ("older server", False, None, "none"),
@@ -323,15 +368,123 @@ def test_an_early_choice_that_never_arrived_is_not_taken_for_one(toy):
     ("held", "held", 1), ("missing", "missing", 0), ("another key under the number", "missing", 0),
     ("the key under another number", "missing", 0),
     ("waiting", "waiting", 0), ("none", "none", 0), ("older server", "none", 0),
+    ("none, and the wait goes on", "none", 0), ("none, and none is made", "none", 0),
 ])
 def test_what_an_unlock_finds(toy, name, state, held):
     got = toy["unlock"][name]
     assert (got["pem"], got["state"], got["held"], got["heldAfterwards"]) == ("private", state, held, 0)
     assert got.get("kitSavedAt") == ("a day" if name == "missing" else None)
+    assert got.get("madeAt") == ("2026-12-01T12:00:00Z" if state == "missing" else None)
+    if state in ("waiting", "none"):
+        assert got["ready"] is (name in ("waiting", "none")), "a set-up would be tried in vain, or never taken up"
 
 
 def test_a_flow_that_ends_leaves_the_key_an_unlock_gave(toy):
     assert toy["unlock"]["beside"] == {"still": True, "then": True}
+
+
+ANSWERS = ["delivered twice", "busy", "busy for long", "too many requests", "a timeout of a proxy", "a plain 500",
+           "a proxy refuses", "no JSON", "no answer"]
+
+
+@pytest.mark.parametrize("flow, rows", [("change", ["1 active"]), ("giveUp", ["1 retired"]),
+                                        ("restore", ["1 retired"]), ("setUp", ["1 active"])])
+def test_a_write_that_was_stored_is_never_said_to_have_failed(toy, flow, rows):
+    """What is stored says whether a write was carried out, and not the answer to it. What the caller does next hangs
+    on it: the passphrase that counts, a new key in place of the one given up, a recovery kit for a key just made."""
+    for name in ANSWERS:
+        got = toy["answers"][f"{flow}: {name}"]
+        assert (got["done"], got["rows"], got["sound"], got["left"]) == (True, rows, True, 0), name
+        assert got["opensWith"] == ("old" if flow == "setUp" else "new"), name
+        assert got.get("gaveUp") is {"change": False, "giveUp": True, "restore": True}.get(flow), name
+        assert got.get("made") is (True if flow == "setUp" else None), name
+
+
+@pytest.mark.parametrize("flow", ["change", "giveUp", "restore", "setUp"])
+def test_a_write_that_may_still_arrive_is_not_said_to_have_failed_either(toy, flow):
+    for name in ("a timeout of a proxy", "a plain 500", "no JSON", "no answer"):
+        got = toy["answers"][f"{flow}: {name}, not stored"]
+        assert (got["failed"], got["opensWith"]) == ("unconfirmed", "old"), name
+        assert "use the one from before" in got["said"]
+    for name in ("delivered twice", "busy", "too many requests"):
+        assert toy["answers"][f"{flow}: {name}, not stored"]["done"], name
+    for name, failed in (("busy for long", "busy"), ("a proxy refuses", "Forbidden")):
+        assert toy["answers"][f"{flow}: {name}, not stored"]["failed"] == failed
+
+
+def test_a_write_that_arrives_late_is_recognised_as_this_pages_own(toy):
+    change, restore = toy["late"]["change"], toy["late"]["restore"]
+    assert (change["got"].get("failed"), change["opensWith"], change["rows"]) == (None, "new", ["1 active"])
+    assert (restore["got"].get("gaveUp"), restore["opensWith"], restore["rows"]) == (True, "new", ["1 retired"])
+
+
+@pytest.mark.parametrize("name, asked, rows, puts", [
+    ("change, asked", ["newPassphrase"], ["1 active"], 1),
+    ("change, written", ["newPassphrase"], ["1 active"], 2),
+    ("restore, asked", ["newPassphrase"], ["1 active"], 1),
+    ("restore, written", ["newPassphrase"], ["1 active"], 2),
+    ("restore from an early kit, asked", ["newPassphrase", "knows", "loss"], ["1 retired"], 1),
+    ("restore from an early kit, written", ["newPassphrase", "knows", "loss"], ["1 retired"], 2),
+    ("another key in use, restore", ["knows", "loss", "newPassphrase", "knows", "loss"], ["1 retired", "2 retired"], 2),
+    ("another key in use, change", ["goOnWithout", "loss", "newPassphrase", "goOnWithout", "loss"],
+     ["1 retired", "2 retired"], 2),
+])
+def test_a_key_that_comes_into_use_meanwhile_is_given_up_only_by_consent(toy, name, asked, rows, puts):
+    """The page looks again after the last answer; between that look and the write the server refuses."""
+    got = toy["meanwhile"][name]
+    assert (got["asked"], got["rows"], got["puts"], got["opensWith"]) == (asked, rows, puts, "new")
+    assert got["sound"] and got["left"] == 0 and got["got"]["gaveUp"] is ("retired" in rows[-1])
+
+
+def test_a_key_made_between_two_reads_is_not_missing(toy):
+    got = toy["between"]
+    assert got["change"]["got"].get("failed") is None and got["change"]["records"] == [1]
+    assert got["kit"]["got"]["lacksKeyInUse"] is got["kit, after the question"]["got"]["lacksKeyInUse"] is False
+    assert got["unlock"]["got"] == got["unlock, held back"]["got"] == {"state": "changed"}
+    assert all(g["sound"] and g["left"] == 0 for g in got.values())
+
+
+def test_a_person_whose_stored_key_lacks_the_one_in_use_can_go_on_without_it(toy):
+    got = toy["without"]["goes on"]
+    assert [a[0] for a in got["asked"]] == ["goOnWithout", "loss", "new"]
+    assert got["asked"][0][1] == {"kitSavedAt": "2026-12-02T00:00:00Z", "madeAt": "2026-12-01T12:00:00Z"}
+    about = got["asked"][1][1]
+    assert about["fromFile"] is False and about["identityPem"] == "private" and about["vaults"][0]["vault_id"] == "v1"
+    assert got["got"]["gaveUp"] and got["again"] == MADE and got["left"] == 0
+    assert (got["rows"], got["records"]) == (["1 retired", "2 retired", "3 active"], [1, 3])
+    assert [a[0] for a in toy["without"]["nothing is lost"]["asked"]] == ["goOnWithout", "new"]
+
+
+@pytest.mark.parametrize("name, asked, failed", [
+    ("has a file", ["goOnWithout"], "Cancelled."), ("not confirmed", ["goOnWithout", "loss"], "Cancelled."),
+    ("nobody can say", ["goOnWithout"], "lossUnknown"),
+])
+def test_going_on_without_the_key_stops_at_any_answer_that_is_not_yes(toy, name, asked, failed):
+    got = toy["without"][name]
+    assert ([a[0] for a in got["asked"]], got["got"]["failed"], got["same"]) == (asked, failed, True)
+    assert got["rows"] == ["1 retired", "2 active"] and got["left"] == 0
+
+
+def test_a_passphrase_changed_elsewhere_while_a_question_waits_is_not_called_wrong(toy):
+    assert toy["without"]["another passphrase meanwhile"]["got"]["failed"] == "elsewhere"
+    assert toy["kit"]["another passphrase meanwhile"]["failed"] == "elsewhere"
+
+
+def test_a_refusal_that_says_the_picture_is_old_starts_a_fresh_look(toy):
+    reload = {"zk-key-proof-malformed", "zk-key-proof-required", "zk-envelope-client-too-old", "replaces-required",
+              "not-own-component"}
+    assert len(toy["reasons"]) == 20
+    for reason, got in toy["reasons"].items():
+        assert got == ("Refused. Reload the page and try again." if reason in reload else "active"), reason
+
+
+def test_no_seed_and_no_key_is_left_wherever_a_lock_finds_a_flow(toy):
+    got = toy["seedsAtTheEnd"]
+    assert got["left"] == []
+    assert got["stops"] == {"unlock": 1, "missing": 2, "setUp": 10, "finish": 6, "change": 11, "kit": 8,
+                            "restore": 13, "early": 6}
+    assert got["calls"] == {"unlock": 2, "missing": 2, "setUp": 2, "finish": 2, "change": 5, "kit": 5, "restore": 3,
+                            "early": 1}
 
 
 def test_the_seeds_an_unlock_found_go_with_a_lock_and_with_the_next_unlock(toy):

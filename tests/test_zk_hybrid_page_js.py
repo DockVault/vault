@@ -25,6 +25,10 @@ OFFER = "confirm: Save a recovery key"
 EARLY = "confirm: Do you use DockVault only in the browser?"
 NEWER, KNOWN = "confirm: You have a newer recovery key", "confirm: Do you know your current passphrase?"
 LOSS = "confirm: Restore and lose access?"
+HAVE_FILE, GO_ON = "confirm: Do you have a recovery key file?", "confirm: Go on and lose access?"
+UNLOCK_AGAIN = "ask: Unlock encryption key"
+REMINDER = "Your encryption key has a post-quantum key beside it. Export a new recovery key"
+DAY = r"\d{1,2}[/.-]\d{1,2}[/.-]\d{4}"
 
 
 def _run(*names) -> dict:
@@ -39,17 +43,22 @@ def _run(*names) -> dict:
 
 @pytest.fixture(scope="module")
 def page() -> dict:
-    return _run("setUp", "unlock", "change", "restore", "exported", "window")
+    return _run("setUp", "unlock", "change", "restore", "exported", "window", "names")
+
+
+def _undated(text: str) -> str:
+    return re.sub(DAY, "DAY", text)
 
 
 def test_no_private_key_outlives_what_it_was_opened_for(page):
     left = {f"{part}: {name}": got["left"] for part in ("setUp", "unlock", "change", "restore", "exported")
             for name, got in page[part].items() if got["left"]}
-    assert left == {}
+    assert left == {} and page["names"]["left"] == page["names"]["kept"] == 0
 
 
 @pytest.mark.parametrize("name, titles, rows, files, acknowledged", [
     ("made at once", [OFFER, *KIT, FILE], ["1 active"], 1, True),
+    ("the answer about the key is lost", [OFFER, *KIT, FILE], ["1 active"], 1, True),
     ("chosen early", [EARLY, OFFER, *KIT, FILE], ["1 active"], 1, True),
     ("no recovery key now", [OFFER], ["1 active"], 0, False),
     ("file not found again", [OFFER, *KIT, FILE], ["1 active"], 1, False),
@@ -87,19 +96,41 @@ def test_the_page_says_which_formats_it_opens_to_the_key_routes_and_to_no_other(
     assert page["window"]["elsewhere"] == [["/vaults", True]]
 
 
-@pytest.mark.parametrize("name", ["held", "no post-quantum key", "older server"])
+@pytest.mark.parametrize("name", ["held", "the wait goes on", "none is made", "older server"])
 def test_an_unlock_with_nothing_wrong_says_nothing(page, name):
     got = page["unlock"][name]
     assert (got["got"], got["unlocked"], got["warned"], got["console"]) == ("done", True, [], 0)
+    assert got["rows"] == (["1 active"] if name == "held" else [])
+
+
+@pytest.mark.parametrize("name", ["no post-quantum key", "a set-up broke off", "a set-up broke off before the answer"])
+def test_an_unlock_makes_the_key_that_is_due_and_finishes_one_that_broke_off(page, name):
+    """Without a question: the person is in the middle of something else. The recovery key file is spoken of once."""
+    got = page["unlock"][name]
+    assert (got["got"], got["unlocked"], got["rows"], got["console"]) == ("done", True, ["1 active"], 0)
+    assert got["titles"] == [] and [w[:len(REMINDER)] for w in got["warned"]] == [REMINDER]
+
+
+def test_a_key_that_cannot_be_made_at_an_unlock_leaves_the_unlock_alone(page):
+    got = page["unlock"]["refused"]
+    assert (got["got"], got["unlocked"], got["rows"], got["warned"], got["console"]) == ("done", True, [], [], 1)
+
+
+def test_the_missing_recovery_key_file_is_spoken_of_once_for_a_sign_in(page):
+    got = page["unlock"]["no file noted, twice"]
+    assert got["titles"] == [UNLOCK_AGAIN] and [w[:len(REMINDER)] for w in got["warned"]] == [REMINDER]
 
 
 @pytest.mark.parametrize("name, file", [
-    ("missing", "the recovery key you saved on "), ("missing, no file saved", "your newest recovery key."),
+    ("missing", "restore from the recovery key you saved on DAY."),
+    ("missing, no file saved", "restore from a recovery key file saved after that key was made, on DAY."),
 ])
 def test_an_unlock_without_the_key_in_use_unlocks_and_says_where_it_is(page, name, file):
     got = page["unlock"][name]
     assert got["got"] == "done" and got["unlocked"] and len(got["warned"]) == 1
-    assert "no longer holds your post-quantum key" in got["warned"][0] and file in got["warned"][0]
+    said = _undated(got["warned"][0])
+    assert "no longer holds your post-quantum key" in said and file in said
+    assert "If you have no such file, change your passphrase there" in said, "the way on for whoever has none"
 
 
 def test_the_next_unlock_after_a_lock_looks_again(page):
@@ -146,6 +177,7 @@ def test_an_older_key_changed_elsewhere_meanwhile_is_not_written_over(page, flow
 @pytest.mark.parametrize("name, says, asked", [
     ("wrong passphrase", "Incorrect current passphrase", 1),
     ("typed differently", "Passphrases do not match.", 3),
+    ("the same passphrase", "The passphrase must be different from the one you have now.", 2),
     ("refused by the rule", "The passphrase is too short.", 2),
     ("cancelled", "Cancelled.", 2),
     ("locked meanwhile", "Your encryption key was locked before this was finished.", 3),
@@ -156,6 +188,21 @@ def test_a_passphrase_that_is_not_changed(page, name, says, asked):
     got = page["change"][name]
     assert got["got"].startswith(says) and got["titles"] == CHANGE[:asked]
     assert got["same"] and not got["opensWithNew"] and not got["unlocked"]
+
+
+def test_a_passphrase_is_changed_without_the_post_quantum_key_only_after_both_questions(page):
+    """The way on for a person whose stored key lacks the key in use and who has no file with it."""
+    got = page["change"]["key in use missing, goes on"]
+    assert (got["got"], got["rows"], got["format"]) == ("done", ["1 retired", "2 active"], "v2")
+    assert got["titles"] == [CHANGE[0], HAVE_FILE, GO_ON, *CHANGE[1:], OFFER, *KIT, FILE]
+    assert got["opensWithNew"] and got["unlocked"]
+    first, second = (_undated(text) for text in got["read"][:2])
+    assert "saved after that key was made, on DAY, holds it. If you have one, cancel and restore from it." in first
+    assert second.startswith("Your stored encryption key does not hold your post-quantum key.")
+    assert second.endswith("This cannot be undone. [LOSE ACCESS] <Go on anyway>")
+    for name, titles in (("has a file", [CHANGE[0], HAVE_FILE]), ("not confirmed", [CHANGE[0], HAVE_FILE, GO_ON])):
+        got = page["change"][f"key in use missing, {name}"]
+        assert (got["got"], got["titles"], got["same"], got["rows"]) == ("Cancelled.", titles, True, ["1 active"])
 
 
 @pytest.mark.parametrize("name, titles, rows, fmt", [
@@ -189,30 +236,58 @@ def test_a_restore_that_would_give_a_key_up_stops_at_any_answer_that_is_not_yes(
     assert (got["got"], got["titles"], got["same"], got["rows"]) == ("Cancelled.", titles, True, ["1 active"])
 
 
+def test_the_recovery_passphrase_does_not_become_the_passphrase_of_the_key(page):
+    got = page["restore"]["the recovery passphrase again"]
+    assert got["got"] == "The passphrase must be different from your recovery passphrase."
+    assert (got["titles"], got["same"]) == (RESTORE[:2], True)
+
+
 def test_what_is_lost_is_named_and_must_be_typed(page):
-    said = {name: re.sub(r"The one you saved on \S+ does\.", "The one you saved on DAY does.", got["asked"])
-            for name, got in page["restore"].items() if got.get("asked")}
-    starts = "This recovery key does not hold your post-quantum key. The one you saved on DAY does. "
+    """With the way to lose nothing first: which files hold the key."""
+    said = {name: _undated(got["asked"]) for name, got in page["restore"].items() if got.get("asked")}
+    starts = ("This recovery key does not hold your post-quantum key. The recovery key you saved on DAY does. Any "
+              "recovery key file saved after that key was made, on DAY, holds it. Look for one first: with it you "
+              "lose nothing. If you go on, ")
     ends = " This cannot be undone. [LOSE ACCESS] <Restore anyway>"
     assert said["early file, not confirmed"] == (
-        starts + "You lose for good what is in: Papers (all of it); Photos (a part of it); 1 more vault whose name "
-        "this page cannot show. 15 files are lost for everybody, because nobody else can open them: 12 in Papers; 3 in "
-        "the vault whose name this page cannot show. 2 saved link addresses can no longer be shown." + ends)
+        starts + "you lose for good what is in: Papers (all of it); Photos (a part of it); a vault without a name "
+        "(all of it). 15 files are lost for everybody, because nobody else can open them: 12 in Papers; 3 in a vault "
+        "without a name. 2 saved link addresses can no longer be shown." + ends)
     assert said["nobody else loses a file"] == (
-        starts + "You lose for good what is in: Photos (a part of it). Somebody else can still open every file in "
+        starts + "you lose for good what is in: Photos (a part of it). Somebody else can still open every file in "
         "there." + ends)
     assert said["one file"] == (
-        starts + "You lose for good what is in: Papers (all of it). 1 file is lost for everybody, because nobody else "
+        starts + "you lose for good what is in: Papers (all of it). 1 file is lost for everybody, because nobody else "
         "can open it: 1 in Papers." + ends)
     assert said["not counted anywhere"] == (
-        starts + "You lose for good what is in: Papers (all of it). DockVault could not find out whether anybody else "
+        starts + "you lose for good what is in: Papers (all of it). DockVault could not find out whether anybody else "
         "can still open the files in: Papers." + ends)
     assert said["counted in part"] == (
-        starts + "You lose for good what is in: Papers (all of it); Photos (a part of it); 2 more vaults whose names "
-        "this page cannot show. 14 files are lost for everybody, because nobody else can open them: 12 in Papers; 2 in "
-        "the vaults whose names this page cannot show. DockVault could not find out whether anybody else can still "
-        "open the files in: Photos; a vault whose name this page cannot show." + ends)
+        starts + "you lose for good what is in: Papers (all of it); Photos (a part of it); a vault without a name "
+        "(all of it); a vault this page has no name for (all of it). 14 files are lost for everybody, because nobody "
+        "else can open them: 12 in Papers; 2 in a vault this page has no name for. DockVault could not find out "
+        "whether anybody else can still open the files in: Photos; a vault without a name." + ends)
     assert said["one link alone"] == starts + "1 saved link address can no longer be shown." + ends
+
+
+def test_a_sealed_name_is_opened_for_the_question_and_what_cannot_be_opened_is_described(page):
+    """The page's key is locked at a restore. The one from the file still opens the names of the older vaults."""
+    got = page["names"]
+    assert got["got"] == "Cancelled."
+    said = _undated(got["read"][-1])
+    assert said.count("Papers (all of it); Family (a part of it); Box 7, made on DAY, 5 MB (all of it); a vault made "
+                      "on DAY, 5 MB (a part of it); Shared (all of it); a vault this page has no name for (a part of "
+                      "it).") == 1
+    assert "4 in Papers; 2 in Box 7." in said and "the files in: a vault made on DAY." in said
+    assert "Secret" not in said, "a name nobody gave this page the key to"
+
+
+def test_every_question_before_a_loss_says_which_files_avert_it(page):
+    """Finding one is cheaper than anything that follows, so it is said each time and with the date."""
+    newer, known, loss = (_undated(text) for text in page["names"]["read"])
+    assert "You saved a newer recovery key on DAY." in newer and "restore from the newer file" in newer
+    for text in (known, loss, _undated(page["change"]["key in use missing, has a file"]["read"][0])):
+        assert "Any recovery key file saved after that key was made, on DAY, holds it." in text
 
 
 def test_a_newer_file_is_not_taken_by_an_older_server(page):
@@ -249,8 +324,9 @@ def test_what_the_key_window_says(page):
     assert said["waiting"] == said["older server"] == said["no answer"] == []
 
 
-@pytest.mark.parametrize("name, least, uses", [("setUp", 34, 30), ("unlock", 4, 6), ("change", 14, 14),
-                                               ("exported", 14, 12), ("restore", 40, 38)])
+@pytest.mark.parametrize("name, least, uses", [("setUp", 34, 30), ("unlock", 4, 6), ("finish", 15, 19),
+                                               ("change", 18, 18), ("goOn", 40, 38), ("exported", 18, 16),
+                                               ("restore", 40, 38)])
 def test_a_sign_out_at_any_moment_ends_it_there(name, least, uses):
     """No later question, request, key, file or sentence: the next person on the tab sees nothing of it. At each
     dialog and request, and while the library is at work between them."""

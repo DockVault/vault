@@ -18745,7 +18745,7 @@ async function _zkUnlockOnce() {
     zkArmIdleLock();  // start the inactivity auto-lock countdown now a key is in memory
     try { zkAfterUnlock(); } catch (_) { /* background work only (static/js/zk-background.js) */ }
     clientTasksAt('unlock');
-    zkHybridAfterUnlock();   // in the background too (static/js/zk-hybrid-page.js)
+    zkHybridAfterUnlock(pass);   // in the background too (static/js/zk-hybrid-page.js)
     zkNudgeWeakPassphrase(pass);
     return zkState.privateKey;
 }

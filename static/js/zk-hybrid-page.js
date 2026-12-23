@@ -29,10 +29,12 @@ function zkHybrid() {
             pause: ms => step(() => new Promise((resolve) => { setTimeout(resolve, ms); })),
             release: () => step(() => zkReleaseEnvelopeHold()),
             ask: {
-                newerKit: date => step(() => zkHybridAskNewerKit(date)),
-                knowsPassphrase: () => step(() => zkHybridAskKnown()),
-                loss: answer => step(() => zkHybridAskLoss(answer)),
-                newPassphrase: () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.restore),
+                newerKit: about => step(() => zkHybridAskNewerKit(about)),
+                knowsPassphrase: about => step(() => zkHybridAskKnown(about)),
+                goOnWithout: about => step(() => zkHybridAskGoOn(about)),
+                loss: answer => zkHybridAskLoss(step, answer),
+                newPassphrase: recovery => zkHybridAskNew(
+                    step, ZK_NEW_PASSPHRASE.restore, recovery, 'your recovery passphrase'),
             },
         });
     }
@@ -75,12 +77,13 @@ const ZK_NEW_PASSPHRASE = {
     'Re-enter your RECOVERY passphrase to confirm.', 'Confirm recovery passphrase', 'The recovery passphrase'],
 };
 
-async function zkHybridAskNew(step, [question, title, again, againTitle, called], other = null) {
+// `other`, called `otherName`: a passphrase the new one may not be.
+async function zkHybridAskNew(step, [question, title, again, againTitle, called], other, otherName) {
     const next = await step(() => showPrompt(question, title, { password: true }));
     if (next === null) throw new Error('Cancelled.');
     const nextProblem = zkPassphraseProblem(next);
     if (nextProblem) throw new Error(nextProblem.replace('The passphrase', called));
-    if (next === other) throw new Error(`${called} must be different from your encryption passphrase.`);
+    if (next === other) throw new Error(`${called} must be different from ${otherName}.`);
     const confirm = await step(() => showPrompt(again, againTitle, { password: true }));
     if (confirm === null) throw new Error('Cancelled.');
     if (confirm !== next) throw new Error('Passphrases do not match.');
@@ -93,65 +96,106 @@ async function zkHybridAskCurrent(step, question, title) {
     return current;
 }
 
+// Which recovery key files hold the post-quantum key in use. Said before every loss: finding one averts it.
+function zkHybridFilesWithTheKey({ madeAt }) {
+    return madeAt ? `Any recovery key file saved after that key was made, on ${zkHybridDay(madeAt)}, holds it.`
+        : 'Any recovery key file saved after that key was made holds it.';
+}
+
 // true: they no longer have the newer file.
-function zkHybridAskNewerKit(date) {
-    return showConfirm(`You saved a newer recovery key on ${zkHybridDay(date)}. It holds your post-quantum key, and `
-        + 'this file does not. Cancel, and restore from the newer file if you still have it.',
+function zkHybridAskNewerKit({ kitSavedAt }) {
+    return showConfirm(`You saved a newer recovery key on ${zkHybridDay(kitSavedAt)}. It holds your post-quantum key, `
+        + 'and this file does not. Cancel, and restore from the newer file if you still have it.',
     'You have a newer recovery key', null, 'I no longer have it');
 }
 
-async function zkHybridAskKnown() {
-    return !await showConfirm('This recovery key does not hold your post-quantum key. Restoring from it gives that key '
-        + 'up. If you still know your current passphrase, cancel: you can unlock your key with it, and nothing is '
-        + 'lost.', 'Do you know your current passphrase?', null, 'I do not know it');
+async function zkHybridAskKnown(about) {
+    return !await showConfirm('This recovery key does not hold your post-quantum key, so restoring from it gives that '
+        + `key up. ${zkHybridFilesWithTheKey(about)} Look for one first. If you still know your current passphrase, `
+        + 'cancel and unlock your key with it: DockVault then tells you if your post-quantum key is missing there too.',
+    'Do you know your current passphrase?', null, 'I do not know it');
+}
+
+// Before a changed passphrase, where the stored key lacks the post-quantum key in use. true: they have no file with it.
+function zkHybridAskGoOn(about) {
+    return showConfirm('Your stored encryption key no longer holds your post-quantum key. '
+        + `${zkHybridFilesWithTheKey(about)} If you have one, cancel and restore from it. Without one you can go on: `
+        + 'your post-quantum key is then given up, and a new one is made in its place.',
+    'Do you have a recovery key file?', null, 'I have no such file');
+}
+
+// What a vault that is lost is called: { full, short }. Names are sealed, and at a restore the page's key is locked.
+// The account key opens those it still can (`pem`, from the file or the stored key); it stays in this function.
+async function zkHybridVaultNames(step, ids, pem) {
+    const lib = eccLib();
+    let list = state.allVaults || [];
+    if (!ids.every(id => list.some(v => v && v.id === id))) {
+        try { list = await step(() => apiRequest('/vaults', { silent: true })) || []; } catch (_) { /* as it was */ }
+    }
+    const key = await step(() => lib.importPrivateKeyPEM(pem, false));
+    const opened = async (v) => {
+        const epoch = v.name_key_version || 1;
+        const keys = await step(() => apiRequest(`/ecc/vaults/${v.id}/keys?key_version=${encodeURIComponent(epoch)}`,
+            { silent: true }));
+        const to = { vaultId: v.id, recipientUserId: keys.recipient_user_id };
+        const team = keys.wrapped_team_privkey && keys.team_ephemeral_public_key;
+        const own = !team ? key : await step(() => lib.unwrapPrivateKeyFromWrapped(
+            keys.wrapped_team_privkey, keys.team_ephemeral_public_key, key, false, to));
+        const dek = await step(() => lib.unwrapVaultDEK(keys.wrapped_dek, keys.ephemeral_public_key, own,
+            team ? { vaultId: v.id, dekEpoch: epoch, teamMode: true } : { ...to, dekEpoch: epoch }));
+        return step(() => lib.decryptName(v.enc_name, dek, v.id, 'name', epoch, v.id));
+    };
+    const names = await Promise.all(ids.map(async (id) => {
+        const v = list.find(one => one && one.id === id);
+        if (!v) return [id, { full: 'a vault this page has no name for', short: 'a vault this page has no name for' }];
+        let { name } = v;
+        if (v.enc_name) {
+            try {
+                name = await opened(v);
+                return [id, { full: name, short: name }];
+            } catch (_) {
+                name = v._zkLabel === undefined ? v.name : v._zkLabel;
+            }
+        } else if (name) return [id, { full: name, short: name }];
+        const made = v.created_at ? `made on ${zkHybridDay(v.created_at)}` : '';
+        const size = Number.isFinite(v.total_size_bytes) ? formatBytes(v.total_size_bytes) : '';
+        const short = name || (made ? `a vault ${made}` : 'a vault without a name');
+        return [id, { short, full: [short, name && made, size].filter(Boolean).join(', ') }];
+    }));
+    return new Map(names);
 }
 
 // `files` is how many files of a vault nobody at all could open afterwards, or null where the server did not count.
-function zkHybridAskLoss({ vaults, links_lost: links, kitSavedAt }) {
-    const named = [];
-    const gone = [];
-    const unsure = [];
-    let unnamed = 0;
-    let goneUnnamed = 0;
-    let unsureUnnamed = 0;
-    for (const { vault_id: id, whole, files } of vaults) {
-        const vault = (state.allVaults || []).find(v => v && v.id === id);
-        if (vault && vault.name) {
-            named.push(`${vault.name} (${whole ? 'all of it' : 'a part of it'})`);
-            if (files === null) unsure.push(vault.name);
-            else if (files) gone.push([files, vault.name]);
-        } else {
-            unnamed += 1;
-            if (files === null) unsureUnnamed += 1;
-            else goneUnnamed += files;
-        }
+// `fromFile`: before a restore; else before a changed passphrase.
+async function zkHybridAskLoss(step, { vaults, links_lost: links, kitSavedAt, madeAt, identityPem, fromFile }) {
+    const names = await zkHybridVaultNames(step, vaults.map(v => v.vault_id), identityPem);
+    const called = v => names.get(v.vault_id);
+    const gone = vaults.filter(v => v.files);
+    const unsure = vaults.filter(v => v.files === null);
+    const said = [fromFile ? 'This recovery key does not hold your post-quantum key.'
+        : 'Your stored encryption key does not hold your post-quantum key.'];
+    if (kitSavedAt) said.push(`The recovery key you saved on ${zkHybridDay(kitSavedAt)} does.`);
+    said.push(`${zkHybridFilesWithTheKey({ madeAt })} Look for one first: with it you lose nothing.`);
+    if (vaults.length) {
+        said.push(`If you go on, you lose for good what is in: ${vaults.map(
+            v => `${called(v).full} (${v.whole ? 'all of it' : 'a part of it'})`).join('; ')}.`);
     }
-    if (unnamed) {
-        const those = unnamed === 1 ? 'vault whose name this page cannot show'
-            : 'vaults whose names this page cannot show';
-        named.push(`${unnamed} ${named.length ? 'more ' : ''}${those}`);
-        if (goneUnnamed) gone.push([goneUnnamed, `the ${those}`]);
-        if (unsureUnnamed === 1) unsure.push('a vault whose name this page cannot show');
-        else if (unsureUnnamed) unsure.push(`${unsureUnnamed} vaults whose names this page cannot show`);
-    }
-    const lost = [];
-    if (kitSavedAt) lost.push(`The one you saved on ${zkHybridDay(kitSavedAt)} does.`);
-    if (named.length) lost.push(`You lose for good what is in: ${named.join('; ')}.`);
     if (gone.length) {
-        const all = gone.reduce((sum, [files]) => sum + files, 0);
-        lost.push(`${all} ${all === 1 ? 'file is' : 'files are'} lost for everybody, because nobody else can open `
-            + `${all === 1 ? 'it' : 'them'}: ${gone.map(([files, where]) => `${files} in ${where}`).join('; ')}.`);
-    } else if (named.length && !unsure.length) lost.push('Somebody else can still open every file in there.');
+        const all = gone.reduce((sum, v) => sum + v.files, 0);
+        said.push(`${all} ${all === 1 ? 'file is' : 'files are'} lost for everybody, because nobody else can open `
+            + `${all === 1 ? 'it' : 'them'}: ${gone.map(v => `${v.files} in ${called(v).short}`).join('; ')}.`);
+    } else if (vaults.length && !unsure.length) said.push('Somebody else can still open every file in there.');
     if (unsure.length) {
-        lost.push('DockVault could not find out whether anybody else can still open the files in: '
-            + `${unsure.join('; ')}.`);
+        said.push('DockVault could not find out whether anybody else can still open the files in: '
+            + `${unsure.map(v => called(v).short).join('; ')}.`);
     }
     if (links) {
-        lost.push(`${links} saved link ${links === 1 ? 'address' : 'addresses'} can no longer be shown.`);
+        said.push(`${vaults.length ? '' : 'If you go on, '}${links} saved link ${
+            links === 1 ? 'address' : 'addresses'} can no longer be shown.`);
     }
-    return showConfirm(`This recovery key does not hold your post-quantum key. ${lost.join(' ')} This cannot be `
-        + 'undone.',
-        'Restore and lose access?', 'LOSE ACCESS', 'Restore anyway');
+    said.push('This cannot be undone.');
+    return step(() => showConfirm(said.join(' '), fromFile ? 'Restore and lose access?' : 'Go on and lose access?',
+        'LOSE ACCESS', fromFile ? 'Restore anyway' : 'Go on anyway'));
 }
 
 // --- An unlock -------------------------------------------------------------------------------------------------------
@@ -161,22 +205,38 @@ function zkHybridOpen(envelope, passphrase, registeredPublicKeyPem) {
     return zkHybrid().unlock(envelope, passphrase, registeredPublicKeyPem);
 }
 
-// After an unlock, in the background: whether the stored key still holds the post-quantum key in use.
-async function zkHybridAfterUnlock() {
+// After an unlock, in the background: whether the stored key still holds the post-quantum key in use. Where there is
+// none yet and the server makes one now, it is made here, or finished if an earlier try broke off.
+async function zkHybridAfterUnlock(passphrase) {
     const step = _zkSteps();
     const flows = zkHybrid();
     try {
         const got = await step(() => flows.afterUnlock());
-        if (got.state === 'held') flows.forget(got.privateKey);   // only looked at: no vault is opened with it yet
-        if (got.state === 'missing') {
-            const newest = got.kitSavedAt ? `the recovery key you saved on ${zkHybridDay(got.kitSavedAt)}`
-                : 'your newest recovery key';
+        if (got.state === 'held') {
+            flows.forget(got.privateKey);   // only looked at: no vault is opened with it yet
+            if (!got.component.kit_acknowledged_at) zkHybridRemindOfTheFile();
+        } else if (got.state === 'missing') {
+            const from = got.kitSavedAt ? `the recovery key you saved on ${zkHybridDay(got.kitSavedAt)}`
+                : `a recovery key file saved after that key was made, on ${zkHybridDay(got.madeAt)}`;
             showToast('Your stored encryption key no longer holds your post-quantum key. To get it back, open Your '
-                + `account, Encryption key, and restore from ${newest}.`, 'warning', 15000);
+                + `account, Encryption key, and restore from ${from}. If you have no such file, change your passphrase `
+                + 'there: DockVault then goes on without that key.', 'warning', 20000);
+        } else if (got.ready) {
+            const { made, kitSavedAt } = await step(() => flows.setUp(passphrase));
+            if (made && !kitSavedAt) zkHybridRemindOfTheFile();
         }
     } catch (e) {
         console.error('post-quantum key after an unlock:', (e && (e.code || e.reason || e.problem)) || 'UNCODED');
     }
+}
+
+// Once for a sign-in, and no question: the person may be in the middle of something else.
+let _zkFileReminded = -1;
+function zkHybridRemindOfTheFile() {
+    if (_zkFileReminded === _zkSignOuts) return;
+    _zkFileReminded = _zkSignOuts;
+    showToast('Your encryption key has a post-quantum key beside it. Export a new recovery key under Your account, '
+        + 'Encryption key: a file from before that key was made does not hold it.', 'info', 15000);
 }
 
 // --- Set-up ----------------------------------------------------------------------------------------------------------
@@ -194,14 +254,15 @@ async function zkHybridSetUp(passphrase) {
             'Do you use DockVault only in the browser?', null, 'Only in the browser'))) {
             await step(() => flows.chooseEarly(passphrase));
         }
-        const { made } = await step(() => flows.setUp(passphrase));
-        if (!made) return;
+        const { state: now, kitSavedAt } = await step(() => flows.setUp(passphrase));
+        if (now !== 'active' || kitSavedAt) return;
     } catch (e) {
         showWarning('Your encryption key is ready, but a post-quantum key could not be added to it. '
             + zkHybridSaid(e));
         return;
     }
     try {
+        _zkFileReminded = _zkSignOuts;
         if (await step(() => showConfirm('Your encryption key now has a post-quantum key beside it. Save a recovery '
             + 'key file: it is the only way back if you forget your passphrase, and a file from before does not hold '
             + 'the new key.', 'Save a recovery key', null, 'Save it now'))) {
@@ -227,9 +288,10 @@ async function zkHybridKeep(step, pem) {
 async function zkHybridChange() {
     const step = _zkSteps();
     const current = await zkHybridAskCurrent(step, 'Enter your CURRENT encryption passphrase.', 'Change passphrase');
-    const { pem } = await step(() => zkHybrid().changePassphrase(
-        current, () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.change)));
+    const { pem, passphrase, gaveUp } = await step(() => zkHybrid().changePassphrase(current,
+        () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.change, current, 'the one you have now')));
     await zkHybridKeep(step, pem);
+    if (gaveUp) await zkHybridSetUp(passphrase);   // a new one in its place
 }
 
 // `passphrase`: the one just used, where the caller has it.
@@ -238,7 +300,7 @@ async function zkHybridExport(passphrase = null) {
     const current = passphrase === null ? await zkHybridAskCurrent(step,
         'Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key') : passphrase;
     const kit = await step(() => zkHybrid().kit(current,
-        () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.recovery, current)));
+        () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.recovery, current, 'your encryption passphrase')));
     const url = URL.createObjectURL(new Blob([kit.text], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;

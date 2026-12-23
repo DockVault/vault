@@ -387,6 +387,10 @@ seed and nothing else, since nothing was sealed to a key the server never listed
 a restore leave such records out as well. They also leave out the seed of a key that is registered and still
 waits for its possession check, and retire that key: a session is enough to register one, so it proves no more.
 
+**Room for one more key.** The body holds at most 16 records (section 3.5). A set-up that would write one more than
+that leaves out, besides such seeds, the oldest seeds of hybrid keys the person has given up, and as few as it needs:
+every wrap sealed to such a key was deleted when it was retired, so its seed opens nothing the vault still holds.
+
 Every write draws its salt and nonces from a cryptographic random source, never carries a salt or nonce
 forward from an earlier envelope, and uses each nonce once. A writer derives with a PBKDF2 suite only, at a
 cost from the writer's floor to the reader's ceiling (section 4), and never below the cost of the envelope or
@@ -413,10 +417,17 @@ offers a new recovery kit for download:
    and must not stop a change of the passphrase. It is checked against the listed public key when it is used;
 5. only then does it send the text, through the proof-bound replacement, whose proof binds the digest of these
    exact bytes;
-6. it then fetches the stored envelope and compares it byte for byte with what it sent. Until that passes it
-   keeps the previous envelope's exact text; if it fails, it puts the previous text back through the same
-   replacement (with a new proof) and tells the person the change did not take. Their keys are the same either
-   way.
+6. it then fetches the stored envelope and compares it byte for byte with what it sent, whatever the answer to
+   the write was: a write can be stored while its answer is lost, or is a refusal a proxy wrote. What is stored
+   decides. Until the comparison passes it keeps the previous envelope's exact text. Where the server says it
+   stored other bytes than were sent, the page puts the previous text back through the same replacement (with a
+   new proof) and tells the person the change did not take; a key retired by the first write stays retired.
+   Where the answer never came and the earlier envelope is still stored, the write may yet arrive: the page
+   says that it could not check, and not that nothing changed.
+
+A page that finds a key missing from the envelope it opened reads the envelope's hash again before it says so, or
+offers to give the key up: another tab may have stored the key between the page's read of the envelope and its read
+of the list. And it writes only on what it read after the person's last answer, which may have taken them minutes.
 
 The read-back costs one more key derivation per write. It is what makes the reader floor safe: an envelope
 below the floor, or one a faulty writer made unreadable, fails step 2 or 3, and the previous envelope stays.
@@ -435,6 +446,10 @@ temporary credential. A write carries, beside the new text and its proof:
   server compares it with the stored bytes under the account-row lock and refuses the write (409) if they
   differ, so two tabs cannot overwrite each other's records: the second reads the envelope again. Once the
   stored envelope is version 2, a write without `replaces` is refused;
+- `gives_up`, in a write that retires components: the id of the `active` component the person agreed to lose, or
+  null. A write that would retire a component in use without naming it there is refused (409, `key-in-use`), and
+  so is one that names a component no longer in use (409, `gives-up-not-in-use`): a key that came into use while a
+  question waited is never given up unasked (`docs/design/vault-zk-key-proof-v1.md`, section 14);
 - `keeps`: the ids of the person's key components (`user_key_components`, v3 design section 3.1), `active`
   and `pending-pop` alike, whose secrets the new envelope holds. A write without `keeps` is read as keeping
   none. A write that leaves out such a component is refused unless the same request retires that component,
@@ -491,21 +506,28 @@ version-2 envelope of its own:
   other (section 9). A `pending-pop` component the kit lacks is retired by the same write, which loses
   nothing: nothing is sealed to it. A kit that lacks the secret of an `active` component is restored only
   in these steps:
-  1. if the component has a kit acknowledgement, the page says so first: "You saved a newer recovery kit
-     on <date>. It opens these vaults. Use that file." It goes on only once the person says they no
-     longer have it;
+  1. if the component has a kit acknowledgement, the page says so first, with its date, and asks for that file.
+     It goes on only once the person says they no longer have it;
   2. the page asks whether the person still knows their passphrase; if they do, they unlock instead, and
-     nothing is restored;
+     nothing is restored. Here and in step 3 it says that any kit saved after the component was made holds
+     its key, and on which day that was: a kit can be saved and its acknowledgement lost;
   3. otherwise the page names every vault the restore would lose **in whole or in part**: every vault with
      any epoch or generation that no other active holder who may manage the vault holds. It reads them from
      the rows by a route that answers only for the caller, says how many saved link addresses will be
-     lost, and asks the person to confirm by typing;
+     lost, and asks the person to confirm by typing. A sealed vault name is opened with the account key the
+     kit gave, for this question alone; a vault whose name stays closed is told by its label, the day it was
+     made and its size. Where the route gives no answer, the page says that it does not know what would be
+     lost, and nothing is written;
   4. the write retires the component, names that set of vaults, and carries the identity key proof. The
      server takes the component's row `FOR UPDATE`, computes the same set under the account-row lock, and
      refuses the write unless the two are equal.
 
   What another holder who may manage the vault holds is regained by a re-grant, once the person has a new
   component (v3 design, section 10.1).
+- **A stored envelope without the key in use.** An older image's restore can leave one (section 9). The page says so
+  at the next unlock and names the kits that would bring the key back. A person who has none is not left without a
+  way on: a change of the passphrase gives the component up in the same steps, with the first question put as
+  "do you have a recovery key file?", and a new key is made after it.
 - **The acknowledgement.** After a new kit has been read back with its recovery passphrase and saved, the
   page reports it with the identity key proof, as an account statement (operation `0x08`,
   `docs/design/vault-zk-key-proof-v1.md`, section 14.3), and the server records `kit_acknowledged_at` on

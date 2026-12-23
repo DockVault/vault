@@ -81,7 +81,7 @@ class Server {
         if (at === 'GET /ecc/keys/hybrid') {
             return { next_generation: this.last + 1, components: this.live().slice().reverse().map(r => ({
                 component_id: r.id, key_suite: this.wide || '0x0102', generation: r.generation, status: r.status,
-                public_key: r.key, created_at: '2026-12-01T00:00:00Z', activated_at: null,
+                public_key: r.key, created_at: '2026-12-01T12:00:00Z', activated_at: null,
                 kit_acknowledged_at: r.kit || null })) };
         }
         if (at === 'GET /ecc/keys/envelope-wait') {
@@ -133,7 +133,7 @@ class Server {
         const retires = given.retires || [];
         if (retires.length && !this.older) {
             await this.signed('envelope_retire', body, given,
-                ['encrypted_private_key', 'replaces', 'keeps', 'retires', 'lost_vaults'], proof);
+                ['encrypted_private_key', 'replaces', 'keeps', 'retires', 'lost_vaults', 'gives_up'], proof);
         } else {
             if (!given.pop) throw refusal(400, undefined, 'pop required');
             const challenge = this.spend(given.pop.challenge_id, 'update', undefined, 400);
@@ -151,7 +151,13 @@ class Server {
         if (this.isNew && format !== 2) throw refusal(409, 'envelope-form-older');
         if (format === 2 && !this.isNew && !this.rows.some(r => r.status !== 'pending-pop')
             && this.state !== 'ready') throw refusal(409, `pq-key-${this.state === 'off' ? 'writes-off' : 'waiting'}`);
+        const gives = given.gives_up || null;
+        if (gives !== null && !retires.includes(gives)) throw refusal(422, undefined, 'body.gives_up: not retired');
+        const used = this.live().filter(r => r.status === 'active').map(r => r.id);
+        if (gives !== null && !used.includes(gives)) throw refusal(409, 'gives-up-not-in-use');
+        if (used.some(id => retires.includes(id) && id !== gives)) throw refusal(409, 'key-in-use');
         const kept = new Set(given.keeps || []);
+        this.named = this.rows.filter(r => kept.has(r.id)).map(r => `${r.generation} ${r.status}`);
         if (this.live().some(r => !kept.has(r.id) && !retires.includes(r.id))) {
             throw refusal(409, 'components-not-kept');
         }
@@ -238,7 +244,11 @@ function toyLibrary() {
     const seeds = new WeakMap();
     const lib = {
         V3_HYBRID_KEY: 0x0102,
+        PRIV_ENVELOPE_V2_MAX_RECORDS: 16,
         made: [],
+        changes: [],
+        // Every seed given out, as bytes that wiping overwrites: { seed, wiped }.
+        given: [],
         forgotten: new Set(),
         parsePrivateEnvelope(text) {
             const { v } = JSON.parse(text);
@@ -252,12 +262,13 @@ function toyLibrary() {
             return { format: e.v === 2 ? 'v2' : 'v1', pem: 'private', hybridKeys: (e.records || []).map((r) => {
                 const held = { generation: r.generation };
                 seeds.set(held, r.seed);
+                lib.given.push({ held, seed: r.seed, wiped: false });
                 return held;
             }) };
         },
         async hybridKeyOfEnvelope(held, stored) {
             const seed = seeds.get(held);
-            seeds.delete(held);
+            lib.forgetEnvelopeKeys([held]);
             if (seed === undefined || !(stored instanceof Uint8Array)) throw coded('INVALID_INPUT', 'held');
             if (seed === 'none' || b64(stored) !== toyPublic(seed)) {
                 throw coded('KEY_MISMATCH', 'held');
@@ -269,7 +280,10 @@ function toyLibrary() {
             lib.made.push(key);
             return key;
         },
-        forgetEnvelopeKeys: held => held.forEach(h => seeds.delete(h)),
+        forgetEnvelopeKeys: held => held.forEach((h) => {
+            seeds.delete(h);
+            for (const one of lib.given) if (one.held === h) one.wiped = true;
+        }),
         async forgetHybridKey(key) { lib.forgotten.add(key); },
         async hybridPublicKey(key) { return bytes(toyPublic(key.seed)); },
         async envelopeDigest(text) { return sha(text); },
@@ -291,6 +305,7 @@ function toyLibrary() {
             const e = JSON.parse(source);
             const leave = change.withoutHybridKeys || [];
             const records = (e.records || []).filter(r => !leave.includes(r.generation));
+            lib.changes.push(change);
             let newKey = null;
             if (change.newHybridKey) {
                 if (records.some(r => r.generation === change.newHybridKey)) throw coded('INVALID_INPUT', 'new');
@@ -299,13 +314,14 @@ function toyLibrary() {
                 newKey = { generation: change.newHybridKey, publicKey: bytes(toyPublic(seed)),
                     privateKey: lib.key(seed) };
             }
+            if (records.length + 1 > lib.PRIV_ENVELOPE_V2_MAX_RECORDS) throw coded('CRYPTO_OPERATION_FAILED', 'full');
             const text = JSON.stringify({ v: 2, n: drawn += 1, pass: change.newPassword || pass, pem, records,
                 iterations: change.iterations });
             return { text, sha256: sha(text), newKey, droppedUnlocks: false,
                 hybridGenerations: records.map(r => r.generation) };
         },
-        async writeRecoveryKit(source, pass, pem, recovery) {
-            const { text } = await lib.writePrivateEnvelope(source, pass, pem, { newPassword: recovery });
+        async writeRecoveryKit(source, pass, pem, recovery, account, iterations) {
+            const { text } = await lib.writePrivateEnvelope(source, pass, pem, { newPassword: recovery, iterations });
             return { text, hybridGenerations: [] };
         },
     };
@@ -334,6 +350,9 @@ function toyServer(given = {}) {
     return new Server(toyChecks, { text: toyEnvelope(), pem: PEM, ...given });
 }
 
+/** Yes to every question of a restore and of a new passphrase; the new passphrase is "new". */
+const YES = { newerKit: async () => true, knowsPassphrase: async () => false, goOnWithout: async () => true,
+    loss: async () => true, newPassphrase: async () => 'new' };
 const NO_QUESTION = new Proxy({}, { get: (_, name) => async () => { throw new Error(`asked: ${String(name)}`); } });
 
 function page(server, { lib = toyLibrary(), ask = NO_QUESTION, request, pauses = [] } = {}) {
@@ -366,7 +385,7 @@ const summary = (server, lib) => ({
     rows: server.rows.map(r => `${r.generation} ${r.status}`), sound: sound(server),
     records: (JSON.parse(server.text).records || []).map(r => r.generation),
     seeds: (JSON.parse(server.text).records || []).map(r => r.seed),
-    left: lib ? lib.made.filter(k => !lib.forgotten.has(k)).length : undefined,
+    left: lib ? lib.made.filter(k => !lib.forgotten.has(k)).length + lib.given.filter(g => !g.wiped).length : undefined,
     log: server.log,
 });
 
@@ -449,7 +468,7 @@ const toy = {
             const server = toyServer(given);
             const p = page(server, how);
             const got = await settle(() => p.setUp('old'));
-            out[name] = { got, ...summary(server, p.lib), pauses: p.pauses };
+            out[name] = { got, ...summary(server, p.lib), pauses: p.pauses, releases: server.releases };
         };
         await from('older server', { older: true });
         await from('waiting', { state: 'waiting' });
@@ -468,6 +487,19 @@ const toy = {
         await from('stored seed has a number already used', { last: 2,
             text: toyEnvelope([{ generation: 1, seed: 'a' }]),
             rows: [toyRow(1, 'a', 'retired'), toyRow(2, 'b', 'retired')] });
+        const many = n => Array.from({ length: n }, (_, i) => ({ generation: i + 1, seed: `s${i + 1}` }));
+        const given = n => many(n).map(r => toyRow(r.generation, r.seed, 'retired'));
+        await from('room for one more', { last: 14, text: toyEnvelope(many(14)), rows: given(14) });
+        await from('an envelope that is full', { last: 15, text: toyEnvelope(many(15)), rows: given(15) });
+        await from('full with a stray seed', { last: 14, rows: given(14),
+            text: toyEnvelope([...many(14), { generation: 15, seed: 'q' }]) });
+        await from('the answer about the key is lost', { fault: (n, m, r) => (r.endsWith('/pop') ? 'after' : null) });
+        await from('active already, with a kit', { text: toyEnvelope([{ generation: 1, seed: 'a' }]), last: 1,
+            rows: [toyRow(1, 'a', 'active', { kit: 'a day' })] });
+        await from('one of the two routes', { fault: (n, m, r) => (r.endsWith('/envelope-wait')
+            ? refusal(404, undefined, 'Not Found') : null) });
+        await from('a wait without a time', { fault: n => (n === 5 ? refusal(429, undefined, 'slow') : null) });
+        await from('held back for good', { onRead() { this.heldBack = true; } });
         await from('wrong passphrase', { text: toyEnvelope(null, 'another') });
         // The first envelope of the newer format, stored otherwise than it was sent.
         const spoiled = text => JSON.stringify({ ...JSON.parse(text), spoiled: true });
@@ -495,6 +527,273 @@ const toy = {
             ? refusal(400, 'zk-key-proof-malformed', 'Not understood.') : null) });
         await from('a request it could not read', { fault: (n, m) => (m === 'POST'
             ? refusal(422, undefined, 'body.component_id: field required') : null) });
+        return out;
+    },
+
+    /**
+     * The write is stored and the page is told otherwise, in every way a server, a proxy or a connection can say it;
+     * or it is not stored, and the page is told nothing it can use.
+     */
+    async answers() {
+        const HOW = {
+            'delivered twice': null,
+            'busy': () => refusal(503, undefined, 'busy', { retryAfterMs: 1 }),
+            'busy for long': () => refusal(503, undefined, 'busy', { retryAfterMs: 90000 }),
+            'too many requests': () => refusal(429, undefined, 'slow', { retryAfterMs: 1 }),
+            'a timeout of a proxy': () => refusal(408, undefined, 'Request Timeout'),
+            'a plain 500': () => refusal(500, undefined, 'Internal Server Error'),
+            'a proxy refuses': () => refusal(403, undefined, 'Forbidden'),
+            'no JSON': () => new SyntaxError('Unexpected end of JSON input'),
+            'no answer': () => new TypeError('Failed to fetch'),
+        };
+        const active = { last: 1, rows: [toyRow(1, 'a', 'active')], text: toyEnvelope([{ generation: 1, seed: 'a' }]) };
+        const flows = {
+            change: [active, p => p.changePassphrase('old', async () => 'new')],
+            giveUp: [{ ...active, text: toyEnvelope([]) }, p => p.changePassphrase('old', async () => 'new')],
+            restore: [active, p => p.restore(toyEnvelope(null, 'recovery'), 'recovery')],
+            setUp: [{}, p => p.setUp('old')],
+        };
+        const out = {};
+        for (const [flow, [given, work]] of Object.entries(flows)) {
+            for (const [name, how] of Object.entries(HOW)) {
+                for (const stored of [true, false]) {
+                    const server = toyServer({ ...given, rows: (given.rows || []).map(r => ({ ...r })) });
+                    let times = 0;
+                    const p = page(server, { ask: YES, request: async (route, options = {}) => {
+                        if (options.method !== 'PUT' || times++) return server.request(route, options);
+                        if (stored) await server.request(route, options);
+                        if (name === 'delivered twice') return server.request(route, options);
+                        throw how();
+                    } });
+                    const got = await settle(() => work(p));
+                    out[`${flow}: ${name}${stored ? '' : ', not stored'}`] = { done: !got.failed, ...got,
+                        opensWith: JSON.parse(server.text).pass, ...summary(server, p.lib), log: undefined };
+                }
+            }
+        }
+        return out;
+    },
+
+    /** A write that was given up on arrives after the page has looked at what is stored. */
+    async late() {
+        const out = {};
+        const active = { last: 1, rows: [toyRow(1, 'a', 'active')], text: toyEnvelope([{ generation: 1, seed: 'a' }]) };
+        const from = async (name, given, work) => {
+            const server = toyServer({ ...given, rows: given.rows.map(r => ({ ...r })) });
+            let late = null;
+            let reads = 0;
+            const p = page(server, { ask: YES, request: async (route, options = {}) => {
+                if (options.method === 'PUT' && late === null) {
+                    late = options;
+                    throw refusal(403, 'zk-key-proof-failed');
+                }
+                if (late && route === '/ecc/keys/public') await server.request('/ecc/keys/private', late);
+                if (late) reads += 1;
+                return server.request(route, options);
+            } });
+            const got = await settle(() => work(p));
+            out[name] = { got, reads, opensWith: JSON.parse(server.text).pass, ...summary(server, p.lib) };
+        };
+        await from('change', active, p => p.changePassphrase('old', async () => 'new'));
+        await from('restore', active, p => p.restore(toyEnvelope(null, 'recovery'), 'recovery'));
+        return out;
+    },
+
+    /** Another tab finishes a set-up, or changes the key in use, while this one asks or writes. */
+    async meanwhile() {
+        const out = {};
+        const records = [{ generation: 1, seed: 'a' }];
+        const activate = (server) => { server.rows[0].status = 'active'; };
+        const another = (server) => {
+            if (server.rows.length > 1) return;
+            server.rows[0].status = 'retired';
+            server.rows.push(toyRow(2, 'b', 'active'));
+            server.last = 2;
+        };
+        const from = async (name, status, flow, when, does, { kit = records, stored = records, vaults = [] } = {}) => {
+            const server = toyServer({ last: 1, rows: [toyRow(1, 'a', status)], text: toyEnvelope(stored),
+                loss: { vaults, links_lost: 4 } });
+            const asked = [];
+            const answer = async (question, value) => {
+                asked.push(question);
+                if (when === 'asked' && question === 'newPassphrase') does(server);
+                return value;
+            };
+            server.fault = (n, m) => {
+                if (when === 'written' && m === 'PUT') does(server);
+                return null;
+            };
+            const ask = { newerKit: () => answer('newerKit', true), knowsPassphrase: () => answer('knows', false),
+                goOnWithout: () => answer('goOnWithout', true), loss: () => answer('loss', true),
+                newPassphrase: () => answer('newPassphrase', 'new') };
+            const p = page(server, { ask });
+            const got = await settle(() => (flow === 'change' ? p.changePassphrase('old', ask.newPassphrase)
+                : p.restore(toyEnvelope(kit, 'recovery'), 'recovery')));
+            out[name] = { got, asked, opensWith: JSON.parse(server.text).pass, ...summary(server, p.lib),
+                puts: server.log.filter(l => l.startsWith('PUT')).length };
+        };
+        for (const flow of ['change', 'restore']) {
+            for (const when of ['asked', 'written']) {
+                await from(`${flow}, ${when}`, 'pending-pop', flow, when, activate);
+            }
+        }
+        await from('restore from an early kit, asked', 'pending-pop', 'restore', 'asked', activate, { kit: null });
+        await from('restore from an early kit, written', 'pending-pop', 'restore', 'written', activate, { kit: null });
+        await from('another key in use, restore', 'active', 'restore', 'written', another, { kit: null });
+        await from('another key in use, change', 'active', 'change', 'written', another, { stored: [] });
+        return out;
+    },
+
+    /** Another tab makes the key between this one's read of the envelope and its read of the list. */
+    async between() {
+        const out = {};
+        // `at`: the read of the list, counted, before which the key is made.
+        const from = async (name, work, at = 1) => {
+            const server = toyServer({ text: toyEnvelope([]) });
+            let read = 0;
+            server.fault = (n, m, r) => {
+                if (r === '/ecc/keys/hybrid' && ++read === at) {
+                    server.text = toyEnvelope([{ generation: 1, seed: 'a' }]);
+                    server.rows.push(toyRow(1, 'a', 'active'));
+                    server.last = 1;
+                }
+                return null;
+            };
+            const p = page(server);
+            const got = await settle(() => work(p, server));
+            out[name] = { got: { ...got, pem: undefined, text: undefined }, ...summary(server, p.lib) };
+        };
+        await from('change', p => p.changePassphrase('old', async () => 'new'));
+        await from('kit', p => p.kit('old', async () => 'recovery'));
+        await from('kit, after the question', p => p.kit('old', async () => 'recovery'), 2);
+        await from('unlock', async (p, server) => {
+            await p.unlock(server.text, 'old', PEM);
+            return p.afterUnlock();
+        });
+        await from('unlock, held back', async (p, server) => {
+            await p.unlock(server.text, 'old', PEM);
+            server.heldBack = true;
+            return p.afterUnlock();
+        });
+        return out;
+    },
+
+    /** The stored envelope lacks the key in use, and the person goes on without it. */
+    async without() {
+        const out = {};
+        const vaults = [{ vault_id: 'v1', whole: false, files: 1 }];
+        const from = async (name, given = {}, says = {}) => {
+            const server = toyServer({ last: 2, text: toyEnvelope([{ generation: 1, seed: 'z' }]),
+                rows: [toyRow(1, 'z', 'retired'), toyRow(2, 'a', 'active', { kit: '2026-12-02T00:00:00Z' })],
+                loss: { vaults, links_lost: 0 }, ...given });
+            const before = server.text;
+            const asked = [];
+            const ask = new Proxy({}, { get: (_, question) => async (about) => {
+                asked.push([question, about]);
+                const said = question in says ? says[question] : true;
+                return typeof said === 'function' ? said(server) : said;
+            } });
+            const p = page(server, { ask });
+            const got = await settle(() => p.changePassphrase('old', async () => {
+                asked.push(['new']);
+                return 'new';
+            }));
+            const again = got.gaveUp ? await settle(() => p.setUp('new')) : null;
+            out[name] = { got, asked, again, same: server.text === before, ...summary(server, p.lib) };
+        };
+        await from('goes on');
+        await from('has a file', {}, { goOnWithout: false });
+        await from('another passphrase meanwhile', {}, { goOnWithout: (server) => {
+            server.text = toyEnvelope([{ generation: 2, seed: 'a' }], 'theirs');
+            return true;
+        } });
+        await from('not confirmed', {}, { loss: false });
+        await from('nothing is lost', { loss: { vaults: [], links_lost: 0 } });
+        await from('nobody can say', { fault: (n, m, r) => (r.includes('/loss?') ? 'before' : null) });
+        return out;
+    },
+
+    /** Every refusal that says that the page's picture is old, once, and those of a page that is old itself. */
+    async reasons() {
+        const out = {};
+        for (const reason of ['zk-key-proof-failed', 'envelope-differs', 'pop-challenge-unavailable', 'expired',
+            'key-check-failed', 'active-exists', 'envelope-changed', 'components-not-kept', 'key-retired',
+            'generation-not-next', 'component-not-found', 'loss-list-differs', 'loss-confirmation-required',
+            'key-in-use', 'gives-up-not-in-use', 'zk-key-proof-malformed', 'zk-key-proof-required',
+            'zk-envelope-client-too-old', 'replaces-required', 'not-own-component']) {
+            const server = toyServer();
+            let times = 0;
+            server.fault = (n, m, r) => (r === '/ecc/keys/hybrid' && m === 'POST' && !times++
+                ? refusal(409, reason, 'Refused.') : null);
+            const got = await settle(() => page(server).setUp('old'));
+            out[reason] = got.state || got.said;
+        }
+        return out;
+    },
+
+    /** The page is locked, and no request answers any more, at every request and every library call of every flow. */
+    async seedsAtTheEnd() {
+        const rows = () => [toyRow(1, 'z', 'retired'), toyRow(2, 'a', 'active')];
+        const records = [{ generation: 1, seed: 'z' }, { generation: 2, seed: 'a' }, { generation: 3, seed: 'q' }];
+        const held = { last: 2, text: toyEnvelope(records) };
+        const flows = {
+            unlock: [{ ...held, rows: rows() }, async (p, server) => {
+                await p.unlock(server.text, 'old', PEM);
+                return p.afterUnlock();
+            }],
+            missing: [{ ...held, rows: [toyRow(1, 'z', 'retired'), toyRow(2, 'b', 'active')] }, async (p, server) => {
+                await p.unlock(server.text, 'old', PEM);
+                return p.afterUnlock();
+            }],
+            setUp: [{ ...held, rows: [toyRow(1, 'z', 'retired'), toyRow(2, 'a', 'retired')] },
+                p => p.setUp('old')],
+            finish: [{ last: 2, text: toyEnvelope(records.slice(0, 2)), rows: [toyRow(2, 'a', 'pending-pop')] },
+                p => p.setUp('old')],
+            change: [{ ...held, rows: rows() }, p => p.changePassphrase('old', async () => 'new')],
+            kit: [{ ...held, rows: rows() }, p => p.kit('old', async () => 'recovery')],
+            restore: [{ ...held, rows: rows() },
+                p => p.restore(toyEnvelope(records.slice(0, 1), 'recovery'), 'recovery')],
+            early: [{ ...held, rows: [], last: 0, state: 'waiting', offered: true }, p => p.chooseEarly('old')],
+        };
+        const out = { stops: {}, calls: {}, left: [] };
+        const left = lib => lib.given.filter(g => !g.wiped).length
+            + lib.made.filter(k => !lib.forgotten.has(k)).length;
+        for (const [name, [given, work]] of Object.entries(flows)) {
+            for (let at = 1; ; at++) {
+                const server = toyServer({ ...given, rows: given.rows.map(r => ({ ...r })) });
+                let stopped = false;
+                const p = page(server, { ask: YES, request: (route, options) => {
+                    if (server.log.length + 1 < at) return server.request(route, options);
+                    stopped = true;
+                    return new Promise(() => {});
+                } });
+                work(p, server).then(got => got && got.privateKey && p.forget(got.privateKey), () => {});
+                for (let turn = 0; turn < 60; turn++) await idle();
+                p.forgetAll();
+                if (left(p.lib)) out.left.push(`${name} ${at}`);
+                if (!stopped) break;
+                out.stops[name] = at;
+            }
+            for (let at = 1; ; at++) {
+                const server = toyServer({ ...given, rows: given.rows.map(r => ({ ...r })) });
+                let calls = 0;
+                const p = page(server, { ask: YES, request: (route, options) => (
+                    calls < at ? server.request(route, options) : new Promise(() => {})) });
+                for (const call of ['openPrivateEnvelope', 'writePrivateEnvelope', 'hybridKeyOfEnvelope']) {
+                    const real = p.lib[call].bind(p.lib);
+                    p.lib[call] = async (...args) => {
+                        calls += 1;
+                        if (calls === at) p.forgetAll();
+                        return real(...args);
+                    };
+                }
+                work(p, server).then(got => got && got.privateKey && p.forget(got.privateKey), () => {});
+                for (let turn = 0; turn < 60; turn++) await idle();
+                if (left(p.lib)) out.left.push(`${name}, library call ${at}`);
+                if (calls < at) break;
+                out.calls[name] = at;
+            }
+        }
         return out;
     },
 
@@ -530,7 +829,8 @@ const toy = {
                 return 'new';
             }));
             const now = JSON.parse(server.text);
-            out[name] = { got, asked, ...summary(server, p.lib), opensWith: now.pass, same: server.text === before };
+            out[name] = { got, asked, ...summary(server, p.lib), opensWith: now.pass, same: server.text === before,
+                named: server.named };
         };
         await from('changed', {});
         await from('key in use missing', { text: toyEnvelope([]) });
@@ -552,7 +852,7 @@ const toy = {
             meanwhile: p => p.forgetAll() });
         await from('older server', { older: true });
         await from('held back at the read', { heldBack: true });
-        await from('held back at the read-back', { onRead(n) { if (n === 2) this.heldBack = true; } });
+        await from('held back at the read-back', { onRead(n) { if (n === 3) this.heldBack = true; } });
         await from('changed by another tab first', { onRead(n) {
             if (n === 1) this.later = true;
         }, fault(n, m) {
@@ -563,6 +863,12 @@ const toy = {
             return null;
         } });
         await from('changed by another tab after', { onRead(n) {
+            if (n === 3) this.text = toyEnvelope([{ generation: 2, seed: 'a' }], 'theirs');
+        } });
+        await from('the answer lost, changed by another tab after', { onRead(n) {
+            if (n === 3) this.text = toyEnvelope([{ generation: 2, seed: 'a' }], 'theirs');
+        }, fault: (n, m) => (m === 'PUT' ? 'after' : null) });
+        await from('another passphrase meanwhile', { onRead(n) {
             if (n === 2) this.text = toyEnvelope([{ generation: 2, seed: 'a' }], 'theirs');
         } });
         let spoil = true;
@@ -571,9 +877,16 @@ const toy = {
             spoil = false;
             return JSON.stringify({ ...JSON.parse(text), spoiled: true });
         } });
+        let spoilOnce = true;
+        await from('stored otherwise than sent, a waiting key given up', { last: 3,
+            rows: [toyRow(2, 'a', 'active'), toyRow(3, 'c', 'pending-pop')], stores(text) {
+                if (!spoilOnce) return text;
+                spoilOnce = false;
+                return JSON.stringify({ ...JSON.parse(text), spoiled: true });
+            } });
         await from('stored otherwise twice', {
             stores: text => JSON.stringify({ ...JSON.parse(text), spoiled: true }) });
-        await from('read-back impossible', { fault: (n, m, r) => (n >= 7 && r === '/ecc/keys/private'
+        await from('read-back impossible', { fault: (n, m, r) => (n >= 11 && r === '/ecc/keys/private'
             ? 'before' : null) });
         await from('first proof refused', { fault(n, m) {
             if (m !== 'PUT' || this.once) return null;
@@ -604,7 +917,8 @@ const toy = {
             const got = await settle(() => p.restore(kit, 'recovery'));
             out[name] = { got, asked, ...summary(server, p.lib), opensWith: JSON.parse(server.text).pass,
                 limited: server.limited, same: before === server.text,
-                puts: server.log.filter(l => l.startsWith('PUT')).length };
+                puts: server.log.filter(l => l.startsWith('PUT')).length,
+                fromKit: p.lib.changes.every(c => c.fromKit) };
         };
         const whole = toyEnvelope([{ generation: 1, seed: 'a' }], 'recovery');
         const early = toyEnvelope(null, 'recovery');
@@ -634,6 +948,17 @@ const toy = {
         await numbers('a file is added meanwhile', v => v.files && v.files + 1);
         await numbers('others leave a vault meanwhile', () => 4);
         await numbers('no longer counted', v => v.files || null);
+        await from('a part becomes all', early, { loss: LOSS }, { newPassphrase: (server) => {
+            server.loss = { ...LOSS, vaults: LOSS.vaults.map(v => ({ ...v, whole: true })) };
+            return 'new';
+        } });
+        let bent = true;
+        await from('given up, and stored otherwise', early, { loss: LOSS,
+            text: toyEnvelope([{ generation: 1, seed: 'a' }], 'forgotten'), stores(text) {
+                if (!bent) return text;
+                bent = false;
+                return JSON.stringify({ ...JSON.parse(text), spoiled: true });
+            } });
         const uncounted = { ...LOSS, vaults: [{ ...LOSS.vaults[0], files: null }, { vault_id: 'v1', whole: false }] };
         await from('not counted', early, { loss: uncounted });
         const noAnswer = (name, how) => from(name, early, { loss: LOSS, fault: (n, m, r) => (r.includes('/loss?')
@@ -670,10 +995,16 @@ const toy = {
             const server = toyServer({ last: 1, text: toyEnvelope([{ generation: 1, seed: 'a' }]),
                 rows: [toyRow(1, 'a', 'active')], ...given });
             const p = page(server);
-            const got = await settle(() => p.kit('old', async () => 'recovery'));
+            let asked = 0;
+            const got = await settle(() => p.kit('old', async () => {
+                asked += 1;
+                if (name === 'another passphrase meanwhile') server.text = toyEnvelope([], 'theirs');
+                return 'recovery';
+            }));
             const before = server.statements.length;
             const said = got.saved ? await settle(async () => { await got.saved(); return 'said'; }) : null;
-            out[name] = { failed: got.failed, offered: !!got.saved, lacks: got.lacksKeyInUse,
+            out[name] = { failed: got.failed, asked, cost: got.text && JSON.parse(got.text).iterations,
+                offered: !!got.saved, lacks: got.lacksKeyInUse,
                 before, said, statements: server.statements.length,
                 opensWith: got.text && JSON.parse(got.text).pass, acknowledged: server.rows.map(r => !!r.kit),
                 named: server.statements.map(s => s.component_ids[0] === server.rows[0].id),
@@ -682,6 +1013,13 @@ const toy = {
         await from('kept', {});
         await from('key in use missing', { text: toyEnvelope([]) });
         await from('no key yet', { rows: [], last: 0, text: toyEnvelope([]) });
+        await from('a higher cost', { cost: 800000 });
+        await from('another passphrase meanwhile', {});
+        const noted = how => ({ fault: (n, m, r) => (r.endsWith('/statements') ? how : null) });
+        await from('the note arrives, its answer does not', noted('after'));
+        await from('the note does not arrive', noted('before'));
+        await from('the note does not arrive, an earlier one did', { ...noted('before'),
+            rows: [toyRow(1, 'a', 'active', { kit: '2026-12-02T00:00:00Z' })] });
         await from('older server', { older: true });
         return out;
     },
@@ -700,7 +1038,10 @@ const toy = {
         await from('offered', {});
         await from('not offered', { offered: false });
         await from('off', { state: 'off' });
+        await from('offered after the wait', { state: 'ready' });
         await from('older server', { older: true });
+        await from('answer busy, chosen', { fault: (n, m, r) => (r.endsWith('/statements') ? 'after' : null),
+            lost: refusal(503, undefined, 'busy', { retryAfterMs: 1 }) });
         await from('answer lost', { fault: (n, m, r) => (r.endsWith('/statements') ? 'after' : null) });
         await from('request lost', { fault: (n, m, r) => (r.endsWith('/statements') ? 'before' : null) });
         return out;
@@ -716,7 +1057,8 @@ const toy = {
             const got = await settle(() => p.afterUnlock());
             const held = p.lib.made.filter(k => !p.lib.forgotten.has(k)).length;
             p.forgetAll();
-            out[name] = { pem, state: got.state, failed: got.failed, kitSavedAt: got.kitSavedAt, held,
+            out[name] = { pem, state: got.state, ready: got.ready, failed: got.failed, kitSavedAt: got.kitSavedAt,
+                madeAt: got.madeAt, held,
                 heldAfterwards: p.lib.made.filter(k => !p.lib.forgotten.has(k)).length };
         };
         await from('held', {});
@@ -725,6 +1067,8 @@ const toy = {
         await from('the key under another number', { text: toyEnvelope([{ generation: 2, seed: 'a' }]) });
         await from('waiting', { rows: [toyRow(1, 'a', 'pending-pop')] });
         await from('none', { rows: [] });
+        await from('none, and the wait goes on', { rows: [], text: toyEnvelope(), state: 'waiting' });
+        await from('none, and none is made', { rows: [], text: toyEnvelope(), state: 'off' });
         await from('older server', { older: true });
         // A flow that ends does not take the key an unlock gave from the page.
         const server = toyServer({ last: 1, text: toyEnvelope([{ generation: 1, seed: 'a' }]),

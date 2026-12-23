@@ -12,7 +12,8 @@
  *  - the envelope with a new seed is stored, and read back, before the server hears of the key;
  *  - a write names the envelope it replaces and the keys the new one holds, so two tabs cannot undo each other;
  *  - a key is given up only by name, and one that is in use only after the person has confirmed what is lost;
- *  - nothing that may have been carried out is sent again before the page has read what is stored;
+ *  - what is written stands on a look taken after the person's last answer, which may have taken them minutes;
+ *  - whatever a write is answered, what is stored says whether it was carried out;
  *  - it decides on a refusal's `reason`, never on its sentence, and tries at most three times.
  * See docs/design/vault-private-key-envelope-v2.md (sections 8 to 10) and docs/design/vault-zk-key-proof-v1.md
  * (section 14).
@@ -33,7 +34,8 @@ const ZkHybridKeys = (() => {
     // Refusals that say the page's picture is out of date: read it again and go on from there.
     const LOOK_AGAIN = new Set(['zk-key-proof-failed', 'envelope-differs', 'pop-challenge-unavailable', 'expired',
         'key-check-failed', 'active-exists', 'envelope-changed', 'components-not-kept', 'key-retired',
-        'generation-not-next', 'component-not-found', 'loss-list-differs', 'loss-confirmation-required']);
+        'generation-not-next', 'component-not-found', 'loss-list-differs', 'loss-confirmation-required',
+        'key-in-use', 'gives-up-not-in-use']);
     // Refusals an older copy of the page gets.
     const RELOAD = new Set(['zk-key-proof-malformed', 'zk-key-proof-required', 'zk-envelope-client-too-old',
         'replaces-required', 'not-own-component']);
@@ -44,20 +46,21 @@ const ZkHybridKeys = (() => {
         reload: 'Reload the page and try again.',
         library: 'This page could not load a part it needs for encryption. Check your connection, reload the page and '
             + 'try again. Nothing was changed.',
-        missing: 'Your stored encryption key no longer holds your post-quantum key. Restore it from your newest '
-            + 'recovery key file first. Nothing was changed.',
         cost: 'The server asked for a setting this page does not follow, so your encryption key was not saved. Ask '
             + 'your administrator to check DockVault\'s encryption settings.',
         elsewhere: 'Your encryption key was changed in another tab or on another device at the same time. Unlock it '
-            + 'again before you change anything.',
+            + 'again before you change anything. If the passphrase was changed there, it is the one to use.',
         unconfirmed: 'DockVault could not check that the change to your encryption key was saved. Reload the page and '
             + 'unlock your key. If you were changing your passphrase and the new one is refused, use the one from '
-            + 'before.',
-        lossUnknown: 'DockVault could not find out what you would lose with this recovery key, so nothing was changed. '
-            + 'Try again later.',
+            + 'before. Keep your recovery key files.',
+        lossUnknown: 'DockVault could not find out what you would lose without your post-quantum key, so nothing was '
+            + 'changed. Try again later.',
         locked: 'Your encryption key was locked before this was finished. Unlock it and try again.',
         putBack: 'Your encryption key was not stored as it was sent, so DockVault put the one from before back. '
             + 'Nothing has changed.',
+        putBackWithout: 'Your encryption key was not stored as it was sent, so DockVault put the one from before back. '
+            + 'Your passphrase is the one from before. The post-quantum key you gave up stays given up; a new one is '
+            + 'made when you unlock your key.',
         notStored: 'Your encryption key was not stored as it was sent. Try the restore again, and keep your recovery '
             + 'key file.',
     };
@@ -77,7 +80,10 @@ const ZkHybridKeys = (() => {
         return !!e && (e.status === 429 || e.status === 503);
     }
     /** No answer of the server's own (a lost connection, a proxy's error page): it may have carried the request out. */
-    const unknown = e => e instanceof TypeError || !!(e && e.status >= 500 && e.status !== 503);
+    const unknown = e => !!e && !e.problem && !e.isCryptoError
+        && (e.status === undefined || e.status === 408 || (e.status >= 500 && e.status !== 503));
+    /** Thrown by a flow whose question was answered: it starts again from what is stored now. */
+    const ANSWERED = new Error('answered');
 
     /** The envelope change's own proof refused, which has no reason: a fresh challenge may mend it. */
     const challengeSpent = e => !!e && e.status === 400 && e.reason === undefined
@@ -120,14 +126,18 @@ const ZkHybridKeys = (() => {
      *             a request that got no answer is a TypeError. It never settles once the person has signed out.
      *   pause     (ms) => a promise, on the same terms
      *   release   () => asks for the emailed code that releases a held envelope
-     *   ask       the questions of a restore, each a promise: newerKit(date), knowsPassphrase(), loss(answer),
-     *             newPassphrase()
+     *   ask       the questions about a key that would be given up, each a promise. `about` is { kitSavedAt, madeAt }:
+     *             of a restore, newerKit(about), knowsPassphrase(about) and newPassphrase(the recovery passphrase);
+     *             of a new passphrase, goOnWithout(about); of both, loss({ ...about, vaults, links_lost, identityPem,
+     *             fromFile })
      */
     function create({ lib, request, pause, release, ask }) {
         // The private keys these flows hold. A sign-out leaves a flow where it stood, so what it held is overwritten
         // from outside: forgetAll().
         const alive = new Set();
-        // The seeds an unlock found, until afterUnlock() has looked at them.
+        // The seeds of every envelope opened here, until they are overwritten.
+        const seeds = new Set();
+        // What an unlock found, until afterUnlock() has looked at it: { hybridKeys, text }.
         let found = null;
         let ended = false;
 
@@ -149,15 +159,22 @@ const ZkHybridKeys = (() => {
         /** At a sign-out or a lock. The flows still running end without their keys; new ones start with create(). */
         function forgetAll() {
             ended = true;
+            found = null;
             forget([...alive]);
-            lib.forgetEnvelopeKeys(taken());
+            wipe([...seeds]);
         }
 
-        /** The seeds the last unlock found, which nobody else gets then. */
-        function taken() {
-            const seeds = found || [];
-            found = null;
-            return seeds;
+        /** An envelope opened. Its seeds are this module's to overwrite: wipe(). */
+        async function openEnvelope(text, passphrase, pem) {
+            const opened = await lib.openPrivateEnvelope(text, passphrase, pem);
+            for (const one of opened.hybridKeys) seeds.add(one);
+            if (ended) wipe(opened.hybridKeys);
+            return opened;
+        }
+
+        function wipe(hybridKeys) {
+            for (const one of hybridKeys) seeds.delete(one);
+            lib.forgetEnvelopeKeys(hybridKeys);
         }
 
         // --- Requests -----------------------------------------------------------------------------------------------
@@ -202,29 +219,45 @@ const ZkHybridKeys = (() => {
             }
         }
 
-        /** A write with a proof over a challenge: asked for anew after a wait, and once where the proof was refused. */
+        /**
+         * A write with a proof over a challenge: asked for anew after a wait, and once where the proof was refused.
+         * `mayStand` on its error says that the write was sent at least once.
+         */
         async function proved(askFor, write) {
-            for (let attempt = 0, refused = false; ; attempt++) {
-                const { path, options } = await write(await askFor());
-                try {
-                    return await request(path, options);
-                } catch (e) {
-                    if (await afterTheWait(e, attempt)) continue;
-                    if (refused || !challengeSpent(e)) throw e;
-                    refused = true;
+            let mayStand = false;
+            try {
+                for (let attempt = 0, refused = false; ; attempt++) {
+                    const { path, options } = await write(await askFor());
+                    mayStand = true;
+                    try {
+                        return await request(path, options);
+                    } catch (e) {
+                        if (await afterTheWait(e, attempt)) continue;
+                        if (refused || !challengeSpent(e)) throw e;
+                        refused = true;
+                    }
                 }
+            } catch (e) {
+                throw mayStand ? Object.assign(e, { mayStand }) : e;
             }
         }
 
-        /** Run a flow, and once more from a fresh look when an answer says that what it stood on has changed. */
+        /**
+         * Run a flow, and again from a fresh look when an answer says that what it stood on has changed, or when the
+         * person has answered a question. Only the first counts as a try.
+         */
         async function rounds(flow) {
-            for (let round = 0; ; round++) {
+            for (let round = 0; ;) {
                 const mine = new Set();
                 try {
                     return await flow(mine);
                 } catch (e) {
                     if (ended && !(e && e.problem)) throw problem('locked', { cause: e });
-                    if (round < TRIES - 1 && e && (LOOK_AGAIN.has(e.reason) || e.again)) continue;
+                    if (e === ANSWERED) continue;
+                    if (round < TRIES - 1 && e && (LOOK_AGAIN.has(e.reason) || e.again)) {
+                        round += 1;
+                        continue;
+                    }
                     throw said(e);
                 } finally {
                     forget(mine);
@@ -272,6 +305,14 @@ const ZkHybridKeys = (() => {
             };
         }
 
+        /**
+         * What was found missing is missing only if the envelope it was looked for in is still the one stored: another
+         * tab may have stored the key between the two reads of a look.
+         */
+        async function stillStored(account) {
+            if ((await stored(true)).sha256 !== account.envelope.sha256) throw problem('elsewhere', { again: true });
+        }
+
         const formatOf = text => (text === null ? null : lib.parsePrivateEnvelope(text).format);
 
         /** Whether a text is an envelope of the format this module writes. A damaged one is not. */
@@ -285,17 +326,18 @@ const ZkHybridKeys = (() => {
 
         /**
          * An envelope opened, with its hybrid keys told apart: `held` by component id, each checked against the public
-         * key the server lists; `missing`, the components it has no key for; `rest`, the keys no component has.
+         * key the server lists; `missing`, the components it has no key for; `rest`, the numbers of the keys no
+         * component has. `count` is how many it held. The seeds are overwritten.
          */
         async function open(account, envelope, passphrase, mine) {
-            const opened = await lib.openPrivateEnvelope(envelope, passphrase, account.pem);
+            const opened = await openEnvelope(envelope, passphrase, account.pem);
             const held = new Map();
             const rest = [];
             try {
                 for (const one of opened.hybridKeys) {
                     const component = account.components.find(c => c.generation === one.generation);
                     if (!component) {
-                        rest.push(one);
+                        rest.push(one.generation);
                         continue;
                     }
                     try {
@@ -305,13 +347,16 @@ const ZkHybridKeys = (() => {
                         if (!e || e.code !== 'KEY_MISMATCH') throw e;   // the number is right and the key is not
                     }
                 }
-            } catch (e) {
-                lib.forgetEnvelopeKeys(opened.hybridKeys);
-                throw e;
+            } finally {
+                wipe(opened.hybridKeys);
             }
             const missing = account.components.filter(c => !held.has(c.component_id));
-            return { format: opened.format, pem: opened.pem, held, missing, rest };
+            return { pem: opened.pem, held, missing, rest, count: opened.hybridKeys.length };
         }
+
+        /** The stored envelope, by a passphrase that opened it a moment ago: where it does not now, it was changed. */
+        const openAgain = (account, passphrase, mine) => open(account, account.envelope.text, passphrase, mine)
+            .catch((e) => { throw e && e.code === 'AUTH_FAILED' ? problem('elsewhere', { cause: e }) : e; });
 
         const ids = components => components.map(c => c.component_id);
 
@@ -319,15 +364,27 @@ const ZkHybridKeys = (() => {
          * The numbers of the seeds that never belonged to a key the server listed. Whoever knew an earlier passphrase
          * may have put them there, so no key is made from one, and a new envelope leaves them out.
          */
-        const strays = (account, opened) => opened.rest.map(one => one.generation).filter(n => n >= account.next);
+        const strays = (account, opened) => opened.rest.filter(n => n >= account.next);
+
+        /**
+         * The numbers to leave out so that one more key fits: an envelope holds a limited number of records, and the
+         * oldest seeds of keys given up go first. What was sealed to such a key was deleted when it was given up.
+         */
+        function toMakeRoom(account, opened) {
+            const stray = strays(account, opened);
+            const over = 1 + opened.count - stray.length + 1 - lib.PRIV_ENVELOPE_V2_MAX_RECORDS;
+            const givenUp = opened.rest.filter(n => n < account.next).sort((a, b) => a - b);
+            return [...stray, ...givenUp.slice(0, Math.max(0, over))];
+        }
 
         // --- Writes -------------------------------------------------------------------------------------------------
 
         /** The proof-bound replacement of the envelope whose name is `replaces`. */
-        async function put(account, identity, text, { replaces, keeps, retires, lostVaults }) {
+        async function put(account, identity, text, { replaces, keeps, retires, lostVaults, givesUp }) {
             if (retires.length) {
-                const body = JSON.stringify({
-                    encrypted_private_key: text, replaces, keeps, retires, lost_vaults: lostVaults });
+                // The server refuses to remove a key in use that `gives_up` does not name.
+                const body = JSON.stringify({ encrypted_private_key: text, replaces, keeps, retires,
+                    lost_vaults: lostVaults, gives_up: givesUp });
                 return proved(() => post('/ecc/account/challenge', { op: 'envelope_retire' }), async challenge => ({
                     path: '/ecc/keys/private',
                     options: { method: 'PUT', body, headers: { 'X-ZK-Key-Proof': await lib.computeAccountProof({
@@ -348,21 +405,25 @@ const ZkHybridKeys = (() => {
         }
 
         /**
-         * Store a written envelope (it was opened again before it came here), and read back what is stored. The one
-         * before is given up only then. Where the server says it stored other bytes than were sent, the one before is
-         * put back, or this one is sent again where the one before is of an older format: no server lets that format
-         * replace this one. Where it stored them and shows others, somebody changed the key since, and theirs stays.
+         * Store a written envelope (it was opened again before it came here), and read back what is stored: that, and
+         * not the answer to the write, says whether it was carried out. The one before is given up only then. Where the
+         * server says it stored other bytes than were sent, the one before is put back, or this one is sent again where
+         * the one before is of an older format: no server lets that format replace this one. Where it stored them and
+         * shows others, somebody changed the key since, and theirs stays.
+         *
+         * `givesUp` is the id of the key in use that the person agreed to lose, or null.
          */
-        async function replace(account, identityPem, written, { keeps, retires = [], lostVaults = [] }) {
+        async function replace(account, identityPem, written,
+            { keeps, retires = [], lostVaults = [], givesUp = null }) {
             const identity = await lib.importPrivateKeyPEM(identityPem, false);
             let answer = null;
-            let lost = null;
+            let failed = null;
             try {
                 answer = await put(account, identity, written.text, {
-                    replaces: account.envelope.sha256, keeps, retires, lostVaults }) || {};
+                    replaces: account.envelope.sha256, keeps, retires, lostVaults, givesUp }) || {};
             } catch (e) {
-                if (!unknown(e)) throw e;
-                lost = e;
+                if (!e || !e.mayStand) throw e;
+                failed = e;
             }
             let now;
             try {
@@ -371,23 +432,25 @@ const ZkHybridKeys = (() => {
                 throw problem('unconfirmed', { cause: e });
             }
             if (now.sha256 === written.sha256 && (now.text === null || now.text === written.text)) return;
-            if (lost !== null) {
-                if (now.sha256 === account.envelope.sha256) throw lost;   // it never arrived: nothing changed
-                throw problem('elsewhere');
+            if (failed !== null) {
+                if (!unknown(failed)) throw failed;
+                // It is not stored, and may still arrive.
+                throw problem(now.sha256 === account.envelope.sha256 ? 'unconfirmed' : 'elsewhere', { cause: failed });
             }
             if (answer.envelope_sha256 === written.sha256) throw problem('elsewhere');
             if (account.envelope.text === null) throw problem('notStored');
             const again = !newest(account.envelope.text);
             try {
                 await put(account, identity, again ? written.text : account.envelope.text, {
-                    replaces: now.sha256, retires: [], lostVaults: [],
+                    replaces: now.sha256, retires: [],
                     keeps: again ? keeps : ids(account.components).filter(id => !retires.includes(id)) });
                 now = await stored(true);
             } catch (e) {
                 throw problem('unconfirmed', { cause: e });
             }
             if (again && now.sha256 === written.sha256) return;
-            throw problem(now.sha256 === account.envelope.sha256 ? 'putBack' : 'unconfirmed');
+            if (now.sha256 !== account.envelope.sha256) throw problem('unconfirmed');
+            throw problem(givesUp ? 'putBackWithout' : 'putBack');
         }
 
         /** An account statement, signed with the account key. */
@@ -408,19 +471,18 @@ const ZkHybridKeys = (() => {
         async function mayChooseEarly() {
             const own = await newer('/ecc/keys/hybrid');
             const wait = own && await newer('/ecc/keys/envelope-wait');
-            return !!wait && wait.state === 'waiting' && wait.web_only_offered === true;
+            return !!wait && wait.web_only_offered === true;
         }
 
         /** The person's own choice to have the key now: they use DockVault in the browser alone. */
         async function chooseEarly(passphrase) {
             return rounds(async (mine) => {
                 const account = await look();
-                const opened = await open(account, account.envelope.text, passphrase, mine);
-                lib.forgetEnvelopeKeys(opened.rest);
+                const opened = await openAgain(account, passphrase, mine);
                 try {
                     await state(account, opened.pem, { statement: 'web-only' });
                 } catch (e) {
-                    if (!unknown(e)) throw e;
+                    if (!e || !e.mayStand) throw e;
                     const wait = await newer('/ecc/keys/envelope-wait');
                     if (!wait || !wait.web_only_chosen_at) throw e;
                 }
@@ -454,51 +516,51 @@ const ZkHybridKeys = (() => {
          * Make the person's post-quantum key, or finish what an earlier try left. Every step reads what is stored
          * first, so a set-up that broke off anywhere is finished by the next one, and two tabs end with one key: the
          * server takes a key only by the name of the envelope it stores, so the one whose text was replaced is
-         * refused and looks again.
+         * refused and looks again. `passphrase` is one that has just opened the envelope.
          *
-         * @returns {Promise<{state: string, wait?: object, made?: boolean}>} `state` is 'none' on an older server,
-         *   'waiting' or 'off' where the server makes none now, and 'active' once there is one; `made` tells that
-         *   this call finished it, so a recovery kit is owed
+         * @returns {Promise<{state: string, made?: boolean, kitSavedAt?: string|null}>} `state` is 'none' on an older
+         *   server, 'waiting' or 'off' where the server makes none now, and 'active' once there is one; `made` tells
+         *   that this call finished it. Without `kitSavedAt` a recovery kit is owed
          */
         async function setUp(passphrase) {
+            const shown = new Set();   // the keys this call has begun to show: an answer may be lost
             return rounds(async (mine) => {
                 const account = await look();
                 if (!account.known) return { state: 'none' };
-                if (account.active) return { state: 'active', made: false };
+                if (account.active) {
+                    return { state: 'active', made: shown.has(account.active.component_id),
+                        kitSavedAt: account.active.kit_acknowledged_at || null };
+                }
                 if (!['ready', 'converted'].includes(account.wait.state)) {
-                    return { state: account.wait.state, wait: account.wait };
+                    return { state: account.wait.state };
                 }
-                const opened = await open(account, account.envelope.text, passphrase, mine);
+                const opened = await openAgain(account, passphrase, mine);
                 const unanswered = e => Object.assign(e, unknown(e) ? { again: true } : {});
-                try {
-                    let { sha256 } = account.envelope;
-                    let component = account.components.find(c => opened.held.has(c.component_id));
-                    let key;
-                    if (component) {
-                        key = { generation: component.generation, publicKey: bytesOf(component.public_key),
-                            privateKey: opened.held.get(component.component_id) };
-                    } else {
-                        const written = await lib.writePrivateEnvelope(
-                            account.envelope.text, passphrase, account.pem, {
-                                newHybridKey: account.next, withoutHybridKeys: strays(account, opened),
-                                iterations: iterations(account.wait) });
-                        key = written.newKey;
-                        hold(key.privateKey, mine);
-                        ({ sha256 } = written);
-                        // A key still waiting whose seed is nowhere opens nothing: it goes, by name.
-                        // Another tab may set up at the same moment and write over this one: then its key is looked at.
-                        await replace(account, opened.pem, written, { keeps: [], retires: ids(opened.missing) })
-                            .catch(e => { throw e.problem === 'elsewhere' ? Object.assign(e, { again: true }) : e; });
-                        component = await register(key, sha256).catch(e => { throw unanswered(e); });
-                    }
-                    if (component.status !== 'active') {
-                        await possess(account, opened.pem, component.component_id, key, sha256)
-                            .catch(e => { throw unanswered(e); });
-                    }
-                    return { state: 'active', made: true };
-                } finally {
-                    lib.forgetEnvelopeKeys(opened.rest);
+                let { sha256 } = account.envelope;
+                let component = account.components.find(c => opened.held.has(c.component_id));
+                let key;
+                if (component) {
+                    key = { generation: component.generation, publicKey: bytesOf(component.public_key),
+                        privateKey: opened.held.get(component.component_id) };
+                } else {
+                    const written = await lib.writePrivateEnvelope(account.envelope.text, passphrase, account.pem, {
+                        newHybridKey: account.next, withoutHybridKeys: toMakeRoom(account, opened),
+                        iterations: iterations(account.wait) });
+                    key = written.newKey;
+                    hold(key.privateKey, mine);
+                    ({ sha256 } = written);
+                    // A key still waiting whose seed is nowhere opens nothing: it goes, by name.
+                    // Another tab may set up at the same moment and write over this one: then its key is looked at.
+                    await replace(account, opened.pem, written, { keeps: [], retires: ids(opened.missing) })
+                        .catch(e => { throw e.problem === 'elsewhere' ? Object.assign(e, { again: true }) : e; });
+                    component = await register(key, sha256).catch(e => { throw unanswered(e); });
                 }
+                shown.add(component.component_id);
+                if (component.status !== 'active') {
+                    await possess(account, opened.pem, component.component_id, key, sha256)
+                        .catch(e => { throw unanswered(e); });
+                }
+                return { state: 'active', made: true, kitSavedAt: null };
             });
         }
 
@@ -540,24 +602,72 @@ const ZkHybridKeys = (() => {
         }
 
         /**
+         * The person's consent to giving up the key in use, asked once for a key and again where it would lose more:
+         * (key, the account key) => { lostVaults, answered }. `first` asks what comes before the vaults it loses.
+         */
+        function consentTo(first, fromFile) {
+            let asked = null;
+            let confirmed = null;
+            return async (inUse, identityPem) => {
+                const about = { kitSavedAt: inUse.kit_acknowledged_at || null, madeAt: inUse.created_at || null };
+                let answered = false;
+                if (asked !== inUse.component_id) {
+                    if (!await first(about)) throw cancelled();
+                    asked = inUse.component_id;
+                    answered = true;
+                }
+                const loss = await lossOfGivingUp();
+                const lostVaults = loss.vaults.map(v => v.vault_id).sort();
+                // Files come and go while the person reads. That some are now lost for everybody, or that nobody can
+                // tell any more, is asked again.
+                const what = JSON.stringify([asked, loss.vaults.map(v => [
+                    v.vault_id, v.whole, v.files === null ? null : v.files > 0]).sort(), loss.links_lost]);
+                if ((lostVaults.length || loss.links_lost) && what !== confirmed) {
+                    if (!await ask.loss({ ...about, ...loss, identityPem, fromFile })) throw cancelled();
+                    confirmed = what;
+                    answered = true;
+                }
+                return { lostVaults, answered };
+            };
+        }
+
+        /**
          * Seal the keys under a new passphrase, which `askNext` asks for, once, when the current one has opened them.
-         * `unlocksDropped`: other ways of unlocking must be set up again.
+         * Where the stored envelope lacks the key in use, the person may give that key up here: with no file that holds
+         * it there is no other way on. `unlocksDropped`: other ways of unlocking must be set up again.
          */
         async function changePassphrase(current, askNext) {
+            const consent = consentTo(about => ask.goOnWithout(about), false);
+            const sent = new Map();   // what each envelope sent comes to: one may arrive after the page has looked
+            let opens = false;
             let next = null;
             return rounds(async (mine) => {
                 const account = await look();
                 if (!account.known) throw tooNew();
-                const opened = await open(account, account.envelope.text, current, mine);
-                lib.forgetEnvelopeKeys(opened.rest);
-                // Without the key in use there is nothing right to write.
-                if (opened.missing.some(c => c.status === 'active')) throw problem('missing');
+                if (sent.has(account.envelope.sha256)) return sent.get(account.envelope.sha256);
+                const opened = await (opens ? openAgain(account, current, mine)
+                    : open(account, account.envelope.text, current, mine));
+                opens = true;
+                const inUse = opened.missing.find(c => c.status === 'active');
+                let given = { lostVaults: [], answered: false };
+                if (inUse) {
+                    await stillStored(account);
+                    given = await consent(inUse, opened.pem);
+                }
+                if (next === null) {
+                    next = await askNext();
+                    given.answered = true;
+                }
+                if (given.answered) throw ANSWERED;
                 const { leaves, ...goesOn } = whatGoesOn(account, opened);
-                if (next === null) next = await askNext();
                 const written = await lib.writePrivateEnvelope(account.envelope.text, current, account.pem, {
                     newPassword: next, withoutHybridKeys: leaves, iterations: iterations(account.wait) });
-                await replace(account, opened.pem, written, goesOn);
-                return { pem: opened.pem, unlocksDropped: written.droppedUnlocks };
+                const result = { pem: opened.pem, passphrase: next, unlocksDropped: written.droppedUnlocks,
+                    gaveUp: !!inUse };
+                sent.set(written.sha256, result);
+                await replace(account, opened.pem, written, {
+                    ...goesOn, lostVaults: given.lostVaults, givesUp: inUse ? inUse.component_id : null });
+                return result;
             });
         }
 
@@ -567,29 +677,48 @@ const ZkHybridKeys = (() => {
 
         /** A recovery kit's text under the passphrase `askRecovery` asks for, with the components it can bring back. */
         async function kit(current, askRecovery) {
+            let opens = false;
             let recovery = null;
             return rounds(async (mine) => {
                 const account = await look();
-                const opened = await open(account, account.envelope.text, current, mine);
-                lib.forgetEnvelopeKeys(opened.rest);
-                if (recovery === null) recovery = await askRecovery();
+                const { active } = account;
+                const opened = await (opens ? openAgain(account, current, mine)
+                    : open(account, account.envelope.text, current, mine));
+                opens = true;
+                const holds = !!active && opened.held.has(active.component_id);
+                if (active && !holds) await stillStored(account);
+                if (recovery === null) {
+                    recovery = await askRecovery();
+                    throw ANSWERED;
+                }
                 const written = await lib.writeRecoveryKit(account.envelope.text, current, account.pem, recovery,
                     { userId: account.userId, fingerprint: account.fingerprint || '' }, iterations(account.wait));
-                const active = account.active && opened.held.has(account.active.component_id);
                 return {
-                    text: written.text, fingerprint: account.fingerprint, lacksKeyInUse: !!account.active && !active,
-                    saved: active ? () => rounds(() => state(account, opened.pem, {
-                        statement: 'kit-acknowledged', component_ids: [account.active.component_id] })) : null,
+                    text: written.text, fingerprint: account.fingerprint, lacksKeyInUse: !!active && !holds,
+                    saved: holds ? () => rounds(() => noteTheKit(account, opened.pem)) : null,
                 };
             });
         }
 
+        /** Note on the server that the person saved a kit with the key in use. */
+        async function noteTheKit(account, identityPem) {
+            const { component_id: id, kit_acknowledged_at: before } = account.active;
+            try {
+                await state(account, identityPem, { statement: 'kit-acknowledged', component_ids: [id] });
+            } catch (e) {
+                if (!e || !e.mayStand) throw e;
+                const own = await newer('/ecc/keys/hybrid').catch(() => null);
+                const now = own && own.components.find(c => c.component_id === id);
+                if (!now || !now.kit_acknowledged_at || now.kit_acknowledged_at === before) throw e;
+            }
+        }
+
         /**
-         * What a restore without the key in use loses: vaults: [{ vault_id, whole, files }] and links_lost. `files`
+         * What giving up the key in use loses: vaults: [{ vault_id, whole, files }] and links_lost. `files`
          * counts what nobody at all could open then, and is null where the server did not count. Without an answer
-         * there is no restore: nobody is asked to give up something this page cannot name.
+         * the key is not given up: nobody is asked to give up something this page cannot name.
          */
-        async function lossOfRestore() {
+        async function lossOfGivingUp() {
             const inTime = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
                 ? AbortSignal.timeout(LONGEST_COUNT_MS) : undefined;
             let loss;
@@ -611,42 +740,31 @@ const ZkHybridKeys = (() => {
          * has said that they have neither the newer kit nor their passphrase, and has confirmed the vaults it loses.
          */
         async function restore(envelope, recovery) {
+            const consent = consentTo(async about => (!about.kitSavedAt || await ask.newerKit(about))
+                && !await ask.knowsPassphrase(about), true);
+            const sent = new Map();
             let next = null;
-            let asked = false;
-            let confirmed = null;
             return rounds(async (mine) => {
                 const account = await look({ heldIsEnough: true });
                 if (!account.known) throw tooNew();
+                if (sent.has(account.envelope.sha256)) return sent.get(account.envelope.sha256);
                 const opened = await open(account, envelope, recovery, mine);
-                lib.forgetEnvelopeKeys(opened.rest);
                 const inUse = opened.missing.find(c => c.status === 'active');
-                let lostVaults = [];
-                if (inUse) {
-                    if (!asked) {
-                        if (inUse.kit_acknowledged_at && !await ask.newerKit(inUse.kit_acknowledged_at)) {
-                            throw cancelled();
-                        }
-                        if (await ask.knowsPassphrase()) throw cancelled();
-                        asked = true;
-                    }
-                    const loss = await lossOfRestore();
-                    lostVaults = loss.vaults.map(v => v.vault_id).sort();
-                    // Files come and go while the person reads. That some are now lost for everybody, or that nobody
-                    // can tell any more, is asked again.
-                    const what = JSON.stringify([loss.vaults.map(v => [
-                        v.vault_id, v.whole, v.files === null ? null : v.files > 0]).sort(), loss.links_lost]);
-                    if ((lostVaults.length || loss.links_lost) && what !== confirmed) {
-                        if (!await ask.loss({ ...loss, kitSavedAt: inUse.kit_acknowledged_at })) throw cancelled();
-                        confirmed = what;
-                    }
+                const given = inUse ? await consent(inUse, opened.pem) : { lostVaults: [], answered: false };
+                if (next === null) {
+                    next = await ask.newPassphrase(recovery);
+                    given.answered = true;
                 }
-                if (next === null) next = await ask.newPassphrase();
+                if (given.answered) throw ANSWERED;
                 const { leaves, ...goesOn } = whatGoesOn(account, opened);
                 const written = await lib.writePrivateEnvelope(envelope, recovery, account.pem, {
                     newPassword: next, fromKit: true, withoutHybridKeys: leaves,
                     iterations: iterations(account.wait) });
-                await replace(account, opened.pem, written, { ...goesOn, lostVaults });
-                return { pem: opened.pem, passphrase: next, gaveUp: !!inUse };
+                const result = { pem: opened.pem, passphrase: next, gaveUp: !!inUse };
+                sent.set(written.sha256, result);
+                await replace(account, opened.pem, written, {
+                    ...goesOn, lostVaults: given.lostVaults, givesUp: inUse ? inUse.component_id : null });
+                return result;
             });
         }
 
@@ -654,28 +772,37 @@ const ZkHybridKeys = (() => {
 
         /** Open the envelope of any version and give the account key. The seeds beside it stay here. */
         async function unlock(envelope, passphrase, pem) {
-            const opened = await lib.openPrivateEnvelope(envelope, passphrase, pem);
-            lib.forgetEnvelopeKeys(taken());
-            if (ended) lib.forgetEnvelopeKeys(opened.hybridKeys);
-            else found = opened.hybridKeys;
+            const opened = await openEnvelope(envelope, passphrase, pem);
+            if (found) wipe(found.hybridKeys);
+            found = ended ? null : { hybridKeys: opened.hybridKeys, text: envelope };
             return opened.pem;
         }
 
         /**
-         * The keys the unlock found, held against the server's list: `state` is 'none', 'held' (with the component
-         * and its private key, which the caller gives to forget()), 'waiting', 'missing' where the key in use is not
-         * in the envelope, or 'locked' where a lock came first. Everything it does not hand out is forgotten.
+         * The keys the unlock found, held against the server's list. `state` is
+         *   'none' or 'waiting'   no key is in use; `ready` tells that setUp() can make or finish one now
+         *   'held'                with the component and its private key, which the caller gives to forget()
+         *   'missing'             the key in use is not in the stored envelope
+         *   'changed'             it is not in the one opened, which is no longer the one stored
+         *   'locked'              a lock came first
+         * Everything it does not hand out is overwritten, at a lock and at a sign-out too.
          */
         async function afterUnlock() {
             if (found === null) return { state: 'locked' };
-            const hybridKeys = taken();
-            let given = null;
+            const { hybridKeys, text } = found;
+            found = null;
             try {
                 const own = await newer('/ecc/keys/hybrid');
                 const components = own ? own.components : [];
                 const active = components.find(c => c.status === 'active');
-                if (!active) return { state: components.length ? 'waiting' : 'none' };
+                if (!active) {
+                    const wait = own && await newer('/ecc/keys/envelope-wait');
+                    return { state: components.length ? 'waiting' : 'none',
+                        ready: !!wait && ['ready', 'converted'].includes(wait.state) };
+                }
+                let given = null;
                 for (const one of hybridKeys) {
+                    if (ended) break;
                     if (one.generation !== active.generation) continue;
                     try {
                         given = hold(await lib.hybridKeyOfEnvelope(one, bytesOf(active.public_key)));
@@ -683,12 +810,15 @@ const ZkHybridKeys = (() => {
                         if (!e || e.code !== 'KEY_MISMATCH') throw e;
                     }
                 }
-                if (given === null) return { state: 'missing', kitSavedAt: active.kit_acknowledged_at || null };
-                return { state: 'held', component: active, privateKey: given };
+                if (ended) return { state: 'locked' };
+                if (given !== null) return { state: 'held', component: active, privateKey: given };
+                if ((await stored(true)).sha256 !== await lib.envelopeDigest(text)) return { state: 'changed' };
+                return { state: 'missing', kitSavedAt: active.kit_acknowledged_at || null,
+                    madeAt: active.created_at || null };
             } catch (e) {
                 throw said(e);
             } finally {
-                lib.forgetEnvelopeKeys(hybridKeys);
+                wipe(hybridKeys);
             }
         }
 
