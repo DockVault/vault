@@ -1,7 +1,8 @@
 """Every order of events in small vaults, checked against the rules of version-3 key-wrap rows.
 
 ``tests/pq_row_life_model.py`` lists what can happen to a vault's version-3 rows (writes, verifications, failure
-reports, closes, removals, additions, account deletion and the two transactions of retirement) and lets
+reports, closes, removals, additions, account deletion, a lost component, a team rotation, the retirement of old
+epochs and the two transactions of retirement) and lets
 ``tests/pq_registration_reference.py`` decide and apply each one. These tests walk every state reachable from each
 starting vault, check the properties the model names in every state and on every step, and solve the game in which
 the honest side must bring the vault to ``protected`` (or, where the dishonest person stays, everything but that
@@ -94,15 +95,18 @@ def test_the_larger_worlds_keep_the_rules(key):
 # ----------------------------------------------------------------------------------------------------------------
 
 
-def _loss_world(people: tuple, managers: set, losers: tuple, *, cheat=None, removable=()) -> m.WorldSpec:
-    """A hierarchical vault of one generation held by ``people``; each of ``losers`` may lose their component once
-    while it moves. The loss is bad luck, so the game counts it with the other side: the honest side must win
-    whenever it comes."""
-    vault = m.team_vault({p: {1} for p in people}, managers, {1: 1})
+def _loss_world(people: tuple, managers: set, losers: tuple, *, cheat=None, removable=(), retiring: bool = False,
+                team_rotation: bool = True) -> m.WorldSpec:
+    """A hierarchical vault of one generation held by ``people``, from its start or, with ``retiring``, from
+    ``m.retiring_start``; each of ``losers`` may lose their component once while it moves or retires. The loss is
+    bad luck, so the game counts it with the other side: the honest side must win whenever it comes. With
+    ``team_rotation``, the way out of a loss while the vault retires (v3, 10.1) is open to the honest manager."""
+    start = m.retiring_start(people, managers) if retiring else \
+        m.Node(m.team_vault({p: {1} for p in people}, managers, {1: 1}))
     names = " and ".join(m.name(p) for p in people)
     return m.WorldSpec(f"team vault of {names}, {', '.join(m.name(p) for p in losers)} may lose a component",
-                       (m.Node(vault),), tuple(p for p in people if p != cheat), cheat, removable=removable,
-                       losers=losers)
+                       (start,), tuple(p for p in people if p != cheat), cheat, removable=removable,
+                       losers=losers, team_rotation=team_rotation)
 
 
 # Each world, with the depth it is walked to by default and with ``PQ_ROW_LIFE_DEEP=1`` (None: to the end).
@@ -145,6 +149,216 @@ def test_mutant_a_lost_seed_whose_components_only_another_manager_may_replace(mo
     monkeypatch.setattr(pr, "seed_reaches_nobody", lambda vault, generation: False)
     result = m.walk(LOSS_WORLDS["the manager alone"][0]())
     assert m.stuck_states(result), m.summary(result)
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# A component lost while the vault retires: the way out of v3 section 10.1 (a team rotation, the old epochs retired,
+# retirement again), walked from the state after retirement's first transaction
+# ----------------------------------------------------------------------------------------------------------------
+
+LOSS = "the manager loses their component (an older kit) and has a new one"
+
+
+def _alone_retiring(**changes) -> m.WorldSpec:
+    return _loss_world((m.MANAGER,), {m.MANAGER}, (m.MANAGER,), retiring=True, **changes)
+
+
+# Each world, with the depth it is walked to by default and with ``PQ_ROW_LIFE_DEEP=1`` (None: to the end), and
+# whether some way to ``protected`` in it goes through a team rotation: where the seed can come to reach nobody (the
+# person who loses their component holds it alone, or the others who hold it may be removed). With an honest holder who
+# stays, the holder made a manager writes the lost row again, and no team rotation is needed.
+RETIRING_LOSS_WORLDS = {
+    "the manager alone": (_alone_retiring, None, None, True),
+    "the manager and a holder, either of whom may lose it":
+        (lambda: _loss_world((m.MANAGER, m.HOLDER), {m.MANAGER}, (m.MANAGER, m.HOLDER), removable=(m.HOLDER,),
+                             retiring=True), None, None, True),
+    "the manager, who may lose it, and a dishonest managing operator":
+        (lambda: _loss_world((m.MANAGER, m.CHEAT), {m.MANAGER, m.CHEAT}, (m.MANAGER,), cheat=m.CHEAT,
+                             removable=(m.CHEAT,), retiring=True), 8, 10, True),
+    "the manager, who may lose it, a holder and a dishonest managing operator":
+        (lambda: _loss_world((m.MANAGER, m.HOLDER, m.CHEAT), {m.MANAGER, m.CHEAT}, (m.MANAGER,), cheat=m.CHEAT,
+                             removable=(m.CHEAT,), retiring=True), None, None, False),
+}
+
+
+def _through_a_team_rotation(result: m.Walk) -> list:
+    return [n for n in range(result.size) if result.protected[n] and
+            any(text in (m.RESET_TEXT, m.ROTATION_TEXT) for text in result.trace(n))]
+
+
+@pytest.mark.timeout(3600)
+@pytest.mark.parametrize("key", sorted(RETIRING_LOSS_WORLDS))
+def test_a_component_lost_while_the_vault_retires_is_never_a_dead_end(key):
+    """v3 section 10.1: during ``retiring`` the epoch retirement made, born version-3 only, holds every replacement
+    of the current generation's components back, so a loss is not settled by one. From every state the honest side
+    still brings the vault to ``protected`` (no stuck state), no honest person is locked out of what they held, and no
+    step gives anyone more than they held. Where the seed then reaches nobody, the walk goes out through a team
+    rotation."""
+    build, by_default, deep, through_rotation = RETIRING_LOSS_WORLDS[key]
+    depth = deep if DEEP else by_default
+    world = build()
+    start = world.starts[0]
+    assert start.phase == "retiring" and any(e.kind == "loss" for e in m.events(start, world)), key
+    result = m.walk(world, **({} if depth is None else {"max_depth": depth}))
+    if depth is None:
+        assert result.complete, m.summary(result)
+    assert not result.violations, "\n".join(str(v) for v in result.violations[:3])
+    stuck = m.stuck_states(result)
+    print(m.summary(result, stuck))
+    assert not stuck, f"{m.summary(result, stuck)}\n{_show(result, stuck)}"
+    if through_rotation:
+        assert _through_a_team_rotation(result), m.summary(result)
+
+
+def test_without_the_team_rotation_a_loss_while_the_vault_retires_is_a_dead_end():
+    """The same world of the manager alone with no team rotation: once the manager loses their component while the
+    vault retires, retirement answers ``components-not-confirmed`` and the manager's replacement of the components is
+    refused, for ever. So the team rotation is what makes the property hold."""
+    world = _alone_retiring(team_rotation=False)
+    result = m.walk(world)
+    assert result.complete and not result.violations, m.summary(result)
+    stuck = m.stuck_states(result)
+    assert stuck and result.trace(stuck[0]) == [LOSS], m.summary(result, stuck)
+    node = _apply(world.starts[0], world, LOSS)
+    assert pr.retirement_decision(node.vault) == pr.COMPONENTS_NOT_CONFIRMED
+    assert not pr.generation_replaceable(node.vault, 1, m.MANAGER)
+    assert not any(e.kind in ("team-rotation", "retire-version") for e in m.events(node, world))
+    assert not m.stuck_states(m.walk(_alone_retiring()))
+
+
+def test_the_way_out_of_a_loss_while_the_vault_retires_step_by_step():
+    """The manager alone loses their component after retirement's first transaction. The current epoch, born
+    version-3 only, opens through generation 1's seed alone, which now reaches nobody: no proven rotation can carry
+    its lineage tag, so the team rotation is the owner's reset. It makes generation 2 and epoch 3, born version-3
+    only, with the manager's ``0x0223`` and the ``0x0213`` of epoch 3, through the store's rules. Retirement still
+    waits for generation 1. Once the files of epochs 1 and 2 are uploaded again or deleted (those of epoch 2 open for
+    nobody), the retirement of old epochs at epoch 3 takes generation 1 whole, and retirement runs, by its second
+    transaction or again from its first."""
+    world = _alone_retiring()
+    lost = _apply(world.starts[0], world, LOSS)
+    vault = lost.vault
+    assert (vault.dek_epoch, vault.team_epoch, vault.retirement_epoch, vault.v3_only_epoch) == (2, 1, 2, 2)
+    assert pr.seed_reaches_nobody(vault, 1) and ("epoch", 2) not in m.readable(lost, m.MANAGER)
+    assert {("epoch", 1), ("generation", 1)} <= m.readable(lost, m.MANAGER)
+    labels = {e.label for e in m.events(lost, world) if e.kind == "team-rotation"}
+    assert labels == {m.RESET_TEXT}
+    rotated = _apply(lost, world, m.RESET_TEXT)
+    vault = rotated.vault
+    assert (vault.dek_epoch, vault.team_epoch, vault.retirement_epoch, vault.v3_only_epoch) == (3, 2, 2, 3)
+    assert vault.keys.epoch_generations == {1: 1, 2: 1, 3: 2} and vault.keys.holders[m.MANAGER] == {1, 2}
+    assert 2 not in vault.version_2_team_keys and vault.version_2_team_epochs == {1}
+    assert {("epoch", 3), ("generation", 2)} <= m.readable(rotated, m.MANAGER)
+    assert pr.components_confirmed(vault, 2) is False and m.has_seed(rotated, m.MANAGER, 2)
+    assert pr.retirement_decision(vault) == pr.COMPONENTS_NOT_CONFIRMED
+    assert _answer(rotated, world, "the manager runs retirement's second step") == (pr.COMPONENTS_NOT_CONFIRMED, None)
+    assert m.reset_floor(vault) == 3 and pr.epoch_floors(vault, 3) == (3, 2)
+    retired = _apply(rotated, world, m.RETIRE_BEFORE_TEXT)
+    vault = retired.vault
+    assert vault.keys.epoch_generations == {3: 2} and vault.keys.holders[m.MANAGER] == {2}
+    assert {r.epoch for r in vault.rows.values()} == {2, 3} and not pr.keeps_a_version_2_form(vault)
+    assert pr.retirement_decision(vault) == pr.RETIREMENT_ALLOWED
+    done = _apply(retired, world, "the manager runs retirement's second step")
+    assert done.phase == "protected" and m.readable(done, m.MANAGER) == {("epoch", 3), ("generation", 2)}
+    again = _apply(retired, world, m.AGAIN_TEXT)
+    assert (again.vault.dek_epoch, again.vault.retirement_epoch, again.vault.v3_only_epoch) == (4, 4, 4)
+    again = _apply(again, world, "the manager runs retirement's second step")
+    assert again.phase == "protected" and ("epoch", 4) in m.readable(again, m.MANAGER)
+    result = m.walk(world)
+    traces = [result.trace(n) for n in _through_a_team_rotation(result)]
+    assert any(m.AGAIN_TEXT in t for t in traces) and any(m.AGAIN_TEXT not in t for t in traces)
+
+
+def test_a_team_rotation_writes_only_what_the_store_accepts():
+    """The team rotation's components and rows are a wrap write the reference decides against the vault with the new
+    key rows: a ``0x0223`` of the new generation to a person the rotation does not reach is refused
+    (``recipient-does-not-hold``), and so is a classical component other than the new team key."""
+    world = _loss_world((m.MANAGER, m.HOLDER), {m.MANAGER}, (m.MANAGER,), removable=(m.HOLDER,), retiring=True)
+    node = _apply(world.starts[0], world, "the manager removes the holder")
+    node = _apply(node, world, LOSS)
+    keys = {m.MANAGER: m.uid("key row of the manager at 2")}
+    rotated = replace(node, vault=pr.team_rotation_keys(node.vault, m.team_pem(2), keys))
+    assert m.HOLDER not in rotated.vault.keys.holders
+    slots = m.rotation_slots(rotated.vault, 2)
+    assert {s[2] for s in slots} == {m.MANAGER, m.VAULT}
+    extra = ("teampriv", 2, m.HOLDER, m.COMPONENT[m.HOLDER])
+    assert m._write(rotated, m.MANAGER, [*slots, extra], {2: m.team_point(2)}) == (pr.NOT_HELD, None)
+    assert m._write(rotated, m.MANAGER, slots, {2: m.WRONG_POINT}) == (pr.CLASSICAL_NOT_TEAM_KEY, None)
+    assert m._write(rotated, m.MANAGER, slots, {2: m.team_point(2)})[0] == pr.PROOF_ACCEPTED
+
+
+def test_mutant_a_team_rotation_only_with_a_lineage_tag(monkeypatch):
+    """Without the owner's reset, a team rotation needs the current epoch's key for its lineage tag, which reaches
+    nobody once the seed does: the manager alone is stuck after the loss."""
+    monkeypatch.setattr(m, "owner_may_reset", lambda node: False)
+    world = _alone_retiring()
+    assert _answer(_apply(world.starts[0], world, LOSS), world, m.RESET_TEXT) == (m.NO_LINEAGE_TAG, None)
+    assert _first_stuck(world) == [LOSS]
+
+
+def test_mutant_a_team_rotation_without_its_rows(monkeypatch):
+    """A team rotation that writes no ``0x0223`` row leaves the holders of the current generation without the new
+    one (``locked-out``)."""
+    slots = m.rotation_slots
+    monkeypatch.setattr(m, "rotation_slots", lambda vault, generation: [
+        s for s in slots(vault, generation) if s[0] != "teampriv"])
+    violation = _first_violation(_alone_retiring())
+    assert (violation.prop, violation.trace) == ("locked-out", [LOSS, m.RESET_TEXT]), violation
+
+
+def test_mutant_a_team_rotation_that_leaves_the_version_3_only_epoch(monkeypatch):
+    """A team rotation that does not write ``v3_only_epoch`` leaves the vault retiring on a current epoch that the
+    refusals of v3 section 10 do not cover (``retiring-not-version-3-only``)."""
+    keys = pr.team_rotation_keys
+    monkeypatch.setattr(pr, "team_rotation_keys", lambda vault, pem, rows: replace(
+        keys(vault, pem, rows), v3_only_epoch=vault.v3_only_epoch))
+    violation = _first_violation(_alone_retiring())
+    assert (violation.prop, violation.trace) == ("retiring-not-version-3-only", [LOSS, m.RESET_TEXT]), violation
+
+
+def test_mutant_a_team_rotation_that_reaches_a_removed_person(monkeypatch):
+    """A team rotation that gives the new generation to a person removed before it gives them what they no longer
+    hold (``beyond-reach``)."""
+    keys = pr.team_rotation_keys
+
+    def mutant(vault, pem, rows):
+        after = keys(vault, pem, rows)
+        if m.HOLDER in after.keys.holders:
+            return after
+        held = {**after.keys.holders, m.HOLDER: frozenset({after.team_epoch})}
+        return replace(after, keys=replace(after.keys, holders=held))
+
+    monkeypatch.setattr(pr, "team_rotation_keys", mutant)
+    violation = _first_violation(RETIRING_LOSS_WORLDS["the manager and a holder, either of whom may lose it"][0]())
+    assert (violation.prop, violation.trace) == \
+        ("beyond-reach", ["the manager removes the holder", LOSS, m.RESET_TEXT]), violation
+
+
+def test_mutant_the_old_epochs_retired_only_below_the_epoch_retirement_made(monkeypatch):
+    """Retiring only the epochs that still open through version 2 keeps the epoch retirement made, whose files open
+    for nobody, and its generation: retirement then runs while the manager holds that generation through no row, and
+    its version-2 team private key goes with nothing in its place (``unreadable``)."""
+    floor = m.reset_floor
+    monkeypatch.setattr(m, "reset_floor", lambda vault: floor(vault) - 1)
+    violation = _first_violation(_alone_retiring())
+    assert (violation.prop, violation.trace) == ("unreadable", [
+        LOSS, m.RESET_TEXT, m.RETIRE_BEFORE_TEXT, "the manager runs retirement's second step"]), violation
+
+
+def test_mutant_no_retirement_of_the_old_epochs(monkeypatch):
+    """Without the retirement of the epochs before the new generation, retirement waits for generation 1 for ever."""
+    monkeypatch.setattr(m, "reset_floor", lambda vault: min(vault.keys.epoch_generations))
+    assert _first_stuck(_alone_retiring()) == [LOSS]
+
+
+def test_mutant_a_loss_only_while_the_vault_moves(monkeypatch):
+    """With a component lost only while the vault moves, as the model had it, the walk never meets the dead end the
+    team rotation is for: the world without the team rotation is then never stuck, so a test above that finds it
+    stuck kills this mutant."""
+    monkeypatch.setattr(m, "LOSS_PHASES", ("moving",))
+    world = _alone_retiring(team_rotation=False)
+    assert not any(e.kind == "loss" for e in m.events(world.starts[0], world))
+    assert not m.stuck_states(m.walk(world))
+
 
 
 # ----------------------------------------------------------------------------------------------------------------

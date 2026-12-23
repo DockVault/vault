@@ -13,6 +13,11 @@ a starting vault, in every order of events, and checks in each state and on each
   loss of their own component, which deletes the rows sealed to it;
 * once the vault is protected, a statement changes nothing but its record (a failure report raises the alert);
 * a name-index failure report holds up nobody but its recipient;
+* no step gives a person more than they held before it, but what the step itself hands out: a rotation's new epoch
+  (and, for a team rotation, its new generation) to those who held the current generation, the current generation
+  to a person added again (``beyond-reach``); a team rotation reaches every holder of the current generation who has
+  an active component (``locked-out``); and between retirement's two transactions the current epoch is the one a
+  version-3-only rotation made (``retiring-not-version-3-only``);
 * the vault is never stuck: the honest side can bring it to ``protected`` whatever the other side does, the other
   side acting at most once between two honest moves (``stuck_states``, the honest side's attractor on the finite
   graph of a complete walk); and a dishonest holder who does not manage the vault and is never removed holds back
@@ -25,15 +30,22 @@ the vault's keys away, or, once nothing uses an epoch that lost its version-2 wr
 that epoch and of every older one uploaded again or deleted, which the model does not hold). The other side is one
 dishonest person, who may make any statement with any answer and, when they manage the vault, write good or bad bytes
 and good or bad components; or, in the name-index worlds, recipients who report their own row and do nothing else.
-Where a world names them (``losers``), a person may also lose their component once while the vault moves, as a
-restore from an older recovery kit or a reset of the key does: it is retired, the rows sealed to it go, and a new
-one is active. That is bad luck, not a move of the honest side, so the game counts it with the other side.
+Where a world names them (``losers``), a person may also lose their component once while the vault moves or
+retires, as a restore from an older recovery kit or a reset of the key does: it is retired, the rows sealed to it
+go, and a new one is active. That is bad luck, not a move of the honest side, so the game counts it with the other
+side. Where a world allows it (``team_rotation``), the way out of v3 section 10.1 for a loss while the vault retires
+is open to the honest manager, who is the vault's owner: once the current generation's seed reaches nobody, a
+version-3-only team rotation, which is the owner's reset of the key when the manager cannot open the current epoch
+(key proof design, 4.4; a proven rotation's lineage tag needs that epoch's key), makes a new generation and epoch
+with their components and rows; once the records of the epochs before it were uploaded again or deleted, the
+manager retires those epochs; and retirement runs again.
 
 What it leaves out: the bytes and the cryptography (a wrap or a pair of components is good or bad, and an honest
 person's check tells which; a write's hybrid key is not parsed); proofs and challenges (every statement is made by
 its person, every write by its writer); the kit rule; the earlier-files grant and the re-grant after protection;
-team rotations other than the version-3-only rotation of retirement; switching one key row off on its own (removal
-ends a holding in its place); an older image; the limit of failure reports. Rows are named by fixed ids, a write
+team rotations other than the version-3-only rotation of retirement and the one of that way out, and any rotation
+by the dishonest person; switching one key row off on its own (removal ends a holding in its place); an older image;
+the limit of failure reports. Rows are named by fixed ids, a write
 again keeps the row's id and gives new bytes, and a person added again gets their key rows switched on again (the
 same ids, each ``activation_count`` raised by one), so two states that differ only in old bytes, old ids, old counts
 or old component versions are the same state (``state_key``).
@@ -141,8 +153,9 @@ class WorldSpec:
     the starting vault says), the silent reporters, which people the honest side may remove and add again, or whose
     account it may delete, and the goal of its game (``protected``, or ``others`` for ``others_ready``); whose right to
     manage the vault's keys the honest manager may take away (``demotable``); whether the honest manager may retire
-    old epochs once nothing uses an epoch that lost its version-2 wrap (``retire_version``); and who may lose their
-    component once while the vault moves (``losers``)."""
+    old epochs once nothing uses an epoch that lost its version-2 wrap (``retire_version``); who may lose their
+    component once while the vault moves or retires (``losers``); and whether the way out of a loss while the vault
+    retires is open (``team_rotation``)."""
 
     name: str
     starts: tuple
@@ -155,6 +168,7 @@ class WorldSpec:
     demotable: tuple = ()
     retire_version: bool = False
     losers: tuple = ()
+    team_rotation: bool = False
 
 
 def _fresh(node: Node, what: str) -> tuple:
@@ -252,7 +266,9 @@ def _good_served(node: Node, row: Optional[pr.StoredRow]) -> bool:
 
 def readable(node: Node, person: str) -> frozenset:
     """What ``person`` can open now: each epoch's data key, team generation's private key and name-index version they
-    hold, through its version-2 form while it keeps one, else through a good row that is served."""
+    hold, through its version-2 form while it keeps one, else through a good row that is served. A team data-key row
+    is sealed to its generation's hybrid component, so it opens only with that generation's seed (``has_seed``),
+    which the generation's version-2 team private key does not give."""
     vault = node.vault
     out = set()
     for version in vault.index_holders.get(person, ()):
@@ -271,8 +287,11 @@ def readable(node: Node, person: str) -> frozenset:
             opened.add(generation)
             out.add(("generation", generation))
     for epoch, generation in keys.epoch_generations.items():
-        team = pr.stored_at(vault, "team", epoch, vault.vault_id, generation)
-        if generation in opened and (epoch in vault.version_2_team_epochs or _good_served(node, team)):
+        if generation not in opened:
+            continue
+        if epoch in vault.version_2_team_epochs or (
+                has_seed(node, person, generation) and
+                _good_served(node, pr.stored_at(vault, "team", epoch, vault.vault_id, generation))):
             out.add(("epoch", epoch))
     return frozenset(out)
 
@@ -554,12 +573,16 @@ def events(node: Node, world: WorldSpec) -> list:
 
 
 def _losses(node: Node, world: WorldSpec) -> list:
-    """A person of ``world.losers`` loses their component, once, while the vault moves (``_lose``)."""
+    """A person of ``world.losers`` loses their component, once, while the vault moves or retires (``_lose``)."""
     vault = node.vault
     return [Event("luck", f"{name(p)} loses their component (an older kit) and has a new one", False,
                   lambda n, p=p: _lose(n, p), "loss")
             for p in world.losers
-            if node.phase == "moving" and p in _people(vault) and pr._active_component(vault, p) == COMPONENT[p]]
+            if node.phase in LOSS_PHASES and p in _people(vault) and pr._active_component(vault, p) == COMPONENT[p]]
+
+
+# The phases in which a component may be lost: while the vault moves, and while it retires (v3, 10.1).
+LOSS_PHASES = ("moving", "retiring")
 
 
 def _lose(node: Node, person: str):
@@ -608,8 +631,86 @@ def _honest_side_events(node: Node, world: WorldSpec) -> list:
         out.append(Event(MANAGER, "the manager begins retirement (the version-3-only rotation)", True, _rotate,
                          "retirement"))
     elif node.phase == "retiring":
+        out.extend(_way_out_events(node, world))
         out.append(Event(MANAGER, "the manager runs retirement's second step", True, _retire, "retirement"))
     return out
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# The way out of a loss while the vault retires (v3, 10.1): a team rotation, the old epochs retired, retirement again
+# ----------------------------------------------------------------------------------------------------------------
+
+NO_LINEAGE_TAG = "no-lineage-tag"
+ROTATION_TEXT = "the manager rotates the team key (a version-3-only team rotation)"
+RESET_TEXT = "the owner resets the vault's key (a version-3-only team rotation)"
+RETIRE_BEFORE_TEXT = "the files of the epochs before the new generation are uploaded again or deleted, and the " \
+                     "manager retires old epochs"
+AGAIN_TEXT = "the manager begins retirement again (the version-3-only rotation)"
+
+
+def _way_out_events(node: Node, world: WorldSpec) -> list:
+    """While the vault retires, where ``world.team_rotation`` allows it: the team rotation, once the current
+    generation's seed reaches nobody (``pr.seed_reaches_nobody``) and the manager holds that generation; the
+    retirement of the epochs before the generation it made; and retirement's first transaction run again once a
+    team rotation has moved the current epoch on from the one retirement made."""
+    vault = node.vault
+    if not (world.team_rotation and _is_team(vault)):
+        return []
+    out = []
+    if vault.team_epoch in vault.keys.holders.get(MANAGER, ()) and pr.seed_reaches_nobody(vault, vault.team_epoch):
+        tagged = ("epoch", vault.dek_epoch) in readable(node, MANAGER)
+        out.append(Event(MANAGER, ROTATION_TEXT if tagged else RESET_TEXT, True,
+                         lambda n, t=tagged: _rotate_team(n, t), "team-rotation"))
+    if vault.team_epoch not in vault.version_2_team_keys and \
+            any(e < reset_floor(vault) for e in vault.keys.epoch_generations):
+        out.append(Event(MANAGER, RETIRE_BEFORE_TEXT, True, _retire_before_the_rotation, "retire-version"))
+    if vault.retirement_epoch != vault.v3_only_epoch:
+        out.append(Event(MANAGER, AGAIN_TEXT, True, _rotate, "retirement"))
+    return out
+
+
+def owner_may_reset(node: Node) -> bool:
+    """Whether the honest manager may make a team rotation without a lineage tag: the owner's reset of the key (key
+    proof design, 4.4), which needs the owner's identity key and an active key row at the current epoch, not the
+    current epoch's key. The honest manager is the vault's owner, the key holder every rotation keeps."""
+    return MANAGER in node.vault.keys.holders
+
+
+def rotation_slots(vault, generation: int) -> list:
+    """The rows a team rotation writes with the new generation's components (v3, 3.2 and 16.2): a ``0x0223`` row of
+    the generation to each of its holders who has an active component, and the ``0x0213`` row of its epoch."""
+    return generation_slots(vault, generation, epochs=[vault.dek_epoch])
+
+
+def _rotate_team(node: Node, tagged: bool):
+    """A version-3-only team rotation by the honest manager, the owner's reset when the manager cannot open the
+    current epoch (``tagged`` false). Its key rows are ``pr.team_rotation_keys``; its components and rows are a wrap
+    write the reference decides against the vault with those key rows, and applies (``_write``), so the rotation
+    writes only what the store accepts."""
+    if not tagged and not owner_may_reset(node):
+        return NO_LINEAGE_TAG, None
+    vault = node.vault
+    generation = vault.team_epoch + 1
+    key_rows = {p: uid(f"key row of {name(p)} at {generation}") for p in pr._holders_of(vault.keys, vault.team_epoch)}
+    rotated = pr.team_rotation_keys(vault, team_pem(generation), key_rows)
+    return _write(replace(node, vault=rotated), MANAGER, rotation_slots(rotated, generation),
+                  {generation: team_point(generation)})
+
+
+def reset_floor(vault) -> int:
+    """The lowest data-key epoch the way out keeps in use: the first epoch of the current generation, the one the
+    team rotation made. The files of every epoch before it (the epoch retirement made among them) are uploaded again
+    or deleted."""
+    return min(e for e, g in vault.keys.epoch_generations.items() if g == vault.team_epoch)
+
+
+def _retire_before_the_rotation(node: Node):
+    """A manager's retirement of old epochs (``pr.retire_old_epochs``) at ``reset_floor``: the rows of the epochs
+    below it go, and the generations no surviving epoch uses, with their components and rows."""
+    after = pr.retire_old_epochs(node.vault, reset_floor(node.vault))
+    kept = set(after.keys.epoch_generations.values())
+    return None, replace(node, vault=after, comps=tuple(c for c in node.comps if c[0] in kept),
+                         sealed=tuple((i, v) for i, v in node.sealed if i in after.rows))
 
 
 def _remove(node: Node, person: str):
@@ -721,17 +822,64 @@ def check_state(node: Node, world: WorldSpec) -> Optional[tuple]:
             if bad and pr.components_confirmed(vault, generation) and \
                     any(generation in vault.keys.holders.get(p, ()) for p in honest):
                 return "bad-components-confirmed", f"bad components of generation {generation} are confirmed"
+    if node.phase == "retiring" and vault.v3_only_epoch != vault.dek_epoch:
+        return "retiring-not-version-3-only", f"the current epoch {vault.dek_epoch} was not made version-3 only"
     found = index_report_holds_up_others(node)
     return ("index-report", found) if found else None
+
+
+def _epochs(vault) -> frozenset:
+    if _is_team(vault):
+        return frozenset(vault.keys.epoch_generations)
+    return frozenset(e for es in vault.members.values() for e in es)
+
+
+def _reach(before: Node, event: Event, after: Node, person: str) -> frozenset:
+    """What ``person`` may open after the step: what they held before it, and what the step itself hands out. A
+    rotation (retirement's first transaction or a team rotation) gives its new epochs to those who held their
+    generation (a direct vault: to its members), and a team rotation its new generation to those who held the
+    current one; a person added again gets the current generation and its epochs (a direct vault: the current
+    epoch) and the name-index versions they had, as version 2 gives them at their return (v3, 3.2 and 3.3)."""
+    out = set(_holds(before, person))
+    vault = after.vault
+    if event.kind in ("retirement", "team-rotation") and person in _people(before.vault):
+        held = _holds(before, person)
+        for epoch in _epochs(vault) - _epochs(before.vault):
+            if not _is_team(vault):
+                out.add(("epoch", epoch))
+                continue
+            generation = vault.keys.epoch_generations[epoch]
+            if ("generation", generation) in held or (event.kind == "team-rotation" and
+                                                       ("generation", before.vault.team_epoch) in held):
+                out |= {("epoch", epoch), ("generation", generation)}
+    if event.kind == "member" and person not in _people(before.vault) and person in _people(vault):
+        out |= {("index", n) for n in vault.index_holders.get(person, ())}
+        if _is_team(vault):
+            current = vault.team_epoch
+            out.add(("generation", current))
+            out |= {("epoch", e) for e, g in vault.keys.epoch_generations.items() if g == current}
+        else:
+            out.add(("epoch", vault.dek_epoch))
+    return frozenset(out)
 
 
 def check_step(before: Node, event: Event, after: Node, world: WorldSpec) -> Optional[tuple]:
     """The properties of one step."""
     for person in _readers(world):
+        can_before, can_after = readable(before, person), readable(after, person)
         kept = _holds(before, person) & _holds(after, person)
-        lost = (readable(before, person) & kept) - readable(after, person)
-        if lost:
+        lost = (can_before & kept) - can_after
+        if lost and not (event.kind == "loss" and pr._active_component(before.vault, person) !=
+                         pr._active_component(after.vault, person)):
             return "unreadable", f"{name(person)} can no longer open {sorted(lost)}"
+        beyond = can_after - can_before - _reach(before, event, after, person)
+        if beyond:
+            return "beyond-reach", f"{event.label} gave {name(person)} {sorted(beyond)}"
+        if event.kind == "team-rotation" and ("generation", before.vault.team_epoch) in _holds(before, person) and \
+                pr._active_component(after.vault, person) is not None:
+            missed = {("generation", after.vault.team_epoch), ("epoch", after.vault.dek_epoch)} - can_after
+            if missed:
+                return "locked-out", f"{event.label} left {name(person)} without {sorted(missed)}"
     if event.actor not in _managers(before.vault) and event.kind != "loss":
         for row_id, row in before.vault.rows.items():
             new = after.vault.rows.get(row_id)
@@ -1062,6 +1210,26 @@ def restored_starts(*, holder: bool = True, cheat_manages: bool = True) -> tuple
     managers = frozenset({MANAGER, CHEAT} if cheat_manages else {MANAGER})
     return tuple(replace(n, vault=replace(n.vault, version_2_team_epochs=frozenset({2}),
                                           keys=replace(n.vault.keys, managers=managers))) for n in nodes)
+
+
+def retiring_start(people: tuple, managers) -> Node:
+    """A hierarchical vault of one generation (epoch 1) held by ``people``, after retirement's first transaction: the
+    manager back-filled generation 1 with every row, each holder verified their own team private-key row, a holder
+    other than the manager (the manager when they hold it alone) verified the team data-key row, and the manager
+    rotated into epoch 2, born version-3 only. Every step is the reference's."""
+    node = Node(team_vault({p: {1} for p in people}, managers, {1: 1}))
+    answer, node = _write(node, MANAGER, generation_slots(node.vault, 1), {1: team_point(1)})
+    assert answer == pr.PROOF_ACCEPTED, answer
+    for person in people:
+        row = pr.stored_at(node.vault, "teampriv", 1, person, COMPONENT[person])
+        answer, node = _statement(node, person, "verified", row.row_id)
+        assert answer == pr.PROOF_ACCEPTED, answer
+    team = pr.stored_at(node.vault, "team", 1, VAULT, 1)
+    answer, node = _statement(node, ([p for p in people if p != MANAGER] or [MANAGER])[0], "verified", team.row_id)
+    assert answer == pr.PROOF_ACCEPTED, answer
+    answer, node = _rotate(node)
+    assert answer == pr.RETIREMENT_ALLOWED and node.phase == "retiring", answer
+    return node
 
 
 def restored_world(*, holder: bool = True, cheat_manages: bool = True, retire_version: bool = False) -> WorldSpec:

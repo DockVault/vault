@@ -2514,6 +2514,26 @@ def rotate_version_3_only(vault, writer: str, written: dict):
     return replace(vault, dek_epoch=epoch, keys=keys, rows=rows, retirement_epoch=epoch, v3_only_epoch=epoch)
 
 
+def team_rotation_keys(vault: ProofVault, team_public_pem: str, key_rows: dict) -> ProofVault:
+    """The key rows of a version-3-only team rotation of a hierarchical vault, or of an owner reset, which in such a
+    vault always replaces the team key (v3, 3.2 and 16.2; key proof, 4.4): a new data-key epoch of a new team
+    generation, whose team public key is ``team_public_pem``. Every holder of the current generation, a pending one
+    included, holds the new generation through a new key row (``key_rows`` gives each person its id); nobody else
+    does. Nothing of it is wrapped in version 2, and ``v3_only_epoch`` is set to the new epoch in the same
+    transaction (3.3); ``retirement_epoch`` is left as it is. The new generation's components and rows are a wrap
+    write decided against the vault this returns (its components by ``generation_components_decision`` and
+    ``classical_key_decision``, its rows by ``rows_store_decision``) and stored by ``store_write`` in the same
+    transaction: the rotation writes only what the store accepts."""
+    keys = vault.keys
+    epoch, generation = vault.dek_epoch + 1, vault.team_epoch + 1
+    holders = _holders_of(keys, vault.team_epoch)
+    keys = replace(keys, epoch_generations={**keys.epoch_generations, epoch: generation},
+                   holders={p: (g | {generation} if p in holders else g) for p, g in keys.holders.items()})
+    rows = {(p, "member", generation): key_rows[p] for p in holders}
+    return replace(vault, dek_epoch=epoch, team_epoch=generation, verifier_pem=team_public_pem, keys=keys,
+                   key_rows={**vault.key_rows, **rows}, v3_only_epoch=epoch)
+
+
 def retire_version_2(vault):
     """Retirement's second transaction (v3, 16.2, step 2): every version-2 value of the four kinds is set to NULL,
     and nothing else. Whether it may run is ``retirement_decision``'s, read in the same transaction."""

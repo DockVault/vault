@@ -1087,9 +1087,18 @@ component, by a restore from an older recovery kit or a reset of the key: the ro
 replaced, the generation stays on version 2, as above. During `retiring` (16.2) one more thing holds the
 replacement back: the epoch the rotation made, born version-3 only, has a `0x0213` row that cannot be
 written again, so a loss then is not settled by a replacement. Its way out is the one for a generation
-left on version 2: a team rotation makes a new generation, with components the person reaches through their
-new component; the files of the older epochs, which still open through version 2, are uploaded again or
-deleted; a manager retires the old epochs; and retirement runs again from its first transaction.
+left on version 2. The vault's owner resets its key (`docs/design/vault-zk-key-proof-v1.md`, section 4.4): a
+version-3-only team rotation that makes a new generation, with components the person reaches through their new
+component, and a new epoch, which `v3_only_epoch` marks (3.3). No proven rotation can make it: the current epoch
+opens only through the seed that reaches nobody, and a proven rotation's lineage tag needs that epoch's key. The
+files of every epoch before the new one are then uploaded again or deleted: those of the epochs that still open
+through version 2 can be uploaded again, and those of the epochs born version-3 only, the epoch retirement made
+among them, open for nobody and are deleted. A manager retires the old epochs, every one before the new epoch,
+and the generations before the new one go with them, their components and rows included (3.3). Retiring only
+the epochs that still open through version 2 is not enough: the generation of the epoch retirement made would
+stay, held through no row by the person who lost their component, and retirement would remove its version-2
+team private key with nothing in its place. Then retirement runs again, by its second transaction or again from
+its first.
 
 Verification is required only for rows that still keep a version-2 form, which is what retirement
 removes: by epoch (direct or team data-key row) or generation (team private-key row), or by version for a
