@@ -11,6 +11,7 @@ import inspect
 import secrets
 import types
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pytest
@@ -341,6 +342,56 @@ def test_a_turn_that_does_not_come_says_that_the_code_is_used_up(world, monkeypa
     assert (busy.value.status_code, busy.value.detail) == (
         503, "The vault is busy, and the code can be used once. Ask for a new code.")
     assert busy.value.headers is None and world.held() == before
+
+
+def test_on_the_servers_one_loop_the_wait_for_the_turn_is_the_short_one(world, monkeypatch):
+    """Every other request waits for the loop: a turn held for seconds, by a change that settles many accounts, stopped
+    them all. In a worker thread the connection's own wait stays. Mutation: the long wait on the loop: caught."""
+    waits = []
+    monkeypatch.setattr(S.sign_in, "with_a_short_wait", lambda db, take: (waits.append("short"), take())[1])
+
+    def asked():
+        with world.factory() as db:
+            return S._account_in_its_turn(db, db.get(User, world.user_id), world.request).id
+
+    async def on_the_loop():
+        return asked()
+    assert run_coroutine(on_the_loop()) == world.user_id and waits == ["short"]
+    with ThreadPoolExecutor(1) as worker:
+        assert worker.submit(asked).result(60) == world.user_id
+    assert waits == ["short"]
+
+
+def test_an_authenticator_removed_meanwhile_leaves_no_new_codes(world, monkeypatch):
+    """Removed from another tab while the ten were being hashed: they stood on an account without an authenticator, and
+    were good for the next one set up. Mutation: the authenticator not asked for again in the turn: written, caught."""
+    def removed(s, user, session):
+        s.query(SecondFactorRecoveryCode).delete()
+        s.query(SecondFactorEnrollment).delete()
+    monkeypatch.setattr(S, "_sessions_turn", _comes_first(world, removed))
+    assert _call(world, "new recovery codes") == (400, "No active second factor to regenerate codes for.")
+    with world.factory() as s:
+        assert s.query(SecondFactorRecoveryCode).count() == 0
+
+
+def test_an_address_the_account_has_by_then_is_not_changed_again(world, monkeypatch):
+    """The same save sent from two devices: the second finds the address there. It is no change, and no try at an
+    address: a person has a few of those. Mutation: what is asked compared with the address of before the turn alone:
+    a try is counted, and a change recorded that was none, caught."""
+    from app.core.models import AuditLog
+
+    def the_other_device_saved(s, user, session):
+        user.email = "somebody.else@example.net"
+    monkeypatch.setattr(S, "_sessions_turn", _comes_first(world, the_other_device_saved))
+    monkeypatch.setattr(S, "_count_address_try", lambda who: pytest.fail("counted as a try"))
+    with world.factory() as db:
+        answer = run_coroutine(S.update_own_account(
+            body=S.SelfUpdate(email="somebody.else@example.net", current_password=OLD, full_name="Cy Young"),
+            request=world.request, _a_token=None, _hash_turn=None, current_user=db.get(User, world.user_id), db=db))
+        assert answer.email == "somebody.else@example.net" and answer.full_name == "Cy Young"
+    with world.factory() as s:
+        (row,) = s.query(AuditLog).filter(AuditLog.action == "self_account_update").all()
+        assert row.details["fields"] == ["full_name"]
 
 
 def test_a_name_alone_asks_for_no_turn(world, monkeypatch):

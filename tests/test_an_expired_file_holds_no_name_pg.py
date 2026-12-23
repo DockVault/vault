@@ -118,14 +118,17 @@ def test_where_nothing_expires_a_deadline_left_on_a_file_deletes_nothing(w, monk
     assert _live(w, w.old) == 1 and w.blob.exists()
 
 
-def test_a_rename_that_fails_keeps_even_the_expired_one(w, monkeypatch):
-    """Its deletion is part of the rename. Mutation: committed by itself, or its bytes destroyed before: caught."""
-    _new, act = _renamed(w)
+@pytest.mark.parametrize("way, step", [("a rename", (vs, "_seal_named_object")),
+                                       ("a move", (vs.VaultService, "_commit_a_move"))])
+def test_a_change_that_fails_keeps_even_the_expired_one(w, monkeypatch, way, step):
+    """Its deletion is part of the rename, or the move. Mutation: committed by itself, or its bytes destroyed before the
+    commit: caught."""
+    _new, act = WAYS[way](w)
     _due(w, -1)
 
     def fails(*_args, **_kwargs):
         raise RuntimeError("the database went away")
-    monkeypatch.setattr(vs, "_seal_named_object", fails)
+    monkeypatch.setattr(*step, fails)
     with w.factory() as db:
         with pytest.raises(RuntimeError):
             act(db)

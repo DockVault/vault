@@ -109,6 +109,21 @@ def test_a_vault_deleted_as_a_file_is_brought_into_it_is_said_and_the_file_stays
     assert not (w.storage / str(w.theirs)).exists()
 
 
+@pytest.mark.parametrize("how", ["move_file", "copy_file"])
+def test_the_new_file_has_the_password_the_file_has_by_then(w, monkeypatch, how):
+    """A password put on while its bytes were being copied: the copy, which opened without one, was open to whoever may
+    read that vault. Mutation: the copy given what the file had as the copy began: caught."""
+    given = security.hash_password("put-on-meanwhile")
+
+    def put_on():
+        with w.engine.begin() as c:
+            c.execute(text("UPDATE files SET password_hash = :h WHERE id = :f"), {"h": given, "f": w.file})
+    _at(monkeypatch, MOMENTS["with its file open"], put_on)
+    new = _brought(w, how)
+    with w.engine.connect() as c:
+        assert c.execute(text("SELECT password_hash FROM files WHERE id = :f"), {"f": new}).scalar() == given
+
+
 def test_whether_the_vault_went_is_asked_after_the_failed_step_is_undone(w):
     """PostgreSQL answers nothing in a transaction in which a step failed. Mutation: it not rolled back first: no vault
     is ever found gone, and the answer is an internal error again, caught."""
