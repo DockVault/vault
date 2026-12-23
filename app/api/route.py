@@ -25,9 +25,13 @@ def _lets_go_in_its_thread(endpoint):
     return run
 
 
-async def _in_pieces(pieces):
+async def _in_pieces(pieces, sessions):
     """The body ``pieces``, which the server asks for after the route ended (a download writes to the audit log at its
-    end): its waits for a lock are its own as the route's are, and its locks go when it ends or is given up."""
+    end): its waits for a lock are its own as the route's are, and its locks go when it ends or is given up.
+
+    ``sessions``: those of its own request, named here. A body whose client went away may stand until Python clears it
+    away, in whatever request runs then: asked for at that moment, they would be that request's, and what it had
+    written and not yet committed would be rolled back."""
     try:
         while True:
             try:
@@ -39,7 +43,7 @@ async def _in_pieces(pieces):
         try:
             await lock_wait.alone(pieces.aclose())
         finally:
-            request_end.let_go()
+            request_end.let_go(sessions)
 
 
 class Route(APIRoute):
@@ -58,7 +62,7 @@ class Route(APIRoute):
             finally:
                 request_end.let_go()        # nothing is awaited between the route's end and this
             if inspect.isasyncgen(getattr(response, "body_iterator", None)):
-                response.body_iterator = _in_pieces(response.body_iterator)
+                response.body_iterator = _in_pieces(response.body_iterator, request_end.noted())
             return response
         return run
 

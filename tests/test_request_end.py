@@ -1,8 +1,10 @@
 """A route that ends has let its locks go before the event loop goes on to another request (app/core/request_end.py),
 however it ended, and every route of the app is of the class that sees to it (app/api/route.py)."""
 import asyncio
+import gc
 import inspect
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
@@ -199,11 +201,74 @@ def test_an_answer_in_pieces_that_is_given_up_is_closed(served):
         with pytest.raises(asyncio.CancelledError):
             await asked
         assert ended == ["closed"]
-        answer = _in_pieces((await endless()).body_iterator)
+        answer = _in_pieces((await endless()).body_iterator, [])
         assert await anext(answer) == "one"
         await answer.aclose()
         assert ended == ["closed"] * 2
     run_coroutine(go())
+
+
+def _a_session(monkeypatch, broken=False):
+    """Stands in for a session whose transaction holds a lock."""
+    def rollback():
+        if broken:
+            raise OSError("the connection was lost")
+        db.held = False
+    db = SimpleNamespace(held=True, rollback=rollback)
+    monkeypatch.setattr(request_end, "holds_a_lock", lambda asked: asked.held)
+    return db
+
+
+def test_every_session_of_the_request_lets_go_and_a_lost_connection_changes_nothing(monkeypatch):
+    """Mutations: only the last one noted; only the first let go; an error of the rollback raised."""
+    request_end.begin()
+    lost, first, last = _a_session(monkeypatch, broken=True), _a_session(monkeypatch), _a_session(monkeypatch)
+    for db in (lost, first, last):
+        request_end.of_the_request(db)
+    request_end.let_go()
+    assert [db.held for db in (lost, first, last)] == [True, False, False]
+
+
+def test_a_statement_with_many_rows_may_hold_a_lock(served):
+    """Mutation: executemany not noted."""
+    with Session(served.state.engine) as db:
+        db.execute(text("INSERT INTO things VALUES (:n)"), [{"n": "two"}, {"n": "three"}])
+        assert request_end.holds_a_lock(db)
+
+
+def test_an_answer_in_pieces_that_ends_in_another_request_lets_its_own_locks_go(monkeypatch):
+    """A body whose client went away may stand until Python clears it away, and that happens in whatever request runs
+    then. That request has written and not yet committed: its transaction stays, or it would answer 200 for something
+    that is not kept. Mutation: what is let go read from the request that runs."""
+    given_up, other = _a_session(monkeypatch), _a_session(monkeypatch)
+
+    async def download():
+        async def rows():
+            yield "one"
+            yield "two"
+        request_end.begin()
+        request_end.of_the_request(given_up)
+        body = _in_pieces(rows(), request_end.noted())
+        assert await anext(body) == "one"
+        ring = [body]
+        ring.append(ring)                   # as an error that names its own frame makes one
+
+    async def write():
+        request_end.begin()
+        request_end.of_the_request(other)
+        gc.collect()                        # Python does this by itself after some thousand new objects
+        await asyncio.sleep(0.05)
+        return given_up.held, other.held
+
+    async def go():
+        gc.disable()
+        try:
+            await asyncio.create_task(download())
+            assert given_up.held
+            return await asyncio.create_task(write())
+        finally:
+            gc.enable()
+    assert run_coroutine(go()) == (False, True)
 
 
 def test_a_transaction_that_only_read_is_left_to_the_worker_thread(served):
@@ -214,7 +279,7 @@ def test_a_transaction_that_only_read_is_left_to_the_worker_thread(served):
 def test_what_a_refusal_before_the_route_locked_is_let_go_too(served, monkeypatch):
     held = []
     ended = request_end.let_go
-    monkeypatch.setattr(request_end, "let_go", lambda: (ended(), held.append(
+    monkeypatch.setattr(request_end, "let_go", lambda *a: (ended(*a), held.append(
         [request_end.holds_a_lock(db) for db in served.state.seen])))
     assert _ask(served, "/guarded")[0] == 403 and held == [[False]]
 

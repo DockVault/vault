@@ -16,7 +16,8 @@ kept it has committed: nothing committed it after this before either, since clos
 for itself is not noted: it closes that where it uses it, and a task it started may still be using one of its own.
 
 Only a transaction that may hold a lock is ended here; one that only read is left to get_db, off the loop, as before.
-``may_lock`` says which statements may: everything but a plain read."""
+``may_lock`` says which statements may: everything but a plain read. Some that it takes for one can lock too (SELECT ...
+INTO, lo_unlink, a second statement after a semicolon, SET CONSTRAINTS); the vault sends none of them."""
 import re
 from contextvars import ContextVar
 from functools import lru_cache
@@ -74,10 +75,15 @@ def holds_a_lock(db) -> bool:
     return on is not None and not (on.closed or on.invalidated) and on.in_transaction() and _LOCKS in on.info
 
 
-def let_go() -> None:
-    """End the transactions of the request's sessions that may hold a lock. Never raises: a connection that cannot
-    roll back is gone, and its locks with it."""
-    for db in _sessions.get() or ():
+def noted() -> list:
+    """The sessions of the request being answered, and those it still opens."""
+    return _sessions.get() or []
+
+
+def let_go(sessions=None) -> None:
+    """End the transactions of the request's sessions (``sessions``, or those of the request being answered) that may
+    hold a lock. Never raises: a connection that cannot roll back is gone, and its locks with it."""
+    for db in noted() if sessions is None else sessions:
         try:
             if holds_a_lock(db):
                 db.rollback()
