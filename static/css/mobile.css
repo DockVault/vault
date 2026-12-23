@@ -127,6 +127,8 @@
        Save or Cancel is always in reach, and the dialog uses the whole screen but a small margin. */
     .modal-content { width: calc(100% - 2 * var(--space-sm)); max-height: calc(100dvh - 2 * var(--space-sm)); }
     .modal-footer { position: sticky; bottom: 0; z-index: 1; background: var(--surface-0); }
+    /* A field or button the keyboard comes to is scrolled clear of those buttons, not behind them. */
+    .modal-content { scroll-padding-bottom: 5rem; }
 
     /* Tag lists in Settings are capped at 260px with their own scroll on a wide screen; on a phone
        their text wraps to several times that, so the page scrolls instead of a box inside it. */

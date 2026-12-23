@@ -7,6 +7,9 @@
  *
  * app.js opens and closes the menu by the class "active", and so does every script that opens something from it, so
  * the state said here is read from the class, whoever changed it.
+ *
+ *   AccountMenu.close()   closes it for a dialog opened from it: the item pressed is hidden then, so its button takes
+ *                         the focus and has it back when the dialog closes
  */
 (function () {
     'use strict';
@@ -45,4 +48,12 @@
         menu.classList.remove('active');
         button.focus();
     });
+
+    function close() {
+        if (!isOpen()) return;
+        menu.classList.remove('active');
+        button.focus();
+    }
+
+    window.AccountMenu = { close };
 })();

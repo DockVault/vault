@@ -480,11 +480,6 @@
 
     // ------------------------------------------------------------------ the dialog
 
-    function closeMenu() {
-        const menu = document.querySelector('.profile-menu');
-        if (menu) menu.classList.remove('active');
-    }
-
     function dialog() {
         const id = 'push-notices-modal';
         let modal = document.getElementById(id);
@@ -559,20 +554,35 @@
         return part;
     }
 
-    async function draw(body) {
+    // A switch cannot be used while its change is on its way, and loses the keyboard with that: given back, unless the
+    // person went on to something else.
+    function keyboardTo(box) {
+        const at = document.activeElement;
+        if (!at || at === document.body) box.focus({ preventScroll: true });
+    }
+
+    // Draws the dialog. The sound's switch (``sound``: the one that stands there) stays the same element while the rest
+    // is read and drawn: the keyboard, which begins there, stays on it. Answers with the switch of this device, or the
+    // next one while that cannot be used.
+    async function draw(body, sound = soundPart()) {
         const turn = P.turn;
-        const sound = soundPart();
-        body.replaceChildren(sound, el('p', 'text-muted', 'Reading\u2026'));
+        const over = () => turn !== P.turn || sound.parentElement !== body;      // signed out, or opened again
+        const rest = (...parts) => {
+            while (sound.nextSibling) sound.nextSibling.remove();
+            body.append(...parts);
+        };
+        if (sound.parentElement !== body) body.replaceChildren(sound);
+        rest(el('p', 'text-muted', 'Reading\u2026'));
         const config = await loadConfig();
-        if (turn !== P.turn) return;
+        if (over()) return;
         const sub = await existing();
-        if (turn !== P.turn) return;
-        const parts = [sound, el('p', null, 'A notice on this device when someone calls you or writes to you while the '
+        if (over()) return;
+        const parts = [el('p', null, 'A notice on this device when someone calls you or writes to you while the '
             + 'vault is not open in front of you, or is open but nobody has used it for 3 minutes. It says who wrote '
             + 'or called, never what was written; a notice of a secure room names nothing.')];
         if (!config || !config.available) {
             parts.push(el('p', 'text-muted', (config && config.reason) || 'Notices cannot be turned on now.'));
-            body.replaceChildren(...parts);
+            rest(...parts);
             return;
         }
         if (!supported()) {
@@ -580,7 +590,7 @@
                 ? 'On an iPhone or iPad, add the vault to your Home Screen first (Share, then Add to Home Screen), '
                   + 'and open it from there.'
                 : 'This browser cannot show notices from the vault.'));
-            body.replaceChildren(...parts);
+            rest(...parts);
             return;
         }
         const on = !!(sub && owner() === me() && config.this_device);
@@ -598,7 +608,8 @@
             } catch (e) {
                 toast((e && e.message) || 'Not changed', 'error');
             }
-            if (turn === P.turn) draw(body).catch(() => {});
+            if (over()) return;
+            draw(body, sound).then((now) => { if (now) keyboardTo(now); }).catch(() => {});
         });
         device.box.disabled = blocked && !on;
         parts.push(device.row);
@@ -616,16 +627,18 @@
                 toast((e && e.message) || 'Not changed', 'error');
             }
             box.disabled = false;
+            keyboardTo(box);
         });
         // The person's choice, for every device, also before the first.
         parts.push(names.row);
         parts.push(el('p', 'text-muted', PRIVACY));
         parts.push(el('p', 'text-muted', lasts(config.kept_for)));
-        body.replaceChildren(...parts);
+        rest(...parts);
+        return device.box.disabled ? names.box : device.box;
     }
 
     function open() {
-        closeMenu();
+        if (window.AccountMenu) window.AccountMenu.close();
         const { modal, body } = dialog();
         modal.classList.add('active');
         draw(body).catch(() => { body.replaceChildren(el('p', 'text-muted', 'Notices cannot be read now.')); });

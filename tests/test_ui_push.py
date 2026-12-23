@@ -195,6 +195,37 @@ def test_turning_notices_on_subscribes_through_the_one_worker_and_a_sign_out_tur
     assert page.errors == []
 
 
+def test_the_keyboard_stays_on_the_switch_it_pressed(tab, person):
+    """The dialog opened with the keyboard on the page behind it: the sound's switch was taken out and put in again as
+    the server answered. And a switch that is held while its change is on its way let the keyboard go."""
+    page = tab
+    sign_in_on_the_tab(page, person)
+    page.focus("#profile-btn")
+    page.keyboard.press("Enter")
+    page.focus("#push-notices-btn")
+    page.keyboard.press("Enter")
+    dialog = page.locator("#push-notices-modal")
+    device = dialog.get_by_role("checkbox", name="Notices on this device")
+    expect(device).to_be_enabled(timeout=15000)
+    assert page.evaluate("() => document.activeElement === document.querySelector('#push-notices-modal input')"), (
+        "the keyboard is not on the first switch of the dialog")
+    names = dialog.get_by_role("checkbox", name="Hide names in notices")
+    names.focus()
+    page.keyboard.press("Space")
+    expect(names).to_be_checked()
+    expect(names).to_be_enabled(timeout=15000)
+    expect(names).to_be_focused()
+    device.focus()
+    page.keyboard.press("Space")
+    _until(lambda: _endpoints(person["id"]), "the device was not kept")
+    expect(device).to_be_enabled(timeout=15000)
+    expect(device).to_be_checked()
+    expect(device).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#profile-btn")).to_be_focused()
+    assert page.errors == []
+
+
 def test_a_sign_out_nobody_asked_for_keeps_the_subscription_and_the_next_sign_in_gives_it_again(tab, person):
     """A session that ended without the person asking (a refused request, a session that ran out) ends on the server,
     which keeps the device, its notices naming nobody, until the sign-in's renewal limit; the browser keeps its push

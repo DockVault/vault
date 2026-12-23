@@ -2,8 +2,8 @@
 //
 // Every dialog is a dialog to assistive technology: role="dialog", aria-modal, and a name taken from its
 // heading. Focus moves into a dialog when it opens (the first field, else the first button, else the
-// dialog itself) and back to the control that opened it when it closes; Tab and Shift+Tab stay inside the
-// top dialog while one is open.
+// dialog itself) and back to the control that opened it when it closes, also when its list was drawn again
+// meanwhile; Tab and Shift+Tab stay inside the top dialog while one is open.
 //
 // A dialog opens scrolled to the top. Escape closes the top dialog only. A press on a dialog's backdrop
 // that is released on the same backdrop closes that dialog only, and only when it is the top one and
@@ -30,7 +30,7 @@
     'use strict';
 
     const snapshots = new WeakMap();  // dialog -> its fields' values when it opened
-    const openers = new WeakMap();    // dialog -> the element that had focus when it opened
+    const openers = new WeakMap();    // dialog -> the element that had focus when it opened: {el, again} (see from)
     const lifted = new WeakMap();     // dialog -> its own inline z-index, while it is lifted over others
     const built = new WeakMap();      // dialog -> what build() answered for it, or {close} (see own)
     const guards = new WeakMap();     // dialog -> what says whether it stays (see guard)
@@ -74,12 +74,51 @@
         box.focus({ preventScroll: true });
     }
 
+    // Remembers what opened a dialog. Its list may be drawn again while the dialog is open (someone else changed the
+    // row, or the dialog did), and the control is another element then: ``again`` finds it by the row's own id and
+    // what the control is (Follow.again). Where that control is gone it answers the row, and where the row is gone the
+    // list: the keyboard stays by what was done, and Enter does nothing there.
+    const CONTROLS = 'button, a[href], input, select, textarea, summary, [tabindex]';
+    const controlsOf = (row) => Array.from(row.querySelectorAll(CONTROLS));
+    const rowKey = (el) => Object.keys(el.dataset).find((name) => name === 'id' || name.endsWith('Id'));
+    function remember(el) {
+        const around = [];
+        for (let p = el; p && p !== document.body; p = p.parentElement) around.push(p);
+        // A button may carry ids of its own; it is no row: several in one row carry the same.
+        const at = around.findIndex((p) => rowKey(p) && !p.matches('button, a, input, select, textarea'));
+        const row = around[at];
+        const same = row && window.Follow ? window.Follow.again(controlsOf(row), el) : null;
+        return { el, again() {
+            const list = same && around.slice(at + 1).find((p) => document.contains(p));
+            if (!list) return null;
+            const key = rowKey(row);
+            const now = document.contains(row) ? row : Array.from(list.querySelectorAll(row.tagName))
+                .find((r) => r.dataset[key] === row.dataset[key] && r.classList[0] === row.classList[0]);
+            const to = (now && same(controlsOf(now))) || now || list;
+            if ((to === now || to === list) && !(to.tabIndex >= 0)) to.tabIndex = -1;
+            return to;
+        } };
+    }
+    // A dialog that asks the server first opens a moment after its button was pressed. Where the list was drawn again
+    // in that moment, the keyboard is on nothing when it opens: what was pressed counts then.
+    let pressed = null;
+    document.addEventListener('click', (e) => {
+        const control = e.target.closest && e.target.closest(CONTROLS);
+        pressed = control ? remember(control) : null;
+    }, true);
+    function from(dialog) {
+        const active = document.activeElement;
+        if (active && active !== document.body) openers.set(dialog, remember(active));
+        else if (pressed && !document.contains(pressed.el)) openers.set(dialog, pressed);
+    }
+
     function focusBack(dialog) {
         const opener = openers.get(dialog);
         openers.delete(dialog);
-        if (!opener || !document.contains(opener) || !visible(opener)) return;
-        if (opener.closest('.modal') && !isOpen(opener.closest('.modal'))) return;
-        try { opener.focus({ preventScroll: true }); } catch (_) {}
+        const to = opener && (document.contains(opener.el) ? opener.el : opener.again());
+        if (!to || !visible(to)) return;
+        if (to.closest('.modal') && !isOpen(to.closest('.modal'))) return;
+        try { to.focus({ preventScroll: true }); } catch (_) {}
     }
     let pressedOn = null;             // the dialog whose backdrop the last mouse press began on
 
@@ -195,10 +234,7 @@
         dialog.querySelectorAll('.modal-content, .modal-body').forEach((box) => { box.scrollTop = 0; });
         // Focus: remembered from where it was, moved in. A dialog that opens its own field (the shared
         // prompt focuses its input a moment later) keeps that; this only fills in when nothing did.
-        const active = document.activeElement;
-        if (active && active !== document.body && !dialog.contains(active) && !openers.has(dialog)) {
-            openers.set(dialog, active);
-        }
+        if (!dialog.contains(document.activeElement) && !openers.has(dialog)) from(dialog);
         if (!dialog.contains(document.activeElement)) {
             // A dialog that must not take a choice by accident (data-no-autofocus) gets focus on its box,
             // not on a button: Tab still stays inside it, Enter and Space choose nothing.
@@ -278,8 +314,7 @@
         box.append(head, inside, foot);
         modal.appendChild(box);
         built.set(modal, made);
-        const from = document.activeElement;
-        if (from && from !== document.body) openers.set(modal, from);
+        from(modal);
         label(modal);
         document.body.appendChild(modal);
         modal.classList.add('active');
@@ -301,6 +336,14 @@
         if (!inside) { e.preventDefault(); (e.shiftKey ? last : first).focus(); return; }
         if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
         else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    }
+
+    // Safari leaves a field that is half behind the dialog's buttons where it is; the other browsers have scrolled to it
+    // by then (scroll-padding in mobile.css), and nothing moves.
+    function bringIntoSight() {
+        const at = document.activeElement;
+        const dialog = top();
+        if (dialog && dialog.contains(at) && !at.closest('.modal-footer')) at.scrollIntoView({ block: 'nearest' });
     }
 
     function open() {
@@ -373,7 +416,7 @@
 
     document.addEventListener('mousedown', (e) => { pressedOn = isDialog(e.target) ? e.target : null; }, true);
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Tab') { trapTab(e); return; }
+        if (e.key === 'Tab') { trapTab(e); requestAnimationFrame(bringIntoSight); return; }
         if (e.key !== 'Escape' || e.defaultPrevented) return;
         if (!top()) return;
         if (closeTop()) e.preventDefault();

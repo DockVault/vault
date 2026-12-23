@@ -12351,9 +12351,17 @@ function buildNotifRow(n) {
     return row;
 }
 
+// The bell's list is shown or hidden, and its button says so.
+function _showBell(on) {
+    const menu = document.getElementById('notif-menu');
+    const bell = document.getElementById('notif-btn');
+    if (menu) menu.classList.toggle('active', on);
+    if (bell) bell.setAttribute('aria-expanded', on ? 'true' : 'false');
+}
+
 async function onNotifClick(n) {
     if (!n.is_read) await markNotifRead(n.id);
-    const menu = document.querySelector('.notif-menu'); if (menu) menu.classList.remove('active');
+    _showBell(false);
     if (await openAppTarget(n.target)) return;
     if (n.target && typeof window.openNotifTarget === 'function') {
         // A target that carries another id (static/js/compliance.js).
@@ -12382,8 +12390,16 @@ async function dismissNotif(id) {
     catch (e) { return; }
     const it = notifItems.find(x => x.id === id);
     if (it && !it.is_read) notifUnread = Math.max(0, notifUnread - 1);
+    // The keyboard goes from the button that is gone to the next notice's, or to the one before the last; with none
+    // left to the bell.
+    const rows = () => Array.from(document.querySelectorAll('#notif-list .notif-item'));
+    const at = rows().findIndex((row) => row.dataset.id === String(id) && row.contains(document.activeElement));
     notifItems = notifItems.filter(x => x.id !== id);
     renderNotifications();
+    if (at < 0) return;
+    const left = rows();
+    const next = left[Math.min(at, left.length - 1)];
+    (next ? next.querySelector('.notif-item-dismiss') : document.getElementById('notif-btn')).focus();
 }
 
 // Wipe the bell state on logout so a prior user's notifications never show to the next user on the
@@ -29364,18 +29380,19 @@ function closeModal() {
 // the page for the rest of the session, and two dialogs (create-user, admin change-password) have
 // no reset on open at all. Clearing on the way out makes that window zero for all of them.
 //
-// A dialog still open keeps what is typed in it: a question or the photo dialog closed over it takes nothing from it.
+// A dialog still open keeps what is typed in it: a question, "Still there?" or the photo dialog closed over it takes
+// nothing from it.
 //
 // Found BY TYPE rather than from a hand-kept list of ids, so a dialog added later cannot quietly
 // opt out of this simply by existing. Scoped to dialogs on purpose: the login field and the SMTP
 // settings field are not in modals, and the SMTP one is a stored deployment credential that is
 // meant to persist in its form.
 function clearCredentialInputsOnClose() {
-    document.querySelectorAll('.modal:not(.active) input[type="password"]').forEach(el => { el.value = ''; });
+    const fields = Array.from(document.querySelectorAll('.modal input[type="password"]'));
     // The shared prompt input is switched back to type=text as it closes, so the selector above
     // cannot see it even though it is the field most likely to be holding a passphrase.
-    const shared = document.getElementById('confirm-modal-input');
-    if (shared) shared.value = '';
+    fields.push(document.getElementById('confirm-modal-input'));
+    fields.forEach((el) => { if (el && !el.closest('.modal.active')) el.value = ''; });
 }
 
 // Copy to Clipboard
@@ -29853,15 +29870,18 @@ document.addEventListener('DOMContentLoaded', () => {
         notifBtn.addEventListener('click', (e) => {
             e.stopPropagation();
             const opening = !notifMenu.classList.contains('active');
-            notifMenu.classList.toggle('active');
-            notifBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+            _showBell(opening);
             if (opening) loadNotifications();  // pull the freshest list when the panel opens
         });
-        document.addEventListener('click', (e) => {
-            if (!notifMenu.contains(e.target)) {
-                notifMenu.classList.remove('active');
-                notifBtn.setAttribute('aria-expanded', 'false');
-            }
+        document.addEventListener('click', (e) => { if (!notifMenu.contains(e.target)) _showBell(false); });
+        // Escape closes the list and gives the keyboard back to the bell, unless it went on into the page. A dialog
+        // over the page takes the key first.
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || e.defaultPrevented || !notifMenu.classList.contains('active')) return;
+            e.preventDefault();
+            const at = document.activeElement;
+            if (!at || at === document.body || notifMenu.contains(at)) notifBtn.focus();
+            _showBell(false);
         });
         const markAll = document.getElementById('notif-mark-all');
         if (markAll) markAll.addEventListener('click', (e) => { e.stopPropagation(); markAllNotifRead(); });
@@ -29877,7 +29897,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const encryptionKeyBtn = document.getElementById('encryption-key-btn');
     if (encryptionKeyBtn) {
         encryptionKeyBtn.addEventListener('click', () => {
-            document.querySelector('.profile-menu')?.classList.remove('active');  // close dropdown
+            if (window.AccountMenu) AccountMenu.close();
             openEncryptionKeyModal();
         });
     }

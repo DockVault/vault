@@ -381,6 +381,8 @@ out({ none, said, again, open: !!box(), fetched: fetched.length });
 
 def test_the_window_says_that_it_is_on_its_way_and_a_press_or_escape_ends_it():
     got = _node("""
+const listeners = () => ['keydown', 'click', 'input'].map((t) => (document.listeners[t] || []).length);
+const before = listeners();
 let go; answered = new Promise((r) => { go = r; });
 W.take(block());
 press("See what's new");
@@ -410,7 +412,7 @@ press("See what's new");
 await wait(20);
 out({ early, late, stopped, lines, escape: [escape.defaultPrevented, escape.stopped], ended, waits,
       over, window: !!box(), left: line(), toasts, posted: posted().length,
-      listeners: ['keydown', 'click', 'input'].map((t) => (document.listeners[t] || []).length) });
+      before, listeners: listeners() });
 """)
     assert got["early"] == "", "nothing is said while it takes no time"
     assert got["late"] == {"words": "Opening What's new\u2026Stop", "role": "status", "buttons": 1,
@@ -421,7 +423,7 @@ out({ early, late, stopped, lines, escape: [escape.defaultPrevented, escape.stop
     assert got["over"] == {"window": False, "line": None}, "it does not open over what the person has open"
     assert got["window"] is True and got["left"] is None and got["toasts"] == []
     assert got["posted"] == 1, "only what was shown is kept as seen"
-    assert got["listeners"][1:] == [0, 0]
+    assert got["listeners"][1:] == got["before"][1:]
 
 
 def test_the_window_does_not_open_for_somebody_who_went_on():
