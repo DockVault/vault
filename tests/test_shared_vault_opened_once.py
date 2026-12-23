@@ -66,6 +66,9 @@ class World:
                     return READ_ONLY
                 return READ_ONLY if allow_share and world.reach == "share" else None
 
+            def can_access_vault(self, user, vault_id, needed):
+                return READ_ONLY[needed.value]
+
         class Vaults:
             def __init__(self, db, permissions):
                 pass
