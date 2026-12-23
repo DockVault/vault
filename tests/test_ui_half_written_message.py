@@ -844,7 +844,12 @@ def test_a_message_that_fails_with_its_channel_gone_from_the_page_says_so(page: 
     page.unroute(re.compile(rf"/chat/conversations/{room['general_id']}/messages$"))
     said = page.locator(TOAST, has_text="Your message not sent")
     expect(said).to_contain_text("General", timeout=8000)
-    _tab(page, "Channels")
+    # The channel's messages are read again as it opens, and its rows drawn anew: a press just then would go to a row
+    # that is no longer there.
+    with page.expect_response(lambda r: r.request.method == "GET"
+                              and f"/chat/conversations/{room['general_id']}/messages" in r.url):
+        _tab(page, "Channels")
+    page.wait_for_timeout(300)
     row = page.locator("#rooms-section .chat-row", has_text="the price is 12")
     expect(row).to_be_visible(timeout=8000)
     row.get_by_role("button", name="Try again").click()
