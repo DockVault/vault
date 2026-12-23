@@ -194,16 +194,17 @@ def harness(monkeypatch):
 
         monkeypatch.setattr(S, "VaultService", _Service)
         if busy:
-            async def refuse():
+            async def refuse(*_, **__):
                 raise TransferBusy(retry_after=5, waiting=0, limit=2)
             monkeypatch.setattr(admission, "acquire", refuse)
         elif during_wait is not None:
             take = TransferAdmission.acquire.__get__(admission)
 
-            async def wait():
+            async def wait(*who, **how):
+                assert who == (link.id,) and how == {"link": True}, "each link counts by itself"
                 db.events.append("waits")
                 during_wait(link, db)
-                return await take()
+                return await take(*who, **how)
             monkeypatch.setattr(admission, "acquire", wait)
         grant = S._publiclink_issue_grant(link.id, ADDRESS)
         request = request or _Request()

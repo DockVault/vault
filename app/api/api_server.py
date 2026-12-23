@@ -178,12 +178,15 @@ def get_active_operations_count() -> int:
 # every operation for the activity feed and cancellation, while admission governs the things that
 # hold memory, and a database connection, for a duration -- serving a download, assembling an
 # upload, and copying or moving a file or a folder.
-from app.core.transfer_admission import TransferAdmission, TransferBusy, ShareBusy, copy_share, link_ceiling  # noqa: E402
+from app.core.live_feed import others_here  # noqa: E402
+from app.core.transfer_admission import (  # noqa: E402
+    TransferAdmission, TransferBusy, OwnBusy, ShareBusy, copy_share, kept_for_others, link_ceiling)
 
 transfer_admission = TransferAdmission(
     limit=settings.max_concurrent_transfers,
     max_waiting=settings.max_queued_transfers,
     wait_seconds=settings.transfer_queue_wait_seconds,
+    kept=kept_for_others(settings.max_concurrent_transfers), others_here=others_here,
 )
 
 # GATE 1 — a SEPARATE, smaller admission pool for the ANONYMOUS inbound (receiver) upload finalize, so
@@ -218,10 +221,11 @@ def _busy_response(exc: TransferBusy) -> HTTPException:
                     f"running at once, the most one account may run{others}. Try again when one has finished."),
             headers={"Retry-After": str(exc.retry_after)},
         )
+    said = ("Too many of your transfers are running." if isinstance(exc, OwnBusy) else
+            f"The server is already handling {exc.limit} transfers.")
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail=(f"The server is already handling {exc.limit} transfers. "
-                f"Try again in a few seconds."),
+        detail=f"{said} Try again in a few seconds.",
         headers={"Retry-After": str(exc.retry_after)},
     )
 
@@ -21199,7 +21203,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
         # them, beside the transfers streaming, held the whole pool: nobody was answered.
         db.rollback()
         try:
-            transfer_slot = await transfer_admission.acquire()
+            transfer_slot = await transfer_admission.acquire(link_id, link=True)
         except TransferBusy as busy:
             await _publiclink_settle_failure(request, db, link_id, vault_id, file_id, "busy", client_ip, via)
             raise _busy_response(busy)
@@ -22218,7 +22222,7 @@ async def move_receiver_files_to_main_vault(
                     session, receiver_id, actor=user, ip_address=client_ip)
                 return answer
 
-        transfer_slot = await _admitted_holding_no_connection(db, account=account)
+        transfer_slot = await _admitted_holding_no_connection(db, account, copies=True)
         # Off the event loop, to its end: every file is read, re-encrypted and synced, and the audit rows commit there.
         return await off_loop.run_to_end_on_session(db, _move_and_record)
     finally:
@@ -22955,7 +22959,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
     if resolved is None:
         raise HTTPException(status_code=404, detail="This upload is not available.")
     receiver, session, vault, owner = resolved
-    declared = session.total_size       # kept apart from its row, which another finish of it may remove meanwhile
+    declared, link_id = session.total_size, receiver.id     # kept apart from their rows, which may go meanwhile
 
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
@@ -22967,7 +22971,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
 
     # GATE 1 — admit the assembling half on the anon-inbound budget.
     try:
-        transfer_slot = await receiver_transfer_admission.acquire()
+        transfer_slot = await receiver_transfer_admission.acquire(link_id, link=True)
     except TransferBusy as busy:
         raise _busy_response(busy)
 
@@ -28853,7 +28857,7 @@ async def upload_file(
         # request waiting for a slot holds no database connection meanwhile.
         if files:
             token = _bearer_credentials(request).credentials
-            transfer_slot = await _admitted_holding_no_connection(db)
+            transfer_slot = await _admitted_holding_no_connection(db, current_user.id)
             # What let it in, asked again once it has its slot, as a download asks it (_admitted_again): the session
             # signed out, the account locked, a temporary credential switched off or its scope narrowed, a capability
             # withdrawn, the vault's password changed while it waited.
@@ -30522,11 +30526,13 @@ async def complete_chunked_upload(
     """
     transfer_slot = None
 
+    account = current_user.id       # read now: the body ends its transaction before it asks for the slot
+
     async def admit():
         """Take the transfer slot. Called by the body once the request has earned one."""
         nonlocal transfer_slot
         try:
-            transfer_slot = await transfer_admission.acquire()
+            transfer_slot = await transfer_admission.acquire(account)
         except TransferBusy as busy:
             raise _busy_response(busy)
 
@@ -31374,7 +31380,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
         # Waits holding no connection, then asks again what let it in, and reads the file's row again: the file
         # may have been deleted or replaced, and the session, the scope or the vault's password changed, while it
         # waited.
-        transfer_slot = await _admitted_holding_no_connection(db)
+        transfer_slot = await _admitted_holding_no_connection(db, current_user.id)
         current_user, vault = _admitted_again(db, token, vault_id, password_hash_before, "FILE_DOWNLOAD",
                                               "file.download", allow_share=True)
         require_file_scope(db, current_user, vault_id, file_id)
@@ -32341,7 +32347,7 @@ async def preview_render_file(
         # the event loop. Taken AFTER the cheap 404/413 answers so a rejected caller never queues, and
         # waited for holding no connection; what let it in is asked again once it has its slot, and the
         # file's row read again (a file replaced meanwhile may now be too large).
-        transfer_slot = await _admitted_holding_no_connection(db)
+        transfer_slot = await _admitted_holding_no_connection(db, current_user.id)
         current_user, _ = _admitted_again(db, token, vault_id, password_hash_before, "FILE_DOWNLOAD",
                                           "file.download")
         require_file_scope(db, current_user, vault_id, file_id)
@@ -32576,12 +32582,14 @@ def _gate_move_copy_destination(db, vault_service, current_user, dest_vault_id, 
     return dest_vault
 
 
-async def _admitted_holding_no_connection(db, *, account=None):
+async def _admitted_holding_no_connection(db, account, *, copies=False):
     """A transfer slot for a download, a preview, a direct upload, a copy, a move or a folder copy, with the same
     answer as every transfer's when the deployment is full (503 with Retry-After).
 
-    With an ``account`` (a copy, a move to another vault, a folder copy), that account holds at most its share of
-    the slots with them (copy_share: a quarter of the ceiling, at least one); one past it waits for one of its own
+    ``account`` asks: what one account leaves to others is in app/core/transfer_admission.py.
+
+    With ``copies`` (a copy, a move to another vault, a folder copy), that account holds at most its share of the slots
+    with them (copy_share: a quarter of the ceiling, at least one); one past it waits for one of its own
     to end, in a waiting room of the account's own (a 429 when that is full or the wait runs out). A copy needs no
     slow client to last, and one account's folder copies of a large tree held every slot while everyone else waited.
 
@@ -32600,9 +32608,7 @@ async def _admitted_holding_no_connection(db, *, account=None):
     once it has its slot (_admitted_again), reading its rows again."""
     db.rollback()
     try:
-        if account is None:
-            return await transfer_admission.acquire()
-        return await transfer_admission.acquire(holder=account, share=copy_share(transfer_admission.limit))
+        return await transfer_admission.acquire(account, copy_share(transfer_admission.limit) if copies else None)
     except TransferBusy as busy:
         raise _busy_response(busy)
 
@@ -32721,7 +32727,7 @@ async def copy_file_endpoint(
                 ip_address=client_ip)
             return new_id
 
-        transfer_slot = await _admitted_holding_no_connection(db, account=account)
+        transfer_slot = await _admitted_holding_no_connection(db, account, copies=True)
         # Off the event loop, to its end: the copy reads, re-encrypts and syncs the whole file, and its audit
         # row commits there too (a commit on the loop waits for a disk the copies keep busy).
         new_id = await off_loop.run_to_end_on_session(db, _copy_and_record)
@@ -32812,7 +32818,7 @@ async def move_file_endpoint(
             # it; and it runs here, as a folder move and a rename do (work on the request's session runs off
             # the event loop only under a slot: app/core/off_loop.py).
             return {'message': 'File moved', 'id': _move_and_record(False)}
-        transfer_slot = await _admitted_holding_no_connection(db, account=account)
+        transfer_slot = await _admitted_holding_no_connection(db, account, copies=True)
         # Off the event loop, to its end: a move to another vault reads, re-encrypts and syncs the whole
         # file, then removes the source; its audit row commits there too.
         new_id = await off_loop.run_to_end_on_session(db, _move_and_record, True)
@@ -32940,7 +32946,7 @@ async def copy_folder_endpoint(
                 ip_address=client_ip)
             return new_id
 
-        transfer_slot = await _admitted_holding_no_connection(db, account=account)
+        transfer_slot = await _admitted_holding_no_connection(db, account, copies=True)
         # Off the event loop, to its end: every file in the tree is read, re-encrypted and synced, and the
         # audit row commits there too.
         new_id = await off_loop.run_to_end_on_session(db, _copy_folder_and_record)

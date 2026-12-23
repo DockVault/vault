@@ -14,6 +14,8 @@ transactions hold, and the real admission gate. tests/test_copies_on_the_transfe
 each on a running stack, and tests/test_transfer_admission_live.py checks the refusal on a ceiling of one.
 """
 import asyncio
+import inspect
+import re
 import threading
 import uuid
 from types import SimpleNamespace
@@ -27,7 +29,8 @@ set_bare_api_env()
 
 import app.api.api_server as S  # noqa: E402
 from app.core import database  # noqa: E402
-from app.core.transfer_admission import TransferAdmission, admitted_at_most, ceiling, link_ceiling  # noqa: E402
+from app.core.transfer_admission import (  # noqa: E402
+    TransferAdmission, admitted_at_most, ceiling, kept_for_others, link_ceiling)
 from _async_run import run_coroutine  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -520,3 +523,19 @@ def test_the_web_server_asks_at_its_start_whether_the_pools_fit(monkeypatch):
     with pytest.raises(Asked):
         run_coroutine(S.lifespan(S.app).__aenter__())
     assert calls == ["runtime", ("newer data", "web"), "tables", "pools"]
+
+
+def test_every_transfer_says_whose_it_is_and_the_ceiling_keeps_some_for_others():
+    """Where one did not, it took what is kept for others. Mutations: an upload's finish that names nobody; the
+    ceiling made without what it keeps."""
+    asked = re.findall(r"\btransfer_admission\.acquire\((.*)\)", inspect.getsource(S))
+    assert len(asked) == 3 and all(asked), asked
+    assert S.transfer_admission._kept == kept_for_others(S.transfer_admission.limit) > 0
+    assert S.transfer_admission._others_here is S.others_here
+
+
+def test_somebody_whose_own_transfers_are_in_the_way_is_told_so():
+    """The same 503 and Retry-After as for a full server. Mutation: one text for both."""
+    said = S._busy_response(S.OwnBusy(retry_after=20, waiting=3, limit=16))
+    assert (said.status_code, said.headers) == (503, {"Retry-After": "20"})
+    assert said.detail == "Too many of your transfers are running. Try again in a few seconds."

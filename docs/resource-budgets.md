@@ -267,6 +267,20 @@ only turned away once the queue (`MAX_QUEUED_TRANSFERS`, 32) is also full or the
 (`TRANSFER_QUEUE_WAIT_SECONDS`, 20) expires. A refusal is a `503` with `Retry-After`, deliberately
 distinct from a failure, so a client can tell "come back shortly" from "this file is broken".
 
+**One account leaves room for another.** Somebody alone uses every slot that is free. Where somebody
+else has the web app open or transfers too, or did in the last ten minutes, the last quarter of the
+slots (4 at the default ceiling, at least one, none at a ceiling of 1) goes only to an account that
+holds none, or no more than its even part of them: 8 each for two accounts, 5 for three. A slot that
+comes free goes to the one of those waiting that holds the fewest, not to the one that asked first.
+Whoever is held back waits like any transfer, and gets a free slot at the end of the wait if nobody
+came for it. The `503` says "Too many of your transfers are running" to somebody whose own transfers
+are what is in the way. An account that has no transfer here also finds a place to wait when
+another's requests fill the queue. Public links have no account: each link counts by itself, and all
+of them together stay out of the last quarter. What a link receives has the slots of its own named
+below, and a freed one goes to the link that holds the fewest. One gap is left: while nobody else is
+there, one person's downloads that never end can hold every slot, and whoever comes next waits for
+one of them.
+
 **One account's copies hold at most a quarter of the slots.** A copy, a move to another vault and a
 folder copy need no slow client to last: one account's folder copies of a large tree held every slot
 for minutes. So one account holds at most a quarter of the ceiling with them (at least one: 4 at the

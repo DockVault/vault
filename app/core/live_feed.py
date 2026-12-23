@@ -546,6 +546,13 @@ def stats() -> dict:
     return hub.stats() if hub is not None else {"open": 0, "receiving": 0, "subscription": IDLE}
 
 
+def others_here(account) -> bool:
+    """Whether a tab of anybody but ``account`` is open on this process: every signed-in tab holds a socket. A program
+    that signs in without the web app holds none."""
+    hub = _hubs.get(asyncio.get_running_loop())
+    return hub is not None and any(member.claims["sub"] != str(account) for member in hub._members)
+
+
 async def stop() -> None:
     """The server stops: the running loop's hub ends its sockets, its subscription and its check."""
     hub = _hubs.pop(asyncio.get_running_loop(), None)

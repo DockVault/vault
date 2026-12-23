@@ -17,11 +17,16 @@ The rules this implements:
   distinction the caller cannot make if both arrive as a five hundred.
 - **Waiting is bounded too.** An unbounded queue is an unbounded memory cost of its own, and a
   caller left waiting indefinitely is a worse experience than a prompt refusal it can act on.
+- **One account leaves room for another.** Someone alone uses every slot that is free. Where others are signed in or
+  transfer too, the last quarter of the slots goes only to an account that holds none, or fewer than its even part of
+  them, and a slot that comes free goes to the one of those waiting that holds the fewest. Public links have no
+  account: each counts by itself, and all of them together stay out of the last quarter.
 """
 
 import asyncio
 import math
 import threading
+import time
 
 
 def ceiling(limit) -> int:
@@ -41,6 +46,12 @@ def copy_share(limit) -> int:
     folder copies of a large tree held every slot for minutes, and everyone else's downloads and uploads waited,
     then were refused."""
     return max(1, int(limit) // 4)
+
+
+def kept_for_others(limit) -> int:
+    """The last slots of a ceiling configured as ``limit``, which one account does not take while others transfer too:
+    a quarter of it, at least one, and never all of it."""
+    return min(max(1, int(limit) // 4), ceiling(limit) - 1)
 
 
 def admitted_at_most(limit) -> int:
@@ -80,6 +91,18 @@ class ShareBusy(TransferBusy):
         self.share = share
 
 
+class OwnBusy(TransferBusy):
+    """The transfers of the one who asks are what it waited for: it holds its even part of the slots, or more."""
+
+
+class _Party:
+    """An account, or a public link, with what it holds and waits for."""
+    __slots__ = ("held", "waiting", "is_link")
+
+    def __init__(self, is_link):
+        self.held, self.waiting, self.is_link = 0, 0, is_link
+
+
 class TransferAdmission:
     """A bounded number of transfer slots, with a bounded queue for the overflow.
 
@@ -94,16 +117,28 @@ class TransferAdmission:
     # carries a Retry-After, which is an integer number of seconds, so an unbounded float here
     # turns every refusal into a server error instead of a "come back shortly".
     MAX_WAIT_SECONDS = 3600.0
+    # How long an account that had a transfer still counts as one of those that transfer. Someone else who comes back
+    # within it finds a slot.
+    RECENT_SECONDS = 600.0
 
-    def __init__(self, limit: int, max_waiting: int, wait_seconds: float):
+    def __init__(self, limit: int, max_waiting: int, wait_seconds: float, kept: int = 0, others_here=None):
+        """``kept``: how many of the slots one account leaves to others (kept_for_others). ``others_here(account)``:
+        whether anybody else is signed in just now, who may want a slot next."""
         self._limit = ceiling(limit)
+        self._kept = kept
+        self._others_here = others_here
+        # Touched on the loop only: the free slots, who holds or waits for one, when each account last had one, and
+        # those waiting, in the order they came: a future each, and its party (None: nobody in particular).
+        self._free = self._limit
+        self._parties = {}
+        self._seen = {}
+        self._line = {}
         # holder -> [a semaphore of its share, the acquires using it, those of them waiting for it]: see acquire().
-        # Touched on the loop only, as the semaphores are.
+        # Touched on the loop only.
         self._holders = {}
         self._holder_of = {}
         self._max_waiting = max(0, int(max_waiting))
         self._wait_seconds = self._usable_wait(wait_seconds)
-        self._semaphore = asyncio.Semaphore(self._limit)
         # A token per admitted transfer, rather than a count. A count cannot tell a release by the
         # holder from a release by something that never held anything, and it is wrong in a way
         # that is hard to see: a stray release hands out a slot nobody took, quietly raising the
@@ -141,23 +176,26 @@ class TransferAdmission:
             return 0.0
         return min(cls.MAX_WAIT_SECONDS, max(0.0, value))
 
-    async def acquire(self, holder=None, share=None):
+    async def acquire(self, holder=None, share=None, *, link=False):
         """Take a slot, waiting if the deployment is full. Raises :class:`TransferBusy` if not.
 
         Returns a token, which is what gives the slot back. The waiting room is checked before
         joining it, so a burst that is never going to be served is refused now rather than after a
         timeout each.
 
-        With a ``holder`` (an account), at most ``share`` of the slots are held by that holder's
-        acquires at once: one past its share waits for one of its own to end, within the same wait as for
+        ``holder`` is the account that asks, or the public link (``link``), for what one of them leaves to others: see
+        the module, and _may.
+
+        With a ``share``, at most that many of the slots are held by the holder's acquires with one
+        at once: one past its share waits for one of its own to end, within the same wait as for
         a slot, in a waiting room of the holder's own, as large as the deployment's. So one account's copies
         cannot hold every slot while everyone else waits, nor fill the deployment's waiting room so that
         everyone else is refused at once: only an acquire that holds its share waits there (for a slot),
         at most ``share`` of them for a holder. One past its share when the holder's own room is full, or
         that waited for its share as long as it may, is refused with :class:`ShareBusy`.
         """
-        if holder is None:
-            await self._take(self._semaphore, self._wait_seconds)
+        if share is None:
+            await self._take(holder, link, self._wait_seconds)
         else:
             loop = asyncio.get_running_loop()
             started = loop.time()
@@ -168,7 +206,7 @@ class TransferAdmission:
             try:
                 await self._take_share(entry, ceiling(share), self._wait_seconds)
                 try:
-                    await self._take(self._semaphore, self._wait_seconds - (loop.time() - started))
+                    await self._take(holder, link, self._wait_seconds - (loop.time() - started))
                 except BaseException:
                     entry[0].release()
                     raise
@@ -180,37 +218,112 @@ class TransferAdmission:
         with self._counter_lock:
             self._live.add(token)
             if holder is not None:
-                self._holder_of[token] = holder
+                self._holder_of[token] = (holder, share is not None)
             self._admitted += 1
             self._peak_in_flight = max(self._peak_in_flight, len(self._live))
         return token
 
-    async def _take(self, semaphore, wait):
-        """Take ``semaphore``: at once when it is free, otherwise through the waiting room, for up to ``wait``
-        seconds. Raises :class:`TransferBusy` when the waiting room is full or the wait runs out."""
-        if not semaphore.locked():
-            await semaphore.acquire()
+    async def _take(self, holder, link, wait):
+        """Take a slot: at once when there is one for ``holder``, otherwise through the waiting room, for up to
+        ``wait`` seconds. Raises :class:`TransferBusy` when the waiting room is full or the wait runs out."""
+        party = None if holder is None else self._parties.setdefault(holder, _Party(link))
+        if self._may(party):
+            self._give(holder, party)
             return
         with self._counter_lock:
-            if self._waiting >= self._max_waiting:
+            # An account that has nothing here yet finds a place to wait, however many of another's wait already.
+            first = party is not None and not link and not party.held and not party.waiting
+            if self._waiting >= self._max_waiting and not (first and self._max_waiting):
                 waiting = self._waiting
                 self._refused += 1
-                raise TransferBusy(
-                    retry_after=self._retry_after(), waiting=waiting, limit=self._limit)
+                self._forget(holder)
+                raise self._busy(party, waiting)
             self._waiting += 1
+        came = asyncio.get_running_loop().create_future()
+        self._line[came] = (holder, party)
+        if party is not None:
+            party.waiting += 1
+        timed_out = False
         try:
-            await asyncio.wait_for(semaphore.acquire(), timeout=max(0.0, wait))
-        except asyncio.TimeoutError:
-            with self._counter_lock:
-                # Minus this caller: it is being refused, not left waiting, and reporting
-                # itself as one of the queue makes a deployment look busier than it is.
-                waiting = max(0, self._waiting - 1)
-                self._refused += 1
-            raise TransferBusy(
-                retry_after=self._retry_after(), waiting=waiting, limit=self._limit)
+            await asyncio.wait({came}, timeout=max(0.0, wait))
+            timed_out = not came.done()
+        except BaseException:
+            if came.done():                 # it had just got one, and nobody is there to use it
+                self._put_back(holder)
+            raise
         finally:
+            self._line.pop(came, None)
+            if party is not None:
+                party.waiting -= 1
             with self._counter_lock:
                 self._waiting -= 1
+                waiting = self._waiting
+            self._forget(holder)
+        if not timed_out:
+            return
+        if self._free and party is not None and not link:
+            # Held back for others, and none came for it: whoever else waits is held back too.
+            self._give(holder, self._parties.setdefault(holder, party))
+            return
+        with self._counter_lock:
+            self._refused += 1
+        raise self._busy(party, waiting)
+
+    def _busy(self, party, waiting) -> TransferBusy:
+        own = party is not None and not party.is_link and party.held and party.held >= self._even_part()
+        return (OwnBusy if own else TransferBusy)(self._retry_after(), waiting, self._limit)
+
+    def _even_part(self) -> float:
+        """The slots each account has when those that transfer, or did a short while ago, share them evenly. When there
+        is one, and somebody else is signed in, that is two."""
+        since = time.monotonic() - self.RECENT_SECONDS
+        for holder in [h for h, at in self._seen.items() if at < since]:
+            del self._seen[holder]
+        accounts = self._seen.keys() | {h for h, party in self._parties.items() if not party.is_link}
+        if len(accounts) == 1 and self._others_here is not None and self._others_here(*accounts):
+            return self._limit / 2
+        return self._limit / max(1, len(accounts))
+
+    def _may(self, party) -> bool:
+        """Whether ``party`` may have a slot now. The last ``kept`` go to an account that holds none, or that has no
+        more than its even part with this one."""
+        if self._free > self._kept or party is None:
+            return self._free > 0
+        return self._free > 0 and not party.is_link and (not party.held or party.held + 1 <= self._even_part())
+
+    def _give(self, holder, party) -> None:
+        self._free -= 1
+        if party is not None:
+            party.held += 1
+            if not party.is_link:
+                self._seen[holder] = time.monotonic()
+
+    def _put_back(self, holder) -> None:
+        """A slot of ``holder`` is free again."""
+        self._free += 1
+        party = self._parties.get(holder)
+        if party is not None:
+            party.held -= 1
+            if not party.is_link:
+                self._seen[holder] = time.monotonic()
+            self._forget(holder)
+        self._hand_on()
+
+    def _forget(self, holder) -> None:
+        party = self._parties.get(holder)
+        if party is not None and not party.held and not party.waiting:
+            del self._parties[holder]
+
+    def _hand_on(self) -> None:
+        """Give what is free to those that wait and may have it: to the one that holds the fewest, and of several to
+        the one that came first."""
+        while self._free:
+            able = [came for came, (_, party) in self._line.items() if not came.done() and self._may(party)]
+            if not able:
+                return
+            came = min(able, key=lambda one: getattr(self._line[one][1], "held", 0))
+            self._give(*self._line[came])
+            came.set_result(None)
 
     async def _take_share(self, entry, share, wait):
         """Take the holder's share (``entry``): at once when it is free, otherwise through the holder's own waiting
@@ -250,9 +363,9 @@ class TransferAdmission:
             if token not in self._live:
                 return
             self._live.discard(token)
-            holder = self._holder_of.pop(token, None)
-        self._semaphore.release()
-        if holder is not None:
+            holder, shares = self._holder_of.pop(token, (None, False))
+        self._put_back(holder)
+        if shares:
             entry = self._holders.get(holder)
             if entry is not None:
                 entry[0].release()

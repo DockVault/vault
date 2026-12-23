@@ -674,7 +674,7 @@ def test_the_download_lookups_answer_404_before_any_bytes_or_budget():
     body = _function(API, "async def _serve_file(")
     lookup = body.index("File.id == file_id, File.vault_id == vault_id, file_expiry.live_clause()")
     at_the_door = body.index("\n        _the_file()\n")
-    assert lookup < at_the_door < body.index("transfer_slot = await _admitted_holding_no_connection(db)")
+    assert lookup < at_the_door < body.index("transfer_slot = await _admitted_holding_no_connection(db, ")
     assert lookup < body.index("burn_share_download")   # the burn picked for a download or a preview
 
 

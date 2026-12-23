@@ -10,6 +10,8 @@ slots are released twice or released by something that never took one.
 """
 
 import asyncio
+import types
+import uuid
 
 from _async_run import run_coroutine  # the one loop helper; see tests/_async_run.py
 
@@ -436,10 +438,10 @@ def test_the_wait_for_its_share_and_for_a_slot_is_one_wait():
         slot_waits = []
         take = gate._take
 
-        async def recorded(semaphore, seconds):
-            if semaphore is gate._semaphore and asyncio.current_task() is late:
+        async def recorded(holder, link, seconds):
+            if asyncio.current_task() is late:
                 slot_waits.append(seconds)
-            return await take(semaphore, seconds)
+            return await take(holder, link, seconds)
 
         gate._take = recorded
         started = loop.time()
@@ -505,4 +507,262 @@ def test_a_holder_that_stops_waiting_for_a_slot_gives_its_share_back_while_its_o
         for t in (first, second):
             gate.release(t)
         assert gate._holders == {}
+    run_coroutine(_go())
+
+
+# --- one account leaves room for another ---------------------------------------------------------------------------
+
+def _gate(limit=16, max_waiting=32, wait=5.0):
+    from app.core.transfer_admission import kept_for_others
+    return TransferAdmission(limit=limit, max_waiting=max_waiting, wait_seconds=wait, kept=kept_for_others(limit))
+
+
+async def _asked(gate, holder, many=1, **how):
+    """``many`` transfers of ``holder`` that asked for a slot, one after another."""
+    tasks = [asyncio.create_task(gate.acquire(holder, **how)) for _ in range(many)]
+    await asyncio.sleep(0.02)
+    return tasks
+
+
+def _have(tasks):
+    return sum(t.done() and not t.cancelled() and t.exception() is None for t in tasks)
+
+
+async def _end(gate, *tasks):
+    for t in tasks:
+        t.cancel()
+    for said in await asyncio.gather(*tasks, return_exceptions=True):
+        gate.release(said)
+    assert gate.stats()["in_flight"] == gate.stats()["waiting"] == 0 and gate._free == gate.limit
+    assert gate._parties == gate._line == gate._holder_of == {}, "something of it is left"
+
+
+def test_a_quarter_of_the_slots_is_kept_for_others_and_never_all_of_them():
+    from app.core.transfer_admission import kept_for_others
+    assert [kept_for_others(n) for n in (-3, 0, 1, 2, 3, 4, 8, 16, 40)] == [0, 0, 0, 1, 1, 1, 2, 4, 10]
+
+
+def test_somebody_alone_uses_every_slot_at_once():
+    """Mutation: what is kept for others kept from everybody."""
+    async def _go():
+        gate = _gate()
+        mine = await _asked(gate, "ann", 16)
+        assert _have(mine) == 16
+        await _end(gate, *mine)
+    run_coroutine(_go())
+
+
+def test_where_others_transfer_too_one_account_leaves_the_last_quarter_to_them():
+    """Ben had a transfer a moment ago. Ann's thirty take twelve; what Ben asks for he gets at once, and Cleo, who
+    was not here before, too. Mutations: nothing kept; ended transfers not remembered; the even part not asked."""
+    async def _go():
+        gate = _gate()
+        gate.release(await gate.acquire("ben"))
+        ann = await _asked(gate, "ann", 30)
+        assert _have(ann) == 12
+        ben = await _asked(gate, "ben", 3)
+        cleo = await _asked(gate, "cleo")
+        assert (_have(ben), _have(cleo), _have(ann)) == (3, 1, 12)
+        await _end(gate, *ann, *ben, *cleo)
+    run_coroutine(_go())
+
+
+def test_an_account_takes_of_the_last_quarter_up_to_its_even_part():
+    """Of two accounts each has eight. Mutation: one more, or one fewer, than the even part."""
+    async def _go():
+        gate = _gate()
+        links = await _asked(gate, "link", 8, link=True)
+        ann, ben = await _asked(gate, "ann", 3), await _asked(gate, "ben", 1)
+        assert (_have(links), _have(ann), _have(ben)) == (8, 3, 1)      # the four that are left are the last quarter
+        ben += await _asked(gate, "ben", 4)
+        assert _have(ben) == 5
+        gate2 = _gate(limit=8)
+        gate2.release(await gate2.acquire("ben"))
+        links2, ann2 = await _asked(gate2, "link", 3, link=True), await _asked(gate2, "ann", 5)
+        assert _have(ann2) == 4, "its even part of eight is four, and one slot is still free"
+        assert gate2._free == 1
+        await _end(gate, *links, *ann, *ben)
+        await _end(gate2, *links2, *ann2)
+    run_coroutine(_go())
+
+
+def test_a_slot_that_comes_free_goes_to_the_one_that_holds_the_fewest():
+    """Ann alone filled the server. Her fourteen that wait came first; Ben's gets the first slot, then it is one of
+    hers, the first that came. Mutations: the one that came first; the last that came."""
+    async def _go():
+        gate = _gate()
+        ann = await _asked(gate, "ann", 30)
+        ben = await _asked(gate, "ben", 1)
+        assert (_have(ann), _have(ben)) == (16, 0)
+        gate.release(ann.pop(0).result())
+        await asyncio.sleep(0.02)
+        assert (_have(ann), _have(ben)) == (15, 1)
+        for _ in range(4):                      # down to the last quarter, which is not hers now
+            gate.release(ann.pop(0).result())
+            await asyncio.sleep(0.02)
+        assert _have(ann) == 11 and gate._free == 4
+        gate.release(ann.pop(0).result())
+        await asyncio.sleep(0.02)
+        assert _have(ann) == 11 and ann[10].done() and not ann[11].done()
+        await _end(gate, *ann, *ben)
+    run_coroutine(_go())
+
+
+def test_public_links_stay_out_of_the_last_quarter_and_each_counts_by_itself():
+    """Mutations: a link treated as an account; all links counted as one."""
+    async def _go():
+        gate = _gate()
+        one, two = await _asked(gate, "one", 11, link=True), await _asked(gate, "two", 3, link=True)
+        assert (_have(one), _have(two)) == (11, 1) and gate._free == 4
+        three = await _asked(gate, "three", 1, link=True)
+        gate.release(one.pop(0).result())
+        await asyncio.sleep(0.02)
+        assert (_have(two), _have(three)) == (1, 1), "the one that holds none comes first"
+        ann = await _asked(gate, "ann", 4)
+        assert _have(ann) == 4
+        await _end(gate, *one, *two, *three, *ann)
+        small = _gate(limit=1)
+        only = await _asked(small, "one", 1, link=True)
+        assert _have(only) == 1, "on the smallest server a link has the one slot there is"
+        await _end(small, *only)
+    run_coroutine(_go())
+
+
+@pytest.mark.parametrize("ben_comes", [False, True])
+def test_nobody_is_turned_away_from_a_free_slot_that_nobody_came_for(ben_comes):
+    """Ben has gone. Ann's thirteenth waits its time in case he comes back, and then gets the slot. A link
+    does not. Where Ben came back, he has the four. Mutations: refused with a slot free; a link given one too."""
+    async def _go():
+        gate = _gate(wait=0.3)
+        gate.release(await gate.acquire("ben"))
+        ann = await _asked(gate, "ann", 14)
+        link = await _asked(gate, "link", 1, link=True)
+        assert _have(ann) == 12
+        ben = await _asked(gate, "ben", 9) if ben_comes else []
+        await asyncio.sleep(0.6)
+        assert _have(link) == 0 and type(link[0].exception()) is TransferBusy
+        assert (_have(ann), _have(ben)) == ((12, 4) if ben_comes else (14, 0))
+        await _end(gate, *ann, *link, *ben)
+    run_coroutine(_go())
+
+
+def test_the_refusal_says_whose_transfers_are_in_the_way():
+    """Ann holds twelve and Ben four: hers is refused for her own, his for the server's. Mutation: one answer."""
+    from app.core.transfer_admission import OwnBusy
+
+    async def _go():
+        gate = _gate(wait=0.2)
+        gate.release(await gate.acquire("ben"))
+        ann, ben = await _asked(gate, "ann", 13), await _asked(gate, "ben", 5)
+        link = await _asked(gate, "link", 1, link=True)
+        await asyncio.sleep(0.5)
+        assert [type(t.exception()) for t in (ann[12], ben[4], link[0])] == [OwnBusy, TransferBusy, TransferBusy]
+        await _end(gate, *ann, *ben, *link)
+        for one in ("ann", "ben"):
+            gate.release(await gate.acquire(one))
+        link = await _asked(gate, "link", 13, link=True)
+        await asyncio.sleep(0.5)
+        assert type(link[12].exception()) is TransferBusy, "nobody reads 'your transfers' of a public link"
+        await _end(gate, *link)
+    run_coroutine(_go())
+
+
+def test_one_account_that_fills_the_waiting_room_does_not_shut_another_out():
+    """Mutations: a full room refuses everybody; a second of Ben's, or a link's, let in as well; a room of 0 let
+    somebody wait."""
+    async def _go():
+        gate = _gate(max_waiting=4)
+        ann = await _asked(gate, "ann", 21)
+        assert _have(ann) == 16 and isinstance(ann[20].exception(), TransferBusy)
+        ben = await _asked(gate, "ben", 2)
+        assert not ben[0].done() and isinstance(ben[1].exception(), TransferBusy)
+        link = await _asked(gate, "link", 1, link=True)
+        assert link[0].done() and isinstance(link[0].exception(), TransferBusy)
+        gate.release(ann.pop(0).result())
+        await asyncio.sleep(0.02)
+        assert _have(ben) == 1
+        none = _gate(limit=1, max_waiting=0)
+        held = await _asked(none, "ann")
+        with pytest.raises(TransferBusy):
+            await asyncio.wait_for(none.acquire("ben"), timeout=1)
+        await _end(gate, *ann, *ben, *link)
+        await _end(none, *held)
+    run_coroutine(_go())
+
+
+def test_one_that_leaves_as_it_gets_its_slot_gives_it_back():
+    """Its client left in the same moment. Mutation: the slot not put back: it is lost for good."""
+    async def _go():
+        gate = _gate(limit=1)
+        held = await gate.acquire("ann")
+        ben, cleo = await _asked(gate, "ben"), await _asked(gate, "cleo")
+        gate.release(held)
+        ben[0].cancel()
+        await asyncio.sleep(0.02)
+        assert ben[0].cancelled() and _have(cleo) == 1
+        await _end(gate, *cleo)
+    run_coroutine(_go())
+
+
+def test_an_account_counts_as_one_that_transfers_for_ten_minutes(monkeypatch):
+    """From the end of its last one. Mutations: remembered for good: the vault of one person would never be theirs
+    alone again; only the ended ones counted; counted from the beginning."""
+    from app.core import transfer_admission as T
+
+    async def _go():
+        gate, now = _gate(), [1000.0]
+        monkeypatch.setattr(T.time, "monotonic", lambda: now[0])
+        gate.release(await gate.acquire("ben"))
+        now[0] += 599
+        assert gate._even_part() == 16 / 1 and "ben" in gate._seen
+        ann = [await gate.acquire("ann") for _ in range(12)]
+        assert gate._even_part() == 8
+        now[0] += 2
+        assert gate._even_part() == 16 and "ben" not in gate._seen
+        ann += [await asyncio.wait_for(gate.acquire("ann"), 1) for _ in range(4)]
+        for token in ann:
+            gate.release(token)
+        now[0] += 601
+        long = await gate.acquire("ben")
+        now[0] += 3000
+        await gate.acquire("ann")
+        assert gate._even_part() == 8, "a transfer that began long ago and still runs counts"
+        gate.release(long)
+        now[0] += 599
+        assert gate._even_part() == 8, "and for ten minutes from its end"
+    run_coroutine(_go())
+
+
+def test_one_account_is_not_alone_while_somebody_else_is_signed_in():
+    """Ben has a tab open and never had a transfer: Ann's sixteenth waits, and Ben's download gets its slot at once.
+    Mutations: who is signed in not asked; asked about nobody; Ann's own tab taken for somebody else's."""
+    from app.core import live_feed
+    from app.core.transfer_admission import kept_for_others
+
+    async def _go():
+        hub = live_feed.for_this_loop(sessions_ended=None, sees_activity=None, judge_outside=None)
+
+        def tab(who):
+            return live_feed.Member(None, types.SimpleNamespace(is_temporary=False), {"sub": str(who)}, None)
+        ann, ben = uuid.uuid4(), uuid.uuid4()
+        gate = TransferAdmission(16, 32, 5, kept_for_others(16), live_feed.others_here)
+        hub._members[tab(ann)] = hub._members[tab(ann)] = True
+        mine = await _asked(gate, ann, 16)
+        assert _have(mine) == 16, "her own two tabs are nobody else"
+        await _end(gate, *mine)
+        gate._seen.clear()
+        hub._members[tab(ben)] = True
+        mine = await _asked(gate, ann, 16)
+        assert _have(mine) == 12
+        his = await _asked(gate, ben)
+        assert _have(his) == 1
+        await _end(gate, *mine, *his)
+    run_coroutine(_go())
+
+
+def test_nobody_is_here_before_the_first_tab_opens():
+    from app.core import live_feed
+
+    async def _go():
+        assert live_feed.others_here("ann") is False
     run_coroutine(_go())
