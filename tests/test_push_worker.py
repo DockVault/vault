@@ -167,7 +167,7 @@ const out = {};
 
     // The ring and the end of one call, in each order; what stands on the screen follows what was shown.
     const call = async (id, steps) => {
-        const tag = 'call-' + CID.replace('1b4e', id);
+        const tag = id.startsWith('ended-') ? id : 'call-' + CID.replace('1b4e', id);
         screen = [];
         const got = [];
         for (const step of steps) {
@@ -186,6 +186,7 @@ const out = {};
     out.missed_then_ring = await call('5b4e', ['missed', 'ring']);
     out.missed_swept_then_ring = await call('6b4e', ['missed', 'swept away', 'ring']);
     out.declined_then_ring = await call('7b4e', ['declined', 'ring']);
+    out.missed_then_ring_signed_out = await call('ended-call-00000000000000aa', ['missed', 'ring']);
     out.two_rings = await call('8b4e', ['ring', 'ring']);
     // What stands there was shown before the browser started this worker anew: only the notice says it.
     screen = [{ tag: 'call-' + CID.replace('1b4e', 'bb4e'), title: 'ada', body: 'before', timestamp: Date.now(),
@@ -304,6 +305,7 @@ def test_a_ring_that_comes_after_its_end_does_not_ring(seen):
     """The end stands there already, or stood there and was swept away: it is shown again, quietly. Mutations: OVER not
     kept; the notice there not looked for."""
     assert seen["missed_then_ring"] == [MISSED, STILL_MISSED]
+    assert seen["missed_then_ring_signed_out"] == [MISSED, STILL_MISSED], "a device whose sign-in has ended"
     assert seen["missed_swept_then_ring"] == [MISSED, STILL_MISSED]
     assert seen["declined_then_ring"] == [["declined", False, False, True, False]] * 2
     assert seen["two_rings"] == [RINGS, RINGS], "a ring of a call that is not over rings"

@@ -1968,6 +1968,24 @@ def test_what_the_cache_keeps_of_a_device_goes_with_it(quiet, how):
     assert phone.endpoint not in _devices(w, w.bob) and kept() == []
 
 
+def test_a_message_read_elsewhere_loses_its_notice_though_a_call_was_missed_after_it(quiet):
+    """The call has a notice of its own. A message after it keeps the first one's. Mutation: the call counted."""
+    from app.core import chat
+    w = quiet
+    with _db(w) as db:
+        conv, ada = db.get(m.ChatConversation, w.cid), db.get(m.User, w.ada)
+        first = chat._system(db, conv, ada, "created")
+        db.query(m.ChatMember).filter_by(user_id=w.bob, conversation_id=w.cid).update({"last_read_seq": first.seq})
+        told = {f"chat:{w.cid}": first.seq}
+        call = {"id": str(uuid.uuid4()), "kind": "audio", "outcome": "missed", "seconds": 0}
+        chat._system(db, conv, ada, "call", targets=[w.bob], call=call, missed=True)
+        assert chat._unread_counts(db, db.get(m.User, w.bob), [w.cid]) == {w.cid: (1, 1)}
+        assert pn._read_since(db, str(w.bob), told) == list(told)
+        chat._system(db, conv, ada, "created").kind = "text"
+        db.flush()
+        assert pn._read_since(db, str(w.bob), told) == []
+
+
 def test_the_rooms_notice_goes_once_every_channel_it_stands_for_is_read(quiet):
     w = quiet
     phone, _ = _closing(w, w.bob)
