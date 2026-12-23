@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 from urllib.parse import parse_qs
 
 import pytest
@@ -124,11 +125,65 @@ def test_the_desktop_app_s_way_takes_no_cookie(known):
     assert status == 200 and body["access_token"]
 
 
-@pytest.mark.parametrize("host,sent", [("localhost:8000", True), ("192.0.2.7:8000", False)])
-def test_the_opener_policy_goes_where_a_browser_acts_on_it(known, monkeypatch, host, sent):
-    """Over HTTPS and on this computer. Anywhere else a browser reports the header as a mistake of the page."""
+def _addressed(monkeypatch, allowed_hosts):
+    """ALLOWED_HOSTS as given, read as the vault reads it (the harness stands in for that otherwise)."""
+    from app.core import public_url
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "allowed_hosts", allowed_hosts)
+    monkeypatch.setattr(public_url, "public_base_url", public_url._configured)
+
+
+@pytest.mark.parametrize("address", ["https://vault.example.test", "vault.example.test"])
+def test_the_opener_policy_goes_wherever_the_vault_s_address_reads_as_https(known, monkeypatch, address):
+    """A bare name in ALLOWED_HOSTS and a proxy that ends HTTPS and does not say so: the request looks like plain
+    HTTP, a sign-in through a provider works, and its window must not be the page's to read."""
     from app.core import session_cookie
     h, _, _ = known
+    _addressed(monkeypatch, address)
+    monkeypatch.setattr(session_cookie, "taken_as_https", lambda conn: False)
+    assert _call(h.S, "GET", "/health")[2]["cross-origin-opener-policy"] == "same-origin"
+
+
+def test_the_cookie_carries_the_port_of_the_vault_s_address(known):
+    """Two vaults on one host name: each has a cookie of its own, as the session's is."""
+    h, p, _ = known
+    _state, cookie = _started(h, p, {"Host": "vault.example.test:8443"})
+    assert _pair(cookie).split("=", 1)[0] == "__Host-Http-dv_sign_in_8443"
+
+
+@pytest.mark.parametrize("with_cookie", [True, False])
+def test_a_sign_in_tied_to_no_browser_is_refused(known, with_cookie):
+    """A start kept from before the vault tied sign-ins to a browser: nobody can say whose it was."""
+    h, p, _ = known
+    state, given = _started(h, p)
+    key = "sso:state:" + state
+    kept = json.loads(h.redis.rows[key])
+    assert kept.pop("browser_hash")
+    h.redis.rows[key] = json.dumps(kept)
+    location = _back(h, p, state, _pair(given) if with_cookie else None)
+    assert location == f"/#sso-error={sso.OTHER_BROWSER}"
+
+
+@pytest.mark.parametrize("value", ["A" * 43 + "x", "A" * 43 + "%0A", "A" * 42])
+def test_a_value_of_another_length_is_not_the_browser_s(value):
+    from starlette.requests import HTTPConnection
+    conn = HTTPConnection({"type": "http", "scheme": "http", "path": "/", "query_string": b"",
+                           "server": ("localhost", 8000),
+                           "headers": [(b"host", b"localhost:8000"), (b"cookie", b"")]})
+    name = sign_in_browser.cookie_name(conn)
+    conn._cookies = {name: "A" * 43}
+    assert sign_in_browser.held_hash(conn)
+    conn._cookies = {name: value}
+    assert sign_in_browser.held_hash(conn) is None
+
+
+@pytest.mark.parametrize("host,sent", [("localhost:8000", True), ("192.0.2.7:8000", False)])
+def test_the_opener_policy_goes_where_a_browser_acts_on_it(known, monkeypatch, host, sent):
+    """On a vault without an https address: over HTTPS and on this computer. Anywhere else a browser reports the
+    header as a mistake of the page."""
+    from app.core import session_cookie
+    h, _, _ = known
+    _addressed(monkeypatch, "")
     monkeypatch.setattr(session_cookie, "taken_as_https", lambda conn: False)
     headers = _call(h.S, "GET", "/health", headers={"Host": host})[2]
     assert headers.get("cross-origin-opener-policy") == ("same-origin" if sent else None)

@@ -158,6 +158,16 @@ def test_an_invitation_finished_by_another_browser_makes_no_account(monkeypatch)
     assert [i.subject for i in h.identities()] == ["mallory-subject"] and mallory.groups == [] and h.requests() == []
 
 
+def test_an_invitation_s_code_is_worth_nothing_in_a_second_browser(monkeypatch):
+    """Read off the page with the tab's own proof, and redeemed elsewhere: no account, no session, and it is spent."""
+    h, p, inv, token, finance, location = _an_invitation_opened_by_a_colleague(monkeypatch)
+    own, h.cookies = h.cookies, {}
+    assert h.finish(location, verifier="mallory-tab")[0] == 401
+    h.cookies = own
+    assert h.finish(location, verifier="mallory-tab")[0] == 401
+    assert h.users_named("mallory") == [] and h.identities() == [] and inv.accepted_at is None
+
+
 def test_an_invitation_redeemed_by_its_own_tab_is_written_whole_in_one_commit(monkeypatch):
     """The acceptance by the tab that started it: the account, its identity, the departments the provider's
     groups map to and the claimed invitation, together."""

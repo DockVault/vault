@@ -706,10 +706,13 @@ def _install_access_log_redaction() -> None:
 
 def _opener_policy_applies(request) -> bool:
     """Whether the browser reached the vault in a way that makes it act on an opener policy: over HTTPS, or on this
-    computer."""
-    from app.core import session_cookie
+    computer. Also wherever the vault's address reads as https, a bare name in ALLOWED_HOSTS included: a provider
+    sends sign-ins back to that address, and a proxy that ends HTTPS without saying so in X-Forwarded-Proto must not
+    leave them without the policy."""
+    from app.core import public_url, session_cookie
     return (session_cookie.taken_as_https(request)
-            or session_cookie.is_this_computer(session_cookie._host_and_port(request)[0]))
+            or session_cookie.is_this_computer(session_cookie._host_and_port(request)[0])
+            or public_url.public_base_url().startswith("https://"))
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -769,7 +772,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Security Header: Opener policy. A window the page opens on another site loses its tie to the page, and does
         # not get it back when it returns to the vault: so a script on the page cannot read the one-time code an
         # identity provider sends such a window back with (POST /auth/finish). Browsers act on it over HTTPS and on
-        # this computer, and report it as a mistake anywhere else: it is sent only there.
+        # this computer, and report it as a mistake anywhere else: a vault with no https address sends it only there.
         if _opener_policy_applies(request):
             response.headers['Cross-Origin-Opener-Policy'] = 'same-origin'
         

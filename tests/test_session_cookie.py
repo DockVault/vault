@@ -22,11 +22,12 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 from fastapi.security import HTTPBearer
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
@@ -91,8 +92,11 @@ def test_the_marker_names_the_session_without_its_token():
     assert re.fullmatch(r"[0-9a-f]{32}", sid)
 
 
-def test_two_sessions_have_two_ids():
-    assert sc.session_id("st-1") != sc.session_id("st-2")
+def test_two_sessions_have_two_ids(monkeypatch):
+    first = sc.session_id("st-1")
+    assert first != sc.session_id("st-2")
+    monkeypatch.setattr(sc, "_settings", lambda: SimpleNamespace(jwt_secret_key="another vault's"))
+    assert sc.session_id("st-1") != first          # made with the vault's own key
     assert sc.session_id(None) is None and sc.session_id("") is None
 
 
@@ -126,7 +130,7 @@ def test_the_page_gets_the_marker_and_a_strict_host_only_cookie_over_https():
     assert {"httponly", "secure", "path", "max-age", "samesite"} <= parts and "domain" not in parts
     assert "Path=/;" in cookie + ";" and "SameSite=strict" in cookie
     max_age = int(re.search(r"Max-Age=(\d+)", cookie).group(1))
-    assert max_age > sc.SIGN_OUT_GRACE_SECONDS
+    assert max_age > sc.SIGN_OUT_GRACE_SECONDS >= 3600     # it outlives the token, so that a late sign-out names it
 
 
 def test_over_plain_http_the_cookie_is_not_secure_and_has_no_host_prefix():
@@ -154,13 +158,39 @@ def test_a_forwarded_https_counts_only_from_a_trusted_proxy():
     assert sc.is_https(request) is False   # TRUSTED_PROXIES is empty: anyone could send that header
 
 
+@pytest.mark.parametrize("said, https", [("https", True), ("https, http", True), ("http, https", False),
+                                         ("http", False)])
+def test_of_several_proxies_the_first_says_what_the_browser_used(monkeypatch, said, https):
+    from app.core import net_utils
+    monkeypatch.setattr(net_utils, "_is_trusted_peer", lambda peer: True)
+    assert sc.is_https(_request("GET", {"X-Forwarded-Proto": said})) is https
+
+
+@pytest.mark.parametrize("scheme, https", [("https", True), ("wss", True), ("http", False), ("ws", False)])
+def test_a_socket_over_tls_is_https_too(scheme, https):
+    conn = HTTPConnection({"type": "websocket", "path": "/ws", "query_string": b"", "headers": [], "scheme": scheme,
+                           "server": ("vault.example", 443), "client": ("203.0.113.5", 50000)})
+    assert sc.is_https(conn) is https
+
+
+@pytest.mark.parametrize("host, own", [("localhost", True), ("vault.localhost", True), ("127.0.0.1", True),
+                                       ("[::1]", True), ("::1", True), ("192.0.2.7", False),
+                                       ("localhost.example", False)])
+def test_which_addresses_are_this_computer(host, own):
+    assert sc.is_this_computer(host) is own
+
+
 def test_a_renewal_goes_where_the_session_was():
     token = _token()
     bearer = sc.session_answer(_request("POST", {"X-DV-Client": "page"}), {"expires_at": "z"}, token, cookie=False)
     assert bearer == {"expires_at": "z", "access_token": token, "token_type": "bearer"}
     page = sc.session_answer(_request("POST"), {"expires_at": "z"}, token, cookie=True)
     assert "access_token" not in json.loads(page.body)
-    assert "session" in json.loads(page.body) and len(_set_cookies(page)) == 1
+    assert "session" in json.loads(page.body)
+    (cookie,) = _set_cookies(page)
+    # Marked as a cookie's, as a sign-in's is: a header does not take it, and the next sign-in ends its session.
+    held = cookie.split(";")[0].split("=", 1)[1]
+    assert sc.is_cookie_token(held) and held != token
 
 
 _NAME = sc.cookie_name(_request("POST"))      # this vault's cookie, as _request reaches it
@@ -279,6 +309,18 @@ def test_the_cookie_lets_a_read_in_for_the_session_the_request_names():
     token = _cookie_token()
     creds = _read(_request("GET", _named(), cookies={"dv_session": token}))
     assert creds.scheme == "Bearer" and creds.credentials == token
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
+def test_a_request_that_changes_nothing_needs_no_page_header(method):
+    token = _cookie_token()
+    named = {"X-DV-Session": sc.session_id("st-1")}
+    assert _read(_request(method, named, cookies={"dv_session": token})).credentials == token
+
+
+def test_a_route_that_needs_no_sign_in_goes_on_without_a_cookie():
+    named = _request("GET", {"X-DV-Session": sc.session_id("st-1")})
+    assert run_coroutine(sc.SessionBearer(auto_error=False)(named)) is None
 
 
 def test_the_cookie_alone_lets_nothing_in():
