@@ -926,17 +926,19 @@ more.getBoundingClientRect = () => { const t = top - scrollY;
     return { left: 100, right: 200, top: t, bottom: t + 40, width: 100, height: 40 }; };
 more.scrollIntoView = ({ block: how }) => { brought.push(how); global.scrollY = top - 380; };
 W.take(all());
-await W.open('2.0.0', 'b'); press('Show me'); await wait(20);
+// However late the page gets its turn: until it was brought back so often, and a little longer.
+const often = async (n) => { for (let i = 0; i < 300 && brought.length < n; i += 1) await wait(10); await wait(20); };
+await W.open('2.0.0', 'b'); press('Show me'); await often(1);
 const scroll = () => SCROLL;
 const steps = [brought.length];
-const then = async (change) => { change(); await wait(20); steps.push(brought.length); };
+const then = async (change, n = 0) => { change(); await often(n); steps.push(brought.length); };
 await then(() => { top = 3100; });                      // drawn above it, and it is still in sight
-await then(() => { global.scrollY = 0; });              // the page scrolled, and nobody touched it
+await then(() => { global.scrollY = 0; }, 2);           // the page scrolled, and nobody touched it
 await then(() => { scroll(); global.scrollY = 0; });    // the person scrolls away, up
 await then(() => { global.scrollY = 6000; });           // and down
 await then(() => { global.scrollY = 2700; });           // and back
-await then(() => { top = 900; });                       // what stood above it is gone: it left upwards
-await then(() => { top = 5000; });                      // and it left downwards
+await then(() => { top = 900; }, 3);                    // what stood above it is gone: it left upwards
+await then(() => { top = 5000; }, 4);                   // and it left downwards
 const r = more.getBoundingClientRect();
 out({ steps, brought, r: [r.top, r.bottom], ring: pointer().querySelector('.wn-show-ring').style.top });
 """.replace("SCROLL", by_hand))

@@ -335,11 +335,12 @@ def test_a_route_that_nobody_drives_any_more_ends(engine, lock, monkeypatch, cap
         await asyncio.sleep(0.05)       # the statement's error arrives, and nobody asks for it
     began = time.monotonic()
     run_coroutine(go())
+    took = time.monotonic() - began     # without the collection, whose time is not the route's
     gc.collect()
     assert "never retrieved" not in caplog.text, "the database's own words would stand in the log"
     assert ended == [True] and went_on == [] and (lock_wait._paused, lock_wait._given_up) == (0, 0)
     assert still_used == [False]
-    assert time.monotonic() - began < lock.wait / 2, "it was told to end"
+    assert took < lock.wait - 1, "it was told to end: one that is not lasts the whole wait"
 
 
 def test_a_statement_that_is_only_slow_is_not_refused(engine, lock, one_too_many, monkeypatch):

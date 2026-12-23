@@ -5,6 +5,7 @@ beginning without the end. Those texts are made here from the parsed pattern, so
 the pattern is timed on them at growing lengths. ``worst`` answers with the slowest.
 """
 import re
+import sys
 import time
 from re import _constants as C
 from re import _parser
@@ -138,13 +139,18 @@ def _asked(pattern, at_the_start: bool):
     return ask
 
 
+# This thread's own time on the processor, so that what else the machine does is not counted. Windows counts it in steps
+# of 16 ms, too long for this: there it is the clock.
+_now = time.perf_counter if sys.platform == "win32" else time.thread_time
+
+
 def _seconds(ask, text: str, tries: int = 1) -> float:
     """The shortest of ``tries``: another process on the machine can only make one longer."""
     best = None
     for _ in range(tries):
-        began = time.perf_counter()
+        began = _now()
         ask(text)
-        took = time.perf_counter() - began
+        took = _now() - began
         best = took if best is None else min(best, took)
         if took > TOO_LONG:
             break
