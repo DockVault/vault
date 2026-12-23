@@ -446,7 +446,7 @@ def test_a_confirmation_is_for_the_address_the_account_holds_now(world, monkeypa
         run_coroutine(_bare(S.update_user)(
             user_id=world.user_id, user_update=S.UserUpdate(confirm_email="theirs@example.org"),
             current_user=db.get(User, root_id), db=db, request=None))
-    assert refused.value.status_code == 409 and "address changed" in refused.value.detail, refused.value.detail
+    assert refused.value.status_code == 409 and refused.value.detail["reason"] == "address_changed"
     with world.factory() as s:
         user = s.get(User, world.user_id)
         assert (user.email, user.email_confirmed_at) == ("somebody.else@example.net", None)

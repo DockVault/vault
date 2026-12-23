@@ -451,6 +451,7 @@ def test_a_copy_replaces_a_file_only_with_the_right_there_is_when_its_bytes_are_
         SimpleNamespace(id=info["id"], password_hash=None))
     source = SimpleNamespace(id=uuid.uuid4(), vault_id=vault.id, size_bytes=4, original_name="a.txt", name="a.txt",
                              mime_type="text/plain", password_hash=None)
+    svc.db.source = source
     svc._stream_copy_file_record(source, SimpleNamespace(id="u"), vault.id, None, replace_same_name=asked)
     assert told == [replaces]
 
