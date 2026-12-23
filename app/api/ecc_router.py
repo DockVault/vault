@@ -3248,6 +3248,15 @@ async def retire_dek_versions(
         if survivors != team_map:
             locked.team_key = json.dumps(survivors)
         team_versions = [int(m.get('team_key_version', 1)) for m in survivors.values()]
+        # The version-3 team rows say the same of the epochs they seal: a surviving epoch's key sealed to a team
+        # component needs that component's generation. A vault whose epochs have no version-2 team key (an empty
+        # team_key) names its generations there alone; read from team_key only, its floor was the current
+        # generation, and the rows of every earlier one went though a file still needed them.
+        from app.core.models import KeyWrap, VaultTeamKeyComponent
+        team_versions += [generation for (generation,) in db.query(VaultTeamKeyComponent.team_generation).join(
+            KeyWrap, KeyWrap.recipient_team_component_id == VaultTeamKeyComponent.id).filter(
+            VaultTeamKeyComponent.vault_id == locked.id, KeyWrap.vault_id == locked.id, KeyWrap.kind == "team",
+            KeyWrap.epoch >= dek_floor).distinct()]
         team_floor = min(team_versions) if team_versions else (getattr(locked, 'team_key_version', 1) or 1)
         stale = db.query(VaultMemberKey).filter(
             VaultMemberKey.vault_id == vault_id,
