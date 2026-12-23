@@ -2919,7 +2919,6 @@ def _seal_note_content_before_flush(session, _flush_context, _instances):
     so an unrelated update never re-encrypts unchanged content and a value whose plaintext starts with
     the marker is still sealed. Assigns the row id first, since the per-row key needs it."""
     from sqlalchemy import inspect as _sa_inspect
-    from app.core.database import carries
     from app.core.security import encrypt_note_field
     _specs = ((Note, ('title', 'body')), (NoteLink, ('title_snapshot', 'body_snapshot')))
     for _obj in list(session.new) + list(session.dirty):
@@ -2934,7 +2933,6 @@ def _seal_note_content_before_flush(session, _flush_context, _instances):
                 if _is_new or _insp.attrs[_field].history.has_changes():
                     _val = getattr(_obj, _field, None)
                     if _val:                       # empty '' stays '' (read-old returns '')
-                        carries(session, _val)
                         setattr(_obj, _field, encrypt_note_field(_obj.id, _val, _field))
             break
 

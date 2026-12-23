@@ -7,7 +7,8 @@ import threading
 import redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
@@ -69,16 +70,33 @@ MIN_CAPACITY = 30
 
 # PostgreSQL's client library keeps the room for the longest statement a connection sent and the longest row it read for
 # as long as the connection is open, and the pool keeps ten open. Long notes, saved and read a few dozen times, left
-# the web server 50 to 75 MiB larger for good: in a small container the memory of a password check. So a connection
-# that carried a value longer than this is not kept (carries, LoopSafeQueuePool).
+# the web server 50 to 75 MiB larger for good: in a small container the memory of a password check. Ten pictures for
+# mails, of up to 5 MiB each, left 200. So a connection that carried a value longer than this is not kept
+# (LoopSafeQueuePool). What a statement sends is looked at for every statement (_note_a_long_value_sent). What a row
+# brings is not, since each of its values would have to be: the few places that read a value that can be so long say so
+# (carries). They are the notes and the links to them (app/core/models.py, app/core/note_migrations.py), the pictures
+# for mails (app/core/email_actions.py, load_resource) and the archived parts of the audit log
+# (app/core/audit_archive.py, read_payload).
 LONG_VALUE = 256 * 1024
 _CARRIED_A_LONG_VALUE = "carried a long value"
 
 
 def carries(session, value) -> None:
-    """``value`` goes over the connection ``session`` uses now, to the database or from it."""
+    """``value`` came from the database over the connection ``session`` uses now."""
     if session is not None and len(value) > LONG_VALUE:
         session.connection().info[_CARRIED_A_LONG_VALUE] = True
+
+
+@event.listens_for(Engine, "before_cursor_execute")
+def _note_a_long_value_sent(conn, cursor, statement, parameters, context, executemany):
+    """0.2 microseconds for a statement with one value, 2 for one with sixteen. Told by the shape, not by
+    ``executemany``: rows that SQLAlchemy puts into one statement come as one tuple or dict, and it is true then too."""
+    for one in parameters if isinstance(parameters, list) else (parameters,):
+        for value in one.values() if isinstance(one, dict) else one or ():
+            sent = getattr(value, "adapted", value)             # the driver wraps bytes (psycopg2.Binary)
+            if isinstance(sent, (str, bytes, bytearray, memoryview)) and len(sent) > LONG_VALUE:
+                conn.info[_CARRIED_A_LONG_VALUE] = True
+                return
 
 
 def _on_event_loop() -> bool:

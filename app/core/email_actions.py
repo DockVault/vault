@@ -627,7 +627,10 @@ def public_base_url() -> str:
     return (vault_url() or "").rstrip("/")
 
 
-def _load_resource(db: Session, rid: str):
+def load_resource(db: Session, rid: str):
+    """The picture ``rid`` for a mail, as (content type, bytes), or None. Every reading of its bytes goes through here:
+    it can be 5 MiB, and its connection is not kept (app/core/database.py, carries)."""
+    from app.core.database import carries
     from app.core.models import EmailResource
     import uuid as _uuid
     try:
@@ -635,7 +638,10 @@ def _load_resource(db: Session, rid: str):
                .filter(EmailResource.id == _uuid.UUID(str(rid))).first())
     except (ValueError, TypeError):
         return None
-    return (row[0], row[1]) if row else None
+    if not row:
+        return None
+    carries(db, row[1])
+    return row[0], row[1]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -923,7 +929,7 @@ def send_action_email(db: Session, key: str, *, recipient: dict,
                 return False
         subject = email_sanitize.render_subject(subject_prefix + subject_tpl, ctx)
         html, inline = email_sanitize.render_for_send(
-            body_tpl, context=ctx, load_resource=lambda rid: _load_resource(db, rid))
+            body_tpl, context=ctx, load_resource=lambda rid: load_resource(db, rid))
         if footer_html:                                    # e.g. a "this is a test" banner on test sends
             html = html + email_sanitize.sanitize_email_html(footer_html)
         text = email_sanitize.render_plaintext_fallback(html)

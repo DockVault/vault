@@ -386,8 +386,12 @@ def _as_date(d) -> date:
 
 def read_payload(db, day: date, number: int) -> Optional[bytes]:
     from app.core.models import AuditArchiveBlock as B
+    from app.core.database import carries
     r = db.query(B.payload).filter(B.day == day, B.part == number).first()
-    return bytes(r[0]) if r is not None and r[0] is not None else None
+    if r is None or r[0] is None:
+        return None
+    carries(db, r[0])
+    return bytes(r[0])
 
 
 def _stored_aggregates(db, day: date, number: int):

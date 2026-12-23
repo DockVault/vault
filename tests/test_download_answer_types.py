@@ -470,7 +470,7 @@ TYPED_ANSWERS = {
         "_preview_media_type(mime_type) if is_preview else _safe_media_type(mime_type)",
     ]),
     "compliance_router.py": sorted(["media", "media", "'application/zip'"]),
-    "email_studio_router.py": ["r.content_type"],                         # a picture typed by the server on upload
+    "email_studio_router.py": ["content_type"],                           # a picture typed by the server on upload
     "user_management_api.py": ["'application/json'"] * 4,
     # the client tasks' export for administrators: a CSV typed by the server, an attachment
     "client_task_admin_router.py": ["'text/csv; charset=utf-8'"],

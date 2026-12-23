@@ -109,6 +109,74 @@ def test_a_connection_that_carried_a_long_value_is_closed_when_it_is_given_back(
     assert one("x") and len(opened) == 2, "the new one is kept"
 
 
+def test_a_long_value_that_is_sent_marks_its_connection_whatever_the_column(engine):
+    """In any form a statement takes, and in any row of many. Mutations: the first value or the first row alone looked
+    at; the driver's wrapper of bytes not opened; the list a driver may be given not looked at."""
+    from psycopg2 import Binary
+    marked, seen = database._CARRIED_A_LONG_VALUE, database._note_a_long_value_sent
+    long, short = "x" * (database.LONG_VALUE + 1), "x" * database.LONG_VALUE
+
+    def sent(parameters, many=False):
+        with engine.connect() as connection:
+            seen(connection, None, "", parameters, None, many)
+            return connection.info.pop(marked, False)
+    for value in (long, long.encode(), memoryview(long.encode()), Binary(long.encode())):
+        assert sent({"a": 1, "b": value}) and sent((1, value)) and sent([{"a": "b"}, {"a": value}], many=True)
+    for value in (short, short.encode(), Binary(short.encode()), None, 7):
+        assert not sent({"a": value}) and not sent([(value,)], many=True)
+    assert not sent(()) and not sent(None)
+    with engine.connect() as connection:
+        connection.execute(text("select length(:a)"), {"a": long})
+        assert connection.info.get(marked), "the engine asks it"
+
+
+def test_rows_put_into_one_statement_are_looked_at_as_well(engine):
+    """SQLAlchemy sends the rows of an INSERT that returns something as one statement with one tuple or dict, and calls
+    it many all the same. Mutation: its shape told by ``executemany`` (a tuple then breaks the statement, and a dict is
+    looked at by its names)."""
+    from sqlalchemy import Column, Integer, LargeBinary, MetaData, Table, insert
+    table = Table("rows", MetaData(), Column("id", Integer, primary_key=True), Column("data", LargeBinary))
+    table.metadata.create_all(engine)
+    marked, long = database._CARRIED_A_LONG_VALUE, b"x" * (database.LONG_VALUE + 1)
+    for last, carried in ((b"y", None), (long, True)):
+        with engine.begin() as connection:
+            made = connection.execute(insert(table).returning(table.c.id), [{"data": b"x"}, {"data": last}])
+            assert len(made.all()) == 2 and connection.info.pop(marked, None) is carried
+    with engine.connect() as connection:
+        database._note_a_long_value_sent(connection, None, "", {"data__0": b"x", "data__1": long}, None, True)
+        assert connection.info.pop(marked, None)
+
+
+def test_the_places_that_read_a_long_value_say_so(engine):
+    """A picture for a mail, an archived part of the audit log, a note and a link to one. Mutation, for each: read
+    without a word."""
+    import uuid
+    from datetime import date
+    from sqlalchemy.orm import Session
+    from app.core import audit_archive, email_actions, models as m
+    from app.core.security import encrypt_note_field
+    long, marked, one = b"x" * (database.LONG_VALUE + 1), database._CARRIED_A_LONG_VALUE, uuid.uuid4()
+    with engine.begin() as made:
+        made.execute(text("CREATE TABLE email_resources (id TEXT, content_type TEXT, data BLOB)"))
+        made.execute(text("CREATE TABLE audit_archive_blocks (day DATE, part INTEGER, payload BLOB)"))
+        made.execute(text("INSERT INTO email_resources VALUES (:id, 'image/png', :data)"), {"id": one.hex, "data": long})
+        made.execute(text("INSERT INTO audit_archive_blocks VALUES ('2026-01-02', 1, :data)"), {"data": long})
+        for model, fields in ((m.Note, ("title", "body")), (m.NoteLink, ("title_snapshot", "body_snapshot"))):
+            columns = [c.name for c in model.__table__.columns]
+            made.execute(text(f"CREATE TABLE {model.__tablename__} ({', '.join(columns)})"))
+            made.execute(text(f"INSERT INTO {model.__tablename__} (id, {', '.join(fields)}) VALUES (:id, '', :body)"),
+                         {"id": one.hex, "body": encrypt_note_field(one, long.decode(), fields[1])})
+
+    def reads(read):
+        with Session(engine) as db:
+            db.connection().info.pop(marked, None)
+            assert read(db) and db.connection().info.get(marked)
+    reads(lambda db: email_actions.load_resource(db, str(one)) == ("image/png", long))
+    reads(lambda db: audit_archive.read_payload(db, date(2026, 1, 2), 1) == long)
+    reads(lambda db: db.query(m.Note).one().body == long.decode())
+    reads(lambda db: db.query(m.NoteLink).one().body_snapshot == long.decode())
+
+
 def test_a_pool_made_again_keeps_the_threads_wait(engine):
     async def on_the_loop():
         return engine.pool.recreate()

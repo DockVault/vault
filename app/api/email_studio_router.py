@@ -30,7 +30,7 @@ from app.core.database import get_db
 from app.core.models import EmailAction, EmailProfile, EmailResource, EmailTemplate, User
 from app.core import email_sanitize, email_send, fixed_step_up, mail_relay, run_admins
 from app.core.mail_relay import REFUSED_ACTION as RELAY_CHANGE_REFUSED
-from app.core.email_actions import LOCKED, SPEC_BY_KEY
+from app.core.email_actions import LOCKED, SPEC_BY_KEY, load_resource as _load_resource
 from app.core.security import encrypt_secret
 from app.core.rate_limiter import rate_limiter as _rate_limiter, RateLimiterUnavailable, retry_after_seconds
 from app.services.audit_logger import AuditLogger
@@ -537,14 +537,10 @@ def _resource_data_uri(db: Session, rid: str) -> Optional[str]:
     """A self-contained data: URI for an image, so the editor's SANDBOXED preview iframe can render
     it (the iframe has an opaque origin and can't authenticate to the byte-serving route). The sent
     email uses cid: parts instead; only the live preview inlines the bytes."""
-    try:
-        row = (db.query(EmailResource.content_type, EmailResource.data)
-               .filter(EmailResource.id == uuid.UUID(str(rid))).first())
-    except (ValueError, TypeError):
-        row = None
-    if not row:
+    picture = _load_resource(db, rid)
+    if picture is None:
         return None
-    content_type, data = row
+    content_type, data = picture
     return f"data:{content_type};base64,{base64.b64encode(data).decode('ascii')}"
 
 
@@ -1039,7 +1035,7 @@ async def upload_resource(request: Request, file: UploadFile = File(...),
     )
     db.add(r)
     db.commit()
-    db.refresh(r)
+    db.refresh(r, ["filename", "content_type", "byte_size", "created_at"])         # its bytes stay where they are
     _audit(db, request, admin, "email_resource_uploaded", resource_id=str(r.id),
            filename=r.filename, content_type=r.content_type, byte_size=r.byte_size)
     return _resource_out(r)
@@ -1049,12 +1045,13 @@ async def upload_resource(request: Request, file: UploadFile = File(...),
 async def get_resource_bytes(resource_id: uuid.UUID, db: Session = Depends(get_db)):
     """Serve the raw image bytes (admin-gated by the router dependency) for the editor preview.
     Content-Type is the SNIFFED type stored at upload; nosniff stops the browser guessing another."""
-    r = db.get(EmailResource, resource_id)
-    if r is None:
+    picture = _load_resource(db, resource_id)
+    if picture is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
+    content_type, data = picture
     return Response(
-        content=r.data,
-        media_type=r.content_type,
+        content=bytes(data),
+        media_type=content_type,
         headers={
             "X-Content-Type-Options": "nosniff",
             "Content-Disposition": "inline",          # no filename -> no header-injection surface
@@ -1069,7 +1066,7 @@ async def get_resource_bytes(resource_id: uuid.UUID, db: Session = Depends(get_d
 async def delete_resource(resource_id: uuid.UUID, request: Request,
                           admin: User = Depends(require_interactive_admin),
                           db: Session = Depends(get_db)):
-    r = db.get(EmailResource, resource_id)
+    r = db.get(EmailResource, resource_id, options=[defer(EmailResource.data)])
     if r is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Resource not found.")
     fn = r.filename
@@ -1187,12 +1184,7 @@ async def send_template(template_id: uuid.UUID, payload: SendIn, request: Reques
 
     def load_resource(rid: str):
         if rid not in _rc:
-            try:
-                row = (db.query(EmailResource.content_type, EmailResource.data)
-                       .filter(EmailResource.id == uuid.UUID(str(rid))).first())
-            except (ValueError, TypeError):
-                row = None
-            _rc[rid] = (row[0], row[1]) if row else None
+            _rc[rid] = _load_resource(db, rid)
         return _rc[rid]
 
     brand = _brand_name(db)

@@ -551,13 +551,15 @@ and then asks for a connection again can find none free and answer busy, with wh
 statement's wait for a lock runs out). A sign-in, its second step and a step-up, whose checks commit what they
 spend, therefore finish in the thread that checked (see above), where a connection is waited for.
 
-**A connection that carried a long note is not kept.** PostgreSQL's client library keeps the room for the longest
+**A connection that carried a long value is not kept.** PostgreSQL's client library keeps the room for the longest
 statement a connection sent and the longest row it read for as long as the connection is open, and the pool keeps ten
 open. A few dozen long notes left the web server 50 to 75 MiB larger until its next start. In 448 MiB that is the memory
 of a password check: a vault that had grown so was restarted by the next people who signed in. Now a connection that
-carried a note over 256 KiB, to the database or from it, is closed as it is given back, and the next request opens a new
+carried a value over 256 KiB, to the database or from it, is closed as it is given back, and the next request opens a new
 one. With 24 notes of 5.7 MB stored and 25 people signing in, ten times one after the other, the vault stood at 310 MiB
-before and at 314 after.
+before and at 314 after. What can be so long: a note and a link to one, a picture for a mail (up to 5 MiB), and an
+archived part of the audit log. A mail template of its full million characters is noted as it is saved and not as it is
+read: ten of those leave about 20 MiB.
 
 Threads still wait for connections, bounded by the pool's timeout. Synchronous routes run on the event loop's shared
 threads (40), and one may wait there up to the pool's 30 seconds for a connection held by an asynchronous request
