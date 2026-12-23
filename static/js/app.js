@@ -11445,6 +11445,10 @@ let appSocketRetries = 0;     // tries in a row since the socket last stayed ope
 let appSocketOpenedAt = 0;    // when the current socket opened (0: it has not)
 let appSocketTriedAt = 0;     // when the newest try was made, or its handshake was through
 let appSocketAsked = null;    // the wait for an answer to "are you there" (wakeAppSocket), or null
+let appSocketTook = [];       // how long the last answers took, in ms (appSocketAnswerWait)
+const APP_SOCKET_TOOK_KEPT = 5;
+let appSocketRanOut = 0;      // questions in a row without an answer in time
+const appSocketPings = new WeakMap();   // socket -> when each question it has not answered was sent, in order
 let appSocketWoken = false;   // the next open follows a wake: what was missed is fetched at once, not spread out
 
 // How long try number ``retries`` (0 for the first) waits, given a random number in [0, 1): half to all of the
@@ -11579,7 +11583,16 @@ function besideAppSocket() {
 }
 
 function pingAppSocket(ws) {
+    appSocketPings.set(ws, (appSocketPings.get(ws) || []).concat(Date.now()));
     try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) { /* its close event follows */ }
+}
+
+// The answer to what was sent at ``askedAt``: a ping, or the socket's first message. Other frames measure nothing, as
+// they come by themselves.
+function appSocketAnsweredTo(askedAt) {
+    if (!askedAt) return;
+    appSocketTook = appSocketTook.concat(Date.now() - askedAt).slice(-APP_SOCKET_TOOK_KEPT);
+    appSocketRanOut = 0;
 }
 
 function tryAppSocket() {
@@ -11608,6 +11621,7 @@ function openAppSocket() {
     const line = Array.from(crypto.getRandomValues(new Uint8Array(16)),
         (b) => b.toString(16).padStart(2, '0')).join('');
     const counts = () => ws === appSocket || ws === appSocketNext;
+    let toldAt = 0;       // when it told the server its session, which "connected" answers
 
     ws.onopen = () => {
         if (!counts()) return;
@@ -11619,6 +11633,7 @@ function openAppSocket() {
         // has taken it (appSocketSignedIn). It takes the place of this page's earlier ones, which the server may
         // still hold when their network went without a word: they do not count towards the account's number.
         if (!authToken) return;
+        toldAt = Date.now();
         ws.send(JSON.stringify({ type: 'auth', session: sessionIdOf(authToken), line, replaces: appSocketsLeft }));
         appSocketsLeft = appSocketsLeft.concat(line).slice(-APP_SOCKET_LEFT_MOST);
     };
@@ -11627,8 +11642,11 @@ function openAppSocket() {
         if (ws === appSocket) appSocketHeard();
         try {
             const frame = JSON.parse(event.data);
-            if (frame && frame.type === 'connected') appSocketTaken(ws, line);
-            else if (ws === appSocket) handleSocketFrame(frame);
+            if (frame && frame.type === 'pong') appSocketAnsweredTo((appSocketPings.get(ws) || []).shift());
+            if (frame && frame.type === 'connected') {
+                appSocketAnsweredTo(toldAt);
+                appSocketTaken(ws, line);
+            } else if (ws === appSocket) handleSocketFrame(frame);
         } catch (error) {
             console.error('Failed to read a socket frame:', error);
         }
@@ -11815,20 +11833,21 @@ function ensureAppSocket() {
 // memory, or the computer slept. A line that is down connects at once, whatever wait is running; a try begun before
 // that can hang on a network that is gone, so another is begun when it is older than APP_SOCKET_TRY_MS (counted anew
 // once its handshake is through, and from then on it is kept beside the new one). A line that looks open is asked
-// whether it is: any frame within APP_SOCKET_ANSWER_MS says so (every server answers a ping), and without one another
+// whether it is: any frame in time says so (every server answers a ping; appSocketAnswerWait), and without one another
 // is made beside it (besideAppSocket). What was missed is then fetched at once. A page that is shown asks every
 // APP_SOCKET_ASK_MS by itself, as nothing wakes it: a line cut without a word would leave the person in front of a
-// page that hears nothing, while their phone stays silent for them. The waits are long enough for a slow network,
-// where an answer takes seconds and a new line four times as long.
+// page that hears nothing, while their phone stays silent for them. A try has long enough for a slow network, where
+// an answer takes seconds and a new line four times as long.
 //
 // The waits after a server that restarted stay random (appSocketRetryDelay): nothing here follows from what the server
 // does, so a thousand pages waiting for it wake one by one, as their people come back to them. Wakes one after the
 // other (a tab shown, hidden and shown) open a line at most every APP_SOCKET_WAKE_MS, and a server that turned the page
 // away for its number of tabs is not asked before its minute is over.
 const APP_SOCKET_WAKE_MS = 2000;
-const APP_SOCKET_ANSWER_MS = 15000;
 const APP_SOCKET_TRY_MS = 20000;
 const APP_SOCKET_ASK_MS = 30000;
+const APP_SOCKET_ANSWER_LEAST_MS = 5000;
+const APP_SOCKET_ANSWER_MOST_MS = 15000;
 
 function wakeAppSocket() {
     if (!authToken || appSocketRefused) return;
@@ -11845,13 +11864,23 @@ function wakeAppSocket() {
     reopenAppSocket();
 }
 
+// How long an answer is waited for: three times the slowest of the last few, so that a dead line is found out soon on a
+// good network and a living one is left alone on a slow one. What was measured outlives the line: a phone on a bad
+// network does not start from the shortest wait after each cut. A question that ran out makes the next wait longer,
+// until one is answered.
+function appSocketAnswerWait() {
+    const wait = Math.max(APP_SOCKET_ANSWER_LEAST_MS, 3 * Math.max(0, ...appSocketTook)) * 2 ** appSocketRanOut;
+    return Math.min(wait, APP_SOCKET_ANSWER_MOST_MS);
+}
+
 function askAppSocket(ws) {
     if (appSocketAsked !== null) return;
     pingAppSocket(ws);
     appSocketAsked = setTimeout(() => {
         appSocketAsked = null;
+        appSocketRanOut += 1;
         if (appSocket === ws && authToken) reopenAppSocket();
-    }, APP_SOCKET_ANSWER_MS);
+    }, appSocketAnswerWait());
 }
 
 // Opened now. Should it fail (the network of a computer that just woke takes a moment), the tries start again from the

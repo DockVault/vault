@@ -5,12 +5,12 @@ run under Node with a stand-in WebSocket, recorded timers, and a clock and a ran
 
 A page wakes when its tab is shown again, the network is back or another one, the page comes back from the browser's
 memory, or the computer slept. A line that is down then connects at once, whatever wait is running, and what was missed
-is fetched at once. A line that looks open is asked: any frame within fifteen seconds keeps it, none begins another
-beside it. The old line stays until the server has taken the new one, and whichever speaks first is the page's: on a
-slow network an answer takes seconds and a new line several times as long. A page that is shown asks every thirty
-seconds by itself. The waits after a server that restarted stay random and a page nobody looks at waits a random moment
-more, so many pages never come back at the same moment; a page the server turned away for its number of tabs keeps its
-minute.
+is fetched at once. A line that looks open is asked: any frame in time keeps it, none begins another beside it. In time
+is three times what the slowest of the last answers took, from five seconds to fifteen. The old line stays until the
+server has taken the new one, and whichever speaks first is the page's: on a slow network an answer takes seconds and a
+new line several times as long. A page that is shown asks every thirty seconds by itself. The waits after a server that
+restarted stay random and a page nobody looks at waits a random moment more, so many pages never come back at the same
+moment; a page the server turned away for its number of tabs keeps its minute.
 
 A socket closed for its session (4401; a refused handshake, 1008) makes the page ask the server at once and sign out
 on the answer alone.
@@ -151,12 +151,12 @@ const dead = current(), before = sockets.length;
 {WAKES[how]}
 {WAKES[how]}
 const asks = pings(dead), waited = waits();
-fire(APP_SOCKET_ANSWER_MS);
+fire(APP_SOCKET_ANSWER_LEAST_MS);
 const opened = sockets.length - before, meanwhile = dead.readyState;
 open(current());
 out({{ asks, waited, opened, meanwhile, fetch: waits(), state: dead.readyState }});
 """)
-    assert out["asks"] == 1 and out["waited"] == [15000], "asked once, however often the page wakes meanwhile"
+    assert out["asks"] == 1 and out["waited"] == [5000], "asked once, however often the page wakes meanwhile"
     assert out["opened"] == 1 and out["state"] == 3
     assert out["meanwhile"] == 1, "the old line stays until the new one is taken"
     assert out["fetch"] == [0]
@@ -229,7 +229,7 @@ const say_ = (ws, n) => ws.onmessage({ data: JSON.stringify({ type: 'activity', 
 steady();
 const old = current();
 hidden(); shown();
-fire(APP_SOCKET_ANSWER_MS);
+fire(APP_SOCKET_ANSWER_LEAST_MS);
 const next = current();
 """
 
@@ -264,7 +264,7 @@ out({ both, told, now: window.dockvaultSocketState, old: old.readyState, next: n
 
 
 def test_the_question_ends_with_its_line_and_leaves_the_try_that_follows_alone():
-    """Asked whether it lives, the line closes: its question would otherwise end 15 seconds later on the try that
+    """Asked whether it lives, the line closes: its question would otherwise end seconds later on the try that
     follows, whose handshake may still be under way on a slow network."""
     out = _node("""
 steady();
@@ -277,7 +277,7 @@ const next = current(), before = sockets.length;
 waiting().forEach((t) => { t.live = false; t.fn(); });
 out({ asked: asked_, left: left.length, more: sockets.length - before, next: next.readyState });
 """)
-    assert out == {"asked": [15000], "left": 1, "more": 0, "next": 0}
+    assert out == {"asked": [5000], "left": 1, "more": 0, "next": 0}
 
 
 def test_the_server_closing_the_old_line_leaves_the_new_one_on_its_way():
@@ -361,7 +361,7 @@ tick();
 r.hidden = [pings(ws), waits()];
 document.visibilityState = 'visible';
 tick();
-fire(APP_SOCKET_ANSWER_MS);
+fire(APP_SOCKET_ANSWER_LEAST_MS);
 r.cut = [sockets.length - 1 - sockets.indexOf(ws), current().readyState];
 steady();
 closed(current(), 1012);                 // the server restarts: the wait is left to its time
@@ -372,7 +372,116 @@ r.restarted = [sockets.length - n, waits()];
 r.every = APP_SOCKET_ASK_MS;
 out(r);
 """)
-    assert out == {"shown": [1, [15000]], "hidden": [1, []], "cut": [1, 0], "restarted": [0, [1500]], "every": 30000}
+    assert out == {"shown": [1, [5000]], "hidden": [1, []], "cut": [1, 0], "restarted": [0, [1500]], "every": 30000}
+
+
+# Answers that take ``ms``: to a question, whose wait is given back, and to the first message of a new line.
+MEASURED = """
+const pong = (ws) => ws.onmessage({ data: JSON.stringify({ type: 'pong' }) });
+const other = (ws) => ws.onmessage({ data: JSON.stringify({ type: 'activity' }) });
+function question() { hidden(); shown(); return waits()[0]; }
+function answered(ms) {
+    const ws = current(), wait = question();
+    clock += ms / 2;
+    other(ws);                           // the line lives, and this is no answer to anything
+    clock += ms / 2;
+    pong(ws);
+    return wait;
+}
+function another(ms, cut = current()) {  // cut off, and a new line taken
+    closed(cut, 1006);
+    fire(Math.max(...waits()));
+    const ws = current();
+    clock += 9000;                       // its handshake, which is no answer
+    ws.readyState = FakeSocket.OPEN;
+    ws.onopen();
+    clock += ms;
+    ws.onmessage({ data: JSON.stringify({ type: 'connected' }) });
+    waiting().forEach((t) => { t.live = false; });       // what was missed: fetched
+}
+steady();
+"""
+
+
+def test_an_answer_is_waited_for_three_times_as_long_as_the_slowest_of_the_last_few():
+    """Never less than five seconds and never more than fifteen."""
+    took = [60, 2000, 3000, 2500, 4500, 8000, 50, 50, 50, 50, 50, 50]
+    out = _node(MEASURED + f"out({took}.map(answered));")
+    assert out == [5000, 5000, 6000, 9000, 9000, 13500] + 5 * [15000] + [5000]
+
+
+def test_a_new_line_starts_from_what_the_last_ones_showed():
+    """A phone on a bad network, cut off again and again: its own first answer counts, and those before it."""
+    out = _node(MEASURED + """
+const r = {};
+another(4500);
+r.its_own = answered(50);
+another(100);
+r.the_last_ones = answered(50);
+for (let i = 0; i < 4; i++) another(100);
+r.a_better_network = answered(50);
+out(r);
+""")
+    assert out == {"its_own": 13500, "the_last_ones": 13500, "a_better_network": 5000}
+
+
+def test_a_line_that_turns_slow_is_doubted_once_and_kept():
+    """Its answer comes after the wait has run out: it is the page's line again, and the next wait knows."""
+    out = _node(MEASURED + """
+answered(50);
+const old = current(), before = sockets.length;
+question();
+clock += 5000;
+fire(APP_SOCKET_ANSWER_LEAST_MS);
+const doubted = [sockets.length - before, window.dockvaultSocketState];
+clock += 3000;
+pong(old);
+const back = [window.dockvaultSocketState, old.readyState, current().readyState, waits()];
+const wait = answered(8000);
+out({ doubted, back, wait, more: sockets.length - before - 1, state: window.dockvaultSocketState });
+""")
+    assert out == {"doubted": [1, "connecting"], "back": ["open", 1, 3, []], "wait": 15000, "more": 0, "state": "open"}
+
+
+def test_a_question_that_ran_out_makes_the_next_wait_longer_until_one_is_answered():
+    """The line says other things meanwhile, so it lives; how slow it is shows only once it answers."""
+    out = _node(MEASURED + """
+const ws = current();
+const waited = [];
+for (let i = 0; i < 4; i++) {
+    waited.push(question());
+    fire(waits()[0]);
+    other(ws);
+    clock += 3000;
+}
+const line = [ws.readyState, window.dockvaultSocketState];
+pong(ws);                                // twelve seconds after the first question
+another(50, ws);
+for (let i = 0; i < 4; i++) answered(50);
+out({ waited, line, after: question() });
+""")
+    assert out == {"waited": [5000, 10000, 15000, 15000], "line": [1, "open"], "after": 5000}
+
+
+def test_answers_belong_to_the_questions_in_their_order():
+    out = _node(MEASURED + """
+const ws = current();
+question();
+other(ws);
+clock += 2000;
+question();                                 // asked again, before the first answer came
+other(ws);
+clock += 1000;
+pong(ws);
+const first = question();
+for (const frame of ['null', '7', '{"type":"pong"}', '{"type":"pong"}', '{"type":"pong"}', '{"type":"pong"}']) {
+    ws.onmessage({ data: frame });       // more answers than questions, and what is none: nothing to measure
+}
+clock += 60000;
+pong(ws);
+out({ first, then: question() });
+""")
+    assert out == {"first": 9000, "then": 9000}
 
 
 def test_a_call_on_another_network_has_a_new_line_at_once_beside_the_old_one():
