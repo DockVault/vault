@@ -93,6 +93,10 @@ HEAD_SECONDS = 30.0
 HANDSHAKE_SECONDS = 60.0            # uvloop's own,
 GOODBYE_SECONDS = 30.0              # and so is this: how long TLS waits for the other side's last word
 LEAVE_SECONDS = 1.0
+# How long a connection may wait for its next request: longer than the proxies before it keep one (nginx 60 s, Traefik
+# and cloudflared 90, Caddy 120). Whoever sends a request in the moment the other side closes gets no answer to it, and
+# a proxy cannot send one with a body again: the person gets a 502 for a save the vault never saw.
+IDLE_SECONDS = 130
 # Less than one piece of an answer (64 KiB), so that one waits here and not two; below TLS as much again.
 WRITE_BUFFER = 32 * KiB
 ANSWER_PIECE = 256 * KiB
@@ -845,7 +849,7 @@ def new_asyncio_loop():
 
 def server_options() -> dict:
     """uvicorn's settings for the above."""
-    return {"http": RequestGuard, "loop": f"{__name__}:new_loop"}
+    return {"http": RequestGuard, "loop": f"{__name__}:new_loop", "timeout_keep_alive": IDLE_SECONDS}
 
 
 # ---- one connection ----------------------------------------------------------------------------------------------

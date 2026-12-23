@@ -2139,6 +2139,24 @@ def test_nor_when_nobody_can_say_how_much_memory_is_free(log):
     assert log() == ["How much memory is free could not be read."]
 
 
+# ---- between two requests ------------------------------------------------------------------------------------------
+
+def test_an_idle_connection_outlasts_the_one_a_proxy_keeps():
+    """A proxy sends the next request on a connection it kept. Where the server closes first, the two may cross, and the
+    proxy has nothing to answer but 502. As shipped, Caddy keeps one for 120 seconds, longer than the others."""
+    assert rg.server_options()["timeout_keep_alive"] > 120
+
+
+@pytest.mark.parametrize("how", HOW)
+def test_an_idle_connection_is_kept_for_the_time_that_is_stated(monkeypatch, how):
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
+    monkeypatch.setattr(rg, "IDLE_SECONDS", 1.5)
+    with gs.Server(rg.server_options(), **how) as s, s.connect() as c:
+        for _ in range(2):                      # and it is counted from the last answer, not from the first
+            c.sendall(GET)
+            assert _bodies(gs.heard(c, until=b"/a 0")) == ["/a 0"]
+            assert not gs.closed(c, 0.9)
+        assert gs.closed(c, 5)
 # ---- both servers of the app use it --------------------------------------------------------------------------------
 
 def test_a_file_goes_out_in_small_pieces():

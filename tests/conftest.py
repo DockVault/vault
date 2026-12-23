@@ -374,9 +374,10 @@ def create_zk_vault(client, name=None, wrapped_dek=None, ephemeral_public_key=No
 
 
 class FreshAfterIdle(requests.Session):
-    """A session that opens a new connection when its last answer is IDLE_SECONDS old. The server closes a connection
-    idle for 5 seconds (uvicorn's keep-alive), and a request sent on one as it closes fails with RemoteDisconnected:
-    nothing the vault answered, and never tried again here, since a request may not be sent twice."""
+    """A session that opens a new connection when its last answer is IDLE_SECONDS old. A server closes a connection
+    that was idle for a while (an older release after 5 seconds), and a request sent on one as it closes fails with
+    RemoteDisconnected: nothing the vault answered, and never tried again here, since a request may not be sent
+    twice."""
 
     IDLE_SECONDS = 3.0
 
