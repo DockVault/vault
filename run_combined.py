@@ -364,7 +364,9 @@ def _api_answers(timeout: float = 1.0) -> bool:
     ctx = None
     if https:
         import ssl
-        ctx = ssl.create_default_context()
+        # Nothing is verified here, so the system's list of authorities is not loaded either: ssl.create_default_context
+        # reads all of it, once a second while the API starts, and this process kept some of that for good.
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
     try:

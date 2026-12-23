@@ -15,6 +15,9 @@ can start together. A key is therefore never written over: it is written whole a
 name of its own first, and only then given its path, by a hard link that fails when the path is
 taken. Whichever start comes second keeps the first one's key, and an SFTP server always serves the
 key on the disk.
+
+The SSH library is imported only where a key is loaded: the web server writes a key at its start without it, and
+would otherwise hold several MiB for it for good.
 """
 from __future__ import annotations
 
@@ -24,11 +27,12 @@ import secrets
 import stat
 import time
 from pathlib import Path
-from typing import Union
-
-import paramiko
+from typing import TYPE_CHECKING, Union
 
 from app.core import durable_write
+
+if TYPE_CHECKING:
+    import paramiko
 
 # What os.link fails with on a filesystem that has no hard links: the key is then created at its path itself.
 _NO_HARD_LINKS = frozenset({errno.EPERM, errno.EMLINK, errno.ENOSYS, errno.EOPNOTSUPP,
@@ -150,6 +154,7 @@ def load_whole_host_key(path: Union[str, Path], wait_seconds: float = WHOLE_KEY_
     """load_host_key, waiting up to ``wait_seconds`` while the file at ``path`` does not parse yet: a start on a
     filesystem with no hard links may find a key another start is still writing at its path. A missing file
     raises at once."""
+    import paramiko
     deadline = time.monotonic() + wait_seconds
     while True:
         try:
@@ -167,6 +172,7 @@ def load_host_key(path: Union[str, Path]) -> paramiko.PKey:
     only a type mismatch -- the wrong key class for the file -- is caught, so the next class is
     tried. If neither class can parse it, the last parse error is raised.
     """
+    import paramiko
     path = str(path)
     last_error: Union[Exception, None] = None
     for key_cls in (paramiko.Ed25519Key, paramiko.RSAKey):

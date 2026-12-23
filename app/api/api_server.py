@@ -5,6 +5,23 @@ Provides REST endpoints for user management, vault operations, and administratio
 
 Performance: Key endpoints support ETag-based conditional responses to reduce traffic.
 """
+import sys
+import warnings
+
+# The containers start this file as a program (``python -m app.api.api_server``), so Python calls the module __main__.
+# Everything else here imports it by its name, many of them as they run: under that name Python found no module, and
+# loaded all of this file again as a second one. The server then stood still while it loaded, held some 17 MiB more for
+# good, and had two of everything below. What came through the second one saw its own empty counts: the Activity page
+# said that no transfer runs once somebody typed a filter, and the broadcasts sent beside a request had two limits
+# (_OFFLOOP_MAX_PENDING). So the running module is the one known by the name, from before anything else is imported.
+if __name__ == "__main__":
+    import app.api
+    sys.modules["app.api.api_server"] = app.api.api_server = sys.modules["__main__"]
+    del app     # the package; the name is the server's below
+    # Python shows deprecations of the program itself only, with their line: for that it reads this file's source, and
+    # keeps it. They are for who works on this file, and the tests show them.
+    warnings.filterwarnings("ignore", category=DeprecationWarning, module="__main__")
+
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Union
 import asyncio
