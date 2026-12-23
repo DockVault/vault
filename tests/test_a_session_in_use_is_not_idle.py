@@ -217,6 +217,22 @@ def test_the_use_is_written_once_a_minute_and_never_revives(world):
     assert world.idle_minutes(claims) > 1.9 and world.row(claims).is_active is False
 
 
+def test_a_use_is_written_for_its_own_session_only(world, monkeypatch):
+    """One busy transfer kept no other session: not the same account's, not anybody's. Mutation: the session not named
+    in the statement: every idle session of the vault was written as in use, and none ended any more."""
+    busy, somebody = world.sign_in(), world.sign_in()
+    _running, ended = _download(busy)
+    connection, other = world.sign_in(temporary=False), world.sign_in(temporary=False)
+    over_sftp = _connection(connection)
+    world.pass_minutes(GRACE - 5)
+    assert ended() is False and over_sftp._check_session_valid() is True
+    assert world.idle_minutes(busy) < 1 and world.idle_minutes(connection) < 1
+    assert world.idle_minutes(somebody) > GRACE - 6 and world.idle_minutes(other) > GRACE - 6
+    world.pass_minutes(10)
+    _clean_up(monkeypatch)
+    assert [world.row(c).is_active for c in (busy, connection, somebody, other)] == [True, True, False, False]
+
+
 def test_a_use_that_cannot_be_written_ends_nothing():
     """Mutation: the error let out: the download, or the connection, would end with it: caught."""
     told = []
