@@ -93,10 +93,25 @@ def _ensure_table(db) -> None:
     db.execute(text(_DDL_POSTGRES if _on_postgres(db) else _DDL_OTHER))
 
 
+def asks_above_this_build(db, key: str) -> bool:
+    """Whether the marker row ``key`` asks for a version above this build's own. Such a build leaves the row as it
+    is: started with ALLOW_START_ON_NEWER_DATA, it would otherwise write its own version over the row's, and from
+    then on start without the setting and without a word. A later build may still lower a row on purpose. A build
+    whose version cannot be read, or a row whose version cannot, is not held back."""
+    have = _parse(running_version())
+    if have is None:
+        return False
+    found = db.execute(text(f"SELECT requires_at_least FROM {TABLE} WHERE key = :key"), {"key": key}).first()
+    asked = _parse(found[0]) if found is not None else None
+    return asked is not None and have < asked
+
+
 def write_row(db, key: str, version: str, reason: str, undo: Optional[str], since) -> None:
     """Write the marker row ``key`` (its version, reason and undo; ``since`` only when the row is new) with one
     upsert, in the caller's transaction: two transactions that both found no row both write it, and neither fails
-    on the key."""
+    on the key. A row that asks for a version above this build's own is left as it is (asks_above_this_build)."""
+    if asks_above_this_build(db, key):
+        return
     db.execute(text(f"INSERT INTO {TABLE} (key, requires_at_least, reason, undo, since) "
                     "VALUES (:key, :version, :reason, :undo, :since) "
                     "ON CONFLICT (key) DO UPDATE SET requires_at_least = excluded.requires_at_least, "

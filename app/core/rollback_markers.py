@@ -69,7 +69,9 @@ Each row asks for the release that introduced it (Row.introduced): 0.37.0 for th
 ``people-group-choices`` and the hybrid keys. A build made before that release asks for its own version instead, so
 it starts on its own data (required_version). A row about records this release does not read yet (the version-3 wraps
 and the vaults that only they open) asks for 0.41.1, the next version above 0.41.0, so that 0.41.0 is refused on data
-a later release wrote; the commit that brings the reader lowers it (see ROWS).
+a later release wrote; the commit that brings the reader lowers it (see ROWS). A build older than the version a row
+already asks for leaves that row as it is, also when ALLOW_START_ON_NEWER_DATA started it
+(recording_marker.asks_above_this_build).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row

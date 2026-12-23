@@ -22,6 +22,7 @@ PostgreSQL shows.
 tests/test_pq_wraps_schema.py and tests/test_pq_markers.py hold the rest offline.
 """
 import base64
+import dataclasses
 import hashlib
 import secrets
 import shutil
@@ -1027,6 +1028,46 @@ def test_a_wrap_a_later_release_wrote_stops_this_release_and_ends_with_the_last_
     db.delete(wrap)
     db.commit()
     assert _row(pg, rbm.PQ_KEY_WRAPS) is None
+
+
+def test_a_build_older_than_the_row_asks_leaves_the_row_and_a_later_one_may_lower_it(pg, monkeypatch):
+    """A wrap a later build wrote asks for 0.41.1. This release (0.41.0), started once with ALLOW_START_ON_NEWER_DATA,
+    brings every row in line at its start and leaves that row as it is: without the setting it is refused again. A
+    later build whose release reads those wraps lowers the row on purpose. Mutation: write_row writing over a row
+    that asks for more than the build: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
+    db = pg.factory()
+    ada = _person(db)
+    vault = _vault(db, ada)
+    comp = _component(db, ada)
+    _wrap(db, vault, user_component=comp)
+    db.commit()
+    db.close()
+    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.41.1"
+
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.0")
+    with pg.engine.connect() as c:
+        assert rbm.PQ_KEY_WRAPS in {r.key for r in dr.check(c, "0.41.0", allow=True)}
+    start = pg.factory()
+    assert rbm.sync_all(start)[rbm.PQ_KEY_WRAPS] is True
+    start.commit()
+    start.close()
+    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.41.1"
+    with pg.engine.connect() as c:
+        with pytest.raises(dr.NewerDataRefusal) as refused:
+            dr.check(c, "0.41.0", allow=False)
+        assert f"({rbm.PQ_KEY_WRAPS})" in str(refused.value)
+
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.41.2")
+    monkeypatch.setitem(rbm.BY_KEY, rbm.PQ_KEY_WRAPS,
+                        dataclasses.replace(rbm.BY_KEY[rbm.PQ_KEY_WRAPS], introduced="0.41.0"))
+    later = pg.factory()
+    rbm.sync_all(later)
+    later.commit()
+    later.close()
+    assert _row(pg, rbm.PQ_KEY_WRAPS) == "0.41.0"
+    with pg.engine.connect() as c:
+        dr.check(c, "0.41.0", allow=False)
 
 
 # --------------------------------------------------------------------------- the last shape before the tables ship
