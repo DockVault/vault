@@ -6,6 +6,7 @@ guard leans on in uvicorn: a new uvicorn that changes any of it fails there, by 
 """
 import asyncio
 import base64
+import contextlib
 import gc
 import hashlib
 import inspect
@@ -259,6 +260,19 @@ def test_a_body_that_stops_after_its_answer_ends_the_connection(server, monkeypa
         said = gs.heard(c, quiet=6)              # the answer first, then the end
         assert _bodies(said) == ["/early 0"]
         assert time.monotonic() - t < 5 and gs.closed(c, 1)
+    assert gs.wait_for(lambda: not server.connections.places)
+
+
+def test_nor_does_the_rest_of_a_refused_body_drip(server, monkeypatch):
+    monkeypatch.setattr(rg, "REST_SECONDS", 0.7)
+    with server.connect() as c:
+        c.sendall(_head(b"/early", b"Content-Length: 65536\r\n", b"POST"))
+        assert _bodies(gs.heard(c, until=b"/early 0")) == ["/early 0"]
+        end = time.monotonic() + 6
+        with pytest.raises(OSError):
+            while time.monotonic() < end:
+                c.sendall(b"a" * 5)
+                time.sleep(0.05)
     assert gs.wait_for(lambda: not server.connections.places)
 
 
@@ -550,6 +564,7 @@ def test_one_that_asks_often_and_reads_nothing_stands_still_as_well(server, monk
     """The end of one answer still waits for the reader when the next begins: its time goes on."""
     monkeypatch.setattr(rg, "LOOK_SECONDS", 0.1)
     monkeypatch.setattr(rg, "SLOW_AFTER_SECONDS", 1.0)
+    monkeypatch.setattr(rg, "SLOW_BYTES_A_SECOND", 400 * KiB)       # the systems pass on some as the count begins
     with server.connect() as c:
         c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * KiB)
         c.sendall(_head(b"/short") * 40)
@@ -736,6 +751,43 @@ def test_the_end_of_an_answer_has_a_least_speed_as_well():
     assert tail.stands_still(29 * KiB, 95.0, 30)
 
 
+def test_who_took_much_at_first_may_not_drip_ever_after(server):
+    """Of the last minute's speed, not of all the time since the answer began."""
+    tail = rg._Tail()
+    for left, now in ((900 * MiB, 0.0), (500 * MiB, 30.0), (100 * MiB, 60.0)):
+        assert not tail.stands_still(left, now, 30)
+    assert tail.stands_still(100 * MiB - 900, 75.0, 30)
+    with server.connect() as c:
+        c.sendall(_head(b"/large"))
+        http = _place(server).http
+        assert gs.wait_for(lambda: http.flow.write_paused)
+        said = []
+
+        def reads():
+            now, waits = http._waits_since, http._waits()
+            http._line.written += 800 * MiB             # so much more was taken, for the count
+            said.append(http._too_slow(waits, now + 60))
+            said.append(http._too_slow(waits, now + 75))
+        server.loop.call_soon_threadsafe(reads)
+        assert gs.wait_for(lambda: len(said) == 2) and said == [False, True]
+
+
+def test_the_end_of_an_earlier_answer_does_not_count_for_the_next(server):
+    with server.connect() as c:
+        c.sendall(GET)
+        assert gs.heard(c, until=b"/a 0")
+        http = _place(server).http
+        assert not http.stands_still(time.monotonic() - 20, 30)
+        c.sendall(_head(b"/short"))
+        assert gs.wait_for(lambda: server.app.seen[-1] == "/short" and http.answered())
+        real = http._waits
+        http._waits = lambda: (0, 100 * KiB)            # its reader has just begun
+        try:
+            assert not http.stands_still(time.monotonic(), 30)
+        finally:
+            http._waits = real
+
+
 # ---- how many ------------------------------------------------------------------------------------------------------
 
 MiB = 1024 * KiB
@@ -850,6 +902,7 @@ def test_the_limit_on_open_files_is_raised_as_far_as_it_may_be():
 class _Raw:
     ended = closing = False
     unread = 0
+    begun = False
 
     def abort(self):
         self.ended = True
@@ -862,6 +915,8 @@ class _Raw:
 def _what_a_crowd_sent(monkeypatch):
     real = rg._unread
     monkeypatch.setattr(rg, "_unread", lambda raw: raw.unread if isinstance(raw, _Raw) else real(raw))
+    begun = rg._has_begun
+    monkeypatch.setattr(rg, "_has_begun", lambda raw: raw.begun if isinstance(raw, _Raw) else begun(raw))
 
 
 class _Http:
@@ -895,8 +950,9 @@ class _Came:
     def go(self, place):
         self.place, self.raw.unread = place, 0
         self.crowd.order.append(self)
-        place.http, place.since = _Http(self.kind), self.crowd.now - self.age
-        if self.kind != "silent":
+        place.http = _Http(self.kind) if self.kind != "handshake" else None
+        place.since = self.crowd.now - self.age
+        if self.kind not in ("silent", "handshake"):
             place.asked()
         if self.kind in ("page", "opened"):
             place.upgraded()
@@ -1028,6 +1084,55 @@ def test_who_goes_first_and_who_never_does():
     assert new.place and [k for k in kinds if held[k].ended and k not in gone] == [("unread", 1)]
 
 
+def test_a_handshake_that_has_begun_goes_after_those_with_nothing_to_do_and_not_before_ten_seconds():
+    """A telephone on a poor line is longer than a moment in its handshake."""
+    crowd = _Crowd(5)
+    held = [crowd.come("phone", "handshake", age=8), crowd.come("a", "answered", age=3), crowd.come("b", age=3),
+            crowd.come("c", "handshake", age=3), crowd.come("d", "still 5", age=90)]
+    held[0].raw.begun = True
+    gone = []
+    for _ in range(4):
+        came = crowd.come("new", "busy")
+        gone += [k for k, one in enumerate(held) if one.ended and k not in gone]
+    assert gone == [2, 3, 1] or gone == [3, 2, 1], "one that sent nothing is like any other silent one"
+    assert came.waits
+    crowd.goes_on(2.5)
+    assert came.place and held[0].ended and not held[4].ended
+
+
+@pytest.mark.parametrize("stock", [False, True], ids=["uvloop", "asyncio"])
+def test_of_six_the_idle_go_before_a_handshake_that_has_begun(monkeypatch, stock):
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(6))
+    monkeypatch.setattr(rg, "_source", lambda _host: None)
+    monkeypatch.setattr(rg, "_is_loopback", lambda _host: False)
+    monkeypatch.setattr(rg, "JUST_NOW_SECONDS", 0.3)
+    monkeypatch.setattr(rg, "BEGUN_SECONDS", 5.0)
+    with gs.Server(rg.server_options(), tls=True, stock=stock) as s, contextlib.ExitStack() as held:
+        def one(data=None):
+            c = held.enter_context(s.connect())
+            c.sendall(data)
+            return c
+        idle = [one(GET) for _ in range(3)]
+        for c in idle:
+            gs.heard(c, until=b"/a 0")
+        begun, silent = (held.enter_context(s.bare()) for _ in range(2))
+        t = time.monotonic()
+        begun.sendall(b"\x16\x03\x01\x02\x00\x01")
+        one(_head(b"/slow"))
+        assert gs.wait_for(lambda: len(s.connections.places) == 6 and "/slow" in s.app.seen)
+        time.sleep(0.5)
+        one(_head(b"/slow"))
+        assert gs.closed(silent, 3) and not any(gs.closed(c, 0.05) for c in (*idle, begun))
+        for _ in range(3):
+            one(_head(b"/slow"))
+        assert all(gs.closed(c, 3) for c in idle) and not gs.closed(begun, 0.05)
+        last = held.enter_context(s.bare())             # nobody else may go: it waits for the handshake's time
+        last.sendall(b"\x16")
+        assert gs.closed(begun, 8) and time.monotonic() - t >= 5
+        assert s.app.seen.count("/slow") == 5
+        s.app.go.set()
+
+
 def test_one_that_has_sent_something_is_not_ended_before_it_is_read():
     crowd = _Crowd(2)
     held = [crowd.come("a", age=60), crowd.come("b", "answered", age=60)]
@@ -1070,6 +1175,43 @@ def test_four_open_pages_have_one_place():
     pages = [crowd.come(f"office {k % 2}", "page") for k in range(399)]
     assert crowd.come("a", "busy").place, "the last place"
     assert crowd.come("b", "busy").waits and not any(p.ended for p in pages)
+
+
+@pytest.mark.parametrize("kind", ["page", "silent"])
+def test_one_that_is_closed_is_neither_an_open_page_nor_silent(kind):
+    """It has a whole place, and is judged by how its reader takes the rest."""
+    crowd = _Crowd(4)
+    held = [crowd.come(f"{k}", kind, age=60) for k in range(4)]
+    for one in held:
+        crowd.book.closed(one.place, _Http("still 5"))
+    new = crowd.come("new", "busy")
+    assert new.waits and not any(one.ended for one in held)
+
+
+def test_who_waits_goes_before_a_newcomer_of_the_same_address():
+    crowd = _Crowd(4)
+    held = [crowd.come(f"{k}", "busy") for k in range(4)]
+    first = crowd.come("a", "busy")
+    assert first.waits
+    held[0].place.gone()
+    second = _Came(crowd, "a", "busy", 0)
+    crowd.book.come(second)
+    assert second.waits
+    crowd.goes_on(0.2)
+    assert first.place and second.waits
+
+
+def test_the_order_follows_the_addresses_as_they_lose_places():
+    crowd = _Crowd(20)
+    many, fewer = ([crowd.come(source, age=5) for _ in range(n)] for source, n in (("a", 12), ("b", 8)))
+    new = [_Came(crowd, f"new {k}", "busy", 0) for k in range(8)]
+    crowd.now += 1
+    for door in new:
+        door.raw.unread = 1
+        crowd.book.come(door)
+    crowd.goes_on(0.05)
+    assert all(door.place for door in new)
+    assert [sum(one.ended for one in held) for held in (many, fewer)] == [6, 2]
 
 
 def test_a_socket_on_which_nothing_was_said_is_a_silent_one():
@@ -1383,8 +1525,8 @@ def test_the_log_says_when_somebody_waits_and_then_what_each_minute_brought(log,
     crowd.goes_on(50)
     assert log()[1:] == [
         "Connections in the last minute: 10 new connections had to wait for a place, the longest 30.2 s; 4 got one and "
-        "0 still wait; 1 that had sent no request were ended for others; 1 that did not go on with their request were "
-        "ended for others; 1 that had nothing more to do were ended for others; 2 were turned away because too many "
+        "0 still wait; 1 that had sent no request was ended for others; 1 that did not go on with their request was "
+        "ended for others; 1 that had nothing more to do was ended for others; 2 were turned away because too many "
         "waited; 4 were turned away after 30 s of waiting."]
     crowd.goes_on(300)
     assert len(log()) == 2 and not crowd.calls, "a quiet minute is not told"
@@ -1434,8 +1576,8 @@ def test_the_log_says_that_a_request_was_ended_for_another_and_counts_one_minute
         one.http.kind = "still"
     crowd.come("b", "busy")
     crowd.goes_on(60)
-    assert log() == ["Connections in the last minute: 1 new connections had to wait for a place, the longest 0.0 s; "
-                     "1 got one and 0 still wait; 1 that did not go on with their request were ended for others."]
+    assert log() == ["Connections in the last minute: 1 new connection had to wait for a place, the longest 0.0 s; "
+                     "1 got one and 0 still wait; 1 that did not go on with their request was ended for others."]
 
 
 def test_the_log_names_the_size_of_a_head_that_was_refused(server, log, monkeypatch):
@@ -1775,6 +1917,20 @@ def test_the_server_stops_while_some_wait(monkeypatch):
                 c.close()
 
 
+def test_the_stop_does_not_wait_for_a_client_that_keeps_its_side_open(server):
+    """The answer under way when it began goes out whole. Docker waits ten seconds for all of it."""
+    with server.connect() as c:
+        c.sendall(_head(b"/slow"))
+        assert gs.wait_for(lambda: "/slow" in server.app.seen)
+        server.server.should_exit = True
+        time.sleep(0.5)
+        assert server.thread.is_alive()
+        server.app.go.set()
+        assert _bodies(gs.heard(c, until=b"/slow 0")) == ["/slow 0"]
+        server.thread.join(6)
+        assert not server.thread.is_alive()
+
+
 def test_the_server_stops_with_handshakes_and_silent_ones_open(monkeypatch):
     monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
     for stock in (False, True):
@@ -1806,6 +1962,60 @@ def test_asyncios_tls_closed_twice_does_not_keep_the_server_from_its_stop(monkey
         t = time.monotonic()
         s.stop()
         assert time.monotonic() - t < 5
+
+
+def _a_step(owner, name):
+    return pytest.param(owner, name, id=f"{owner.__name__}.{name}")
+
+
+@pytest.mark.parametrize("how", HOW)
+@pytest.mark.parametrize("owner,name", [
+    _a_step(rg.RequestGuard, "answered"), _a_step(rg.RequestGuard, "_leave"), _a_step(rg.RequestGuard, "_waits"),
+    _a_step(rg.RequestGuard, "_stop_timers"), _a_step(rg.Place, "gone"), _a_step(rg.Place, "end"),
+    _a_step(rg.Connections, "leave")])
+def test_a_step_of_the_stop_that_goes_wrong_costs_that_connection_alone(monkeypatch, log, how, owner, name):
+    """The others are told, an answer under way is waited for, and the application closes in its own time."""
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
+    monkeypatch.setattr(rg, "LEAVE_SECONDS", 0.3)
+    real, victim, hits = getattr(owner, name), set(), []
+
+    def step(*args, **more):
+        if any(id(x) in victim for x in args):
+            hits.append(name)
+            _wrong()
+        return real(*args, **more)
+    monkeypatch.setattr(owner, name, step)
+    s = gs.Server(rg.server_options(), **how)
+    with s, s.connect() as one:
+        one.sendall(GET)
+        assert gs.heard(one, until=b"/a 0")
+        place = _place(s)
+        other, slow = s.connect(), s.connect()
+        other.sendall(GET)
+        assert gs.heard(other, until=b"/a 0")
+        slow.sendall(_head(b"/slow"))
+        assert gs.wait_for(lambda: "/slow" in s.app.seen)
+        victim.update((id(place), id(place.http)))
+        closing, ends = [], s.server.lifespan.shutdown
+
+        async def closes():
+            closing.append(time.monotonic())
+            await ends()
+        s.server.lifespan.shutdown = closes
+        t = time.monotonic()
+        s.server.should_exit = True
+        assert gs.closed(other, 3), "the others are not told"
+        time.sleep(0.7)
+        assert s.thread.is_alive() and not closing, "it does not wait for the answer under way"
+        s.app.go.set()
+        assert _bodies(gs.heard(slow, until=b"/slow 0")) == ["/slow 0"]
+        s.thread.join(8)
+        assert not s.thread.is_alive() and closing and time.monotonic() - t < 8
+        assert hits or not s.tls and name in ("_waits", "end"), "never reached"     # plain ones are over once closed
+        other.close()
+        slow.close()
+        assert [line for line in log() if "wrong" in line][:1] in ([], [
+            "Something went wrong with a connection. It was ended, and the others go on."])
 
 
 # ---- what goes wrong with one connection ---------------------------------------------------------------------------

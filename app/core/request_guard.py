@@ -31,12 +31,14 @@ accepted, but no more than its first words are read and it has no TLS yet, so it
 hundred. A browser opens six connections at once and shows a page without its files if one of them is ended, and sees
 no difference in one that is answered two seconds later. Room is made for those that wait, one for one, in this order:
 
-  1. one that has sent no request at all for JUST_NOW_SECONDS, or opened a WebSocket and said nothing on it;
+  1. one that has sent nothing at all for JUST_NOW_SECONDS, or opened a WebSocket and said nothing on it;
   2. one that keeps a request open without going on with it: a body that comes too slowly, or the rest of one that was
      answered already, and a reader that takes nothing or hardly anything (stands_still);
   3. one whose requests have all been answered for JUST_NOW_SECONDS, and the answers taken: a browser sends its next one
      on a new connection;
-  4. one of the second kind that has only paused, where its address holds half of all places.
+  4. one that has begun its TLS handshake and is not through with it after BEGUN_SECONDS: a telephone on a poor line
+     takes longer than JUST_NOW_SECONDS;
+  5. one of the second kind that has only paused, where its address holds half of all places.
 
 Within each, those of the address that holds the most places first, then the oldest. Never one that came just now, nor
 one that has sent something that was not read yet, nor one that is being answered and goes on.
@@ -76,7 +78,7 @@ import os
 import socket
 import struct
 import time
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Optional
 
 from uvicorn.protocols.http.flow_control import FlowControl
@@ -127,6 +129,7 @@ FILES_KEPT = 256                  # files left for storage, the database, Redis 
 FILES_WANTED = 4 * MOST
 
 JUST_NOW_SECONDS = 2.0
+BEGUN_SECONDS = 10.0              # a TLS handshake that has begun does not go for another before
 STILL_SECONDS = 30.0              # a reader that took nothing for this long,
 STILL_OF_MANY_SECONDS = 5.0       # and one of an address that holds half of all places,
 STILL_OF_BOTH_SECONDS = 2.0       # or half of the few that one address may have while memory is short
@@ -462,11 +465,11 @@ class Connections:
             [place for place in self.places if place.raw is one.raw]
         for place in its:
             place._dropped = True           # nothing of it is waited for
-            self.leave(place)
-        try:
-            one.raw.abort()
-        except Exception:
-            pass                            # what went wrong first is in the log
+        for give_up in (*(partial(self.leave, place) for place in its), one.raw.abort):
+            try:
+                give_up()
+            except Exception:
+                pass                        # what went wrong first is in the log
         return None
 
     def _next_of(self, source: Optional[str]):
@@ -527,7 +530,11 @@ class Connections:
         """When this one goes, 0 first; None: not for another."""
         http, a_while = place.http, now - place.since >= JUST_NOW_SECONDS
         if place in self.silent or place in self.sockets and not http.spoke():
-            return 0 if a_while and not _unread(place.raw) else None
+            if not a_while or _unread(place.raw):
+                return None
+            if http is None and _has_begun(place.raw):          # in its handshake
+                return 3 if now - place.since >= BEGUN_SECONDS else None
+            return 0
         if http.answered() and (http.unread() or not http.owed()):
             return None if not a_while else 1 if http.unread() else 2 if not _unread(place.raw) else None
         if http.stands_still(now, STILL_SECONDS):
@@ -535,7 +542,7 @@ class Connections:
         # With little memory free alone this is no shorter: a telephone may pause, and what each may hold is bounded.
         if (2 * self.of.get(place.source, 0) >= (TIGHT if self.tight else self.most)
                 and http.stands_still(now, STILL_OF_BOTH_SECONDS if self.tight else STILL_OF_MANY_SECONDS)):
-            return 3
+            return 4
         return None
 
     def _make_room(self, too_many: int, *source) -> None:
@@ -571,7 +578,7 @@ class _Told:
         self._new()
 
     def _new(self) -> None:
-        self.ended = [0] * 4
+        self.ended = [0] * 5
         self.came = self.served = self.full = self.late = 0
         self.longest = 0.0
         self.heads, self.largest, self.lines = 0, 0, 0
@@ -638,23 +645,25 @@ class _Told:
         said, waiting, now = [], self.book.waiting, self.book.clock()
         longest = max((now - door.came for doors in self.book.line.values() for door in doors), default=self.longest)
         longest = max(longest, self.longest)
-        if longest >= NOTICED_SECONDS or self.full or self.late or self.ended[1] or self.ended[3]:
+        if longest >= NOTICED_SECONDS or self.full or self.late or self.ended[1] or self.ended[3] or self.ended[4]:
             if self.came or self.served or waiting:
-                said.append(f"{self.came} new connections had to wait for a place, the longest {longest:.1f} s; "
-                            f"{self.served} got one and {waiting} still wait")
+                said.append(f"{self.came} new connection{_s(self.came)} had to wait for a place, the longest "
+                            f"{longest:.1f} s; {self.served} got one and {waiting} still wait")
             for count, words in zip(self.ended, ("had sent no request", "did not go on with their request",
-                                                 "had nothing more to do", "had paused, of an address with many,")):
+                                                 "had nothing more to do", "had not finished their handshake",
+                                                 "had paused, of an address with many,")):
                 if count:
-                    said.append(f"{count} that {words} were ended for others")
+                    said.append(f"{count} that {words} {_were(count)} ended for others")
         if self.full:
-            said.append(f"{self.full} were turned away because too many waited")
+            said.append(f"{self.full} {_were(self.full)} turned away because too many waited")
         if self.late:
-            said.append(f"{self.late} were turned away after {LINE_SECONDS:.0f} s of waiting")
+            said.append(f"{self.late} {_were(self.late)} turned away after {LINE_SECONDS:.0f} s of waiting")
         if self.heads:
-            said.append(f"{self.heads} requests were refused for the size of their headers (431), the largest with at "
-                        f"least {-(-self.largest // KiB)} KiB, the most lines at least {self.lines}")
+            said.append(f"{self.heads} request{_s(self.heads)} {_were(self.heads)} refused for the size of their "
+                        f"headers (431), the largest with at least {-(-self.largest // KiB)} KiB, the most lines "
+                        f"at least {self.lines}")
         if self.wrong:
-            said.append(f"something went wrong with {self.wrong}, which were ended")
+            said.append(f"something went wrong with {self.wrong}, which {_were(self.wrong)} ended")
         if said:
             logger.warning("Connections in the last minute: %s.", "; ".join(said))
         self._going_on = {"line", "heads", "wrong"} if said else set()
@@ -662,6 +671,14 @@ class _Told:
         if said or self.came or any(self.ended):
             self._something()
         self._new()
+
+
+def _s(count: int) -> str:
+    return "" if count == 1 else "s"
+
+
+def _were(count: int) -> str:
+    return "was" if count == 1 else "were"
 
 
 def _connections_here(at_most: int) -> Connections:
@@ -706,8 +723,10 @@ def _tls_with_place(base):
         place = None
 
         def connection_lost(self, exc) -> None:
-            self.place.gone()           # while the socket is still open; what is above TLS hears of it later
-            super().connection_lost(exc)
+            try:                        # while the socket is still open; what is above TLS hears of it later
+                self.place._book._alone(self.place, self.place.gone)
+            finally:
+                super().connection_lost(exc)
     return Tls
 
 
@@ -772,9 +791,11 @@ class Door(asyncio.BufferedProtocol):
 
     def connection_lost(self, _exc) -> None:
         """Ended while it waited."""
-        self.connections.left_the_line(self)
-        self.http.connections.discard(self)
-        self.http.parser = None
+        try:
+            self.connections.left_the_line(self)
+        finally:
+            self.http.connections.discard(self)
+            self.http.parser = None
 
     def _shaken(self, waiter) -> None:
         """The handshake is over: uvicorn's protocol has its transport, or there was none (not TLS, too slow, gone)."""
@@ -790,7 +811,7 @@ class Door(asyncio.BufferedProtocol):
         self.http.parser = self.http.place = None   # its parser points back at it
 
     def shutdown(self) -> None:
-        self.raw.abort()
+        self.connections._alone(self, self.raw.abort)
 
 
 def _with_door(loop, at_most: int):
@@ -904,6 +925,7 @@ class RequestGuard(HttpToolsProtocol):
         self._head_timer = None
         self._still_timer = None
         self._leave_timer = None
+        self._stopping = False          # the server's stop has come by
         self._still = None              # what waited for the reader at the last look, and since when
         self._took = None               # what it had taken when its speed was first looked at for this answer,
         self._waited = 0.0              # how long the answer waited for it since then,
@@ -1011,6 +1033,9 @@ class RequestGuard(HttpToolsProtocol):
             self._leave_timer = self.loop.call_later(LEAVE_SECONDS, self._left_yet, None, 0)
 
     def _left_yet(self, before, still: int) -> None:
+        self._alone(self._ends_now_or_later, before, still)
+
+    def _ends_now_or_later(self, before, still: int) -> None:
         waits = self._waits()
         still = still + 1 if waits == before else 0
         if any(waits) and still < 5:
@@ -1038,7 +1063,24 @@ class RequestGuard(HttpToolsProtocol):
     def _cut(self) -> None:
         self._raw().abort()
 
+    def _alone(self, step, *of_it) -> None:
+        """``step`` of this connection's end. When it raises, the connection is cut off: the server's stop goes on to
+        the others, and does not wait for this one."""
+        if self.place is not None:
+            self.place._book._alone(self.place, step, *of_it)
+            return
+        try:
+            step(*of_it)
+        except Exception:
+            logger.warning("Something went wrong at the end of a connection.", exc_info=True)
+            self.transport.abort()
+
     def shutdown(self) -> None:
+        """The server stops, and says so to each connection in turn."""
+        self._alone(self._stops)
+
+    def _stops(self) -> None:
+        self._stopping = True
         super().shutdown()
         if self.answered():
             self._leave()
@@ -1106,6 +1148,9 @@ class RequestGuard(HttpToolsProtocol):
             self._took = None       # else the reader still owes the taking of this one, and its time goes on
         if self.place is not None:
             self.place.since = time.monotonic()
+        if self._stopping:
+            self._leave()           # uvicorn has closed it, and TLS would wait GOODBYE_SECONDS for the other side
+            return
         if self._rest is not None and not self.pipeline and not self.transport.is_closing():
             self._go_on()
             return
@@ -1155,7 +1200,13 @@ class RequestGuard(HttpToolsProtocol):
         self._head_timer = self._still_timer = self._leave_timer = None
 
     def connection_lost(self, exc) -> None:
-        super().connection_lost(exc)
+        try:
+            super().connection_lost(exc)
+        finally:                    # whatever goes wrong: the server's stop waits for each that it still knows
+            self.connections.discard(self)
+            self._alone(self._is_over)
+
+    def _is_over(self) -> None:
         self._stop_timers()
         self._unset_keepalive_if_required()     # uvicorn's own, which it leaves running for a client that went abruptly
         if self.place is not None:
@@ -1354,6 +1405,18 @@ def _closed(own) -> bool:
         return True
 
 
+def _has_begun(transport) -> bool:
+    """Whether anything has come on this connection, read or not."""
+    own = _own(transport)
+    if own is None:
+        return False
+    with own:
+        try:                            # tcpi_bytes_received
+            return struct.unpack_from("Q", own.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 136), 128)[0] > 0
+        except (AttributeError, OSError, struct.error):
+            return False
+
+
 def _buffers(transport, size: Optional[int]) -> None:
     """The system holds no more than this for a connection from now on, or as much as it likes (None)."""
     s = _own(transport)
@@ -1428,7 +1491,9 @@ def _follow(protocol, place: Place) -> None:
 
     def connection_lost(exc) -> None:
         del protocol.connection_lost
-        place.gone()
-        lost(exc)
+        try:
+            place._book._alone(place, place.gone)
+        finally:
+            lost(exc)
 
     protocol.connection_lost = connection_lost
