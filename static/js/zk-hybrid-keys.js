@@ -55,6 +55,10 @@ const ZkHybridKeys = (() => {
             + 'before. Keep your recovery key files.',
         lossUnknown: 'DockVault could not find out what you would lose without your post-quantum key, so nothing was '
             + 'changed. Try again later.',
+        keysUnknown: 'DockVault could not find out about your post-quantum key, so nothing was changed. Check your '
+            + 'connection and try again.',
+        notUnderstood: 'This page could not read the server\'s answer about your post-quantum key. Reload the page and '
+            + 'try again.',
         locked: 'Your encryption key was locked before this was finished. Unlock it and try again.',
         putBack: 'Your encryption key was not stored as it was sent, so DockVault put the one from before back. '
             + 'Nothing has changed.',
@@ -65,6 +69,7 @@ const ZkHybridKeys = (() => {
             + 'key file.',
     };
 
+    const KEYS = '/ecc/keys/hybrid';
     const cancelled = () => new Error('Cancelled.');
 
     /** An error with a sentence for the person, and what the caller may branch on. */
@@ -130,8 +135,10 @@ const ZkHybridKeys = (() => {
      *             of a restore, newerKit(about), knowsPassphrase(about) and newPassphrase(the recovery passphrase);
      *             of a new passphrase, goOnWithout(about); of both, loss({ ...about, vaults, links_lost, identityPem,
      *             fromFile })
+     *   server    what is known of the server, for as long as the person is signed in: { makes }, whether it makes
+     *             post-quantum keys. null until it has given an answer this page understands
      */
-    function create({ lib, request, pause, release, ask }) {
+    function create({ lib, request, pause, release, ask, server = { makes: null } }) {
         // The private keys these flows hold. A sign-out leaves a flow where it stood, so what it held is overwritten
         // from outside: forgetAll().
         const alive = new Set();
@@ -209,14 +216,41 @@ const ZkHybridKeys = (() => {
             method: 'POST', body: body === undefined ? undefined : JSON.stringify(body),
         });
 
-        /** The answer of a route an older server does not have, or null there. */
-        async function newer(path) {
+        /** The answer of a route an older server does not have, or null there. Errors carry `ofKeys`. */
+        async function newer(path, by = send) {
+            let answer = null;
             try {
-                return await send(path);
+                answer = await by(path);
+                if (!answer || !(path === KEYS ? Array.isArray(answer.components) : typeof answer.state === 'string')) {
+                    throw problem('notUnderstood');
+                }
             } catch (e) {
-                if (e && e.status === 404 && e.reason === undefined) return null;
-                throw e;
+                if (!e || e.status !== 404 || e.reason !== undefined) {
+                    throw e && typeof e === 'object' ? Object.assign(e, { ofKeys: true }) : e;
+                }
             }
+            if (path === KEYS && server.makes === null) server.makes = answer !== null;
+            return answer;
+        }
+
+        /**
+         * The server's list of keys, for what goes on beside the person's work, or null. A server that has said it
+         * makes none is not asked again, and until one has said that it does, nothing is waited for or tried again.
+         */
+        async function listBeside() {
+            if (server.makes) return newer(KEYS);
+            if (server.makes === null && !server.asking) {
+                server.asking = newer(KEYS, request).catch(() => null).then((answer) => {
+                    server.asking = null;
+                    return answer;
+                });
+            }
+            return server.asking;
+        }
+
+        /** Find out whether the server makes such keys (`server.makes`), once and without a wait. */
+        async function learn() {
+            if (server.makes === null) await listBeside();
         }
 
         /**
@@ -289,7 +323,7 @@ const ZkHybridKeys = (() => {
             if (!registered || !registered.has_keypair || !registered.public_key) throw problem('noKey');
             const envelope = await stored(heldIsEnough);
             if (envelope.sha256 === null && !heldIsEnough) throw problem('noKey');
-            const own = await newer('/ecc/keys/hybrid');
+            const own = await newer(KEYS);
             const wait = own && await newer('/ecc/keys/envelope-wait');
             const components = own ? own.components : [];
             const suite = `0x${lib.V3_HYBRID_KEY.toString(16).padStart(4, '0')}`;
@@ -469,9 +503,10 @@ const ZkHybridKeys = (() => {
 
         /** Whether the person may be offered the key now, by saying that they use DockVault in the browser alone. */
         async function mayChooseEarly() {
-            const own = await newer('/ecc/keys/hybrid');
+            const own = await newer(KEYS);
             const wait = own && await newer('/ecc/keys/envelope-wait');
-            return !!wait && wait.web_only_offered === true;
+            // An envelope the server holds back would ask for a code in the middle of the set-up.
+            return !!wait && wait.web_only_offered === true && (await stored(true)).text !== null;
         }
 
         /** The person's own choice to have the key now: they use DockVault in the browser alone. */
@@ -519,14 +554,17 @@ const ZkHybridKeys = (() => {
          * refused and looks again. `passphrase` is one that has just opened the envelope.
          *
          * @returns {Promise<{state: string, made?: boolean, kitSavedAt?: string|null}>} `state` is 'none' on an older
-         *   server, 'waiting' or 'off' where the server makes none now, and 'active' once there is one; `made` tells
+         *   server, 'waiting' or 'off' where the server makes none now, 'held' where it holds the envelope back (the
+         *   next unlock asks for the code, not this), and 'active' once there is one; `made` tells
          *   that this call finished it. Without `kitSavedAt` a recovery kit is owed. An error with `begun` leaves open
          *   whether there is a key: the next set-up reads it and finishes what is left
          */
         async function setUp(passphrase) {
             const shown = new Set();   // the keys this call has begun to show: an answer may be lost
+            let first = true;
             return rounds(async (mine) => {
-                const account = await look();
+                const account = await look({ heldIsEnough: first });
+                first = false;
                 if (!account.known) return { state: 'none' };
                 if (account.active) {
                     return { state: 'active', made: shown.has(account.active.component_id),
@@ -535,6 +573,7 @@ const ZkHybridKeys = (() => {
                 if (!['ready', 'converted'].includes(account.wait.state)) {
                     return { state: account.wait.state };
                 }
+                if (account.envelope.text === null) return { state: 'held' };
                 const opened = await openAgain(account, passphrase, mine);
                 const unanswered = e => Object.assign(e, unknown(e) ? { again: true } : {});
                 let { sha256 } = account.envelope;
@@ -574,7 +613,9 @@ const ZkHybridKeys = (() => {
          * `known` is false on an older server, to which the newer format is never sent.
          */
         async function concerns(kitFormat = null) {
-            const account = await look({ heldIsEnough: kitFormat !== null });
+            const account = await look({ heldIsEnough: kitFormat !== null }).catch((e) => {
+                throw e && e.ofKeys ? problem('keysUnknown', { cause: e }) : e;
+            });
             let format = null;
             try {
                 format = formatOf(account.envelope.text);
@@ -710,7 +751,7 @@ const ZkHybridKeys = (() => {
                 await state(account, identityPem, { statement: 'kit-acknowledged', component_ids: [id] });
             } catch (e) {
                 if (!e || !e.mayStand) throw e;
-                const own = await newer('/ecc/keys/hybrid').catch(() => null);
+                const own = await newer(KEYS).catch(() => null);
                 const now = own && own.components.find(c => c.component_id === id);
                 if (!now || !now.kit_acknowledged_at || now.kit_acknowledged_at === before) throw e;
             }
@@ -795,7 +836,8 @@ const ZkHybridKeys = (() => {
             const { hybridKeys, text } = found;
             found = null;
             try {
-                const own = await newer('/ecc/keys/hybrid');
+                // Seeds in the envelope belong to a key the server must know of. Without any, it may be an older one.
+                const own = await (hybridKeys.length ? newer(KEYS) : listBeside());
                 const components = own ? own.components : [];
                 const active = components.find(c => c.status === 'active');
                 if (!active) {
@@ -827,14 +869,14 @@ const ZkHybridKeys = (() => {
 
         /** What the person's key window says: the component in use, if any, and the wait for one. */
         async function status() {
-            const own = await newer('/ecc/keys/hybrid');
+            const own = await listBeside();
             const wait = own && await newer('/ecc/keys/envelope-wait');
             return { active: (own && own.components.find(c => c.status === 'active')) || null, wait: wait || null };
         }
 
         return Object.freeze({
             mayChooseEarly, chooseEarly, setUp, concerns, changePassphrase, kit, restore, unlock, afterUnlock, status,
-            forget: key => forget([key]), forgetAll,
+            learn, forget: key => forget([key]), forgetAll,
         });
     }
 

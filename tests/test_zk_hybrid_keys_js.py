@@ -153,8 +153,15 @@ def test_one_more_key_always_fits(toy):
     assert all(toy["startingPoints"][name]["got"]["state"] == "active" for name in records)
 
 
+def test_a_set_up_of_a_held_envelope_asks_for_no_code(toy):
+    """The person has just made their key. The next unlock asks for the code, and the key is made then."""
+    got = toy["startingPoints"]["held back from the start"]
+    assert (got["got"], got["releases"], got["rows"]) == ({"state": "held"}, 0, [])
+    assert not [line for line in got["log"] if not line.startswith("GET")]
+
+
 def test_the_code_of_a_held_envelope_is_asked_for_once(toy):
-    got = toy["startingPoints"]["held back for good"]
+    got = toy["passphrase"]["held back for good"]
     assert (got["got"]["failed"], got["releases"]) == ("zk-envelope-hold", 1)
 
 
@@ -242,7 +249,8 @@ def test_an_envelope_put_back_does_not_claim_the_key_given_up_with_the_first_wri
 
 def test_the_new_passphrase_is_asked_for_once_and_only_when_the_current_one_opened_the_key(toy):
     asked = {name: got["asked"] for name, got in toy["passphrase"].items()}
-    never = ("wrong passphrase", "older server", "key in use missing")   # that one asks another question first
+    # The last one asks another question first.
+    never = ("wrong passphrase", "older server", "held back for good", "key in use missing")
     assert asked == {name: 0 if name in never else 1 for name in asked}
 
 

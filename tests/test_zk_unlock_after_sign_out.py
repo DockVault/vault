@@ -51,9 +51,8 @@ const lib = {
   importPrivateKeyPEM: held('import'),
 };
 const eccLib = () => lib;
-const zkHybridOpen = held('derive');
 let looked = 0;
-const zkHybridAfterUnlock = () => { looked++; };
+const zkBeside = () => ({ loadedFor() {}, open: held('derive'), afterUnlock() { looked++; } });
 const safeMessageForCode = () => 'could not unlock';
 let armed = 0;
 const zkArmIdleLock = () => { armed++; };
@@ -277,9 +276,7 @@ const showPrompt = held('prompt');
 const zkFetchPrivateEnvelope = held('envelope');
 const zkPutPrivateEnvelope = held('put');
 const zkWrapPrivateKey = held('wrap');
-const zkHybridConcerns = held('concerns');
-const zkHybridLook = held('look');
-const zkHybridSetUp = held('hybrid');
+const zkBeside = () => ({ replaces: 'NAME', ask() {}, takes: held('takes'), setUp: held('hybrid') });
 const zkHybridChange = held('hybrid change');
 const zkHybridExport = held('hybrid export');
 const zkHybridRestore = held('hybrid restore');
@@ -325,8 +322,7 @@ const ANSWER = {
   'export public': 'PUB',
   'export private': 'PEM',
   proof: 'MAC',
-  concerns: false,
-  look: { concerned: false, replaces: 'NAME' },
+  takes: false,
   digest: 'NAME',
 };
 const OPS = {
@@ -347,12 +343,12 @@ const outcome = (p) => Promise.race([
 KEYOPS = {
     "setup": ["confirm", "prompt", "prompt", "generate", "export public", "export private", "wrap",
               "api /ecc/keys/register/challenge", "proof", "api /ecc/keys/register", "import", "hybrid"],
-    "change": ["concerns", "envelope", "digest", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
-               "wrap", "import", "put", "import"],
-    "export": ["concerns", "envelope", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
+    "change": ["takes", "envelope", "digest", "prompt", "takes", "derive", "api /ecc/keys/public", "match", "prompt",
+               "prompt", "wrap", "import", "put", "import"],
+    "export": ["takes", "envelope", "prompt", "takes", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
                "wrap"],
-    "restore": ["look", "api /ecc/keys/public", "prompt", "derive", "public from private", "match", "prompt", "prompt",
-                "wrap", "import", "put", "import"],
+    "restore": ["takes", "api /ecc/keys/public", "prompt", "takes", "derive", "public from private", "match", "prompt",
+                "prompt", "wrap", "import", "put", "import"],
 }
 
 

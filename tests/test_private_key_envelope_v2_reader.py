@@ -511,15 +511,15 @@ const zkFetchPrivateEnvelope = answer('envelope', { has_keypair: true, encrypted
 const apiRequest = answer('public key', INPUT.public);
 const showPrompt = answer('prompt', INPUT.passphrase);
 const zkWrapPrivateKey = answer('wrap', 'WRAPPED');
-const zkHybridOpen = async (...args) => {
-  asked.push('derive');
-  given.push(args.slice(2));
-  return (await eccLib().openPrivateEnvelope(...args)).pem;
-};
-const zkHybridAfterUnlock = () => {};
-const zkHybridConcerns = async () => false;   // a server without version 2
-const zkHybridLook = async () => ({ concerned: false, replaces: 'NAME' });
-const zkHybridSetUp = async () => {};
+const zkBeside = () => ({
+  replaces: 'NAME', loadedFor() {}, ask() {}, takes: async () => false,   // a server without version 2
+  async open(...args) {
+    asked.push('derive');
+    given.push(args.slice(2));
+    return (await eccLib().openPrivateEnvelope(...args)).pem;
+  },
+  afterUnlock() {}, async setUp() {},
+});
 const zkPutPrivateEnvelope = answer('put', {});
 const safeMessageForCode = (code, operation) => code + ' @ ' + operation;
 const zkPassphraseProblem = () => null;

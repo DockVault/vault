@@ -43,7 +43,7 @@ def _run(*names) -> dict:
 
 @pytest.fixture(scope="module")
 def page() -> dict:
-    return _run("setUp", "unlock", "change", "restore", "exported", "window", "names")
+    return _run("setUp", "unlock", "change", "restore", "exported", "window", "names", "unanswered")
 
 
 def _undated(text: str) -> str:
@@ -156,6 +156,92 @@ def test_the_next_unlock_after_a_lock_looks_again(page):
     assert got["got"] == "done" and got["unlocked"] and len(got["warned"]) == 2 and got["left"] == 0
 
 
+@pytest.mark.parametrize("operation", ["setUp", "setUp, held back", "unlock", "change", "exported", "restore"])
+def test_without_a_post_quantum_key_no_answer_about_one_changes_anything(page, operation):
+    """A question the server need not know of ends, delays and says nothing, whatever comes back: every operation goes
+    as on a server that never heard of such keys."""
+    got = {name.split(": ")[1]: got for name, got in page["unanswered"].items() if name.startswith(f"{operation}: ")
+           and "without" not in name and "newer server" not in name and "somebody" not in name}
+    assert len(got) == (10 if operation == "restore" else 9)
+    here = got.pop("none here")
+    assert (here["got"], here["warned"], here["waits"], here["releases"], here["format"], here["console"]) == (
+        "done", [], [], 0, "earlier", 0)
+    for name, other in got.items():
+        assert {**other, "asked": 1} == {**here, "asked": 1}, name
+        assert other["asked"] <= 2, name
+
+
+UNKNOWN = "DockVault could not find out about your post-quantum key, so nothing was changed."
+NOT_KNOWN_YET = "Your account has a post-quantum key, and this page does not know of it yet. Nothing was changed."
+
+
+@pytest.mark.parametrize("operation", ["change", "exported", "restore"])
+def test_a_key_that_is_there_is_never_dropped_for_want_of_an_answer(page, operation):
+    """The stored key says that there is one, or the server does when an older form is about to replace it."""
+    ways = {name.split(": ")[1]: name for name in page["unanswered"] if name.startswith(f"{operation}, has one: ")
+            and "without" not in name}
+    assert len(ways) == 8
+    for how, name in ways.items():
+        got = page["unanswered"][name]
+        if how != "no answer":
+            assert got["got"].startswith(UNKNOWN), name
+            assert got["warned"] == ["The server is busy. Trying again."] * (2 if how == "busy for a moment" else 0)
+        assert (got["same"], got["rows"], got["titles"], got["files"]) == (True, ["1 active"], [], 0), name
+        alone = page["unanswered"][name.replace("has one", "has one, alone")]
+        assert (alone["same"], alone["rows"]) == (True, ["1 active"]), name
+        assert operation == "exported" or alone["got"].startswith(NOT_KNOWN_YET), name
+
+
+def test_an_early_file_is_not_restored_over_a_key_nobody_could_ask_about(page):
+    names = [name for name in page["unanswered"] if name.startswith("restore, has one, early file: ")]
+    assert len(names) == 7
+    for name in names:
+        got = page["unanswered"][name]
+        assert got["got"].startswith(UNKNOWN) and got["same"] and got["titles"] == RESTORE[:1], name
+
+
+@pytest.mark.parametrize("lacks", ["page", "keys"])
+def test_a_page_without_one_of_the_two_files_needs_it_only_for_such_a_key(page, lacks):
+    for operation in ("setUp", "unlock", "change", "exported", "restore"):
+        got = page["unanswered"][f"{operation}: without {lacks}"]
+        same = page["unanswered"][f"{operation}: none here"]
+        assert {**got, "asked": 0} == {**same, "asked": 0}, operation
+        if operation != "setUp":
+            got = page["unanswered"][f"{operation}, has one: without {lacks}"]
+            assert got["got"] == ("Part of this page did not load, and your encryption key needs it. Reload the "
+                                  "page."), operation
+            assert (got["titles"], got["same"], got["files"], got["unlocked"]) == ([], True, 0, False)
+    assert page["unanswered"][f"setUp: without {lacks}, newer server"]["got"] == "done"
+    assert page["unanswered"][f"window: without {lacks}"] == "done"
+
+
+@pytest.mark.parametrize("name", ["setUp, held back: newer server", "setUp, held back: newer server, offered"])
+def test_a_first_key_asks_for_no_code_and_warns_of_nothing(page, name):
+    """After an administrator changed the sign-in details the server holds the key back for a while."""
+    got = page["unanswered"][name]
+    assert (got["got"], got["releases"], got["warned"], got["rows"], got["unlocked"]) == ("done", 0, [], [], True)
+    assert len(got["titles"]) == 3
+
+
+def test_the_server_is_asked_once_in_a_sign_in(page):
+    """At the first unlock, not at the next one after a lock, and again for whoever signs in then."""
+    assert page["unanswered"]["counts"] == [1, 1, 2]
+
+
+def test_the_key_of_somebody_else_is_not_kept(page):
+    got = page["unanswered"]["unlock: the key of somebody else"]
+    assert "does not match this account" in got["got"] and not got["unlocked"]
+
+
+@pytest.mark.parametrize("flow, name", [
+    ("change", "changed"), ("change", "no post-quantum key"), ("restore", "newest file"),
+    ("restore", "early file, no post-quantum key"),
+])
+def test_the_key_kept_after_a_new_passphrase_locks_when_idle_and_no_script_can_read_it(page, flow, name):
+    got = page[flow][name]
+    assert (got["unlocked"], got["script"], got["armed"]) == (True, False, 1)
+
+
 def test_a_key_that_could_not_be_looked_for_is_not_said_to_be_missing(page):
     got = page["unlock"]["the list does not come"]
     assert (got["got"], got["unlocked"], got["warned"], got["console"]) == ("done", True, [], 1)
@@ -174,7 +260,9 @@ def test_a_changed_passphrase(page, name, fmt, releases):
     got = page["change"][name]
     assert (got["got"], got["titles"], got["format"], got["releases"]) == ("done", CHANGE, fmt, releases)
     assert got["opensWithNew"] and got["unlocked"]
-    assert got["waits"] == ([7000] if name == "busy for a moment" else []), "the wait the server asked for"
+    busy = name == "busy for a moment"
+    assert got["waits"] == ([7000] if busy else []), "the wait the server asked for"
+    assert got["warned"] == (["The server is busy. Trying again."] if busy else []), "said while it waits"
 
 
 def test_a_lock_is_not_the_end_of_the_pages_flows(page):
@@ -336,6 +424,7 @@ def test_a_recovery_key_never_has_the_passphrase_of_the_key_itself(page):
 
 def test_what_the_key_window_says(page):
     said = page["window"]
+    assert said["set"], "the badge, or a gap where nothing is said"
     assert said["in use"] == ["Your post-quantum key is active."]
     assert said["no file saved"][1:] == [
         "Export a recovery key: a file from before this key was made does not hold it."]

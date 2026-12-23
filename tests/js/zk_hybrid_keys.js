@@ -499,7 +499,7 @@ const toy = {
         await from('one of the two routes', { fault: (n, m, r) => (r.endsWith('/envelope-wait')
             ? refusal(404, undefined, 'Not Found') : null) });
         await from('a wait without a time', { fault: n => (n === 5 ? refusal(429, undefined, 'slow') : null) });
-        await from('held back for good', { onRead() { this.heldBack = true; } });
+        await from('held back from the start', { heldBack: true });
         await from('wrong passphrase', { text: toyEnvelope(null, 'another') });
         // The first envelope of the newer format, stored otherwise than it was sent.
         const spoiled = text => JSON.stringify({ ...JSON.parse(text), spoiled: true });
@@ -830,7 +830,7 @@ const toy = {
             }));
             const now = JSON.parse(server.text);
             out[name] = { got, asked, ...summary(server, p.lib), opensWith: now.pass, same: server.text === before,
-                named: server.named };
+                named: server.named, releases: server.releases };
         };
         await from('changed', {});
         await from('key in use missing', { text: toyEnvelope([]) });
@@ -852,6 +852,7 @@ const toy = {
             meanwhile: p => p.forgetAll() });
         await from('older server', { older: true });
         await from('held back at the read', { heldBack: true });
+        await from('held back for good', { onRead() { this.heldBack = true; } });
         await from('held back at the read-back', { onRead(n) { if (n === 3) this.heldBack = true; } });
         await from('changed by another tab first', { onRead(n) {
             if (n === 1) this.later = true;

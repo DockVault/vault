@@ -2,21 +2,34 @@
  * The page's side of a person's post-quantum key: its questions, its sentences and its recovery key file. What is sent
  * and in which order is zk-hybrid-keys.js; the cryptography is ecc_crypto.js.
  *
- * app.js calls it where it unlocks, sets up, changes, exports and restores the account key. A server without
- * post-quantum keys, or an account whose stored key none of this concerns, goes on as app.js does alone.
+ * app.js calls it, through zkBeside(), where it unlocks, sets up, changes, exports and restores the account key. A
+ * server without post-quantum keys, or an account whose stored key none of this concerns, goes on as app.js does alone:
+ * nothing is asked, waited for or said here before the server has answered, once in a sign-in, that it makes such keys.
  *
  * Every step ends at a sign-out (_zkSteps), and what is held goes with the other keys (zkHybridForget, from
  * zkResetKeys). Uses app.js's functions at call time; loaded before it.
  */
 'use strict';
 
-let _zkHybridFlows = null;
+let _zkHybridFlows = {};
+let _zkHybridServer = null;
 
-// The flows of this sign-in, made at their first use.
-function zkHybrid() {
-    if (!_zkHybridFlows) {
+// What this sign-in has learned of the server: { makes }.
+function zkHybridServer() {
+    if (!_zkHybridServer || _zkHybridServer.signOuts !== _zkSignOuts) {
+        _zkHybridServer = { signOuts: _zkSignOuts, makes: null };
+    }
+    return _zkHybridServer;
+}
+
+// The flows of this sign-in, made at their first use. `beside`: those that go on beside the person's work, from an
+// unlock or for the key window, which do not say that they wait for a busy server.
+function zkHybrid(beside = false) {
+    const which = beside ? 'beside' : 'asked';
+    if (!_zkHybridFlows[which]) {
         const step = _zkSteps();
-        _zkHybridFlows = ZkHybridKeys.create({
+        _zkHybridFlows[which] = ZkHybridKeys.create({
+            server: zkHybridServer(),
             lib: eccLib(),
             request: (path, options) => step(async () => {
                 try {
@@ -26,7 +39,10 @@ function zkHybrid() {
                     throw e;
                 }
             }),
-            pause: ms => step(() => new Promise((resolve) => { setTimeout(resolve, ms); })),
+            pause: ms => step(() => new Promise((resolve) => {
+                if (!beside) showToast('The server is busy. Trying again.', 'info', ms);
+                setTimeout(resolve, ms);
+            })),
             release: () => step(() => zkReleaseEnvelopeHold()),
             ask: {
                 newerKit: about => step(() => zkHybridAskNewerKit(about)),
@@ -38,26 +54,64 @@ function zkHybrid() {
             },
         });
     }
-    return _zkHybridFlows;
+    return _zkHybridFlows[which];
 }
 
 // At a lock and at a sign-out.
 function zkHybridForget() {
-    if (!_zkHybridFlows) return;
-    _zkHybridFlows.forgetAll();
-    _zkHybridFlows = null;
+    for (const flows of Object.values(_zkHybridFlows)) flows.forgetAll();
+    _zkHybridFlows = {};
 }
 
-// Whether the account's stored key, or the recovery key file to restore from, is one only the flows can write.
-async function zkHybridConcerns() {
-    return (await zkHybridLook()).concerned;
-}
-
-// The same with the name (SHA-256) of the stored envelope, which a restore writes over without opening it. It is null
-// where the server holds the envelope back and does not name it.
-async function zkHybridLook(kitFormat = null) {
-    const { known, here, sha256 } = await zkHybrid().concerns(kitFormat);
-    return { concerned: known && here, replaces: sha256 };
+// What app.js's flows ask of this file (zkBeside). `kitFormat`: the format of the recovery key file to restore from.
+function zkHybridBeside(kitFormat = null) {
+    const step = _zkSteps();
+    const server = zkHybridServer();
+    let begun = false;
+    let looked = false;
+    let storedV2 = false;
+    // Before a restore, which does not open the stored key: its name, so that nothing another tab stored is written
+    // over. The restore does not wait for it, or need it.
+    const readStored = async () => {
+        try {
+            const { encrypted_private_key: text } = await step(
+                () => apiRequest('/ecc/keys/private', { silent: true })) || {};
+            if (!text) return;
+            const naming = eccLib().envelopeDigest(text);
+            try { storedV2 = eccLib().parsePrivateEnvelope(text).format === 'v2'; } catch (_) { /* damaged */ }
+            const name = await step(() => naming);
+            beside.replaces = beside.replaces || name;
+        } catch (e) {
+            beside.replaces = beside.replaces || (e && e.envelopeSha256) || null;
+        }
+    };
+    const beside = {
+        // The name (SHA-256) of the stored envelope, as far as a restore has learned it.
+        replaces: null,
+        loadedFor() {},
+        ask() { zkHybrid(true).learn(); },
+        // Whether the stored key, or the recovery key file, is one only the flows here can write. For a key in the
+        // newer format (`v2`) the server must say, or this ends with the reason. For any other the flow goes on, and
+        // asks again once the person has answered: by then the server mostly has too.
+        async takes(v2 = false) {
+            if (!v2 && !storedV2 && (looked || !server.makes)) {
+                if (begun || looked) return false;
+                begun = true;
+                if (server.makes === null) beside.ask();
+                if (kitFormat !== null) readStored();
+                return false;
+            }
+            looked = true;
+            const { known, here, sha256 } = await step(() => zkHybrid().concerns(kitFormat));
+            beside.replaces = sha256 || beside.replaces;
+            return known && here;
+        },
+        open: (envelope, passphrase, publicKeyPem) => zkHybridOpen(envelope, passphrase, publicKeyPem),
+        afterUnlock: passphrase => zkHybridAfterUnlock(passphrase),
+        setUp: passphrase => zkHybridSetUp(passphrase),
+        status: row => zkHybridStatus(row),
+    };
+    return beside;
 }
 
 function zkHybridDay(iso) {
@@ -202,14 +256,14 @@ async function zkHybridAskLoss(step, { vaults, links_lost: links, kitSavedAt, ma
 
 // Open the stored key, of any format, and give the account key.
 function zkHybridOpen(envelope, passphrase, registeredPublicKeyPem) {
-    return zkHybrid().unlock(envelope, passphrase, registeredPublicKeyPem);
+    return zkHybrid(true).unlock(envelope, passphrase, registeredPublicKeyPem);
 }
 
 // After an unlock, in the background: whether the stored key still holds the post-quantum key in use. Where there is
 // none yet and the server makes one now, it is made here, or finished if an earlier try broke off.
 async function zkHybridAfterUnlock(passphrase) {
     const step = _zkSteps();
-    const flows = zkHybrid();
+    const flows = zkHybrid(true);
     try {
         const got = await step(() => flows.afterUnlock());
         if (got.state === 'held') {
@@ -242,8 +296,9 @@ function zkHybridRemindOfTheFile() {
 // --- Set-up ----------------------------------------------------------------------------------------------------------
 
 // The post-quantum key beside an account key that stands already. It never fails the caller's own work: what went
-// wrong is said here.
+// wrong is said here. Where the server has not said by now that it makes such keys, the next unlock makes it.
 async function zkHybridSetUp(passphrase) {
+    if (!zkHybridServer().makes) return;
     const step = _zkSteps();
     const flows = zkHybrid();
     try {
@@ -287,20 +342,21 @@ async function zkHybridKeep(step, pem) {
     zkArmIdleLock();
 }
 
-async function zkHybridChange() {
+// Here and below, `typed` is the passphrase the person has just entered, where the caller has asked for it.
+async function zkHybridChange(typed = null) {
     const step = _zkSteps();
-    const current = await zkHybridAskCurrent(step, 'Enter your CURRENT encryption passphrase.', 'Change passphrase');
+    const current = typed === null ? await zkHybridAskCurrent(
+        step, 'Enter your CURRENT encryption passphrase.', 'Change passphrase') : typed;
     const { pem, passphrase, gaveUp } = await step(() => zkHybrid().changePassphrase(current,
         () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.change, current, 'the one you have now')));
     await zkHybridKeep(step, pem);
     if (gaveUp) await zkHybridSetUp(passphrase);   // a new one in its place
 }
 
-// `passphrase`: the one just used, where the caller has it.
-async function zkHybridExport(passphrase = null) {
+async function zkHybridExport(typed = null) {
     const step = _zkSteps();
-    const current = passphrase === null ? await zkHybridAskCurrent(step,
-        'Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key') : passphrase;
+    const current = typed === null ? await zkHybridAskCurrent(step,
+        'Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key') : typed;
     const kit = await step(() => zkHybrid().kit(current,
         () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.recovery, current, 'your encryption passphrase')));
     const url = URL.createObjectURL(new Blob([kit.text], { type: 'application/json' }));
@@ -325,10 +381,10 @@ async function zkHybridExport(passphrase = null) {
     }
 }
 
-async function zkHybridRestore(kit) {
+async function zkHybridRestore(kit, typed = null) {
     const step = _zkSteps();
-    const recovery = await zkHybridAskCurrent(
-        step, 'Enter the RECOVERY passphrase for this recovery key.', 'Restore access');
+    const recovery = typed === null ? await zkHybridAskCurrent(
+        step, 'Enter the RECOVERY passphrase for this recovery key.', 'Restore access') : typed;
     const { pem, passphrase, gaveUp } = await step(() => zkHybrid().restore(kit.recovery, recovery));
     await zkHybridKeep(step, pem);
     if (gaveUp) await zkHybridSetUp(passphrase);   // a new one in its place
@@ -341,7 +397,7 @@ async function zkHybridStatus(row) {
     const step = _zkSteps();
     let lines = [];
     try {
-        const { active, wait } = await step(() => zkHybrid().status());
+        const { active, wait } = await step(() => zkHybrid(true).status());
         lines = active ? ['Your post-quantum key is active.'] : ZkHybridKeys.aboutTheWait(wait, zkHybridDay);
         if (active && !active.kit_acknowledged_at) {
             lines.push('Export a recovery key: a file from before this key was made does not hold it.');
@@ -349,6 +405,7 @@ async function zkHybridStatus(row) {
     } catch (e) {
         console.error('post-quantum key status:', (e && (e.code || e.reason || e.problem)) || 'UNCODED');
     }
+    if (lines.length) row.style.marginTop = '8px';
     row.replaceChildren(...lines.map((text) => {
         const line = document.createElement('div');
         line.textContent = text;

@@ -18416,6 +18416,10 @@ async function zkPutPrivateEnvelope(envelope, privateKey, registeredPublicKeyPem
             return;
         } catch (e) {
             if (attempt === 0 && zkIsPossessionChallengeRefusal(e)) continue;
+            if (e && ['components-not-kept', 'envelope-form-older'].includes(e.reason)) {
+                e.message = 'Your account has a post-quantum key, and this page does not know of it yet. Nothing was '
+                    + 'changed. Reload the page and try again.';
+            }
             throw e;
         }
     }
@@ -18690,22 +18694,38 @@ function zkNudgeWeakPassphrase(pass) {
         + "characters, and not a common one. Change it under Your account, Encryption key.");
 }
 
+// What the flows of the account key below need of a post-quantum key beside it (static/js/zk-hybrid-page.js). They do
+// without where that file, or the one it uses, did not load; only a key in the newer format then says so.
+function zkBeside(kitFormat) {
+    if (typeof zkHybridBeside === 'function' && typeof ZkHybridKeys !== 'undefined') return zkHybridBeside(kitFormat);
+    const loadedFor = (v2) => {
+        if (v2) throw new Error('Part of this page did not load, and your encryption key needs it. Reload the page.');
+    };
+    return {
+        replaces: null, loadedFor, ask() {}, async takes(v2) { loadedFor(v2); return false; },
+        open: (...given) => eccLib().decryptPrivateEnvelope(...given), afterUnlock() {}, async setUp() {}, status() {},
+    };
+}
+
 async function _zkUnlockOnce() {
     const step = _zkSteps();   // every await below: a sign-out meanwhile ends the unlock (see _zkSignOuts)
+    const beside = zkBeside();
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) {
         throw new Error('No encryption key is set up for your account.');
     }
     // Validate shape and bounds BEFORE asking for a passphrase, so a corrupt or hostile blob
     // fails immediately rather than after the user has typed one. Accepts legacy, v1 and v2 alike.
+    let format;
     try {
-        eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
+        ({ format } = eccLib().parsePrivateEnvelope(priv.encrypted_private_key));
     } catch (e) {
         // Distinguishing damaged from merely-newer matters here more than anywhere: the advice
         // differs, and the advice this used to give -- re-register -- is refused by the server
         // and would orphan every wrapped vault key if it were not.
         throw new Error(safeMessageForCode(e && e.code, 'unlock'));
     }
+    beside.loadedFor(format === 'v2');
     // The registered public key, for the consistency check below. Fetched before the prompt so a
     // server that cannot supply it fails the unlock early rather than after the passphrase.
     const pub = await step(() => apiRequest('/ecc/keys/public', { silent: true }));
@@ -18718,7 +18738,7 @@ async function _zkUnlockOnce() {
     try {
         // A version-2 envelope is read with the registered key, which picks the account key out of
         // its records; without it the read fails closed.
-        pem = await step(() => zkHybridOpen(priv.encrypted_private_key, pass, pub && pub.public_key));
+        pem = await step(() => beside.open(priv.encrypted_private_key, pass, pub && pub.public_key));
     } catch (e) {
         // A wrong passphrase and tampered ciphertext are one outcome to AES-GCM. Everything
         // else -- an unsupported envelope, an unusable key, no WebCrypto at all -- is NOT, and
@@ -18745,7 +18765,7 @@ async function _zkUnlockOnce() {
     zkArmIdleLock();  // start the inactivity auto-lock countdown now a key is in memory
     try { zkAfterUnlock(); } catch (_) { /* background work only (static/js/zk-background.js) */ }
     clientTasksAt('unlock');
-    zkHybridAfterUnlock(pass);   // in the background too (static/js/zk-hybrid-page.js)
+    beside.afterUnlock(pass);   // in the background too (static/js/zk-hybrid-page.js)
     zkNudgeWeakPassphrase(pass);
     return zkState.privateKey;
 }
@@ -18761,6 +18781,8 @@ async function zkRegisterNewKeypair() {
     // second to several seconds.
     const step = _zkSteps();
     const lib = eccLib();      // before the first question: a browser that cannot encrypt here says so now
+    const beside = zkBeside();
+    beside.ask();
     // Prominent, acknowledged warning: the ZK passphrase is the ONLY key to the
     // user's zero-knowledge vaults, is never sent to the server, and cannot be reset or
     // recovered by anyone. Make the user ACTIVELY acknowledge irrecoverability (a dedicated
@@ -18817,7 +18839,7 @@ async function zkRegisterNewKeypair() {
     // so we could export + password-encrypt it above).
     zkState.privateKey = await step(() => lib.importPrivateKeyPEM(privatePem, false));
     zkArmIdleLock();
-    await step(() => zkHybridSetUp(pass));   // a post-quantum key beside it, where the server makes one now
+    await step(() => beside.setUp(pass));   // a post-quantum key beside it, where the server makes one now
 }
 
 // Change the encryption passphrase: unlock the private key with the CURRENT passphrase,
@@ -18829,7 +18851,8 @@ async function zkChangePassphrase() {
     // A sign-out meanwhile ends the change at its next step: no prompt of it is shown to the next person, nothing is
     // sent or stored with their session, and no key is kept (see _zkSignOuts).
     const step = _zkSteps();
-    if (await step(() => zkHybridConcerns())) return step(() => zkHybridChange());
+    const beside = zkBeside();
+    if (await step(() => beside.takes())) return step(() => zkHybridChange());
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) {
         throw new Error('No encryption key is set up for your account.');
@@ -18842,10 +18865,14 @@ async function zkChangePassphrase() {
     }
     // A version-2 envelope is written by zkHybridChange() alone, for a server that knows it: rewritten in an
     // older format, it would lose the records that format has no place for. Refused before the prompt.
-    if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'change'));
+    if (format === 'v2') {
+        if (await step(() => beside.takes(true))) return step(() => zkHybridChange());
+        throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'change'));
+    }
     const replaces = await step(() => eccLib().envelopeDigest(priv.encrypted_private_key));
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase.', 'Change passphrase', { password: true }));
     if (current === null) throw new Error('Cancelled.');
+    if (await step(() => beside.takes())) return step(() => zkHybridChange(current));
     let pem;
     try {
         pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, current));
@@ -18890,7 +18917,8 @@ async function zkExportRecoveryKey() {
     // A sign-out meanwhile ends the export: no kit is downloaded after the person has gone, and nothing is sent
     // with the next person's session (see _zkSignOuts). Each of its two derivations takes up to several seconds.
     const step = _zkSteps();
-    if (await step(() => zkHybridConcerns())) return step(() => zkHybridExport());
+    const beside = zkBeside();
+    if (await step(() => beside.takes())) return step(() => zkHybridExport());
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) throw new Error('No encryption key is set up for your account.');
     let format;
@@ -18901,9 +18929,13 @@ async function zkExportRecoveryKey() {
     }
     // A kit written here holds the key in an older format, without the other records of a version-2
     // envelope (zkHybridExport() writes those). Refused before the prompt.
-    if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'export'));
+    if (format === 'v2') {
+        if (await step(() => beside.takes(true))) return step(() => zkHybridExport());
+        throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'export'));
+    }
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key', { password: true }));
     if (current === null) throw new Error('Cancelled.');
+    if (await step(() => beside.takes())) return step(() => zkHybridExport(current));
     let pem;
     try { pem = await step(() => eccLib().decryptPrivateEnvelope(priv.encrypted_private_key, current)); }
     catch (e) { throw new Error(safeMessageForCode(e && e.code, 'export')); }
@@ -18973,8 +19005,8 @@ async function zkRestoreFromRecoveryKey(kitText) {
         // it invalid invites the user to discard the only copy of their key.
         throw new Error(safeMessageForCode(e && e.code, 'restore'));
     }
-    const { concerned, replaces } = await step(() => zkHybridLook(format));
-    if (concerned) return step(() => zkHybridRestore(kit));
+    const beside = zkBeside(format);
+    if (await step(() => beside.takes(format === 'v2'))) return step(() => zkHybridRestore(kit));
     // From here the key is stored in an older format, as a server without version 2 wants it. A kit with
     // more records than that format holds is refused before its passphrase is asked for.
     if (kit.version !== 1) throw new Error(safeMessageForCode('RECOVERY_KIT_UNSUPPORTED', 'restore'));
@@ -18988,6 +19020,7 @@ async function zkRestoreFromRecoveryKey(kitText) {
     }
     const rec = await step(() => showPrompt('Enter the RECOVERY passphrase for this recovery key.', 'Restore access', { password: true }));
     if (rec === null) throw new Error('Cancelled.');
+    if (await step(() => beside.takes())) return step(() => zkHybridRestore(kit, rec));
     let pem;
     try { pem = await step(() => eccLib().decryptPrivateEnvelope(kit.recovery, rec)); }
     catch (e) { throw new Error(safeMessageForCode(e && e.code, 'restore')); }
@@ -19029,7 +19062,7 @@ async function zkRestoreFromRecoveryKey(kitText) {
     // above is the registered one (verified against it), so it can answer the challenge.
     const recoveredKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     await step(() => zkPutPrivateEnvelope(enc, recoveredKey, pub.public_key,
-                                          pub.user_id, next, pem, replaces));
+                                          pub.user_id, next, pem, beside.replaces));
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     zkArmIdleLock();
 }
@@ -19138,9 +19171,8 @@ async function refreshEncryptionKeyStatus() {
         if (recoveryEl) recoveryEl.style.display = '';  // offer recovery-key export / restore
         const hybridRow = document.createElement('div');
         hybridRow.className = 'text-tertiary text-sm';
-        hybridRow.style.marginTop = '8px';
         statusEl.appendChild(hybridRow);
-        zkHybridStatus(hybridRow);
+        zkBeside().status(hybridRow);
     } else {
         const note = document.createElement('div');
         note.className = 'alert alert-info';

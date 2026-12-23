@@ -657,6 +657,16 @@ binds only the AES-256-GCM of its slot and body, and the slot derives through th
    From then on, a page without the version-2 reader cannot unlock that person's key in any vault. Keeping a
    version-1 copy beside it for such a page is not done: it would keep the weaker envelope on disk, which is
    what this version removes.
+   *Amended 2026-12-23:* the page learns once in a sign-in, from an answer it understands, whether the server
+   makes post-quantum keys. Until it has that answer, setting up, unlocking, changing the passphrase, saving a
+   recovery kit and restoring go exactly as with version 1: the question is asked beside them, once, and nobody
+   waits for it or reads about it. A version-2 envelope or kit is the exception, since it shows that such a key
+   exists: there the page needs the answer, and without one it stops, changes nothing and says why. An account
+   whose envelope is still version 1 while the server holds a post-quantum key for it is protected by the server,
+   which refuses the rewritten envelope; the page then says that the account has such a key. The page's two files
+   for post-quantum keys are needed only for a version-2 envelope or kit: where one did not load, only those ask
+   for a reload. A first key set up while the server holds the envelope back (after an administrator changed the
+   sign-in details) gets its post-quantum key at the next unlock, which asks for the emailed code anyway.
 
 ## 15. What this does not prevent
 
