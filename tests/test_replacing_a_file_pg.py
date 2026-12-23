@@ -232,6 +232,11 @@ def test_kept_under_another_name_without_sending_it_again(signed_in):
     _nothing_lost(w, sid, _finish(w, sid, replaces="none"), old)
     # The free name the page offered is taken by now as well.
     _nothing_lost(w, sid, _finish(w, sid, replaces="none", new_name={"file_name": "plan - 1.txt"}), second)
+    db = _session(w)
+    try:        # An upload is gone on with by its name, so it is found under the new one.
+        assert db.get(m.ChunkedUploadSession, sid).name_bi == name_blind_index(w.vault, "plan - 1.txt")
+    finally:
+        db.close()
     new = _finish(w, sid, replaces="none", new_name={"file_name": "plan\t - 2.txt"})
     assert new["name"] == "plan - 2.txt"
     assert _files(w) == {old: ("plan.txt", b"the old one"), second: ("plan - 1.txt", b"a colleague's"),
