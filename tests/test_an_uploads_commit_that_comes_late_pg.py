@@ -2,11 +2,14 @@
 PostgreSQL in a throwaway container (docker; VaultService.remove_unrecorded in app/services/vault_service.py).
 
 A relay stands between the two and cuts the vault off at the COMMIT of the file's row. "answered": the database has
-carried it out, and its answer is lost. "late": the database gets the COMMIT only when the vault waits for the row its
-open transaction holds, or after a while when it does not wait. The vault then asks whether a row names the file. Asked
-without waiting, the answer to the second was no: the file was removed, its row came after it, and where the upload had
-replaced a file, that one was gone as well.
+carried it out, and its answer is lost. "slow": the database is still at it. "late": the database gets the COMMIT only
+when the vault waits for the row its open transaction holds, or after a while when it does not wait. The vault then
+asks whether a row names the file. Asked without waiting, the answer to the last two was no: the file was removed, its
+row came after it, and where the upload had replaced a file, that one was gone as well.
+
+The row is there, so the file is stored, and every way in says so: the page, an upload link, SFTP.
 """
+import contextlib
 import socket
 import threading
 import time
@@ -23,17 +26,19 @@ set_bare_api_env()
 from test_chunked_finish_cancelled_pg import (  # noqa: E402,F401
     _finish, _open, _session, _state, m, pg_url, signed_in, vs, world,
 )
+import test_upload_link_finish_pg as link_tests  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
+from app.sftp import sftp_server  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
 
 class Relay:
     """Between the vault and the database. Once ``armed`` it cuts the vault off at the next COMMIT, and passes that on
-    when ``goes_on`` returns."""
+    when ``goes_on`` returns; without one, passes it on and cuts the vault off ``after`` seconds, or at the answer."""
 
-    def __init__(self, port, goes_on):
-        self.to, self.goes_on, self.armed, self.done = port, goes_on, False, threading.Event()
+    def __init__(self, port, goes_on, after=None):
+        self.to, self.goes_on, self.after, self.armed, self.done = port, goes_on, after, False, threading.Event()
         self.listening = socket.create_server(("127.0.0.1", 0))
         self.port = self.listening.getsockname()[1]
         threading.Thread(target=self._serve, daemon=True).start()
@@ -59,6 +64,10 @@ class Relay:
                         vault.shutdown(socket.SHUT_RDWR)
                         self.goes_on()
                 database.sendall(data)
+                if cut.is_set() and self.after is not None:
+                    time.sleep(self.after)
+                    vault.shutdown(socket.SHUT_RDWR)
+                    self.done.wait(20)                  # the line to the database stays: it goes on
         except OSError:
             pass
 
@@ -78,12 +87,11 @@ class Relay:
                 pass
 
 
-def _behind_a_relay(w, monkeypatch, goes_on, **connect_args):
+def _behind_a_relay(w, monkeypatch, goes_on, after=None):
     """The vault's sessions go through a relay, armed as the row of a finished upload is about to be committed."""
     url = make_url(w.url)
-    relay = Relay(url.port, goes_on)
-    monkeypatch.setattr(w, "engine", create_engine(url.set(host="127.0.0.1", port=relay.port),
-                                                   connect_args=connect_args))
+    relay = Relay(url.port, goes_on, after)
+    monkeypatch.setattr(w, "engine", create_engine(url.set(host="127.0.0.1", port=relay.port)))
     real = vs.VaultService.finalize_streaming_upload
 
     def finalize(self, *args, **kwargs):
@@ -112,13 +120,27 @@ def _once_it_is_waited_for(w):
     return goes_on
 
 
-@pytest.fixture(params=["answered", "late"])
+@pytest.fixture(params=["answered", "slow", "late"])
 def relay(request, signed_in, monkeypatch):  # noqa: F811
     straight = signed_in.engine
-    made = SimpleNamespace(w=signed_in, straight=straight, put=lambda: _behind_a_relay(
-        signed_in, monkeypatch, _once_it_is_waited_for(signed_in) if request.param == "late" else None))
-    yield made
+    if request.param == "slow":
+        with straight.begin() as on:
+            on.execute(text("CREATE FUNCTION takes_its_time() RETURNS trigger LANGUAGE plpgsql AS "
+                            "$$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$"))
+    how = {"answered": {"goes_on": None}, "slow": {"goes_on": None, "after": 0.05},
+           "late": {"goes_on": _once_it_is_waited_for(signed_in)}}[request.param]
+
+    def put():
+        if request.param == "slow":
+            with straight.begin() as on:
+                on.execute(text("CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT ON files DEFERRABLE "
+                                "INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION takes_its_time()"))
+        return _behind_a_relay(signed_in, monkeypatch, **how)
+    yield SimpleNamespace(w=signed_in, straight=straight, put=put)
     signed_in.engine = straight
+    if request.param == "slow":
+        with straight.begin() as on:
+            on.execute(text("DROP FUNCTION takes_its_time() CASCADE"))
 
 
 def _afterwards(relay, between):
@@ -129,7 +151,7 @@ def _afterwards(relay, between):
 
 
 def test_a_finished_upload_keeps_its_file_and_is_answered_with_it(relay):
-    """Mutations: the question asked without the wait for the vault's row: "late"; no question at all: both."""
+    """Mutations: the question asked without the wait for the vault's row; no question at all."""
     sid = _open(relay.w, 1000)
     between = relay.put()
     said = _finish(relay.w, sid)
@@ -139,7 +161,8 @@ def test_a_finished_upload_keeps_its_file_and_is_answered_with_it(relay):
 
 
 def _replacing(w):
-    """What a caller of finalize does with its error."""
+    """An upload that replaces the vault's one file, and what a caller of finalize does with its error: the id it was
+    told is stored, or None, and the path of the new file."""
     db = _session(w)
     try:
         service = vs.VaultService(db, PermissionService(db))
@@ -148,11 +171,13 @@ def _replacing(w):
                                                      mime_type="a/b")
         with writer:
             writer.write_chunk(b"x" * 500)
-        with pytest.raises(Exception):
-            service.finalize_streaming_upload(info, writer.get_total_size(), writer.get_checksum(),
-                                              replace_same_name=True)
-        service.remove_unrecorded(info)
-        return info["storage_path"]
+        stored = None
+        try:
+            stored = service.finalize_streaming_upload(info, writer.get_total_size(), writer.get_checksum(),
+                                                       replace_same_name=True)
+        except Exception:  # noqa: BLE001 -- whatever the driver says of a broken connection
+            service.remove_unrecorded(info)
+        return stored and (stored.id, stored.original_name == name), info["storage_path"]
     finally:
         db.close()
 
@@ -161,9 +186,66 @@ def test_a_file_that_replaced_another_stays(relay):
     """The other one's row went in the same COMMIT, so this is the only one left."""
     _finish(relay.w, _open(relay.w, 1000))
     between = relay.put()
-    new = _replacing(relay.w)
+    told, new = _replacing(relay.w)
     after = _afterwards(relay, between)
     assert after.sizes == [500] and after.paths == {new} and new in after.blobs, after
+    assert told and told[1], "stored, and told that it failed"
+
+
+def test_an_upload_through_a_link_is_answered_with_its_receipt(relay):
+    """It was told that the upload had already ended, and the link's owner was not told of the file."""
+    w = relay.w
+    link = link_tests._link(w)
+    sid = link_tests._open(w, link, 1000)
+    between = relay.put()
+    said, receipt = link_tests._finish(w, link, sid)
+    _afterwards(relay, between)
+    after = link_tests._state(w, link)
+    assert (said, receipt["size"]) == ("ok", 1000)
+    assert (after.count, after.reserved, after.file_count, after.total) == (1, 0, 1, 1000)
+    with w.engine.connect() as on:
+        (path,) = on.execute(text("SELECT storage_path FROM files WHERE vault_id = :i"), {"i": link.vault}).one()
+    assert (w.storage / path).exists()
+
+
+@pytest.mark.parametrize("way", ["streamed", "buffered"])
+def test_an_upload_over_sftp_is_recorded_as_stored(relay, monkeypatch, tmp_path, way):
+    """The end of an upload cannot say to an SFTP program that it failed, so the audit log is where it is told."""
+    w, told = relay.w, []
+
+    @contextlib.contextmanager
+    def session():
+        db = _session(w)
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+    monkeypatch.setattr(sftp_server, "get_db_context", session)
+    door = sftp_server.SFTPServerInterface.__new__(sftp_server.SFTPServerInterface)
+    door.server, door._session_over = SimpleNamespace(user_id=w.owner, user=None), False
+    for name, stands in {"_check_session_valid": lambda: True, "_load_principal": lambda db: db.get(m.User, w.owner),
+                         "_vault_password_proven": lambda *a: True,
+                         "_audit": lambda user, action, item, details, status="success": told.append(
+                             (action, status, item))}.items():
+        monkeypatch.setattr(door, name, stands, raising=False)
+    between = relay.put()
+    if way == "streamed":
+        upload = sftp_server._StreamingUpload(SimpleNamespace(_set_status_desc=lambda said: None), door, w.vault, None,
+                                              "plan.txt", True, 1024 ** 2, 1024 ** 2)
+        upload.write(0, b"over sftp")
+        upload.close()
+    else:
+        (tmp_path / "buffered").write_bytes(b"over sftp")
+        door._make_upload_finalizer(w.vault, None, "plan.txt", True)(str(tmp_path / "buffered"))
+    after = _afterwards(relay, between)
+    assert after.sizes == [9] and after.blobs == after.paths, after
+    with w.engine.connect() as on:
+        stored = on.execute(text("SELECT id FROM files WHERE vault_id = :i"), {"i": w.vault}).scalar()
+    assert told == [("file_upload", "success", str(stored))]
 
 
 def test_a_file_whose_commit_nobody_can_wait_for_stays(signed_in, monkeypatch):  # noqa: F811
@@ -171,11 +253,10 @@ def test_a_file_whose_commit_nobody_can_wait_for_stays(signed_in, monkeypatch): 
     Mutation: the wait that ran out taken for a no."""
     _finish(signed_in, _open(signed_in, 1000))
     straight, asked = signed_in.engine, threading.Event()
-    between = _behind_a_relay(signed_in, monkeypatch, lambda: asked.wait(20), options="-c lock_timeout=300")
-    began = time.monotonic()
-    new = _replacing(signed_in)
-    took = time.monotonic() - began
-    assert (signed_in.storage / new).exists() and took < 3
+    monkeypatch.setattr(vs, "STORAGE_TURN_WAIT_SECONDS", 1)
+    between = _behind_a_relay(signed_in, monkeypatch, lambda: asked.wait(20))
+    told, new = _replacing(signed_in)
+    assert told is None and (signed_in.storage / new).exists()
     asked.set()
     after = _afterwards(SimpleNamespace(w=signed_in, straight=straight), between)
     assert after.paths == {new} and new in after.blobs, after
@@ -200,7 +281,7 @@ def test_a_file_whose_commit_never_came_goes(signed_in, monkeypatch):  # noqa: F
         self.db.commit = last
         return real(self, *args, **kwargs)
     monkeypatch.setattr(vs.VaultService, "finalize_streaming_upload", finalize)
-    _replacing(signed_in)
+    assert _replacing(signed_in)[0] is None
     after = _state(signed_in)
     # The note that the replaced file was about to go is on the disk (app/core/removal_notes.py): a later pass finds
     # that file's row, and lets go of the note.

@@ -467,23 +467,29 @@ def test_a_failed_uploads_file_is_asked_about_before_it_goes(finish):
     assert "remove_unrecorded" in source and "_remove_blobs" not in source
 
 
-def test_a_finish_whose_commit_was_answered_with_an_error_keeps_the_file(world, monkeypatch):
-    """Finalize itself, and what every caller does with its error then."""
+@pytest.mark.parametrize("carried_out", [True, False])
+def test_a_finish_whose_commit_was_answered_with_an_error_asks_what_became_of_it(world, monkeypatch, carried_out):
+    """The row is there: the file is stored, and finalize says so. It is not: the error, and every caller has the file
+    removed. (With PostgreSQL and every way in: test_an_uploads_commit_that_comes_late_pg.py.)"""
     from sqlalchemy.exc import OperationalError
     rel, fid = world.blob(), uuid.uuid4()
     service, real = world.service(), world.db.commit
 
     def answer_lost():
-        real()
+        monkeypatch.setattr(world.db, "commit", real)
+        if carried_out:
+            real()
         raise OperationalError(None, None, Exception("server closed the connection unexpectedly"))
     monkeypatch.setattr(service, "_claim_room", lambda *a: None)
     info = {"id": fid, "vault": world.vault, "vault_id": world.vault.id, "folder_id": None, "original_name": "a.txt",
             "name": "a.txt", "mime_type": "text/plain", "storage_path": rel, "is_encrypted": True,
             "password_hash": None, "expires_at": None, "uploaded_by": world.owner.id}
     monkeypatch.setattr(world.db, "commit", answer_lost)
-    with pytest.raises(OperationalError):
-        service.finalize_streaming_upload(file_info=info, total_size=6, checksum="0" * 64)
-    monkeypatch.setattr(world.db, "commit", real)
+    if carried_out:
+        assert service.finalize_streaming_upload(file_info=info, total_size=6, checksum="0" * 64).id == fid
+    else:
+        with pytest.raises(OperationalError):
+            service.finalize_streaming_upload(file_info=info, total_size=6, checksum="0" * 64)
     service.remove_unrecorded(info)
-    assert world.db.query(m.File).filter(m.File.storage_path == rel).count() == 1
-    assert (world.root / rel).read_bytes() == b"secret"
+    assert world.db.query(m.File).filter(m.File.storage_path == rel).count() == int(carried_out)
+    assert (world.root / rel).exists() == carried_out

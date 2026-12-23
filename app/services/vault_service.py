@@ -1879,35 +1879,38 @@ class VaultService:
             yield functools.partial(self._destroy, gone, fallback=False, path='replacement') if gone else None
             self._removed(rel_paths)
 
-    def remove_unrecorded(self, file_info: dict) -> None:
-        """Remove the stored file of an upload that failed, unless a row names it. An error says little about that: a
-        connection that breaks at the commit leaves the caller with an error, and the row there, or not there yet: the
-        database may still have that commit before it. So the vault's row is waited for first, which the transaction of
-        the upload holds to its end (_claim_room); then the database is asked, in the same new transaction, and that
-        row let go before the bytes go. A file it cannot be asked about, or whose vault's row is held for longer than
-        a request waits, stays: bytes nobody needs can be found later, a person's file removed cannot be brought
-        back."""
-        path = file_info['storage_path']
+    def _names_the_file(self, file_info: dict) -> Optional[bool]:
+        """Whether a row names the stored file of an upload that ended with an error; None when nobody can say. An
+        error says little about that: a connection that breaks at the commit leaves the caller with an error, and the
+        row there, or not there yet: the database may still have that commit before it. So the vault's row is waited
+        for first, which the transaction of the upload holds to its end (_claim_room); then the database is asked, in
+        the same new transaction, which ends here. Not on the event loop: the wait is as long as a finish's."""
         try:
             for once_more in (True, False):
                 self.db.rollback()
                 try:
-                    self.db.query(Vault.id).filter(Vault.id == file_info['vault_id']).with_for_update(
-                        key_share=True).first()
-                    recorded = self.db.query(File.id).filter(File.id == file_info['id'],
-                                                             File.storage_path == path).first()
+                    with self._waiting_longer():
+                        self.db.query(Vault.id).filter(Vault.id == file_info['vault_id']).with_for_update(
+                            key_share=True).first()
+                    row = self.db.query(File.id).filter(File.id == file_info['id'],
+                                                        File.storage_path == file_info['storage_path']).first()
                     self.db.rollback()
-                    break
+                    return row is not None
                 except Exception as e:  # noqa: BLE001 -- the connection that broke: the next one is new
                     if not once_more or getattr(getattr(e, 'orig', None), 'pgcode', None) == _LOCK_WAIT_RAN_OUT:
                         raise
         except Exception as e:  # noqa: BLE001
             with contextlib.suppress(Exception):          # the caller has an error of its own to answer with
                 self.db.rollback()
-            safe_event('upload.leftover.kept', e)
-            return
-        if recorded is None:
-            self._remove_blobs([path])
+            safe_event('upload.row-check.failed', e)
+        return None
+
+    def remove_unrecorded(self, file_info: dict) -> None:
+        """Remove the stored file of an upload that failed, unless a row names it (_names_the_file). A file it cannot
+        be asked about stays: bytes nobody needs can be found later, a person's file removed cannot be brought
+        back."""
+        if self._names_the_file(file_info) is False:
+            self._remove_blobs([file_info['storage_path']])
 
     def _destroy_blobs(self, rel_paths, *, fallback: bool = False, path: str = '') -> List[str]:
         """Destroy committed blobs (storage paths relative to the storage root), after their rows'
@@ -2473,6 +2476,13 @@ class VaultService:
             if gone:
                 raise DestinationGoneError(_gone_by(e)) from None
             raise DuplicateNameError("A file with that name already exists in this folder.")
+        except Exception:
+            # The connection broke at the commit, which the database may have carried out all the same. Then the file is
+            # stored, and everybody is told so: whoever sent it, the audit log, an upload link's owner.
+            stored = self.db.get(File, file_info['id']) if self._names_the_file(file_info) else None
+            if stored is None:
+                raise
+            file = stored
         # A refresh failure AFTER a successful commit is non-fatal — the row is already durable. Guard
         # it so finalize never raises past the commit: otherwise the exception would reach a caller's
         # except handler (e.g. /complete's orphan-blob cleanup) and destroy the just-committed blob,
