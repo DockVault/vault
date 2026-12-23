@@ -2204,13 +2204,17 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 return paramiko.SFTP_FAILURE
             self._audit(user, "file_delete", str(fid),
                         {"vault_id": str(vault.id), "via": "sftp"})
-            # Feed the bulk-deletion detector (best-effort; must never fail the delete).
-            try:
-                from app.services.security_monitor import get_security_monitor
-                get_security_monitor(db).record_file_deletion(str(user.id), str(vault.id), file_count=1)
-            except Exception:
-                pass
+            self._count_deleted(db, user, vault.id)
             return paramiko.SFTP_OK
+
+    @staticmethod
+    def _count_deleted(db, user, vault_id, files: int = 1) -> None:
+        """Feed the bulk-deletion warning. Best-effort: it must never fail what was done."""
+        try:
+            from app.services.security_monitor import get_security_monitor
+            get_security_monitor(db).record_file_deletion(str(user.id), str(vault_id), file_count=files)
+        except Exception:  # noqa: BLE001
+            pass
 
     def posix_rename(self, oldpath: str, newpath: str):
         """posix-rename@openssh.com: a file takes the place of the one that has the new name, in one
@@ -2306,6 +2310,11 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             self._audit(user, "file_rename" if f is not None else "folder_rename",
                         str(target_id), {"vault_id": str(vault.id), "via": "sftp",
                                          **({"replaced": str(replaced_id)} if replaced_id else {})})
+            if replaced_id is not None:
+                # A file went, as it does when a program removes it and renames another onto its name: a program that
+                # encrypts files in place does one or the other. A write over a file is not counted, here or on the
+                # web: that is how a file is saved, and a folder kept in step would warn at every run.
+                self._count_deleted(db, user, vault.id)
             return paramiko.SFTP_OK
 
     # -- mkdir / rmdir ------------------------------------------------------
@@ -2412,11 +2421,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # high-throughput deletion vector), also when it stopped part way. Best-effort:
             # monitoring must never fail the rmdir.
             if outcome.deleted:
-                try:
-                    from app.services.security_monitor import get_security_monitor
-                    get_security_monitor(db).record_file_deletion(str(user.id), str(vault.id), file_count=outcome.deleted)
-                except Exception:
-                    pass
+                self._count_deleted(db, user, vault.id, outcome.deleted)
             if not outcome.folder_deleted:
                 safe_event('rmdir.incomplete', vault=vault.id, removed=outcome.deleted)
                 self._audit(user, "folder_delete", str(folder_id),

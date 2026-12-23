@@ -405,11 +405,14 @@ def test_folder_delete_raises_bulk_alert(admin, temp_user_client):
 def test_all_delete_paths_feed_bulk_detector():
     # Bulk-deletion detection must cover every deletion vector, not just single-file web deletes: the
     # folder-delete _purge, SFTP rmdir _purge, and SFTP single-file remove call vault_service.delete_file
-    # directly, so each must also feed record_file_deletion (SFTP is not behaviorally testable here).
+    # directly, so each must also feed record_file_deletion (SFTP is not behaviorally testable here), and so must an
+    # SFTP rename that puts a file in the place of another. Over SFTP a vector does so itself or through
+    # _count_deleted, whose own call is no vector.
     api = _read("app/api/api_server.py")
     sftp = _read("app/sftp/sftp_server.py")
     assert api.count("record_file_deletion(") >= 2, "web single-file AND folder delete must record deletions"
-    assert sftp.count("record_file_deletion(") >= 2, "SFTP remove AND rmdir must record deletions"
+    assert sftp.count("record_file_deletion(") - 1 + sftp.count("self._count_deleted(") >= 3, (
+        "SFTP remove, rmdir AND a rename onto a file must record deletions")
 
 
 @pytest.mark.unit

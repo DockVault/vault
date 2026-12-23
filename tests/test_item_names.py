@@ -6,6 +6,7 @@ temporary one, removing the old one and renaming the new one onto its name. So:
   * what the web, a pieced upload, an upload link, an SFTP write and a new folder take, a rename takes too;
   * a rename over SFTP that is meant to replace (posix-rename@openssh.com, offered when the session opens) puts the
     new file in the old one's place in one transaction, for whoever may delete the old one, and nobody else;
+  * the old one counts as deleted for the bulk-deletion warning, whichever of the two ways a program goes;
   * a refusal says why.
 
 tests/test_api_item_names_live.py does the same through a running vault.
@@ -30,6 +31,7 @@ from test_host_accounts import _person, world  # noqa: E402,F401
 from app.core import database, item_names, upload_marker  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
+from app.services import security_monitor  # noqa: E402
 from app.services import vault_service as vs  # noqa: E402
 from app.sftp import sftp_server as sftp  # noqa: E402
 
@@ -299,6 +301,24 @@ def test_the_older_way_of_removing_first_ends_with_a_file_too(place, monkeypatch
     assert s.remove(f"/Papers/{name}") == paramiko.SFTP_OK
     assert s.rename("/Papers/tmp.partial", f"/Papers/{name}") == paramiko.SFTP_OK
     assert _files(w) == {name: (new, b"new")}
+
+
+def test_a_file_that_makes_way_counts_as_deleted(place, monkeypatch):
+    """A program that encrypts files in place removes each and renames another onto its name, or does both in one step;
+    only the first was counted towards the warning of many deletions, and a program is offered the second now.
+    Mutations: the one step not counted; every rename counted: caught."""
+    w = place
+    counted = []
+    monkeypatch.setattr(security_monitor, "get_security_monitor", lambda db: SimpleNamespace(
+        record_file_deletion=lambda who, vault, file_count: counted.append((who, vault, file_count))))
+    one = [(str(w.ada), str(w.vault), 1)]
+    s = _session(w, w.ada, monkeypatch)
+    _put(w, "a.txt")
+    _put(w, "a.txt.locked", b"new")
+    assert s.posix_rename("/Papers/a.txt.locked", "/Papers/a.txt") == paramiko.SFTP_OK and counted == one
+    assert s.posix_rename("/Papers/a.txt", "/Papers/free.txt") == paramiko.SFTP_OK
+    assert s.rename("/Papers/free.txt", "/Papers/free too.txt") == paramiko.SFTP_OK and counted == one
+    assert s.remove("/Papers/free too.txt") == paramiko.SFTP_OK and counted == one * 2
 
 
 def test_who_may_not_delete_replaces_nothing(place, monkeypatch):
