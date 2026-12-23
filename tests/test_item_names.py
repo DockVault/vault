@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import paramiko
 import pytest
 import sqlalchemy as sa
+from fastapi import HTTPException
 from paramiko.message import Message
 from paramiko.sftp import CMD_VERSION
 
@@ -436,6 +437,58 @@ def test_a_file_that_has_expired_gives_its_name_away_at_once(place, monkeypatch)
     with w.factory() as db:
         (row,) = db.query(m.AuditLog).filter(m.AuditLog.action == "file_expired").all()
         assert (row.resource_id, row.details["vault_id"]) == (str(gone), str(w.vault))
+
+
+def test_who_may_only_write_is_given_the_name_of_an_expired_file(place, monkeypatch):
+    """Over SFTP they were let in. The web told them that a file of the name exists and that they may not replace it: a
+    file they could see nowhere. Mutation: the look before the bytes without the time: refused, caught."""
+    from test_account_limits_enforcement import _multipart
+    w = place
+    _member(w, w.bob, write_permission=True)
+    past = _expires(w, 1)
+    over = _put(w, "report.txt", b"over", expires_at=past)
+    there = _put(w, "there.txt", expires_at=file_expiry.utc_now() + timedelta(hours=1))
+    _multipart(w, monkeypatch, w.bob, w.vault, 5, "report.txt")
+    now = _files(w)
+    assert set(now) == {"report.txt", "there.txt"} and now["report.txt"][0] != over
+    assert not (w.storage / f"{w.vault}/{over}").exists() and _counted(w) == (8, 2)
+    with pytest.raises(HTTPException) as refused:
+        _multipart(w, monkeypatch, w.bob, w.vault, 5, "there.txt")
+    assert refused.value.status_code == 409 and "lack permission to replace" in refused.value.detail
+    assert _files(w)["there.txt"][0] == there
+
+
+def _dropped(w, name) -> tuple:
+    """An upload that may neither replace nor be refused, as through an upload link: (its id, the name it is given)."""
+    with w.factory() as db:
+        service = vs.VaultService(db, PermissionService(db))
+        info, writing = service.upload_file_streaming(w.vault, name, db.get(m.User, w.ada), folder_id=None,
+                                                      mime_type="text/plain")
+        with writing:
+            writing.write_chunk(b"12345")
+        new = service.finalize_streaming_upload(info, writing.get_total_size(), writing.get_checksum(),
+                                                rename_on_clash=True)
+        return new.id, new.original_name
+
+
+def test_an_upload_that_steps_aside_takes_the_name_of_an_expired_file(place):
+    """It was stored as "report (2).txt" beside a file nobody could see. Mutations: the expired one left in its way; its
+    bytes left on the disk; one that has not expired deleted for its name: caught."""
+    w = place
+    over = _put(w, "report.txt", b"over", expires_at=_expires(w, 1))
+    first, given = _dropped(w, "report.txt")
+    assert given == "report.txt" and set(_files(w)) == {"report.txt"} and _files(w)["report.txt"][0] == first
+    assert not (w.storage / f"{w.vault}/{over}").exists() and _counted(w) == (5, 1)
+    second, given = _dropped(w, "report.txt")
+    assert given == "report (2).txt" and {i for i, _data in _files(w).values()} == {first, second}
+
+
+def test_where_nothing_expires_it_steps_aside_for_a_file_with_a_deadline_left(place):
+    """No file is deleted in a vault whose files do not expire. Mutation: the vault's setting not asked: caught."""
+    w = place
+    kept = _put(w, "report.txt", b"kept", expires_at=file_expiry.utc_now() - timedelta(minutes=1))
+    assert _dropped(w, "report.txt")[1] == "report (2).txt"
+    assert _files(w)["report.txt"] == (kept, b"kept")
 
 
 def test_a_file_whose_time_has_not_come_keeps_its_name(place):

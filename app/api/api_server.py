@@ -28375,7 +28375,8 @@ def _reject_unreplaceable_upload(db, vault_id, folder_id, filename, user, name_b
     file with this name already exists in the folder, the uploader must be able to
     delete it. A principal lacking file.delete (a scoped upload-only temp cred) is
     rejected (409) rather than silently creating a hidden duplicate. No-op when no
-    clash or when the principal can replace. Matches the SFTP _open_write guard.
+    clash or when the principal can replace. A file that has expired is no clash: it is
+    in no list, and gives its name to this one. Matches the SFTP _open_write guard.
 
     Zero-knowledge vaults pass name_bi (the server has no plaintext name); the match then
     runs on the client blind index without the server ever seeing the name."""
@@ -28384,6 +28385,7 @@ def _reject_unreplaceable_upload(db, vault_id, folder_id, filename, user, name_b
         File.vault_id == vault_id,
         File.folder_id == folder_id,
         _file_name_match(db, vault, vault_id, filename, name_bi, name_bi_candidates),
+        file_expiry.live_clause(),
     ).first()
     if clash is not None and not _principal_can_replace_file(db, user, vault_id):
         shown = f"'{filename}' " if filename else ""

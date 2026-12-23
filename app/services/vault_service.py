@@ -2250,11 +2250,16 @@ class VaultService:
 
         # Rename-on-clash: the stored name is chosen now, under the vault's row lock, so a same-name
         # file that finished while this one was written (and waited for, or committed before, that
-        # lock) is counted and this one steps aside to the next free name.
+        # lock) is counted and this one steps aside to the next free name. In a vault whose files expire, one
+        # that has is in no list any more, and gives it its name.
+        stale_blobs: List[str] = []
         if rename_on_clash and not is_zk:
             # Always from the name as requested, so a retry numbers "a.bin" to "a (3).bin", never
             # "a (2).bin" to "a (2) (2).bin".
             asked = file_info.setdefault('requested_name', file_info['original_name'])
+            if file_info.get('expires_at') is not None:
+                stale_blobs = self._free_an_expired_name(file_info['vault_id'], file_info['folder_id'],
+                                                         _name_match_filter(File, vault_obj, asked))
             chosen = self.free_name_in_folder(file_info['vault_id'], file_info['folder_id'], asked)
             if chosen != file_info['original_name']:
                 file_info['original_name'] = chosen
@@ -2262,7 +2267,6 @@ class VaultService:
 
         # Replace-on-clash: delete any prior same-name row BEFORE inserting the new one,
         # within this transaction (blobs removed only after a successful commit, below).
-        stale_blobs: List[str] = []
         if replace_same_name:
             stale_blobs = self._stage_same_name_replacement(
                 vault_obj, file_info['vault_id'], file_info['folder_id'],
@@ -2274,7 +2278,7 @@ class VaultService:
         elif file_info.get('expires_at') is not None:
             # A vault whose files expire: one that has, and is not swept yet, does not refuse this one its name.
             names = [c for c in [zk_name_bi, *(zk_name_bi_candidates or [])] if isinstance(c, str)]
-            stale_blobs = self._free_an_expired_name(
+            stale_blobs += self._free_an_expired_name(
                 file_info['vault_id'], file_info['folder_id'],
                 File.name_bi.in_(names) if is_zk else _name_match_filter(File, vault_obj, file_info['original_name']))
 
