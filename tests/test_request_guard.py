@@ -272,11 +272,14 @@ def test_the_answer_to_a_body_that_was_refused_is_read_to_its_end_however_slowly
         c.sendall(refused)
         said, t = b"", time.monotonic()
         while said.count(b"x") < server.app.MUCH:
-            more = c.recv(256 * KiB)
-            assert more, f"cut off after {len(said)} bytes"
-            said += more
-            time.sleep(0.08)
+            until = min(len(said) + 256 * KiB, server.app.MUCH)
+            while len(said) < until or said.count(b"x") < server.app.MUCH <= until:
+                more = c.recv(256 * KiB)
+                assert more, f"cut off after {len(said)} bytes"
+                said += more
+            time.sleep(0.12)
         assert time.monotonic() - t > 1.5, "it was not slow"
+    monkeypatch.setattr(rg, "ANSWER_PIECE", 100 * MiB)          # all of it is written, as a smaller answer would be
     with _narrow(server, 128 * KiB) as c:
         c.sendall(refused)
         assert gs.wait_for(lambda: server.connections.places)
@@ -496,7 +499,7 @@ def test_a_reader_that_was_fast_and_stops_costs_little_while_memory_is_short(ser
                     got += len(c.recv(128 * KiB))
             place = _place(server)
             assert gs.wait_for(lambda: place.http.stands_still(time.monotonic(), 1.2), 8)
-            return sum(rg._waiting(place.http.transport))
+            return sum(place.http._waits())
     free, soon = stops(False), stops("soon")
     assert not server.connections.tight
     short = stops(True)
@@ -543,13 +546,51 @@ def test_a_reader_that_takes_hardly_anything_stands_still_too(server, monkeypatc
         assert not reads(200 * KiB, 4), "4,000 are enough, whatever came before"
 
 
+def test_what_waits_below_tls_is_taken_too(server, monkeypatch):
+    """Two pieces of 5 MiB wait with TLS, one in it and one below: who takes the lower one was seen to take nothing."""
+    monkeypatch.setattr(rg, "ANSWER_PIECE", 100 * MiB)
+    monkeypatch.setattr(rg, "LOOK_SECONDS", 0.1)
+    monkeypatch.setattr(rg, "SLOW_AFTER_SECONDS", 1.0)
+    monkeypatch.setattr(rg, "SLOW_BYTES_A_SECOND", 200 * KiB)
+    with _narrow(server, 16 * KiB) as c:
+        c.sendall(_head(b"/blocks"))
+        http = _place(server).http
+        assert gs.wait_for(lambda: http.flow.write_paused and http.stands_still(time.monotonic(), 0.5), 8)
+        assert sum(http._waits()) > (9 if server.tls else 4) * MiB, "all that was written and nobody has taken"
+        c.settimeout(5)
+        for _ in range(12):
+            left = 200 * KiB
+            while left > 0:
+                left -= len(c.recv(left))
+            time.sleep(0.2)
+            assert not http.stands_still(time.monotonic(), 30), "some 800 KiB a second where 200 are asked for"
+
+
+def test_an_answer_goes_out_in_small_pieces_whatever_it_comes_in(server):
+    with _narrow(server, 16 * KiB) as c:
+        c.sendall(_head(b"/blocks"))
+        http = _place(server).http
+        assert gs.wait_for(lambda: http.flow.write_paused and http.stands_still(time.monotonic(), 1.2), 8)
+        assert 0 < http._waits()[0] < 2 * rg.ANSWER_PIECE + 64 * KiB
+        c.settimeout(10)
+        got = b""
+        while len(got) < len(server.app.BLOCKS):
+            got += c.recv(1 * MiB)
+        head, _, body = got.partition(b"\r\n\r\n")
+        while len(body) < len(server.app.BLOCKS):
+            body += c.recv(1 * MiB)
+        assert body == server.app.BLOCKS and head.startswith(b"HTTP/1.1 200")
+        c.sendall(LAST)
+        assert _bodies(gs.heard(c)) == ["/a 0"], "and the connection goes on"
+
+
 def test_only_the_time_in_which_an_answer_waits_counts_for_how_fast_it_is_read(server):
     with server.connect() as c:
         c.sendall(_head(b"/large"))
         place = _place(server)
         http = place.http
         assert gs.wait_for(lambda: http.flow.write_paused)
-        now, waits = time.monotonic(), rg._waiting(http.transport)
+        now, waits = time.monotonic(), http._waits()
         assert not http._too_slow(waits, now + rg.SLOW_AFTER_SECONDS - 5)
         assert http._too_slow(waits, now + rg.SLOW_AFTER_SECONDS + 5)
         http._slow = False
@@ -663,7 +704,9 @@ def test_an_idle_connection_whose_answer_is_still_on_its_way_is_a_reader(server)
         assert not place.http.stands_still(now, 5)
         assert server.connections._turn(place, now + 4) is None
         assert place.http.stands_still(now + 6, 5)
-        c.recv(65536)
+        taken = 0
+        while taken < 8 * KiB:          # with TLS the first piece is the headers alone, too little to make room
+            taken += len(c.recv(65536))
         assert gs.wait_for(lambda: not place.http.stands_still(now + 7, 5))
         gs.heard(c)
         assert gs.wait_for(lambda: not place.http.owed())
@@ -1253,8 +1296,9 @@ def test_the_log_says_when_somebody_waits_and_then_what_each_minute_brought(log,
         crowd.come(kind, kind, age)
     assert log() == []
     came = [crowd.come(f"{k}", "busy") for k in range(3)]
-    assert log() == ["All 6 connections this server has room for are taken. New ones wait for a place."]
+    assert log() == [], "they get one at once"
     came += [crowd.come(f"{k}", "busy") for k in range(7)]
+    assert log() == ["All 6 connections this server has room for are taken. New ones wait for a place."], "two do not"
     crowd.goes_on(10)
     came[0].place.gone()
     crowd.goes_on(50)
@@ -1274,14 +1318,45 @@ def test_the_log_says_whether_it_is_one_address_or_little_memory(log):
     crowd = _Crowd(40)
     for _ in range(31):
         crowd.come("203.0.113.9", "busy")
+    crowd.goes_on(0.8)
+    assert log() == []
+    crowd.goes_on(0.4)
     assert log() == ["203.0.113.9 has 30 connections, as many as one address may have. New ones wait for a place."]
     crowd = _Crowd(60, fewest=30)
     held = [crowd.come(f"{k}", "busy") for k in range(29)] + [crowd.come("a", "busy")]
     crowd.short = True
     crowd.goes_on(1)
     crowd.come("b", "busy")
+    crowd.goes_on(1.2)
     assert log()[1:] == ["Little memory is free, and all 30 connections this server has room for then are taken. New "
                          "ones wait for a place."] and not any(one.ended for one in held)
+
+
+def test_the_log_says_nothing_of_what_nobody_noticed(log):
+    """All places are taken by idle ones: a new one has its place in a moment, as often as one comes."""
+    crowd = _Crowd(6)
+    for k in range(6):
+        crowd.come(f"{k}", "answered", 9)
+    for k in range(200):
+        assert not crowd.come(f"new {k}", "answered").ended
+        crowd.goes_on(3)
+    assert log() == []
+    crowd.goes_on(120)
+    assert not crowd.calls
+
+
+def test_the_log_says_that_a_request_was_ended_for_another_and_counts_one_minute(log):
+    crowd = _Crowd(6)
+    for k in range(6):
+        crowd.come(f"{k}", "answered", 9)
+    crowd.come("a", "busy")
+    crowd.goes_on(100)
+    for one in list(crowd.book.places):
+        one.http.kind = "still"
+    crowd.come("b", "busy")
+    crowd.goes_on(60)
+    assert log() == ["Connections in the last minute: 1 new connections had to wait for a place, the longest 0.0 s; "
+                     "1 got one and 0 still wait; 1 that did not go on with their request were ended for others."]
 
 
 def test_the_log_names_the_size_of_a_head_that_was_refused(server, log, monkeypatch):

@@ -16,7 +16,8 @@ One connection:
   handshake within HANDSHAKE_SECONDS, which a telephone on a poor line may need: past it the connection is closed.
 - One request is answered at a time. The next one is read only as far as its headers, and what comes after it stays
   unread until its turn (no browser and no common proxy sends a second request before the first one's answer).
-- An answer waits in memory for its reader up to WRITE_BUFFER, with TLS as without it.
+- An answer waits in memory for its reader up to WRITE_BUFFER, with TLS as without it, and goes there in pieces of
+  ANSWER_PIECE at most: a file of a vault comes 5 MiB at a time, and two of those would wait with TLS.
 - Where the answer comes before the request's body is whole (a refusal, often), what came of the body is let go, and
   the connection is closed once the rest stops coming. The client has the answer by then: closed while it still sends,
   it could lose it. A body sent in chunks does not say how long it is, so its rest may go on, but not as chunks of a
@@ -58,8 +59,8 @@ one address gets no more than TIGHT, its open pages apart, and what is over goes
 before, the system holds no more than NARROW for each, whatever it would hold otherwise for one that was fast and
 stopped.
 
-What happened is in the log: a line as soon as somebody has to wait, and each minute how many did, how long, who was
-ended for them and who was turned away (_Told).
+What a person may have noticed is in the log: a line once somebody has waited NOTICED_SECONDS or was turned away, and
+then each minute how many had to wait, how long, who was ended for them and who was turned away (_Told).
 
 This leans on uvicorn's own class. tests/test_request_guard.py says loudly when a new uvicorn changes what it leans on.
 """
@@ -88,6 +89,7 @@ GOODBYE_SECONDS = 30.0              # and so is this: how long TLS waits for the
 LEAVE_SECONDS = 1.0
 # Less than one piece of an answer (64 KiB), so that one waits here and not two; below TLS as much again.
 WRITE_BUFFER = 32 * KiB
+ANSWER_PIECE = 256 * KiB
 # The parser is given no more than this at once, but for a body whose length is known.
 PIECE = 16 * KiB
 # Every head ends with these four bytes, and so does every body sent in chunks: the parser refuses any other line end.
@@ -130,6 +132,7 @@ SLOW_BYTES_A_SECOND = 1 * KiB     # for as long is a stop, and so is less than t
 SLOW_WITHIN_SECONDS = 60.0        # a reader's: what it took longer ago does not count
 REST_SECONDS = 5.0                # the rest of a body that was answered already is looked at this often
 SAY_AGAIN_SECONDS = 60.0
+NOTICED_SECONDS = 1.0             # nobody sees a shorter wait: places that are all taken by idle ones are no trouble
 
 # Those that wait. One costs 7 KiB, and what its other side sends before it is read: that together has a bound.
 LINE = 1024                       # more than two hundred people who come within a minute
@@ -270,7 +273,7 @@ class Connections:
         door.came, door.sent = self.clock(), 0
         self.line.setdefault(door.source, []).append(door)
         self.waiting += 1
-        self.told.waits(door, self._full())
+        self.told.waits()
         if self.waiting > self.may_wait:
             self._lose_one(door.source)
         self._how_new_ones_start()
@@ -445,6 +448,8 @@ class Connections:
                 continue
             door.sent = _sent(door)
             wait.append(door)
+            if now - door.came >= NOTICED_SECONDS:
+                self.told.noticed(door)
         held = sum(door.sent for door in wait)
         if held > LINE_BYTES:
             wait.sort(key=lambda door: door.sent)
@@ -500,17 +505,17 @@ class Connections:
                 heapq.heappush(can_go, (turn, -self.of.get(place.source, 0), since, number, place))
                 continue
             too_many -= 1
-            self.told.ended[turn] += 1
+            self.told.ends(turn)
             place.end()
             self.leave(place)
 
 
 class _Told:
-    """What the log says of it: a line when somebody has to wait or is refused and nothing was said for a while, and
-    from then on what each minute brought, until one brings nothing."""
+    """What the log says of it: a line when somebody has waited for a while or is refused and nothing was said lately,
+    and from then on what each minute brought, until one brings nothing that a person noticed."""
 
     def __init__(self, book):
-        self.book, self._going_on = book, set()
+        self.book, self._going_on, self._counts = book, set(), False
         self._new()
 
     def _new(self) -> None:
@@ -519,8 +524,23 @@ class _Told:
         self.longest = 0.0
         self.heads, self.largest, self.lines = 0, 0, 0
 
-    def waits(self, door, full: bool) -> None:
+    def _something(self) -> None:
+        if not self._counts:
+            self._counts = True
+            self.book.later(SAY_AGAIN_SECONDS, self._minute)
+
+    def ends(self, turn: int) -> None:
+        self.ended[turn] += 1
+        self._something()
+
+    def waits(self) -> None:
         self.came += 1
+        self._something()
+
+    def noticed(self, door) -> None:
+        if "line" in self._going_on:
+            return
+        full = self.book._full()
         if full and self.book.tight:
             why = (f"Little memory is free, and all {self.book.fewest} connections this server has room for then "
                    "are taken")
@@ -535,7 +555,9 @@ class _Told:
         self.longest = max(self.longest, self.book.clock() - door.came)
         if why is None:
             self.served += 1
-        elif why == "late":
+            return
+        self.noticed(door)
+        if why == "late":
             self.late += 1
         else:
             self.full += 1
@@ -549,21 +571,23 @@ class _Told:
                      HEAD_LIMIT // KiB, HEAD_LINES, kind="heads")
 
     def _begins(self, words: str, *more, kind: str = "line") -> None:
-        if not self._going_on:
-            self.book.later(SAY_AGAIN_SECONDS, self._minute)
+        self._something()
         if kind not in self._going_on:
             self._going_on.add(kind)
             logger.warning(words, *more)
 
     def _minute(self) -> None:
-        said, waiting = [], self.book.waiting
-        if self.came or self.served or self.full or self.late:
-            said.append(f"{self.came} new connections had to wait for a place, the longest {self.longest:.1f} s; "
-                        f"{self.served} got one and {waiting} still wait")
-        for count, words in zip(self.ended, ("had sent no request", "did not go on with their request",
-                                             "had nothing more to do", "had paused, of an address with many,")):
-            if count:
-                said.append(f"{count} that {words} were ended for others")
+        said, waiting, now = [], self.book.waiting, self.book.clock()
+        longest = max((now - door.came for doors in self.book.line.values() for door in doors), default=self.longest)
+        longest = max(longest, self.longest)
+        if longest >= NOTICED_SECONDS or self.full or self.late or self.ended[1] or self.ended[3]:
+            if self.came or self.served or waiting:
+                said.append(f"{self.came} new connections had to wait for a place, the longest {longest:.1f} s; "
+                            f"{self.served} got one and {waiting} still wait")
+            for count, words in zip(self.ended, ("had sent no request", "did not go on with their request",
+                                                 "had nothing more to do", "had paused, of an address with many,")):
+                if count:
+                    said.append(f"{count} that {words} were ended for others")
         if self.full:
             said.append(f"{self.full} were turned away because too many waited")
         if self.late:
@@ -573,10 +597,10 @@ class _Told:
                         f"least {-(-self.largest // KiB)} KiB, the most lines at least {self.lines}")
         if said:
             logger.warning("Connections in the last minute: %s.", "; ".join(said))
-            self.book.later(SAY_AGAIN_SECONDS, self._minute)
-            self._going_on = {"line", "heads"}
-        else:
-            self._going_on = set()
+        self._going_on = {"line", "heads"} if said else set()
+        self._counts = False
+        if said or self.came or any(self.ended):
+            self._something()
         self._new()
 
 
@@ -782,11 +806,29 @@ class _Line:
         self.is_closing = lambda: True
 
 
+def _in_pieces(app):
+    """The application, whose answers are written ANSWER_PIECE at a time: uvicorn waits for the reader between two
+    writes, and what one of them brings is all in memory until then."""
+    async def with_pieces(scope, receive, send):
+        async def send_in_pieces(message):
+            body = message.get("body") if message["type"] == "http.response.body" else None
+            size = len(body or b"")
+            if size <= ANSWER_PIECE:
+                await send(message)
+                return
+            for at in range(0, size, ANSWER_PIECE):
+                more = at + ANSWER_PIECE < size or message.get("more_body", False)
+                await send({**message, "body": body[at:at + ANSWER_PIECE], "more_body": more})
+        return await app(scope, receive, send_in_pieces)
+    return with_pieces
+
+
 class RequestGuard(HttpToolsProtocol):
     place: Optional[Place] = None
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        self.app = _in_pieces(self.app)
         self._rest = None               # (data, from where) that waits for the request before it
         self._loose = 0                 # bytes since the last thing that was whole
         self._left = 0                  # of a body whose length is known
@@ -908,7 +950,7 @@ class RequestGuard(HttpToolsProtocol):
             self._leave_timer = self.loop.call_later(LEAVE_SECONDS, self._left_yet, None, 0)
 
     def _left_yet(self, before, still: int) -> None:
-        waits = _waiting(self._raw())
+        waits = self._waits()
         still = still + 1 if waits == before else 0
         if any(waits) and still < 5:
             self._leave_timer = self.loop.call_later(LEAVE_SECONDS, self._left_yet, waits, still)
@@ -920,6 +962,13 @@ class RequestGuard(HttpToolsProtocol):
     def _raw(self):
         # Below TLS, where there is a place: asyncio's TLS forgets how to abort once it was closed twice.
         return self.place.raw if self.place is not None else self.transport
+
+    def _waits(self) -> tuple:
+        """What was written and not taken yet: here, and in the system, which takes far more and says how much of it the
+        other side has not confirmed. Any change of either is a reader that reads. TLS says only what it has not handed
+        on; what waits below it is counted by the connection it runs on."""
+        here, raw = self.transport.get_write_buffer_size(), self._raw()
+        return here + (0 if raw is self.transport else raw.get_write_buffer_size()), _left(raw)
 
     def _cut(self) -> None:
         self._raw().abort()
@@ -1008,7 +1057,7 @@ class RequestGuard(HttpToolsProtocol):
 
     def owed(self) -> bool:
         """Of a request that is answered: whether the other side has not taken all of the answer."""
-        return any(_waiting(self.transport))
+        return any(self._waits())
 
     def _watch(self) -> None:
         """While no request is being answered, a head has HEAD_SECONDS to be whole, and what is left of a body whose
@@ -1057,7 +1106,7 @@ class RequestGuard(HttpToolsProtocol):
         super().pause_writing()
         self._still, self._waits_since = None, time.monotonic()
         if self._took is None:
-            self._took, self._waited, self._slow = self._taken(_waiting(self.transport)), 0.0, False
+            self._took, self._waited, self._slow = self._taken(self._waits()), 0.0, False
         if self._still_timer is None:
             self._look()
 
@@ -1071,7 +1120,7 @@ class RequestGuard(HttpToolsProtocol):
         self._still_timer = None
         if not self.flow.write_paused or self.transport.is_closing():
             return
-        waits = _waiting(self.transport)
+        waits = self._waits()
         if self._still is None or self._still[0] != waits:
             self._still = (waits, time.monotonic())
         self._too_slow(waits, time.monotonic())
@@ -1096,9 +1145,9 @@ class RequestGuard(HttpToolsProtocol):
         if self.answered():
             if self._tail is None:
                 self._tail = _Tail()
-            return self._tail.stands_still(sum(filter(None, _waiting(self.transport))), now, within)
+            return self._tail.stands_still(sum(filter(None, self._waits())), now, within)
         if self.flow.write_paused:
-            waits = _waiting(self.transport)
+            waits = self._waits()
             return (self._still is not None and now - self._still[1] >= within and self._still[0] == waits
                     or self._too_slow(waits, now))
         if (self.cycle.more_body and self.place is not None and not self.flow.read_paused
@@ -1282,12 +1331,6 @@ def _left(transport) -> Optional[int]:
 def _sent(door) -> int:
     """How much one that waits has sent so far."""
     return len(door.early) + (_unread(door.raw) or 0)
-
-
-def _waiting(transport) -> tuple:
-    """What was written and not taken yet: here, and in the system, which takes far more and says how much of it the
-    other side has not confirmed. Any change of either is a reader that reads."""
-    return transport.get_write_buffer_size(), _left(transport)
 
 
 class _Socket:

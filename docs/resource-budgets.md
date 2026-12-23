@@ -831,10 +831,13 @@ server has a number of places for connections, by the memory its container may u
 A request's head has bounds too: 32 KiB and 128 lines for its first line and headers together, over which the answer is
 `431`. It must be whole within 30 seconds, and a TLS handshake within 60. An answer whose reader takes nothing for 30
 seconds, or less than 1 KiB a second, gives its place up when somebody waits for one, and not before; from an address
-that holds half of all places it is 5 seconds.
+that holds half of all places it is 5 seconds. So does an upload of which nothing comes for 10 seconds: in the web page
+"Resume" goes on from the part that was cut. An answer waits in the server's memory in pieces of 256 KiB, whatever the
+size of the file.
 
-The log says when somebody has to wait, and then once a minute how many waited, for how long, and whose connections
-were ended for them.
+The log says when somebody has waited for a second or was turned away, and then once a minute how many had to wait, for
+how long, and whose connections were ended for them. That all places are taken by itself is no trouble and is not
+said: idle connections give way at once.
 
 **Behind a reverse proxy, name it in `TRUSTED_PROXIES`.** Every connection comes from the proxy's address, and without
 that setting it is one address like any other: all people together get what one may have. With it the proxy's connections
