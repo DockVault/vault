@@ -3,7 +3,7 @@
  * AccountSaves.run, so that a slow answer does the same everywhere:
  *
  *   - What is being saved counts as not saved. Its form rests until the answer, Cancel too: what was sent cannot be
- *     taken back.
+ *     taken back. One that waits for the others before it is sent rests and says so, and its Cancel takes it back.
  *   - Every answer is told. In its tab while that is in front of the person, else in a message that names it; and what
  *     was refused after the window closed is in its form again at the next opening.
  *   - An answer that never came says nothing of what the vault did. The page looks at what is so now, and tells that;
@@ -17,6 +17,9 @@
  *       doing     'Your details are being saved'  failed    'Your details were not saved'
  *       rest      what rests meanwhile, ids or    fields    the account's fields it changes
  *                 elements
+ *       before    () => promise of whether to send it: it waits, and asks what is to be asked. waits: what the window
+ *                 says meanwhile ('Your new password waits for that'); cancel: the button, one of rest, that takes it
+ *                 back until it is sent
  *       send      () => promise of the answer
  *       done      (answer, open) => draws it; open: whether the window is
  *       said      what to say when it is done: a text, or a function of (answer, open)
@@ -32,7 +35,9 @@
  *   AccountSaves.has(form), tabs()  -> whether it is being saved; the tabs on which something is.
  *   AccountSaves.doing()            -> what is being saved, in sentences: '' when nothing is.
  *   AccountSaves.looking()          -> whether the page looks at what became of something, whose answer never came.
- *   AccountSaves.all()              -> a promise that all of it has its answer.
+ *   AccountSaves.waits()            -> whether something waits for the others before it is sent.
+ *   AccountSaves.all(but)           -> a promise that all of it has its answer, except the form named.
+ *   AccountSaves.cancel(form)       -> takes back what was not sent yet.
  *   AccountSaves.now(), changedSince(field, then) -> whether a save changed the field, or is about to, since then.
  *   AccountSaves.giveBack(form)     -> as the window opens: what is owed to that form, or is still on its way.
  *   AccountSaves.left()             -> as the window closes.
@@ -90,8 +95,8 @@
             job.rested.forEach((node) => { node.disabled = false; });
             return;
         }
-        job.rested = (job.rest || []).map((one) => (typeof one === 'string' ? el(one) : one))
-            .filter((node) => node && !node.disabled);
+        job.rested = (job.rest || []).filter((one) => !job.waiting || one !== job.cancel)
+            .map((one) => (typeof one === 'string' ? el(one) : one)).filter((node) => node && !node.disabled);
         // Browsers differ in what keeps the focus once it is off: here nothing does, until the answer.
         if (job.rested.includes(document.activeElement)) document.activeElement.blur();
         job.rested.forEach((node) => { node.disabled = true; });
@@ -104,6 +109,36 @@
         owed.delete(job.form);
         rest(job, true);
         inWindow('mark');
+    }
+
+    // Its end without an answer to tell: it was not sent.
+    function drop(job) {
+        running.delete(job.form);
+        rest(job, false);
+        inWindow('mark');
+        job.settle();
+        inWindow('answered', undefined, false);
+    }
+
+    function cancel(form) {
+        const job = running.get(form);
+        if (job && job.waiting) drop(job);
+    }
+
+    // What waits for its turn: whether it may go.
+    async function mayGo(job, pressed) {
+        const go = await job.before();
+        if (running.get(job.form) !== job) return false;    // taken back meanwhile
+        job.waiting = false;
+        if (!go) {
+            drop(job);
+            place(pressed, 'us-tab-' + job.tab);
+            return false;
+        }
+        rest(job, false);
+        rest(job, true);                                    // Cancel too, from now on
+        inWindow('mark');
+        return true;
     }
 
     function tell(job, text) {
@@ -151,7 +186,9 @@
     async function run(job) {
         if (running.has(job.form)) return;
         const pressed = document.activeElement;
+        job.waiting = !!job.before;
         begin(job);
+        if (job.waiting && !await mayGo(job, pressed)) return;
         let got = await ask(job.send);
         if (got.error && got.error.unanswered) got = await lookFor(job);
         told(job, got, pressed);
@@ -207,32 +244,45 @@
         if (its) its();
     }
 
-    // The window closed: what is still on its way finds its place there taken away.
+    // The window closed: what is still on its way finds its place there taken away, and what was not sent yet is not.
     function left() {
-        running.forEach((job) => { job.left = true; });
+        [...running.values()].forEach((job) => {
+            if (!job.waiting) { job.left = true; return; }
+            drop(job);
+            tell(job, job.failed + ': this window was closed before it was sent.');
+        });
     }
 
     function forget() {
-        running.forEach((job) => rest(job, false));         // the form is the next person's
+        const jobs = [...running.values()];
         running.clear();
+        jobs.forEach((job) => { rest(job, false); job.settle(); });         // the form is the next person's
         owed.clear();
         changed.clear();
     }
 
+    const others = (but) => [...running.values()].filter((job) => job.form !== but);
+    const waits = () => others().some((job) => job.waiting) && others().some((job) => !job.waiting);
+
+    // Also what is begun while this waits.
+    async function all(but) {
+        while (others(but).length) await Promise.all(others(but).map((job) => job.answered));
+    }
+
     // What is on its way, in sentences.
     function doing() {
-        const said = [...running.values()].map((job) => (job.looking
-            ? NO_ANSWER + ' This page looks at what is so now.' : job.doing + '.'));
+        const behind = waits();
+        const said = others().map((job) => (job.looking ? NO_ANSWER + ' This page looks at what is so now.'
+            : (job.waiting && behind ? job.waits : job.doing) + '.'));
         return [...new Set(said)].join(' ');
     }
 
     window.AccountSaves = {
-        run, giveBack, left, place, free, reason, forget, doing,
+        run, cancel, giveBack, left, place, free, reason, forget, doing, waits, all,
         lost: (perhaps) => NO_ANSWER + ' ' + perhaps,
         has: (form) => running.has(form),
         tabs: () => [...running.values()].map((job) => job.tab),
         looking: () => [...running.values()].some((job) => job.looking),
-        all: () => Promise.all([...running.values()].map((job) => job.answered)),
         now: () => clock,
         changedSince: (field, then) => (changed.get(field) || 0) > then
             || [...running.values()].some((job) => (job.fields || []).includes(field)),

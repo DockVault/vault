@@ -527,6 +527,137 @@ def test_a_new_password_asks_first_about_what_is_typed_elsewhere(page: Page, ope
     expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
 
 
+WAITS = "Your details are being saved. Your new password waits for that."
+
+
+def _passwords_sent(page):
+    sent = []
+    page.on("request", lambda r: r.method == "PATCH" and "new_password" in (r.post_data or "")
+            and sent.append(r.post_data_json["new_password"]))
+    return sent
+
+
+def _a_password_behind_the_details(page, person):  # noqa: F811
+    _send(page, person, "details")
+    _password(page, person)
+    page.click("#us-password-save")
+    expect(page.locator("#us-saving")).to_have_text(WAITS)
+
+
+def test_a_new_password_waits_for_what_is_being_saved_and_says_so(page: Page, opened):
+    sent = _passwords_sent(page)
+    _a_password_behind_the_details(page, opened)
+    for field in ("#us-cur-pw", "#us-new-pw", "#us-new-pw2", "#us-password-save"):
+        expect(page.locator(field)).to_be_disabled()
+    expect(page.locator("#us-password-cancel")).to_be_enabled()
+    page.click("#us-close")                                   # it does not close over the one that waits
+    expect(page.locator("#us-saving")).to_have_text(WAITS + " This window closes then.")
+    assert sent == []
+    _release(page)
+    expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
+    assert sent == [NEW_PASSWORD]
+
+
+def test_a_password_taken_back_while_it_waits_is_not_changed_and_the_next_one_is(page: Page, opened):
+    sent = _passwords_sent(page)
+    _a_password_behind_the_details(page, opened)
+    page.click("#us-password-cancel")
+    expect(page.locator("#us-password-form")).to_be_hidden()
+    expect(page.locator("#us-password-change")).to_be_focused()
+    expect(page.locator("#us-saving")).to_be_hidden()
+    _password(page, opened)                                   # typed again, another one
+    page.fill("#us-new-pw", NEW_PASSWORD + "2")
+    page.fill("#us-new-pw2", NEW_PASSWORD + "2")
+    page.click("#us-password-save")
+    expect(page.locator("#us-saving")).to_have_text(WAITS)
+    page.click("#us-password-cancel")
+    _release(page)
+    _toast(page, "Details saved")
+    page.wait_for_timeout(500)
+    assert sent == []
+    _password(page, opened)
+    page.fill("#us-new-pw", NEW_PASSWORD + "3")
+    page.fill("#us-new-pw2", NEW_PASSWORD + "3")
+    page.click("#us-password-save")
+    expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
+    assert sent == [NEW_PASSWORD + "3"]
+
+
+def test_the_window_closed_over_a_password_that_waits_does_not_send_it_and_says_so(page: Page, opened):
+    sent = _passwords_sent(page)
+    _a_password_behind_the_details(page, opened)
+    page.click("#us-close")
+    page.click("#us-close")
+    expect(page.locator(WINDOW)).to_be_hidden()
+    _toast(page, "Your password was not changed: this window was closed before it was sent.")
+    _release(page)
+    _toast(page, "Details saved")
+    page.wait_for_timeout(500)
+    assert sent == []
+
+
+def test_a_password_that_was_dropped_with_the_window_asks_nothing_about_what_is_typed_since(page: Page, opened):
+    sent = _passwords_sent(page)
+    _a_password_behind_the_details(page, opened)
+    page.click("#us-close")
+    page.click("#us-close")
+    open_account(page)
+    _email(page, opened)
+    _release(page)
+    _toast(page, "Details saved")
+    page.wait_for_timeout(500)
+    expect(page.locator(ASKS)).to_have_count(0)
+    assert sent == []
+
+
+def test_a_password_whose_details_were_refused_asks_before_it_goes(page: Page, opened):
+    sent = _passwords_sent(page)
+    _send(page, opened, "details", BUSY)
+    _password(page, opened)
+    page.click("#us-password-save")
+    _release(page)
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        "A new password signs you out here too. What you changed under Profile is not saved yet.", timeout=10000)
+    page.keyboard.press("Escape")
+    expect(page.locator("#us-new-pw")).to_be_enabled()
+    expect(page.locator("#us-new-pw")).to_have_value(NEW_PASSWORD)
+    assert sent == []
+
+
+@pytest.mark.parametrize("closed", [True, False])
+def test_a_provider_waits_for_what_is_being_saved_and_goes_only_while_the_window_is_open(page: Page, opened, closed):
+    started = []
+
+    def start(route):
+        started.append(route.request.url)
+        route.fulfill(status=409, json={"detail": "Not today."})
+    page.route("**/users/me/identities", lambda route: route.fulfill(status=200, json={
+        "identities": [], "providers": [{"id": "p1", "label": "Contoso", "linked": False}]}))
+    page.route("**/users/me/identities/p1/start", start)
+    page.evaluate("() => Sso.renderAccount()")
+    _send(page, opened, "details")
+    show_tab(page, "sign-in")
+    link = page.get_by_role("button", name="Link Contoso")
+    link.click()
+    expect(link).to_be_disabled()
+    expect(page.locator("#us-saving")).to_have_text(
+        "Your details are being saved. This page goes to the provider after that.")
+    if closed:
+        page.click("#us-close")
+        page.click("#us-close")
+        expect(page.locator(WINDOW)).to_be_hidden()
+    _release(page)
+    _toast(page, "Details saved")
+    if closed:
+        page.wait_for_timeout(500)
+        assert started == []
+        return
+    _toast(page, "Not today.")
+    expect(link).to_be_enabled()
+    assert len(started) == 1
+    expect(page.locator("#us-saving")).to_be_hidden()
+
+
 def test_a_new_password_signs_this_tab_out_without_the_live_connection(page: Page, person, errors):  # noqa: F811
     # The connection opens and says nothing, and the tour's one check after a sign-in is over: nothing else is refused.
     page.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)

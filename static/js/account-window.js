@@ -13,8 +13,8 @@
  *   AccountWindow.mark()            -> what is typed and not saved was changed by a script: look again.
  *   AccountWindow.settle(tab)       -> after something on that tab was drawn anew: the focus, if it went with it, is on
  *                                      the tab.
- *   AccountWindow.mayLeave(why, title, go) -> before the page goes elsewhere: waits for what is being saved, asks about
- *                                      what is typed, and answers whether to go.
+ *   AccountWindow.mayLeave(why, title, go, how) -> before the page goes elsewhere: waits for what is being saved, asks
+ *                                      about what is typed, and answers whether to go.
  *   AccountWindow.photo()           -> the person's photo changed (static/js/profile-photo.js).
  *
  * The four pages stay in the document, so what is typed in one is still there after a look at another; its tab carries
@@ -169,22 +169,22 @@
     const holds = (input) => !input.disabled && input.value !== '';
 
     // Any text a person can type on the page, also in what other scripts draw there (a code, a password).
-    function typedOn(page, but) {
+    function typedOn(page) {
         return Array.from(page.querySelectorAll('input, textarea')).some((input) => !input.readOnly && holds(input)
-            && !['checkbox', 'radio', 'hidden', 'button', 'submit'].includes(input.type) && !but.includes(input.id));
+            && !['checkbox', 'radio', 'hidden', 'button', 'submit'].includes(input.type));
     }
 
     function switched() {
         return SWITCHES.filter(([id, field]) => el(id).checked !== (currentUser[field] !== false));
     }
 
-    // The tabs that hold something typed and not saved, by name; ``but``: fields that do not count.
-    function typed(but = []) {
-        if (temporary || !currentUser) return [];
+    // The tabs that hold something typed and not saved, by name.
+    function typed() {
+        if (temporary || !currentUser || !isOpen()) return [];
         const details = !!(window.PersonDetails && PersonDetails.unsaved());
         return [
             (details || EMAIL_FIELDS.some((id) => holds(el(id)))) && 'profile',
-            typedOn(pageOf('sign-in'), but) && 'sign-in',
+            typedOn(pageOf('sign-in')) && 'sign-in',
             ((switched().length > 0 && !AccountSaves.has('sftp')) || KEY_FIELDS.some((id) => holds(el(id)))) && 'sftp',
         ].filter(Boolean);
     }
@@ -193,8 +193,8 @@
     const codes = () => (temporary ? null : windowOf().querySelector('[data-unkept]'));
 
     // What would be lost, in sentences: '' for nothing.
-    function lost(but) {
-        const where = typed(but);
+    function lost() {
+        const where = typed();
         const shown = codes();
         return [where.length && `What you changed under ${inWords(where)} is not saved yet.`,
             shown && shown.dataset.unkept].filter(Boolean).join(' ');
@@ -226,11 +226,12 @@
 
     const front = () => isOpen() && (!window.Dialogs || Dialogs.top() === windowOf());
 
-    // In the footer: what is still being saved, to somebody who is waiting for it; and that the page looks at what
-    // became of something.
+    // In the footer: what is still being saved, to somebody who is waiting for it or while something else waits for it,
+    // and that the page looks at what became of something.
     function sayWhatIsSaved() {
-        const doing = leaving || reopened || AccountSaves.looking() ? AccountSaves.doing() : '';
-        const text = doing && leaving ? doing + ' This window closes then.' : doing;
+        const said = leaving || reopened || follows || AccountSaves.waits() || AccountSaves.looking();
+        const text = [said && AccountSaves.doing(), leaving ? 'This window closes then.' : follows]
+            .filter(Boolean).join(' ');
         if (el('us-saving').textContent !== text) el('us-saving').textContent = text;       // read out once
     }
 
@@ -293,12 +294,27 @@
         sayWhatIsSaved();
     }
 
+    let follows = '';          // what the page does once everything saved has its answer, said meanwhile
+    let presses = 0;           // of the buttons that take the page elsewhere: the last one counts
+
     // The page is about to go elsewhere, by a press in this window: what is being saved has its answer first, and what
-    // is typed is asked about. ``but``: the fields the press itself sends.
-    async function mayLeave(why, title, go, but) {
-        await AccountSaves.all();
-        const what = lost(but);
-        return !what || showConfirm(`${why} ${what}`, title, null, go);
+    // is typed is asked about. Closed meanwhile, or another such button pressed, and it does not go. ``form``: what the
+    // press itself sends (static/js/account-saves.js), which rests and is nothing typed. ``then``: a sentence for the
+    // person who waits.
+    async function mayLeave(why, title, go, { form, then = '' } = {}) {
+        const mine = turn;
+        const press = form ? 0 : ++presses;
+        const stands = () => mine === turn && (!!form || press === presses);
+        if (!form && AccountSaves.doing()) {
+            follows = then;
+            sayWhatIsSaved();
+        }
+        await AccountSaves.all(form);
+        if (!form && press === presses) follows = '';
+        sayWhatIsSaved();
+        if (!stands()) return false;
+        const what = lost();
+        return !what || (await showConfirm(`${why} ${what}`, title, null, go) && stands());
     }
 
     // ---- the forms that open under their line ----------------------------------------------------------------------
@@ -341,25 +357,31 @@
         mark();
     }
 
-    async function savePassword(e) {
+    function savePassword(e) {
         e.preventDefault();
-        const [current, fresh, again] = PASSWORD_FIELDS.map((id) => el(id).value);
+        const typedNow = () => PASSWORD_FIELDS.map((id) => el(id).value);
+        const [current, fresh, again] = typedNow();
         PASSWORD_FIELDS.forEach((id) => wrong(id, ''));
         formSays('us-password-error', '');
         if (allWrong([['us-cur-pw', !current && 'Enter your current password.'],
             ['us-new-pw', !fresh ? 'Enter a new password.' : fresh.length < SHORTEST_PASSWORD
                 && `A password has at least ${SHORTEST_PASSWORD} characters.`],
             ['us-new-pw2', fresh && fresh !== again && 'The two new passwords are not the same.']])) return;
-        const mine = turn;
-        if (!await mayLeave('A new password signs you out here too.', 'Change your password without saving the rest?',
-            'Change password', PASSWORD_FIELDS) || mine !== turn) return;
-        const token = authToken;
+        let token = null;
         AccountSaves.run({
             form: 'password', tab: 'sign-in',
             doing: 'Your new password is being saved', failed: 'Your password was not changed',
             rest: [...PASSWORD_FIELDS, 'us-password-save', 'us-password-cancel', 'us-password-change'],
-            send: () => apiRequest('/users/me', { method: 'PATCH',
-                body: JSON.stringify({ current_password: current, new_password: fresh }) }),
+            // It signs out here too, so whatever else is on its way has its answer first. Until then Cancel is live.
+            before: () => mayLeave('A new password signs you out here too.',
+                'Change your password without saving the rest?', 'Change password', { form: 'password' }),
+            waits: 'Your new password waits for that', cancel: 'us-password-cancel',
+            send: () => {
+                const [old, wanted] = typedNow();
+                token = authToken;
+                return apiRequest('/users/me', { method: 'PATCH',
+                    body: JSON.stringify({ current_password: old, new_password: wanted }) });
+            },
             // A password that was changed ended this sign-in too: the vault refuses the question, and the page signs
             // out with the reason. An answer says that it is not changed.
             look: () => account().then(() => null),
@@ -779,6 +801,7 @@
         turn += 1;
         leaving = false;
         reopened = false;
+        follows = '';
         AccountSaves.left();
         clear();
         el('us-saving').textContent = '';
@@ -846,7 +869,11 @@
             showForm('us-password-form', 'us-password-change', true);
             el('us-cur-pw').focus();
         });
-        on('us-password-cancel', 'click', () => { closePassword(); el('us-password-change').focus(); });
+        on('us-password-cancel', 'click', () => {
+            AccountSaves.cancel('password');
+            closePassword();
+            el('us-password-change').focus();
+        });
         document.getElementById('us-password-form').addEventListener('submit', savePassword);
         on('us-email-change', 'click', () => { drawEmail(true); el('us-new-email').focus(); });
         on('us-email-cancel', 'click', () => { closeEmail(); el('us-email-change').focus(); });
@@ -880,10 +907,14 @@
         const tm = window.themeManager;
         if (!tm || typeof tm.setUi !== 'function') return;
         const wanted = pick.value === 'v1' ? 'v1' : 'v2';
-        if (!await mayLeave('The page loads again to change its interface.', 'Change it without saving?',
-            'Change without saving')) {
+        pick.disabled = true;
+        const go = await mayLeave('The page loads again to change its interface.', 'Change it without saving?',
+            'Change without saving', { then: 'The interface changes after that.' });
+        pick.disabled = false;
+        if (!go) {
             pick.value = tm.currentUi === 'v1' ? 'v1' : 'v2';
             taken([pick]);
+            AccountSaves.place(pick);
             return;
         }
         tm.setUi(wanted);

@@ -240,9 +240,17 @@
     }
 
     // Before a press in Your account that takes the page to the provider: what is being saved there has its answer, and
-    // what is typed is asked about. Whether to go.
-    const leaves = async () => !window.AccountWindow || AccountWindow.mayLeave('This page goes to the provider now.',
-        'Go without saving?', 'Go without saving');
+    // what is typed is asked about. Whether to go. ``button``: rests from the press on, and is back where it does not.
+    async function leaves(button) {
+        if (button) button.disabled = true;
+        const go = !window.AccountWindow || await AccountWindow.mayLeave('This page goes to the provider now.',
+            'Go without saving?', 'Go without saving', { then: 'This page goes to the provider after that.' });
+        if (button && !go) {
+            button.disabled = false;
+            AccountSaves.place(button);
+        }
+        return go;
+    }
 
     const startLink = (providerId) => startAuthed(`/users/me/identities/${encodeURIComponent(providerId)}/start`,
         'link', { provider: providerId });
@@ -432,8 +440,7 @@
                     const go = await showConfirm('Unlink ' + name + '? You will no longer sign in through it. To '
                         + 'confirm it is you, ' + name + ' asks you to sign in there once more first.' + alsoSaid,
                         'Unlink single sign-on', null, 'Continue');
-                    if (!go || !await leaves()) return;
-                    unlink.disabled = true;
+                    if (!go || !await leaves(unlink)) return;
                     try { await startConfirm(identity.provider_id, UNLINK_CONFIRMATION, 'unlink:' + identity.id, name); }
                     catch (e) { unlink.disabled = false; showError((e && e.message) || 'It could not be started.'); }
                     return;
@@ -477,8 +484,7 @@
                         + 'you sign in only through it.', 'Link and stop using your password?', null, 'Link');
                     if (!ok) return;
                 }
-                if (!await leaves()) return;
-                link.disabled = true;
+                if (!await leaves(link)) return;
                 try { await startLink(provider.id); }
                 catch (e) { link.disabled = false; showError((e && e.message) || 'The link could not be started.'); }
             });
