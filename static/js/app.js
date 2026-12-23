@@ -3632,10 +3632,10 @@ function renderEnrollmentWizard(box, opts) {
     // One request that changes the account. Under Your account it goes the way of everything saved there
     // (static/js/account-saves.js): the window waits for it, and what comes back is told also after it closed. At a
     // sign-in the button rests. ``job``: button, rest (what rests with it), ask (sends it), good (its answer), or
-    // (the words of a refusal that has none), line (where a refusal is said), failedHere (what else a refusal does under
-    // Your account), told (what to say once it is done and the window is closed). doing, failed, home, later, look,
-    // again, perhaps and next are what they are there, the last four for an answer that never came, and held is what to
-    // say of one at a sign-in.
+    // (the words of a refusal that has none), line (where a refusal is said), failedHere (what else a refusal does
+    // under Your account), told (what to say once it is done and the window is closed). doing, failed, home, later,
+    // unseen, look, again, perhaps and next are what they are there, the last four for an answer that never came, and
+    // held is what to say of one at a sign-in.
     async function sent(job) {
         const request = async () => {
             let resp;
@@ -3647,7 +3647,7 @@ function renderEnrollmentWizard(box, opts) {
         };
         if (!preAuthToken) {
             AccountSaves.run({ form: 'codes', tab: 'sign-in', doing: job.doing, failed: job.failed, home: job.home,
-                rest: [job.button, ...(job.rest || [])], send: request, later: job.later,
+                rest: [job.button, ...(job.rest || [])], send: request, later: job.later, unseen: job.unseen,
                 look: job.look, again: job.again, perhaps: job.perhaps, next: job.next,
                 done: (answer, open) => { if (open) job.good(answer); },
                 // Closed meanwhile, this block is gone, also when the window is open again: a message says it then.
@@ -3782,6 +3782,7 @@ function renderEnrollmentWizard(box, opts) {
                     body: JSON.stringify(changing ? { change, code } : { code })
                 }),
                 told: changing ? 'Your authenticator app is changed.' : '',
+                unseen: 'Your recovery codes are ready. They are shown only once.',
                 good: (answer) => { if (changing) renderChangedStep(); else issued(answer); },
                 // The window was closed meanwhile: the codes, shown this once, are in it when it opens again.
                 later: changing ? null : (answer) => {
@@ -10495,7 +10496,7 @@ async function account2FARegenerate(msg, rest) {
         },
         done: (answer, open) => { if (open) show(answer); },
         // Made, and the window is closed: they are in it when it opens again.
-        said: () => (msg.isConnected ? '' : 'New recovery codes are made. Open Your account to see them.'),
+        unseen: 'New recovery codes are made. They are shown only once.',
         later: (answer) => {
             const place = document.getElementById('us-2fa-body');
             if (!place) return;

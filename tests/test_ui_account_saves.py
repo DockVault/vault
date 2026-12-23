@@ -792,8 +792,11 @@ def test_codes_that_came_after_the_window_closed_are_in_it_at_the_next_opening(p
     page.click("#us-close")
     expect(page.locator(WINDOW)).to_be_hidden()
     _release(page)
-    page.wait_for_timeout(1500)
-    open_account(page, "sign-in")
+    ready = page.locator(".toast", has_text="Your recovery codes are ready. They are shown only once.")
+    expect(ready).to_be_visible(timeout=10000)
+    page.wait_for_timeout(6000)                               # it stays, longer than any other message of success
+    ready.get_by_role("button", name="Show").click()
+    expect(ready).to_have_count(0)
     expect(page.locator("#sf-ack-cb")).to_be_visible(timeout=10000)
     page.check("#sf-ack-cb")
     page.get_by_role("button", name="Finish").click()
@@ -815,6 +818,40 @@ def test_codes_that_came_after_the_window_closed_are_in_it_at_the_next_opening(p
     expect(page.locator("#us-2fa-codes-kept")).to_have_count(0, timeout=10000)
     page.click("#us-close")
     expect(page.locator(WINDOW)).to_be_hidden()
+
+
+def _new_codes_behind_a_closed_window(page):
+    """New recovery codes, answered after the window closed: only the page holds them now."""
+    ten = [f"aaaa-bbb{n}" for n in range(10)]
+    page.evaluate("(codes) => hold('POST', '/recovery/regenerate$', [200, { recovery_codes: codes }])", ten)
+    show_tab(page, "sign-in")
+    page.evaluate("""() => {
+        const line = document.createElement('div');
+        document.getElementById('us-2fa-body').appendChild(line);
+        account2FARegenerate(line, []);
+    }""")
+    page.wait_for_function("() => window.asked.length === 1", timeout=10000)
+    page.click("#us-close")
+    page.click("#us-close")
+    expect(page.locator(WINDOW)).to_be_hidden()
+    _release(page)
+    message = page.locator(".toast", has_text="New recovery codes are made. They are shown only once.")
+    expect(message).to_be_visible(timeout=10000)
+    return message
+
+
+def test_new_codes_nobody_has_seen_are_said_until_they_are_in_sight(page: Page, opened):
+    # Every wait of the page passes ten times as fast: no other message is there after two seconds.
+    page.evaluate("() => { window.slow = setTimeout; window.setTimeout = (run, ms) => slow(run, ms / 10); }")
+    message = _new_codes_behind_a_closed_window(page)
+    page.wait_for_timeout(2000)
+    expect(message).to_be_visible()
+    page.evaluate("() => { window.setTimeout = slow; }")
+    open_account(page, "profile")                             # opened without the message's button
+    expect(message).to_have_count(0, timeout=10000)
+    assert _dots(page) == ["sign-in"]
+    show_tab(page, "sign-in")
+    expect(page.locator("#us-2fa-body")).to_contain_text("aaaa-bbb9")
 
 
 # --------------------------------------------------------------------------- the code for a new address

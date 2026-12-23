@@ -32,7 +32,8 @@
  *       put       () => what was typed goes back into the form, which was emptied as the window closed. A password does
  *                 not: its form is open for the reason
  *       home      where the focus goes when it is done: an id, or a function that answers one
- *       later     (answer) => in place of done, at the next opening, when the window was closed meanwhile
+ *       later     (answer) => in place of done, at the next opening, when the window was closed meanwhile; and unseen:
+ *                 what to say until then, in a message that stays
  *   AccountSaves.has(form), tabs()  -> whether it is being saved; the tabs on which something is.
  *   AccountSaves.doing()            -> what is being saved, in sentences: '' when nothing is.
  *   AccountSaves.looking()          -> whether the page looks at what became of something, whose answer never came.
@@ -41,6 +42,7 @@
  *   AccountSaves.cancel(form)       -> takes back what was not sent yet.
  *   AccountSaves.now(), changedSince(field, then) -> whether a save changed the field, or is about to, since then.
  *   AccountSaves.giveBack(form)     -> as the window opens: what is owed to that form, or is still on its way.
+ *   AccountSaves.unseen()           -> whether such an answer waits for the next opening.
  *   AccountSaves.left()             -> as the window closes.
  *   AccountSaves.place(...ids)      -> the focus, when it has none, goes to the first of them that can take it.
  *   AccountSaves.free()             -> whether the focus has no place, and the window is in front.
@@ -53,6 +55,7 @@
 
     const running = new Map();      // form -> its job, from the press to the answer
     const owed = new Map();         // form -> what its next opening does
+    const unseen = new Map();       // form -> the message about an answer that waits for it
     const changed = new Map();      // a field of the account -> when a save last changed it
     let clock = 0;
 
@@ -142,15 +145,17 @@
         return true;
     }
 
-    function tell(job, text) {
-        const toast = showToast(text, 'error', 12000);
-        if (!toast || !job.refused) return;
+    // A message with a way to where it is about.
+    function tell(job, text, type = 'error', stays = 12000) {
+        const toast = showToast(text, type, stays);
+        if (!toast || !job.refused) return toast;
         const show = document.createElement('button');
         show.type = 'button';
         show.className = 'btn btn-secondary btn-sm toast-action';
         show.textContent = 'Show';
         show.addEventListener('click', () => { toast.remove(); openUserSettingsModal(job.tab); });
         toast.querySelector('.toast-content').appendChild(show);
+        return toast;
     }
 
     async function ask(send) {
@@ -225,6 +230,7 @@
             (job.fields || []).forEach((field) => { clock += 1; changed.set(field, clock); });
             if (job.later && (!open || job.left)) {
                 owed.set(job.form, () => job.later(answer));
+                unseen.set(job.form, tell(job, job.unseen, 'success', 0));
                 if (open && job.asked) giveBack(job.form);
             } else {
                 job.done(answer, open);
@@ -247,6 +253,9 @@
         if (job && job.put) job.put();
         const its = owed.get(form);
         owed.delete(form);
+        const message = unseen.get(form);
+        unseen.delete(form);
+        if (message) message.remove();
         if (its) its();
     }
 
@@ -264,6 +273,8 @@
         const jobs = [...running.values()];
         running.clear();
         jobs.forEach((job) => { rest(job, false); job.settle(); });         // the form is the next person's
+        unseen.forEach((message) => { if (message) message.remove(); });
+        unseen.clear();
         owed.clear();
         changed.clear();
     }
@@ -288,6 +299,7 @@
         run, cancel, giveBack, left, place, free, reason, forget, doing, waits, all,
         lost: (perhaps) => NO_ANSWER + ' ' + perhaps,
         has: (form) => running.has(form),
+        unseen: () => unseen.size > 0,
         tabs: () => [...running.values()].map((job) => job.tab),
         looking: () => [...running.values()].some((job) => job.looking),
         now: () => clock,
