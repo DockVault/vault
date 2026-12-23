@@ -249,10 +249,32 @@ def _done_meanwhile():
     return [StaleDataError("UPDATE statement on table 'a-name-that-must-not-be-shown' expected to update 1 row(s)"),
             ObjectDeletedError(None, "a-name-that-must-not-be-shown"),
             IntegrityError("INSERT INTO vault_members", {}, types.SimpleNamespace(pgcode="23503")),
-            IntegrityError("INSERT INTO second_factor_enrollments", {}, types.SimpleNamespace(pgcode="23505"))]
+            IntegrityError("INSERT INTO second_factor_enrollments", {}, types.SimpleNamespace(pgcode="23505")),
+            _read_again_when_it_is_gone()]
 
 
-@pytest.mark.parametrize("which", range(4))
+def _read_again_when_it_is_gone():
+    """The library's own error, not one made here: it has no class of its own, only its words."""
+    from sqlalchemy import Column, String, create_engine
+    from sqlalchemy.exc import InvalidRequestError
+    from sqlalchemy.orm import Session, declarative_base
+    base = declarative_base()
+
+    class Row(base):
+        __tablename__ = "rows"
+        name = Column(String, primary_key=True)
+    engine = create_engine("sqlite://")
+    base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(row := Row(name="a-name-that-must-not-be-shown"))
+        db.commit()
+        db.query(Row).delete(synchronize_session=False)
+        with pytest.raises(InvalidRequestError) as raised:
+            db.refresh(row)
+    return raised.value
+
+
+@pytest.mark.parametrize("which", range(5))
 def test_what_another_request_did_meanwhile_is_answered_as_busy(which, capsys):
     """A route read a row, waited for a lock, and wrote the row, or one that names it, after another request had
     deleted it; or made what another had made meanwhile, and there may be one. A 500, though nothing is wrong with the
@@ -270,7 +292,7 @@ def test_what_another_request_did_meanwhile_is_answered_as_busy(which, capsys):
     assert "POST /vaults/{vault_id}/permissions" in logged and "a-name-that-must-not-be-shown" not in logged
 
 
-@pytest.mark.parametrize("which", range(4))
+@pytest.mark.parametrize("which", range(5))
 def test_a_route_that_makes_a_500_of_it_is_answered_as_busy_too(which):
     """Many routes catch every error and answer 500. Not one that says a second try would do harm (DoneInPart)."""
     from fastapi import HTTPException
@@ -292,3 +314,12 @@ def test_another_refusal_of_the_database_is_the_error_it_was(statement, pgcode, 
     with pytest.raises(IntegrityError) as raised:
         run_coroutine(S.app.exception_handlers[IntegrityError](_request(), error), timeout=30)
     assert raised.value is error and capsys.readouterr().out == ""
+
+
+def test_another_misuse_of_the_library_is_the_error_it_was(capsys):
+    from sqlalchemy.exc import InvalidRequestError, NoResultFound
+    S = _api()
+    for error in (InvalidRequestError("Instance is not persistent within this Session"), NoResultFound("no row")):
+        with pytest.raises(InvalidRequestError) as raised:
+            run_coroutine(S.app.exception_handlers[InvalidRequestError](_request(), error), timeout=30)
+        assert raised.value is error and capsys.readouterr().out == ""

@@ -1464,6 +1464,9 @@ def delete(db, me, message_id, scope: str):
         raise ChatError(403, "A line the vault wrote cannot be deleted for everyone.")
     _room_open(db, conv)
     _editable(msg, me, cs.DELETE_WINDOW, cs.ALLOW_DELETE_ALL, "delete")
+    if one_at_a_time.as_it_stands(db, msg) is None:
+        raise ChatError(404, "No such message.")
+    _editable(msg, me, cs.DELETE_WINDOW, cs.ALLOW_DELETE_ALL, "delete")        # deleted while this waited
     msg.enc_body = None
     msg.deleted_at = datetime.utcnow()
     # The attachment rows go (their names with them); the copies already delivered are the recipients' files.

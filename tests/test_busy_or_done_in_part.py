@@ -200,6 +200,7 @@ def test_a_vaults_password_changed_already_is_not_asked_for_again(monkeypatch, a
     monkeypatch.setattr(S, "_off_the_loop", lambda service: service)
     monkeypatch.setattr(S, "_hash_off_the_loop", hashed)
     monkeypatch.setattr(S, "_is_vault_owner_or_admin", lambda *a: True)
+    monkeypatch.setattr(S.one_at_a_time, "as_it_stands", lambda db, row: row)
     monkeypatch.setattr(S, "get_client_ip", lambda request: "192.0.2.1")
     with pytest.raises(HTTPException) as failed:
         run_coroutine(_raw(S.change_vault_password)(

@@ -383,7 +383,10 @@ def _what_another_did_meanwhile(exc) -> Optional[str]:
         if refused != FOREIGN_KEY_VIOLATION or (exc.statement or "").lstrip().upper().startswith("DELETE"):
             return None
         return GONE_MEANWHILE
-    return GONE_MEANWHILE if isinstance(exc, (_StaleDataError, ObjectDeletedError)) else None
+    # A row read again (Session.refresh) that is gone is named only by the words of the library's general error.
+    gone = (isinstance(exc, (_StaleDataError, ObjectDeletedError))
+            or type(exc) is _InvalidRequestError and str(exc).startswith("Could not refresh instance"))
+    return GONE_MEANWHILE if gone else None
 
 
 def _which_wait_ran_out(refused) -> str:
@@ -491,21 +494,22 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 
 
-from sqlalchemy.exc import IntegrityError as _IntegrityError, OperationalError as _OperationalError  # noqa: E402
+from sqlalchemy.exc import (  # noqa: E402
+    IntegrityError as _IntegrityError, InvalidRequestError as _InvalidRequestError, OperationalError as _OperationalError)
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError as _StaleDataError  # noqa: E402
 app.add_exception_handler(_OperationalError, _lock_wait_ran_out_handler)
 
 
 async def _another_request_meanwhile_handler(request: StarletteRequest, exc: Exception):
     """What another request did before this one wrote (_what_another_did_meanwhile), which the route did not look for
-    again. Any other refusal of the database is not this handler's: raised again, it is the 500 it was."""
+    again. Any other error is not this handler's: raised again, it is the 500 it was."""
     done = _what_another_did_meanwhile(exc)
     if done is None:
         raise exc
     return _busy_answer(request, done)
 
 
-for _meanwhile in (_StaleDataError, ObjectDeletedError, _IntegrityError):
+for _meanwhile in (_StaleDataError, ObjectDeletedError, _IntegrityError, _InvalidRequestError):
     app.add_exception_handler(_meanwhile, _another_request_meanwhile_handler)
 
 # The routes that answer busy in the sign-in's own words (app/services/sign_in.py BUSY), as their own refusals do.
@@ -20613,6 +20617,12 @@ def _store_link_token_copy(db, link, blob) -> dict:
         raise HTTPException(status_code=409, detail="This link is no longer active.")
     if not _valid_link_token_copy(blob):
         raise HTTPException(status_code=400, detail="Malformed re-copy blob.")
+    if one_at_a_time.as_it_stands(db, link) is None:
+        raise HTTPException(status_code=404, detail="Not found.")
+    if link.token_enc is not None:                  # stored while this waited
+        raise HTTPException(status_code=409, detail="A re-copy is already stored for this link.")
+    if not _link_is_live(link):
+        raise HTTPException(status_code=409, detail="This link is no longer active.")
     link.token_enc = blob
     db.commit()
     return {"stored": True}
@@ -22647,6 +22657,12 @@ def _store_receiver_token_copy(db, r, payload) -> dict:
     mark = _receiver_copy_mark(payload.token_hash)
     if mark is None:
         raise HTTPException(status_code=400, detail="Name the address this copy is of.")
+    if one_at_a_time.as_it_stands(db, r) is None:
+        raise HTTPException(status_code=404, detail="Not found.")
+    if _receiver_copy_is_current(r):                # stored while this waited
+        raise HTTPException(status_code=409, detail="A re-copy is already stored for this link.")
+    if _receiver_status(r) not in ("active", "paused"):
+        raise HTTPException(status_code=409, detail="This link is no longer active.")
     if mark != _receiver_copy_mark(r.token_hash):
         raise HTTPException(status_code=409, detail="This copy is of an address the link no longer has.")
     r.token_enc, r.token_enc_for = payload.token_enc, mark

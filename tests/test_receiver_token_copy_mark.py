@@ -30,6 +30,12 @@ def _hash(address):
     return hashlib.sha256(address.encode()).hexdigest()
 
 
+@pytest.fixture(autouse=True)
+def _nobody_else_asks(monkeypatch):
+    """The link read again under its lock is the same one (tests/test_done_twice_at_once_pg.py has it on a database)."""
+    monkeypatch.setattr(api.one_at_a_time, "as_it_stands", lambda db, row: row)
+
+
 class _Db:
     commits = 0
 

@@ -365,6 +365,39 @@ def test_a_message_is_written_once(sessions, engine, group):                    
     assert sorted(said) == [False, True]
 
 
+def test_a_message_is_deleted_for_everyone_once(sessions, engine, group):                    # noqa: F811
+    one, owner, _other = group
+    with sessions() as db:
+        message = chat.post(db, db.get(m.User, owner), one, "hello", client_id="b" * 12).message.id
+        db.commit()
+    ask = _said_in_a_chat(lambda db: chat.delete(db, db.get(m.User, owner), message, "everyone") and "deleted")
+    said = _at_once(sessions, engine, f"SELECT 1 FROM chat_messages WHERE id = '{message}'", ask, ask)
+    assert sorted(map(str, said)) == ["409", "deleted"]
+
+
+@pytest.mark.parametrize("kind", ["note_public_links", "public_links", "receivers"])
+def test_a_copy_of_a_links_address_is_stored_once(sessions, engine, person, monkeypatch, kind):  # noqa: F811
+    monkeypatch.setattr(api, "_valid_link_token_copy", lambda blob: True)
+    with sessions() as db:
+        link = {"note_public_links": _note_link, "public_links": _public_link, "receivers": _receiver}[kind](db, person)
+        db.commit()
+        address = db.get(m.Receiver, link).token_hash if kind == "receivers" else None
+
+    def store(blob):
+        async def one(db):
+            if kind == "receivers":
+                return api._store_receiver_token_copy(db, db.get(m.Receiver, link),
+                                                      SimpleNamespace(token_enc=blob, token_hash=address))
+            model = m.NoteLink if kind == "note_public_links" else m.PublicLink
+            return api._store_link_token_copy(db, db.get(model, link), blob)
+        return one
+    said = _at_once(sessions, engine, f"SELECT 1 FROM {kind} WHERE id = '{link}'", store("first"), store("second"))
+    assert sorted(map(str, said)) == ["409", "{'stored': True}"]
+    with sessions() as db:
+        kept = db.execute(text(f"SELECT token_enc FROM {kind} WHERE id = '{link}'")).scalar()
+        assert kept == ("first" if said[1] == 409 else "second")
+
+
 def test_the_choice_about_notices_is_kept_by_both(sessions, engine, person, monkeypatch):    # noqa: F811
     """Neither found a row to change, and each made one: the second changes the first's."""
     monkeypatch.setattr(push_router, "_refused", lambda user: None)
