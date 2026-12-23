@@ -83,11 +83,16 @@ def test_a_set_up_asks_for_the_new_key_only_where_there_can_be_one(page, name, t
     ("without the library", "This page could not load a part it needs for encryption."),
     ("refused", "Not made here now."), ("refused at the end", "Not made here now."),
     ("the check of the key cannot be read", "The server's check of it could not be read."),
+    ("a part does not work", "A part it needs does not work here, so nothing was changed."),
+    ("a part does not work, offered early", "A part it needs does not work here, so nothing was changed."),
 ])
 def test_an_account_key_stands_when_the_post_quantum_key_cannot_be_made_and_the_person_is_told(page, name, says):
     got = page["setUp"][name]
-    assert (got["got"], got["unlocked"], got["rows"], got["files"]) == (
-        "done", True, [] if name in ("without the library", "refused") else ["1 pending-pop"], [])
+    waits = name in ("refused at the end", "the check of the key cannot be read")
+    assert (got["got"], got["unlocked"], got["rows"], got["files"]) == ("done", True, ["1 pending-pop"] * waits, [])
+    assert got["titles"] == []
+    if name.startswith(("without", "a part")):
+        assert got["format"] == "earlier", "the newer envelope is stored for a key that cannot be made"
     assert len(got["warned"]) == 1 and says in got["warned"][0]
     assert got["warned"][0].startswith("Your encryption key is ready, but a post-quantum key could not be added")
 
@@ -254,6 +259,14 @@ def test_a_server_that_makes_no_new_key_is_not_tried_at_every_unlock(page, name,
     got = page["unlock"][f"{name}, three times"]
     assert (got["got"], got["unlocked"], got["rows"], got["warned"]) == ("done", True, [], [])
     assert got["writes"].count("PUT /ecc/keys/private") == written
+
+
+def test_a_page_that_cannot_finish_a_key_begins_none_and_says_so_once(page):
+    got = page["unlock"]["a part does not work, three times"]
+    assert (got["got"], got["unlocked"], got["rows"], got["writes"], got["format"]) == ("done", True, [], [], "earlier")
+    assert got["warned"] == ["DockVault could not make your post-quantum key. A part it needs does not work here, so "
+                             "nothing was changed. Try another browser, or ask your administrator to update DockVault. "
+                             "Your encryption key works as before."]
 
 
 @pytest.mark.parametrize("title", ["Export recovery key", "Recovery passphrase", "Confirm recovery passphrase"])

@@ -18,12 +18,12 @@ global.window = { crypto: { subtle: webcrypto.subtle, getRandomValues: a => webc
 console.error = () => {};
 const js = path.resolve(__dirname, '../../static/js');
 // The suite of the possession answer is reserved until the server has its route. Here the page's registry says that it
-// is in use, and nothing else of it is changed.
+// is in use, and nothing else of it is changed. With DV_SUITES_AS_SHIPPED it is left as it is.
 const registryFile = require.resolve(path.join(js, 'crypto_suites.js'));
 const suites = require(registryFile);
 require.cache[registryFile].exports = { ...suites, registry: { ...suites.registry, byName: (name) => {
     const s = suites.registry.byName(name);
-    return s && s.id === '0x0705' && s.status === 'reserved'
+    return s && s.id === '0x0705' && s.status === 'reserved' && !process.env.DV_SUITES_AS_SHIPPED
         ? Object.freeze({ ...s, status: 'allowed', usable: true }) : s;
 } } };
 const ECCCryptoLibrary = require(path.join(js, 'ecc_crypto.js'));
@@ -298,6 +298,9 @@ function toyLibrary() {
             for (const one of lib.given) if (one.held === h) one.wiped = true;
         }),
         async forgetHybridKey(key) { lib.forgotten.add(key); },
+        // What stops this library on the way to a key, or null.
+        stops: null,
+        async readyForHybridKey() { if (lib.stops) throw lib.stops; },
         async hybridPublicKey(key) { return bytes(toyPublic(key.seed)); },
         async envelopeDigest(text) { return sha(text); },
         async importPrivateKeyPEM(pem) { return pem; },
@@ -1389,6 +1392,56 @@ const toy = {
     },
 };
 
+Object.assign(toy, {
+    /** A page that cannot take every step to a key: it stores nothing for one, wherever it would have begun. */
+    async cannot() {
+        const cannot = () => Object.assign(toyLibrary(), { stops: coded('CRYPTO_UNAVAILABLE', 'provider.reserved') });
+        const run = async (server, flow, lib = cannot(), ask = YES) => {
+            const before = server.text;
+            const got = await settle(() => flow(page(server, { lib, ask })));
+            return { ...got, same: server.text === before, version: JSON.parse(server.text).v,
+                rows: server.rows.map(r => r.status), wrote: server.log.filter(l => !l.startsWith('GET')).length };
+        };
+        const kitOf = records => toyEnvelope(records, 'recovery');
+        const out = {
+            setUp: await run(toyServer(), p => p.setUp('old')),
+            early: await run(toyServer({ state: 'waiting', offered: true }), p => p.mayChooseEarly()),
+            notOffered: await run(toyServer({ state: 'waiting' }), p => p.mayChooseEarly()),
+            offline: await run(toyServer(), p => p.setUp('old'),
+                Object.assign(toyLibrary(), { stops: coded('CRYPTO_NOT_LOADED', 'provider.load') })),
+            hasOne: await run(toyServer({ text: toyEnvelope([{ generation: 1, seed: 'one' }]), last: 1,
+                rows: [toyRow(1, 'one', 'active')] }), p => p.setUp('old')),
+            waits: await run(toyServer({ text: toyEnvelope([{ generation: 1, seed: 'one' }]), last: 1,
+                rows: [toyRow(1, 'one', 'pending-pop')] }), p => p.setUp('old')),
+            restore: await run(toyServer(), p => p.restore(kitOf(null), 'recovery')),
+            restoreNewer: await run(toyServer(), p => p.restore(kitOf([{ generation: 1, seed: 'x' }]), 'recovery')),
+            // The newer format is there already, and no server lets the older one replace it.
+            restoreOver: await run(toyServer({ text: toyEnvelope([]) }), p => p.restore(kitOf(null), 'recovery')),
+        };
+        out.able = await run(toyServer(), p => p.restore(kitOf(null), 'recovery'), toyLibrary());
+        return out;
+    },
+
+    /** A server that does not know a write that takes a waiting key away: its own words reach nobody. */
+    async notFinished() {
+        const raw = 'pop.challenge_id and pop.mac are required';
+        const run = async (flow, seed = 'one') => {
+            const server = toyServer({ text: toyEnvelope([{ generation: 1, seed: 'one' }]), last: 1,
+                rows: [toyRow(1, seed, 'pending-pop')] });
+            server.fault = (n, m, r) => (m === 'PUT' && r === '/ecc/keys/private'
+                ? refusal(400, undefined, raw) : null);
+            const before = server.text;
+            const p = page(server, { ask: YES });
+            const got = await settle(() => flow(p));
+            server.fault = () => null;
+            const then = await settle(() => page(server).setUp('old'));
+            return { ...got, same: server.text === before, then: then.state, rows: server.rows.map(r => r.status) };
+        };
+        return { change: await run(p => p.changePassphrase('old', async () => 'new')),
+            restore: await run(p => p.restore(toyEnvelope(null, 'recovery'), 'recovery')) };
+    },
+});
+
 // --- The page's own library, and a server that checks what it makes --------------------------------------------------
 
 function realLibrary() {
@@ -1488,6 +1541,79 @@ const real = {
         const again = await settle(() => p.setUp('new'));
         return { gaveUp: got.gaveUp, failed: got.failed, again,
             rows: server.rows.map(r => `${r.generation} ${r.status}`) };
+    },
+
+    /** The page as it is, asked for a key by a server that makes them. */
+    async asItIs() {
+        const lib = realLibrary();
+        const pair = await lib.generateKeypair();
+        const text = JSON.stringify(await lib.encryptPrivateKeyV1(
+            await lib.exportPrivateKeyPEM(pair.privateKey), 'old'));
+        const server = new Server(realChecks(lib), { text, pem: await lib.exportPublicKeyPEM(pair.publicKey) });
+        const got = await settle(() => page(server, { lib }).setUp('old'));
+        return { got: got.failed || got.state, same: server.text === text, rows: server.rows.map(r => r.status) };
+    },
+
+    /** Every use of the way, taken down as it is used, against the list the page goes by before it begins. */
+    async uses() {
+        const out = {};
+        const seen = (lib) => {
+            const { _crypto: own } = Object.getPrototypeOf(lib);
+            lib._crypto = function recorded() {
+                const set = own.call(this);
+                return Object.fromEntries(Object.entries(set).map(([family, of]) => [family, (use) => {
+                    if (lib.takesDown) (out[use] = out[use] || new Set()).add(family);
+                    return of(use);
+                }]));
+            };
+            return lib;
+        };
+        const lib = seen(realLibrary());
+        const pair = await lib.generateKeypair();
+        const pem = await lib.exportPublicKeyPEM(pair.publicKey);
+        const server = new Server(realChecks(realLibrary()), { pem, text: JSON.stringify(await lib.encryptPrivateKeyV1(
+            await lib.exportPrivateKeyPEM(pair.privateKey), 'old')) });
+        const p = page(server, { lib });
+        // A key that waits, then a changed passphrase that takes it away, a new one, and its file.
+        server.fault = (n, m, r) => (r === '/ecc/keys/hybrid/challenge' ? refusal(403, 'refused') : null);
+        lib.takesDown = true;
+        await settle(() => p.setUp('old'));
+        server.fault = () => null;
+        await p.changePassphrase('old', async () => 'new');
+        await p.setUp('new');
+        await p.kit('new', async () => 'recovery');
+        lib.takesDown = false;
+        return { ways: Object.fromEntries(Object.entries(out).map(([use, f]) => [use, [...f].sort()])),
+            listed: Object.fromEntries(Object.entries(lib.HYBRID_KEY_STEPS).map(([use, f]) => [use, [...f].sort()])),
+            rows: server.rows.map(r => r.status) };
+    },
+
+    /** One part of the way is not in use, only read, or fails its check: nothing is written, whichever it is. */
+    async aPartIsMissing() {
+        const out = {};
+        for (const use of Object.keys(realLibrary().HYBRID_KEY_STEPS)) {
+            for (const how of ['reserved', 'only read', 'fails its check']) {
+                const lib = realLibrary();
+                const pair = await lib.generateKeypair();
+                const text = JSON.stringify(await lib.encryptPrivateKeyV1(
+                    await lib.exportPrivateKeyPEM(pair.privateKey), 'old'));
+                const server = new Server(realChecks(realLibrary()), {
+                    text, pem: await lib.exportPublicKeyPEM(pair.publicKey) });
+                const stops = where => coded('CRYPTO_UNAVAILABLE', where);
+                const set = lib._crypto();
+                lib._crypto = () => Object.fromEntries(Object.entries(set).map(([family, of]) => [family, (asked) => {
+                    if (asked !== use) return of(asked);
+                    if (family === 'writable') return how !== 'only read' && of(asked);
+                    if (how === 'reserved') throw stops('provider.reserved');
+                    if (how === 'only read') return of(asked);
+                    return { ...of(asked), ready: async () => { throw stops('provider.selfTest'); } };
+                }]));
+                const got = await settle(() => page(server, { lib }).setUp('old'));
+                out[`${use}, ${how}`] = { ...got, same: server.text === text, rows: server.rows.length,
+                    wrote: server.log.filter(l => !l.startsWith('GET')).length };
+            }
+        }
+        return out;
     },
 
     async withoutTheLibrary() {

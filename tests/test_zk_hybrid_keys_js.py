@@ -8,6 +8,7 @@ a running deployment.
 """
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,12 +25,13 @@ SHOW = ["POST /ecc/keys/hybrid/challenge", "POST /ecc/keys/hybrid/pop"]
 MADE = {"state": "active", "made": True, "kitSavedAt": None}
 
 
-def _run(*names) -> dict:
+def _run(*names, **env) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.fail("Node.js is required: these flows are the web app's own code")
     done = subprocess.run([node, str(ROOT / "tests/js/zk_hybrid_keys.js")], input=json.dumps({"run": names}),
-                          capture_output=True, text=True, encoding="utf-8", timeout=300, cwd=ROOT)
+                          capture_output=True, text=True, encoding="utf-8", timeout=300, cwd=ROOT,
+                          env={**os.environ, **env})
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(done.stdout)
 
@@ -38,12 +40,12 @@ def _run(*names) -> dict:
 def toy() -> dict:
     return _run("setUp", "broken", "startingPoints", "cost", "passphrase", "restore", "kit", "early", "unlock",
                 "concerns", "status", "sentences", "answers", "late", "meanwhile", "between", "without", "reasons",
-                "overtaken", "tooLong", "seedsAtTheEnd", "almost")
+                "overtaken", "tooLong", "seedsAtTheEnd", "almost", "cannot", "notFinished")
 
 
 @pytest.fixture(scope="module")
 def real() -> dict:
-    return _run("wholeWay", "gaveUp", "withoutTheLibrary")
+    return _run("wholeWay", "gaveUp", "withoutTheLibrary", "uses", "aPartIsMissing")
 
 
 def test_the_whole_way_with_the_pages_own_cryptography(real):
@@ -65,6 +67,56 @@ def test_a_key_given_up_by_name_is_followed_by_a_new_one(real):
 def test_without_the_library_nothing_is_sent_that_changes_anything(real):
     got = real["withoutTheLibrary"]
     assert (got["failed"], got["same"], got["rows"]) == ("library", True, 0)
+
+
+def test_the_page_looks_at_every_part_the_way_to_a_key_uses(real):
+    """The list it goes by before it begins, against what the way itself was seen to use."""
+    used = {use: sorted(set(families) - {"writable"}) for use, families in real["uses"]["ways"].items()}
+    # The envelope there before is only opened: the unlock has done it already.
+    assert used.pop("envelope") == ["aead"]
+    assert used == real["uses"]["listed"]
+    assert real["uses"]["rows"] == ["retired", "active"]
+
+
+def test_a_page_that_cannot_take_every_step_to_a_key_takes_none(real):
+    assert len(real["aPartIsMissing"]) == 24
+    for part, got in real["aPartIsMissing"].items():
+        # Without this one it cannot name the stored envelope either, so it stops at its first look.
+        failed = "CRYPTO_UNAVAILABLE" if part == "proof.key-update, reserved" else "cannotMake"
+        assert (got.get("failed"), got["same"], got["rows"], got["wrote"]) == (failed, True, 0, 0), part
+
+
+def test_the_page_makes_a_key_from_the_day_its_answer_to_the_server_is_in_use():
+    """With the registry as it is: a suite that is reserved keeps the page from the first write to the last."""
+    suites = json.loads((ROOT / "docs/crypto-suites.json").read_text(encoding="utf-8"))["suites"]
+    status = next(s["status"] for s in suites if s["id"] == "0x0705")
+    got = _run("asItIs", DV_SUITES_AS_SHIPPED="1")["asItIs"]
+    assert got == ({"got": "active", "same": False, "rows": ["active"]} if status == "allowed"
+                   else {"got": "cannotMake", "same": True, "rows": []}), status
+
+
+def test_a_page_that_cannot_make_a_key_stores_nothing_for_one(toy):
+    can = toy["cannot"]
+    said = ("A part it needs does not work here, so nothing was changed. Try another browser, or ask your "
+            "administrator to update DockVault.")
+    for name in ("setUp", "early", "waits"):
+        assert (can[name].get("said"), can[name]["same"], can[name]["wrote"]) == (said, True, 0), name
+    assert (can["offline"]["failed"], can["offline"]["same"], can["offline"]["wrote"]) == ("library", True, 0)
+    assert "failed" not in can["notOffered"] and can["hasOne"]["state"] == "active"
+    # A restore brings the account key back all the same, in the older format wherever that may still be written.
+    versions = {name: can[name]["version"] for name in ("restore", "restoreNewer", "restoreOver", "able")}
+    assert versions == {"restore": 1, "restoreNewer": 1, "restoreOver": 2, "able": 2}
+    assert all(can[name]["pem"] == "private" for name in versions)
+    assert can["restoreNewer"]["leftOut"] and not can["restore"]["leftOut"]
+
+
+def test_a_changed_passphrase_that_meets_an_unfinished_key_says_what_to_do(toy):
+    says = {"change": "Your post-quantum key is not finished yet, so nothing was changed. Reload the page and unlock "
+                      "your encryption key, which finishes it. Then try again.",
+            "restore": "This page sent a request the server could not read. Reload the page and try again."}
+    for name in says:
+        got = toy["notFinished"][name]
+        assert (got["said"], got["same"], got["then"], got["rows"]) == (says[name], True, "active", ["active"]), name
 
 
 def test_the_envelope_is_stored_and_read_back_before_the_server_hears_of_the_key(toy):

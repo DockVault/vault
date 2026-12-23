@@ -9,6 +9,7 @@
  * answers a server can give is tested off the browser (tests/js/zk_hybrid_keys.js).
  *
  * The rules it keeps:
+ *  - nothing is stored for a new key before the page has seen that it can take every step to it;
  *  - the envelope with a new seed is stored, and read back, before the server hears of the key;
  *  - a write names the envelope it replaces and the keys the new one holds, so two tabs cannot undo each other;
  *  - a key is given up only by name, and one that is in use only after the person has confirmed what is lost;
@@ -76,6 +77,10 @@ const ZkHybridKeys = (() => {
         putBackWithout: 'Your encryption key was not stored as it was sent, so DockVault put the one from before back. '
             + 'Your passphrase is the one from before. The post-quantum key you gave up stays given up; a new one is '
             + 'made when you unlock your key.',
+        cannotMake: 'A part it needs does not work here, so nothing was changed. Try another browser, or ask your '
+            + 'administrator to update DockVault.',
+        notFinished: 'Your post-quantum key is not finished yet, so nothing was changed. Reload the page and unlock '
+            + 'your encryption key, which finishes it. Then try again.',
         notPrepared: 'DockVault could not prepare your encryption key for storing, so nothing was changed. Try again.',
         notStored: 'Your encryption key was not stored as it was sent. Try the restore again, and keep your recovery '
             + 'key file.',
@@ -453,7 +458,11 @@ const ZkHybridKeys = (() => {
                     options: { method: 'PUT', body, headers: { 'X-ZK-Key-Proof': await lib.computeAccountProof({
                         op: 'envelope_retire', challenge, userId: account.userId, identityPem: account.pem,
                         bodyString: body }, identity) } },
-                }));
+                })).catch((e) => {
+                    // A server without this write names the fields it misses, which says nothing to a person.
+                    if (!e || e.status !== 400 || e.reason !== undefined || givesUp) throw e;
+                    throw problem(restores ? 'unreadable' : 'notFinished', { cause: e, mayStand: e.mayStand });
+                });
             }
             return proved(() => post('/ecc/keys/private/challenge'), async challenge => ({
                 path: '/ecc/keys/private',
@@ -534,12 +543,19 @@ const ZkHybridKeys = (() => {
 
         // --- Set-up -------------------------------------------------------------------------------------------------
 
+        /** Nothing, or what stops this page before the key is there. A library that did not arrive says so itself. */
+        const mustBeAbleTo = () => lib.readyForHybridKey().catch((e) => {
+            throw e && e.isCryptoError && e.operation !== 'provider.load' ? problem('cannotMake', { cause: e }) : e;
+        });
+
         /** Whether the person may be offered the key now, by saying that they use DockVault in the browser alone. */
         async function mayChooseEarly() {
             const own = await newer(KEYS);
             const wait = own && await newer('/ecc/keys/envelope-wait');
             // An envelope the server holds back would ask for a code in the middle of the set-up.
-            return !!wait && wait.web_only_offered === true && (await stored(true)).text !== null;
+            if (!wait || wait.web_only_offered !== true || (await stored(true)).text === null) return false;
+            await mustBeAbleTo().catch((e) => { throw said(e); });
+            return true;
         }
 
         /** The person's own choice to have the key now: they use DockVault in the browser alone. */
@@ -614,6 +630,7 @@ const ZkHybridKeys = (() => {
                     return { state: account.wait.state };
                 }
                 if (account.envelope.text === null) return { state: 'held' };
+                await mustBeAbleTo();
                 const opened = await openAgain(account, passphrase, mine);
                 const unanswered = e => Object.assign(e, unknown(e) ? { again: true } : {});
                 let { sha256 } = account.envelope;
@@ -855,12 +872,16 @@ const ZkHybridKeys = (() => {
         const takesNoneYet = account => account.next === 1 && !account.components.length
             && ['waiting', 'off'].includes(account.wait.state);
 
+        /** Whether the newer format would be this person's first, on a page that cannot make the key it is for. */
+        const wouldStopHalfWay = async account => account.next === 1 && !account.components.length
+            && account.wait.state === 'ready' && !await lib.readyForHybridKey().then(() => true, () => false);
+
         /**
-         * Restore from a recovery kit's envelope. Where the server takes no envelope of the newer format now, the
-         * account key goes in alone, in the older one. `leftOut` tells that the kit's other keys are left out because
-         * the server does not know them: nothing it has is sealed to them. A key in use that the kit lacks is given up
-         * only after the person has said that they have neither the newer kit nor their passphrase, and has confirmed
-         * the vaults it loses.
+         * Restore from a recovery kit's envelope. Where the server takes no envelope of the newer format now, or this
+         * page could not go on from it, the account key goes in alone, in the older one. `leftOut` tells that the kit's
+         * other keys are left out because the server does not know them: nothing it has is sealed to them. A key in use
+         * that the kit lacks is given up only after the person has said that they have neither the newer kit nor their
+         * passphrase, and has confirmed the vaults it loses.
          */
         async function restore(envelope, recovery) {
             const consent = consentTo(async about => (!about.kitSavedAt || await ask.newerKit(about))
@@ -871,7 +892,7 @@ const ZkHybridKeys = (() => {
             return rounds(async (mine) => {
                 const account = await look({ heldIsEnough: true });
                 if (!account.known) throw tooNew();
-                older = older || takesNoneYet(account);
+                older = older || takesNoneYet(account) || await wouldStopHalfWay(account);
                 if (sent.has(account.envelope.sha256)) return sent.get(account.envelope.sha256);
                 const opened = await open(account, envelope, recovery, mine);
                 const inUse = opened.missing.find(c => c.status === 'active');

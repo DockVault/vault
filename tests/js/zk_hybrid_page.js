@@ -279,6 +279,16 @@ async function account({ hybrid = true, ...given } = {}) {
     return { server, files };
 }
 
+/** A library whose answer to the server's challenge is not in use yet: the last step on the way to a key. */
+function partMissing(lib) {
+    const set = lib._crypto();
+    lib._crypto = () => ({ ...set, hybridKem: (use) => {
+        if (use === 'proof.possession') lib._fail('CRYPTO_UNAVAILABLE', 'provider.reserved');
+        return set.hybridKem(use);
+    } });
+    return lib;
+}
+
 const scenarios = {
     async setUp() {
         const out = {};
@@ -286,6 +296,7 @@ const scenarios = {
             const server = new Account(checks, given);
             const lib = realLibrary();
             if (how.noLibrary) lib.pqLoader = async () => { throw new Error('blocked'); };
+            if (how.cannot) partMissing(lib);
             if (how.anotherTab) {
                 const answer = server.request.bind(server);
                 let began = false;
@@ -316,6 +327,8 @@ const scenarios = {
             from('off', { state: 'off' }, {}),
             from('older server', { older: true }, {}),
             from('without the library', {}, {}, { noLibrary: true }),
+            from('a part does not work', {}, {}, { cannot: true }),
+            from('a part does not work, offered early', { state: 'waiting', offered: true }, {}, { cannot: true }),
             from('refused', { fault: (n, m, r) => (r === '/ecc/keys/hybrid' && m === 'POST'
                 ? refusal(409, 'pq-key-writes-off', 'Not made here now.') : null) }, {}),
             from('the answer about the key is lost', { fault(n, m, r) {
@@ -345,20 +358,21 @@ const scenarios = {
 
     async unlock() {
         const out = {};
-        const from = async (name, given, says = UNLOCK, first = null) => {
+        const from = async (name, given, says = UNLOCK, first = null, lib = realLibrary()) => {
             const { server } = await account(given);
             if (given.silent) {
                 const answer = server.request.bind(server);
                 server.request = (route, options) => (route.startsWith(given.silent) ? new Promise(() => {})
                     : answer(route, options));
             }
-            const p = tab(server, says);
+            const p = tab(server, says, { lib });
             if (first) await first(p);
             const got = await run(p, 'unlock', () => p.zkEnsureUnlocked());
             const atOnce = !!p.zkState.privateKey;
             if (!given.silent) await p.looked();
             await settled();
-            out[name] = { got, atOnce, unlocked: !!p.zkState.privateKey, warned: p.warned(), rows: rows(server),
+            out[name] = { got, atOnce, format: formatOf(server.text),
+                unlocked: !!p.zkState.privateKey, warned: p.warned(), rows: rows(server),
                 writes: p.events.filter(e => /^(POST|PUT) /.test(e)),
                 titles: p.titles().slice(1), left: p.left(),
                 console: p.shown.filter(([k]) => k === 'console').length };
@@ -419,6 +433,13 @@ const scenarios = {
                         p.lock();
                     }
                 })),
+            from('a part does not work, three times', { hybrid: false }, UNLOCK, async (p) => {
+                for (let i = 0; i < 2; i += 1) {
+                    await p.zkEnsureUnlocked();
+                    await p.looked();
+                    p.lock();
+                }
+            }, partMissing(realLibrary())),
             from('older server', { hybrid: false, older: true }),
             from('wrong passphrase', {}, { 'Unlock encryption key': 'x' }),
             from('missing', { text: bare }),

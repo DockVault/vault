@@ -1268,6 +1268,8 @@ const CryptoProviders = (() => {
         const set = {
             // The name of the suite a use has, for a digest whose label is that name.
             suiteName: use => useOf(use).suite.name,
+            // Whether this build writes under a use, for a caller that must know before it begins something.
+            writable: use => writable(use),
             kem: use => bound(use, 'kem', keySuiteFor(use), p => p.suites()),
             hybridKem: use => bound(use, 'kem-hybrid', keySuiteFor(use), p => p.suites()),
             kdf: use => bound(use, 'kdf', algorithmFor(use, 'kdf'), p => p.algorithms()),

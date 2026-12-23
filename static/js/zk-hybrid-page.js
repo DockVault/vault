@@ -304,6 +304,12 @@ async function zkHybridAfterUnlock(passphrase) {
         if (e && ['pq-key-writes-off', 'pq-key-waiting', 'crypto-unavailable'].includes(e.reason)) {
             zkHybridServer().refused = true;
         }
+        // Not the person's to mend, and not at every unlock: said once for a sign-in.
+        if (e && e.problem === 'cannotMake') {
+            zkHybridServer().refused = true;
+            showToast(`DockVault could not make your post-quantum key. ${e.message} Your encryption key works as `
+                + 'before.', 'warning', 15000);
+        }
         console.error('post-quantum key after an unlock:', (e && (e.code || e.reason || e.problem)) || 'UNCODED');
     }
 }

@@ -309,6 +309,17 @@ class ECCCryptoLibrary {
         });
         // The same proof about the account and no vault, with a transcript of its own. See computeAccountProof.
         this.ACCOUNT_PROOF_OPS = Object.freeze({ hybrid_key: 7, account_statement: 8, envelope_retire: 10 });
+        // What a hybrid key's making, showing, giving up and recovery file use. See readyForHybridKey.
+        this.HYBRID_KEY_STEPS = Object.freeze({
+            key: ['kem'],
+            'key.hybrid': ['hybridKem'],
+            'envelope.kdf': ['kdf'],
+            'envelope.v2': ['aead'],
+            'proof.key-update': ['kem', 'kdf', 'mac', 'hash'],
+            'proof.possession': ['hybridKem', 'kdf', 'aead', 'mac', 'hash'],
+            'proof.key-change': ['kem', 'kdf', 'mac', 'hash'],
+            'fingerprint.sha384': ['hash'],
+        });
         this.KEY_PROOF_MODES = Object.freeze({ direct: 1, hierarchical: 2 });
         // The operations whose proof names no current key: they install the first verifier
         // (bootstrap, create) or replace damaged material (owner_reset).
@@ -1438,6 +1449,20 @@ class ECCCryptoLibrary {
             this._fail(CRYPTO_ERROR_CODES.KEY_MISMATCH, W + '.publicKey');
         }
         return key;
+    }
+
+    /**
+     * Throws what stops this page on the way to a hybrid key, and changes nothing. Asked before the first step is
+     * stored: an account whose newer envelope is stored and whose key is never shown stays half way. Every use between
+     * the envelope and the answer to the server's challenge must be in use, with a provider that is here and has
+     * passed its check.
+     */
+    async readyForHybridKey() {
+        const crypto = this._crypto();
+        for (const [use, families] of Object.entries(this.HYBRID_KEY_STEPS)) {
+            if (!crypto.writable(use)) this._fail(CRYPTO_ERROR_CODES.CRYPTO_UNAVAILABLE, 'provider.readOnly');
+            for (const family of families) await crypto[family](use).ready();
+        }
     }
 
     /** The 1,665-byte public key of a hybrid private key. */
