@@ -67,7 +67,7 @@ const eccLib = () => lib;
 let answer = { action: 'skip' };                  // the user's answer to a same-name question
 const asked = [];
 let ask = async () => answer;
-const resolveUploadConflict = (name) => { asked.push(name); return ask(name); };
+let resolveUploadConflict = (name) => { asked.push(name); return ask(name); };
 const noted = [];                                  // the skipped files the tray is told of, batch by batch
 let _questions = Promise.resolve(), listed = true, modalOpen = false;
 const listedHere = () => listed;
@@ -340,6 +340,19 @@ def test_what_was_chosen_goes_with_the_file():
     out.went = enqueued.map((e) => [e.name, e.replaces && e.replaces.files, e.keepBoth || null]);""")
     assert out["went"] == [["a", ["id-a", "id-a2"], None], ["b - 1", None, {"base": "b", "tried": []}],
                            ["typed", None, None]], out
+
+
+def test_one_answer_for_all_and_two_files_of_one_name_in_one_drop():
+    out = _upload_files(ONE_EACH + """
+    ask = async () => ({ action: 'overwrite', applyAll: true });
+    await uploadFiles(['a', 'b', 'free', 'c'].map((name) => file(name, 1)));
+    out.all = [asked.splice(0), went()]; enqueued.length = 0;
+    // "Keep both" twice for one name: the second one's name is not the first one's.
+    resolveUploadConflict = async (name, free) => ({ action: 'autorename', name: free });
+    await uploadFiles([file('a', 1), file('a', 2)]); out.names = went().map(([name]) => name);
+    """)
+    assert out["all"] == [["a"], [["a", "id-a"], ["b", "id-b"], ["free", None], ["c", "id-c"]]], out
+    assert len(set(out["names"])) == 2 and "a" not in out["names"], out["names"]
 
 
 def test_a_drop_that_waited_looks_again_when_its_turn_comes():

@@ -55,6 +55,15 @@ def test_an_older_answer_is_not_drawn_over_a_later_one_of_the_same_folder():
     assert got == TOP
 
 
+def test_the_late_list_of_another_vault_is_not_this_ones():
+    got = _node(FOLDERS + """
+    const first = goes(null, []); await settled();
+    state.currentVault = { ...state.currentVault, id: OTHER }; const second = loadVaultFiles(); await settled();
+    asked[0].gives('of the first vault'); await first; const early = now();
+    asked[1].gives('at the top'); await second; out([early, now()]);""")
+    assert got == [{**TOP, "drawn": None, "here": False}, TOP]
+
+
 def test_a_folder_that_is_refused_leaves_the_one_before_open():
     got = _node(FOLDERS + """
     const top = goes(null, []); await settled(); asked[0].gives('at the top'); await top;
