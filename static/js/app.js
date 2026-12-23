@@ -18042,7 +18042,7 @@ function safeMessageForCode(code, flow) {
                  + 'secure (https) connection.';
         case 'CRYPTO_NOT_LOADED':
             return 'A part of DockVault that encryption needs could not be loaded. Check your connection '
-                 + 'and try again.';
+                 + 'and try again. If that does not help, reload the page.';
         case 'AUTH_FAILED':
             return ZK_AUTH_SENTENCE[flow] || ZK_AUTH_SENTENCE.unlock;
         case 'CONTENT_UNSUPPORTED':
@@ -19122,7 +19122,10 @@ async function zkCheckVaultKey(vault) {
             } catch (e) {
                 // One a newer version wrote cannot be checked by this page; it has not failed. A server
                 // gains nothing by claiming that: it can already skip this check by withholding the key.
-                summary.seal = e && e.reason === 'zk-key-proof-material-newer' ? 'newer' : 'failed';
+                // One this browser could not check is not said to have failed, nor to be fine.
+                const why = e && e.reason;
+                summary.seal = why === 'zk-key-proof-not-checked' ? null
+                    : why === 'zk-key-proof-material-newer' ? 'newer' : 'failed';
             }
         }
         let prevDek = null;
@@ -19387,6 +19390,11 @@ async function zkOpenProofKey(vaultId, dekEpoch, verifier, dek) {
             throw zkKeyProofError("This vault's key check was written by a newer version of DockVault than "
                 + 'this page. Reload the page or update the DockVault desktop app to change its key. The '
                 + 'vault can still be read.', 'zk-key-proof-material-newer');
+        }
+        // This browser could not do the check: that says nothing about the key check either.
+        if (isCodedCryptoError(e) && ['CRYPTO_UNAVAILABLE', 'CRYPTO_NOT_LOADED', 'CRYPTO_OPERATION_FAILED',
+            'KEY_UNUSABLE'].includes(e.code)) {
+            throw zkKeyProofError(safeMessageForCode(e.code, 'unlock'), 'zk-key-proof-not-checked');
         }
         throw zkKeyProofError("This vault's key check does not open with its key, so the key cannot be "
             + 'changed this way. The vault can still be read.', 'zk-key-proof-material-unusable');
@@ -26894,8 +26902,8 @@ function _setLinkReCopyNote(resultElId, rc) {
 }
 
 // Reveal a saved re-copy: fetch the blob, unlock the private key, unwrap client-side, copy the URL.
-// Any unwrap failure (a rotated key, a blob for another link) renders the honest message -- never a
-// dead button or a 500.
+// A failure is told as what it is -- never a dead button or a 500: only a copy that does not open with
+// the key (a rotated key, a blob for another link) is answered with "create a new link".
 //
 // The blob (token_enc) is wrapped to the user's OWN P-384 keypair, and that keypair has no rotation
 // path today: registration is first-write-wins, a passphrase change and a recovery keep the key, and
@@ -26909,13 +26917,25 @@ async function _showLinkAgain(kind, id, urlPrefix) {
     let resp;
     try { resp = await apiRequest(base + id + '/token-copy', { silent: true }); } catch (_e) { resp = null; }
     if (!resp || !resp.token_enc) { showError('No saved copy for this link.'); return; }
+    let priv;
+    try {
+        priv = await zkEnsureUnlocked();
+    } catch (e) {
+        showError((e && e.message) || 'Your encryption key could not be unlocked.');   // its own sentence
+        return;
+    }
     let token;
     try {
-        const priv = await zkEnsureUnlocked();
         token = await eccLib().unwrapLinkTokenV2(
             resp.token_enc, priv, { linkId: id, ownerId: (currentUser && currentUser.id) });
-    } catch (_e) {
-        showError('Re-copy unavailable after your key change — create a new link');
+    } catch (e) {
+        const code = isCodedCryptoError(e) ? e.code : null;
+        showError(code === 'WRAP_FAILED' || code === 'WRAP_INVALID'
+            ? 'Re-copy unavailable after your key change — create a new link'
+            : code === 'WRAP_UNSUPPORTED'
+                ? 'This link was saved by a newer version of DockVault than this page. Reload the page or '
+                  + 'update the DockVault desktop app.'
+                : safeMessageForCode(code, 'unlock'));
         return;
     }
     const url = window.location.origin + urlPrefix + token;

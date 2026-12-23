@@ -193,6 +193,7 @@ const SAVE_KIT = {
 };
 const UNLOCK = { 'Unlock encryption key': 'old' };
 const CHANGE = { 'Change passphrase': 'old', 'New passphrase': 'new', 'Confirm new passphrase': 'new' };
+const SAME_KIT = { ...SAVE_KIT, 'Recovery passphrase': 'old', 'Confirm recovery passphrase': 'old' };
 const EXPORT = { 'Export recovery key': 'old', ...SAVE_KIT };
 const RESTORE = { 'Restore access': 'recovery', 'New passphrase': 'new', 'Confirm new passphrase': 'new' };
 
@@ -385,6 +386,7 @@ const scenarios = {
         await Promise.all([
             from('saved', {}),
             from('not saved', {}, { 'Check the file': false }),
+            from('one passphrase for both', {}, SAME_KIT),
             from('no post-quantum key', { hybrid: false }),
             from('older server', { hybrid: false, older: true }),
             from('key in use missing', { text: plain.text }),

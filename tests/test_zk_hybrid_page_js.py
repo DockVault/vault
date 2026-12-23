@@ -201,6 +201,13 @@ def test_an_exported_recovery_key(page, name, titles, kit, acknowledged):
         ["This recovery key does not hold your post-quantum key, beca"] if name == "key in use missing" else [])
 
 
+def test_a_recovery_key_never_has_the_passphrase_of_the_key_itself(page):
+    """Whoever learned the one would have the other, and a passphrase that is forgotten would lose both."""
+    got = page["exported"]["one passphrase for both"]
+    assert got["got"].endswith("The recovery passphrase must be different from your encryption passphrase."), got
+    assert (got["titles"], got["files"]) == (["ask: Export recovery key", "ask: Recovery passphrase"], 0)
+
+
 def test_what_the_key_window_says(page):
     said = page["window"]
     assert said["in use"] == ["Your post-quantum key is active."]

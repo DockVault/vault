@@ -5,9 +5,14 @@ no-keypair and post-rotation messages) is a UI/live-lane test; here we pin the w
 creation shows the token first then best-effort saves the blob using the PUBLIC key (no unlock), the
 Shared cards offer "Show link again" only when a re-copy exists, and the confirmed UX strings are used.
 """
+import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
+
+from test_later_format_versions_page import _fn, _seam
 
 pytestmark = pytest.mark.unit
 
@@ -32,6 +37,49 @@ def test_show_again_unlocks_and_decrypts_client_side_with_an_honest_rotation_mes
     show = js[js.index("async function _showLinkAgain("):js.index("function copyNoteLinkUrl(")]
     assert "zkEnsureUnlocked()" in show and "unwrapLinkTokenV2(" in show     # client-side decrypt
     assert "Re-copy unavailable after your key change — create a new link" in show   # the post-rotation message
+
+
+def test_a_link_that_cannot_be_shown_again_says_why():
+    """"Create a new link" is the answer to a copy that does not open with the key, and to nothing else: a passphrase
+    dialog that was closed, a newer copy and a browser that cannot encrypt leave the saved copy as good as it was."""
+    node = shutil.which("node")
+    assert node, "Node is required"
+    js = _js()
+    script = "\n".join([_seam(js), _fn(js, "function isCodedCryptoError("),
+                        _fn(js, "async function _showLinkAgain("), """
+const said = [];
+const showError = text => said.push(text), showSuccess = () => said.push('copied');
+const currentUser = { id: 'u' }, window = { location: { origin: 'https://vault' } }, navigator = {};
+const apiRequest = async () => ({ token_enc: 'copy' });
+let unlock, open;
+const zkEnsureUnlocked = async () => unlock(), eccLib = () => ({ unwrapLinkTokenV2: async () => open() });
+const coded = code => () => { throw Object.assign(new Error('raw text'), { isCryptoError: true, code }); };
+(async () => {
+    const out = {};
+    const run = async (name, first, second) => {
+        said.length = 0;
+        unlock = first;
+        open = second;
+        await _showLinkAgain('note', 'n', '/l/');
+        out[name] = said.join('|');
+    };
+    await run('closed', () => { throw new Error('Unlock cancelled.'); }, () => 'token');
+    for (const code of ['WRAP_FAILED', 'WRAP_INVALID', 'WRAP_UNSUPPORTED', 'CRYPTO_UNAVAILABLE', 'CRYPTO_NOT_LOADED',
+        'CRYPTO_OPERATION_FAILED']) await run(code, () => 'key', coded(code));
+    await run('uncoded', () => 'key', () => { throw new Error('raw text'); });
+    console.log(JSON.stringify(out));
+})();
+"""])
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr[-2000:]
+    out = json.loads(done.stdout)
+    assert out.pop("closed") == "Unlock cancelled."
+    new_link = "Re-copy unavailable after your key change \u2014 create a new link"
+    assert {out.pop("WRAP_FAILED"), out.pop("WRAP_INVALID")} == {new_link}
+    assert out["WRAP_UNSUPPORTED"].startswith("This link was saved by a newer version of DockVault than this page.")
+    assert out["CRYPTO_UNAVAILABLE"].startswith("This browser cannot perform encryption here.")
+    assert out["CRYPTO_NOT_LOADED"].endswith("If that does not help, reload the page.")
+    assert out["CRYPTO_OPERATION_FAILED"] == out["uncoded"] == "The encryption operation could not be completed."
 
 
 def test_the_no_keypair_and_not_saved_notes_use_the_confirmed_strings():

@@ -68,6 +68,7 @@ def test_a_fetch_that_never_ends_is_given_up_after_twenty_seconds_and_asked_for_
     assert page.evaluate("document.querySelector('script[src*=\"noble-pq\"]')") is None
     said = page.evaluate("safeMessageForCode('CRYPTO_NOT_LOADED', 'unlock')")
     assert "could not be loaded" in said and "try again" in said and "browser" not in said.lower()
+    assert "reload the page" in said            # a tab left open over an update asks for a file that is no more
 
     page.unroute(LIBRARY)
     assert page.evaluate(USE) == [32, 256]

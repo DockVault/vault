@@ -69,11 +69,12 @@ const ZK_NEW_PASSPHRASE = {
     'Re-enter your RECOVERY passphrase to confirm.', 'Confirm recovery passphrase', 'The recovery passphrase'],
 };
 
-async function zkHybridAskNew(step, [question, title, again, againTitle, called]) {
+async function zkHybridAskNew(step, [question, title, again, againTitle, called], other = null) {
     const next = await step(() => showPrompt(question, title, { password: true }));
     if (next === null) throw new Error('Cancelled.');
     const nextProblem = zkPassphraseProblem(next);
     if (nextProblem) throw new Error(nextProblem.replace('The passphrase', called));
+    if (next === other) throw new Error(`${called} must be different from your encryption passphrase.`);
     const confirm = await step(() => showPrompt(again, againTitle, { password: true }));
     if (confirm === null) throw new Error('Cancelled.');
     if (confirm !== next) throw new Error('Passphrases do not match.');
@@ -204,7 +205,8 @@ async function zkHybridExport(passphrase = null) {
     const step = _zkSteps();
     const current = passphrase === null ? await zkHybridAskCurrent(step,
         'Enter your CURRENT encryption passphrase to export a recovery key.', 'Export recovery key') : passphrase;
-    const kit = await step(() => zkHybrid().kit(current, () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.recovery)));
+    const kit = await step(() => zkHybrid().kit(current,
+        () => zkHybridAskNew(step, ZK_NEW_PASSPHRASE.recovery, current)));
     const url = URL.createObjectURL(new Blob([kit.text], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;

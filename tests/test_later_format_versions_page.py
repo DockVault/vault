@@ -309,6 +309,14 @@ const apiRequest = async () => keys;
           return {{ ok: true }}; }}
     catch (e) {{ return {{ reason: e.reason, message: e.message }}; }}
   }};
+  // The platform fails at the open itself, once it has worked: nothing is known of the key check.
+  const broken = async () => {{
+    const lost = {{ configurable: true, value: async () => {{ throw new Error('out of order'); }} }};
+    Object.defineProperty(webcrypto.subtle, 'decrypt', lost);
+    try {{
+      return {{ check_broken: await check(raw), open_broken: await opened(raw, dek) }};
+    }} finally {{ delete webcrypto.subtle.decrypt; }}
+  }};
   const laterGrant = async () => {{
     const e = new ECCCryptoLibrary.CryptoError('WRAP_UNSUPPORTED', 'unwrapVaultDEK.newer'); throw e; }};
   console.log(JSON.stringify({{
@@ -318,6 +326,7 @@ const apiRequest = async () => keys;
     open_later: await opened(later, dek),
     open_later_grant: await opened(raw, null, laterGrant),
     open_reserved: await opened(reserved, dek),
+    ...await broken(),
   }}));
 }})().catch(e => {{ process.stderr.write('HARNESS ' + (e && e.stack || e)); process.exit(1); }});
 """
@@ -329,6 +338,7 @@ def key_checks() -> dict:
     functions = "\n".join(_fn(js, head) for head in (
         "function isCodedCryptoError(",
         "function zkKeyProofError(",
+        "function safeMessageForCode(",
         "async function zkOpenProofKey(",
         "async function zkCheckVaultKey(",
         "function zkKeyTrouble(",
@@ -348,6 +358,13 @@ def test_a_key_check_that_does_not_open_still_fails_and_is_reported(key_checks) 
     r = key_checks["check_reserved"]
     assert r["seal"] == "failed" and r["findings"] == ["seal"], r
     assert r["trouble"] and r["trouble"]["seal"] is True, r
+
+
+def test_a_key_check_this_browser_could_not_open_is_not_said_to_have_failed(key_checks) -> None:
+    """Said to have failed, it would be reported to the owner, who would be offered a reset of a good key."""
+    assert key_checks["check_broken"] == {"seal": None, "trouble": None, "findings": []}
+    assert key_checks["open_broken"] == {"reason": "zk-key-proof-not-checked",
+                                         "message": "The encryption operation could not be completed."}
 
 
 def test_opening_a_newer_key_check_says_update_and_offers_no_reset(key_checks) -> None:
