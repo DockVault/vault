@@ -194,6 +194,10 @@ def read_page(page: str, html: bytes) -> tuple[dict, list[str]]:
                             + (", ".join(reader.waiting) or "no end"))
     scripts = [_page_reference(page, ref) for ref in reader.scripts]
     later = [_page_reference(page, ref) for ref in reader.later_scripts]
+    twice = sorted({ref for ref in later if (scripts + later).count(ref) > 1})
+    if twice:
+        raise ManifestError(f"{page}: a <template> may hold scripts the page does not have elsewhere; found "
+                            + ", ".join(twice))
     styles = [_page_reference(page, ref) for ref in reader.styles]
     preloads = [_page_reference(page, ref) for ref in reader.preloads]
     entry = {"inline_scripts": reader.inline_scripts, "later_scripts": later, "scripts": scripts, "styles": styles}

@@ -338,6 +338,10 @@ def test_a_script_that_waits_in_a_template_is_named_apart(tmp_path):
     (b'<link rel="stylesheet" href="/static/css/site.css"></template>', "found link"),
     (b'<script src="/static/js/app.js"></script>', "no end"),
     (b'<script src="/static/js/missing.js"></script></template>', "missing.js"),
+    (b'<script src="/static/js/app.js"></script></template><script src="/static/js/app.js?v=2"></script>',
+     "elsewhere; found /static/js/app.js"),
+    (b'<script src="/static/js/app.js"></script><script src="/static/js/app.js"></script></template>',
+     "elsewhere; found /static/js/app.js"),
 ])
 def test_a_template_with_something_the_list_cannot_say_is_refused(tmp_path, held, why):
     root = _fixture(tmp_path, {**_FIXTURE, "note-link.html": b"<template>" + held})
