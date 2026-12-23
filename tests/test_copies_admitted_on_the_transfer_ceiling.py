@@ -104,6 +104,10 @@ class _World:
             def move_file(self, *a, **k):
                 return self._work("move")
 
+            def removal_of(self, paths):
+                assert paths == []              # no expired file had the name
+                return iter(())
+
             def copy_folder(self, *a, **k):
                 return self._work("folder copy")
 

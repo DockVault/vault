@@ -158,11 +158,11 @@ def test_the_committed_blob_destroyers_ask_the_kept_table_before_destroying():
     methods = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
     removal = ast.unparse(methods["vault_dir_removal"])
     assert removal.index("kept_tables.vault_keeps(") < removal.index("rmtree(")
-    # _destroy is given only what _what_no_hold_keeps let go, by the two that call it.
+    # _destroy is given only what _what_no_hold_keeps let go, by the three that call it.
     assert "kept_tables.kept_rows(" in ast.unparse(methods["_what_no_hold_keeps"])
     destroyers = {name: ast.unparse(n) for name, n in methods.items() if "self._destroy," in ast.unparse(n)
                   or "self._destroy(" in ast.unparse(n)}
-    assert set(destroyers) == {"_destroy_blobs", "deletion_of_file"}
+    assert set(destroyers) == {"_destroy_blobs", "deletion_of_file", "removal_of"}
     removal_notes = (ROOT / "app" / "core" / "removal_notes.py").read_text(encoding="utf-8")
     asks = removal_notes.index("gone, _kept, _paths = _gate(db)._what_no_hold_keeps(free)")
     assert asks < removal_notes.index("for rel in gone:") < removal_notes.index("service._destroy([rel], ")

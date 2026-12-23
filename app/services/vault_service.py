@@ -1858,6 +1858,24 @@ class VaultService:
         never the committed DB state."""
         self._destroy_blobs(rel_paths, path='replacement')
 
+    def _remove_now_or_later(self, rel_paths: List[str], still_to_remove: Optional[List[str]]) -> None:
+        """_remove_blobs, or, for a caller on the event loop, only a word that it is still to be done: the paths go into
+        its list, and it carries out removal_of with them."""
+        if still_to_remove is None:
+            self._remove_blobs(rel_paths)
+        else:
+            still_to_remove.extend(rel_paths)
+
+    def removal_of(self, rel_paths: List[str]):
+        """_remove_blobs in steps, a generator as deletion_of_file is once its row is gone: it yields the function that
+        overwrites and removes the bytes, or None when a legal hold keeps them all."""
+        if rel_paths:
+            gone, kept, _ = self._what_no_hold_keeps(rel_paths)
+            if kept:
+                self._record_kept(kept)
+            yield functools.partial(self._destroy, gone, fallback=False, path='replacement') if gone else None
+            self._removed(rel_paths)
+
     def remove_unrecorded(self, file_info: dict) -> None:
         """Remove the stored file of an upload that failed, unless a row names it. An error says little about that: a
         connection that breaks as the commit is answered leaves the row, and the caller with an error. So the database
@@ -3049,7 +3067,7 @@ class VaultService:
                     zk_name_bi: Optional[str] = None,
                     zk_name_bi_candidates: Optional[list] = None,
                     zk_name_key_version: Optional[int] = None,
-                    replace_same_name: bool = False):
+                    replace_same_name: bool = False, still_to_remove: Optional[List[str]] = None):
         """
         Rename a file or folder.
 
@@ -3065,6 +3083,9 @@ class VaultService:
                 new name in its folder: that row is deleted in the transaction the rename commits
                 in, and its bytes only after, so the name always has one of the two files behind
                 it. The CALLER must have checked that the principal may delete it.
+            still_to_remove: a list, from a caller on the event loop. A file that made way for the name is not
+                removed here, which takes seconds for a large one: its stored path is put in the list once the rename
+                is committed, for removal_of. Never read when this raises.
 
         Raises:
             FileNotFoundError: If file/folder doesn't exist
@@ -3147,7 +3168,7 @@ class VaultService:
             file.modified_by = user.id
             file.updated_at = datetime.now(timezone.utc)
             self.db.commit()
-            self._remove_blobs(expired_blobs)
+            self._remove_now_or_later(expired_blobs, still_to_remove)
             return {'old_name': None, 'new_name': None, 'file_type': 'file'}
 
         # ---- Standard / legacy plaintext rename ----
@@ -3259,7 +3280,7 @@ class VaultService:
         # Re-encrypt name/MIME at rest (Standard vaults) for the new name.
         _seal_named_object(fvault, file, is_file=True)
         self.db.commit()                         # and then no look at the row: it may be deleted from here on
-        self._remove_blobs(replaced_blobs)       # after the commit, as at an upload that replaces
+        self._remove_now_or_later(replaced_blobs, still_to_remove)     # after the commit, as an upload's
 
         return {
             'old_name': old_name,
@@ -3301,7 +3322,7 @@ class VaultService:
 
     def _free_an_expired_name(self, vault_id, folder_id, match) -> List[str]:
         """Delete, in the caller's transaction, the expired files that still hold the name ``match`` finds in this
-        folder, and return their stored files for _remove_blobs after the commit. The sweep comes once a minute; until
+        folder, and return their stored files, to be removed after the commit. The sweep comes once a minute; until
         then such a file is in no listing and cannot be deleted, yet a rename to its name was told that the name
         exists. As the sweep does it: only where expiry is enforced and the vault's is on, the vault's row before the
         file's."""
@@ -3628,9 +3649,10 @@ class VaultService:
         )
 
     def move_file(self, file_id, user, dest_vault_id, dest_folder_id=None, *,
-                  source_file_password=None, replace_same_name=False):
+                  source_file_password=None, replace_same_name=False, still_to_remove=None):
         """Move a file. Within the same vault this is a reparent (no re-encryption). Across vaults it
-        re-encrypts into the destination (Standard↔Standard) and then deletes the source."""
+        re-encrypts into the destination (Standard↔Standard) and then deletes the source: that is not for the event
+        loop. ``still_to_remove``: for a move within the vault, as rename_file's."""
         src_file = self.db.query(File).filter(File.id == file_id).first()
         # An expired file is gone: moving it -- even a reparent, which reads no bytes -- is refused.
         if not src_file or file_expiry.is_expired(src_file):
@@ -3651,7 +3673,7 @@ class VaultService:
             src_file.folder_id = dest_folder_id
             src_file.updated_at = datetime.now(timezone.utc)
             self._commit_a_move("file", src_file)
-            self._remove_blobs(expired_blobs)
+            self._remove_now_or_later(expired_blobs, still_to_remove)
             return src_file
 
         # Cross-vault move = re-encrypt into the destination, then delete the source. Standard only.

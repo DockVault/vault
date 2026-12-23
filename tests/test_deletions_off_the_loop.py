@@ -201,23 +201,92 @@ def test_what_a_deletion_refuses_reaches_its_route():
         run_coroutine(S._deleted_off_the_loop(_Session([]), deletion()))
 
 
-def test_no_route_of_the_event_loop_deletes_a_file_all_at_once():
-    """``delete_file`` and ``delete_folder_tree`` do all of it where they are called: neither is called in the body of
-    an async function, and no rename there replaces a file, which would overwrite the replaced one."""
-    def calls_of(function):
-        inner = [n for n in ast.walk(function) if n is not function and isinstance(n, (ast.FunctionDef, ast.Lambda))]
-        inside = {id(n) for f in inner for n in ast.walk(f)}
-        return [n for n in ast.walk(function) if isinstance(n, ast.Call) and id(n) not in inside
-                and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
-                and n.func.value.id in ("vault_service", "vs", "service")]
+def _runs(function):
+    """The calls ``function`` makes itself. What it only hands on (a lambda, a function given to a thread) is not one;
+    a function of its own that it calls by name is."""
+    own, calls, todo = {}, [], list(ast.iter_child_nodes(function))
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            own[node.name] = node
+        elif not isinstance(node, (ast.Lambda, ast.ClassDef)):
+            if isinstance(node, ast.Call):
+                calls.append(node)
+            todo.extend(ast.iter_child_nodes(node))
+    for name in {call.func.id for call in calls if isinstance(call.func, ast.Name)} & set(own):
+        if isinstance(own[name], ast.FunctionDef):
+            calls.extend(_runs(own[name]))
+    return calls
 
+
+def _name(call):
+    return getattr(call.func, "attr", None) or getattr(call.func, "id", None)
+
+
+# Names that many things have: followed, they would lead from anywhere to anywhere.
+COMMON = {"close", "run", "sweep", "rename", "finish", "main", "step", "submit", "write", "delete", "commit", "start",
+          "_record", "_finalize"}
+
+
+def _overwriting_on_the_loop(sources):
+    """``(file, async function, what it calls)`` for each async function that comes, by names, to the overwriting of a
+    stored file without leaving the event loop. ``still_to_remove`` given to a rename or a move says that nothing is
+    removed there; and then the same function has to carry the removal out."""
+    functions = [(name, node, _runs(node)) for name, source in sources for node in ast.walk(ast.parse(source))
+                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    leads = {"overwrite", "secure_delete", "_destroy", "_destroy_blobs", "_remove_blobs"}
+    while True:
+        more = {node.name for _file, node, calls in functions
+                if isinstance(node, ast.FunctionDef) and node.name not in COMMON | leads
+                and any(_name(call) in leads for call in calls)}
+        if not more:
+            break
+        leads |= more
     found = []
-    for path in sorted(API.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        for function in (n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.AsyncFunctionDef)):
-            for call in calls_of(function):
-                name = call.func.attr
-                if name in ("delete_file", "delete_folder_tree", "_remove_blobs", "_destroy_blobs") or (
-                        name == "rename_file" and "replace_same_name" in [word.arg for word in call.keywords]):
-                    found.append((path.name, function.name, name))
-    assert found == []
+    for file, node, calls in functions:
+        if isinstance(node, ast.AsyncFunctionDef):
+            later = {id(call) for call in calls if "still_to_remove" in [word.arg for word in call.keywords]
+                     or "still_to_remove" in [getattr(arg, "id", None) for arg in call.args]}
+            found += [(file, node.name, _name(call)) for call in calls
+                      if _name(call) in leads and id(call) not in later]
+            if later and not {"_deleted_off_the_loop", "removal_of"} <= {_name(call) for call in calls}:
+                found.append((file, node.name, "still_to_remove, and nobody removes it"))
+    return found
+
+
+def test_no_route_of_the_event_loop_overwrites_a_file_there():
+    """Whichever way it comes to it: a deletion, a rename or a move onto the name of an expired file, or through a
+    function in between. Only the start does, before it answers anybody. Mutations: a rename or a move that does not
+    hand its list over; a list nobody carries out: caught."""
+    app = API.parent
+    found = _overwriting_on_the_loop((path.relative_to(app).as_posix(), path.read_text(encoding="utf-8"))
+                                     for path in sorted(app.rglob("*.py")))
+    assert found == [("api/api_server.py", "lifespan", "_add_name_uniqueness")]
+
+
+def test_a_method_that_takes_the_list_removes_nothing_itself():
+    """Each of its ways out: the rename of a sealed name has one of its own. Mutation: any of them removing: caught."""
+    tree = ast.parse((API.parent / "services" / "vault_service.py").read_text(encoding="utf-8"))
+    takes = {node.name: [_name(call) for call in _runs(node)] for node in ast.walk(tree)
+             if isinstance(node, ast.FunctionDef)
+             and "still_to_remove" in [arg.arg for arg in node.args.args + node.args.kwonlyargs]}
+    assert {name: calls.count("_remove_now_or_later") for name, calls in takes.items()} == {
+        "_remove_now_or_later": 0, "rename_file": 2, "move_file": 1}
+    assert not [name for name, calls in takes.items() if "_remove_blobs" in calls and name != "_remove_now_or_later"]
+
+
+@pytest.mark.parametrize("body", [
+    "service.rename_file(1)", "helper()", "def own():\n        helper()\n    own()",
+    "service.rename_file(1, still_to_remove=[])"])
+def test_that_look_finds_each_way_to_it(body):
+    source = ("class Service:\n    def rename_file(self, n):\n        self._remove_blobs([n])\n"
+              "def helper():\n    service.rename_file(1)\n"
+              f"async def route():\n    {body}\n")
+    assert {name for _file, name, _call in _overwriting_on_the_loop([("x.py", source)])} == {"route"}
+
+
+def test_that_look_lets_a_thread_do_it():
+    source = ("def helper():\n    service._remove_blobs([1])\n"
+              "async def route():\n    def own():\n        helper()\n    await run(own)\n    await run(helper)\n"
+              "    await run(lambda: helper())\n")
+    assert _overwriting_on_the_loop([("x.py", source)]) == []

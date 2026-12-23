@@ -6,20 +6,25 @@ deleted, but its row still holds its name (the unique index of a folder's names)
 and an upload that may not replace were told that the name is taken, by a file nobody can see. Each now deletes it as
 the sweep does, in its own transaction; one that has not expired stays in the way.
 """
+import asyncio
 import secrets
+import threading
 from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
 
+from _async_run import run_coroutine
 from test_a_hold_keeps_the_files_its_messages_point_at_pg import (  # noqa: F401
     _live, _Run, _store, _waits, server, world)
 from test_host_accounts import _person
 from test_rooms_core import _me, _own_vault
+from app.api import api_server as api
 from app.core import file_expiry
 from app.core import models as m
 from app.core.authorization import PermissionService
 from app.services import vault_service as vs
+from app.services.encrypted_file_storage import EncryptedFileStorage
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
@@ -87,6 +92,60 @@ def test_its_name_is_free_at_once_and_it_goes_as_the_sweep_takes_it(w, way):
         assert c.execute(text("SELECT count(*) FROM audit_logs WHERE action = 'file_expired' AND resource_id = :f"),
                          {"f": str(w.old)}).scalar() == 1
     assert not w.blob.exists()
+
+
+def _through_its_route(w, way, new):
+    """The request, on an event loop, while a second one goes on; returns how often that one had its turn while the
+    old file's bytes were overwritten, and the thread they were overwritten in."""
+    turns, seen = [0], {}
+
+    class Request:
+        headers = {"authorization": "Bearer none"}
+        client = None
+
+    def overwritten(_storage, path):
+        before, seen["thread"] = turns[0], threading.current_thread().name
+        threading.Event().wait(0.5)         # a large file
+        seen["turns"] = turns[0] - before
+        path.unlink()
+
+    async def both():
+        async def another():
+            while True:
+                turns[0] += 1
+                await asyncio.sleep(0.01)
+        other = asyncio.ensure_future(another())
+        try:
+            with w.factory() as db:
+                me = _me(db, w.otto)
+                if way == "a rename":
+                    route, body = api.rename_file, api.FileRename(new_name=NAME)
+                else:
+                    route, body = api.move_file_endpoint, api.ItemMoveCopy(dest_vault_id=w.mine)
+                while hasattr(route, "__wrapped__"):
+                    route = route.__wrapped__
+                passwords = {} if way == "a rename" else {"x_dest_vault_password": None, "x_file_password": None}
+                return await route(w.mine, new, body, Request(), current_user=me, db=db, x_vault_password=None,
+                                   **passwords)
+        finally:
+            other.cancel()
+    return seen, overwritten, both
+
+
+@pytest.mark.parametrize("way", ["a rename", "a move"])
+def test_everyone_is_answered_while_the_bytes_of_the_one_that_had_the_name_go(w, monkeypatch, way):
+    """A large one took ten seconds a gigabyte, on the loop. Mutation: the route not giving its list: the bytes go on
+    the loop, caught."""
+    new, _act = WAYS[way](w)
+    _due(w, -1)
+    seen, overwritten, both = _through_its_route(w, way, new)
+    monkeypatch.setattr(EncryptedFileStorage, "secure_delete", overwritten)
+    monkeypatch.setattr(api, "_bearer_credentials", lambda request: type("Bearer", (), {"credentials": "none"})())
+    run_coroutine(asyncio.wait_for(both(), 60))
+    assert seen["thread"].startswith("overwriting") and seen["turns"] > 10, seen
+    assert not w.blob.exists() and _live(w, w.old) == 0 and _live(w, new) == 1
+    notes = w.storage / ".removals"
+    assert not notes.exists() or not list(notes.iterdir()), "the note stays though its bytes are gone"
 
 
 @pytest.mark.parametrize("way", WAYS)

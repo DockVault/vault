@@ -26087,9 +26087,9 @@ def _off_the_loop(service) -> _VaultOffTheLoop:
 
 
 async def _deleted_off_the_loop(db, deletion):
-    """Carry out a deletion of VaultService (deletion_of_file, deletion_of_folder_tree): its rows here, a short
-    transaction for each file, and each file's bytes in the lane for overwriting (app/core/off_loop.py), one after
-    another; the note before them (app/core/removal_notes.py) in the pool, ahead of whoever is being overwritten.
+    """Carry out a deletion of VaultService (deletion_of_file, deletion_of_folder_tree, removal_of): its rows here, a
+    short transaction for each file, and each file's bytes in the lane for overwriting (app/core/off_loop.py), one
+    after another; the note before them (app/core/removal_notes.py) in the pool, ahead of whoever is being overwritten.
     Everyone else is answered meanwhile, also between files that have nothing to remove (a legal hold keeps them), and
     no database connection is held: the row is committed, so ending the transaction loses nothing. Returns what the
     deletion returns."""
@@ -32500,8 +32500,9 @@ async def rename_file(
         # that belongs to a DIFFERENT vault (cross-vault guard, files + folders), so the
         # password/access gate above actually covers the renamed object. For ZK vaults the
         # new name arrives encrypted (enc_name + name_bi) and the server stores it verbatim.
+        still_to_remove = []        # an expired file that had the name
         result = vault_service.rename_file(
-            file_id, rename_data.new_name, current_user, vault_id=vault_id,
+            file_id, rename_data.new_name, current_user, vault_id=vault_id, still_to_remove=still_to_remove,
             zk_enc_name=rename_data.enc_name,
             zk_name_bi=rename_data.name_bi,
             zk_name_bi_candidates=rename_data.name_bi_candidates,
@@ -32523,6 +32524,7 @@ async def rename_file(
             },
             ip_address=get_client_ip(request)
         )
+        await _deleted_off_the_loop(db, vault_service.removal_of(still_to_remove))
         
         return {
             'message': f'{result["file_type"].capitalize()} renamed successfully',
@@ -32825,13 +32827,13 @@ async def move_file_endpoint(
         account = current_user.id
         client_ip = get_client_ip(request)
 
-        def _move_and_record(waited):
+        def _move_and_record(waited, still_to_remove=None):
             # A move that waited for its slot asks again, here in the thread it runs in: the session, the scope,
             # either vault's access or password, or the file itself may have changed while it waited.
             user, replace = _admitted(current_user, again=True) if waited else at_the_door
             new_id = str(vault_service.move_file(
                 file_id, user, body.dest_vault_id, body.dest_folder_id,
-                source_file_password=x_file_password, replace_same_name=replace).id)
+                source_file_password=x_file_password, replace_same_name=replace, still_to_remove=still_to_remove).id)
             audit_logger.log_action(
                 action='file_move', status='success', user=user, resource_type='file',
                 resource_id=str(file_id),
@@ -32845,8 +32847,12 @@ async def move_file_endpoint(
             # Within one vault a move is a reparent (VaultService.move_file): one row changes and no bytes are
             # copied. It takes no transfer slot, as a folder move takes none, so a full ceiling never refuses
             # it; and it runs here, as a folder move and a rename do (work on the request's session runs off
-            # the event loop only under a slot: app/core/off_loop.py).
-            return {'message': 'File moved', 'id': _move_and_record(False)}
+            # the event loop only under a slot: app/core/off_loop.py). The bytes of an expired file that had the
+            # name there go in the lane for them.
+            still_to_remove = []
+            new_id = _move_and_record(False, still_to_remove)
+            await _deleted_off_the_loop(db, vault_service.removal_of(still_to_remove))
+            return {'message': 'File moved', 'id': new_id}
         transfer_slot = await _admitted_holding_no_connection(db, account, copies=True)
         # Off the event loop, to its end: a move to another vault reads, re-encrypts and syncs the whole
         # file, then removes the source; its audit row commits there too.
