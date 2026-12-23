@@ -433,6 +433,24 @@ def test_on_a_low_window_the_text_and_show_me_are_in_sight(page: Page, an_admini
         expect(page.locator(WINDOW)).to_have_count(0)
 
 
+@BOTH_SKINS
+def test_what_a_drawing_says_ends_inside_it(page: Page, an_administrator, skin, theme):  # noqa: F811
+    """On a phone too: what has no room ends in dots, and is not cut off in the middle of a letter."""
+    told = _ready(page, an_administrator, skin, theme, PHONE, administrators=True)
+    for size in (PHONE, {"width": 320, "height": 800}):
+        page.set_viewport_size(size)
+        for h in told:
+            _open(page, h["id"])
+            expect(page.locator(f"{WINDOW} .wt-stage")).to_be_visible()
+            cut = page.evaluate("""() => Array.from(document.querySelectorAll('#whats-new-window .wt-stage *'))
+                .filter((n) => n.clientWidth && n.scrollWidth > n.clientWidth && n.textContent
+                    && getComputedStyle(n).textOverflow !== 'ellipsis')
+                .map((n) => [n.className, n.textContent, n.scrollWidth - n.clientWidth])""")
+            assert cut == [], (size, h["id"], cut)
+            page.keyboard.press("Escape")
+            expect(page.locator(WINDOW)).to_have_count(0)
+
+
 # --------------------------------------------------------------------------- the dot
 
 def test_a_tab_the_person_comes_back_to_drops_the_dot_seen_elsewhere(page: Page, person):  # noqa: F811

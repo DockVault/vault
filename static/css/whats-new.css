@@ -200,6 +200,7 @@
     border-radius: var(--radius-md); background: #10151d; color: #d5dce6;
     font-family: var(--font-mono); font-size: 11.5px; white-space: nowrap;
 }
+.wn-p-code span { overflow: hidden; text-overflow: ellipsis; }
 .wn-p-code .is-done { color: #6ee7b7; }
 
 /* ---- the page: all versions ------------------------------------------------------------------------------ */
