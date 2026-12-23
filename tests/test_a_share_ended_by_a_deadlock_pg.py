@@ -136,7 +136,7 @@ def test_a_share_ended_by_a_deadlock_is_answered_busy_and_writes_nothing(scene):
         other.close()
     status, headers, body = got["answer"]
     assert status == 503, (status, body)
-    assert body == {"detail": S.BUSY_TRY_AGAIN}
+    assert body == {"detail": S.BUSY_TRY_AGAIN, "reason": "busy"}
     assert headers["retry-after"] == "5"
     with engine.connect() as c:
         rows = c.execute(text("SELECT count(*) FROM vault_member_keys WHERE vault_id = :v AND user_id = :p"),
