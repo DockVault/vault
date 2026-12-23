@@ -115,6 +115,15 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             stop();
         }
     };
+    // A person takes a moment, in which what was asked beside the question is answered, on a busy computer too. An
+    // answer that never comes is not waited for.
+    let open = 0;
+    const person = async () => {
+        for (let waited = 0, quiet = 0; quiet < 2 && waited < 200; waited += 1) {
+            await new Promise((resolve) => { setTimeout(resolve, 5); });
+            quiet = open ? 0 : quiet + 1;
+        }
+    };
     const dialog = (kind, message, title) => {
         shown.push([kind, title, message]);
         event(`${kind}: ${title}`);
@@ -123,9 +132,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         if (given === undefined) return Promise.reject(new Error(`nobody answers: ${title}`));
         left[title] = left[title] || (Array.isArray(given) ? given.slice() : null);
         const one = left[title] ? left[title].shift() : given;
-        // A person takes a moment, in which what was asked beside the question is answered.
-        return new Promise((resolve) => { setTimeout(resolve, 5); }).then(
-            () => (typeof one === 'function' ? one(p, server) : one));
+        return person().then(() => (typeof one === 'function' ? one(p, server) : one));
     };
     const env = {
         ECCCryptoLibrary: function none() {}, ZkHybridKeys: lacks === 'keys' ? undefined : ZkHybridKeys,
@@ -138,6 +145,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             let status = 200;
             let body;
             let wait = null;
+            open += 1;
             try {
                 body = await server.request(url, options);
             } catch (e) {
@@ -145,6 +153,8 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
                 status = e.status;
                 body = { detail: e.detail || e.message, reason: e.reason, envelope_sha256: e.envelopeSha256 };
                 wait = e.retryAfterMs ? String(e.retryAfterMs / 1000) : null;
+            } finally {
+                open -= 1;
             }
             return { ok: status < 400, status, text: async () => JSON.stringify(body), headers: {
                 get: name => ({ 'content-type': 'application/json', 'Retry-After': wait }[name] || null) } };
