@@ -6,7 +6,9 @@ auditor and its approver, the auditor's note to the owner, its dates, and for ea
 what it covers, whether a hold stands and how many files the hold kept; the exports of the case; and the files
 opened in the owner's vaults under it, as they happen; and the names an auditor revealed outside a case from the
 activity log's events on the owner's vaults (when, by whom, the reason's category; never the reason's text or the
-names). Never the justification, the people named, or anything of another owner's vaults. File names are read when the page is shown, and only where the owner could read them in
+names). An admin of a secure room who came to run it after the case's last notice sees the same but for its number
+(hold_refusals.told_of). Never the justification, the people named, or anything of another owner's vaults. File
+names are read when the page is shown, and only where the owner could read them in
 the vault itself: a Standard vault's at once, a password-protected vault's once its password is given on the page
 (a receipt good for 15 minutes, app/core/vault_unlock_receipts.py, on the vault-password throttle every check of
 that vault's password by the owner counts in), a zero-knowledge vault's never (the server does not have them).
@@ -161,8 +163,9 @@ def _exports(db, case) -> int:
 
 def case_for_owner(db, case, rows, *, unlocked: set, now: datetime, owner_id) -> dict:
     from app.core import cases as case_steps
-    from app.core import case_chats, compliance_retention
+    from app.core import case_chats, compliance_retention, hold_refusals
     from app.core import legal_holds
+    from app.core.models import User
     from app.core.security import is_case_sealed, open_case_field
     standing = {h.vault_id for h in legal_holds.standing(db, case.id)}
     note = None
@@ -182,7 +185,8 @@ def case_for_owner(db, case, rows, *, unlocked: set, now: datetime, owner_id) ->
                        "exists": facts is not None, "told_at": _iso(row.notice_written_at),
                        "hold": row.vault_id in standing, "kept_files": _kept(db, case.id, row.vault_id)})
     return {
-        "id": str(case.id), "number": case.number,
+        "id": str(case.id),
+        "number": case.number if hold_refusals.told_of(db, db.get(User, owner_id), [case.id]) else None,
         "status": case_steps.effective_status(db, case, now), "purpose": case.purpose,
         "legal_basis": case.legal_basis, "hold_only": (case.access_days or 0) == 0,
         "auditor": case.auditor_username if (case.access_days or 0) > 0 else None,

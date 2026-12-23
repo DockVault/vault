@@ -50,6 +50,11 @@ def test_the_app_opens_the_section_through_init_compliance():
     assert "window.initCompliance = initCompliance;" in _read("js", "compliance.js")
 
 
+def test_a_case_without_its_number_has_a_heading_that_says_why():
+    card = _read("js", "compliance.js").split("function caseCard(c) {")[1].split("card.appendChild(head)")[0]
+    assert "c.number ? 'Case ' + c.number : 'A case from before you ran the room'" in card
+
+
 def test_the_activity_page_leaves_the_administrators_reads_to_administrators():
     activity = _read("js", "activity.js")
     now = activity[activity.index("async function loadNow() {"):]

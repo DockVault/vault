@@ -242,7 +242,8 @@
         card.style.padding = '12px';
         card.style.margin = '12px 0';
         const head = el('div', 'my-access-head');
-        head.appendChild(el('strong', null, 'Case ' + (c.number || '')));
+        // No number for an admin of a secure room whom no notice of the case reached.
+        head.appendChild(el('strong', null, c.number ? 'Case ' + c.number : 'A case from before you ran the room'));
         head.appendChild(el('span', 'badge my-access-status', STATUSES[c.status] || c.status));
         card.appendChild(head);
         card.appendChild(row('Purpose', PURPOSES[c.purpose] || c.purpose || ''));

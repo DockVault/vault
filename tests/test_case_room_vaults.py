@@ -109,6 +109,31 @@ def test_a_rooms_admins_are_told_of_each_step_and_see_the_case(db, people, room,
     assert oa.page(db, people.olga)["cases"] == []
 
 
+def test_who_came_to_run_the_room_later_sees_the_case_without_its_number(db, people, room):  # noqa: F811
+    case = _approve(db, _ask(db, people.uma, _vaults(room.vault), hold=True, can_export=False), people.carl)
+    db.query(m.RoomMember).filter_by(room_id=room.id, user_id=people.otto.id).update({"room_role": "admin"})
+    db.commit()
+    (told,), (later,) = oa.page(db, people.olga)["cases"], oa.page(db, people.otto)["cases"]
+    assert case.number and told["number"] == case.number
+    assert later["number"] is None and case.number not in repr(oa.page(db, people.otto))
+    assert {k: v for k, v in later.items() if k != "number"} == {k: v for k, v in told.items() if k != "number"}
+    assert later["approved_by"] == "carl" and later["approved_at"], "that it was opened, when and by whom"
+    # A step taken while they run the room is told to them, with the number.
+    cases.close(db, case, by=people.carl, reason="Done")
+    db.commit()
+    assert oa.page(db, people.otto)["cases"][0]["number"] == case.number
+
+
+def test_who_was_told_of_a_case_through_a_vault_of_their_own_reads_its_number_in_the_room_too(db, people, room):  # noqa: F811
+    case = _approve(db, _ask(db, people.uma, _vaults(room.vault, people.v3)), people.carl)
+    # otto was told of the vault of his own in it: he knows the case, also once he runs the room.
+    db.query(m.RoomMember).filter_by(room_id=room.id, user_id=people.otto.id).update({"room_role": "admin"})
+    db.commit()
+    (seen,) = oa.page(db, people.otto)["cases"]
+    assert seen["number"] == case.number
+    assert {v["vault_id"] for v in seen["vaults"]} == {str(room.vault.id), str(people.v3.id)}
+
+
 def test_the_names_of_a_rooms_files_are_shown_to_the_admin_who_could_read_them(db, people, room, monkeypatch):  # noqa: F811
     import uuid
     from app.core import rooms

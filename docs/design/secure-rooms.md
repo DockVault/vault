@@ -323,9 +323,9 @@ requirement is about the vaults a person makes.
 - **Compliance cases**: a case or a hold over one of the room's vaults goes through the same recorded steps as for any
   vault: an auditor asks, an independent administrator approves, every file opened is recorded. The vault has no owner,
   so the room's admins stand where one does: none of them investigates, approves, places or confirms, each is told of
-  every step, and they see it on "Access to my vaults" and may object. The room's own rules do not limit what an
-  approved case reads. A case can name a room as a whole, for its vaults, its channels or both
-  (`chat-holds-and-export.md`).
+  every step, and they see it on "Access to my vaults" and may object. Who came to run the room after the last step
+  sees it there without the case's number. The room's own rules do not limit what an approved case reads. A case can
+  name a room as a whole, for its vaults, its channels or both (`chat-holds-and-export.md`).
 
 ## 8. People from outside, outside rooms
 
