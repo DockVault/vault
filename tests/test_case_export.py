@@ -51,15 +51,28 @@ from app.core import case_access as ca  # noqa: E402
 from app.core import case_export as ce  # noqa: E402
 from app.core import case_rules as rules  # noqa: E402
 from app.core import compliance_settings as cs  # noqa: E402
+from app.core import live_session  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core import owner_access  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
 
+class _Session:
+    """The session an export is asked in (live_session.DownloadSession), as long as it stands."""
+    over = False
+
+    def __init__(self, token="the auditor's"):
+        self.token = token
+
+    def ended(self):
+        return self.over
+
+
 @pytest.fixture(autouse=True)
 def session(monkeypatch):
     monkeypatch.setattr(api, "_current_session_hash", lambda request: SESSION)
+    monkeypatch.setattr(live_session, "DownloadSession", _Session)
 
 
 @pytest.fixture
@@ -71,7 +84,8 @@ def codes(monkeypatch):
 
 
 def _request(**headers):
-    return SimpleNamespace(headers={k.lower().replace("_", "-"): v for k, v in headers.items()})
+    return SimpleNamespace(headers={"authorization": "Bearer a-token",
+                                    **{k.lower().replace("_", "-"): v for k, v in headers.items()}})
 
 
 def _call(fn, *args, **kwargs):
@@ -428,6 +442,36 @@ def test_an_export_stops_when_the_cases_access_ends(db, people, storage, codes):
     (row,) = _rows(db, "case_export_aborted", "failure")
     assert row.details["reason"] == rules.ACCESS_ENDED and row.details["file_count"] == 1
     assert b"second" not in got
+
+
+def test_an_export_ends_with_the_session_it_was_asked_in(db, people, storage, codes, monkeypatch):
+    """It asked for the auditor's account and the case, never for the session: somebody who had signed out went on
+    receiving the archive. Mutations: the session not given to the stream; not asked by it: caught."""
+    asked_in = []
+
+    class Watched(_Session):
+        def __init__(self, token):
+            super().__init__(token)
+            asked_in.append(self)
+    monkeypatch.setattr(live_session, "DownloadSession", Watched)
+    a = _file(db, storage, people.v1, name="a.txt", content=b"first")
+    b = _file(db, storage, people.v1, name="b.txt", content=b"second")
+    case = _case(db, people, _vaults(people.v1), can_export=True)
+    prepared = _prepare(db, people, case, [a, b])
+    response = _fetch(db, people, case, prepared["export_id"])
+    (session_,) = asked_in
+    assert session_.token == "a-token"
+    got = []
+
+    async def read():
+        async for piece in response.body_iterator:
+            got.append(piece)
+            session_.over = b"first" in b"".join(got)
+    with pytest.raises(ce.Stopped):
+        run_coroutine(read())
+    assert b"second" not in b"".join(got)
+    (row,) = _rows(db, "case_export_aborted", "failure")
+    assert row.details["reason"] == "session_ended" and row.user_id == people.uma.id
 
 
 def test_an_export_stops_halfway_through_a_long_file_when_the_cases_access_ends(db, people, storage, codes,

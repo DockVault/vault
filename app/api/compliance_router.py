@@ -1677,11 +1677,12 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
                       current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The export's archive, streamed as it is built (ZIP64): once, by the auditor who prepared it, with their own
     session (no link to leak). Each owner is told before the first byte; the end, or a stop before it, is
-    recorded."""
+    recorded. It stops, as any download does, when the session it was asked in ends."""
     from starlette.concurrency import iterate_in_threadpool
-    from app.api.api_server import _current_session_hash
+    from app.api.api_server import _bearer_credentials, _current_session_hash
     from app.core import case_access
     from app.core import case_export
+    from app.core import live_session
     limit_statements(db)
     try:
         case, export, entries, chats = case_export.claim(db, case_id, export_id, current_user,
@@ -1690,8 +1691,9 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="case", resource_id=case_id)
     name = f"case-{case.number or 'export'}-{str(export.id)[:8]}.zip"
+    asked_in = live_session.DownloadSession(_bearer_credentials(request).credentials)
     parts = case_export.ExportStream(_stream_sessions(db), case.id, export.id, current_user.id, entries,
-                                     chats=chats)
+                                     chats=chats, session=asked_in)
 
     async def body():
         try:

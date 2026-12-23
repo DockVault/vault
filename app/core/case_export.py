@@ -37,8 +37,8 @@ included), is left out and listed as having left the case, by its id and status 
 piece and written straight into the archive, so memory stays bounded whatever their size. The stored checksum is
 used only to compare and is never written out. When the stream ends, ``case_export_completed`` records the
 manifest's SHA-256, the number of files and conversations and the bytes; a stream that stops early (the client went
-away, the case's access ended, a file could not be read to its end) records ``case_export_aborted``, once, whether
-or not a byte was sent: a new export is then needed, and is recorded too.
+away, the case's access ended, the auditor signed out, a file could not be read to its end) records
+``case_export_aborted``, once, whether or not a byte was sent: a new export is then needed, and is recorded too.
 """
 from __future__ import annotations
 
@@ -623,8 +623,12 @@ def _opened_as_fetched(entry: Entry, vault) -> bool:
                 and hmac.compare_digest(entry.credential, now_digest))
 
 
+SESSION_ENDED = "session_ended"
+
+
 class Stopped(Exception):
-    """The export stopped before its end (the case's access ended); its reason is recorded."""
+    """The export stopped before its end (the case's access ended, or the session it was asked in); its reason is
+    recorded."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -634,11 +638,15 @@ class Stopped(Exception):
 class ExportStream:
     """The archive, piece by piece, as an iterator the response reads (each step may run on another thread; every
     step uses a session of its own from ``db_factory``). ``close()`` ends it: when the archive did not reach its
-    end (the client went away, a step failed, it never started), ``case_export_aborted`` is recorded, once."""
+    end (the client went away, a step failed, it never started), ``case_export_aborted`` is recorded, once.
+
+    ``session`` (live_session.DownloadSession) is the one the export was asked in, asked before each piece whether it
+    has ended, as every download asks: the export stops there (Stopped)."""
 
     def __init__(self, db_factory: Callable, case_id, export_id, user_id, entries: List[Entry], *,
-                 chats: Iterable[Chat] = (), now: Optional[datetime] = None):
+                 chats: Iterable[Chat] = (), now: Optional[datetime] = None, session=None):
         self._db_factory = db_factory
+        self._session = session
         self.case_id, self.export_id, self.user_id = case_id, export_id, user_id
         self.entries = entries
         self.chats = list(chats)
@@ -662,6 +670,8 @@ class ExportStream:
                 raise StopIteration
             self._gen = self._pieces()
         try:
+            if self._session is not None and self._session.ended():
+                raise Stopped(SESSION_ENDED)
             return next(self._gen)
         except StopIteration:
             raise
