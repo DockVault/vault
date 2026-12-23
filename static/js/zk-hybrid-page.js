@@ -171,11 +171,11 @@ function zkHybridFilesWithTheKey({ madeAt }) {
         : 'Any recovery key file saved after that key was made holds it.';
 }
 
-// true: they no longer have the newer file.
 // Said with every giving up: it is no help against somebody who has taken the key.
 const ZK_GIVING_UP = 'Giving it up does not shut out somebody who has a copy of it: they can still open what it '
     + 'opens now.';
 
+// true: they no longer have the newer file.
 function zkHybridAskNewerKit({ kitSavedAt }) {
     return showConfirm(`You saved a newer recovery key on ${zkHybridDay(kitSavedAt)}. It holds your post-quantum key, `
         + 'and this file does not. Cancel, and restore from the newer file if you still have it.',
