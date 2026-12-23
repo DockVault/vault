@@ -49,7 +49,8 @@ def _function(source, name):
 def test_the_list_of_every_room_hands_a_room_over_to_a_person_found_on_the_server():
     src = _read("static", "js", "rooms.js")
     assert "take-over" not in src and "takeOver" not in src
-    listing = _function(src, "showAdministration")
+    assert "everyTable(rooms)" in _function(src, "showAdministration")
+    listing = _function(src, "everyTable")
     assert "handOver(room)" in listing and "'Take over'" not in listing
     # Offered for an open room only: a closed one is read through a compliance case.
     assert "if (room.state === 'active') {" in listing

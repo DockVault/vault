@@ -496,7 +496,9 @@
         R.missed = false;
         R.changed = new Set();
         if (R.room) return all || changed.has(String(R.room.id)) ? followRoom() : undefined;
-        return page() && page().querySelector('.rooms-list') ? followList() : undefined;
+        if (!page()) return undefined;
+        if (page().querySelector('.rooms-table')) return followEvery();
+        return page().querySelector('.rooms-list') ? followList() : undefined;
     }
 
     function dialogOpen() { return !!(window.Dialogs && window.Dialogs.top()); }
@@ -2387,7 +2389,6 @@
         arrived();
         unsay();
         if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
-        R.from = null;
         R.room = null;
         const head = el('div', 'rooms-head');
         head.append(btn('btn btn-ghost btn-sm', '← Rooms', () => showList(), 'Back to the rooms'),
@@ -2395,6 +2396,12 @@
         const note = el('p', 'text-secondary text-sm', 'What each room holds is its members\' alone. Handing a room over '
             + 'makes one of this vault\'s people its admin; you do not join it. It is recorded, and said in the room. '
             + 'Reading a room needs a compliance case that names it.');
+        R.from = JSON.stringify(rooms);
+        page().replaceChildren(head, note, everyTable(rooms));
+        land(from);
+    }
+
+    function everyTable(rooms) {
         const table = el('table', 'table rooms-table');
         const headRow = el('tr');
         ['Room', 'State', 'Admins', 'People', 'From outside', ''].forEach((t) => headRow.appendChild(el('th', null, t)));
@@ -2402,7 +2409,6 @@
         thead.appendChild(headRow);
         const tbody = el('tbody');
         table.append(thead, tbody);
-        page().replaceChildren(head, note, table);
         if (!rooms.length) tbody.appendChild(el('tr')).appendChild(el('td', 'text-secondary', 'No rooms yet.'));
         rooms.forEach((room) => {
             const tr = el('tr');
@@ -2414,19 +2420,56 @@
                 el('td', null, String(room.members)), el('td', null, String(room.guests)));
             const cell = el('td');
             if (room.state === 'active') {          // a closed room is read through a compliance case
-                cell.appendChild(btn('btn btn-secondary btn-sm', 'Hand over', () => handOver(room),
-                    `Hand ${room.name} over to someone`));
+                const hand = btn('btn btn-secondary btn-sm', 'Hand over', () => handOver(room),
+                    `Hand ${room.name} over to someone`);
+                hand.dataset.key = 'hand-over';
+                cell.appendChild(hand);
             }
             tr.appendChild(cell);
             tbody.appendChild(tr);
         });
-        land(from);
+        return table;
     }
+
+    // The table read again where it stands. No notice of a room comes to an administrator who is not in it, so it is
+    // read when they come back to the page, after a live connection that was gone, and at a press in it. Returns the
+    // rooms; null where they could not be read. Who is no longer an administrator is taken to their own rooms.
+    async function followEvery() {
+        const { turn } = R;
+        const asked = ++R.follows;
+        let rooms;
+        try { rooms = (await api('/admin/rooms')).rooms || []; } catch (e) {
+            if (turn === R.turn && notTheirs(e)) {
+                R.config.administers = false;
+                await showList({ note: 'Only administrators see every room.' });
+            }
+            return null;
+        }
+        if (turn !== R.turn || asked < R.followed || dialogOpen()) return rooms;
+        await releasedPage();
+        if (turn !== R.turn || asked < R.followed) return rooms;
+        R.followed = asked;
+        const from = JSON.stringify(rooms);
+        if (from !== R.from) swap(page().querySelector('.rooms-table'), everyTable(rooms));
+        R.from = from;
+        return rooms;
+    }
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && !R.asked && sectionOpen()
+            && page() && page().querySelector('.rooms-table')) followEvery();
+    });
 
     // Handing a room over: one of the vault's own people becomes its admin. The administrator does not join it:
     // reading what a room holds is a compliance case that names the room.
-    async function handOver(room) {
+    async function handOver(row) {
         const { turn } = R;
+        const rooms = await followEvery();
+        if (tooLate(turn)) return;
+        const room = rooms ? rooms.find((r) => r.id === row.id) : row;
+        if (!room || room.state !== 'active') {
+            fail(null, `"${row.name}" is no longer open, so it cannot be handed over.`);
+            return;
+        }
         const person = await pickHandOver(room);
         if (!person) return;
         const ok = await showConfirm(`Hand "${room.name}" over to ${person.username}? They become one of its admins and `

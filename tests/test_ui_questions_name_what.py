@@ -290,6 +290,122 @@ def test_the_warning_about_an_overseer_goes_by_whom_the_room_lets_in_now(page: P
 
 # --------------------------------------------------------------------------- every room, for an administrator
 
+def _every_room(page, people):
+    """An administrator on the table of every room, in which Ada's is; they are not in it."""
+    ada, _ada_u = people("ada")
+    room = _ok(ada.post("/rooms", json={"name": "Yarrow deal"}))
+    boss, boss_u = people("boss", role="admin")
+    _signed_in_and_listening(page, boss_u)
+    page.click("#nav-rooms")
+    page.get_by_role("button", name="Every room").click()
+    row = page.locator(f'.rooms-table tr[data-room="{room["id"]}"]')
+    expect(row).to_be_visible(timeout=8000)
+    return ada, room, boss_u, row
+
+
+def _come_back(page):
+    page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+
+
+def test_a_room_handed_over_has_the_name_it_has_now(page: Page, people, errors):  # noqa: F811
+    """Renamed since the table was drawn: the picker and the question name it as it is, and the table follows, the
+    keyboard on the same button. Mutations: the row as it was drawn (handOver), and the question without the room's
+    name: each caught."""
+    ada, room, _boss_u, row = _every_room(page, people)
+    someone = {"id": "someone", "username": "maximiliane", "email": "maximiliane@example.com"}
+    posted = []
+
+    def answer(route):
+        if route.request.method == "GET":
+            return route.fulfill(json={"people": [someone], "who": "", "missing": []})
+        posted.append(route.request.post_data_json)
+        return route.fulfill(json={})
+    _answers(page, rf"/admin/rooms/{room['id']}/hand-over", answer)
+    _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Merger two"}))
+    row.get_by_role("button", name="Hand Yarrow deal over").press("Enter")
+    dialog = page.locator(".rooms-modal")
+    expect(dialog).to_contain_text('Hand "Merger two" over', timeout=8000)
+    expect(row).to_contain_text("Merger two")
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    expect(row.get_by_role("button", name="Hand Merger two over")).to_be_focused()
+    row.get_by_role("button", name="Hand Merger two over").click()
+    page.locator(".rooms-pick-row", has_text="maximiliane").locator("input").check()
+    dialog.get_by_role("button", name="Hand over", exact=True).click()
+    expect(page.locator(ASKED)).to_contain_text('Hand "Merger two" over to maximiliane?')
+    page.click(YES)
+    _wait_for(page, lambda: posted == [{"user_id": "someone"}])
+    assert _ours(errors) == []
+
+
+def test_a_room_closed_since_is_not_handed_over(page: Page, people, errors):  # noqa: F811
+    """Mutation: the dialog opened all the same (handOver): caught."""
+    ada, room, _boss_u, row = _every_room(page, people)
+    _ok(ada.post(f"/rooms/{room['id']}/close", json={}))
+    row.get_by_role("button", name="Hand Yarrow deal over").click()
+    expect(page.locator(TOAST)).to_contain_text('"Yarrow deal" is no longer open, so it cannot be handed over.')
+    expect(row).to_contain_text("Closed")
+    expect(row.get_by_role("button")).to_have_count(0)
+    assert page.locator(".rooms-modal").count() == 0
+
+
+@pytest.mark.parametrize("at", ["coming back", "a press"])
+def test_the_table_of_every_room_follows_and_goes_with_the_right(page: Page, people, admin, errors, at):  # noqa: F811
+    """Mutations: not read as its reader comes back (visibilitychange), and left standing once the server refuses it
+    (followEvery): each caught."""
+    ada, room, boss_u, row = _every_room(page, people)
+    if at == "coming back":
+        _ok(ada.patch(f"/rooms/{room['id']}", json={"name": "Merger two"}))
+        _come_back(page)
+        expect(row).to_contain_text("Merger two", timeout=8000)
+    _ok(admin.patch(f"/users/{boss_u['id']}", json={"role": "user"}))
+    if at == "coming back":
+        _come_back(page)
+    else:
+        row.get_by_role("button", name="Hand Yarrow deal over").click()
+    expect(page.locator("#rooms-status")).to_contain_text("Only administrators see every room.", timeout=8000)
+    expect(page.locator(".rooms-table")).to_have_count(0)
+    expect(page.locator(".rooms-list")).to_have_count(1)
+    expect(page.get_by_role("button", name="Every room")).to_have_count(0)
+
+
+def test_an_older_search_does_not_answer_the_newer_one(page: Page, people, errors):  # noqa: F811
+    """Mutation: whichever answer comes last is shown (pickHandOver): caught."""
+    _ada, room, _boss_u, row = _every_room(page, people)
+    asked = {}
+
+    def answer(route):
+        q = re.search(r"q=([a-z]*)", route.request.url)[1]
+        if not q:
+            return route.fulfill(json={"people": [], "who": "", "missing": []})
+        asked[q] = route
+        return None
+    _answers(page, rf"/admin/rooms/{room['id']}/hand-over", answer)
+    row.get_by_role("button", name="Hand Yarrow deal over").click()
+    search = page.locator(".rooms-modal input[type=search]")
+    for q in ("ann", "bert"):
+        search.fill(q)
+        _wait_for(page, lambda: q in asked)
+    for q in ("bert", "ann"):
+        asked[q].fulfill(json={"people": [{"id": q, "username": q}], "who": "", "missing": []})
+        page.wait_for_timeout(400)
+    expect(page.locator(".rooms-pick-row")).to_have_count(1)
+    expect(page.locator(".rooms-pick-row")).to_contain_text("bert")
+
+
+# --------------------------------------------------------------------------- on a phone
+
+# What of the open question's text stands to the right of its box.
+OUT = """() => { const box = document.querySelector('#confirm-modal .modal-content').getBoundingClientRect();
+  const walk = document.createTreeWalker(document.querySelector('#confirm-modal'), NodeFilter.SHOW_TEXT);
+  const out = [];
+  while (walk.nextNode()) { const r = document.createRange(); r.selectNodeContents(walk.currentNode);
+    if ([...r.getClientRects()].some((q) => q.right > box.right - 8)) out.push(walk.currentNode.textContent); }
+  const x = document.getElementById('confirm-modal-close-btn').getBoundingClientRect();
+  if (x.right > box.right - 4) out.push('the cross');
+  return out; }"""
+
+
 def test_a_long_name_of_one_word_stays_inside_its_question(page: Page, people, errors):  # noqa: F811
     """In its text and in its title, at 360 pixels. Mutation: the words not broken (components.css): caught."""
     page.set_viewport_size({"width": 360, "height": 780})
