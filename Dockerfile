@@ -67,7 +67,9 @@ ENV PYTHONDONTWRITEBYTECODE=1
 # default) for anyone who launches the app with the uvicorn command line instead, which would otherwise
 # believe X-Forwarded-For from a loopback peer.
 ENV FORWARDED_ALLOW_IPS=""
-RUN adduser -D -u 10001 appuser && chown -R appuser:appuser /app
+# The page's scripts, styles and pages are compressed here, once, and never while a request waits
+# (app/core/page_files.py). In this step, so that the copies are in the image once.
+RUN adduser -D -u 10001 appuser && python -B -m app.core.page_files && chown -R appuser:appuser /app
 
 # NOTE: we deliberately do NOT `USER appuser`. The container starts as root so the entrypoint
 # (docker-entrypoint.py) can chown persistent volumes that an OLDER, root-era image may have

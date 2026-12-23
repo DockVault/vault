@@ -872,8 +872,8 @@ def test_a_socket_fault_is_alerted_while_the_socket_stays_open(state):
 # --------------------------------------------------------------------------- where compression sits
 
 def test_nothing_inside_the_filter_compresses_and_the_vault_sets_no_content_encoding():
-    """A compressed body hides a value: the vault compresses nothing itself, the only layer inside the filter is the
-    body limit, and the WebSocket server's per-message compression is off (and would work below the filter)."""
+    """A compressed body hides a value: the vault compresses no answer (the page's own files are sent from copies made
+    with the image: tests/test_page_files.py), the only layer inside the filter is the body limit, and the WebSocket server's per-message compression is off (and would work below the filter)."""
     from app.api import api_server
     from app.core import websocket_guard
     from app.core.body_limit import BodyLimitMiddleware
@@ -884,7 +884,7 @@ def test_nothing_inside_the_filter_compresses_and_the_vault_sets_no_content_enco
     setting = re.compile(r"content[-_]encoding", re.I)
     sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / "app").rglob("*.py")
                if setting.search(p.read_text(encoding="utf-8"))}
-    assert sources == {"app/core/response_tripwire.py", "app/core/web_push.py"}
+    assert sources == {"app/core/response_tripwire.py", "app/core/web_push.py", "app/core/page_files.py"}
     # The notices to a browser's push service: a request the vault sends (encrypted, RFC 8291), never an answer.
     push = [line.strip() for line in (ROOT / "app" / "core" / "web_push.py").read_text(encoding="utf-8").splitlines()
             if setting.search(line)]

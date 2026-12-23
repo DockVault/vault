@@ -20,13 +20,13 @@ from __future__ import annotations
 import os
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.api.user_management_api import get_current_user
 from app.core import audit_privacy as ap
+from app.core import page_files
 from app.core import recording_notice as rn
 from app.core.database import get_db
 from app.core.models import AuditPrivacyPolicy, User
@@ -51,7 +51,7 @@ def recording_page():
     content security policy with nothing inline."""
     if not os.path.exists(PAGE):
         raise HTTPException(status_code=404, detail="Not found")
-    resp = FileResponse(PAGE)
+    resp = page_files.Page(PAGE)
     resp.headers["Cache-Control"] = "no-cache"
     return resp
 

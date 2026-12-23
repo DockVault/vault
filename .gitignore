@@ -59,6 +59,7 @@ keys/
 
 # Storage & Uploads
 storage/
+static-gzip/
 uploads/
 temp/
 tmp/

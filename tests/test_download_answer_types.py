@@ -508,7 +508,9 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
     of plain text to a terminal), and the reading of a form a terminal sent.
     A fourth names it on a request the vault sends, not on an answer it gives: the form the single sign-on client
     posts to an identity provider's token endpoint; and a fifth, the encrypted notice the vault posts to a
-    browser's push service. The photo's route reads it on the request, to take a PNG only."""
+    browser's push service. The photo's route reads it on the request, to take a PNG only.
+    The web app's own files (core/page_files.py) pass on the type the route gave, which the API's list holds, or
+    the one that goes with the file's name: they are the release's, never a file anybody uploaded."""
     typed, named = {}, {}
     for path in sorted((ROOT / "app").rglob("*.py")):
         where = path.relative_to(ROOT / "app").as_posix()
@@ -518,6 +520,7 @@ def test_no_answer_is_typed_outside_that_list_or_through_a_header_of_its_own():
         if found:
             named[where] = found
     assert typed == {"core/link_terminal.py": ["'text/plain; charset=utf-8'"],
+                     "core/page_files.py": ["media_type", "media_type", "plain.media_type", "self.media_type"],
                      "core/response_hash_utils.py": ["'application/json'"],
                      "routers/info.py": ["'application/manifest+json'"]}
     assert named == {

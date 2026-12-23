@@ -11,6 +11,8 @@ tls/
 backups/
 keys/
 storage/
+# Made afresh in the image from static/ (app/core/page_files.py)
+static-gzip/
 logs/
 uploads/
 temp/

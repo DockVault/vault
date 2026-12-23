@@ -70,12 +70,16 @@ RESPONSE_TRIPWIRE=off in .env turns the filter off whatever the modes say: it re
 read from the deployment's settings, not from the database, so it works when the settings table cannot be read.
 
 Where compression sits. A compressed body hides a value, so where compression happens decides what the filter sees.
-The vault compresses nothing itself: no layer of the application compresses a response or sets its content-encoding,
-and the only layer inside the filter is the body limit (app/core/body_limit.py), which never changes a response's
+The vault compresses no response: no layer of the application does, nothing is compressed while a request waits, and
+an answer that holds anybody's data carries no content-encoding. One kind of answer carries one: the web app's own
+scripts, styles and pages, the same for everybody, which are sent from copies compressed when the image was built and
+found equal to the plain files at start (app/core/page_files.py). They are let out unread and counted as "encoded".
+The only layer inside the filter is the body limit (app/core/body_limit.py), which never changes a response's
 body. A layer added outside the filter, or a reverse proxy in front of the vault, compresses what the filter has
 already read. The WebSocket server's per-message compression is off (app/core/websocket_guard.py), and it would work
 below the application, on frames the filter has read. A response that reaches the filter with a content-encoding is
-let out unread and counted. tests/test_response_tripwire_streams.py holds the application to this.
+let out unread and counted. tests/test_response_tripwire_streams.py and tests/test_page_files.py hold the application
+to this.
 
 What the filter cannot catch: a value sent by another way than this server's responses (a request the server makes,
 the SFTP data channel), a value encoded to hide it (a cipher, compression, a value cut across responses), and a read

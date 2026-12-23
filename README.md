@@ -1568,6 +1568,8 @@ them, but a README-only reader can miss them (the off-host key backup is always 
   the same proxy settings as your other locations), or in Caddy `@alive path_regexp ^/chat/group-calls/[^/]+/alive$`
   with `log_skip @alive`, and `@compress not path_regexp ^/chat/group-calls/[^/]+/alive$` with
   `encode @compress gzip` in place of a bare `encode`.
+- **Your proxy need not compress the web app.** The vault sends its pages, scripts and styles compressed itself, and
+  nginx's `gzip` and Caddy's `encode` pass on as it is what is compressed already.
 - **Let one command send a whole file to an upload link**, if people will use curl. The link's page sends a file in
   small pieces, and a command sends it in one request, of up to 1 GB:
 

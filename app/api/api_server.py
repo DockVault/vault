@@ -21,7 +21,6 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 from fastapi.exception_handlers import http_exception_handler as fastapi_http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -45,6 +44,7 @@ from app.core.database import get_db, init_db, check_db_connection, redis_probe_
 from app.core import account_targets
 from app.core import vault_attempt_throttle
 from app.core import link_terminal
+from app.core import page_files
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
 from app.core import zero_knowledge_rules as zk_rules
@@ -1183,7 +1183,7 @@ async def download_service_worker():
     path = PROJECT_ROOT / "static" / "js" / "download-sw.js"
     if not path.exists():
         raise HTTPException(status_code=404, detail="Not found")
-    response = FileResponse(str(path), media_type="application/javascript")
+    response = page_files.Page(path, media_type="application/javascript")
     # A stale worker is worse than no worker: it would keep answering the sink URL with old
     # framing after the page had moved on. Revalidate every time; the file is small.
     response.headers["Cache-Control"] = "no-cache"
@@ -1197,7 +1197,7 @@ async def root():
     static_dir = str(PROJECT_ROOT / "static")
     index_path = os.path.join(static_dir, "index.html")
     if os.path.exists(index_path):
-        response = FileResponse(index_path)
+        response = page_files.Page(index_path)
         # Prevent caching
         response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         response.headers['Pragma'] = 'no-cache'
@@ -19541,7 +19541,7 @@ async def note_link_page(token: str):
     page = os.path.join(static_dir, "note-link.html")
     if not os.path.exists(page):
         raise HTTPException(status_code=404, detail="Not found")
-    resp = FileResponse(page)
+    resp = page_files.Page(page)
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     resp.headers["X-Robots-Tag"] = "noindex, nofollow"
     return resp
@@ -20585,7 +20585,7 @@ async def public_link_page(token: str):
     page = os.path.join(static_dir, "public-link.html")
     if not os.path.exists(page):
         raise HTTPException(status_code=404, detail="Not found")
-    resp = FileResponse(page)
+    resp = page_files.Page(page)
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     resp.headers["X-Robots-Tag"] = "noindex, nofollow"
     return resp
@@ -23120,7 +23120,7 @@ async def receiver_upload_page(token: str):
     page = os.path.join(static_dir, "upload-link.html")
     if not os.path.exists(page):
         raise HTTPException(status_code=404, detail="Not found")
-    resp = FileResponse(page)
+    resp = page_files.Page(page)
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
     resp.headers["X-Robots-Tag"] = "noindex, nofollow"
     return resp
@@ -36685,7 +36685,8 @@ app.router.lifespan_context = lifespan
 # Mount static files for web interface
 static_dir = str(PROJECT_ROOT / "static")
 if os.path.exists(static_dir):
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    page_files.load()                      # which of the image's compressed copies are of these very files
+    app.mount("/static", page_files.PageFiles(directory=static_dir), name="static")
 
 # Where the deployment serves the administration on demand only, this process's surface (the user surface) does not
 # register the administration's routes: each answers 404 like a path that does not exist (app/core/surfaces.py).

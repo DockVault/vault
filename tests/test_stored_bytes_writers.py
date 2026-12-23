@@ -97,9 +97,12 @@ TLS_FILES = ("the certificates for the database and the cache and their dates, i
 
 TURNS = ("the password hashes' turns: a folder for the vault's user alone and empty files in it, each held only by a "
          "lock while a hash runs, and made again from nothing if lost")
+PAGE_COPIES = ("the compressed copies of the web app's own files, written as the image is built and never by the "
+               "running vault: each is compared with its file at every start, and one that is not right is not used")
 
 # (file, enclosing function) -> (the writing calls in it that hold no stored bytes, and why).
 NO_STORED_BYTES = {
+    ("app/core/page_files.py", "pack"): (["copy.parent.mkdir", "copy.write_bytes"], PAGE_COPIES),
     ("app/core/durable_write.py", "make_directories"): (["directory.mkdir"], HELPER),
     ("app/services/log_sink.py", "init_sink"): (["os.makedirs", "logging.handlers.RotatingFileHandler"], LOG),
     ("app/sftp/heartbeat.py", "beat"): (["os.open"], LIVENESS),
@@ -1131,4 +1134,5 @@ def test_each_synced_writer_is_synced_through_durable_write_where_its_entry_says
 def test_every_entry_says_why():
     for key, (calls, reason) in NO_STORED_BYTES.items():
         assert calls and reason in (HELPER, LOG, LIVENESS, WRITE_TEST, SCRATCH, RESUME_HINT, IN_MEMORY, NOT_A_FILE,
-                                    LOCK, QR_IN_MEMORY, CONTROL, RENDER_PROCESS, DECRYPTS, TLS_FILES, TURNS), key
+                                    LOCK, QR_IN_MEMORY, CONTROL, RENDER_PROCESS, DECRYPTS, TLS_FILES, TURNS,
+                                    PAGE_COPIES), key

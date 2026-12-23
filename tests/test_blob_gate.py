@@ -43,6 +43,8 @@ CLASSIFIED = {
     ("app/services/vault_service.py", "VaultService._destroy_blobs"): (
         ["self.encrypted_storage.secure_delete", "blob.unlink", "blob.unlink"], GATE),
     ("app/services/vault_service.py", "VaultService.vault_dir_removal.remove"): (["shutil.rmtree"], GATE),
+    # static-gzip/, the copies of the web app's own files: made afresh as the image is built, never by the vault.
+    ("app/core/page_files.py", "pack"): (["shutil.rmtree"], NOT_CONTENT),
     ("app/api/api_server.py", "_receiver_store_piece"): (["hash_path.unlink", "tmp_path.unlink"], STAGING),
     ("app/api/api_server.py", "_receiver_finish"): (["shutil.rmtree"] * 3, STAGING),
     ("app/api/api_server.py", "_receiver_drop_upload"): (["shutil.rmtree"], STAGING),
