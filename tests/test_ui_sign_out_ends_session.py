@@ -31,7 +31,7 @@ afterwards:
   as the browser is back online; a sign-out refused by its rate limit is sent again after the wait the server asks
   for (Retry-After);
 - a preference saved at the sign-out is sent before the session is ended, so it is not refused; a save that does
-  not come back holds the sign-out for at most three seconds.
+  not come back holds the sign-out for at most three seconds, and a change that waits behind it is kept.
 
 The idle lock of zero-knowledge keys does not sign out (it forgets the keys only), so it has no call to make.
 Waits are on state, never on time, but for the bound on the held save and the moments in which something must
@@ -639,6 +639,31 @@ def test_a_preference_saved_at_the_sign_out_is_sent_before_the_session_ends(page
     assert _refused(token) == 401
     kept = signed_in(ana).get("/users/me/preferences")
     assert kept.status_code == 200 and kept.json().get("activity_page_size") == "25", kept.text
+
+
+def test_a_change_waiting_behind_a_save_that_does_not_come_back_is_kept_at_the_sign_out(page: Page, ana):
+    """The first save hangs and never reaches the server; the change made behind it goes with it before the session
+    ends, so the account keeps both."""
+    sign_in_on_the_tab(page, ana)
+    token = tab_session(page)
+    held, passed = [], []
+
+    def first_hangs(route):
+        if route.request.method != "PUT":
+            route.continue_()
+        elif not held:
+            held.append(route)
+        else:
+            passed.append(route.request.post_data_json)
+            route.continue_()
+    page.route("**/users/me/preferences", first_hangs)
+    with page.expect_request(_is_sign_out, timeout=15000):
+        page.evaluate("""() => { saveUserPreference({ activity_page_size: '25', density: 'compact' });
+                                 saveUserPreference({ activity_page_size: '50' }); logout(); }""")
+    _ended(token)
+    assert passed == [{"activity_page_size": "50", "density": "compact"}]
+    kept = signed_in(ana).get("/users/me/preferences").json()
+    assert (kept.get("activity_page_size"), kept.get("density")) == ("50", "compact"), kept
 
 
 def test_a_save_that_does_not_come_back_holds_the_sign_out_three_seconds_at_most(page: Page, ana):

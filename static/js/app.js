@@ -4203,6 +4203,8 @@ const SIGN_OUT_TOLD = 'told';
 // tab does not go to the provider on its own and end the person's session there.
 const SIGN_OUT_ASKED = 'asked';
 const SIGN_OUT_WAIT_MS = 3000;
+// How long of that a save still on its way keeps a later change waiting (_sendWaitingPreferences).
+const SIGN_OUT_PREFERENCES_MS = 1000;
 const SIGN_OUT_RETRY_FIRST_MS = 15000;
 const SIGN_OUT_RETRY_MOST_MS = 300000;
 const _preferenceSaves = new Set();
@@ -4249,6 +4251,7 @@ function _endServerSession(token, alsoAfter, asked, why) {
         .concat((alsoAfter || []).filter((p) => p && typeof p.then === 'function'));
     if (!saving.length) { send(); return over; }
     Promise.allSettled(saving).then(send);
+    setTimeout(() => { if (!sent) _sendWaitingPreferences(); }, SIGN_OUT_PREFERENCES_MS);
     setTimeout(send, SIGN_OUT_WAIT_MS);
     return over;
 }
@@ -29679,21 +29682,36 @@ function applyNotesHidePref(prefs) {
 // what already waits for the same session (the later value wins), and goes as one PUT once the one on its way is
 // answered or has failed. Its promise, and its place in _preferenceSaves, last until its own PUT is answered.
 const _preferencesWaiting = [];   // { token, patch, saved, answered }, oldest first
-let _preferencePutsOut = 0;
+const _preferencesOut = new Set();   // those on their way, each with what stops it
 
 function _putPreferences(save) {
-    _preferencePutsOut += 1;
+    save.stop = new AbortController();
+    _preferencesOut.add(save);
     fetch(`${API_BASE}/users/me/preferences`, {
         method: 'PUT',
         keepalive: true,
+        signal: save.stop.signal,
         headers: { 'Content-Type': 'application/json', ...authHeaders(save.token) },
         body: JSON.stringify(save.patch)
     }).catch(() => {})   // best-effort; localStorage already holds the local copy
         .then((answer) => {
-            _preferencePutsOut -= 1;
+            _preferencesOut.delete(save);
             save.answered(answer);
-            if (!_preferencePutsOut && _preferencesWaiting.length) _putPreferences(_preferencesWaiting.shift());
+            if (!_preferencesOut.size && _preferencesWaiting.length) _putPreferences(_preferencesWaiting.shift());
         });
+}
+
+// At a sign-out (_endServerSession), when a save on its way was not answered in time: a change that waits behind it
+// would go only after the session has ended, and be refused. It goes now, with what the unanswered save holds: that
+// one is stopped, so that the two do not cross on the way.
+function _sendWaitingPreferences() {
+    const out = Array.from(_preferencesOut);
+    _preferencesWaiting.splice(0).forEach((save) => {
+        const before = out.filter((one) => one.token === save.token);
+        save.patch = Object.assign({}, ...before.map((one) => one.patch), save.patch);
+        before.forEach((one) => one.stop.abort());
+        _putPreferences(save);
+    });
 }
 
 function saveUserPreference(patch) {
@@ -29707,7 +29725,7 @@ function saveUserPreference(patch) {
     save.saved = new Promise((resolve) => { save.answered = resolve; });
     _preferenceSaves.add(save.saved);
     save.saved.then(() => _preferenceSaves.delete(save.saved));
-    if (_preferencePutsOut) _preferencesWaiting.push(save);
+    if (_preferencesOut.size) _preferencesWaiting.push(save);
     else _putPreferences(save);
     return save.saved;
 }

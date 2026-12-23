@@ -41,8 +41,8 @@ def _block(head: str) -> str:
 
 
 SHIPPED = "".join(_line(f"const {name} =") for name in (
-    "SIGN_OUT_WAIT_MS", "SIGN_OUT_RETRY_FIRST_MS", "SIGN_OUT_RETRY_MOST_MS", "_preferenceSaves", "_signOutsOwed",
-    "_signOutsOver", "SIGN_OUT_REPLACE_CAP_MS", "SIGN_IN_WAIT_MS", "_signOutCalls",
+    "SIGN_OUT_WAIT_MS", "SIGN_OUT_PREFERENCES_MS", "SIGN_OUT_RETRY_FIRST_MS", "SIGN_OUT_RETRY_MOST_MS", "_preferenceSaves",
+    "_signOutsOwed", "_signOutsOver", "SIGN_OUT_REPLACE_CAP_MS", "SIGN_IN_WAIT_MS", "_signOutCalls",
 )) + "".join(_fn(name) for name in (
     "_endServerSession", "_sendSignOut", "_signOutAgain", "_retryAfterMs", "_tokenClaims", "_signOutOver",
     "authHeaders", "_callSignOut",
@@ -60,6 +60,8 @@ const listeners = {};
 const window = { addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); } };
 const API_BASE = '';
 const _tellOtherTabsSignedOut = () => {};
+let waitingSentAt = [];
+const _sendWaitingPreferences = () => { waitingSentAt.push(now - START); };
 const sent = [];
 const stopped = [];
 let answers = [];
@@ -255,6 +257,26 @@ console.log(JSON.stringify({ parked, flushed, end: report() }));
     assert out["parked"]["sent"] == [] and out["parked"]["owed"] == 1
     assert out["flushed"]["sent"] == [0] and out["flushed"]["owed"] == 0
     assert out["end"]["sent"] == [0]
+
+
+def test_a_change_waiting_behind_a_hanging_save_is_sent_a_second_into_the_sign_out_and_never_after_it():
+    """What waits behind a preference save that hangs is sent while the session still lets it in; a sign-out that was
+    sent before that second is over asks for nothing."""
+    out = _run(TOKEN + """
+answers = [{ status: 200 }, { status: 200 }];
+_preferenceSaves.add(new Promise(() => {}));
+_endServerSession(token);
+await advance(20000);
+const hung = { waiting: waitingSentAt, signOut: sent.map((s) => s.at) };
+waitingSentAt = []; _preferenceSaves.clear();
+const began = now;
+_preferenceSaves.add(new Promise((resolve) => setTimeout(resolve, 400)));
+_endServerSession(tokenFor({ sub: 'u', session_token: 'b', exp: Math.floor((now + 3600000) / 1000) }));
+await advance(20000);
+console.log(JSON.stringify({ hung, quick: { waiting: waitingSentAt, signOut: sent[1].at - (began - START) } }));
+""")
+    assert out["hung"] == {"waiting": [1000], "signOut": [3000]}
+    assert out["quick"] == {"waiting": [], "signOut": 400}
 
 
 def test_a_sign_out_waits_for_the_end_of_a_call_sent_as_the_page_signs_out():

@@ -51,6 +51,7 @@ const window = { addEventListener(type, fn) { (listeners[type] = listeners[type]
 const server = {};       // what the account holds: each PUT that reaches it is merged in, the last one winning
 const requests = [];     // every PUT sent, in the order it was sent
 const pending = [];      // the PUTs on their way, not answered yet
+const stopped = [];      // what the page stopped on its way: it does not reach the server
 let mostAtOnce = 0;
 const fetch = (url, init) => {
     const r = { url, method: init.method, keepalive: init.keepalive, auth: init.headers.Authorization,
@@ -59,6 +60,11 @@ const fetch = (url, init) => {
     return new Promise((resolve, reject) => {
         r.arrive = () => { Object.assign(server, r.body); resolve({ ok: true, status: 200 }); };
         r.fail = () => reject(new TypeError('Failed to fetch'));
+        init.signal.addEventListener('abort', () => {
+            pending.splice(pending.indexOf(r), 1);
+            stopped.push(r.body);
+            reject(new DOMException('stopped', 'AbortError'));
+        });
         pending.push(r);
         mostAtOnce = Math.max(mostAtOnce, pending.length);
     });
@@ -211,6 +217,51 @@ console.log(JSON.stringify({ sentAtOnce, signedOut,
         {"auth": "Bearer token-a", "body": {"accent": "rose"}},
         {"auth": "Bearer token-b", "body": {"accent": "sky", "density": "compact"}},
     ]
+
+
+def test_a_change_waiting_behind_a_save_that_hangs_goes_with_it_before_the_session_ends():
+    """At a sign-out the change that waits is sent with what the hanging save holds, the later value winning, and the
+    hanging one is stopped. Everything the sign-out waited for is then answered."""
+    out = _run("""
+saveUserPreference({ theme: 'dark', density: 'compact' });     // hangs
+saveUserPreference({ theme: 'light' });                        // waits behind it
+const waitedFor = Promise.allSettled(Array.from(_preferenceSaves));
+_sendWaitingPreferences();
+await settle();
+const now = { sent: requests.map((r) => ({ body: r.body, auth: r.auth, keepalive: r.keepalive })), stopped,
+              out: pending.length };
+await newestFirst();
+await waitedFor;
+console.log(JSON.stringify({ now, server, held: _preferenceSaves.size, total: requests.length }));
+""")
+    assert out["now"]["sent"][1] == {"body": {"theme": "light", "density": "compact"}, "auth": "Bearer token-a",
+                                     "keepalive": True}
+    assert out["now"]["stopped"] == [{"theme": "dark", "density": "compact"}] and out["now"]["out"] == 1
+    assert out["server"] == {"theme": "light", "density": "compact"}
+    assert out["held"] == 0 and out["total"] == 2
+
+
+def test_a_save_that_hangs_alone_is_not_stopped_and_not_sent_twice_at_a_sign_out():
+    out = _run("""
+saveUserPreference({ theme: 'dark' });
+_sendWaitingPreferences();
+await settle();
+console.log(JSON.stringify({ total: requests.length, stopped, out: pending.length }));
+""")
+    assert out == {"total": 1, "stopped": [], "out": 1}
+
+
+def test_another_sessions_save_on_its_way_is_neither_stopped_nor_mixed_in_at_a_sign_out():
+    out = _run("""
+saveUserPreference({ theme: 'dark' });        // token-a, on its way
+authToken = 'token-b';
+saveUserPreference({ accent: 'sky' });        // token-b, waits
+_sendWaitingPreferences();
+await settle();
+console.log(JSON.stringify({ sent: requests.map((r) => ({ auth: r.auth, body: r.body })), stopped }));
+""")
+    assert out == {"stopped": [], "sent": [{"auth": "Bearer token-a", "body": {"theme": "dark"}},
+                                           {"auth": "Bearer token-b", "body": {"accent": "sky"}}]}
 
 
 def test_a_lone_save_is_sent_at_once_as_before():
