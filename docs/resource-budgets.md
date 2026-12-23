@@ -814,8 +814,8 @@ server has a number of places for connections, by the memory its container may u
 | 1 GiB | 956 | 717 | 240, 24 |
 | 4 GiB | 4,096 | 3,072 | 4,096, 24 |
 
-- **A browser that opens the page uses six,** for as long as it loads and a moment longer. An open page's live connection
-  counts for a quarter of a place.
+- **A browser that opens the page uses six,** for as long as it loads and up to about two minutes longer, unless
+  somebody waits. An open page's live connection counts for a quarter of a place.
 - **Who finds no place waits for one,** up to 1,024 connections and for a minute at most; that costs about 7 KiB each.
   So when many people open the page at once, all of them get it, later. Room is made by ending connections that sent
   nothing, that stopped half way, or that have nothing more to do.

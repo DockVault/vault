@@ -925,7 +925,7 @@ class RequestGuard(HttpToolsProtocol):
         self._parts = []                # of a body sent in chunks: what one piece brought
         self._upgraded = False
         self._line = None
-        self._waits_for = None          # "head" or "rest", and the timer for it
+        self._waits_for = None          # "head", "rest" or "next", and the timer for the first two
         self._head_timer = None
         self._still_timer = None
         self._leave_timer = None
@@ -1178,8 +1178,10 @@ class RequestGuard(HttpToolsProtocol):
 
     def _watch(self) -> None:
         """While no request is being answered, a head has HEAD_SECONDS to be whole, and what is left of a body whose
-        request is answered already goes on coming."""
-        waits_for = None if not self.answered() else "rest" if self._left or self._chunks else "head"
+        request is answered already goes on coming. Where a request was answered and nothing of the next one has come,
+        the connection is idle, and its time is uvicorn's own (IDLE_SECONDS)."""
+        waits_for = (None if not self.answered() else "rest" if self.unread()
+                     else "head" if self.cycle is None or self._loose else "next")
         if waits_for == self._waits_for:
             return
         self._waits_for = waits_for
@@ -1190,6 +1192,10 @@ class RequestGuard(HttpToolsProtocol):
             self._head_timer = self.loop.call_later(HEAD_SECONDS, self._cut)
         elif waits_for == "rest":
             self._head_timer = self.loop.call_later(REST_SECONDS, self._rest_comes, self._came)
+        elif waits_for == "next":           # uvicorn began that time with the answer, and ended it when the rest came
+            self._unset_keepalive_if_required()
+            self.timeout_keep_alive_task = self.loop.call_later(self.timeout_keep_alive,
+                                                                self.timeout_keep_alive_handler)
 
     def _rest_comes(self, before: int) -> None:
         """The answer is out and the body was not whole. Once hardly anything more of it comes, the connection ends."""

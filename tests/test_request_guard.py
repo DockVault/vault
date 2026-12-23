@@ -2157,6 +2157,36 @@ def test_an_idle_connection_is_kept_for_the_time_that_is_stated(monkeypatch, how
             assert _bodies(gs.heard(c, until=b"/a 0")) == ["/a 0"]
             assert not gs.closed(c, 0.9)
         assert gs.closed(c, 5)
+
+
+REST = {"known": (b"Content-Length: 9\r\n", b"123456789"),
+        "chunks": (b"Transfer-Encoding: chunked\r\n", b"9\r\n123456789\r\n0\r\n\r\n")}
+
+
+@pytest.mark.parametrize("sent", REST)
+@pytest.mark.parametrize("how", HOW)
+def test_so_it_is_after_an_answer_that_came_before_the_body(monkeypatch, how, sent):
+    """A refusal is often out while the body is still on its way. When the rest of that has come, the connection is an
+    idle one like any other: the time for a head begins with the next one's first byte."""
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
+    monkeypatch.setattr(rg, "IDLE_SECONDS", 3)
+    monkeypatch.setattr(rg, "HEAD_SECONDS", 1.0)
+    header, body = REST[sent]
+    with gs.Server(rg.server_options(), **how) as s:
+        with s.connect() as silent:
+            assert gs.closed(silent, 2.5), "one that never had an answer has the time of a head from its start"
+        with s.connect() as c, s.connect() as begun:
+            for one in (c, begun):
+                one.sendall(_head(b"/early", header, b"POST"))
+                assert _bodies(gs.heard(one, until=b"/early 0")) == ["/early 0"]
+                one.sendall(body)
+            begun.sendall(GET[:10])
+            t = time.monotonic()
+            assert gs.closed(begun, 2.5), "and so has the next head, from its first byte"
+            assert not gs.closed(c, max(0.1, 2.0 - (time.monotonic() - t)))
+            assert gs.closed(c, 5), "but it is not kept for ever"
+
+
 # ---- both servers of the app use it --------------------------------------------------------------------------------
 
 def test_a_file_goes_out_in_small_pieces():
@@ -2190,6 +2220,8 @@ LEANS_ON = {
     "HttpToolsProtocol.connection_made": "6efb565ff3d36b91",
     "HttpToolsProtocol.connection_lost": "c91a4c9bf2e29c55",
     "HttpToolsProtocol.shutdown": "d7351fa33f00d430",
+    "HttpToolsProtocol.timeout_keep_alive_handler": "8b53bf5f2e202970",
+    "HttpToolsProtocol._unset_keepalive_if_required": "00a6a4e47214e68e",
     "RequestResponseCycle.receive": "8124ae006be71184",
     "FlowControl": "126debcdaa894c83",
 }
