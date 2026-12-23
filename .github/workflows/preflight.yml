@@ -37,6 +37,19 @@ jobs:
       test-count: ${{ steps.collection.outputs.test_count }}
 
     steps:
+      # First, so that it is there also when a later step fails. tests.yml, above its concurrency group, says why.
+      - name: Say that Dependabot's run is not a full one
+        if: github.event_name == 'pull_request' && github.triggering_actor == 'dependabot[bot]'
+        shell: bash
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'TEXT'
+          ### This was not a full run
+
+          Dependabot started it, so only the preflight ran: the locks installed and audited, and the offline tests.
+          The full suite, the browsers, the setup check and the proxy check were skipped, and GitHub shows a skipped
+          job as passed. Before merging, start everything with "Re-run all jobs", or push to the branch.
+          TEXT
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.expected_sha || github.sha }}

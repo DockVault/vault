@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from _dependabot_runs import NOT_DEPENDABOTS
+from _dependabot_runs import DEPENDABOTS, NOT_DEPENDABOTS
 
 pytestmark = pytest.mark.unit
 
@@ -106,6 +106,9 @@ def test_no_other_workflow_asks_who_started_it():
     for path in sorted(WORKFLOWS.glob("*.yml")):
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
         named = {job for job, body in workflow["jobs"].items() if "dependabot" in str(body)}
+        if path.stem == "preflight":        # runs for everybody; one step of it is for Dependabot's runs
+            assert named == {"preflight"} and "if" not in workflow["jobs"]["preflight"]
+            continue
         for job in named:
             assert workflow["jobs"][job]["if"] in (NOT_DEPENDABOTS, "${{ always() && (%s) }}" % NOT_DEPENDABOTS)
         if named:
@@ -114,6 +117,19 @@ def test_no_other_workflow_asks_who_started_it():
     assert found == {"tests": {"browser-engines", "integration", "scenarios", "suite-report"},
                      "fast-tests": {"fast"}, "proxy-matrix": {"proxy-matrix"},
                      "setup-matrix": {"preflight", "scenarios"}}
+
+
+def test_its_run_says_in_its_summary_that_it_was_not_a_full_one():
+    """A skipped job is shown as passed, so without a word the green result reads as the whole suite's."""
+    steps = _workflow("preflight")["jobs"]["preflight"]["steps"]
+    (told,) = [step for step in steps if "dependabot" in str(step)]
+    assert steps[0] is told and told["if"] == DEPENDABOTS, "first, so that a later step's failure does not leave it out"
+    assert _asked(told["if"], BY_DEPENDABOT) is True
+    assert not any(_asked(told["if"], run) for run in RUNS.values())
+    assert '>> "$GITHUB_STEP_SUMMARY" <<\'TEXT\'\n' in told["run"]
+    text = told["run"].split("<<'TEXT'\n", 1)[1]
+    assert text.rstrip().endswith("\nTEXT"), "the text's end stands at the line's start, or the shell never finds it"
+    assert "not a full run" in text and "only the preflight ran" in text and "Re-run all jobs" in text
 
 
 def test_its_runs_share_a_group_and_nobody_elses_run_is_in_it():
