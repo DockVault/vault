@@ -694,10 +694,8 @@
             refreshListSoon();
             return true;
         } catch (err) {
-            local._state = 'failed';
-            local._error = (err && err.message) || 'Not sent';
+            notSent(local, err);
             local._body = body;
-            local._passwordRefused = passwordRefused(err);
             local._prepare = e.prepare || null;
             emit('messages', id);
             if (S.drafts === drafts) refusedElsewhere(id, e.files, local._error);
@@ -720,12 +718,19 @@
             mergeMessages(id, [out.message], 'merge');
             refreshListSoon();
         } catch (err) {
-            local._state = 'failed';
-            local._error = (err && err.message) || 'Not sent';
-            local._passwordRefused = passwordRefused(err);
+            notSent(local, err);
             emit('messages', id);
             if (S.drafts === drafts) refusedElsewhere(id, local.files, local._error);
         }
+    }
+
+    // Why a message was not sent, kept with its bubble. ``_gone``: a file it names is not there any more, or the whole
+    // vault it was picked from, and no number of tries sends it as it is.
+    function notSent(local, err) {
+        local._state = 'failed';
+        local._error = (err && err.message) || 'Not sent';
+        local._passwordRefused = passwordRefused(err);
+        local._gone = /^(No such file|A vault you picked files from is not there)\.$/.test(local._error);
     }
 
     // The message was refused for the password of a vault its files are in (app/core/chat.py _open_vault). Sent again
@@ -1646,11 +1651,18 @@
                 fail.setAttribute('role', 'alert');
                 fail.appendChild(icon('alert-triangle'));
                 fail.appendChild(el('span', null, m._error || 'Not sent'));
+                if (m._gone) {
+                    const copyIt = m.text ? 'copy the text, ' : '';
+                    fail.appendChild(el('span', null, `If trying again does not help, ${copyIt}discard this message `
+                        + 'and write it again without that file.'));
+                }
                 const again = button('chat-link', 'Try again');
                 again.addEventListener('click', () => retry(this.id, m));
+                const copy = m.text ? button('chat-link', 'Copy text') : null;
+                if (copy) copy.addEventListener('click', () => copyText(m.text));
                 const drop = button('chat-link', 'Discard');
                 drop.addEventListener('click', () => discard(this.id, m));
-                fail.append(again, drop);
+                fail.append(again, ...(copy ? [copy] : []), drop);
                 col.appendChild(fail);
             }
             row.appendChild(col);
@@ -2576,11 +2588,15 @@
     }
 
     // Before a channel's message is posted: its files from this computer into the channel's vault's top folder,
-    // then the message's files in the order of its chips. A file already up (a Try again) is not sent again; the
-    // first that fails stops the message, which keeps Try again (send, retry).
+    // then the message's files in the order of its chips. A file already up (a Try again) is not sent again while it is
+    // still there; the first that fails stops the message, which keeps Try again (send, retry).
     async function uploadIntoChannel(roomId, cid, chips, local, body) {
         const shown = (chip) => (local.files || []).find((x) => x.id === 'local-' + (chip.file_id || chip.key)) || {};
         const say = () => emit('messages', cid);
+        // Up since an earlier try, and deleted there meanwhile: the page still holds the file, and it goes up again.
+        await Promise.all(chips.filter((chip) => chip.sentAs).map(async (chip) => {
+            if (!(await stillUp(cid, chip.sentAs))) delete chip.sentAs;
+        }));
         const left = chips.filter((chip) => chip.local && !chip.sentAs);
         if (left.length) {
             left.forEach((chip) => Object.assign(shown(chip), { state: 'sending', note: 'Uploading…' }));
@@ -2617,6 +2633,16 @@
             if (why) throw new Error(why);
         }
         body.files = chips.map((f) => (f.local ? f.sentAs : { vault_id: f.vault_id, file_id: f.file_id }));
+    }
+
+    // Whether a file a message of the channel names is there; true as well when it cannot be said.
+    async function stillUp(cid, file) {
+        try {
+            await api(`/chat/conversations/${encodeURIComponent(cid)}/files/check`, {
+                method: 'POST', body: JSON.stringify({ files: [file], uploads: [] }),
+            });
+            return true;
+        } catch (e) { return !(e && e.status === 404); }
     }
 
     // The channel's files changed (a file went up): the panel and what the composer offers follow.

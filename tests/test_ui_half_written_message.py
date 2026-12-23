@@ -894,3 +894,79 @@ def test_a_message_of_the_session_before_is_not_sent(page: Page, people, errors)
     assert page.locator(TOAST, has_text="terms.txt").count() == 0
     assert _said(ada, room["general_id"]) == []
     expect(page.locator(BOX)).to_have_value("")
+
+
+# --------------------------------------------------------------------------- not sent, and tried again
+
+AGAIN = ".chat-failed"
+
+
+def test_a_file_deleted_before_trying_again_goes_up_once_more(page: Page, people, errors):  # noqa: F811
+    """It was in the channel's files already as the message failed, and somebody deleted it there: the page still has
+    the file. Mutation: a file that went up once is not looked at again (uploadIntoChannel): caught, "Try again" never
+    works."""
+    ada, bob_u, room = _admin_of(people, "Wren deal")
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Wren deal")
+    _with_a_file(page, "the terms as agreed")
+    held = _held(page, r"/messages$", "POST")
+    page.locator(BOX).press("Enter")
+    _wait_for(page, lambda: held, 20)
+    held.pop().fulfill(status=503, json={"detail": "This is not available for the moment. Try again shortly."})
+    page.unroute_all(behavior="ignoreErrors")
+    failed = page.locator(f"#rooms-section {AGAIN}")
+    expect(failed).to_contain_text("Try again")
+    vault = _ok(ada.get(f"/rooms/{room['id']}/vaults"))["vaults"][0]["id"]
+    item = _ok(ada.get(f"/vaults/{vault}/files"))["items"][0]
+    assert ada.post(f"/vaults/{vault}/files/{item['id']}/delete").status_code == 200
+    failed.get_by_role("button", name="Try again").click()
+    _wait_for(page, lambda: _said(ada, room["general_id"]) == [("the terms as agreed", ["terms.txt"])], 15)
+    expect(failed).to_have_count(0)
+    assert [i["name"] for i in _ok(ada.get(f"/vaults/{vault}/files"))["items"]] == ["terms.txt"]
+
+
+def test_a_file_still_there_is_not_sent_again(page: Page, people, errors):  # noqa: F811
+    """Mutation: every file goes up anew at each try (uploadIntoChannel): caught."""
+    ada, bob_u, room = _admin_of(people, "Wren deal")
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Wren deal")
+    _with_a_file(page, "the terms as agreed")
+    held = _held(page, r"/messages$", "POST")
+    page.locator(BOX).press("Enter")
+    _wait_for(page, lambda: held, 20)
+    held.pop().fulfill(status=503, json={"detail": "This is not available for the moment. Try again shortly."})
+    page.unroute_all(behavior="ignoreErrors")
+    page.locator(f"#rooms-section {AGAIN}").get_by_role("button", name="Try again").click()
+    _wait_for(page, lambda: _said(ada, room["general_id"]) == [("the terms as agreed", ["terms.txt"])], 15)
+    vault = _ok(ada.get(f"/rooms/{room['id']}/vaults"))["vaults"][0]["id"]
+    assert [i["name"] for i in _ok(ada.get(f"/vaults/{vault}/files"))["items"]] == ["terms.txt"]
+
+
+def test_a_message_whose_vault_is_gone_says_what_to_do(page: Page, people, errors):  # noqa: F811
+    """No number of tries sends it: it says so, and gives the text to copy. Mutation: only "Try again" and "Discard"
+    (notSent): caught."""
+    ada, _cy, bob, first, _second = _two_chats(page, people)
+    page.evaluate("""() => { window.__copied = []; Object.defineProperty(navigator, 'clipboard',
+        { configurable: true, value: { writeText: async (t) => { window.__copied.push(t); } } }); }""")
+    vault = _ok(bob.post("/vaults", json={"name": "Contracts"}))["id"]
+    _ok(bob.post(f"/vaults/{vault}/files", files=[("files", ("terms.txt", b"terms", "text/plain"))]))
+    page.locator('.chat-main .chat-tool[title="Attach files"]').click()
+    page.locator(".chat-menu .chat-menu-item", has_text="From your vaults").click()
+    picker = page.locator("#chat-picker-modal")
+    picker.locator(".chat-picker-vault", has_text="Contracts").click()
+    picker.locator(".chat-picker-file", has_text="terms.txt").locator("input").check()
+    picker.locator(".btn-primary", has_text="Attach").click()
+    box = page.locator(CHATS_BOX)
+    box.fill("a long letter that goes with the terms")
+    assert bob.post(f"/vaults/{vault}/delete").status_code == 200
+    box.press("Enter")
+    failed = page.locator(f".chat-main {AGAIN}")
+    expect(failed).to_contain_text("If trying again does not help, copy the text, discard this message and write it "
+                                   "again without that file.", timeout=8000)
+    failed.get_by_role("button", name="Copy text").press("Enter")
+    _wait_for(page, lambda: page.evaluate("() => window.__copied") == ["a long letter that goes with the terms"])
+    failed.get_by_role("button", name="Discard").click()
+    expect(failed).to_have_count(0)
+    box.fill("a long letter without them")
+    box.press("Enter")
+    _wait_for(page, lambda: _said(ada, first)[-1:] == [("a long letter without them", [])])

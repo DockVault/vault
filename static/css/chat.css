@@ -349,7 +349,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-receipt { margin: 3px 4px 0; font-size: 11px; color: var(--chat-label); }
 .chat-receipt:empty { display: none; }
 .chat-failed {
-    display: flex; gap: 8px; align-items: center; margin-top: 4px; padding: 0 4px;
+    display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; margin-top: 4px; padding: 0 4px;
     font-size: 12px; color: var(--error-strong, var(--error));
 }
 .chat-failed .icon { width: 14px; height: 14px; }
