@@ -1084,8 +1084,8 @@ class RequestGuard(HttpToolsProtocol):
         self._alone(self._stops)
 
     def _stops(self) -> None:
-        """An answer that is still being sent to somebody who takes it is waited for. One that is finished, or whose
-        reader takes nothing, is left like an idle connection."""
+        """An answer that is still being written is waited for, also when its reader takes nothing: whoever started the
+        server ends it then. One that is finished is left like an idle connection, whatever its reader still owes."""
         self._stopping = True
         super().shutdown()
         if self.answered():
@@ -1150,6 +1150,8 @@ class RequestGuard(HttpToolsProtocol):
         if self.cycle is not None and self.cycle.response_complete:         # else it is the next one, which waits
             self.cycle.body = b""                   # what came and was not read
         super().on_response_complete()
+        if self.transport is self._line:
+            return                  # its connection has gone: there is nothing left to wait for, or to end
         if not self.flow.write_paused:
             self._took = None       # else the reader still owes the taking of this one, and its time goes on
         if self.place is not None:

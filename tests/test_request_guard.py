@@ -1976,6 +1976,32 @@ def test_asyncios_tls_closed_twice_does_not_keep_the_server_from_its_stop(monkey
         assert time.monotonic() - t < 5
 
 
+@pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
+def test_an_answer_that_ends_after_its_connection_waits_for_nothing(server, monkeypatch, log, stopping):
+    """The first of two requests that came together goes on when the connection has gone, and the body of the second was
+    not whole: the time for the rest of it, and for the end, is not begun for a connection that is over."""
+    monkeypatch.setattr(rg, "REST_SECONDS", 0.2)
+    monkeypatch.setattr(rg, "LEAVE_SECONDS", 0.2)
+    c = server.connect()
+    c.sendall(_head(b"/slow", b"Transfer-Encoding: chunked\r\n", b"POST") + b"1\r\na\r\n0\r\n\r\n"
+              + _head(b"/next", b"Content-Length: 50\r\n", b"POST") + b"abc")
+    assert gs.wait_for(lambda: "/slow" in server.app.seen)
+    http = _place(server).http
+    assert gs.wait_for(lambda: http.pipeline and http.unread()), "the second request did not come with the first"
+    if stopping:
+        server.loop.call_soon_threadsafe(http.shutdown)
+        assert gs.wait_for(lambda: http._stopping)
+    c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    c.close()
+    assert gs.wait_for(lambda: http.transport is http._line)
+    done = server.server.server_state.total_requests
+    server.app.go.set()
+    assert gs.wait_for(lambda: server.server.server_state.total_requests > done), "it did not go on"
+    assert http._head_timer is http._leave_timer is http.timeout_keep_alive_task is None
+    time.sleep(1.5)
+    assert log() == []
+
+
 def _a_step(owner, name):
     return pytest.param(owner, name, id=f"{owner.__name__}.{name}")
 
