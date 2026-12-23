@@ -35,6 +35,8 @@
     const PASSWORD_FIELDS = ['us-cur-pw', 'us-new-pw', 'us-new-pw2'];
     const EMAIL_FIELDS = ['us-new-email', 'us-email-cur-pw', 'us-email-code'];
     const KEY_FIELDS = ['us-ssh-name', 'us-ssh-public'];
+    // The saves that hold something typed, or chosen, with their tab.
+    const HELD = { details: 'profile', email: 'profile', password: 'sign-in', sftp: 'sftp', key: 'sftp' };
     const SHORTEST_PASSWORD = 8;      // of any vault (SelfUpdate in app/api/api_server.py); its own rules may ask more
     const SWITCHES = [
         ['us-sftp-enabled', 'sftp_enabled', 'sftp_off_by_admin', 'SFTP access'],
@@ -192,9 +194,10 @@
     // Recovery codes in sight, which are shown once: app.js marks them, with the sentence that says what is lost.
     const codes = () => (temporary ? null : windowOf().querySelector('[data-unkept]'));
 
-    // What would be lost, in sentences: '' for nothing.
-    function lost() {
-        const where = typed();
+    // What would be lost, in sentences: '' for nothing. ``more``: tabs that count too.
+    function lost(more = []) {
+        const some = [...typed(), ...more];
+        const where = TABS.filter((name) => some.includes(name));
         const shown = codes();
         return [where.length && `What you changed under ${inWords(where)} is not saved yet.`,
             shown && shown.dataset.unkept].filter(Boolean).join(' ');
@@ -300,20 +303,22 @@
     // The page is about to go elsewhere, by a press in this window: what is being saved has its answer first, and what
     // is typed is asked about. Closed meanwhile, or another such button pressed, and it does not go. ``form``: what the
     // press itself sends (static/js/account-saves.js), which rests and is nothing typed. ``then``: a sentence for the
-    // person who waits.
-    async function mayLeave(why, title, go, { form, then = '' } = {}) {
+    // person who waits. ``now``: it goes without waiting, for one of the saves waits for this very press.
+    async function mayLeave(why, title, go, { form, then = '', now } = {}) {
         const mine = turn;
         const press = form ? 0 : ++presses;
         const stands = () => mine === turn && (!!form || press === presses);
-        if (!form && AccountSaves.doing()) {
-            follows = then;
+        if (!now) {
+            if (!form && AccountSaves.doing()) {
+                follows = then;
+                sayWhatIsSaved();
+            }
+            await AccountSaves.all(form);
+            if (!form && press === presses) follows = '';
             sayWhatIsSaved();
+            if (!stands()) return false;
         }
-        await AccountSaves.all(form);
-        if (!form && press === presses) follows = '';
-        sayWhatIsSaved();
-        if (!stands()) return false;
-        const what = lost();
+        const what = lost(now ? Object.keys(HELD).filter(AccountSaves.has).map((one) => HELD[one]) : []);
         return !what || (await showConfirm(`${why} ${what}`, title, null, go) && stands());
     }
 

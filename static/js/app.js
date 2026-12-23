@@ -4005,11 +4005,14 @@ function _buildProviderStepUp(body, action, methods, said) {
             go.type = 'button';
             go.dataset.provider = provider.id;
             go.addEventListener('click', async () => {
-                box.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+                const rest = (on) => box.querySelectorAll('button').forEach((b) => { b.disabled = on; });
+                rest(true);
                 err.style.display = 'none';
+                // What is typed under Your account does not come back with the page.
+                if (typeof Sso.leaves === 'function' && !await Sso.leaves(null, true)) { rest(false); return; }
                 try { await Sso.startConfirm(provider.id, action, 'step-up', provider.label || ''); }    // leaves the page
                 catch (e) {
-                    box.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+                    rest(false);
                     _sfError(err, (e && e.message) || 'The confirmation could not be started.');
                 }
             });

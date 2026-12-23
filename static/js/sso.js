@@ -241,10 +241,11 @@
 
     // Before a press in Your account that takes the page to the provider: what is being saved there has its answer, and
     // what is typed is asked about. Whether to go. ``button``: rests from the press on, and is back where it does not.
-    async function leaves(button) {
+    // ``now``: without waiting, for the press confirms one of the saves.
+    async function leaves(button, now = false) {
         if (button) button.disabled = true;
         const go = !window.AccountWindow || await AccountWindow.mayLeave('This page goes to the provider now.',
-            'Go without saving?', 'Go without saving', { then: 'This page goes to the provider after that.' });
+            'Go without saving?', 'Go without saving', { now, then: 'This page goes to the provider after that.' });
         if (button && !go) {
             button.disabled = false;
             AccountSaves.place(button);

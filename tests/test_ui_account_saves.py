@@ -658,6 +658,38 @@ def test_a_provider_waits_for_what_is_being_saved_and_goes_only_while_the_window
     expect(page.locator("#us-saving")).to_be_hidden()
 
 
+@pytest.mark.skipif(personal(), reason="A personal deployment runs no SFTP")
+def test_confirming_at_a_provider_asks_about_what_is_typed_and_waits_for_no_save(page: Page, opened):
+    """The key that is being added waits for the confirmation itself, so nothing here may wait for the key."""
+    started = []
+
+    def start(route):
+        started.append(route.request.url)
+        route.fulfill(status=409, json={"detail": "Not today."})
+    page.route("**/users/me/identities", lambda route: route.fulfill(status=200, json={
+        "identities": [], "providers": [{"id": "p1", "label": "Contoso", "linked": True, "reauth": True}]}))
+    page.route("**/users/me/identities/p1/reauth", start)
+    page.route("**/users/*/ssh-keys", lambda route: route.fallback() if route.request.method != "POST" else
+               route.fulfill(status=403, json={"detail": {"second_factor_required": True, "action": "ssh_key.add",
+                                                          "reason": "step_up_required",
+                                                          "methods": ["idp_reauth", "password"]}}))
+    show_tab(page, "profile")
+    page.fill("#us-phone", "+30 210 0000000")
+    _key(page, opened)
+    page.click("#us-ssh-add")
+    confirm = page.locator("#stepup-modal .stepup-provider-btn")
+    confirm.click(timeout=10000)
+    expect(page.locator("#confirm-modal-message")).to_have_text(
+        "This page goes to the provider now. What you changed under Profile and SFTP is not saved yet.")
+    page.click("#confirm-modal-cancel-btn")
+    expect(confirm).to_be_enabled()
+    assert started == []
+    confirm.click()
+    page.click("#confirm-modal-confirm-btn")
+    expect(page.locator("#stepup-modal .alert-error")).to_have_text("Not today.")
+    assert len(started) == 1
+
+
 def test_a_new_password_signs_this_tab_out_without_the_live_connection(page: Page, person, errors):  # noqa: F811
     # The connection opens and says nothing, and the tour's one check after a sign-in is over: nothing else is refused.
     page.route_web_socket(re.compile(r"/ws/monitor$"), lambda ws: None)
