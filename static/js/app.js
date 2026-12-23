@@ -24160,9 +24160,9 @@ const uploadManager = {
             }, undefined, wanted);
             const e = c.ok ? {} : ((await c.json().catch(() => null)) || {});
             // A proxy in front answers 502 or 504 when it lost the server, of a file that may be stored, and a 500 can
-            // come after the storing too. The vault's own 503 (busy) and 507 (no room), which bring a sentence, say
-            // that nothing was done. A 409 is said of an upload that is still open.
-            unanswered = c.status >= 500 && !((c.status === 503 || c.status === 507) && e.detail);
+            // come after the storing too. Any other answer of the vault itself (busy, no room) brings a sentence and
+            // says that nothing was done. A 409 is said of an upload that is still open.
+            unanswered = c.status === 500 || (c.status > 500 && !e.detail);
             it.finishUnanswered = unanswered || (before && !c.ok && c.status !== 409);
             if (takenBack) {                               // not committed, by the rule above
                 if (it.cancelled || it.status === 'error') return;

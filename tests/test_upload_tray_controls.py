@@ -775,7 +775,7 @@ def test_a_finish_whose_answer_never_came_is_not_said_to_have_stored_nothing():
     """A proxy answered for a server it lost, or the line broke: the file may be stored. The row says that nobody knows
     and the list is read again. A day later, when the server has let go of the upload, it still says so."""
     out = _serve("""
-    let looked = 0; loadVaultFiles = async () => { looked++; };
+    let looked = 0; loadVaultFiles = async () => { looked++; }; state.currentVault = { id: 'V' };
     const says = (status, body) => ({ ok: false, status, headers: { get: () => null },
         json: async () => { if (body === undefined) throw new Error('html'); return body; } });
     const later = async (...answers) => { fresh(ours({ replaces: null })); looked = 0; const said = [];
