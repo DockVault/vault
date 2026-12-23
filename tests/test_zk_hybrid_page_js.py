@@ -59,6 +59,7 @@ def test_no_private_key_outlives_what_it_was_opened_for(page):
 @pytest.mark.parametrize("name, titles, rows, files, acknowledged", [
     ("made at once", [OFFER, *KIT, FILE], ["1 active"], 1, True),
     ("the answer about the key is lost", [OFFER, *KIT, FILE], ["1 active"], 1, True),
+    ("made by another tab", [OFFER, *KIT, FILE], ["1 active"], 1, True),
     ("chosen early", [EARLY, OFFER, *KIT, FILE], ["1 active"], 1, True),
     ("no recovery key now", [OFFER], ["1 active"], 0, False),
     ("file not found again", [OFFER, *KIT, FILE], ["1 active"], 1, False),

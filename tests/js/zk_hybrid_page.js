@@ -253,6 +253,17 @@ const scenarios = {
             const server = new Account(checks, given);
             const lib = realLibrary();
             if (how.noLibrary) lib.pqLoader = async () => { throw new Error('blocked'); };
+            if (how.anotherTab) {
+                const answer = server.request.bind(server);
+                let began = false;
+                server.request = async (route, options) => {
+                    if (route === '/ecc/keys/hybrid' && !began) {
+                        began = true;
+                        await flowsOf(server).setUp('old');
+                    }
+                    return answer(route, options);
+                };
+            }
             const p = tab(server, { ...NEW_KEY, ...says }, { lib });
             const got = await run(p, 'unlock', () => p.zkRegisterNewKeypair());
             out[name] = { got, titles: p.titles().slice(3), rows: rows(server), format: formatOf(server.text),
@@ -264,6 +275,7 @@ const scenarios = {
         const EARLY = 'Do you use DockVault only in the browser?';
         await Promise.all([
             from('made at once', {}, SAVE_KIT),
+            from('made by another tab', {}, SAVE_KIT, { anotherTab: true }),
             from('no recovery key now', {}, { 'Save a recovery key': false }),
             from('file not found again', {}, { ...SAVE_KIT, 'Check the file': false }),
             from('chosen early', { state: 'waiting', offered: true }, { [EARLY]: true, ...SAVE_KIT }),
