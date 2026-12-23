@@ -39,7 +39,7 @@ const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'zkState'].map(cons
     'authHeaders', 'apiRequest', '_apiRequestNow', '_zkLeftBehind', '_zkSteps', 'zkResetKeys', 'zkEnsureUnlocked',
     'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
     'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',
-    'safeMessageForCode', 'isCodedCryptoError',
+    'errorKind', 'safeMessageForCode', 'isCodedCryptoError',
 ].map(shipped).join('');
 
 /** The server with the routes an account begins with. */
@@ -109,7 +109,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         if (given === undefined) return Promise.reject(new Error(`nobody answers: ${title}`));
         left[title] = left[title] || (Array.isArray(given) ? given.slice() : null);
         const one = left[title] ? left[title].shift() : given;
-        return Promise.resolve(typeof one === 'function' ? one(p) : one);
+        return Promise.resolve(typeof one === 'function' ? one(p, server) : one);
     };
     const env = {
         ECCCryptoLibrary: function none() {}, ZkHybridKeys, API_BASE: '', window: {}, state: { allVaults: [] },
@@ -316,6 +316,11 @@ const scenarios = {
                 ? refusal(503, 'busy', 'Try again.', { retryAfterMs: 7000 }) : null) }),
             from('no post-quantum key', { hybrid: false }),
             from('no post-quantum key, older server', { hybrid: false, older: true }),
+            from('no post-quantum key, changed elsewhere meanwhile', { hybrid: false }, {
+                'Confirm new passphrase': (p, server) => {
+                    server.text = JSON.stringify({ ...JSON.parse(server.text), theirs: true });
+                    return 'new';
+                } }),
             from('older server', { older: true }),
             from('wrong passphrase', {}, { 'Change passphrase': 'x' }),
             from('typed differently', {}, { 'Confirm new passphrase': 'newer' }),
@@ -360,6 +365,12 @@ const scenarios = {
             from('while the stored key is held back', 'newest', { heldBack: true }),
             from('stored key damaged', 'newest', { text: '{"v":0}' }),
             from('early file, no post-quantum key', 'early', { hybrid: false }),
+            from('early file, no post-quantum key, held back', 'early', { hybrid: false, heldBack: true }),
+            from('early file, no post-quantum key, changed elsewhere meanwhile', 'early', { hybrid: false }, {
+                'Confirm new passphrase': (p, server) => {
+                    server.text = JSON.stringify({ ...JSON.parse(server.text), theirs: true });
+                    return 'new';
+                } }),
             from('early file, older server', 'early', { hybrid: false, older: true }),
             from('newest file, older server', 'newest', { hybrid: false, older: true }),
             from('early file, given up', 'early', { loss }, { ...giveUp, ...SAVE_KIT }),

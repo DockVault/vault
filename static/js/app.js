@@ -18375,8 +18375,10 @@ function isZkVault(v) { return !!v && v.type === 'zero_knowledge'; }
 //
 // `privateKey` must be the key just recovered on this path - which is by definition the
 // registered one, because both callers verify it against the registered public key first.
+// `replaces` names the envelope this one was made from (its SHA-256), so a change saved elsewhere meanwhile is not
+// written over; an older server does not look at it.
 async function zkPutPrivateEnvelope(envelope, privateKey, registeredPublicKeyPem, userId,
-                                    newPassphrase, expectedPem) {
+                                    newPassphrase, expectedPem, replaces) {
     const body = JSON.stringify(envelope);
     // Read the re-wrapped envelope back and confirm it really recovers the same key BEFORE
     // replacing the only copy, and before spending one of the few challenges the rate budget
@@ -18408,6 +18410,7 @@ async function zkPutPrivateEnvelope(envelope, privateKey, registeredPublicKeyPem
                 body: JSON.stringify({
                     encrypted_private_key: body,
                     pop: { challenge_id: challenge.challenge_id, mac },
+                    replaces: replaces || undefined,
                 }),
             });
             return;
@@ -18840,6 +18843,7 @@ async function zkChangePassphrase() {
     // A version-2 envelope is written by zkHybridChange() alone, for a server that knows it: rewritten in an
     // older format, it would lose the records that format has no place for. Refused before the prompt.
     if (format === 'v2') throw new Error(safeMessageForCode('ENVELOPE_UNSUPPORTED', 'change'));
+    const replaces = await step(() => eccLib().envelopeDigest(priv.encrypted_private_key));
     const current = await step(() => showPrompt('Enter your CURRENT encryption passphrase.', 'Change passphrase', { password: true }));
     if (current === null) throw new Error('Cancelled.');
     let pem;
@@ -18871,7 +18875,7 @@ async function zkChangePassphrase() {
     // `pem` was already checked against that key above, so it can answer the challenge.
     const provingKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     await step(() => zkPutPrivateEnvelope(enc, provingKey, pubForChange.public_key,
-                                          pubForChange.user_id, next, pem));
+                                          pubForChange.user_id, next, pem, replaces));
     // Keep a NON-extractable runtime copy so the session stays unlocked with the same key.
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     zkArmIdleLock();
@@ -18969,7 +18973,8 @@ async function zkRestoreFromRecoveryKey(kitText) {
         // it invalid invites the user to discard the only copy of their key.
         throw new Error(safeMessageForCode(e && e.code, 'restore'));
     }
-    if (await step(() => zkHybridConcerns(format))) return step(() => zkHybridRestore(kit));
+    const { concerned, replaces } = await step(() => zkHybridLook(format));
+    if (concerned) return step(() => zkHybridRestore(kit));
     // From here the key is stored in an older format, as a server without version 2 wants it. A kit with
     // more records than that format holds is refused before its passphrase is asked for.
     if (kit.version !== 1) throw new Error(safeMessageForCode('RECOVERY_KIT_UNSUPPORTED', 'restore'));
@@ -19024,7 +19029,7 @@ async function zkRestoreFromRecoveryKey(kitText) {
     // above is the registered one (verified against it), so it can answer the challenge.
     const recoveredKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     await step(() => zkPutPrivateEnvelope(enc, recoveredKey, pub.public_key,
-                                          pub.user_id, next, pem));
+                                          pub.user_id, next, pem, replaces));
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));
     zkArmIdleLock();
 }

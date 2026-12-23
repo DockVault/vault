@@ -271,6 +271,15 @@ const ZkHybridKeys = (() => {
 
         const formatOf = text => (text === null ? null : lib.parsePrivateEnvelope(text).format);
 
+        /** Whether a text is an envelope of the format this module writes. A damaged one is not. */
+        function newest(text) {
+            try {
+                return formatOf(text) === 'v2';
+            } catch {
+                return false;
+            }
+        }
+
         /**
          * An envelope opened, with its hybrid keys told apart: `held` by component id, each checked against the public
          * key the server lists; `missing`, the components it has no key for; `rest`, the keys no component has.
@@ -338,7 +347,8 @@ const ZkHybridKeys = (() => {
         /**
          * Store a written envelope (it was opened again before it came here), and read back what is stored. The one
          * before is given up only then. Where the server says it stored other bytes than were sent, the one before is
-         * put back; where it stored them and shows others, somebody changed the key since, and theirs stays.
+         * put back, or this one is sent again where the one before is of an older format: no server lets that format
+         * replace this one. Where it stored them and shows others, somebody changed the key since, and theirs stays.
          */
         async function replace(account, identityPem, written, { keeps, retires = [], lostVaults = [] }) {
             const identity = await lib.importPrivateKeyPEM(identityPem, false);
@@ -364,14 +374,16 @@ const ZkHybridKeys = (() => {
             }
             if (answer.envelope_sha256 === written.sha256) throw problem('elsewhere');
             if (account.envelope.text === null) throw problem('notStored');
+            const again = !newest(account.envelope.text);
             try {
-                await put(account, identity, account.envelope.text, {
-                    replaces: now.sha256, keeps: ids(account.components).filter(id => !retires.includes(id)),
-                    retires: [], lostVaults: [] });
+                await put(account, identity, again ? written.text : account.envelope.text, {
+                    replaces: now.sha256, retires: [], lostVaults: [],
+                    keeps: again ? keeps : ids(account.components).filter(id => !retires.includes(id)) });
                 now = await stored(true);
             } catch (e) {
                 throw problem('unconfirmed', { cause: e });
             }
+            if (again && now.sha256 === written.sha256) return;
             throw problem(now.sha256 === account.envelope.sha256 ? 'putBack' : 'unconfirmed');
         }
 
@@ -503,7 +515,7 @@ const ZkHybridKeys = (() => {
                 if (kitFormat === null || !e || e.code === 'ENVELOPE_UNSUPPORTED') throw e;
             }
             return {
-                known: account.known,
+                known: account.known, sha256: account.envelope.sha256,
                 here: format === 'v2' || account.components.length > 0 || kitFormat === 'v2'
                     || !!(account.wait && account.wait.state === 'converted'),
             };

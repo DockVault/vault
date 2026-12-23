@@ -278,6 +278,7 @@ const zkFetchPrivateEnvelope = held('envelope');
 const zkPutPrivateEnvelope = held('put');
 const zkWrapPrivateKey = held('wrap');
 const zkHybridConcerns = held('concerns');
+const zkHybridLook = held('look');
 const zkHybridSetUp = held('hybrid');
 const zkHybridChange = held('hybrid change');
 const zkHybridExport = held('hybrid export');
@@ -286,6 +287,7 @@ const apiRequest = (path) => held('api ' + path)();
 const lib = {
   parsePrivateEnvelope: () => ({}),
   parseRecoveryKitFile: () => ({ kit: { version: 1, public_key: 'PUB', recovery: 'sealed for recovery' } }),
+  envelopeDigest: held('digest'),
   decryptPrivateEnvelope: held('derive'),
   derivePublicKeyPEMFromPrivatePEM: held('public from private'),
   privateKeyMatchesRegisteredPublicKey: held('match'),
@@ -324,6 +326,8 @@ const ANSWER = {
   'export private': 'PEM',
   proof: 'MAC',
   concerns: false,
+  look: { concerned: false, replaces: 'NAME' },
+  digest: 'NAME',
 };
 const OPS = {
   setup: () => zkRegisterNewKeypair(),
@@ -343,12 +347,12 @@ const outcome = (p) => Promise.race([
 KEYOPS = {
     "setup": ["confirm", "prompt", "prompt", "generate", "export public", "export private", "wrap",
               "api /ecc/keys/register/challenge", "proof", "api /ecc/keys/register", "import", "hybrid"],
-    "change": ["concerns", "envelope", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
+    "change": ["concerns", "envelope", "digest", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
                "wrap", "import", "put", "import"],
     "export": ["concerns", "envelope", "prompt", "derive", "api /ecc/keys/public", "match", "prompt", "prompt",
                "wrap"],
-    "restore": ["concerns", "api /ecc/keys/public", "prompt", "derive", "public from private", "match", "prompt", "prompt", "wrap",
-                "import", "put", "import"],
+    "restore": ["look", "api /ecc/keys/public", "prompt", "derive", "public from private", "match", "prompt", "prompt",
+                "wrap", "import", "put", "import"],
 }
 
 

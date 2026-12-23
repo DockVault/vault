@@ -47,9 +47,15 @@ function zkHybridForget() {
 }
 
 // Whether the account's stored key, or the recovery key file to restore from, is one only the flows can write.
-async function zkHybridConcerns(kitFormat = null) {
-    const { known, here } = await zkHybrid().concerns(kitFormat);
-    return known && here;
+async function zkHybridConcerns() {
+    return (await zkHybridLook()).concerned;
+}
+
+// The same with the name (SHA-256) of the stored envelope, which a restore writes over without opening it. It is null
+// where the server holds the envelope back and does not name it.
+async function zkHybridLook(kitFormat = null) {
+    const { known, here, sha256 } = await zkHybrid().concerns(kitFormat);
+    return { concerned: known && here, replaces: sha256 };
 }
 
 function zkHybridDay(iso) {

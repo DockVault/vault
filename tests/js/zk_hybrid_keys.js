@@ -146,8 +146,9 @@ class Server {
             return { ok: true, message: 'Private key updated' };
         }
         const format = JSON.parse(given.encrypted_private_key).v;
-        if (this.isNew && !given.replaces) throw refusal(400, 'replaces-required');
+        if (!given.replaces) throw refusal(400, 'replaces-required');
         if (given.replaces && given.replaces !== sha(this.text)) throw refusal(409, 'envelope-changed');
+        if (this.isNew && format !== 2) throw refusal(409, 'envelope-form-older');
         if (format === 2 && !this.isNew && !this.rows.some(r => r.status !== 'pending-pop')
             && this.state !== 'ready') throw refusal(409, `pq-key-${this.state === 'off' ? 'writes-off' : 'waiting'}`);
         const kept = new Set(given.keeps || []);
@@ -468,6 +469,15 @@ const toy = {
             text: toyEnvelope([{ generation: 1, seed: 'a' }]),
             rows: [toyRow(1, 'a', 'retired'), toyRow(2, 'b', 'retired')] });
         await from('wrong passphrase', { text: toyEnvelope(null, 'another') });
+        // The first envelope of the newer format, stored otherwise than it was sent.
+        const spoiled = text => JSON.stringify({ ...JSON.parse(text), spoiled: true });
+        let spoil = true;
+        await from('stored otherwise than sent', { stores(text) {
+            if (!spoil) return text;
+            spoil = false;
+            return spoiled(text);
+        } });
+        await from('stored otherwise twice', { stores: spoiled });
         await from('a key type of a later release', { wide: '0x0199', last: 1, rows: [toyRow(1, 'a', 'active')] });
         await from('busy twice', { fault: n => ([5, 6].includes(n)
             ? refusal(503, undefined, 'busy', { retryAfterMs: 1000 }) : null) });

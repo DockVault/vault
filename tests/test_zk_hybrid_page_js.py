@@ -132,6 +132,16 @@ def test_a_lock_is_not_the_end_of_the_pages_flows(page):
     assert (got["got"], got["titles"], got["opensWithNew"], got["left"]) == ("done", CHANGE, True, 0)
 
 
+@pytest.mark.parametrize("flow, name, titles", [
+    ("change", "no post-quantum key, changed elsewhere meanwhile", CHANGE),
+    ("restore", "early file, no post-quantum key, changed elsewhere meanwhile", RESTORE),
+])
+def test_an_older_key_changed_elsewhere_meanwhile_is_not_written_over(page, flow, name, titles):
+    got = page[flow][name]
+    assert (got["got"], got["titles"]) == ("envelope-changed", titles)
+    assert not got["opensWithNew"] and not got["unlocked"]
+
+
 @pytest.mark.parametrize("name, says, asked", [
     ("wrong passphrase", "Incorrect current passphrase", 1),
     ("typed differently", "Passphrases do not match.", 3),
@@ -152,6 +162,7 @@ def test_a_passphrase_that_is_not_changed(page, name, says, asked):
     ("while the stored key is held back", RESTORE, ["1 active"], "v2"),
     ("stored key damaged", RESTORE, ["1 active"], "v2"),
     ("early file, no post-quantum key", RESTORE, [], "earlier"),
+    ("early file, no post-quantum key, held back", RESTORE, [], "earlier"),
     ("early file, older server", RESTORE, [], "earlier"),
     ("early file, given up", [RESTORE[0], NEWER, KNOWN, LOSS, *RESTORE[1:], OFFER, *KIT, FILE],
      ["1 retired", "2 active"], "v2"),

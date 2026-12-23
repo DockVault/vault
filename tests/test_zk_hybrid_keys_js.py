@@ -100,6 +100,7 @@ def test_a_set_up_that_broke_off_anywhere_is_finished_by_the_next(toy):
     ("stored seed has a number already used", "active", ["1 retired", "2 retired", "3 active"], [1, 3]),
     ("busy twice", "active", ["1 active"], [1]),
     ("busy at the answer", "active", ["1 active"], [1]),
+    ("stored otherwise than sent", "active", ["1 active"], [1]),
 ])
 def test_a_set_up_goes_on_from_what_is_stored(toy, name, state, rows, records):
     got = toy["startingPoints"][name]
@@ -112,6 +113,14 @@ def test_a_set_up_goes_on_from_what_is_stored(toy, name, state, rows, records):
 def test_what_is_stored_already_is_used_and_not_written_again(toy):
     for name in ("waiting key in the envelope", "active already", "waiting", "off", "older server"):
         assert not [line for line in toy["startingPoints"][name]["log"] if line.startswith("PUT")], name
+
+
+def test_an_older_format_is_never_put_back_over_the_newer_one(toy):
+    """A server refuses that, so the envelope is sent once more: it holds everything the one before held."""
+    once, twice = (toy["startingPoints"][f"stored otherwise {name}"] for name in ("than sent", "twice"))
+    assert once["log"].count(STORE[1]) == 2 and once["sound"]
+    assert twice["got"]["failed"] == "unconfirmed" and twice["rows"] == [] and twice["left"] == 0
+    assert twice["log"].count(STORE[1]) == 2
 
 
 def test_a_seed_nobody_registered_never_becomes_the_persons_key(toy):

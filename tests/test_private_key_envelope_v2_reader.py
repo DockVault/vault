@@ -518,6 +518,7 @@ const zkHybridOpen = async (...args) => {
 };
 const zkHybridAfterUnlock = () => {};
 const zkHybridConcerns = async () => false;   // a server without version 2
+const zkHybridLook = async () => ({ concerned: false, replaces: 'NAME' });
 const zkHybridSetUp = async () => {};
 const zkPutPrivateEnvelope = answer('put', {});
 const safeMessageForCode = (code, operation) => code + ' @ ' + operation;
