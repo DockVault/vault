@@ -257,8 +257,8 @@ def _upload(monkeypatch, names, fails_at, how):
             stored.append(name)
             return SimpleNamespace(id=uuid.uuid4(), original_name=name, size_bytes=3, mime_type="text/plain")
 
-        def _remove_blobs(self, paths):
-            removed.extend(paths)
+        def remove_unrecorded(self, file_info):
+            removed.append(file_info["storage_path"])
 
     def record(**said):
         in_vain = how == "every record" or how == "record" and said["status"] == "success"

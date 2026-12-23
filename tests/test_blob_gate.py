@@ -36,7 +36,6 @@ ROOT = Path(__file__).resolve().parent.parent
 # (file, enclosing function) -> the destructive calls in it, by the callee's text, and why each may destroy.
 GATE = "the gate: a committed blob, after the kept table is asked"
 STAGING = "upload staging: never a committed blob"
-NEW_BLOB = "a new blob no committed row points to (a failed upload's own)"
 NOT_CONTENT = "not vault content"
 SECURE_DELETE = "secure_delete itself"
 
@@ -59,8 +58,6 @@ CLASSIFIED = {
     ("app/core/upload_chunk_crypto.py", "seal_stream_to_file"): (["dest_path.unlink"], STAGING),
     ("app/sftp/sftp_server.py", "VaultSFTPHandle.close"): (["os.remove"], STAGING),
     ("app/sftp/sftp_server.py", "_sweep_sftp_tmp"): (["f.unlink"], STAGING),
-    ("app/sftp/sftp_server.py", "_StreamingUpload.close"): (["orphan.unlink"], NEW_BLOB),
-    ("app/sftp/sftp_server.py", "SFTPServerInterface._make_upload_finalizer._finalize"): (["orphan.unlink"], NEW_BLOB),
     # A failed write's temporary file, a new image the setting never came to name, and the slot's old one.
     ("app/api/api_server.py", "upload_brand_asset"): (["os.remove"] * 3, NOT_CONTENT),
     ("app/api/api_server.py", "reset_brand_asset"): (["os.remove"], NOT_CONTENT),

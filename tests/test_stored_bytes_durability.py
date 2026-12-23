@@ -466,7 +466,10 @@ def _sftp_fakes(monkeypatch, tmp_path, disk):
         return SimpleNamespace(id="F")
 
     vault_service = SimpleNamespace(storage_path=tmp_path, finalize_streaming_upload=finalize,
-                                    insert_error=None)
+                                    insert_error=None,
+                                    remove_unrecorded=lambda info: (tmp_path / info["storage_path"]).unlink(True))
+    monkeypatch.setattr(mod, "PermissionService", lambda db: None)
+    monkeypatch.setattr(mod, "VaultService", lambda db, permissions: vault_service)
     # The persist check locks the vault row until its session ends; "lock" marks where it starts.
     answers = []
 

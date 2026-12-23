@@ -23025,8 +23025,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
             # Off the event loop: a file is overwritten before it is removed.
             try:
                 if file_info and file_info.get('storage_path'):
-                    await off_loop.run_to_end_on_session(db, vault_service._remove_blobs,
-                                                         [file_info['storage_path']])
+                    await off_loop.run_to_end_on_session(db, vault_service.remove_unrecorded, file_info)
             except Exception:
                 pass
 
@@ -29225,8 +29224,7 @@ async def upload_file(
                 if not _op_ok and _is_lock_wait_ran_out(e) and file_info:
                     # The file was written and its row was not (the wait for a lock ended the transaction): nothing
                     # else would ever remove it, and the web app sends the upload again.
-                    await off_loop.run_to_end_on_session(db, vault_service._remove_blobs,
-                                                         [file_info['storage_path']])
+                    await off_loop.run_to_end_on_session(db, vault_service.remove_unrecorded, file_info)
                 # Logged by the 500 handler below (an id, the class and the place, never the message).
                 audit_logger.log_action(
                     action='file_upload',
@@ -30743,8 +30741,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         # Off the event loop: a file is overwritten before it is removed.
         try:
             if file_info and file_info.get('storage_path'):
-                await off_loop.run_to_end_on_session(db, vault_service._remove_blobs,
-                                                     [file_info['storage_path']])
+                await off_loop.run_to_end_on_session(db, vault_service.remove_unrecorded, file_info)
         except Exception:
             pass
 

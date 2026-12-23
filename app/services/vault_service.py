@@ -1855,6 +1855,28 @@ class VaultService:
         never the committed DB state."""
         self._destroy_blobs(rel_paths, path='replacement')
 
+    def remove_unrecorded(self, file_info: dict) -> None:
+        """Remove the stored file of an upload that failed, unless a row names it. An error says little about that: a
+        connection that breaks as the commit is answered leaves the row, and the caller with an error. So the database
+        is asked, in a new transaction, and a file it cannot be asked about stays: bytes nobody needs can be found
+        later, a person's file removed cannot be brought back."""
+        path = file_info['storage_path']
+        try:
+            for once_more in (True, False):
+                self.db.rollback()
+                try:
+                    recorded = self.db.query(File.id).filter(File.id == file_info['id'],
+                                                             File.storage_path == path).first()
+                    break
+                except Exception:  # noqa: BLE001 -- the connection that broke: the next one is new
+                    if not once_more:
+                        raise
+        except Exception as e:  # noqa: BLE001
+            safe_event('upload.leftover.kept', e)
+            return
+        if recorded is None:
+            self._remove_blobs([path])
+
     def _destroy_blobs(self, rel_paths, *, fallback: bool = False, path: str = '') -> List[str]:
         """Destroy committed blobs (storage paths relative to the storage root), after their rows'
         deletion committed: every destruction of a committed blob comes here. A blob a legal hold

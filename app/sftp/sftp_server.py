@@ -1171,14 +1171,9 @@ class _StreamingUpload:
                         file_info=self._file_info, total_size=total_size, checksum=checksum,
                         replace_same_name=self._can_overwrite)
                 except Exception:
-                    # finalize failed AFTER the terminal was written -> unlink the orphan blob so a
-                    # failed put leaves no encrypted file with no File row.
-                    try:
-                        orphan = vault_service.storage_path / self._file_info["storage_path"]
-                        if orphan.exists():
-                            orphan.unlink()
-                    except Exception:  # noqa: BLE001
-                        pass
+                    # finalize failed AFTER the terminal was written -> remove the blob, unless the row was
+                    # stored all the same, so a failed put leaves no encrypted file with no File row.
+                    vault_service.remove_unrecorded(self._file_info)
                     raise
                 self._interface._audit(user, "file_upload", str(new_file.id),
                                        {"vault_id": str(self._vault_id), "file_name": self._filename,
@@ -2131,7 +2126,6 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     folder_id=folder_id,
                     mime_type=mime_type,
                 )
-            storage_root = vault_service.storage_path
 
             # Until the row commits, the blob is this function's to remove: the streaming context
             # unlinks it only on an error inside its block, and a refusal or a failure after the
@@ -2176,11 +2170,10 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             finally:
                 if not committed:
                     try:
-                        orphan = storage_root / file_info["storage_path"]
-                        if orphan.exists():
-                            orphan.unlink()
-                    except Exception:  # noqa: BLE001
-                        pass
+                        with get_db_context() as db:
+                            VaultService(db, PermissionService(db)).remove_unrecorded(file_info)
+                    except Exception as e:  # noqa: BLE001
+                        safe_event('upload.leftover.kept', e)
 
         return _finalize
 
