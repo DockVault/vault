@@ -247,6 +247,28 @@ def test_the_folder_and_the_tab_that_were_open_are_opened_again():
                    "lines": ["This folder was deleted or moved, so you are back at the top of the vault."]}
 
 
+def test_a_list_asked_for_too_often_is_told_in_the_servers_words_once():
+    """Any limit that answers 429 was told as "Too many password attempts", in a vault without a password too."""
+    got = _node("""
+    const busy = 'Too many requests. Please slow down.';
+    server.password = null;
+    await open(null);
+    const real = globalThis.fetch;
+    globalThis.fetch = async () => answer(429, { detail: busy });
+    const again = [await loadVaultFiles(), said.splice(0)];              // the list on screen is read again
+    state.unlockedVaultId = null;                                       // and one that is only being opened
+    const opened = [await loadVaultFiles(), said.splice(0)];
+    globalThis.fetch = async () => answer(500, { detail: 'Too many things at once (429 of them).' });
+    state.unlockedVaultId = VAULT;
+    await loadVaultFiles();
+    globalThis.fetch = real;
+    out({ again, opened, other: said, drawn });""")
+    assert got["again"] == [False, ["Too many requests. Please slow down."]]
+    assert got["opened"] == [False, ["Too many requests. Please slow down."]]
+    assert "password" not in " ".join(got["other"]), got
+    assert got["drawn"] == ["plan.txt"]
+
+
 def test_what_the_vault_does_not_ask_for_covers_nothing():
     got = _node("""
     server.password = null;

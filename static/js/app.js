@@ -16432,9 +16432,10 @@ async function loadVaultFiles(how = {}) {
         if ((error.status === 403 || error.status === 404) && state.unlockedVaultId === vault.id
                 && await leaveVaultIfGone(vault.id)) return false;
 
-        // 2. Rate limiting (429)
-        if (error.message && (error.message.includes('Too many') || error.message.includes('429'))) {
-            showError('Too many password attempts. Please try again later.');
+        // 2. Asked too often (429): in the server's words. Many a limit answers this, and few of them are about a
+        // password. Said already where the request was not a silent one.
+        if (error.status === 429) {
+            if (!error.shown) showWarning(error.message);
             return false;
         }
 
