@@ -8,6 +8,7 @@ of its own, and so has each line of the two routes. tests/test_key_loss_pg.py ha
 import asyncio
 import contextlib
 import json
+import pathlib
 import threading
 import uuid
 from datetime import timedelta
@@ -25,9 +26,10 @@ import pq_registration_reference as pr
 from _async_run import run_coroutine
 from _key_loss_worlds import NOW
 
-from app.api import key_loss_routes  # noqa: E402
+from app.api import ecc_router, key_loss_routes  # noqa: E402
 from app.core import deployment_profile, hash_slots, key_wrap_reports  # noqa: E402
 from app.core import models as m  # noqa: E402
+from app.core.body_limit import JSON_LIMIT  # noqa: E402
 from app.core.crypto_providers import hybrid_kem  # noqa: E402
 from app.core.crypto_providers.interfaces import SelfTestFailed  # noqa: E402
 from app.services import key_loss  # noqa: E402
@@ -122,11 +124,38 @@ def _of_five_vaults(db):
     db.commit()
     lost = key_loss.lost_vaults(db, me)
     assert len(lost) == 5
-    return me, lost, len(json.dumps(lost, separators=(",", ":")).encode())
+    return me, lost, len(json.dumps(lost, separators=(",", ":")).encode()) - len("[]")
 
 
-def test_a_loss_is_named_up_to_what_the_write_takes_and_past_it_is_too_long(world, db, monkeypatch):  # noqa: F811
-    assert key_loss.LONGEST_LOSS_BYTES == 1024 * 1024
+def _the_body(lost):
+    """The longest body that confirms ``lost``: the longest envelope, and both keys a person can have named."""
+    one, two = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    return pr.envelope_retire_body("\u00e9" * (ecc_router._MAX_ENVELOPE_BYTES // 2), bytes(32), [one], [two], lost, two)
+
+
+def test_the_longest_loss_that_is_named_fills_the_body_that_confirms_it(world, db, monkeypatch):  # noqa: F811
+    assert key_loss.LONGEST_ENVELOPE_BYTES == ecc_router._MAX_ENVELOPE_BYTES
+    contract = json.loads((pathlib.Path(__file__).resolve().parent.parent / "docs" / "pq-key-routes-v1.json")
+                          .read_text(encoding="utf-8"))
+    assert f"leaves {key_loss.LONGEST_LOSS_BYTES:,} bytes" in contract["conventions"]["lost_vaults_size"]
+    me, _c = kw.person(db)
+    db.commit()
+    vid, numbers = uuid.uuid4(), list(range(10 ** 9, 10 ** 9 + 90_000))
+    left = JSON_LIMIT - len(_the_body([{"vault_id": str(vid), "epochs": numbers}]))
+    numbers += range(2 * 10 ** 9, 2 * 10 ** 9 + left // 11)
+    numbers[:0] = [int("1" * (left % 11 - 1))] if left % 11 > 1 else []
+    for first, named in ((numbers[0], True), (numbers[0] * 10, False)):
+        numbers[0] = first
+        loss = [{"vault_id": str(vid), "epochs": numbers}]
+        assert len(_the_body(loss)) - JSON_LIMIT == (0 if named else 1)
+        monkeypatch.setattr(key_loss, "_losses", lambda *_: iter(
+            [key_loss._Vault(vid, False, held=set(numbers), kept=set(), lost=numbers)]))
+        status, _headers, answer = call(world, me, "GET", path=LOSS)
+        assert status == 200 and ("vaults" in answer, "too_long" in answer) == (named, not named)
+        assert not named or answer["vaults"][0]["epochs"] == numbers
+
+
+def test_a_loss_is_named_up_to_the_bound_and_past_it_is_too_long(world, db, monkeypatch):  # noqa: F811
     me, lost, size = _of_five_vaults(db)
     monkeypatch.setattr(key_loss, "LONGEST_LOSS_BYTES", size)
     answer = call(world, me, "GET", path=LOSS)[2]

@@ -22,8 +22,8 @@ loss_answer reads in one snapshot of the database. The vaults are asked about BA
 finds its rows by the vaults' indexes however many other vaults there are.
 
 A loss is as long as what the person holds, and the first look at it, with nothing of it in the database's memory, may
-take seconds. So the read stops at a loss longer than the write takes (LONGEST_LOSS_BYTES) and says too_long, and at
-most READS_AT_ONCE are at it in the whole deployment (a_place): the read, and the write's look before its locks
+take seconds. So the read stops at a loss too long to be sent back (LONGEST_LOSS_BYTES) and says too_long, and at most
+READS_AT_ONCE are at it in the whole deployment (a_place): the read, and the write's look before its locks
 (look_ahead). What the write asks with its locks held is neither bounded nor turned away.
 """
 from __future__ import annotations
@@ -42,6 +42,7 @@ from sqlalchemy.orm import aliased
 
 from app.core import hash_slots, one_at_a_time
 from app.core import models as m
+from app.core.body_limit import JSON_LIMIT
 from app.core.key_wrap_algorithms import DIRECT_DEK_ALGOS, TEAMPRIV_ALGOS
 from app.core.models import User
 from app.services.hybrid_keys import ACTIVE, SUITE_ID, _iso
@@ -49,11 +50,30 @@ from app.services.hybrid_keys import ACTIVE, SUITE_ID, _iso
 BATCH = 200                     # vaults a question names
 VAULT_COUNT_SECONDS = 3.0       # one vault's files are counted for so long at most,
 ANSWER_COUNT_SECONDS = 10.0     # and those of one answer
-LONGEST_LOSS_BYTES = 1024 * 1024    # what envelope-replace reads: a loss longer than that cannot be sent back
 READS_AT_ONCE = 2
 PLACES_LOCK = 0x6b6c            # advisory locks (app/core/one_at_a_time.py lists every class): a key for each place
 KEPT_ROWS_AT_ONCE = 200         # kept rows, up to 11 KB each, read and sent at a time
 QUERY_CANCELED = "57014"        # PostgreSQL's code for a statement its timeout ended
+
+
+def _compact(value) -> str:
+    """As a page writes it into a body: JSON with no blanks, whatever is not ASCII escaped."""
+    return json.dumps(value, separators=(",", ":"))
+
+
+def _room_for_a_loss() -> int:
+    """How long the vaults lost may be, the commas between them counted and the brackets around them not, in the body
+    that confirms them (PUT /ecc/keys/private with ``retires``): what the route reads, less the longest envelope and
+    everything else of that body, the two keys a person can have at once named in it
+    (docs/design/vault-zk-key-proof-v1.md, section 14.5)."""
+    key = str(uuid.UUID(int=0))
+    rest = {"encrypted_private_key": "\u00e9" * (LONGEST_ENVELOPE_BYTES // 2), "replaces": "0" * 64, "keeps": [key],
+            "retires": [key], "lost_vaults": [], "gives_up": key}
+    return JSON_LIMIT - len(_compact(rest))
+
+
+LONGEST_ENVELOPE_BYTES = 16384      # as the routes that store one take it (app/api/ecc_router.py)
+LONGEST_LOSS_BYTES = _room_for_a_loss()     # a longer one could not be sent back
 
 
 @dataclass
@@ -314,7 +334,7 @@ def _entries(team_key: Optional[str]) -> Iterator[tuple]:
 def loss_answer(db, user_id) -> dict:
     """The answer of GET /ecc/keys/loss?for=restore: the key in use, what lost_vaults names, and for each vault whether
     it is lost in whole and how many files are sealed under what is lost (None where they were not counted in time),
-    and how many saved link addresses go. A loss longer than LONGEST_LOSS_BYTES, as the write would be sent it, is
+    and how many saved link addresses go. A loss longer than LONGEST_LOSS_BYTES, which the write could not be sent, is
     ``too_long`` and has no ``vaults`` at all: never an empty list, which would read as nothing lost. ``db`` is a
     session of this read's own: the answer is one snapshot, of a transaction that begins and ends here."""
     db.rollback()
@@ -327,10 +347,10 @@ def loss_answer(db, user_id) -> dict:
 
 
 def _answer(db, user_id) -> dict:
-    component, losses, size = key_in_use(db, user_id), [], len("[]")
+    component, losses, size = key_in_use(db, user_id), [], 0
     named = {"component_id": None if component is None else str(component)}
     for vault in _losses(db, user_id):
-        size += len(json.dumps(_named(vault), separators=(",", ":"))) + (1 if losses else 0)
+        size += len(_compact(_named(vault))) + (1 if losses else 0)
         if size > LONGEST_LOSS_BYTES:
             return {**named, "too_long": True, "links_lost": _links_lost(db, component)}
         losses.append(vault)
