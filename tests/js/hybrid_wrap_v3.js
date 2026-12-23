@@ -906,17 +906,9 @@ if (typeof require === 'function') {
     const page = { TextEncoder, crypto: { getRandomValues() { throw new Error('the library drew randomness'); } } };
     vm.runInNewContext(text('static/js/vendor/noble/noble-pq.js') + '\nthis.loaded = DockVaultNoble;\n', page,
         { filename: 'noble-pq.js' });
-    // The suite of the proof of possession is reserved until the server has its route. Here the page's registry says
-    // that it is in use, and nothing else of it is changed.
-    // A built package holds the registry inside it, so there nothing of the proof is asked but in the page's own run.
+    // A built package holds the registry of its own release inside it, so there the proof of possession is asked only
+    // in the page's own run.
     const packaged = Boolean(process.env.DV_BUILT_PACKAGE);
-    const suites = require('../../static/js/crypto_suites.js');
-    const inUse = s => (s && s.id === '0x0705' && s.status === 'reserved'
-        ? Object.freeze({ ...s, status: 'allowed', usable: true }) : s);
-    if (!packaged) {
-        require.cache[require.resolve('../../static/js/crypto_suites.js')].exports = { ...suites,
-            registry: { ...suites.registry, byName: name => inUse(suites.registry.byName(name)) } };
-    }
     hybridWrapV3({
         Library: require('../../static/js/ecc_crypto.js'), noble: page.loaded, subtle: webcrypto.subtle,
         vectors: read('hybrid-wrap-v3/hybrid-wrap-v3.json'),

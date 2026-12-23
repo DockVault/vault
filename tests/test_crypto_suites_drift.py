@@ -269,6 +269,9 @@ IN_USE = {
                                ("hash", "SHA-256")),
                {"hkdf_salt": "dv-ecc-update-pop-v1", "hkdf_info": "private-key-update-pop",
                 "transcript_label": "dockvault-private-key-update-pop-v1"}),
+    "0x0705": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"),
+                                            ("aead", "AES-256-GCM"), ("mac", "HMAC-SHA384")),
+               {"info_label": "dv-w3-pop", "challenge_length": 32}),
     "0x0711": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
                {"hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "label": "dockvault-zk-dek-check-v1"}),
     "0x0712": (None, (("kdf", "HKDF-SHA256"), ("mac", "HMAC-SHA256")),
@@ -367,6 +370,8 @@ BODIES = {
     "0x0232": "hpke",
     "0x0241": "kem-dem",
     "0x0242": "hpke",
+    # A proof of possession sealed to a hybrid key: the challenge, not a wrap (the registry's HPKE_PROOF).
+    "0x0705": "hpke",
 }
 
 # The registry kinds key_wrap_algorithms serves, and the set of labels it accepts for each.
@@ -664,9 +669,16 @@ def test_every_body_is_pinned_and_none_changed():
 
 
 def test_every_wrap_in_use_to_a_key_names_its_body_and_nothing_else_does():
-    """A wrap to a recipient's key is opened by the code its body picks; a suite of any other shape has none."""
+    """A wrap to a recipient's key is opened by the code its body picks; a suite of any other shape has none, but a
+    proof of possession in use that seals its challenge to a hybrid key with HPKE (the registry's HPKE_PROOF), whose
+    body is "hpke" and nothing else."""
     for s in crypto_suites.REGISTRY.suites:
         wraps_to_a_key = s.usable and s.kind.startswith("wrap-") and s.key_suite is not None
+        sealed_proof = (s.usable and s.kind == crypto_suites.HPKE_PROOF and s.key_suite == "dv-key-mlkem1024-p384-cg"
+                        and s.body is not None)
+        if sealed_proof:
+            assert s.body == "hpke", (s.name, s.body)
+            continue
         assert (s.body is not None) == wraps_to_a_key, (s.name, s.kind, s.key_suite, s.body)
 
 

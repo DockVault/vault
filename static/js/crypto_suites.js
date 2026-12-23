@@ -854,10 +854,12 @@ const CryptoSuites = (() => {
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 2104"}]
     },
     {
-      "id": "0x0705", "name": "dv-proof-registration-hybrid-v1", "kind": "proof", "status": "reserved",
-      "summary": "Reserved for the proof of possession a hybrid key registration carries: the server seals a fresh challenge to the new key with HPKE, and the answer is HMAC-SHA384 under the opened challenge over an account-scoped context. Nothing reads or writes it.",
-      "key_suite": "dv-key-mlkem1024-p384-cg",
-      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}, {"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 2104"}]
+      "id": "0x0705", "name": "dv-proof-registration-hybrid-v1", "kind": "proof", "status": "allowed",
+      "summary": "The proof of possession a hybrid key registration carries: the server seals a fresh 32-byte challenge to the new key with HPKE, and the answer is HMAC-SHA384 under the opened challenge over an account-scoped context.",
+      "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}, {"role": "mac", "alg": "HMAC-SHA384", "spec": "RFC 2104"}],
+      "params": {"info_label": "dv-w3-pop", "challenge_length": 32},
+      "source": ["static/js/ecc_crypto.js", "app/services/hybrid_keys.py"]
     },
     {
       "id": "0x0711", "name": "dv-keycheck-dek-v1", "kind": "key-check", "status": "preferred",
