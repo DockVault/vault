@@ -92,7 +92,7 @@ from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
 from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, DestinationGoneError, _name_match_filter, is_refundable_serve_failure
 from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable
-from app.services.vault_service import _GONE as _DESTINATION_GONE, said_when_its_vault_went, vault_is_gone
+from app.services.vault_service import said_when_its_vault_went, vault_is_gone
 from app.core import live_session
 from app.core.id_scope import id_in_scope
 from sqlalchemy.exc import IntegrityError
@@ -245,7 +245,7 @@ async def _file_service_error_handler(request: StarletteRequest, exc: FileServic
         status_code = status.HTTP_409_CONFLICT
     else:
         status_code = status.HTTP_400_BAD_REQUEST
-    content = {"detail": str(exc)}
+    content = {**_what_is_gone(exc), "detail": str(exc)}
     if getattr(exc, "vault_id", None):
         # Which vault refused its password: a copy or a move sends two, and the page never repeats a refused one.
         content["vault_id"] = str(exc.vault_id)
@@ -272,6 +272,14 @@ class RefusedWithMore(HTTPException):
     def __init__(self, status_code: int, detail, more: dict):
         super().__init__(status_code=status_code, detail=detail)
         self.more = dict(more)
+
+
+def _what_is_gone(error) -> dict:
+    """What an answer says beside its sentence when the folder, the vault or the account a file was going to is gone
+    (DestinationGoneError): a reason a page can act on, "folder_gone" as the listing of a gone folder has it. Empty
+    for any other error, and where the database did not say which of them it was."""
+    gone = getattr(error, "gone", None)
+    return {"reason": f"{gone}_gone"} if gone in ("folder", "vault", "account") else {}
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -28833,9 +28841,9 @@ async def upload_file(
                 raise
 
             except (DuplicateNameError, DestinationGoneError) as e:
-                # Lost a same-name replace race against the name unique index, or the folder was
-                # deleted while the file was written — a clean 409 saying which.
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+                # Lost a same-name replace race against the name unique index, or the folder is gone:
+                # before the file was written, or while it was — a clean 409 saying which.
+                raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(e), more=_what_is_gone(e))
 
             except StorageLimitExceeded as refused:
                 # finalize found no room under its lock: another upload took it after the checks
@@ -28849,7 +28857,8 @@ async def upload_file(
             except Exception as e:
                 if vault_is_gone(db, vault_id):
                     # Deleted while the file was written, and its directory with it: not an error of the vault's.
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_DESTINATION_GONE['vault']) from e
+                    gone = DestinationGoneError('vault')
+                    raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(gone), more=_what_is_gone(gone)) from e
                 # Logged by the 500 handler below (an id, the class and the place, never the message).
                 audit_logger.log_action(
                     action='file_upload',
@@ -29475,8 +29484,7 @@ def _web_upload_name_lock(db, vault_id, folder_uuid, file_name, current_user, se
 
 
 def _release_web_upload_name(vault_id, folder_ids, file_name, session_id) -> None:
-    """Drop this web upload's same-name lock, wherever it may be held (the folder it was opened into,
-    and the one it committed to when that folder was gone). Token-checked, so it never frees a lock
+    """Drop this web upload's same-name lock in the folders given. Token-checked, so it never frees a lock
     that has become another upload's. Best-effort: a teardown never fails over it."""
     if not file_name:
         return
@@ -29603,13 +29611,15 @@ async def init_chunked_upload(
             folder_uuid = uuid.UUID(body.folder_id)
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid folder id")
+
     # A scoped credential may only start an upload into an in-scope folder (root => denied), and is not told whether
-    # another one is there.
+    # another one is there, or was.
     require_folder_scope(db, current_user, vault_id, body.folder_id)
-    if folder_uuid is not None:
-        folder = db.query(Folder).filter(Folder.id == folder_uuid, Folder.vault_id == vault_id).first()
-        if not folder:
-            raise HTTPException(status_code=404, detail="Folder not found in vault")
+    if folder_uuid and not db.query(Folder.id).filter(
+            Folder.id == folder_uuid, Folder.vault_id == vault_id).first():
+        # The answer a folder deleted while the file is stored gets: whoever sends the file is told the same.
+        gone = DestinationGoneError('folder')
+        raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(gone), more=_what_is_gone(gone))
 
     # The same-name lock is taken below, once the session this request opens or continues is known,
     # and only after every other refusal: see _web_upload_name_lock.
@@ -30261,12 +30271,10 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             f"File exceeds maximum size of {_size_cap // (1024 * 1024)}MB"))
     _refuse_over_owner_storage(db, vault, session.total_size, current_user)
 
-    # Re-validate the destination folder still exists (may have been deleted).
+    # The folder may have been deleted since the upload began: _assemble refuses it before it writes anything
+    # (upload_file_streaming), and the upload ends there, as when the folder goes while the file is written. It used to
+    # go to the vault's top instead, and to replace a file of its name there.
     folder_uuid = session.folder_id
-    if folder_uuid:
-        folder = db.query(Folder).filter(Folder.id == folder_uuid, Folder.vault_id == vault_id).first()
-        if not folder:
-            folder_uuid = None  # fall back to vault root rather than failing the upload
 
     # Zero-knowledge: the name is client-encrypted (session.filename is NULL). Match
     # same-name on the client blind index, and feed the streaming context a placeholder
@@ -30298,7 +30306,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
     # lock exists to stop. Captured now for the release: after a commit the session row is gone.
     _lock_name = session.filename if not is_zk else None
     _lock_session = session.id
-    _lock_folders = [session.folder_id, folder_uuid]
+    _lock_folders = [folder_uuid]
     if _lock_name:
         _web_upload_name_lock(db, vault_id, folder_uuid, _lock_name, current_user, _lock_session)
 
@@ -30509,7 +30517,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         if done is not None:
             return done
         # Lost a same-name replace race against the name unique index, or the folder (or vault) was
-        # deleted while the file was assembled — a clean 409 saying which. finalize
+        # deleted, before the file was assembled or while it was — a clean 409 saying which. finalize
         # already rolled back, but the session ROW survives intact (status='active') and for a
         # Standard vault still holds the plaintext filename/MIME as working state; the chunk
         # files are still on disk. Tear both down immediately (rather than leaving it for the
@@ -30521,7 +30529,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             db.rollback()
         shutil.rmtree(sdir, ignore_errors=True)
         _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+        raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(e), more=_what_is_gone(e))
     except ValueError as e:
         await _remove_orphan_blob()
         done = _finished_meanwhile()

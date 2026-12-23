@@ -60,14 +60,15 @@ def test_words_that_are_no_id_are_refused_as_a_hidden_folder(db, limited):
     assert str(refused.value) == temp_scope.OUT_OF_SCOPE
 
 
-@pytest.mark.parametrize("route, check", [
-    (api.init_chunked_upload, "require_folder_scope("), (api.move_folder_endpoint, "require_item_scope("),
-    (api.copy_folder_endpoint, "require_item_scope(")])
-def test_a_route_asks_for_the_scope_before_it_looks_the_folder_up(route, check):
+@pytest.mark.parametrize("route, check, missing", [
+    (api.init_chunked_upload, "require_folder_scope(", "DestinationGoneError('folder')"),
+    (api.move_folder_endpoint, "require_item_scope(", "Folder not found in"),
+    (api.copy_folder_endpoint, "require_item_scope(", "Folder not found in")])
+def test_a_route_asks_for_the_scope_before_it_looks_the_folder_up(route, check, missing):
     """Mutation: any of the three the other way round, as it was: caught."""
     source = inspect.getsource(inspect.unwrap(route))
-    assert source.count("Folder not found in") == 1
-    assert 0 < source.index(check) < source.index("Folder not found in")
+    assert source.count(missing) == 1
+    assert 0 < source.index(check) < source.index(missing)
 
 
 @pytest.mark.parametrize("route", [api.move_file_endpoint, api.copy_file_endpoint])

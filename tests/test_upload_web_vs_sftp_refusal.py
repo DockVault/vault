@@ -410,6 +410,7 @@ const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const zkWriteFailureMessage = (e) => (e && e.zkKeyMismatch) ? e.message
     : (isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'Zero-knowledge encryption failed.');
 const uploadManager = { items: new Map(), enqueueNamed(entries, place) { enqueued.push(...entries); placed.push(place); },
+    noteSkipped() {},
 """ + _resolver_src(js) + """
 };
 """ + unique + _upload_files_src(js) + """
@@ -874,7 +875,7 @@ const els = {};
 const el = (id) => els[id] || (els[id] = { id, textContent: '', value: '', checked: false, disabled: false,
     addEventListener() {}, removeEventListener() {}, focus() {}, select() {},
     querySelectorAll: () => [], querySelector: () => null, classList: { add() {}, remove() {} } });
-const document = { getElementById: el };
+const document = { getElementById: el }, window = {};
 """ + fn + """
 const ask = (by) => { resolveUploadConflict('X', 'X - 1', by);
     return [els['uc-title'].textContent, els['uc-what'].textContent, els['uc-replace-label'].textContent]; };

@@ -220,7 +220,8 @@ LIFTED = ("async _run(id) {", "async _serverHoldsAll(it) {", "async _fireReplace
           "_start(it) {", "_rowForPick(was) {",
           # the run's account: every request and every toast on the run's path asks it
           "_stale(it) {", "_send(it, url, opts, onBehalfOf, wanted) {", "_signedOutError() {", "_signedOut(err, it) {", "_say(it, fn) {",
-          "async _persistResume(it) {")
+          "async _persistResume(it) {", "_refusal(answer, sentence) {", "async _placeIsGone(it, reason) {",
+          "_fileAtHand(it) {")
 
 DEL_OLD, DEL_NEW = "DELETE /vaults/V/uploads/old-sess", "DELETE /vaults/V/uploads/new-sess"
 COMPLETE = "POST /vaults/V/uploads/new-sess/complete"
@@ -672,6 +673,76 @@ def test_an_upload_the_server_had_already_stored_is_finished_by_a_resume_and_sen
     log = out["reloaded"]["log"]
     assert log[-1] == COMPLETE and not any(r.startswith("PUT") for r in log), log
     assert out["reloaded"]["o"]["status"] == "done", out["reloaded"]
+
+
+FOLDER_GONE = ("The folder this file was going into was deleted or moved before the file was stored. "
+               "Nothing has been stored.")
+
+
+def test_an_upload_whose_folder_is_gone_can_go_into_the_open_one():
+    """It was stored at the top of the vault. Now nothing is, and Resume would only hear the same answer again: the
+    row offers the folder that is open, in the vault the file was for, and the file goes there as a new upload."""
+    out = _serve("""
+    const refused = (body) => ({ ok: false, status: 409, json: async () => body });
+    const gone = (reason) => refused({ reason, detail: %s });
+    const plain = new File([new Uint8Array(10)], 'as picked');
+    const rowOf = () => { const it = um.items.get('o');
+        return { status: it.status, error: it.error, sig: um._controlSig(it), session: it.sessionId,
+                 held: [...it.received] }; };
+    const run = async (extra, answer) => { fresh(ours(Object.assign({ replaces: null, file: plain }, extra)));
+        server.completes = [answer]; await um._run('o'); return Object.assign(rowOf(), { records: records.slice() }); };
+    out.folder = await run({}, gone('folder_gone'));
+    out.vault = await run({}, gone('vault_gone'));
+    out.other = await run({}, refused({ detail: 'A file with that name already exists in this folder.' }));
+    out.chat = await run({ watch: { done() {}, failed(why) { out.chatHears = why; } } }, gone('folder_gone'));
+    const zk = { isZk: true, clientFileId: 'c' };
+    out.sealed = await run({ ...zk, file: null, zkPlain: { file: plain } }, gone('folder_gone'));
+    out.fromTheSavedCopy = await run({ ...zk, file: {} }, gone('folder_gone'));
+
+    // "Upload here" is for the vault the file was for, and the row goes when the new upload is in the tray.
+    const sentOn = []; let queued = 1;
+    globalThis.uploadFiles = async (files) => { sentOn.push(files.map((f) => [f.name, f.size])); return queued; };
+    out.stays = await run({}, gone('folder_gone')) && [];
+    log.length = 0;
+    for (const vault of [null, { id: 'W' }]) { state.currentVault = vault; await um.uploadHere('o'); }
+    out.stays.push(log.slice(), sentOn.length, !!um.items.get('o'));
+    state.currentVault = { id: 'V' };
+    queued = 0; await um.uploadHere('o'); out.stays.push(!!um.items.get('o'));          // the question was dismissed
+    queued = 1; await Promise.all([um.uploadHere('o'), um.uploadHere('o')]);            // pressed twice
+    out.stays.push(!!um.items.get('o'));
+    out.sentOn = sentOn; state.currentVault = null;
+    """ % json.dumps(FOLDER_GONE), extra=("async uploadHere(id) {",))
+    offered = FOLDER_GONE + " To put it in the folder that is open, press Upload here."
+    assert out["folder"] == {"status": "error", "error": offered, "sig": "here,cancel", "session": None, "held": [],
+                             "records": []}
+    # A vault that is gone offers nothing to resume and nowhere to go; any other refusal keeps its Resume.
+    assert (out["vault"]["sig"], out["vault"]["error"]) == ("cancel", FOLDER_GONE)
+    assert (out["other"]["sig"], out["other"]["session"]) == ("resume,cancel", "new-sess")
+    # A file the chat waits for is the chat's to send again, and the chat hears why.
+    assert out["chat"]["sig"] == "cancel" and out["chatHears"] == FOLDER_GONE
+    # Encrypted in this browser: its saved copy goes with the session, and only the file itself can go elsewhere.
+    assert out["sealed"]["sig"] == "here,cancel" and out["sealed"]["records"] == ["new-sess"]
+    assert out["fromTheSavedCopy"]["sig"] == "cancel"
+    said, before, there, dismissed, after = out["stays"]
+    assert len(said) == 2 and all('Open the vault "X" was going into' in line for line in said)
+    assert (before, there, dismissed, after) == (0, True, True, False)
+    assert out["sentOn"] == [[["X", 10]]] * 2, "sent under the row's name, once per press that counted"
+
+
+def test_an_upload_that_may_not_begin_because_its_folder_is_gone_says_so_and_offers_the_open_one():
+    js = APP_JS.read_text(encoding="utf-8")
+    out = _node(SERVER % ("".join(_method(js, h) for h in LIFTED + DRAWN + ("async _init(it) {",)), """
+    const authHeaders = () => ({}), authToken = null;
+    """ + MINI_DOM + """
+    const answer = (body) => ({ ok: false, status: 409, json: async () => body });
+    const begin = async (body) => { fresh(sent('o', null, { received: new Set(), file: { type: '' } }));
+        um._send = async () => answer(body); await um._run('o'); um.render(); return seen('o'); };
+    out.gone = await begin({ reason: 'folder_gone', detail: %s });
+    out.other = await begin({ detail: 'This vault is full.' });
+    """ % json.dumps(FOLDER_GONE)))
+    assert out["gone"] == {"buttons": ["here:Upload here", "cancel"],
+                           "sub": FOLDER_GONE + " To put it in the folder that is open, press Upload here."}
+    assert out["other"] == {"buttons": ["resume", "cancel"], "sub": "This vault is full."}
 
 
 def test_a_skipped_file_stays_in_the_list_until_it_is_cleared_and_holds_no_name():

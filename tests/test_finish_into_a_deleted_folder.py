@@ -12,6 +12,7 @@ tests/test_upload_completion_answers_others_live.py deletes a folder while an up
 running stack.
 """
 import ast
+import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +25,10 @@ from _bare_api_env import set_bare_api_env
 from _memory_db import MemoryDB
 from app.core.models import Vault
 
-set_bare_api_env()          # two tests import app.api.api_server, which needs it when this module runs alone
+set_bare_api_env()          # app.api.api_server needs it when this module runs alone
+
+from test_account_limits_enforcement import _raw, _request, people  # noqa: E402,F401
+from test_host_accounts import _insert, _rows, _vault as _new_vault, world  # noqa: E402,F401
 
 pytestmark = pytest.mark.unit
 
@@ -93,7 +97,7 @@ def test_an_insert_that_names_a_deleted_folder_is_answered_as_that(finish):
     db = _DB({Vault: [vault]}, code="23503", constraint="files_folder_id_fkey")
     with pytest.raises(vs.DestinationGoneError) as gone:
         call(db, vault.id, folder_id=uuid.uuid4())
-    assert str(gone.value) == vs._GONE["folder"]
+    assert str(gone.value) == vs._GONE["folder"] and gone.value.gone == "folder"
     assert "Nothing has been stored" in str(gone.value) and "already exists" not in str(gone.value)
     # Rolled back, then the new file removed: its removal overwrites the whole file, which must not happen
     # while the transaction still holds the vault's row.
@@ -147,6 +151,24 @@ def test_a_vault_deleted_before_the_row_is_answered_as_that(finish):
     assert len(removed) == 1
 
 
+@pytest.mark.parametrize("where", ["deleted", "in another vault"])
+def test_nothing_is_begun_for_a_folder_that_is_gone(where, tmp_path):
+    """The one place every upload goes through. It went on at the top of the vault for a folder that was gone."""
+    import app.services.vault_service as vs
+    from app.core.models import File, Folder
+    vault, folder_id = _vault(), uuid.uuid4()
+    folders = [] if where == "deleted" else [SimpleNamespace(id=folder_id, vault_id=uuid.uuid4())]
+    db = _DB({Vault: [vault], Folder: folders, File: []})
+    svc = vs.VaultService.__new__(vs.VaultService)
+    svc.db, svc.storage_path = db, tmp_path
+    svc.permission_service = SimpleNamespace(require_vault_permission=lambda *a, **k: None)
+    with pytest.raises(vs.DestinationGoneError) as gone:
+        svc.upload_file_streaming(vault_id=vault.id, file_name="a.bin", user=SimpleNamespace(id=uuid.uuid4()),
+                                  folder_id=folder_id)
+    assert gone.value.gone == "folder" and str(gone.value) == vs._GONE["folder"]
+    assert list(tmp_path.iterdir()) == [] and db.added == [], "something was written for it"
+
+
 # (the route, how its handler for a name clash is written: every route answers both the same way)
 UPLOAD_ROUTES = ["_receiver_finish", "_complete_chunked_upload", "upload_file"]
 
@@ -163,12 +185,76 @@ def test_each_upload_route_answers_it_as_it_answers_a_name_clash(route):
     (handler,) = handlers
     assert ast.unparse(handler.type) == "(DuplicateNameError, DestinationGoneError)"
     assert "HTTP_409_CONFLICT" in ast.unparse(handler) and "detail=str(e)" in ast.unparse(handler)
+    if route != "_receiver_finish":             # a link's upload names no folder of its own: nothing for a page to do
+        assert "more=_what_is_gone(e)" in ast.unparse(handler)
+
+
+def _start_in(people, folder_id):
+    """POST /vaults/{id}/uploads by the vault's owner, for a.txt of six bytes into ``folder_id``."""
+    from app.api import api_server as api
+    from app.core import models as m
+    body = api.ChunkedUploadInit(file_name="a.txt", total_size=6, total_chunks=1, folder_id=folder_id)
+    with people.w.factory() as db:
+        return run_coroutine(_raw(api.init_chunked_upload)(
+            vault_id=people.vault, body=body, request=_request(), current_user=db.get(m.User, people.owen), db=db,
+            x_vault_password=None))
+
+
+@pytest.mark.parametrize("where", ["deleted", "in another vault"])
+def test_no_upload_begins_for_a_folder_that_is_gone(people, where):
+    """In another vault: the folder is there, only not in this one."""
+    from app.api import api_server as api
+    from app.services.vault_service import _GONE
+    folder = uuid.uuid4() if where == "deleted" else _insert(
+        people.w, "folders", vault_id=_new_vault(people.w, people.owen, "Another"), name="Plans")
+    with pytest.raises(api.RefusedWithMore) as refused:
+        _start_in(people, str(folder))
+    said = refused.value
+    assert (said.status_code, said.detail, said.more) == (409, _GONE["folder"], {"reason": "folder_gone"})
+    assert _rows(people.w, "chunked_upload_sessions") == []
+
+
+def test_an_upload_whose_folder_went_meanwhile_ends_and_leaves_the_top_of_the_vault_alone(people, monkeypatch):
+    """It was stored at the top of the vault, over a file of that name there."""
+    from app.api import api_server as api
+    from app.core import models as m
+    from app.services.vault_service import _GONE
+    w = people.w
+    top = _insert(w, "files", vault_id=people.vault, name="a.txt", original_name="a.txt", size_bytes=3,
+                  storage_path=str(w.storage / "top.bin"), is_encrypted=True, uploaded_by=people.mia)
+    folder = _insert(w, "folders", vault_id=people.vault, name="Plans")
+    session = uuid.UUID(_start_in(people, str(folder))["session_id"])
+    staged = w.storage / "_uploads" / str(session)
+    staged.mkdir(parents=True, exist_ok=True)
+    (staged / "chunk_000000").write_bytes(b"newer.")
+    with w.engine.begin() as c:
+        c.execute(w.md.tables["folders"].delete())
+    monkeypatch.setattr(api, "_admitted_again",
+                        lambda db, token, vid, *a, **k: (db.get(m.User, people.owen), db.get(m.Vault, vid)))
+
+    async def nothing():
+        return {}
+    request = SimpleNamespace(headers={"authorization": "Bearer t"}, client=SimpleNamespace(host="192.0.2.8"),
+                              url=SimpleNamespace(path="/"), method="POST", json=nothing)
+    with w.factory() as db, pytest.raises(api.RefusedWithMore) as refused:
+        run_coroutine(api._complete_chunked_upload(people.vault, session, request, db.get(m.User, people.owen), db,
+                                                   None, nothing))
+    said = refused.value
+    assert (said.status_code, said.detail, said.more) == (409, _GONE["folder"], {"reason": "folder_gone"})
+    assert [f["id"] for f in _rows(w, "files")] == [top], "the file at the top, and no other"
+    assert _rows(w, "chunked_upload_sessions") == [] and not staged.exists(), "the upload ended"
 
 
 def test_a_copy_or_a_move_into_a_deleted_folder_is_answered_409():
     """Copies and moves answer a service error through the app's handler for them."""
     from app.api.api_server import _file_service_error_handler
     from app.services.vault_service import DestinationGoneError, _GONE
-    response = run_coroutine(_file_service_error_handler(None, DestinationGoneError(_GONE["folder"])))
-    assert response.status_code == 409
-    assert _GONE["folder"].encode() in response.body
+    from app.services.vault_service import FileServiceError
+    for gone, reason in (("folder", "folder_gone"), ("vault", "vault_gone"), ("account", "account_gone"),
+                         ("either", None)):
+        response = run_coroutine(_file_service_error_handler(None, DestinationGoneError(gone)))
+        assert response.status_code == 409
+        said = json.loads(response.body)
+        assert (said["detail"], said.get("reason")) == (_GONE[gone], reason), gone
+    other = json.loads(run_coroutine(_file_service_error_handler(None, FileServiceError("No."))).body)
+    assert other == {"detail": "No."}

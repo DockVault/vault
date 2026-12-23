@@ -273,15 +273,18 @@ class StorageLimitExceeded(FileTooLargeError):
 class DestinationGoneError(FileServiceError):
     """The folder or the vault a file was being stored into, or the account it was being stored for,
     was deleted before the file's row was written. Nothing is stored: finalize_streaming_upload rolls
-    back and removes the new file, and the routes answer 409."""
-    pass
+    back and removes the new file, and the routes answer 409. ``gone`` names it, one of _GONE's keys."""
+
+    def __init__(self, gone: str):
+        super().__init__(_GONE[gone])
+        self.gone = gone
 
 
 # What finalize_streaming_upload says when what the file was going into was deleted meanwhile.
 _GONE = {
     'vault': "The vault this file was going into was deleted before the file was stored. "
              "Nothing has been stored.",
-    'folder': "The folder this file was going into was deleted before the file was stored. "
+    'folder': "The folder this file was going into was deleted or moved before the file was stored. "
               "Nothing has been stored.",
     # The account a file's row names (files.uploaded_by, as modified_by): deleted while its own upload, or
     # an upload through a link it made, was finishing.
@@ -307,7 +310,7 @@ def said_when_its_vault_went(db, vault_id):
                 raise
             except Exception as failed:
                 if vault_is_gone(db, vault_id):
-                    raise DestinationGoneError(_GONE['vault']) from failed
+                    raise DestinationGoneError('vault') from failed
                 raise
         return run
     return decorated
@@ -1610,7 +1613,10 @@ class VaultService:
         if folder_id:
             folder = self.db.query(Folder).filter(Folder.id == folder_id).first()
             if not folder or folder.vault_id != vault_id:
-                raise FolderNotFoundError("Folder not found or not in vault")
+                # Deleted since the caller asked for it: the same answer as when it goes while the file is written
+                # (finalize_streaming_upload). Never the vault's top instead: the file would land where nobody put
+                # it, and take the place of a file of its name there.
+                raise DestinationGoneError('folder')
 
         # File ID: a CLIENT-supplied id (zero-knowledge v2 name binding — the browser seals the
         # name bound to this id before the row exists) or a server-generated one. The endpoint
@@ -2087,7 +2093,7 @@ class VaultService:
                       .with_for_update(key_share=True).first())
         if locked is None:
             # Deleted while the file was written: a row inserted now would fail on the vault it names.
-            self._give_up(file_info, DestinationGoneError(_GONE['vault']))
+            self._give_up(file_info, DestinationGoneError('vault'))
         stored, limit = int(locked.total_size_bytes or 0), locked.size_limit
         if limit and stored + total_size > limit:
             self._give_up(file_info, StorageLimitExceeded(
@@ -2332,7 +2338,7 @@ class VaultService:
                     rename_on_clash=True, under_lock=under_lock, with_row=with_row, _name_retries=_name_retries - 1)
             self._remove_blobs([file_info['storage_path']])
             if gone:
-                raise DestinationGoneError(_GONE[_gone_by(e)]) from None
+                raise DestinationGoneError(_gone_by(e)) from None
             raise DuplicateNameError("A file with that name already exists in this folder.")
         # A refresh failure AFTER a successful commit is non-fatal — the row is already durable. Guard
         # it so finalize never raises past the commit: otherwise the exception would reach a caller's

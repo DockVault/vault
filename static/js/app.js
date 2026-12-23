@@ -23142,6 +23142,13 @@ const uploadManager = {
         return Date.parse(zoned ? text : text + 'Z') || 0;
     },
 
+    // The error for an answer that refused an upload: its sentence, and the reason the server says beside it.
+    _refusal(answer, sentence) {
+        const err = new Error(sentence);
+        if (answer && typeof answer.reason === 'string') err.reason = answer.reason;
+        return err;
+    },
+
     async _init(it) {
         const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads`, {
             method: 'POST',
@@ -23181,7 +23188,7 @@ const uploadManager = {
             // never asks to continue one, so an upload of a file already in flight simply opens
             // its own session. The server still refuses a mismatched resume for callers that do
             // name a session -- there is just no browser state to render for it.
-            throw new Error(typeof d === 'string' ? d
+            throw this._refusal(e, typeof d === 'string' ? d
                 : (d && d.message) || 'Could not start upload');
         }
         const data = await r.json();
@@ -23619,7 +23626,7 @@ const uploadManager = {
                     return;
                 }
                 const d = e.detail;
-                throw new Error(typeof d === 'string' ? d : (d && d.message) || 'Finalising failed');
+                throw this._refusal(e, typeof d === 'string' ? d : (d && d.message) || 'Finalising failed');
             }
             if (it.isZk && it.sessionId) await zkUploadStore.delete(it.sessionId);  // committed — drop the saved record
             it.zkStream = null; it.zkPlain = null;   // the writer session ends with its transfer
@@ -23651,6 +23658,7 @@ const uploadManager = {
             if (it.cancelled) return;
             it.status = 'error';
             it.error = err.message || String(err);
+            if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
             // Refused for the vault's password, which changed while this ran: it goes on once the new one is given.
             it.needsPassword = VAULT_PASSWORD_REFUSED.test(it.error);
             if (it.needsPassword && state.vaultCovered && state.currentVault
@@ -23662,6 +23670,48 @@ const uploadManager = {
         } finally {
             this._aborts.delete(it._abort);
             it._running = false;
+        }
+    },
+
+    // The folder this upload was going into was deleted or moved to another vault, or its vault was deleted. Nothing
+    // was stored, and the server has let go of what it held of it, so there is nothing to resume. For a folder, the
+    // row offers the one that is open instead, where the file is at hand.
+    async _placeIsGone(it, reason) {
+        const held = it.sessionId;
+        it.placeGone = true;
+        it.sessionId = null;
+        it.received = new Set();
+        it.zkStream = null;
+        // A file the chat waits for is the chat's to send again.
+        it.canGoElsewhere = reason === 'folder_gone' && !it.watch && !!this._fileAtHand(it);
+        if (it.canGoElsewhere) it.error += ' To put it in the folder that is open, press Upload here.';
+        if (it.isZk && held) await zkUploadStore.delete(held);
+    },
+
+    // The file itself, as it was picked. A zero-knowledge upload continued from the encrypted copy this browser kept
+    // has none: only its owner has the file.
+    _fileAtHand(it) {
+        return it.isZk ? ((it.zkPlain && it.zkPlain.file) || null) : (it.file || null);
+    },
+
+    // Upload the file to the folder that is open, as a new upload, with its question where the name is taken there. The
+    // row stays until the new one is in the tray.
+    async uploadHere(id) {
+        const it = this.items.get(id);
+        const file = it && it.canGoElsewhere ? this._fileAtHand(it) : null;
+        if (!file || it.goingElsewhere) return;
+        if (!state.currentVault || String(state.currentVault.id) !== String(it.vaultId)) {
+            showError(`Open the vault "${it.fileName}" was going into, and the folder you want it in, then press `
+                    + 'Upload here again.');
+            return;
+        }
+        it.goingElsewhere = true;
+        try {
+            const named = file.name === it.fileName ? file
+                : new File([file], it.fileName, { type: file.type, lastModified: file.lastModified });
+            if (await uploadFiles([named])) { this.items.delete(id); this.render(); }
+        } finally {
+            it.goingElsewhere = false;
         }
     },
 
@@ -24380,7 +24430,8 @@ const uploadManager = {
         // A row whose own cancel is out offers Cancel and nothing else: not Resume, not the re-pick,
         // and not Pause either -- there is nothing left of it to pause.
         if (!it.cancelled && (it.status === 'uploading' || it.status === 'queued' || it.status === 'completing' || it.status === 'pausing')) s.push('pause');
-        if ((it.status === 'paused' || it.status === 'error') && !it.cancelled) s.push('resume');
+        if ((it.status === 'paused' || it.status === 'error') && !it.cancelled && !it.placeGone) s.push('resume');
+        if (it.canGoElsewhere) s.push('here');
         if (this._canRepick(it)) s.push('resume-text');
         if (it.status !== 'done') s.push('cancel');
         return s.join(',');
@@ -24397,6 +24448,7 @@ const uploadManager = {
             b.addEventListener('click', () => {
                 if (action === 'pause') this.pause(it.id);
                 else if (action === 'resume') this.resume(it.id);
+                else if (action === 'here') this.uploadHere(it.id);
                 else if (action === 'cancel') this.cancel(it.id);
             });
             el.appendChild(b);
@@ -24404,7 +24456,9 @@ const uploadManager = {
         const st = it.status;
         if (!it.cancelled && (st === 'uploading' || st === 'queued' || st === 'completing' || st === 'pausing')) add('pause', 'pause', 'Pause');
         // Not while its own cancel is out: there is nothing a Resume could do for it.
-        if ((st === 'paused' || st === 'error') && !it.cancelled) add('resume', 'play', 'Resume');
+        // Nor where the folder or the vault is gone: the same answer would come again.
+        if ((st === 'paused' || st === 'error') && !it.cancelled && !it.placeGone) add('resume', 'play', 'Resume');
+        if (it.canGoElsewhere) add('here', null, 'Upload here, to the folder that is open', 'Upload here');
         // Anything that can be continued by re-selecting the file gets the button that does it; a
         // zero-knowledge item sealed up front, with no local ciphertext, offers only Cancel (+ the
         // note below).

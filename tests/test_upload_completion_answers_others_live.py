@@ -308,7 +308,7 @@ def test_a_folder_deleted_while_an_upload_into_it_completes_is_said_so(admin, va
     r = answers["complete"]
     assert deleted_at < answers["ended"], "the completion ended before the folder's delete did: nothing raced"
     assert r.status_code == 409, r.text
-    assert r.json()["detail"] == ("The folder this file was going into was deleted before the file was "
+    assert r.json()["detail"] == ("The folder this file was going into was deleted or moved before the file was "
                                   "stored. Nothing has been stored."), r.text
     assert admin.get(f"/vaults/{vault['id']}/files").json()["items"] == []
     assert all(s["session_id"] != sid for s in admin.get(f"/vaults/{vault['id']}/uploads").json())

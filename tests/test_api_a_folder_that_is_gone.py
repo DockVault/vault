@@ -100,10 +100,11 @@ def test_no_other_route_tells_such_a_credential_either(admin, request):
         for what in (str(uuid.uuid4()), elsewhere):
             answer = call(what)
             assert (answer.status_code, answer.content) == (403, hidden.content), (name, answer.text)
-    # Who is not limited to a folder is told that it is not there, as before.
+    # Who is not limited to a folder is told that it is not there, as before: 404, and 409 where a file was to go in.
     gone = str(uuid.uuid4())
-    for answer in (admin.post(f"/vaults/{vid}/folders/{gone}/move", json=goes("dest_parent_folder_id", mine)),
-                   admin.post(f"/vaults/{vid}/folders/{gone}/copy", json=goes("dest_parent_folder_id", mine)),
-                   admin.post(f"/vaults/{vid}/uploads", json={"file_name": "p.txt", "total_size": 3,
-                                                              "total_chunks": 1, "folder_id": gone})):
-        assert answer.status_code == 404, answer.text
+    for status, answer in (
+            (404, admin.post(f"/vaults/{vid}/folders/{gone}/move", json=goes("dest_parent_folder_id", mine))),
+            (404, admin.post(f"/vaults/{vid}/folders/{gone}/copy", json=goes("dest_parent_folder_id", mine))),
+            (409, admin.post(f"/vaults/{vid}/uploads", json={"file_name": "p.txt", "total_size": 3,
+                                                             "total_chunks": 1, "folder_id": gone}))):
+        assert answer.status_code == status, answer.text

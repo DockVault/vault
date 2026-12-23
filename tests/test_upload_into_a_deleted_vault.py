@@ -67,13 +67,14 @@ def test_a_step_that_fails_because_its_vault_went_says_so(place, failure):
             step(1, checksum="c")
     assert str(gone.value) == ("The vault this file was going into was deleted before the file was stored. Nothing has "
                                "been stored.")
+    assert gone.value.gone == "vault", "the reason the answer carries beside the sentence"
     assert gone.value.__cause__ is failure
 
 
 def test_any_other_failure_stays_what_it_was_and_a_step_that_works_is_left_alone(place, monkeypatch):
     """Mutation: every failure told as a deleted vault: caught."""
     w = place
-    folder_went = vs.DestinationGoneError(vs._GONE["folder"])
+    folder_went = vs.DestinationGoneError("folder")
     with w.factory() as db:
         for failure in FAILURES + [folder_went]:
             with pytest.raises(type(failure)) as raised:
@@ -109,7 +110,9 @@ def test_the_plain_upload_asks_before_it_answers_with_an_internal_error():
     assert last, "the handler of a file that failed"
     first = min(last, key=lambda h: len(ast.unparse(h))).body[0]
     assert ast.unparse(first.test) == "vault_is_gone(db, vault_id)"
-    assert "HTTP_409_CONFLICT" in ast.unparse(first) and "_DESTINATION_GONE['vault']" in ast.unparse(first)
+    assert [ast.unparse(line) for line in first.body] == [
+        "gone = DestinationGoneError('vault')",
+        "raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(gone), more=_what_is_gone(gone)) from e"]
 
 
 # ------------------------------------------------------------------------------------------ words for people
