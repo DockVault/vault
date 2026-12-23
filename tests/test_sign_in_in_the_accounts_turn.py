@@ -519,7 +519,7 @@ def test_a_change_of_somebody_elses_account_takes_that_accounts_turn_before_it_t
     from app.api import api_server as api
     source = inspect.getsource(api.update_user)
     steps = ("n_bl = _blacklist_user_vault_keys(db, user.id, current_user.id)",
-             "    if not is_self:\n        _sessions_turn(db, user.id)",
+             "    if not is_self:\n        _in_the_accounts_turn(db, user)",
              "    elif sftp:\n        _sessions_turn(db, user.id)", "sftp_switches.read_again(db, user)",
              "if removes_last_admin(db, user):", "outcome = _credential_change(",
              "sftp_switches.turn(user, switch, on, by_themselves=is_self)",
@@ -527,7 +527,7 @@ def test_a_change_of_somebody_elses_account_takes_that_accounts_turn_before_it_t
     assert all(step in source for step in steps), [step for step in steps if step not in source]
     order = [source.index(step) for step in steps]
     assert order == sorted(order), order
-    assert source.count("_sessions_turn(db, user.id)") == 2
+    assert source.count("_sessions_turn(db, user.id)") == source.count("_in_the_accounts_turn(db, user)") == 1
 
 
 def test_a_sign_in_waits_a_short_time_for_its_turn_and_the_transaction_gets_its_own_wait_back(monkeypatch):
@@ -587,16 +587,17 @@ def test_the_other_routes_that_lock_or_turn_off_an_account_take_its_turn_before_
     import inspect
     from app.api import user_management_api as um
     source = inspect.getsource(getattr(um, route))
-    steps = (first, "_sessions_turn(db, user.id)", "removes_last_admin(db, user)",
+    turn = "_in_the_accounts_turn(db, user)" if route == "update_user" else "_sessions_turn(db, user.id)"
+    steps = (first, turn, "removes_last_admin(db, user)",
              f"_account_lost_standing(db, user, actor={actor}, because=", "_revoke_sessions(db, user_id=user.id")
     assert all(step in source for step in steps), [step for step in steps if step not in source]
     order = [source.index(step) for step in steps]
     assert order == sorted(order), order
-    assert source.count("_sessions_turn(db, user.id)") == 1
+    assert source.count(turn) == 1
     # Not for the caller's own account in the route that may be called for it (it changes nothing of its standing).
     if route == "update_user":
-        assert "    if current_user.id != user_id:\n        from app.api.api_server import _sessions_turn\n" \
-               "        _sessions_turn(db, user.id)" in source
+        assert "    if current_user.id != user_id:\n        from app.api.api_server import _in_the_accounts_turn\n" \
+               "        _in_the_accounts_turn(db, user)" in source
 
 
 def test_the_order_of_the_locks_names_the_rows_of_an_auditor_right_after_the_turn():

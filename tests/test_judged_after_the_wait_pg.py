@@ -20,9 +20,9 @@ set_bare_api_env()
 
 from test_host_compliance import _case, _user  # noqa: E402
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine  # noqa: E402,F401
-from app.api import api_server as api, compliance_router, ecc_router  # noqa: E402
+from app.api import api_server as api, compliance_router, ecc_router, user_management_api as um  # noqa: E402
 from app.config.effective import set_brand_overrides  # noqa: E402
-from app.core import auditor_rights, host_compliance, models as m, rooms, settings_store  # noqa: E402
+from app.core import admin_grants, auditor_rights, host_compliance, models as m, rooms, settings_store  # noqa: E402
 from app.core import sign_in_lockout  # noqa: E402
 from app.services import sso_groups  # noqa: E402
 
@@ -300,12 +300,95 @@ def test_a_sign_in_through_a_provider_does_not_undo_a_promotion(sessions, engine
         done = sso_groups.apply(db, row, user, SimpleNamespace(groups=["partners"], groups_overage=False))
         db.commit()
         return done.role_change
-    turn = ("SELECT pg_advisory_xact_lock({}, hashtext(id::text)) FROM users WHERE id = '{}'"
-            .format(sign_in_lockout._SESSIONS_TURN_LOCK_CLASS, who))
-    said = _at_once(sessions, engine, turn, sign_in, then=lambda on: on.execute(text(
+    said = _at_once(sessions, engine, _turn_of(who), sign_in, then=lambda on: on.execute(text(
         f"UPDATE users SET role = '{m.RoleEnum.ADMIN.name}' WHERE id = '{who}'")))
     with sessions() as db:
         assert db.get(m.User, who).role == m.RoleEnum.ADMIN and said == [None]
+
+
+def _role(route, who, role, by):
+    """``by`` gives ``who`` the ``role``, by one of the three routes that can."""
+    async def ask(db):
+        me, wanted = db.get(m.User, by), m.RoleEnum(role)
+        if route == "PATCH role":
+            await _bare(um.change_user_role)(who, um.ChangeRoleRequest(new_role=wanted), me, db, _request())
+        elif route == "PUT":
+            await _bare(um.update_user)(who, um.UserUpdateRequest(role=wanted), _request(), me, db)
+        else:
+            await _bare(api.update_user)(who, api.UserUpdate(role=wanted), None, None, me, db, _request())
+        return role
+    return ask
+
+
+@pytest.mark.parametrize("route", ["PATCH", "PUT", "PATCH role"])
+def test_an_account_made_external_as_it_is_made_an_administrator_is_demoted(sessions, engine, route,  # noqa: F811
+                                                                             monkeypatch):
+    """It keeps no record of an administrator's making, and its demotion does what every one does. Mutation: the
+    account judged as it was read before the turn."""
+    demoted, real = [], api._account_lost_standing
+    monkeypatch.setattr(api, "_account_lost_standing", lambda db, user, *, actor, because: (
+        demoted.append((user.id, because)), real(db, user, actor=actor, because=because))[1])
+
+    async def nothing(**k):
+        return None
+    monkeypatch.setattr(um, "get_user_detail", nothing)
+    who, by = _person(sessions), _person(sessions, m.RoleEnum.ADMIN)
+
+    def promoted(on):
+        with sessions(bind=on) as db:
+            admin_grants.record(db, who, granted_by_id=by, granted_by_name="x")
+            db.execute(text(f"UPDATE users SET role = '{m.RoleEnum.ADMIN.name}' WHERE id = '{who}'"))
+            db.flush()
+            db.commit()
+    said = _at_once(sessions, engine, _turn_of(who), _role(route, who, "external", by), then=promoted)
+    with sessions() as db:
+        assert said == ["external"] and db.get(m.User, who).role == m.RoleEnum.EXTERNAL
+        assert db.query(m.AdminGrant).filter_by(user_id=who).count() == 0
+    assert demoted == [(who, "demoted")]
+
+
+def _turn_of(who):
+    return ("SELECT pg_advisory_xact_lock({}, hashtext(id::text)) FROM users WHERE id = '{}'"
+            .format(sign_in_lockout._SESSIONS_TURN_LOCK_CLASS, who))
+
+
+def _by_put(who, by, **fields):
+    async def ask(db):
+        await _bare(um.update_user)(who, um.UserUpdateRequest(**fields), _request(), db.get(m.User, by), db)
+        return "saved"
+    return ask
+
+
+def test_the_edit_form_does_not_take_the_role_of_the_one_administrator_there_is_by_now(sessions, engine):  # noqa: F811
+    """The form sends the role the account had, which was no change when it was read. Mutation: whether it is one asked
+    before the turn only."""
+    who, by = _person(sessions), _person(sessions, m.RoleEnum.ADMIN)
+
+    def the_only_one(on):
+        on.execute(text(f"UPDATE users SET is_active = false WHERE role = '{m.RoleEnum.ADMIN.name}'"))
+        on.execute(text(f"UPDATE users SET role = '{m.RoleEnum.ADMIN.name}' WHERE id = '{who}'"))
+    said = _at_once(sessions, engine, _turn_of(who), _by_put(who, by, role=m.RoleEnum.USER), then=the_only_one)
+    with sessions() as db:
+        assert said == [400] and db.get(m.User, who).role == m.RoleEnum.ADMIN
+
+
+def test_an_account_turned_on_as_the_edit_form_turns_it_off_loses_its_keys(sessions, engine, members,  # noqa: F811
+                                                                            monkeypatch):
+    """Mutation: the keys switched off only for an account that was on when it was read."""
+    async def nothing(**k):
+        return None
+    monkeypatch.setattr(um, "get_user_detail", nothing)
+    vault, by = members.made("zero_knowledge"), _person(sessions, m.RoleEnum.ADMIN)
+    with sessions() as db:
+        db.add(m.VaultMemberKey(vault_id=vault, user_id=members.one, wrapped_dek="w", ephemeral_public_key="e",
+                                is_active=True))
+        db.get(m.User, members.one).is_active = False
+        db.commit()
+    said = _at_once(sessions, engine, _turn_of(members.one), _by_put(members.one, by, is_active=False),
+                    then=lambda on: on.execute(text(f"UPDATE users SET is_active = true WHERE id = '{members.one}'")))
+    with sessions() as db:
+        assert said == ["saved"] and db.get(m.User, members.one).is_active is False
+        assert not db.query(m.VaultMemberKey).filter_by(vault_id=vault, user_id=members.one).one().is_active
 
 
 # --------------------------------------------------------------------------- a compliance case

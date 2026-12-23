@@ -11905,6 +11905,19 @@ def _count_the_end_of_the_accounts_sessions(db, user_id) -> None:
         {User.sessions_ended: int(counted[0] or 0) + 1}, synchronize_session=False)
 
 
+def _in_the_accounts_turn(db, user) -> None:
+    """Take ``user``'s turn at its sessions and read the account again as it is committed, before a change an
+    administrator makes to it is judged. A promotion, a demotion, a role from a provider, a deactivation and a deletion
+    take the same turn: a change judged on what was read before one of them missed what it had just made (an account
+    made an administrator and then external kept the record of an administrator, and its demotion was told to nobody).
+    Raises 404 when the account was deleted meanwhile. Call it before anything of ``user`` is changed: what is not
+    written yet is taken back."""
+    _sessions_turn(db, user.id)
+    if db.query(User).populate_existing().filter(User.id == user.id).first() is None:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+
 def _refuse_sftp_password_for_sso_only(db, user, wanted, *, for_owner: bool = False) -> None:
     """An account that signs in only through its identity provider holds no password of its own (app/core/sso_only.py),
     so its SFTP password sign-in cannot be turned on, by the account or by an administrator: SSH keys remain its way
@@ -16929,18 +16942,11 @@ async def update_user(
     # of the account that holds the turn and goes on to write the row meets as a ring of waiters. Held from
     # here, each of them finds the turn taken. After the vault rows above, which are always locked first.
     if not is_self:
-        _sessions_turn(db, user.id)
-        # A deletion of the account holds the same turn to its commit: one that ended while this request waited leaves
-        # nothing to change. Written all the same, the change met no row and answered 500.
-        if db.query(User).filter(User.id == user_id).first() is None:
-            db.rollback()
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+        _in_the_accounts_turn(db, user)
         # The SFTP refusal asked again in the turn, as the sign-in details' is (_credential_change): a promotion of
-        # the account committed while this request read it or waited for the turn is seen. Its role is read again
-        # as committed, since a promotion to administrator takes this turn too (_record_admin_grant), and nothing of
-        # the account was changed before here; a grant or an auditor right is read from its table.
+        # the account committed while this request read it or waited for the turn is seen; a grant or an auditor
+        # right is read from its table.
         if sftp_change and run_admins.is_one(current_user):
-            db.refresh(user, attribute_names=["role"])
             run_admins.refuse_sftp_access(db, current_user, user)
     elif sftp:
         _sessions_turn(db, user.id)

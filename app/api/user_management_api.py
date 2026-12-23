@@ -669,7 +669,7 @@ async def update_user(
     # vaults the keys belong to, so it comes before the check below locks the administrator rows:
     # vault rows are always locked before user rows (see _blacklist_user_vault_keys). Nothing is
     # committed unless every check passes.
-    if update_data.is_active is False and user.is_active:
+    if update_data.is_active is False:
         _blacklist_user_vault_keys(db, user.id, current_user.id)
     # The account's turn at its sessions, once, before anything below locks a row that names the account (the
     # order of the locks, app/services/sign_in.py). Where the account loses its standing its auditor right and
@@ -677,10 +677,11 @@ async def update_user(
     # for by a request that already held those rows, while PATCH /users/{id}, which takes the turn first, waited
     # for them, and the database ended one of the two.
     # After the vault rows above, which are always locked first; none for the caller's own account, which
-    # this route neither demotes nor turns off.
+    # this route neither demotes nor turns off. The account is read again in it, and everything below goes by that.
     if current_user.id != user_id:
-        from app.api.api_server import _sessions_turn
-        _sessions_turn(db, user.id)
+        from app.api.api_server import _in_the_accounts_turn
+        _in_the_accounts_turn(db, user)
+        changes_role = update_data.role is not None and update_data.role != user.role
     if holds_admin_role(user) and (changes_role or update_data.is_active is False):
         if removes_last_admin(db, user):
             raise HTTPException(status_code=400, detail=LAST_ADMIN_DETAIL)
@@ -1409,6 +1410,10 @@ async def change_user_role(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot change your own role"
         )
+
+    # What the account is now, in its turn: everything below goes by that.
+    from app.api.api_server import _in_the_accounts_turn
+    _in_the_accounts_turn(db, target_user)
 
     # Never demote the last administrator who can act (see app/core/last_admin.py). Checked before
     # old_role is read, because the check reloads the row under a lock.
