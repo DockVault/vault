@@ -868,7 +868,10 @@ global.innerHeight = 240;
 const more = document.createElement('button'); more.className = 'vault-more'; list.appendChild(more);
 more.getBoundingClientRect = () => { const t = top - scrollY;
     return { left: 10, right: 990, top: t, bottom: t + 90, width: 980, height: 90 }; };
-more.scrollIntoView = ({ block: how }) => { brought.push(how); global.scrollY = top - (how === 'start' ? 10 : 80); };
+more.style = { transition: 'color 1s' };
+let at_once = true;
+more.scrollIntoView = ({ block: how }) => { brought.push(how); global.scrollY = top - (how === 'start' ? 10 : 80);
+    at_once = at_once && more.style.transition === 'none' && more.style.scrollMarginTop === '12px'; };
 W.take(all());
 await W.open('2.0.0', 'b'); press('Show me'); await wait(20);
 const steps = [brought.join(' ')];
@@ -876,9 +879,9 @@ const then = async (change) => { brought = []; change(); await wait(20); steps.p
 await then(() => { top += 60; });                       // drawn above it: still in sight, and lower
 await then(() => { global.scrollY -= 40; });            // the person scrolls
 await then(() => { top += 1; });                        // a hair is nothing
-out([steps, more.getBoundingClientRect().top]);
+out([steps, more.getBoundingClientRect().top, at_once, more.style.transition, more.style.scrollMarginTop || '']);
 """)
-    assert got == [["center start", "start", "", ""], 51]
+    assert got == [["center start", "start", "", ""], 51, True, "color 1s", ""]
 
 
 def test_a_setting_is_found_by_the_pages_search_and_the_way_back_has_the_focus():

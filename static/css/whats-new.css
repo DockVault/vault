@@ -149,6 +149,9 @@
 .wn-show-box.is-small { width: min(260px, calc(100vw - 24px)); padding: 10px 12px; }
 .wn-show-box.is-small .wt-eyebrow, .wn-show-box.is-small .wn-show-text { display: none; }
 .wn-show-box.is-small .wn-show-title { margin-bottom: 8px; font-size: 14px; }
+/* The words are measured as soon as they are made smaller (static/js/whats-new.js). With less motion asked for, every
+   change on the page is a very short transition (redesign.css), and Safari still gives the old size then. */
+@media (prefers-reduced-motion: reduce) { .wn-show-box, .wn-show-box * { transition: none; } }
 @keyframes wn-show-in { from { opacity: 0; } to { opacity: 1; } }
 
 /* ---- the pictures: rows and pieces the tour does not have ------------------------------------------------ */

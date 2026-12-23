@@ -834,12 +834,13 @@
         return r.bottom <= underBar() || r.top >= window.innerHeight;
     }
 
-    // Scrolled into view, clear of the app's bar.
+    // Scrolled into view, clear of the app's bar. The margin counts at once, also where every change is a transition
+    // (static/css/whats-new.css).
     function bring(node, block) {
-        const kept = node.style.scrollMarginTop;
-        node.style.scrollMarginTop = `${underBar() + GAP}px`;
+        const { scrollMarginTop, transition } = node.style;
+        Object.assign(node.style, { transition: 'none', scrollMarginTop: `${underBar() + GAP}px` });
         node.scrollIntoView({ block });
-        node.style.scrollMarginTop = kept;
+        Object.assign(node.style, { transition, scrollMarginTop });
     }
 
     // The hole in the veil, a little larger than the thing and never past the window's edge, with the ring around it,
