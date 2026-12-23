@@ -873,9 +873,9 @@ def _row(db, call_id, *, read: bool = False):
 def not_awaited(db) -> None:
     """This transaction's commit does not wait until the disk has it (PostgreSQL). For what the pages of a call say
     again and again and what nobody was promised: that a tab is there, that it holds the secret, that the keeper is at
-    work. They come one after the other under the call's lock, fifty for each change: on a disk that takes a tenth of
-    a second, waiting for it left a call of 50 without a secret for good. What a server that loses its power forgets
-    is less than a second of it, and it is said again. Never for a change to the list: two of those with one number
+    work. Most come one after the other under the call's lock, fifty for each change, and on a slow disk each would
+    wait a tenth of a second for the one before. What a server that loses its power forgets is less than a second of
+    it, and the next change makes up for it. Never for a change to the list: two of those with one number
     would be two secrets with one number."""
     if db.get_bind().dialect.name == "postgresql":
         from sqlalchemy import text

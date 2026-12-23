@@ -293,6 +293,17 @@ def test_a_commit_that_does_not_wait_for_the_disk_is_that_one_alone(call):
         assert db.execute(now).scalar() == "off"
         db.commit()
         assert db.execute(now).scalar() == "on"
+    # Nor does whoever is given the same connection next find it so, however the request before it ended.
+    one = create_engine(c.engine.url, pool_size=1, max_overflow=0)
+    for end in ("commit", "rollback", "close"):
+        with Session(one) as db:
+            gc.not_awaited(db)
+            assert db.execute(now).scalar() == "off"
+            who = db.execute(text("SELECT pg_backend_pid()")).scalar()
+            getattr(db, end)()
+        with Session(one) as db:
+            assert (db.execute(text("SELECT pg_backend_pid()")).scalar(), db.execute(now).scalar()) == (who, "on"), end
+    one.dispose()
 
 
 def test_a_keeper_replaced_meanwhile_is_not_noted_as_at_work(call):
