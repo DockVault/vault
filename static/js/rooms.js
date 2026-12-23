@@ -1713,11 +1713,16 @@
                 cb.dataset.acts = 'yes';
                 cb.addEventListener('change', async () => {
                     // Someone from outside, where the room lets in more than one company: what they will read and
-                    // what they will not is said first. Cancel changes nothing.
-                    if (cb.checked && p.external && listDomains(room).size > 1) {
-                        const ok = await showConfirm(overseerFromOutside(p), `Make an overseer in ${called(room)}`,
-                            null, 'Make overseer');
-                        if (!ok) { cb.checked = false; return; }
+                    // what they will not is said first. Cancel changes nothing. Whom the room lets in is read at the
+                    // press: the page may not know yet that another company was let in a moment ago.
+                    if (cb.checked && p.external) {
+                        const { turn } = R;
+                        const several = (await listDomains(room)).size > 1;
+                        if (!cb.checked) return;                 // taken back meanwhile
+                        if (several && (tooLate(turn) || !await sure(room, (roomName) => ({
+                            text: overseerFromOutside(p), title: `Make an overseer in "${roomName}"`,
+                            act: 'Make overseer',
+                        })))) { cb.checked = false; return; }
                     }
                     await changeMember(room, p, { overseer: cb.checked });
                 });
@@ -1738,10 +1743,12 @@
         return tr;
     }
 
-    // The domains the room's list lets in (an address by its domain): the list is shown to the room's own admins.
-    function listDomains(room) {
+    // The domains the room's list lets in now (an address by its domain): the list is shown to the room's own admins.
+    // Not to be read: those the page knows.
+    async function listDomains(room) {
+        const { allow } = await api(`/rooms/${enc(room.id)}`).catch(() => latest(room));
         const out = new Set();
-        (latest(room).allow || []).forEach((entry) => {
+        (allow || []).forEach((entry) => {
             const value = String(entry.value || '').toLowerCase();
             out.add(entry.kind === 'domain' ? value : value.slice(value.lastIndexOf('@') + 1));
         });

@@ -258,6 +258,38 @@ def test_enter_in_a_channels_rename_that_changed_nothing_renames_nothing(page: P
     _wait_for(page, lambda: "Minutes" in _channels(ada, room))
 
 
+def test_the_warning_about_an_overseer_goes_by_whom_the_room_lets_in_now(page: Page, people, errors):  # noqa: F811
+    """A second company was let in a moment ago, of which nothing tells the page. Mutation: the list the page knows
+    (listDomains): caught."""
+    ada, bob_u, room = _admin_of(people, "Teal deal")
+    dom, other = _domain(), _domain()
+    _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": dom}))
+    _eve, eve_u = people("eve", role="external", domain=dom)
+    _ok(ada.post(f"/rooms/{room['id']}/members", json={"user_id": eve_u["id"], "role": "manager"}))
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Teal deal")
+    _tab(page, "People")
+    box = page.locator(ROW, has_text=eve_u["_username"]).get_by_label("Overseer")
+    expect(box).to_be_visible(timeout=8000)
+    page.wait_for_timeout(800)
+    _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": other}))
+    box.click()
+    expect(page.locator(TITLE)).to_have_text('Make an overseer in "Teal deal"', timeout=8000)
+    expect(page.locator(ASKED)).to_contain_text("this room lets in more than one company")
+
+    def overseer():
+        in_it = _ok(ada.get(f"/rooms/{room['id']}/members"))["members"]
+        return [p["overseer"] for p in in_it if p["id"] == eve_u["id"]]
+    page.locator(ASK).get_by_role("button", name="Cancel").click()
+    expect(box).not_to_be_checked()
+    assert overseer() == [False]
+    box.click()
+    page.click(YES)
+    _wait_for(page, lambda: overseer() == [True])
+
+
+# --------------------------------------------------------------------------- every room, for an administrator
+
 def test_a_long_name_of_one_word_stays_inside_its_question(page: Page, people, errors):  # noqa: F811
     """In its text and in its title, at 360 pixels. Mutation: the words not broken (components.css): caught."""
     page.set_viewport_size({"width": 360, "height": 780})
