@@ -1,0 +1,96 @@
+{
+  "schema": "dockvault-vendored-v1",
+  "purpose": "The browser's part of a group call through a media server; loaded only for such a call",
+  "made_by": "scripts/vendor_livekit.py",
+  "taken": {
+    "package": "livekit-client",
+    "file": "dist/livekit-client.umd.js",
+    "sha384": "sha384-g+JnYDMRw2v8aUuqGfwPsYxX6Zm+G0OyBebeLZJV60vNdvpbiNvrywpMOVpM5j0b",
+    "left_out": "the pointer to its source map; LiveKit's workers",
+    "then": "the notice comment with the licence texts, put before the released file"
+  },
+  "packages": [
+    {
+      "name": "livekit-client",
+      "version": "2.26.3",
+      "integrity": "sha512-KCSbg8+TLPjTMmGRs2orkpnqigpRheJO6l/gBmhjYDfUj6owe2uRi8T9eRUdKpen4uQ5u/Qb+9sZ8ckEvtJ39g==",
+      "licence": "Apache-2.0",
+      "licence_file": "LICENSE-livekit-client"
+    },
+    {
+      "name": "@livekit/protocol",
+      "version": "1.56.0",
+      "integrity": "sha512-HpC/MAyqfKLXZvQFjrtnQAOl809RUfAARxyThyrgACOvo4hh3oONOidHcwSqCT1MlyHtfWGqK7OnxnFVm93QAg==",
+      "licence": "Apache-2.0",
+      "licence_file": "LICENSE-livekit-protocol"
+    },
+    {
+      "name": "@livekit/mutex",
+      "version": "1.1.1",
+      "integrity": "sha512-EsshAucklmpuUAfkABPxJNhzj9v2sG7JuzFDL4ML1oJQSV14sqrpTYnsaOudMAw9yOaW53NU3QQTlUQoRs4czw==",
+      "licence": "Apache-2.0",
+      "licence_file": "LICENSE-livekit-mutex"
+    },
+    {
+      "name": "@bufbuild/protobuf",
+      "version": "1.10.1",
+      "integrity": "sha512-wJ8ReQbHxsAfXhrf9ixl0aYbZorRuOWpBNzm8pL8ftmSxQx/wnJD5Eg861NwJU/czy2VXFIebCeZnZrI9rktIQ==",
+      "licence": "(Apache-2.0 AND BSD-3-Clause)",
+      "licence_file": "LICENSE-bufbuild-protobuf"
+    },
+    {
+      "name": "webrtc-adapter",
+      "version": "9.0.6",
+      "integrity": "sha512-CHbl2ZQbxx164IgWRgzJno4hWtM4tFbRam1QfI3Yxhs3w/DvqluVxVWeXs3oL5/fbGkSNLKo0Ty5MgUWceNhog==",
+      "licence": "BSD-3-Clause",
+      "licence_file": "LICENSE-webrtc-adapter"
+    },
+    {
+      "name": "sdp",
+      "version": "3.2.2",
+      "integrity": "sha512-xZocWwfyp4hkbN4hLWxMjmv2Q8aNa9MhmOZ7L9aCZPT+dZsgRr6wZRrSYE3HTdyk/2pZKPSgqI7ns7Een1xMSA==",
+      "licence": "MIT",
+      "licence_file": "LICENSE-sdp"
+    },
+    {
+      "name": "sdp-transform",
+      "version": "2.15.0",
+      "integrity": "sha512-KrOH82c/W+GYQ0LHqtr3caRpM3ITglq3ljGUIb8LTki7ByacJZ9z+piSGiwZDsRyhQbYBOBJgr2k6X4BZXi3Kw==",
+      "licence": "MIT",
+      "licence_file": "LICENSE-sdp-transform"
+    },
+    {
+      "name": "events",
+      "version": "3.3.0",
+      "integrity": "sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==",
+      "licence": "MIT",
+      "licence_file": "LICENSE-events"
+    },
+    {
+      "name": "loglevel",
+      "version": "1.9.2",
+      "integrity": "sha512-HgMmCqIJSAKqo68l0rS2AanEWfkxaZ5wNiEFb5ggm08lDs9Xl2KxBlX3PTcaD2chBM1gXAYf491/M2Rv8Jwayg==",
+      "licence": "MIT",
+      "licence_file": "LICENSE-loglevel"
+    },
+    {
+      "name": "jose",
+      "version": "6.2.17",
+      "integrity": "sha512-wOuK9V1yujQFH5S0ZWmLcDZN7+IKh9bUCC2ZPCf2HDlol3WWHy+PPyNjEI75FXRLMp3vDKQcupP59xhVU95hcg==",
+      "licence": "MIT",
+      "licence_file": "LICENSE-jose"
+    },
+    {
+      "name": "machina",
+      "version": "7.0.1",
+      "integrity": "sha512-0Xkgs8NeBvO2hW6bjJT8ewLWrMfh1haMPstaghpASWjXkLjRhtDiaJG1Kb7mslaOHxZYxpH7PIjpmirRVYbMMA==",
+      "licence": "MIT",
+      "licence_file": "LICENSE-machina"
+    }
+  ],
+  "file": {
+    "path": "static/js/vendor/livekit/livekit-client.js",
+    "global": "LivekitClient",
+    "sha384": "sha384-uJ5K+pA1pl84EytNWQLvwyxnOacolzrB49omXZhP04TzyQYqVrzhXekB5rq0lyfN"
+  }
+}

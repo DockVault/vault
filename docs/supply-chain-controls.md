@@ -26,7 +26,7 @@ proof of a hosted setting.
 - No step on a release's way passes a failure over unsaid. `tests/test_release_failures_are_heeded.py` reads every
   workflow and script a release run uses for `|| true`, `set +e`, a pipe without `pipefail`, `continue-on-error`, and an
   `if:` that lets a job or a step run after a failed one. The places where one is meant stand there with their reason.
-- The web app's one bundled library, ML-KEM and SHA-3 for post-quantum keys, is built from pinned npm packages by
+- The web app's library for post-quantum keys, ML-KEM and SHA-3, is built from pinned npm packages by
   `scripts/vendor_noble.py` and committed; nothing is fetched at build time or by the page from another host.
   `docs/third-party/noble/vendor.json` names each package's version and integrity value, the bundler's, and the hash of
   what was built. A copy of a library in the source is in no lock file, so nothing would say that a version of it has an
@@ -34,6 +34,10 @@ proof of a hosted setting.
   with the lock's. That database says nothing of a package that does not exist either, so the npm registry has to have
   each version with the integrity value named there, and a version known to have an advisory has to be reported in the
   same run. The bill of materials names the packages from their `package.json` files beside it.
+- The browser's part of LiveKit, for group calls through a media server, is the file LiveKit released, with a comment of
+  licences before it. `scripts/vendor_livekit.py` takes it from the pinned npm packages, and with `--check` it makes the
+  file again and compares it with the committed one. `docs/third-party/livekit/vendor.json` names the packages the
+  release holds code of, their versions and integrity values.
 - A release builds the already-tested commit into a throwaway registry on the build machine, before
   any registry authentication. The images that build needs, the emulator for arm64, BuildKit and that
   registry, are named by digest in `release.yml`. It reads the digests of the index and of each platform's image once,

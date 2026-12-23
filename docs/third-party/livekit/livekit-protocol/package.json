@@ -1,0 +1,64 @@
+{
+  "name": "@livekit/protocol",
+  "version": "1.56.0",
+  "description": "",
+  "type": "module",
+  "require": "dist/index.cjs",
+  "files": [
+    "src",
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./semconv": {
+      "import": {
+        "types": "./dist/semconv.d.mts",
+        "default": "./dist/semconv.mjs"
+      },
+      "require": {
+        "types": "./dist/semconv.d.cts",
+        "default": "./dist/semconv.cjs"
+      }
+    }
+  },
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "typesVersions": {
+    "*": {
+      "semconv": [
+        "./dist/semconv.d.ts"
+      ]
+    }
+  },
+  "keywords": [],
+  "author": "LiveKit",
+  "license": "Apache-2.0",
+  "devDependencies": {
+    "@bufbuild/protoc-gen-es": "^1.10.0",
+    "@typescript/typescript6": "6.0.2",
+    "genversion": "^3.2.0",
+    "typescript": "7.0.2",
+    "unbuild": "^3.6.1"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "^1.10.0"
+  },
+  "repository": {
+    "url": "https://github.com/livekit/protocol"
+  },
+  "scripts": {
+    "generate:proto": "mkdir -p src/gen && protoc --es_out src/gen --es_opt target=dts+js -I=../../protobufs ../../protobufs/livekit_*.proto ../../protobufs/agent/livekit_*.proto",
+    "generate:semconv": "mkdir -p src/gen && cp ../../otel/gen/ts/semconv.ts src/gen/semconv.ts",
+    "generate:version": "genversion --esm --semi src/gen/version.js",
+    "build": "pnpm generate:version && pnpm generate:proto && pnpm generate:semconv && unbuild"
+  }
+}
