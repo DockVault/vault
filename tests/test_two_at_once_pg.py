@@ -28,7 +28,7 @@ set_bare_api_env()
 from _async_run import run_coroutine  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.api import api_server as api  # noqa: E402
-from app.core import lock_wait, models as m, one_at_a_time, otp_service, webauthn_settings  # noqa: E402
+from app.core import kept_chats, kept_tables, lock_wait, models as m, one_at_a_time, otp_service, webauthn_settings  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.services.vault_service import FileServiceError, VaultService  # noqa: E402
@@ -186,6 +186,39 @@ def test_what_is_moved_out_of_a_folder_that_is_being_deleted_stays(sessions, eng
     with sessions() as db:
         assert db.query(m.File.id).filter_by(id=file).one() and (tmp_path / "blob").exists()
         assert db.get(m.Folder, folder) is None
+
+
+def test_a_folder_and_a_file_deleted_at_once_wait_for_a_lock_beside_the_others(sessions, engine, person, tmp_path,
+                                                                               monkeypatch):
+    """Their rows are deleted on the event loop (_deleted_off_the_loop): both reach the lock, though the first still
+    waits for it, and the loop goes on. Mutation: the call of lock_wait.alone left out."""
+    monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
+    vault, folder, inside, beside = (uuid.uuid4() for _ in range(4))
+    with sessions() as db:
+        kept_tables.install(db)     # asked, before the bytes go, whether a legal hold keeps the file
+        kept_chats.install(db)
+        db.add(m.Vault(id=vault, name="v", owner_id=person, total_size_bytes=5, file_count=2))
+        db.flush()
+        db.add(m.Folder(id=folder, vault_id=vault, name="f"))
+        db.flush()
+        for one, lies_in, size in ((inside, folder, 2), (beside, None, 3)):
+            (tmp_path / str(one)).write_bytes(b"x" * size)
+            db.add(m.File(id=one, vault_id=vault, folder_id=lies_in, name="n", size_bytes=size, storage_path=str(one)))
+        db.commit()
+
+    def delete(what, *ids):
+        async def ask(db):
+            service = VaultService(db, PermissionService(db))
+            said = await api._deleted_off_the_loop(db, getattr(service, what)(*ids, db.get(m.User, person)))
+            return said.folder_deleted if said else "gone"
+        return ask
+    said = _at_once(sessions, engine, f"SELECT 1 FROM vaults WHERE id = '{vault}'",
+                    delete("deletion_of_folder_tree", vault, folder), delete("deletion_of_file", beside))
+    assert said == [True, "gone"] and not list(tmp_path.iterdir())
+    with sessions() as db:
+        assert db.query(m.File.id).filter_by(vault_id=vault).count() == 0
+        kept = db.get(m.Vault, vault)
+        assert (kept.total_size_bytes, kept.file_count) == (0, 0)
 
 
 def test_two_departments_put_under_each_other(sessions, engine, person):
