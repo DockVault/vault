@@ -1080,6 +1080,8 @@ class RequestGuard(HttpToolsProtocol):
         self._alone(self._stops)
 
     def _stops(self) -> None:
+        """An answer that is still being sent to somebody who takes it is waited for. One that is finished, or whose
+        reader takes nothing, is left like an idle connection."""
         self._stopping = True
         super().shutdown()
         if self.answered():

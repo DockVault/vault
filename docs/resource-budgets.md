@@ -830,6 +830,10 @@ server has a number of places for connections, by the memory its container may u
   as unhealthy. Only a proxy that shares the container's network and keeps four connections open takes those places: then
   the question waits like any other.
 - **More memory is the way to more people at once.** Neither the places nor the wait has a setting.
+- **How many can open the page in a minute is the processor's to say.** One process answers all of a vault's web
+  requests, and the page with its files costs it 0.35 to 0.4 seconds of work for somebody whose browser has none of
+  them yet. So about 150 people a minute can open it before they begin to wait, on a server like the one measured. Of
+  200 within a minute all got it, half of them after 14 to 21 seconds. A faster processor raises that, memory does not.
 
 A request's head has bounds too: 32 KiB and 128 lines for its first line and headers together, over which the answer is
 `431`. It must be whole within 30 seconds, and a TLS handshake within 60, or within 10 while somebody waits for a place

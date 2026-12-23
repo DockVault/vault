@@ -564,7 +564,10 @@ def test_one_that_asks_often_and_reads_nothing_stands_still_as_well(server, monk
     """The end of one answer still waits for the reader when the next begins: its time goes on."""
     monkeypatch.setattr(rg, "LOOK_SECONDS", 0.1)
     monkeypatch.setattr(rg, "SLOW_AFTER_SECONDS", 1.0)
-    monkeypatch.setattr(rg, "SLOW_BYTES_A_SECOND", 400 * KiB)       # the systems pass on some as the count begins
+    # With TLS 41 KiB still go from one system's buffers to the other's after the count began, though nobody reads
+    # (measured, both loops): more than the 1.5 KiB that a reader must take in the second and a half below. At this
+    # speed it must take 600 KiB, which no buffer here holds; the answers are 8 MiB. More would prove no more.
+    monkeypatch.setattr(rg, "SLOW_BYTES_A_SECOND", 400 * KiB)
     with server.connect() as c:
         c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * KiB)
         c.sendall(_head(b"/short") * 40)
