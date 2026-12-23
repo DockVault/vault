@@ -1090,6 +1090,12 @@ reporter manages the vault's keys is read when the close is asked for, never fro
 reporter who no longer manages them is closed like any other. A team
 private-key, direct or name-index row is its recipient's alone and takes no close.
 
+A verification report that takes effect on the caller's own direct or team private-key row, sealed to their
+component in use, deletes in the same transaction the caller's kept rows of the same kind at that row's epoch
+(direct) or generation (team private key): the rows sealed to a key they gave up, kept until they had opened
+the new one (v3 design, section 3.3, "The kept row of a key given up"). A failure report and a close delete
+none, and nor does the write of the new row.
+
 The kit acknowledgement names only the caller's own `active` components. A row reported must also be
 served (v3 design, section 3.3); a row with an open failure report is served and may be reported by
 another holder. For a verification or a close of a team row, while the row's generation still keeps its
@@ -1242,6 +1248,15 @@ replacement of one envelope with one set of retirements and losses and one key g
 another tab wrote the envelope fails `replaces`, and a body that names other vaults or another key fails the
 MAC.
 
+**What the confirmation must bind before the route is built.** `lost_vaults` names the vaults, not what of
+each is lost. A vault the person confirmed losing in part (one epoch or generation) and a vault lost whole
+give the same body, so a change between the page's read and the write that turns "in part" into "whole" is not
+seen. Before a release builds the route that takes this operation, the confirmation must bind, beside the vault
+ids, the epochs (direct) or generations (hierarchical) of each that would be lost, as the loss read names them,
+and the server must compare them under its locks as it compares the ids. Not the number of saved link
+addresses lost: those are named, not bound. That is a new body, so a new form of this operation and new
+vectors; the body above is the one this version's vectors fix.
+
 The challenge is account-scoped, from the same table as `0x07` and `0x08`, issued for operation `0x0A`,
 with the same lifetime and rate budget; it is consumed as in 14.1. The server checks, in this order: the
 header (`malformed`); the body (`malformed`); a live challenge of the caller's (`no-challenge`) issued for
@@ -1266,7 +1281,11 @@ changes. Each is described below; the envelope's own proof of possession is not 
 - **`loss-confirmation-required`** and **`loss-list-differs`** (409): the server computes the vaults the
   write would lose, under the same locks (`docs/design/vault-private-key-envelope-v2.md`, section 10,
   step 4). Only giving up the key in use loses vaults; retiring a waiting key loses none, since nothing is
-  sealed to it. When that set is not empty and `lost_vaults` is, the answer is the first; otherwise
+  sealed to it. A vault is lost in part where an epoch or generation the caller holds keeps no version-2 form
+  and no other holder counts. Another holder counts only if they may manage the vault and have themselves
+  opened a wrap of that epoch or generation sealed to their key in use now, and said so by a verification
+  report (14.3), or a version-2 wrap of it is left. Neither their key row alone nor a wrap nobody has opened
+  counts. When that set is not empty and `lost_vaults` is, the answer is the first; otherwise
   `lost_vaults` must equal the set, or the answer is the second.
 
 A request that was taken and is sent again is refused with `envelope-changed` and retires nothing: its

@@ -28,7 +28,12 @@ What it defines, by the section of the document that defines it:
   token's wrap and its report; and which stored row a write may replace;
 * the second-holder rule of v3 section 10.1, as a function that says which stored rows count as verified and
   whether a generation's two components are confirmed, and retirement's refusal while a row has an open failure
-  report (v3, section 16.1).
+  report (v3, section 16.1);
+* the row of a key given up (v3, section 3.3): kept where no version-2 form stands in for it, whoever else holds
+  a row, until its person states that they opened their new row there; the vaults a person would lose by giving
+  up their key in use (envelope design, section 10); what nobody who stays has opened once a person leaves, and
+  what nobody who stays and may manage the vault has opened once a person is demoted (v3, section 16.1); and
+  whom a rotation passes over (v3, section 10.1).
 
 Each rule is a pure function of the state it is given, with no I/O, so that every order of events can be walked
 by calling the same functions: the decisions (``statement_decision``, ``write_decision``, ``replacement_decision``,
@@ -982,9 +987,10 @@ class StoredRow:
     (person, the SHA-256 of the wrap their report named) for each report a manager closed. ``holdings`` holds
     (person, holding) for each report in ``failed_by`` or ``recorded_by``: the holding through which its reporter
     held the row's key when they made it (``report_holding``); the report is open or counted only while that same
-    holding is active. ``kept`` marks a row kept as the last form of its epoch or generation when its component was
-    retired (``retire_component``, v3 3.1; ``kept_at`` in ``key_wraps``): it is served to nobody, counts toward
-    nothing, is offered to its own recipient alone (``offered``) and goes when a manager retires its epoch."""
+    holding is active. ``kept`` marks a direct or team private-key row kept when its person gave up the component it
+    is sealed to (``retire_component``, v3 3.1; ``kept_at`` in ``key_wraps``): it is served to nobody, counts toward
+    nothing, is offered to its own recipient alone (``offered``) and goes once they state that they opened their new
+    row there (``kept_rows_opened``), when a manager retires its epoch, when they leave and with their account."""
 
     row_id: str
     vault_id: str
@@ -1949,9 +1955,11 @@ def classical_key_decision(vault: ProofVault, generation: int, classical_point: 
 def leaves_a_row_unnamed(vault: ProofVault, rows: list, added: frozenset) -> bool:
     """Whether a write of the components of the generations in ``added`` leaves a team data-key or team private-key
     row of one of them that the vault holds out of its ``rows`` (each a row of the body), sealed to components that
-    are gone (v3, 3.2)."""
+    are gone (v3, 3.2). A kept row is not asked for: it is sealed to a retired component, so no write may name it,
+    and the write takes it with it (``store_write``), since the seed it holds belongs to components that are gone."""
     named = {(r["kind"], r["epoch"], r["recipient_id"], r["component"]) for r in rows}
-    return any(row.kind in V3_STORE_PATHS and _generation_of(vault.keys, row.kind, row.epoch) in added and
+    return any(not row.kept and row.kind in V3_STORE_PATHS and
+               _generation_of(vault.keys, row.kind, row.epoch) in added and
                (row.kind, row.epoch, row.recipient_id, row.component) not in named for row in vault.rows.values())
 
 
@@ -2193,16 +2201,16 @@ def retirement_decision(vault) -> str:
     """Retirement's check of the vault's rows (v3, 16.1), under the vault row lock, in this order, the first that
     fails giving the answer: no row has an open failure report (``open-failure-report``); every row that still
     keeps a version-2 form, judged by its own kind (``_keeps_version_2``), counts as verified
-    (``row-not-verified``); in a hierarchical vault every generation that has an epoch among the version-2 entries
-    of ``vaults.team_key`` and an active holder has its two components, confirmed, whether or not they were ever
-    written (``components-not-confirmed``); and every row retirement needs exists (``retirement_rows_missing``).
-    The kit rule, the legal hold and the other preconditions are not decided here: an ``allowed`` answer says only
-    that the rows allow it."""
+    (``row-not-verified``), a kept row, which counts toward nothing, aside; in a hierarchical vault every generation
+    that has an epoch among the version-2 entries of ``vaults.team_key`` and an active holder has its two components,
+    confirmed, whether or not they were ever written (``components-not-confirmed``); and every row retirement needs
+    exists (``retirement_rows_missing``). The kit rule, the legal hold and the other preconditions are not decided
+    here: an ``allowed`` answer says only that the rows allow it."""
     rows = list(vault.rows.values())
     if any(open_reporters(vault, row) for row in rows):
         return OPEN_FAILURE
     for row in rows:
-        if _keeps_version_2(vault, row) and not counts_as_verified(vault, row):
+        if not row.kept and _keeps_version_2(vault, row) and not counts_as_verified(vault, row):
             return ROW_NOT_VERIFIED
     if isinstance(vault, ProofVault):
         keys = vault.keys
@@ -2406,9 +2414,10 @@ def rewrite_row(vault, stored: StoredRow, writer: str, wrap_sha256: bytes, *,
 
 def apply_statement(account: ProofAccount, vaults: dict, body: bytes, *, limit: int = OPEN_FAILURE_REPORTS) -> tuple:
     """A verification report, a failure report or a close, decided by ``statement_decision`` and, when it is taken,
-    applied to the rows it names (``record_verification``, ``record_failure``, ``close_failure``). A failure report
-    recorded with no effect is taken too. Returns the answer and the vaults after it; nothing changes on a
-    refusal."""
+    applied to the rows it names (``record_verification``, ``record_failure``, ``close_failure``). A verification
+    of a person's own direct or team private-key row also deletes their kept rows there (``kept_rows_opened``). A
+    failure report recorded with no effect is taken too. Returns the answer and the vaults after it; nothing changes
+    on a refusal."""
     answer = statement_decision(account, vaults, body, limit=limit)
     value = json.loads(body)
     statement = value["statement"]
@@ -2416,16 +2425,30 @@ def apply_statement(account: ProofAccount, vaults: dict, body: bytes, *, limit: 
     if answer not in taken:
         return answer, vaults
     vault = vaults[value["vault_id"]]
-    rows = dict(vault.rows)
+    rows, opened = dict(vault.rows), set()
     for named in value["rows"]:
         stored = rows[named["row_id"]]
         if statement == "verified":
             rows[stored.row_id] = record_verification(vault, stored, account.person_id)
+            opened |= kept_rows_opened(vault, account.person_id, stored)
         elif statement == "failed":
             rows[stored.row_id] = record_failure(vault, stored, account.person_id)
         else:
             rows[stored.row_id] = close_failure(stored, value["reporter_id"])
+    rows = {i: r for i, r in rows.items() if i not in opened}
     return answer, {**vaults, vault.vault_id: replace(vault, rows=rows)}
+
+
+def kept_rows_opened(vault, person: str, stored: StoredRow) -> frozenset:
+    """The ids of the kept rows that go when ``person`` states, by a verification report (operation ``0x08``), that
+    they opened ``stored`` (v3, 3.3, "The kept row of a key given up"): where ``stored`` is their own served direct or
+    team private-key row, their kept rows of the same kind at its epoch (direct) or generation (team private key).
+    Not when that row is written: once the vault keeps no version-2 form a row counts from its write, and a row
+    written badly opens nothing, so the kept row would go while nothing opens in its place."""
+    if stored.kind not in ("direct", "teampriv") or stored.recipient_id != person or stored.kept:
+        return frozenset()
+    return frozenset(r.row_id for r in vault.rows.values()
+                     if r.kept and r.recipient_id == person and r.kind == stored.kind and r.epoch == stored.epoch)
 
 
 def _without_rows(vault, keep) -> dict:
@@ -2531,31 +2554,128 @@ def add_component(vault, person: str, component_id: str):
     return replace(vault, keys=replace(vault.keys, person_components=people))
 
 
-def last_form(vault, stored: StoredRow) -> bool:
-    """Whether ``stored``, a direct or team private-key row, is the last form of its epoch or team generation (v3,
-    3.1): the epoch or generation keeps no version-2 form, and no other row of it is served without an open failure
-    report on it (as ``seed_reaches_nobody`` reads a generation). Once it goes, nobody opens that epoch or
-    generation through the vault. A name-index row is never one: its version is neither an epoch nor a
-    generation."""
-    if stored.kind not in ("direct", "teampriv") or _keeps_version_2(vault, stored):
-        return False
-    return not any(row.row_id != stored.row_id and row.kind == stored.kind and row.epoch == stored.epoch and
-                   served(vault, row) and not open_reporters(vault, row) for row in vault.rows.values())
+def kept_when_given_up(vault, stored: StoredRow) -> bool:
+    """Whether ``stored``, a row sealed to the component its person gives up, is kept rather than deleted (v3, 3.3,
+    "The kept row of a key given up"): a direct row whose epoch keeps no version-2 form, or a team private-key row
+    whose generation keeps none or has an epoch that keeps none (``keeps_version_2_at``), whoever else holds a row
+    of it: another holder may leave, or their row may turn out not to open. Every other row sealed to the component
+    is deleted: a row whose version-2 form still opens what it opens, a team data-key row, and a name-index or
+    link-token row, whose version is neither an epoch nor a generation. A key given up as stolen keeps its rows the
+    same way (v3, 3.3): what shuts a thief out is a rotation, not the row's deletion."""
+    return stored.kind in ("direct", "teampriv") and not keeps_version_2_at(vault, stored.epoch)
+
+
+def _holding_kind(vault) -> str:
+    """The kind of a person's own row at what they hold: ``direct`` at an epoch, ``teampriv`` at a generation."""
+    return "direct" if isinstance(vault, DirectVault) else "teampriv"
+
+
+def _held_by(vault, person: str) -> frozenset:
+    """The epochs (direct) or team generations (hierarchical) at which ``person`` holds an active key row."""
+    if isinstance(vault, DirectVault):
+        return frozenset(vault.members.get(person, ()))
+    return frozenset(vault.keys.holders.get(person, ()))
+
+
+def _holders_now(vault) -> frozenset:
+    return frozenset(vault.members) if isinstance(vault, DirectVault) else frozenset(vault.keys.holders)
+
+
+def keeps_version_2_at(vault, number: int) -> bool:
+    """Whether epoch ``number`` (direct) or generation ``number`` (hierarchical) still opens through a version-2 form
+    for whoever holds it: a direct epoch while it keeps its version-2 data key; a generation while it keeps its
+    version-2 team private key and every epoch of it keeps its version-2 team data-key wrap. A generation one of whose
+    epochs keeps none (an epoch born version-3 only, or one whose version-2 wrap a restore lost) opens that epoch only
+    through the hybrid seed, which no version-2 form gives."""
+    if isinstance(vault, DirectVault):
+        return number in vault.version_2_epochs
+    return number in vault.version_2_team_keys and all(
+        e in vault.version_2_team_epochs for e, g in vault.keys.epoch_generations.items() if g == number)
+
+
+def opened_by(vault, person: str, number: int) -> bool:
+    """Whether ``person`` has themselves opened a wrap of epoch ``number`` (direct) or generation ``number`` (team
+    private key) sealed to their key in use now, and said so by a verification report (operation ``0x08``): their
+    own row there is served, not kept, verified by them, and has no open failure report (v3, 3.3). Their key row
+    alone does not count, nor does a row written to them that nobody has opened: it may be written badly."""
+    kind = _holding_kind(vault)
+    return any(r.kind == kind and r.epoch == number and r.recipient_id == person and not r.kept and r.verified and
+               r.verified_by == person and served(vault, r) and not open_reporters(vault, r)
+               for r in vault.rows.values())
+
+
+def lost_in_vault(vault, person: str) -> list:
+    """The epochs (direct) or generations (hierarchical) of one vault that ``person`` would lose by giving up their
+    key in use (envelope design, section 10, step 3; v3, 13; key proof, 14.5): each they hold that no version-2 form
+    still opens (``keeps_version_2_at``), and that no other holder who may manage the vault has opened
+    (``opened_by``). The vault is lost in whole or in part when this is not empty."""
+    others = (_managers_of(vault) & _holders_now(vault)) - {person}
+    return sorted(n for n in _held_by(vault, person)
+                  if not keeps_version_2_at(vault, n) and not any(opened_by(vault, q, n) for q in others))
+
+
+def lost_vaults(vaults: dict, person: str) -> list:
+    """The ids of the vaults ``person`` would lose in whole or in part by giving up their key in use, the list the
+    page names and the write's ``lost_vaults`` must equal (``envelope_retire_decision``), read under the write's
+    locks (``lost_in_vault``). Retiring a waiting key loses none: nothing is sealed to it."""
+    return sorted(v.vault_id for v in vaults.values() if lost_in_vault(v, person))
+
+
+def unopened_after_leaving(vault, person: str) -> list:
+    """The epochs (direct) or generations (hierarchical) that nobody who stays would have opened once ``person``
+    leaves the vault: their removal, their key rows switched off, their account deleted (v3, 16.1). Each the vault
+    has, held by anyone now, that no version-2 form still opens and that no holder other than ``person`` has opened
+    (``opened_by``), manager or not. Where it is not empty, the page says so and asks for a confirmation, and the
+    server never refuses the leaving; where nobody is asked, the vault is marked."""
+    stay = _holders_now(vault) - {person}
+    numbers = frozenset().union(*(_held_by(vault, p) for p in _holders_now(vault)))
+    return sorted(n for n in numbers
+                  if not keeps_version_2_at(vault, n) and not any(opened_by(vault, q, n) for q in stay))
+
+
+def unopened_after_demotion(vault, person: str) -> list:
+    """The epochs (direct) or generations (hierarchical) that nobody who may manage the vault's keys would have
+    opened once ``person`` no longer may (v3, 16.1): a demotion takes nobody's key, but the right to re-grant what
+    they opened. Each the vault has, held by anyone now, that no version-2 form still opens and that no other holder
+    who may manage the vault has opened (``opened_by``). Where it is not empty, the page says so and asks for a
+    confirmation, and the server never refuses the demotion."""
+    stay = (_managers_of(vault) & _holders_now(vault)) - {person}
+    numbers = frozenset().union(*(_held_by(vault, p) for p in _holders_now(vault)))
+    return sorted(n for n in numbers
+                  if not keeps_version_2_at(vault, n) and not any(opened_by(vault, q, n) for q in stay))
+
+
+def passed_over(vault) -> list:
+    """The holders a rotation passes over, the ``passed_over`` of its answer (v3, 10.1, "Rotations and holders
+    without a key in use"): each who holds the current epoch (direct) or generation (hierarchical) through an
+    active key row and has no ``active`` component, read under the vault's lock. Nothing of the new epoch or
+    generation is sealed to them: a waiting key has not shown who holds it, and a retired one may be a thief's. The
+    rotation is never refused for them; where it passes somebody over, the vault is marked until somebody besides
+    its maker has opened the new epoch, and their row is written once they have a key in use."""
+    number = vault.dek_epoch if isinstance(vault, DirectVault) else vault.team_epoch
+    return sorted(p for p in _holders_now(vault)
+                  if number in _held_by(vault, p) and not _has_active_component(vault, p))
+
+
+def _managers_of(vault) -> frozenset:
+    return vault.managers if isinstance(vault, DirectVault) else vault.keys.managers
 
 
 def retire_component(vault, component_id: str):
-    """A person's component retired: the rows sealed to it are deleted in the same transaction (v3, 3.1), but a row
-    that is the last form of its epoch or generation (``last_form``, judged on the vault before the change), which
-    is kept, marked (``kept``): served to nobody, counting toward nothing, offered to its own recipient alone
-    (``offered``), and deleted when a manager retires its epoch (``retire_old_epochs``), when its recipient leaves
-    the vault or their account is deleted. Their failure reports lapse, and stay lapsed once they have another
-    ``active`` component. The rows go or are kept before the component's status changes: the table refuses to
-    retire a component while a row that is not kept is sealed to it."""
+    """A person's component retired: the rows sealed to it are deleted in the same transaction (v3, 3.1), but a
+    direct or team private-key row that no version-2 form stands in for (``kept_when_given_up``), which is kept,
+    marked (``kept``): served to nobody, counting toward nothing, offered to its own recipient alone (``offered``),
+    and deleted once they state that they opened their new row there (``kept_rows_opened``), when a write replaces
+    its generation's components (``store_write``), when a manager retires its epoch (``retire_old_epochs``), when
+    its recipient leaves the vault, their key row there is switched off or their account is deleted. Their failure
+    reports lapse, and stay lapsed once they have another ``active`` component. The rows go or are kept before the
+    component's status changes: the table refuses to retire a component while a row that is not kept is sealed to
+    it."""
     people = dict(_person_components(vault))
     person, _ = people[component_id]
     people[component_id] = (person, "retired")
     sealed = [r for r in vault.rows.values() if r.kind != "team" and r.component == component_id]
-    kept = {r.row_id for r in sealed if r.kept or last_form(vault, r)}
+    kept = {r.row_id for r in sealed if r.kept or kept_when_given_up(vault, r)}
     rows = {i: (replace(r, kept=True) if i in kept else r) for i, r in vault.rows.items()
             if r.kind == "team" or r.component != component_id or i in kept}
     if isinstance(vault, DirectVault):
@@ -2567,10 +2687,12 @@ def store_write(vault, writer: str, components: dict, written: list):
     """The change a wrap write that ``write_decision`` (or ``rows_store_decision``) accepted makes, in one
     transaction: each generation in ``components`` gets its two components, the classical one with the P-384 point
     given, written by ``writer``; each row of ``written`` ((row, SHA-256 of its blob), a row as a write names it) is
-    stored, a new row when none has its unique key, else that row written again (``rewrite_row``)."""
-    rows = dict(vault.rows)
+    stored, a new row when none has its unique key, else that row written again (``rewrite_row``). A write that
+    replaces a generation's components deletes that generation's kept team private-key rows, which it neither names
+    nor waits for (v3, 3.3): the seed they hold belongs to the components that are gone."""
     replaced = frozenset(components) & (frozenset(getattr(vault, "classical_components", {})) |
                                         frozenset(vault.keys.team_components if isinstance(vault, ProofVault) else ()))
+    rows = {i: r for i, r in vault.rows.items() if not (r.kept and r.kind == "teampriv" and r.epoch in replaced)}
     for row, sha in written:
         stored = stored_at(vault, row["kind"], row["epoch"], row["recipient_id"], row["component"])
         if stored is None:
@@ -2619,7 +2741,10 @@ def team_rotation_keys(vault: ProofVault, team_public_pem: str, key_rows: dict) 
     transaction (3.3); ``retirement_epoch`` is left as it is. The new generation's components and rows are a wrap
     write decided against the vault this returns (its components by ``generation_components_decision`` and
     ``classical_key_decision``, its rows by ``rows_store_decision``) and stored by ``store_write`` in the same
-    transaction: the rotation writes only what the store accepts."""
+    transaction: the rotation writes only what the store accepts. A holder who has given up their key and has none
+    in use yet gets no row of the new generation, and no kept row can stand for one: the rotation passes them over
+    (``passed_over``), says so in its answer, and their row is written once they have a key in use (v3, 10.1,
+    "Rotations and holders without a key in use")."""
     keys = vault.keys
     epoch, generation = vault.dek_epoch + 1, vault.team_epoch + 1
     holders = _holders_of(keys, vault.team_epoch)

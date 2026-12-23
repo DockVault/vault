@@ -45,6 +45,7 @@ CRYPTO = ROOT / "tests" / "fixtures" / "crypto"
 FIXTURE_DIR = CRYPTO / "pq-registration-v1"
 V3_DOC = ROOT / "docs" / "design" / "vault-zk-hybrid-wrap-v3.md"
 KEY_PROOF_DOC = ROOT / "docs" / "design" / "vault-zk-key-proof-v1.md"
+ENVELOPE_DOC = ROOT / "docs" / "design" / "vault-private-key-envelope-v2.md"
 VECTORS = "pq-registration-v1.json"
 REFUSALS = "pq-registration-v1-refusals.json"
 FORMAT = "hybrid key registration and its store rules v1"
@@ -172,17 +173,19 @@ def test_the_cases_and_refusals_are_the_ones_made():
                                                             "wrap-write", "wrap-write", "envelope-retire",
                                                             "envelope-retire"]
     names = [r["name"] for r in _load(REFUSALS)["cases"]]
-    assert len(names) == len(set(names)) == 300
+    assert len(names) == len(set(names)) == 325
     kinds = ("pop-check", "pop-open", "store-path", "wrap-epoch", "lineage", "lineage-rotation", "count",
              "account-statement", "wrap-write", "link-open", "second-holder", "components", "retirement",
-             "registration-body", "report-step", "replacement", "lost-epoch", "envelope-retire", "protected-write")
+             "registration-body", "report-step", "replacement", "lost-epoch", "envelope-retire", "protected-write",
+             "loss-list", "leaving", "demotion", "passed-over")
     assert {r["kind"] for r in _load(REFUSALS)["cases"]} == set(kinds)
     counts = {k: len(_refusals(k)) for k in kinds}
     assert counts == {"pop-check": 19, "pop-open": 3, "store-path": 17, "wrap-epoch": 1, "lineage": 3,
                       "lineage-rotation": 3, "count": 5, "account-statement": 58, "wrap-write": 56, "link-open": 1,
                       "second-holder": 11, "components": 8, "retirement": 15, "registration-body": 5,
-                      "report-step": 27, "replacement": 25, "lost-epoch": 7, "envelope-retire": 29,
-                      "protected-write": 7}
+                      "report-step": 31, "replacement": 25, "lost-epoch": 7, "envelope-retire": 29,
+                      "protected-write": 7, "loss-list": 9, "leaving": 5,
+                      "demotion": 3, "passed-over": 4}
     assert len(_v2_stores()) == 7 and len(_v3_stores()) == 10
 
 
@@ -2373,6 +2376,15 @@ def _replay(entry: dict):
             else:
                 with pytest.raises(ValueError, match=answer):
                     pr.rewrite_row(vault, stored, step["writer"], _bytes(step["wrap_sha256"]))
+        elif step["change"] == "write":
+            vault, body = vaults[main], _bytes(step["body"])
+            answer = pr.write_decision(vault, step["writer"], body)
+            if answer == "accepted":
+                value = json.loads(body)
+                components = {c["generation"]: base64.b64decode(c["public_key"]) for c in value["components"]
+                              if c["kind"] == "classical"}
+                written = [(r, hashlib.sha256(base64.b64decode(r["blob"])).digest()) for r in value["rows"]]
+                vaults = {**vaults, main: pr.store_write(vault, step["writer"], components, written)}
         elif step["change"] == "remove":
             vaults = {**vaults, main: pr.remove_member(vaults[main], step["person_id"])}
         elif step["change"] == "add":
@@ -2709,8 +2721,24 @@ def test_mutant_a_protected_vaults_earlier_epoch_taken(monkeypatch, mutant):
 
 KEPT_CASE = "a component retired once the vault is protected: the rows sealed to it, each the last form of its " \
             "generation, are kept"
-NOT_LAST_CASE = "a component retired once the vault is protected: a row another holder's row of its generation " \
-                "also opens is deleted, and the last form of the other generation is kept"
+KEPT_TOO_CASE = "a component retired once the vault is protected: a row another holder's row of its generation " \
+                "also opens is kept too, as is the row of the other generation"
+KEPT_OPENED_CASE = "a component retired once the vault is protected, its rows kept: the re-grant to the new " \
+                   "component and a failure report on it leave them, and the member's verification of the new row " \
+                   "of generation 3 takes that generation's kept row alone"
+DIRECT_KEPT_CASE = "a direct vault: a component retired once the vault is protected, its rows kept though the " \
+                   "manager holds rows of both epochs, the re-grant, and the verification of epoch 3's new row"
+REPLACED_KEPT_CASE = "a component retired while the vault moves, epoch 5 having lost its version-2 wrap and its " \
+                     "team data-key row: generation 2's row is kept, and a write replacing generation 2's " \
+                     "components, which names no kept row, takes it with it"
+KEPT_WHILE_RETIRING_CASE = "a component retired while the vault retires: the row of generation 3, whose epoch 8 " \
+                           "was born version-3 only, is kept, and generation 2's, which version 2 still opens, is " \
+                           "deleted"
+DELETED_WHILE_MOVING_CASES = ("a failure report that lapses when its reporter has their component retired",
+                              "a failure report on a team data-key row that lapses when its reporter has a new "
+                              "component")
+KEPT_CASES = (KEPT_CASE, KEPT_TOO_CASE, KEPT_OPENED_CASE, DIRECT_KEPT_CASE, REPLACED_KEPT_CASE,
+              KEPT_WHILE_RETIRING_CASE, *DELETED_WHILE_MOVING_CASES)
 
 
 def _kept_steps(name: str) -> list:
@@ -2725,11 +2753,15 @@ def _kept_member() -> str:
     return member
 
 
-def test_a_retired_components_last_form_of_a_generation_is_kept_for_its_recipient_alone():
-    """v3 section 3.1: a row that is the last form of its epoch or generation is not deleted with its component. It
-    stays, marked, served to nobody and counted toward nothing, offered to its own recipient alone, and a manager's
-    retirement of old epochs takes it with its epoch. A row of a generation another served row also opens is deleted
-    as before."""
+def _kept(vault) -> set:
+    return {(r.kind, r.epoch, r.recipient_id) for r in vault.rows.values() if r.kept}
+
+
+def test_a_retired_components_rows_are_kept_for_their_recipient_alone():
+    """v3 section 3.3: once the vault keeps no version-2 form, a direct or team private-key row is not deleted with
+    its component, whoever else holds a row of its epoch or generation. It stays, marked, served to nobody and
+    counted toward nothing, offered to its own recipient alone, and a manager's retirement of old epochs takes it
+    with its epoch. A row of a generation another served row also opens is kept too."""
     member = _kept_member()
     steps = _kept_steps(KEPT_CASE)
     (_, _, retired), (_, _, renewed), (step, answer, _), (_, _, after) = steps
@@ -2744,44 +2776,316 @@ def test_a_retired_components_last_form_of_a_generation_is_kept_for_its_recipien
             assert not any(pr.offered(vault, p, stored) for p in vault.keys.holders if p != member)
     assert (step["statement"], answer) == ("verified", "not-reportable")
     assert {(r.kind, r.epoch, r.kept) for r in after.rows.values()} == {("teampriv", 3, True), ("team", 7, False)}
-    ((_, _, alone),) = _kept_steps(NOT_LAST_CASE)
-    assert {(r.epoch, r.recipient_id, r.kept) for r in alone.rows.values() if r.kind == "teampriv"} == {
-        (2, member, True), (3, _third_holder(alone, member), False)}
+    ((_, _, also),) = _kept_steps(KEPT_TOO_CASE)
+    third = _third_holder(also, member)
+    assert {(r.epoch, r.recipient_id, r.kept) for r in also.rows.values() if r.kind == "teampriv"} == {
+        (2, member, True), (3, member, True), (3, third, False)}
+    assert pr.served(also, also.rows[_third_row(also, member)])
 
 
 def _third_holder(vault, member: str) -> str:
-    (third,) = [r.recipient_id for r in vault.rows.values() if r.kind == "teampriv" and r.recipient_id != member]
+    (third,) = {r.recipient_id for r in vault.rows.values() if r.kind == "teampriv" and r.recipient_id != member}
     return third
 
 
-@pytest.mark.parametrize("mutant", ["deleted-as-before", "kept-always", "served", "offered-to-all"])
-def test_mutant_the_kept_last_row(monkeypatch, mutant):
-    """Each part of the kept row's rule, mutated, gives another answer or other rows after a step: the row deleted
-    with its component as before; every row kept; a kept row served; a kept row offered to every holder."""
+def _third_row(vault, member: str) -> str:
+    (row,) = [r.row_id for r in vault.rows.values() if r.kind == "teampriv" and r.recipient_id != member]
+    return row
+
+
+def test_a_kept_row_goes_once_its_recipient_has_opened_their_new_row():
+    """v3 section 3.3 and key proof 14.3: the kept rows stay through the re-grant that writes the member's new rows,
+    through the third holder's verification of their own row and through the member's failure report on a new row;
+    the member's verification of their new row of generation 3 deletes the kept row of generation 3 and leaves the
+    kept row of generation 2. The same in a direct vault, per epoch, though the manager holds served rows of both."""
+    member = _kept_member()
+    steps = _kept_steps(KEPT_OPENED_CASE)
+    assert [s.get("change") or s["statement"] for s, _, _ in steps] == [
+        "retire-component", "new-component", "write", "verified", "failed", "verified"]
+    assert [a for _, a, _ in steps] == [None, None, "accepted", "accepted", "failure-recorded-no-effect", "accepted"]
+    both = {("teampriv", 2, member), ("teampriv", 3, member)}
+    assert [_kept(v) for _, _, v in steps] == [both] * 5 + [{("teampriv", 2, member)}]
+    (_, _, last) = steps[-1]
+    new = [r for r in last.rows.values() if r.recipient_id == member and r.kind == "teampriv" and not r.kept]
+    assert {(r.epoch, r.verified) for r in new} == {(2, False), (3, True)}
+    direct = _kept_steps(DIRECT_KEPT_CASE)
+    (_, _, first) = direct[0]
+    (person,) = {r[2] for r in _kept(first)}
+    assert _kept(first) == {("direct", 3, person), ("direct", 4, person)}
+    assert all(any(pr.served(first, r) for r in first.rows.values() if r.kind == "direct" and r.epoch == e and
+                   r.recipient_id != person) for e in (3, 4))
+    assert [a for _, a, _ in direct] == [None, None, "accepted", "accepted"]
+    assert [_kept(v) for _, _, v in direct] == [_kept(first)] * 3 + [{("direct", 4, person)}]
+
+
+def test_a_replacement_of_a_generations_components_takes_its_kept_row_unnamed():
+    """v3 sections 3.2 and 3.3: while the vault moves, a component given up keeps its team private-key row of
+    generation 2, whose epoch 5 lost its version-2 wrap and has no team data-key row; the seed of generation 2 then
+    reaches nobody, and a write of generation 2's components that names no kept row is taken and deletes the kept
+    row."""
+    member = _kept_member()
+    (_, _, retired), (step, answer, written) = _kept_steps(REPLACED_KEPT_CASE)
+    assert _kept(retired) == {("teampriv", 2, member)}
+    assert not pr.keeps_version_2_at(retired, 2) and pr.keeps_version_2_at(retired, 3)
+    assert pr.keeps_a_version_2_form(retired) and pr.seed_reaches_nobody(retired, 2)
+    value = json.loads(_bytes(step["body"]))
+    assert {c["generation"] for c in value["components"]} == {2} and \
+        {(r["kind"], r["epoch"]) for r in value["rows"]} == {("teampriv", 2)}
+    assert answer == "accepted" and _kept(written) == set()
+
+
+def test_a_row_is_kept_only_where_no_version_2_form_stands_in_for_it():
+    """v3 section 3.3: a component given up while the vault still keeps version-2 forms keeps only the rows of an
+    epoch or generation that no version-2 form opens: in a retiring vault, the row of generation 3, whose epoch 8 was
+    born version-3 only, is kept, and the row of generation 2 is deleted; in a vault that moves, the rows of a
+    component given up are deleted, as they always were."""
+    member = _kept_member()
+    ((_, _, retiring),) = _kept_steps(KEPT_WHILE_RETIRING_CASE)
+    assert _kept(retiring) == {("teampriv", 3, member)}
+    assert not any(r.kind == "teampriv" and r.recipient_id == member and r.epoch == 2 for r in retiring.rows.values())
+    assert pr.keeps_version_2_at(retiring, 2) and not pr.keeps_version_2_at(retiring, 3)
+    for name in DELETED_WHILE_MOVING_CASES:
+        retired = [v for s, _, v in _kept_steps(name) if s.get("change") == "retire-component"]
+        assert retired and all(_kept(v) == set() for v in retired), name
+
+
+def test_retirement_sets_a_kept_row_aside():
+    """v3 sections 3.3 and 16.1: a kept row counts toward nothing, retirement's check of the rows included, though by
+    its own kind it keeps a version-2 form (generation 3 keeps its version-2 team private key; its epoch 8 was born
+    version-3 only). Once the team data-key rows are verified by a holder they count for, what holds retirement back
+    is the member without a key in use, never the kept row, which nobody can verify."""
+    ((_, _, retiring),) = _kept_steps(KEPT_WHILE_RETIRING_CASE)
+    (kept,) = [r for r in retiring.rows.values() if r.kept]
+    assert pr._keeps_version_2(retiring, kept) and not pr.counts_as_verified(retiring, kept)
+    answers = set()
+    for holder in sorted({r.recipient_id for r in retiring.rows.values() if r.kind == "teampriv" and not r.kept}):
+        rows = {i: replace(r, verified=True, verified_by=holder) if r.kind == "team" else r
+                for i, r in retiring.rows.items()}
+        vault = replace(retiring, rows=rows)
+        if all(pr.counts_as_verified(vault, r) for r in rows.values() if r.kind == "team"):
+            answers.add(pr.retirement_decision(vault))
+    assert answers == {pr.HOLDER_WITHOUT_COMPONENT}, answers
+
+
+def test_a_kept_row_goes_with_its_recipients_removal():
+    """v3 section 3.3: a kept row goes when its recipient's key rows are switched off, a removal among them; it never
+    stays for somebody who no longer holds the vault's keys."""
+    ((_, _, retiring),) = _kept_steps(KEPT_WHILE_RETIRING_CASE)
+    member = _kept_member()
+    assert _kept(retiring) == {("teampriv", 3, member)}
+    removed = pr.remove_member(retiring, member)
+    assert _kept(removed) == set() and not any(r.recipient_id == member for r in removed.rows.values())
+
+
+def _last_form(vault, stored) -> bool:
+    """The rule before this one: a row kept only when it was the last form of its epoch or generation."""
+    if stored.kind not in ("direct", "teampriv") or pr._keeps_version_2(vault, stored):
+        return False
+    return not any(row.row_id != stored.row_id and row.kind == stored.kind and row.epoch == stored.epoch and
+                   pr.served(vault, row) and not pr.open_reporters(vault, row) for row in vault.rows.values())
+
+
+def _broken_kept_cases() -> list:
+    broken = []
+    for name in KEPT_CASES:
+        (entry,) = [e for e in _refusals("report-step") if e["name"] == name]
+        try:
+            for step, answer, vault in _replay(entry):
+                assert step.get("answer") == answer
+                assert [_row_state(r) for r in vault.rows.values()] == [_vector_state(r) for r in step["rows_after"]]
+        except (AssertionError, KeyError):
+            broken.append(name)
+    return broken
+
+
+@pytest.mark.parametrize("mutant, broken", [
+    ("deleted-as-before", (KEPT_CASE, KEPT_TOO_CASE, KEPT_OPENED_CASE, DIRECT_KEPT_CASE, REPLACED_KEPT_CASE,
+                           KEPT_WHILE_RETIRING_CASE)),
+    ("kept-always", (REPLACED_KEPT_CASE, KEPT_WHILE_RETIRING_CASE, *DELETED_WHILE_MOVING_CASES)),
+    ("a-generations-version-2-key-alone", (REPLACED_KEPT_CASE, KEPT_WHILE_RETIRING_CASE)),
+    ("the-last-form-alone", (KEPT_TOO_CASE, KEPT_OPENED_CASE, DIRECT_KEPT_CASE, REPLACED_KEPT_CASE,
+                             KEPT_WHILE_RETIRING_CASE)),
+    ("never-gone-once-opened", (KEPT_OPENED_CASE, DIRECT_KEPT_CASE)),
+    ("gone-at-the-write", (KEPT_OPENED_CASE, DIRECT_KEPT_CASE)),
+    ("a-replacement-leaves-the-kept-row", (REPLACED_KEPT_CASE,)),
+    ("a-replacement-must-name-the-kept-row", (REPLACED_KEPT_CASE,)),
+    ("served", ()), ("offered-to-all", ())])
+def test_mutant_the_kept_row(monkeypatch, mutant, broken):
+    """Each part of the kept row's rule, mutated, gives another answer or other rows after a step, in the vectors
+    named: the row deleted with its component as before; every direct and team private-key row kept, a version-2
+    form left or not; a generation judged by its version-2 team private key alone, though an epoch of it keeps no
+    version-2 wrap; a row kept only as the last form of its epoch or generation, as the rule before this one did; a
+    kept row never deleted by its recipient's verification of their
+    new row, or deleted already when that row is written; a replacement of the components that leaves the kept row,
+    or that must name it; a kept row served, or offered to every holder."""
     if mutant == "deleted-as-before":
-        monkeypatch.setattr(pr, "last_form", lambda vault, stored: False)
+        monkeypatch.setattr(pr, "kept_when_given_up", lambda vault, stored: False)
     elif mutant == "kept-always":
-        monkeypatch.setattr(pr, "last_form", lambda vault, stored: stored.kind in ("direct", "teampriv"))
+        monkeypatch.setattr(pr, "kept_when_given_up", lambda vault, stored: stored.kind in ("direct", "teampriv"))
+    elif mutant == "a-generations-version-2-key-alone":
+        monkeypatch.setattr(pr, "keeps_version_2_at", lambda vault, number: number in (
+            vault.version_2_epochs if isinstance(vault, pr.DirectVault) else vault.version_2_team_keys))
+    elif mutant == "the-last-form-alone":
+        monkeypatch.setattr(pr, "kept_when_given_up", _last_form)
+    elif mutant == "never-gone-once-opened":
+        monkeypatch.setattr(pr, "kept_rows_opened", lambda vault, person, stored: frozenset())
+    elif mutant == "gone-at-the-write":
+        store = pr.store_write
+
+        def deletes_at_the_write(vault, writer, components, written):
+            after = store(vault, writer, components, written)
+            mine = {(r["kind"], r["epoch"], r["recipient_id"]) for r, _ in written}
+            return replace(after, rows={i: r for i, r in after.rows.items()
+                                        if not (r.kept and (r.kind, r.epoch, r.recipient_id) in mine)})
+        monkeypatch.setattr(pr, "store_write", deletes_at_the_write)
+    elif mutant == "a-replacement-leaves-the-kept-row":
+        store = pr.store_write
+
+        def leaves_it(vault, writer, components, written):
+            after = store(vault, writer, components, written)
+            return replace(after, rows={**after.rows, **{i: r for i, r in vault.rows.items() if r.kept}})
+        monkeypatch.setattr(pr, "store_write", leaves_it)
+    elif mutant == "a-replacement-must-name-the-kept-row":
+        unnamed = pr.leaves_a_row_unnamed
+        monkeypatch.setattr(pr, "leaves_a_row_unnamed", lambda vault, rows, added: unnamed(vault, rows, added) or any(
+            r.kept and r.kind == "teampriv" and r.epoch in added for r in vault.rows.values()))
     elif mutant == "served":
         served = pr.served
         monkeypatch.setattr(pr, "served", lambda vault, stored: stored.kept or served(vault, stored))
     else:
         offered = pr.offered
         monkeypatch.setattr(pr, "offered", lambda vault, person, stored: stored.kept or offered(vault, person, stored))
-    broken = []
-    for name in (KEPT_CASE, NOT_LAST_CASE):
-        (entry,) = [e for e in _refusals("report-step") if e["name"] == name]
-        try:
-            for step, answer, vault in _replay(entry):
-                assert step.get("answer") == answer
-                assert [_row_state(r) for r in vault.rows.values()] == [_vector_state(r) for r in step["rows_after"]]
-        except AssertionError:
-            broken.append(name)
+    assert sorted(_broken_kept_cases()) == sorted(broken), mutant
     if mutant in ("served", "offered-to-all"):
         with pytest.raises(AssertionError):
-            test_a_retired_components_last_form_of_a_generation_is_kept_for_its_recipient_alone()
+            test_a_retired_components_rows_are_kept_for_their_recipient_alone()
+
+
+def _loss_vaults(entry: dict) -> dict:
+    return {e["vault_id"]: _proof_vault(e) for e in entry["vaults"]}
+
+
+@pytest.mark.parametrize("entry", _refusals("loss-list"), ids=_ids("loss-list"))
+def test_the_vaults_a_person_would_lose_by_giving_up_their_key(entry):
+    """Envelope design section 10, step 3: the list the page names and the write must carry, with the epochs or
+    generations of each vault lost."""
+    vaults = _loss_vaults(entry)
+    assert pr.lost_vaults(vaults, entry["person_id"]) == entry["lost_vaults"]
+    lost = {v: pr.lost_in_vault(vault, entry["person_id"]) for v, vault in vaults.items()}
+    assert [{"vault_id": v, "numbers": n} for v, n in sorted(lost.items()) if n] == entry["lost"]
+
+
+def test_another_holder_counts_only_as_a_manager_who_opened_a_wrap():
+    """Another holder counts against a loss only if they may manage the vault and have opened, by a verification of
+    their own, a wrap of that generation sealed to their key in use; or a version-2 form is left. A manager's key
+    rows alone, or rows nobody has verified, or a holder who does not manage the vault, leave the vault lost; a vault
+    that retires loses a generation whose version-2 team private key is left but one of whose epochs was born
+    version-3 only."""
+    lost = {e["name"]: e["lost"] for e in _refusals("loss-list")}
+    assert len(lost) == 9 and sum(1 for v in lost.values() if v) == 6
+    assert [e["numbers"] for e in lost["a protected vault: the member gives up their key; the back-fill's writer "
+                                       "manages the vault and holds both generations, but has opened neither"]] == [
+        [2, 3]]
+    assert lost["a protected vault: the member gives up their key; the back-fill's writer has opened both "
+                "generations"] == []
+    assert [e["numbers"] for e in lost["a protected vault: the member gives up their key; the back-fill's writer has "
+                                       "opened generation 3 alone"]] == [[2]]
+    assert [e["numbers"] for e in lost["a vault that retires: generation 3 keeps its version-2 team private key, but "
+                                       "its epoch 7 was born version-3 only"]] == [[3]]
+    assert lost["a vault that moves: the member gives up their key; every generation keeps its version-2 forms"] == []
+
+
+@pytest.mark.parametrize("mutant", ["key-rows-count", "any-holder-counts", "unverified-counts",
+                                    "a-generations-version-2-key-is-enough"])
+def test_mutant_the_vaults_lost(monkeypatch, mutant):
+    """Each part of the rule, mutated, gives another list in a vector: a manager's key row counted as opened; a
+    holder who does not manage the vault counted; a row nobody has verified counted; a generation's version-2 team
+    private key counted though an epoch of it keeps no version-2 wrap."""
+    if mutant == "key-rows-count":
+        monkeypatch.setattr(pr, "opened_by", lambda vault, person, number: number in pr._held_by(vault, person))
+    elif mutant == "any-holder-counts":
+        monkeypatch.setattr(pr, "_managers_of", lambda vault: pr._holders_now(vault))
+    elif mutant == "unverified-counts":
+        monkeypatch.setattr(pr, "opened_by", lambda vault, person, number: any(
+            r.kind == pr._holding_kind(vault) and r.epoch == number and r.recipient_id == person and not r.kept and
+            pr.served(vault, r) for r in vault.rows.values()))
     else:
-        assert broken, mutant
+        monkeypatch.setattr(pr, "keeps_version_2_at", lambda vault, number: number in (
+            vault.version_2_epochs if isinstance(vault, pr.DirectVault) else vault.version_2_team_keys))
+    assert any(pr.lost_vaults(_loss_vaults(e), e["person_id"]) != e["lost_vaults"] or
+               [{"vault_id": v, "numbers": n} for v, n in sorted(
+                   (v, pr.lost_in_vault(x, e["person_id"])) for v, x in _loss_vaults(e).items()) if n] != e["lost"]
+               for e in _refusals("loss-list"))
+
+
+@pytest.mark.parametrize("entry", _refusals("leaving"), ids=_ids("leaving"))
+def test_a_leaving_names_what_nobody_who_stays_has_opened(entry):
+    """v3 section 16.1: before a removal, a switching off or a deletion, the epochs or generations nobody who stays
+    has opened, which the page names before it asks for a confirmation; the server never refuses the leaving."""
+    assert pr.unopened_after_leaving(_proof_vault(entry["vault"]), entry["person_id"]) == entry["unopened"]
+
+
+@pytest.mark.parametrize("mutant", ["managers-only", "key-rows-count", "the-leaver-counts"])
+def test_mutant_the_leaving_warning(monkeypatch, mutant):
+    """The leaving warning, mutated, names other epochs or generations in a vector: only managers who stay counted
+    (a holder who stays and opened them is enough); a key row counted as opened; the person who leaves counted."""
+    if mutant == "managers-only":
+        holders = pr._holders_now
+        monkeypatch.setattr(pr, "_holders_now", lambda vault: holders(vault) & pr._managers_of(vault))
+    elif mutant == "key-rows-count":
+        monkeypatch.setattr(pr, "opened_by", lambda vault, person, number: number in pr._held_by(vault, person))
+    else:
+        opened = pr.opened_by
+        monkeypatch.setattr(pr, "unopened_after_leaving", lambda vault, person: sorted(
+            n for n in frozenset().union(*(pr._held_by(vault, p) for p in pr._holders_now(vault)))
+            if not pr.keeps_version_2_at(vault, n) and not any(opened(vault, q, n) for q in pr._holders_now(vault))))
+    assert any(pr.unopened_after_leaving(_proof_vault(e["vault"]), e["person_id"]) != e["unopened"]
+               for e in _refusals("leaving"))
+
+
+@pytest.mark.parametrize("entry", _refusals("demotion"), ids=_ids("demotion"))
+def test_a_demotion_names_what_nobody_who_stays_and_manages_has_opened(entry):
+    """v3 section 16.1: before a demotion, the epochs or generations nobody who stays and may manage the vault's keys
+    has opened, which the page names before it asks for a confirmation; the server never refuses the demotion."""
+    assert pr.unopened_after_demotion(_proof_vault(entry["vault"]), entry["person_id"]) == entry["unopened"]
+
+
+@pytest.mark.parametrize("mutant", ["any-holder-who-stays", "the-demoted-counts"])
+def test_mutant_the_demotion_warning(monkeypatch, mutant):
+    """The demotion warning, mutated, names other generations in a vector: any holder who stays counted (the member
+    who opened both, who may not re-grant them); the person demoted counted (the one manager who opened both)."""
+    if mutant == "any-holder-who-stays":
+        monkeypatch.setattr(pr, "_managers_of", lambda vault: pr._holders_now(vault))
+    else:
+        holders = pr._holders_now
+        monkeypatch.setattr(pr, "unopened_after_demotion", lambda vault, person: sorted(
+            n for n in frozenset().union(*(pr._held_by(vault, p) for p in holders(vault)))
+            if not pr.keeps_version_2_at(vault, n) and
+            not any(pr.opened_by(vault, q, n) for q in pr._managers_of(vault) & holders(vault))))
+    assert any(pr.unopened_after_demotion(_proof_vault(e["vault"]), e["person_id"]) != e["unopened"]
+               for e in _refusals("demotion"))
+
+
+@pytest.mark.parametrize("entry", _refusals("passed-over"), ids=_ids("passed-over"))
+def test_a_rotation_names_whom_it_passes_over(entry):
+    """v3 section 10.1, "Rotations and holders without a key in use": the holders of the current epoch or
+    generation with no key in use, whom the rotation's answer names in ``passed_over``; it is never refused for
+    them."""
+    assert pr.passed_over(_proof_vault(entry["vault"])) == entry["passed_over"]
+
+
+@pytest.mark.parametrize("mutant", ["a-waiting-key-counts", "every-holder", "nobody"])
+def test_mutant_whom_a_rotation_passes_over(monkeypatch, mutant):
+    """Whom a rotation passes over, mutated, differs in a vector: a waiting key taken as a key in use; every holder
+    named, whatever their key; nobody named."""
+    if mutant == "a-waiting-key-counts":
+        monkeypatch.setattr(pr, "_has_active_component", lambda vault, person: any(
+            p == person and s in ("active", "pending-pop") for p, s in pr._person_components(vault).values()))
+    elif mutant == "every-holder":
+        monkeypatch.setattr(pr, "_has_active_component", lambda vault, person: False)
+    else:
+        monkeypatch.setattr(pr, "passed_over", lambda vault: [])
+    assert any(pr.passed_over(_proof_vault(e["vault"])) != e["passed_over"] for e in _refusals("passed-over"))
 
 
 def test_a_team_private_key_row_is_stored_only_once_its_generation_has_components():
@@ -3044,7 +3348,10 @@ PINS = {
         " none can check a `0x0213` row of T either (a holder who lost their component, 10.1, or whose row was "
         "withheld).",
         "A write of T's components, the first or a replacement, names again every `0x0213` and `0x0223` row of T the "
-        "server holds, or it is refused, so no row is left sealed to components that are gone.",
+        "server holds but a kept one, or it is refused, so no row is left sealed to components that are gone.",
+        "A kept `0x0223` row of T is deleted by that write, which neither names it nor waits for it: it is sealed to a "
+        "component its person gave up, so no write can name it, and the seed it holds belongs to the components that "
+        "go (3.3, \"The kept row of a key given up\").",
         "An epoch born version-3 only (16.2) has no version-2 wrap, and its `0x0213` row could not be written again, "
         "so while it has that row its generation's components are never replaced.",
         "An epoch whose version-2 wrap was lost and that has no `0x0213` row (after a restore from an old "
@@ -3273,10 +3580,12 @@ PINS = {
         "replaces its components with their rows, their writer too, and a `0x0213` row of it that counts does "
         "not stop that (3.2). That covers a person who loses their component, by a restore from an older "
         "recovery kit or a reset of the key: the rows sealed to it go with it (3.1), and with them, in a vault "
-        "they alone hold, every way to the seed. Once the vault keeps no version-2 form, the last form of each epoch "
-        "or generation is kept instead (3.3, \"The kept last row\"): it counts toward nothing, so the way out below "
-        "is the same, but a newer kit found later opens it for that person alone. Where the components still cannot "
-        "be replaced, the generation "
+        "they alone hold, every way to the seed. Where no version-2 form stands in for them, their direct and team "
+        "private-key rows are kept instead, whoever else holds a row (3.3, \"The kept row of a key given up\"): a kept "
+        "row counts toward nothing and is deleted "
+        "by the replacement, so the way out below is the same, but a newer kit found later opens it for that person "
+        "alone, until they state that they opened the row written to their new component. Where the components "
+        "still cannot be replaced, the generation "
         "stays on version 2, as above. During `retiring` (16.2) one more thing holds the replacement back: the "
         "epoch the rotation made, born version-3 only, has a `0x0213` row that cannot be written again, so a "
         "loss then is not settled by a replacement. Its way out is the one for a generation left on version 2. "
@@ -3296,18 +3605,29 @@ PINS = {
         "key with nothing in its place. Then retirement runs again, by its second transaction or again from its "
         "first.",
     ],
-    (V3_DOC, "### 3.1 ") + ("kept last row",): [
-        "In the transaction that retires a component, every `key_wraps` row sealed to it is deleted (3.3), but for "
-        "one that is the last form of its epoch or generation, which is kept (3.3, \"The kept last row\").",
+    (V3_DOC, "### 3.1 ") + ("kept row of a key given up",): [
+        "In the transaction that retires a component, every `key_wraps` row sealed to it is deleted (3.3), but a "
+        "direct or team private-key row that no version-2 form stands in for, which is kept, whoever else holds a "
+        "row of it (3.3, \"The kept row of a key given up\").",
+        "A `pending-pop` component that no proof of possession made `active` is deleted 30 days after its "
+        "`created_at`, by one conditional statement (`DELETE FROM user_key_components WHERE id = :id AND status = "
+        "'pending-pop'`) or under the account row lock: a proof of possession that activates it in between, under "
+        "that lock, leaves it in place, where a deletion that read the component first and ran later would delete a "
+        "key just made `active`.",
     ],
-    (V3_DOC, "### 3.3 ") + ("kept last row",): [
-        "| `kept_at` | when its component was retired and the row kept as the last form of its epoch or generation, "
-        "or empty |",
+    (V3_DOC, "### 3.3 ") + ("kept row of a key given up",): [
+        "| `kept_at` | when its person gave up the component it is sealed to and the row was kept (3.1), or empty |",
         "A row sealed to a retired component is never served: it is deleted in the transaction that retires the "
         "component (3.1), or kept, below.",
-        "**The kept last row.** A direct or team private-key row sealed to a component being retired is kept, not "
-        "deleted, when it is the last form of its epoch (direct) or generation (team private key): that epoch or "
-        "generation keeps no version-2 form, and no other row of it is served without an open failure report on it.",
+        "**The kept row of a key given up.** A direct or team private-key row sealed to a component being retired is "
+        "kept, not deleted, when its epoch (direct) keeps no version-2 form, or when its generation (team private "
+        "key) keeps none or any epoch of that generation keeps none, whoever else holds a row of it: another holder "
+        "may leave, or their row may turn out not to open. A newer recovery kit the person finds later still holds "
+        "the retired component's private key.",
+        "A kept row is of two kinds only: a direct row or a team private-key row (`0x0223`). Every other row sealed "
+        "to the component is deleted: a direct or team private-key row whose epoch or generation version 2 still "
+        "opens, a team data-key row (`0x0213`), and a name-index row (`0x0232`) or a link-token row, which is never "
+        "kept: its version is neither an epoch nor a generation.",
         "- is never served as usable and never counts toward any check (the preconditions and the state of section "
         "16, a key authority, a task's progress, a generation's seed reaching someone, 10.1): every rule above takes "
         "only rows whose `kept_at` is empty;",
@@ -3316,8 +3636,23 @@ PINS = {
         "component, never among the rows served for use.",
         "It is never verified, reported, closed or written again: each such statement on it is refused "
         "(`not-reportable`, 10.1);",
-        "- is deleted with its epoch when a manager retires the old epochs (10.1), when its recipient's key rows are "
-        "switched off, as above, and when their account is deleted (its components go, and the rows sealed to them).",
+        "- is deleted when its recipient states that they opened their served row at the same epoch or generation "
+        "(operation `0x08`, `docs/design/vault-zk-key-proof-v1.md`, section 14.3: their own row of the same kind, "
+        "sealed to their component in use, in the transaction that records the report; not when that row is written, "
+        "since a row written badly opens nothing); when a write replaces its generation's components, which neither "
+        "names it nor waits for it, since the seed it opens belongs to components that are gone (3.2); with its "
+        "epoch when a manager retires the old epochs (10.1), opened or not, since no file is left under it by then "
+        "(10.1, \"Uploading the files again\"); when its recipient's key rows are switched off, as above, a removal "
+        "among them; and when their account is deleted (its components go, and the rows sealed to them).",
+        "**A key given up as stolen.** A kept row stays though its key was given up as stolen. To a thief who has a "
+        "copy of the database made just before the giving up it gives nothing more. A thief whose copy is older, or "
+        "who has none, gets from a later copy the keys of the epochs its person held at the giving up; no epoch made "
+        "after it is ever in it. It may be the only way back for that person. The read that offers it asks for the "
+        "person's second step. What shuts a thief out is a rotation, not the deletion of the row (10.1, \"A stolen "
+        "key\").",
+        "A kept row goes only as that paragraph says. The start itself deletes one only when its recipient has no "
+        "active key row at its epoch or generation, after the same grace as the other rows: an older image that "
+        "removes a member does not know the row and leaves it.",
         "What the found kit gives back is what the person held, through their own key, and nothing more:",
     ],
     (KEY_PROOF_DOC, "### 14.4 "): [
@@ -3335,6 +3670,118 @@ PINS = {
         "0.33.2 writes the tag on every proven rotation (the server refuses a proven rotation without one, except an "
         "owner reset); from 0.34.0 the member's browser verifies the current epoch's tag when a vault is opened "
         "(§11.2).",
+    ],
+    (V3_DOC, "## 13. "): [
+        "A vault is lost in part where an epoch or generation the person holds keeps no version-2 form and no other "
+        "holder counts. Another holder counts only if they may manage the vault and have themselves opened a wrap of "
+        "that epoch or generation sealed to their key in use now, and said so by a verification report (operation "
+        "`0x08`), or a version-2 wrap of it is left. Neither their key row alone nor a wrap nobody has opened "
+        "counts.",
+    ],
+    (V3_DOC, "### 16.1 ") + ("the leaving",): [
+        "- **the kit rule:** for every epoch (direct) and every generation (hierarchical) in use, at least one "
+        "active holder of it who may manage the vault has `kit_acknowledged_at` set on their `active` hybrid "
+        "component.",
+        "**A leaving that leaves an epoch unopened.** Before a removal, a member's own leaving, a demotion, a "
+        "switching off, the deletion of an account, or the re-encryption of the files that leaves an epoch or "
+        "generation without anybody who has opened a wrap of it, the page names the vaults nobody else is known to "
+        "open and asks for a confirmation. The server never refuses it. Where nobody is asked (the automatic "
+        "clean-up, the host's tool, an older image), the vault is marked.",
+        "The warning is read before the change: a read of its own for the caller gives the same count, for a "
+        "member's removal, a member's leaving, a demotion, a switching off and the deletion of an account, then the "
+        "person confirms, then the change is asked for.",
+        "The change's success answer may carry the same count, worked out again under the vault row lock, for the "
+        "paths where nobody is asked, which mark the vault \"at risk: an epoch nobody who stays has opened\", seen "
+        "by its remaining key holders and the administrators.",
+        "The paths that ask are the removal of a member, from the vault's permissions and from its key members; a "
+        "rekey or team rotation that removes one; the switching off of a person's account, which switches off their "
+        "key rows in every vault; the deletion of an account, by an administrator or by the host tool's deletion of "
+        "a person with their data; a member who leaves by themselves; and a demotion.",
+        "None of these routes is built in 0.41.0.",
+    ],
+    (V3_DOC, "### 16.2 ") + ("a rotation while a key is given up",): [
+        "A rotation made while a holder who stays has given up their key and has none in use yet passes them over: "
+        "their kept row is of the earlier generation and cannot stand for the new one, and nothing of the new one is "
+        "sealed to them.",
+        "With the writing of version-3 rows, the page names them first and offers to wait, an owed rotation does not "
+        "wait, and their row is written once they have a key in use (10.1, \"Rotations and holders without a key in "
+        "use\").",
+        "The team key rotates too only when a rotation is owed: someone who held it was removed or gave up their key "
+        "as stolen (10.1, \"A stolen key\").",
+    ],
+    (V3_DOC, "### 10.1 ") + ("a stolen key, uploading again, a rotation's holders",): [
+        "**A stolen key.** A condition for turning on the writing of version-3 rows, not something 0.41.0 does: "
+        "0.41.0 takes no `CRYPTO_REWRAP` value but `off`, so no server of it seals anything to a hybrid key, and no "
+        "release takes another value before the giving up of a key does what this paragraph says.",
+        "The page asks whether the key given up may be in someone else's hands. If so, the write ends the person's "
+        "other sessions, and every vault without version-2 wraps that they hold owes a rotation: of the data key in "
+        "a direct vault, of the team key in a hierarchical one, since an epoch sealed to the old generation opens "
+        "with the stolen key. That rotation does not wait. The page also says that files written before it can still "
+        "be read by whoever copies them and has the stolen key, until they are uploaded again.",
+        "**Uploading the files again.** With the writing of version-3 rows, not in 0.41.0. The files of the old "
+        "epochs are uploaded again only once every holder who has a kept row has opened a row of theirs at the new "
+        "epoch. The page names who has not, waits, and goes on only when the manager confirms by typing that those "
+        "people may lose the vault; the vault is then marked at risk. The old epochs are retired last, and the kept "
+        "rows go with them.",
+        "no text may promise a button. In 0.41.0 nothing may promise \"stolen\" either, and the page says plainly "
+        "what giving a key up does and does not do for somebody whose key was taken.",
+        "**Rotations and holders without a key in use.** With the writing of version-3 rows, not in 0.41.0; it holds "
+        "for every rotation in this section and in 16.2. A rotation seals the new epoch to the holders who have a "
+        "key in use. Before it, the page names the holders who have none and offers to wait. A rotation that is "
+        "owed, because someone who held the key left or a key was stolen, does not wait: it is made, and the page "
+        "says whom it passed over. The server never refuses a rotation for this. Where it passed somebody over, it "
+        "marks the vault at risk until somebody besides its maker has opened the new epoch.",
+        "As soon as a person passed over has a key in use, the next browser of a holder who may manage the vault's "
+        "keys writes their row. Its answer carries `passed_over`, the ids of the holders without a key in use, as "
+        "the server found them under the vault's lock.",
+    ],
+    (ENVELOPE_DOC, "## 9. ") + ("the kept kinds",): [
+        "A rewrite retires nothing, and names every component in `keeps`. A passphrase change retires the person's "
+        "waiting key, if there is one, and nothing else: it leaves that key's seed out (section 8) and names it in "
+        "`retires`, with `gives_up` null, and every other component in `keeps`.",
+        "but a direct or team private-key row whose epoch (direct) keeps no version-2 form, or whose generation "
+        "(team private key) keeps none or has an epoch that keeps none. That row it keeps, whoever else holds a row "
+        "of it, until the person states that they opened the row written to their new component (v3 design, section "
+        "3.3, \"The kept row of a key given up\").",
+        "Every other row sealed to the component goes: a team data-key, name-index or link-token row is never kept. "
+        "A key given up as stolen keeps its rows the same way. Before the writing of version-3 rows is turned on, "
+        "giving one up as stolen must also end the person's other sessions and owe a rotation in every vault without "
+        "version-2 wraps that they hold (v3 design, section 10.1, \"A stolen key\"); 0.41.0 does neither.",
+    ],
+    (KEY_PROOF_DOC, "### 14.5 ") + ("what the confirmation binds",): [
+        "**What the confirmation must bind before the route is built.** `lost_vaults` names the vaults, not what of "
+        "each is lost. A vault the person confirmed losing in part (one epoch or generation) and a vault lost whole "
+        "give the same body, so a change between the page's read and the write that turns \"in part\" into \"whole\" "
+        "is not seen. Before a release builds the route that takes this operation, the confirmation must bind, "
+        "beside the vault ids, the epochs (direct) or generations (hierarchical) of each that would be lost, as the "
+        "loss read names them, and the server must compare them under its locks as it compares the ids. Not the "
+        "number of saved link addresses lost: those are named, not bound. That is a new body, so a new form of this "
+        "operation and new vectors; the body above is the one this version's vectors fix.",
+    ],
+    (ENVELOPE_DOC, "## 10. ") + ("what the confirmation binds",): [
+        "Before the route that takes this write is built, the confirmation must also bind, beside the vault ids, the "
+        "epochs or generations of each that would be lost, so that a loss confirmed \"in part\" cannot become "
+        "\"whole\" unseen; the body of operation `0x0A` in this version binds the vault ids alone (key-proof design, "
+        "section 14.5).",
+    ],
+    (ENVELOPE_DOC, "## 10. "): [
+        "every vault with any epoch or generation the person holds that keeps no version-2 form and for which no "
+        "other holder counts. Another holder counts only if they may manage the vault and have themselves opened a "
+        "wrap of that epoch or generation sealed to their key in use now, and said so by a verification report "
+        "(operation `0x08`), or a version-2 wrap of it is left. Neither their key row alone nor a wrap nobody has "
+        "opened counts.",
+    ],
+    (KEY_PROOF_DOC, "### 14.3 ") + ("the kept rows",): [
+        "A verification report that takes effect on the caller's own direct or team private-key row, sealed to their "
+        "component in use, deletes in the same transaction the caller's kept rows of the same kind at that row's "
+        "epoch (direct) or generation (team private key):",
+        "A failure report and a close delete none, and nor does the write of the new row.",
+    ],
+    (KEY_PROOF_DOC, "### 14.5 "): [
+        "A vault is lost in part where an epoch or generation the caller holds keeps no version-2 form and no other "
+        "holder counts. Another holder counts only if they may manage the vault and have themselves opened a wrap of "
+        "that epoch or generation sealed to their key in use now, and said so by a verification report (14.3), or a "
+        "version-2 wrap of it is left. Neither their key row alone nor a wrap nobody has opened counts.",
     ],
     (V3_DOC, "### 16.1 "): [
         "- a team row counts as verified under the second-holder rule of 10.1, read now: its verifier is not its "
@@ -3425,5 +3872,17 @@ def test_the_documents_state_the_failure_report_rules_the_reference_models():
                  "the verifier's standing from the rows at retirement", "computes one floor for every kind"):
         assert text not in v3, text
     assert "counts as absent" not in _flat(REWRAP_DOC.read_text(encoding="utf-8"))
+    # A given-up key's row is kept only where no version-2 form stands in for it, whoever else holds one;
+    # another holder counts only by what they opened; a passphrase change retires the waiting key alone.
+    for text in ("The kept last row", "the last form of its epoch", "that a counted version-3 row covers",
+                 "that no other active holder who may manage the vault holds", "whether or not that epoch or "
+                 "generation keeps a version-2 form", "which is kept, whoever else holds a row of its epoch",
+                 "A rewrite and a passphrase change retire nothing", "The one case: the start deletes"):
+        assert text not in v3, text
+        assert text not in _flat(ENVELOPE_DOC.read_text(encoding="utf-8")), text
+    # A stolen key, uploading again and a rotation's holders are written, no longer left open.
+    for text in ("Not settled here: whether the rows", "Not settled here: a rotation",
+                 "Not settled here: what a team rotation"):
+        assert text not in v3, text
     # The member-side checks are specified (key proof, section 11), no longer promised for a later release.
     assert "later release" not in _flat(KEY_PROOF_DOC.read_text(encoding="utf-8"))

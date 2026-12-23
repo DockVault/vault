@@ -35748,7 +35748,7 @@ END $$;""",
     "ALTER TABLE vault_team_key_components ADD COLUMN IF NOT EXISTS retired_at TIMESTAMP WITHOUT TIME ZONE",
     "ALTER TABLE key_wraps ADD COLUMN IF NOT EXISTS blob_sha256 VARCHAR(64) NOT NULL "
     "GENERATED ALWAYS AS (encode(sha256(decode(blob, 'base64')), 'hex')) STORED",
-    # A wrap kept as the last form of its epoch, which the first build of these tables did not have; and the check
+    # A wrap kept when its person gave up their key, which the first build of these tables did not have; and the check
     # that epoch 0 is a link token's alone replaces the one that only kept a link token at 0.
     "ALTER TABLE key_wraps ADD COLUMN IF NOT EXISTS kept_at TIMESTAMP WITHOUT TIME ZONE",
     "ALTER TABLE key_wraps DROP CONSTRAINT IF EXISTS ck_key_wrap_link_epoch",

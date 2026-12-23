@@ -238,7 +238,7 @@ def test_deleting_an_account_takes_its_keys_and_clears_its_id_elsewhere(pg):
 
 
 def test_a_kept_wrap_sealed_to_a_retired_key_goes_with_the_account_and_with_its_vault(pg):
-    """A wrap kept, its component retired, as the last form of its epoch (design section 3.3) stays while its
+    """A wrap kept when its person gave up its component (design section 3.3) stays while its
     component does, and goes with the account (erasure deletes the components, and the wrap with its component) or
     the vault. On PostgreSQL too, only a direct or team private-key wrap is kept."""
     db = pg.factory()
@@ -264,7 +264,7 @@ def test_a_kept_wrap_sealed_to_a_retired_key_goes_with_the_account_and_with_its_
 
 def test_the_start_never_deletes_a_kept_wrap_sealed_to_a_retired_key(pg):
     """The start's deletion never deletes a kept row (design section 3.3): a direct and a team private-key wrap kept
-    as the last form of their epoch and generation, sealed to a component retired since, come through the start's
+    when their person gave up their key, sealed to a component retired since, come through the start's
     statements, run twice, and the rollback markers brought in line, as they were. Mutation: a start statement that
     deletes the wraps sealed to a retired component, or every wrap below the current epoch: caught."""
     db = pg.factory()
@@ -775,7 +775,7 @@ def test_a_wrap_is_sealed_only_to_an_active_component_and_a_kept_row_to_a_retire
     with pytest.raises(IntegrityError, match="fk_key_wrap_user_component_state"):
         db.commit()
     db.rollback()
-    db.delete(wrap)                                 # the reset deletes the rows first, and keeps the last form
+    db.delete(wrap)                                 # the reset deletes the rows first, or keeps them
     db.flush()
     waiting.status, waiting.retired_at = "retired", NOW
     db.commit()

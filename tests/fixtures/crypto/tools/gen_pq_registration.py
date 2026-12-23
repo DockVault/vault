@@ -164,9 +164,17 @@ REFUSALS_DESCRIPTION = [
     "the change it comes with (add: a share's key row; team-rotation: a team rotation or the owner's",
     "reset, with the new team key's P-384 scalar and each holder's new key row), decided against the",
     "vault that change leaves; each row's wrap is named by its case in hybrid-wrap-v3/ (writes_cases).",
-    "A row of rows_after may be kept (kept: true): the last form of its epoch or generation, kept when its",
-    "component was retired. A report-step change may also be retire-old-epochs: a manager's retirement of",
-    "old epochs once nothing uses an epoch below lowest_in_use.",
+    "A row of rows_after may be kept (kept: true): a direct or team private-key row kept when its person gave",
+    "up the component it is sealed to. A report-step change may also be retire-old-epochs: a manager's",
+    "retirement of old epochs once nothing uses an epoch below lowest_in_use; or write: a wrap write by",
+    "writer, its body decided by write_decision and, when taken, stored with its classical components.",
+    "loss-list: the vaults person_id would lose by giving up their key in use (lost_vaults), among vaults.",
+    "leaving: the epochs (direct) or generations of vault that nobody who stays has opened once person_id",
+    "leaves (unopened).",
+    "demotion: the epochs (direct) or generations of vault that nobody who stays and may manage its keys has",
+    "opened once person_id no longer may (unopened).",
+    "passed-over: the holders of vault's current epoch (direct) or generation with no key in use, whom a rotation",
+    "passes over and names in its answer (passed_over).",
 ]
 
 
@@ -2028,6 +2036,12 @@ def run_step(vaults: dict, main: str, step: dict, limit: int) -> tuple:
             new = pr.rewrite_row(vault, stored, step["writer"], io.hexjoin(step["wrap_sha256"]))
             vault = replace(vault, rows={**vault.rows, new.row_id: new})
         return answer, {**vaults, main: vault}
+    if change == "write":
+        body = io.hexjoin(step["body"])
+        answer = pr.write_decision(vault, step["writer"], body)
+        if answer == pr.PROOF_ACCEPTED:
+            vault = pr.store_write(vault, step["writer"], *_written(body))
+        return answer, {**vaults, main: vault}
     if change == "remove":
         vault = pr.remove_member(vault, step["person_id"])
     elif change == "add":
@@ -2047,10 +2061,19 @@ def run_step(vaults: dict, main: str, step: dict, limit: int) -> tuple:
     return None, {**vaults, main: vault}
 
 
+def _written(body: bytes) -> tuple:
+    """A taken wrap write's classical components ({generation: point}) and rows ((row, SHA-256 of its blob))."""
+    value = json.loads(body)
+    components = {c["generation"]: base64.b64decode(c["public_key"]) for c in value["components"]
+                  if c["kind"] == "classical"}
+    return components, [(r, hashlib.sha256(base64.b64decode(r["blob"])).digest()) for r in value["rows"]]
+
+
 def report_steps(name: str, entry: dict, steps: list, *, other_vaults=(), limit=None) -> dict:
-    """A report-step vector: each step is (the step, its expected answer), checked here as it is made. Its vault
-    holds every row retirement needs (``every_row``), so retirement's answer after each step is about the reports."""
-    entry = every_row(entry)
+    """A report-step vector: each step is (the step, its expected answer), checked here as it is made. A
+    hierarchical vault holds every row retirement needs (``every_row``), so retirement's answer after each step is
+    about the reports."""
+    entry = entry if entry["mode"] == "direct" else every_row(entry)
     vaults = {e["vault_id"]: proof_vault(e) for e in [entry, *other_vaults]}
     out = []
     for step, expected in steps:
@@ -2391,31 +2414,266 @@ def protected_writes() -> list:
 
 KEPT_CASE = "a component retired once the vault is protected: the rows sealed to it, each the last form of its " \
             "generation, are kept"
-NOT_LAST_CASE = "a component retired once the vault is protected: a row another holder's row of its generation " \
-                "also opens is deleted, and the last form of the other generation is kept"
+KEPT_TOO_CASE = "a component retired once the vault is protected: a row another holder's row of its generation " \
+                "also opens is kept too, as is the row of the other generation"
+KEPT_OPENED_CASE = "a component retired once the vault is protected, its rows kept: the re-grant to the new " \
+                   "component and a failure report on it leave them, and the member's verification of the new row " \
+                   "of generation 3 takes that generation's kept row alone"
+DIRECT_KEPT_CASE = "a direct vault: a component retired once the vault is protected, its rows kept though the " \
+                   "manager holds rows of both epochs, the re-grant, and the verification of epoch 3's new row"
+REPLACED_KEPT_CASE = "a component retired while the vault moves, epoch 5 having lost its version-2 wrap and its " \
+                     "team data-key row: generation 2's row is kept, and a write replacing generation 2's " \
+                     "components, which names no kept row, takes it with it"
+KEPT_WHILE_RETIRING_CASE = "a component retired while the vault retires: the row of generation 3, whose epoch 8 " \
+                           "was born version-3 only, is kept, and generation 2's, which version 2 still opens, is " \
+                           "deleted"
 
 
-def kept_row_steps() -> list:
-    """The kept last row (v3, 3.1): once the vault is protected, the member's component is retired. Each of their team
-    private-key rows that is the last form of its generation (no version-2 value of it is left, and no other row of
-    it is served) stays, kept: it is served to nobody, so a verification of it is not taken, even from its own
-    recipient with a new component; a retirement of old epochs below epoch 7 takes the kept row of generation 2
-    with its epoch 5 and leaves generation 3's. Where the third holder has a served row of generation 3 too, the
-    member's row of it is deleted as before."""
-    member = backfill_member()
-    list2, list3 = (named_uuid("row " + label) for label in ("generation 2 list", "generation 3 list"))
-    retire = {"change": "retire-component", "component_id": MEMBER_COMPONENT}
+def _third_holds_generation_3() -> dict:
+    """The protected vault with the third holder's own row of generation 3, written by the back-fill's writer."""
     third = protected_vault()
     third["rows"].append(_with_state(stored_row_entry("generation 3 list of the third holder", "teampriv", 3,
                                                       MEMBER_COMPONENT, LIST_V3), created_by=PERSON))
     third["rows"][-1]["recipient_id"], third["rows"][-1]["component"] = THIRD, THIRD_COMPONENT
+    return third
+
+
+def _write_step(rows: list, components: list = ()) -> dict:
+    return {"change": "write", "writer": PERSON, "body": io.hexval(pr.wrap_write_body(VAULT, rows, components))}
+
+
+def kept_row_steps() -> list:
+    """The kept row of a key given up (v3, 3.3): once the vault is protected, the member's component is retired.
+    Each of their team private-key rows stays, kept, whoever else holds a row of its generation: it is served to
+    nobody, so a verification of it is not taken, even from its own recipient with a new component; a retirement of
+    old epochs below epoch 7 takes the kept row of generation 2 with its epoch 5 and leaves generation 3's. Where
+    the third holder has a served row of generation 3 too, the member's row of it is kept all the same. The re-grant
+    to the new component leaves the kept rows, and so do the third holder's verification of their own row and the
+    member's failure report on a new row; the member's verification of their new row of generation 3 takes the
+    kept row of generation 3 and leaves generation 2's."""
+    member = backfill_member()
+    list2, list3 = (named_uuid("row " + label) for label in ("generation 2 list", "generation 3 list"))
+    retire = {"change": "retire-component", "component_id": MEMBER_COMPONENT}
+    new = {"change": "new-component", "person_id": member, "component_id": MEMBER_NEW_COMPONENT}
+    regrant = [_protected_row("teampriv", g, member, MEMBER_NEW_COMPONENT, BACKFILL_LIST) for g in (2, 3)]
+    third_row = named_uuid("row generation 3 list of the third holder")
     return [
         report_steps(KEPT_CASE, protected_vault(), [
-            (retire, None),
-            ({"change": "new-component", "person_id": member, "component_id": MEMBER_NEW_COMPONENT}, None),
+            (retire, None), (new, None),
             (_say(member, "verified", list3), pr.NOT_REPORTABLE),
             ({"change": "retire-old-epochs", "lowest_in_use": 7}, None)]),
-        report_steps(NOT_LAST_CASE, third, [(retire, None)]),
+        report_steps(KEPT_TOO_CASE, _third_holds_generation_3(), [(retire, None)]),
+        report_steps(KEPT_OPENED_CASE, _third_holds_generation_3(), [
+            (retire, None), (new, None),
+            (_write_step(regrant), pr.PROOF_ACCEPTED),
+            (_say(THIRD, "verified", third_row), pr.PROOF_ACCEPTED),
+            (_say(member, "failed", regrant[0]["row_id"]), pr.FAILURE_RECORDED),
+            (_say(member, "verified", regrant[1]["row_id"]), pr.PROOF_ACCEPTED)]),
+        direct_kept_steps(),
+        replaced_kept_steps(),
+        kept_while_retiring_steps(),
+    ]
+
+
+def _own_direct_row(person: str, component: str, epoch: int, label: str) -> dict:
+    return _with_state({"row_id": named_uuid("row " + label), "vault_id": DIRECT_VAULT, "kind": "direct",
+                        "epoch": epoch, "recipient_id": person, "component": component, "wrap_sha256": _sha_of(label)},
+                       created_by=PERSON, verified_by=person)
+
+
+def direct_kept_steps() -> dict:
+    """A protected direct vault in which the manager and the pending person each hold a verified row of epochs 3
+    and 4. The pending person gives up their key: both their rows are kept, though the manager's rows of the same
+    epochs are served. With a new component, the manager's re-grant of both epochs to it leaves the kept rows; the
+    pending person's verification of the new row of epoch 3 takes the kept row of epoch 3 and leaves epoch 4's."""
+    rows = [_own_direct_row(PERSON, COMPONENT, e, f"the manager's own direct row of epoch {e}") for e in (3, 4)] + \
+        [_own_direct_row(PENDING_PERSON, PENDING_RETIRED, e, f"the pending person's earlier row of epoch {e}")
+         for e in (3, 4)]
+    entry = after_grant(components=[(COMPONENT, PERSON, "active"), (GRANTEE_COMPONENT, GRANTEE, "active"),
+                                    (PENDING_RETIRED, PENDING_PERSON, "active")], rows=rows)
+    regrant = [_direct_row(w, PENDING_NEW) for w in regrant_wraps()]
+    return report_steps(DIRECT_KEPT_CASE, entry, [
+        ({"change": "retire-component", "component_id": PENDING_RETIRED}, None),
+        ({"change": "new-component", "person_id": PENDING_PERSON, "component_id": PENDING_NEW}, None),
+        ({"change": "write", "writer": PERSON, "body": io.hexval(pr.wrap_write_body(DIRECT_VAULT, regrant))},
+         pr.PROOF_ACCEPTED),
+        (_say(PENDING_PERSON, "verified", regrant[0]["row_id"], vault_id=DIRECT_VAULT), pr.PROOF_ACCEPTED)])
+
+
+def replaced_kept_steps() -> dict:
+    """The vault of a replacement while it moves (``replacing_vault``), but epoch 5 lost its version-2 team data-key
+    wrap and has no team data-key row, and the back-fill's writer has a component: the member gives up their key,
+    and their team private-key row of generation 2 is kept, since generation 2 has an epoch that keeps no version-2
+    form. The seed of generation 2 then reaches nobody, and the writer's write of generation 2's components with
+    their own row of it, which names no kept row, is taken and takes the kept row with it."""
+    entry = replacing_vault(version_2_team_epochs=[7])
+    entry["person_components"] = [*entry["person_components"],
+                                  {"component_id": COMPONENT, "person_id": PERSON, "status": "active"}]
+    entry["rows"] = [r for r in entry["rows"] if not (r["kind"] == "team" and r["epoch"] == 5)]
+    own = _protected_row("teampriv", 2, PERSON, COMPONENT, BACKFILL_LIST)
+    return report_steps(REPLACED_KEPT_CASE, entry, [
+        ({"change": "retire-component", "component_id": MEMBER_COMPONENT}, None),
+        (_write_step([own], team_components(2, "team generation 2", CLASSICAL_KEYS[2])), pr.PROOF_ACCEPTED)])
+
+
+def kept_while_retiring_steps() -> dict:
+    """The vault once retirement's first transaction made epoch 8 of generation 3, with no version-2 team data-key
+    wrap (``born_v3_only_vault``): generation 3 keeps its version-2 team private key, but epoch 8 opens only through
+    the hybrid seed. The member gives up their key: their row of generation 3 is kept, and their row of generation
+    2, whose every epoch still opens through version 2, is deleted."""
+    return report_steps(KEPT_WHILE_RETIRING_CASE, born_v3_only_vault(), [
+        ({"change": "retire-component", "component_id": MEMBER_COMPONENT}, None)])
+
+
+LOST_OPENED_BY_NOBODY_CASE = "a protected vault: the member gives up their key; the back-fill's writer manages " \
+                             "the vault and holds both generations, but has opened neither"
+
+
+def _team_own_row(person: str, component: str, generation: int, label: str, **state) -> dict:
+    """A person's own team private-key row of ``generation``, written by the back-fill's writer."""
+    return _with_state({"row_id": named_uuid("row " + label), "vault_id": VAULT, "kind": "teampriv",
+                        "epoch": generation, "recipient_id": person, "component": component,
+                        "wrap_sha256": _sha_of(label)}, created_by=PERSON, **state)
+
+
+def _opened(entry: dict, person: str, component: str, generations, *, verified: bool = True) -> dict:
+    """The vault with ``person``'s own rows of ``generations``, verified by them when ``verified``."""
+    rows = [_team_own_row(person, component, g, f"own generation {g} row of {NAMES_OF.get(person, person)}",
+                          **({"verified_by": person} if verified else {})) for g in generations]
+    return {**entry, "rows": [*entry["rows"], *rows]}
+
+
+def loss_list(name: str, vaults: list, person: str, lost: dict) -> dict:
+    """A loss-list vector: the vaults ``person`` would lose by giving up their key in use (``pr.lost_vaults``),
+    with the epochs or generations of each (``pr.lost_in_vault``), checked here as it is made."""
+    readers = {e["vault_id"]: proof_vault(e) for e in vaults}
+    got = {v: pr.lost_in_vault(vault, person) for v, vault in readers.items()}
+    assert {v: n for v, n in got.items() if n} == lost, (name, got)
+    assert pr.lost_vaults(readers, person) == sorted(lost), name
+    return {"name": name, "kind": "loss-list", "vaults": vaults, "person_id": person,
+            "lost_vaults": sorted(lost), "lost": [{"vault_id": v, "numbers": n} for v, n in sorted(lost.items())]}
+
+
+def _direct_protected(*, opened: bool) -> dict:
+    """The protected direct vault of ``direct_kept_steps``, before the pending person gives up their key, with the
+    manager's own rows of epochs 1 to 4, which the manager verified when ``opened``."""
+    rows = [_own_direct_row(PERSON, COMPONENT, e, f"the manager's own direct row of epoch {e}") for e in (1, 2, 3, 4)]
+    if not opened:
+        rows = [{k: v for k, v in r.items() if k != "verified_by"} for r in rows]
+    rows += [_own_direct_row(PENDING_PERSON, PENDING_RETIRED, e, f"the pending person's earlier row of epoch {e}")
+             for e in (3, 4)]
+    return after_grant(components=[(COMPONENT, PERSON, "active"), (GRANTEE_COMPONENT, GRANTEE, "active"),
+                                   (PENDING_RETIRED, PENDING_PERSON, "active")], rows=rows)
+
+
+def loss_lists() -> list:
+    """Which vaults a person would lose by giving up their key in use (envelope design, section 10, step 3): each
+    epoch or generation they hold that no version-2 form opens and that no other holder who may manage the vault
+    has opened (verified a row of it sealed to their key in use). The back-fill's writer's key rows alone do not
+    count, nor do rows of theirs nobody has verified, nor the third holder's opened rows (they do not manage the
+    vault); a version-2 form left does; and in a vault that retires, a generation that keeps its version-2 team
+    private key but has an epoch without a version-2 team data-key wrap is lost all the same."""
+    member = backfill_member()
+    protected = protected_vault()
+    retiring = step_vault()
+    retiring.update({"version_2_team_epochs": [5], "retirement_epoch": 7, "v3_only_epoch": 7})
+    return [
+        loss_list(LOST_OPENED_BY_NOBODY_CASE, [protected], member, {VAULT: [2, 3]}),
+        loss_list("a protected vault: the member gives up their key; the back-fill's writer has rows of both "
+                  "generations nobody has verified", [_opened(protected, PERSON, COMPONENT, (2, 3), verified=False)],
+                  member, {VAULT: [2, 3]}),
+        loss_list("a protected vault: the member gives up their key; the back-fill's writer has opened both "
+                  "generations", [_opened(protected, PERSON, COMPONENT, (2, 3))], member, {}),
+        loss_list("a protected vault: the member gives up their key; the back-fill's writer has opened generation 3 "
+                  "alone", [_opened(protected, PERSON, COMPONENT, (3,))], member, {VAULT: [2]}),
+        loss_list("a protected vault: the member gives up their key; the third holder, who does not manage the "
+                  "vault, has opened both generations", [_opened(protected, THIRD, THIRD_COMPONENT, (2, 3))], member,
+                  {VAULT: [2, 3]}),
+        loss_list("a vault that moves: the member gives up their key; every generation keeps its version-2 forms",
+                  [step_vault()], member, {}),
+        loss_list("a vault that retires: generation 3 keeps its version-2 team private key, but its epoch 7 was born "
+                  "version-3 only", [retiring], member, {VAULT: [3]}),
+        loss_list("a protected direct vault: the pending person gives up their key; the manager has opened epochs 3 "
+                  "and 4", [_direct_protected(opened=True), protected], PENDING_PERSON, {}),
+        loss_list("a protected direct vault: the pending person gives up their key; the manager's rows of epochs 3 "
+                  "and 4 are not verified", [_direct_protected(opened=False), protected], PENDING_PERSON,
+                  {DIRECT_VAULT: [3, 4]}),
+    ]
+
+
+def leaving(name: str, entry: dict, person: str, unopened: list) -> dict:
+    """A leaving vector: what nobody who stays has opened once ``person`` leaves (``pr.unopened_after_leaving``)."""
+    got = pr.unopened_after_leaving(proof_vault(entry), person)
+    assert got == unopened, (name, got)
+    return {"name": name, "kind": "leaving", "vault": entry, "person_id": person, "unopened": unopened}
+
+
+def leavings() -> list:
+    """A removal, a switching off or a deletion of an account asks for a confirmation where it leaves an epoch or
+    generation that nobody who stays has opened (v3, 16.1): any holder who stays counts, a manager or not, through a
+    row of their own they verified; nobody's key row alone does."""
+    member = backfill_member()
+    protected = protected_vault()
+    return [
+        leaving("a protected vault: the member, who alone opened both generations, leaves", protected, member, [2, 3]),
+        leaving("a protected vault: the member leaves; the third holder has opened both generations",
+                _opened(protected, THIRD, THIRD_COMPONENT, (2, 3)), member, []),
+        leaving("a protected vault: the member leaves; the back-fill's writer has rows of both generations nobody "
+                "has verified", _opened(protected, PERSON, COMPONENT, (2, 3), verified=False), member, [2, 3]),
+        leaving("a protected direct vault: the pending person leaves; the manager has opened every epoch",
+                _direct_protected(opened=True), PENDING_PERSON, []),
+        leaving("a protected direct vault: the manager leaves; the pending person has opened epochs 3 and 4, and "
+                "nobody else holds epochs 1 and 2",
+                _direct_protected(opened=True), PERSON, [1, 2]),
+    ]
+
+
+def demotion(name: str, entry: dict, person: str, unopened: list) -> dict:
+    """A demotion vector: what nobody who stays and may manage the vault's keys has opened once ``person`` no longer
+    may (``pr.unopened_after_demotion``)."""
+    got = pr.unopened_after_demotion(proof_vault(entry), person)
+    assert got == unopened, (name, got)
+    return {"name": name, "kind": "demotion", "vault": entry, "person_id": person, "unopened": unopened}
+
+
+def demotions() -> list:
+    """A demotion asks for a confirmation where it leaves an epoch or generation that nobody who stays and may manage
+    the vault's keys has opened (v3, 16.1): the demoted person still opens it, but nobody who stays may re-grant it."""
+    protected = protected_vault()
+    member = backfill_member()
+    return [
+        demotion("a protected vault: the back-fill's writer, the one manager, is demoted; only the member opened "
+                 "both generations", protected, PERSON, [2, 3]),
+        demotion("a protected vault: the member is demoted; the back-fill's writer, who manages the vault, opened "
+                 "both generations", _opened(protected, PERSON, COMPONENT, (2, 3)), member, []),
+        demotion("a protected vault: the back-fill's writer, the one manager, who opened both generations, is "
+                 "demoted", _opened(protected, PERSON, COMPONENT, (2, 3)), PERSON, [2, 3]),
+    ]
+
+
+def passing(name: str, entry: dict, passed: list) -> dict:
+    """A rotation's vector: the holders it passes over (``pr.passed_over``), whom nothing of it is sealed to."""
+    got = pr.passed_over(proof_vault(entry))
+    assert got == passed, (name, got)
+    return {"name": name, "kind": "passed-over", "vault": entry, "passed_over": passed}
+
+
+def passings() -> list:
+    """Whom a rotation passes over (v3, 10.1, "Rotations and holders without a key in use"): each holder of the
+    current epoch or generation with no key in use, a waiting one or none, whom the answer names."""
+    member = backfill_member()
+    given_up = _direct_protected(opened=True)
+    given_up["person_components"] = [{**c, "status": "retired"} if c["component_id"] == PENDING_RETIRED else c
+                                     for c in given_up["person_components"]]
+    return [
+        passing("a protected vault: every holder of the current generation has a key in use", protected_vault(), []),
+        passing("a protected vault: the member gave up their key, and their new one waits",
+                protected_vault(components={member: [(MEMBER_COMPONENT, "retired"),
+                                                     (MEMBER_NEW_COMPONENT, "pending-pop")]}), [member]),
+        passing("a protected direct vault: every holder of the current epoch has a key in use",
+                _direct_protected(opened=True), []),
+        passing("a protected direct vault: the pending person gave up their key and has none", given_up,
+                [PENDING_PERSON]),
     ]
 
 
@@ -3166,7 +3424,7 @@ def later_refusals() -> list:
             *amendment_refusals(by_name), *report_step_vectors(), *replacement_vectors(), *lost_epoch_vectors(),
             *components_first_vectors(by_name), *v3_only_mark_vectors(), *foundation_refusals(by_name),
             *foundation_replacements(), *foundation_steps(), *envelope_retire_refusals(), *protected_writes(),
-            *kept_row_steps()]
+            *kept_row_steps(), *loss_lists(), *leavings(), *demotions(), *passings()]
 
 
 def proof_refusals() -> list:

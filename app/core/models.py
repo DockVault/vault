@@ -3676,10 +3676,12 @@ class UserKeyComponent(Base):
 
     `status` is `pending-pop` from its registration until the proof of possession passes, then `active`, and
     `retired` once the person's own envelope write leaves its seed out (`retired_at` says when; set exactly when the
-    status is `retired`). A retired component is never deleted: the rows kept as the last form of an epoch are sealed
+    status is `retired`). A retired component is never deleted: the rows kept when the person gave it up are sealed
     to it, and deleting it would take them; it goes with the account. A person has at
     most one `active` and at most one `pending-pop` component of a key type (the two partial unique indexes); a
-    waiting one is deleted 30 days after `created_at`, and its generation is never given again
+    waiting one is deleted 30 days after `created_at`, by one statement conditional on its status still being
+    `pending-pop` or under the account row lock, so a proof of possession in between keeps it; its generation is
+    never given again
     (user_key_generations). The unique key on the fingerprint lets a second registration of the same key find
     its row, and a retired key be found and refused. The server works the fingerprint out from the key type and
     the key it received (design section 3.4) and never takes it from the page. The key itself is not in a unique
@@ -3847,8 +3849,10 @@ class KeyWrap(Base):
     recipient, and only while the records an older release also keeps say the recipient is a member. A
     `linktoken` row carries the SHA-256 (lowercase hex) of the link's token it was written for; a row whose hash
     differs from the link's present one is read as no wrap. `kept_at` is set on a direct or team private-key row
-    kept, when its component was retired, as the last form of its epoch or generation: such a row is served to
-    nobody, counts toward nothing, is offered to its own recipient alone, and goes with its epoch. `blob_sha256` is
+    kept when its person gave up the component it is sealed to and no version-2 form stands in for it: such a row
+    is served to nobody, counts toward nothing, is offered to its own recipient alone, and goes once they report
+    that they opened their new row there, with its generation's components when they are replaced, with its epoch,
+    when their key rows are switched off and with their account. `blob_sha256` is
     the SHA-256 of the wrap's bytes (the blob is their canonical base64), which the database works out from the blob:
     it is never written, and can never disagree with the blob.
 

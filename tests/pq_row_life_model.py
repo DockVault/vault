@@ -13,11 +13,19 @@ a starting vault, in every order of events, and checks in each state and on each
   loss of their own component, which deletes the rows sealed to it;
 * once the vault is protected, a statement changes nothing but its record (a failure report raises the alert);
 * a name-index failure report holds up nobody but its recipient;
-* a person's loss of their component keeps a row sealed to it exactly when it is the last form of its epoch or
-  generation (``last-form-deleted``, ``kept-row-not-last``); a kept row is served to nobody and counts toward
-  nothing, is offered to its own recipient alone, and is gone once its epoch or generation is
-  (``kept_row_breaks_a_rule``); a newer recovery kit found later opens it for that recipient only
+* a person's loss of their component keeps every direct and team private-key row sealed to it that no version-2 form
+  stands in for (its epoch keeps none; its generation keeps none, or has an epoch that keeps none), whoever else
+  holds one, and no other row (``given-up-row-deleted``, ``kept-row-with-a-version-2-form``,
+  ``kept-row-of-another-kind``); a kept row is served to nobody and counts toward nothing, is offered to its own
+  recipient alone, belongs to somebody who holds an active key row at its epoch or generation, and is gone once its
+  epoch or generation is (``kept_row_breaks_a_rule``); it goes only when its recipient states that they opened their
+  new row there, when a write replaces its generation's components, or when its recipient no longer holds it
+  (``kept-row-gone-unopened``); a newer recovery kit found later opens it for that recipient only
   (``beyond-reach``);
+* no step leaves an epoch or a generation that somebody who stays holds, and that somebody could open before it,
+  open for nobody after it, every lost kit found (``opened-by-nobody``); a loss that leaves one open for nobody
+  without the kits is named in the giver's list of vaults lost (``loss-not-named``), and a leaving that does so is
+  warned of (``leaving-not-warned``);
 * no step gives a person more than they held before it, but what the step itself hands out: a rotation's new epoch
   (and, for a team rotation, its new generation) to those who held the current generation, the current generation
   to a person added again (``beyond-reach``); a team rotation reaches every holder of the current generation who has
@@ -51,12 +59,14 @@ What it leaves out: the bytes and the cryptography (a wrap or a pair of componen
 person's check tells which; a write's hybrid key is not parsed); proofs and challenges (every statement is made by
 its person, every write by its writer); the kit rule; the earlier-files grant and the re-grant after protection;
 team rotations other than the version-3-only rotation of retirement, the one of that way out and the one of a
-protected vault, and any rotation
-by the dishonest person; switching one key row off on its own (removal ends a holding in its place); an older image;
-the limit of failure reports. Rows are named by fixed ids, a write
-again keeps the row's id and gives new bytes, and a person added again gets their key rows switched on again (the
-same ids, each ``activation_count`` raised by one), so two states that differ only in old bytes, old ids, old counts
-or old component versions are the same state (``state_key``).
+protected vault, and any rotation by the dishonest person; switching one key row off on its own (removal ends a
+holding in its place); an older image; the limit of failure reports; a key given up as stolen (a loss here is an
+older kit; a stolen key keeps its rows the same way, ``pr.kept_when_given_up``, and what it adds once the writer is
+turned on, the sessions it ends and the rotation it owes, is not walked); a rotation that passes a holder over (a
+loss here gives a new key at once, so no rotation passes over a holder; ``pr.passed_over`` is held to its vectors
+instead). Rows are named by fixed ids, a write again keeps the row's id and gives new bytes, and a person added
+again gets their key rows switched on again (the same ids, each ``activation_count`` raised by one), so two states
+that differ only in old bytes, old ids, old counts or old component versions are the same state (``state_key``).
 """
 
 from __future__ import annotations
@@ -624,7 +634,9 @@ LOSS_PHASES = ("moving", "retiring")
 
 def _lose(node: Node, person: str):
     """A person's component retired and a new one active (v3, 3.1; envelope design, section 10): the rows sealed to the
-    old one go with it (``pr.retire_component``)."""
+    old one go with it, but a direct or team private-key row that no version-2 form stands in for, which is kept
+    (``pr.retire_component``). A loss here is a restore from an older kit; a key given up as stolen keeps its rows
+    the same way, and the sessions it ends and the rotation it owes are not walked."""
     vault = pr.retire_component(node.vault, COMPONENT[person])
     people = {**pr._person_components(vault), SECOND_COMPONENT[person]: (person, "active")}
     if _is_team(vault):
@@ -901,8 +913,11 @@ def check_state(node: Node, world: WorldSpec) -> Optional[tuple]:
 
 def kept_row_breaks_a_rule(node: Node) -> Optional[tuple]:
     """A kept row (v3, 3.1) is served to nobody and counts toward nothing (``kept-row-counts``); it is offered to its
-    own recipient alone (``kept-row-offered``); and it is gone once its epoch or generation is, as a manager's
-    retirement of old epochs takes it (``kept-row-outlives-its-epoch``)."""
+    own recipient alone (``kept-row-offered``); it is gone once its epoch or generation is, as a manager's
+    retirement of old epochs takes it (``kept-row-outlives-its-epoch``); it belongs to somebody who holds an active
+    key row of the vault at its epoch or generation (``kept-row-of-a-non-holder``): a removal, a key row switched off
+    and an account deleted take it; and it is gone once its recipient has opened their own row of the same kind there
+    and said so (``kept-row-outlives-its-opening``)."""
     vault = node.vault
     for row in vault.rows.values():
         if not row.kept:
@@ -915,22 +930,155 @@ def kept_row_breaks_a_rule(node: Node) -> Optional[tuple]:
         alive = set(vault.keys.epoch_generations.values()) if _is_team(vault) else _epochs(vault)
         if row.epoch not in alive:
             return "kept-row-outlives-its-epoch", f"the kept {label(vault, row)} outlives its epoch"
+        if row.epoch not in pr._held_by(vault, row.recipient_id):
+            return "kept-row-of-a-non-holder", f"the kept {label(vault, row)} belongs to a person who does not hold it"
+        own = _own_row(vault, row.kind, row.epoch, row.recipient_id)
+        if own is not None and own.verified and own.verified_by == row.recipient_id:
+            return "kept-row-outlives-its-opening", f"the kept {label(vault, row)} outlives its recipient's opening"
     return None
 
 
-def _last_form(vault, row: pr.StoredRow) -> bool:
-    """The model's own reading of the last form of an epoch or generation (v3, 3.1): a direct or team private-key
-    row whose epoch or generation keeps no version-2 form, and no other row of which is served without an open
-    failure report on it."""
+def given_up_rows_break_a_rule(before: Node, event: Event, after: Node) -> Optional[tuple]:
+    """The model's own reading of the kept row of a key given up (v3, 3.3): a loss keeps every direct and team
+    private-key row sealed to the component it retires that no version-2 form stands in for, whoever else holds a
+    row of its epoch or generation (``given-up-row-deleted``), and deletes the others: a row a version-2 form stands
+    in for (``kept-row-with-a-version-2-form``), and a row of another kind (``kept-row-of-another-kind``). No
+    version-2 form stands in for a direct row whose epoch keeps none, or for a team private-key row whose generation
+    keeps none or has an epoch that keeps none: that epoch opens only through the hybrid seed."""
+    if event.kind != "loss":
+        return None
+    retired = {c for c, (_, status) in pr._person_components(after.vault).items() if status == "retired"} - \
+        {c for c, (_, status) in pr._person_components(before.vault).items() if status == "retired"}
+    for row_id, row in before.vault.rows.items():
+        if row.component not in retired or row.kind == "team":
+            continue
+        new = after.vault.rows.get(row_id)
+        if row.kind not in ("direct", "teampriv"):
+            if new is not None:
+                return "kept-row-of-another-kind", f"{event.label} kept {label(before.vault, row)}"
+        elif _no_version_2_way(before.vault, row):
+            if new is None or not new.kept:
+                return "given-up-row-deleted", f"{event.label} deleted {label(before.vault, row)}"
+        elif new is not None:
+            return "kept-row-with-a-version-2-form", f"{event.label} kept {label(before.vault, row)}"
+    return None
+
+
+def _no_version_2_way(vault, row) -> bool:
+    """Whether something ``row`` opens has no version-2 way in, read from the vault's columns here, not from the
+    reference: a direct row's epoch keeps no version-2 data key; a team private-key row's generation keeps no
+    version-2 team private key, or one of its epochs keeps no version-2 team data-key wrap."""
     if row.kind == "direct":
-        kept_v2 = row.epoch in vault.version_2_epochs
-    elif row.kind == "teampriv":
-        kept_v2 = row.epoch in vault.version_2_team_keys
-    else:
-        return False
-    return not kept_v2 and not any(
-        r.row_id != row.row_id and (r.kind, r.epoch) == (row.kind, row.epoch) and pr.served(vault, r) and
-        not pr.open_reporters(vault, r) for r in vault.rows.values())
+        return row.epoch not in vault.version_2_epochs
+    return row.epoch not in vault.version_2_team_keys or any(
+        g == row.epoch and e not in vault.version_2_team_epochs for e, g in vault.keys.epoch_generations.items())
+
+
+def _numbers(vault) -> frozenset:
+    """The epochs (direct) or generations (hierarchical) the vault has now: what a kept row is of."""
+    return frozenset(vault.keys.epoch_generations.values()) if _is_team(vault) else _epochs(vault)
+
+
+def kept_row_gone_unopened(before: Node, event: Event, after: Node) -> Optional[tuple]:
+    """A kept row goes only when its recipient states that they opened their new row there (their own served row at
+    its epoch or generation, verified by them in this step), when a write replaces its generation's components, when
+    its epoch or generation goes, or when its recipient no longer holds it: removed, their key row switched off,
+    their account deleted (v3, 3.3). Never at the write of their new row, which may not open
+    (``kept-row-gone-unopened``)."""
+    for row in before.vault.rows.values():
+        if not row.kept or row.row_id in after.vault.rows:
+            continue
+        person, number = row.recipient_id, row.epoch
+        if number not in _numbers(after.vault) or number not in pr._held_by(after.vault, person):
+            continue
+        if event.kind == "write" and row.kind == "teampriv" and _comps(after).get(number) != _comps(before).get(number):
+            continue
+        component = pr._active_component(after.vault, person)
+        own = None if component is None else pr.stored_at(after.vault, row.kind, number, person, component)
+        if event.kind == "statement" and event.actor == person and own is not None and own.verified and \
+                own.verified_by == person:
+            continue
+        return "kept-row-gone-unopened", f"{event.label} deleted the kept {label(before.vault, row)}"
+    return None
+
+
+def _opened(node: Node, *, kits: bool) -> frozenset:
+    """Every epoch and generation somebody in the vault can open now: with every lost kit found (``kits``), or with
+    none found."""
+    seen = replace(node, found=frozenset(NAMES) if kits else frozenset())
+    out = set()
+    for person in _people(node.vault):
+        out |= {x for x in readable(seen, person) if x[0] != "index"}
+    return frozenset(out)
+
+
+def _held_by_stayers(before: Node, after: Node) -> frozenset:
+    out = set()
+    for person in _people(before.vault) & _people(after.vault):
+        out |= {x for x in _holds(after, person) if x[0] != "index"}
+    return frozenset(out)
+
+
+def _shut(before: Node, after: Node, *, kits: bool) -> frozenset:
+    """What somebody who stays holds after the step, somebody could open before it, and nobody opens after it."""
+    return (_opened(before, kits=kits) & _held_by_stayers(before, after)) - _opened(after, kits=kits)
+
+
+def opened_by_nobody(before: Node, event: Event, after: Node) -> Optional[tuple]:
+    """No step leaves an epoch or a generation that somebody who stays holds, and that somebody could open before
+    it, open for nobody after it, though every lost recovery kit is found (``opened-by-nobody``): what a vault keeps
+    of a key given up is enough for its person's newer kit to open it again, whoever else leaves."""
+    shut = _shut(before, after, kits=True)
+    if shut:
+        return "opened-by-nobody", f"after {event.label}, nobody opens {sorted(shut)}, every kit found"
+    return None
+
+
+def _number_of(vault, item: tuple) -> int:
+    """The number the reference's lists name for an epoch or generation of the model: a direct epoch, or a team
+    epoch's generation."""
+    kind, number = item
+    if _is_team(vault) and kind == "epoch":
+        return vault.keys.epoch_generations[number]
+    return number
+
+
+def _as_stated_truly(node: Node):
+    """The vault with each statement taken as true: a verification of a bad row, which only a dishonest person makes
+    of their own row, set aside. The list of vaults lost and the leaving warning read the holders' own statements,
+    as the server must; they are right whenever those statements are."""
+    return replace(node.vault, rows={i: replace(r, verified=False, verified_by=None) if row_is_bad(node, r) else r
+                                     for i, r in node.vault.rows.items()})
+
+
+def loss_not_named(before: Node, event: Event, after: Node) -> Optional[tuple]:
+    """A loss that leaves something open for nobody while no kit is found is one the page names before the key is
+    given up: the giver's list of vaults lost (``pr.lost_in_vault``, read with each statement taken as true) is not
+    empty (``loss-not-named``)."""
+    if event.kind != "loss":
+        return None
+    retired = {c for c, (_, status) in pr._person_components(after.vault).items() if status == "retired"} - \
+        {c for c, (_, status) in pr._person_components(before.vault).items() if status == "retired"}
+    (person,) = {pr._person_components(after.vault)[c][0] for c in retired}
+    shut = _shut(before, after, kits=False)
+    if shut and not pr.lost_in_vault(_as_stated_truly(before), person):
+        return "loss-not-named", f"{event.label} left {sorted(shut)} open for nobody, and no vault was named"
+    return None
+
+
+def leaving_not_warned(before: Node, event: Event, after: Node) -> Optional[tuple]:
+    """A leaving (a removal, an account deleted) that leaves an epoch or generation open for nobody while no kit is
+    found is one the page warns of: it is among what nobody who stays has opened (``pr.unopened_after_leaving``),
+    read before the step with each statement taken as true (``leaving-not-warned``)."""
+    gone = _people(before.vault) - _people(after.vault)
+    if event.kind != "member" or not gone:
+        return None
+    shut = {_number_of(before.vault, x) for x in _shut(before, after, kits=False)}
+    for person in sorted(gone):
+        missed = shut - set(pr.unopened_after_leaving(_as_stated_truly(before), person))
+        if missed:
+            return "leaving-not-warned", f"{event.label} left {sorted(missed)} open for nobody, with no warning"
+    return None
 
 
 def _epochs(vault) -> frozenset:
@@ -985,17 +1133,11 @@ def check_step(before: Node, event: Event, after: Node, world: WorldSpec) -> Opt
             missed = {("generation", after.vault.team_epoch), ("epoch", after.vault.dek_epoch)} - can_after
             if missed:
                 return "locked-out", f"{event.label} left {name(person)} without {sorted(missed)}"
-    if event.kind == "loss":
-        retired = {c for c, (_, status) in pr._person_components(after.vault).items() if status == "retired"} - \
-            {c for c, (_, status) in pr._person_components(before.vault).items() if status == "retired"}
-        for row_id, row in before.vault.rows.items():
-            if row.component not in retired or row.kind == "team":
-                continue
-            new, last = after.vault.rows.get(row_id), _last_form(before.vault, row)
-            if last and (new is None or not new.kept):
-                return "last-form-deleted", f"{event.label} deleted {label(before.vault, row)}, the last form of it"
-            if not last and new is not None:
-                return "kept-row-not-last", f"{event.label} kept {label(before.vault, row)}, not the last form of it"
+    for rule in (given_up_rows_break_a_rule, kept_row_gone_unopened, opened_by_nobody, loss_not_named,
+                 leaving_not_warned):
+        found = rule(before, event, after)
+        if found:
+            return found
     if event.actor not in _managers(before.vault) and event.kind != "loss":
         for row_id, row in before.vault.rows.items():
             new = after.vault.rows.get(row_id)
@@ -1003,7 +1145,9 @@ def check_step(before: Node, event: Event, after: Node, world: WorldSpec) -> Opt
                 return "unserved", f"{event.label} made {label(before.vault, row)} unserved"
     if before.phase == "protected" and event.kind == "statement":
         for row_id, row in before.vault.rows.items():
-            new = after.vault.rows[row_id]
+            new = after.vault.rows.get(row_id)
+            if new is None and row.kept:
+                continue     # a kept row its recipient's statement took: ``kept_row_gone_unopened`` judges it
             if pr.served(before.vault, row) != pr.served(after.vault, new) or pr.open_reporters(after.vault, new) \
                     or row.wrap_sha256 != new.wrap_sha256:
                 return "after-protection", f"{event.label} changed {label(before.vault, row)}"
@@ -1351,6 +1495,24 @@ def retiring_start(people: tuple, managers) -> Node:
 def protected_start(people: tuple, managers) -> Node:
     """The vault of ``retiring_start`` after retirement's second transaction: protected, no version-2 form left."""
     answer, node = _retire(retiring_start(people, managers))
+    assert answer == pr.RETIREMENT_ALLOWED and node.phase == "protected", answer
+    return node
+
+
+def direct_protected_start(people: tuple, managers) -> Node:
+    """A direct vault of one epoch held by ``people``, protected: the manager wrote each holder's row of epoch 1, each
+    verified their own, retirement's first transaction made epoch 2, born version-3 only, with a row to each holder,
+    and its second set every version-2 value to NULL. Every step is the reference's."""
+    node = Node(direct_vault({p: [1] for p in people}, managers))
+    answer, node = _write(node, MANAGER, [("direct", 1, p, COMPONENT[p]) for p in people], {})
+    assert answer == pr.PROOF_ACCEPTED, answer
+    for person in people:
+        row = pr.stored_at(node.vault, "direct", 1, person, COMPONENT[person])
+        answer, node = _statement(node, person, "verified", row.row_id)
+        assert answer == pr.PROOF_ACCEPTED, answer
+    answer, node = _rotate(node)
+    assert answer == pr.RETIREMENT_ALLOWED and node.phase == "retiring", answer
+    answer, node = _retire(node)
     assert answer == pr.RETIREMENT_ALLOWED and node.phase == "protected", answer
     return node
 

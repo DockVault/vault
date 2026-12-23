@@ -257,8 +257,8 @@ def _another_transaction(factory, ids, change):
             key.is_active = False
         elif change == "their component retired":
             # As a writer does it: a component is retired only once the rows sealed to it are deleted or kept (the
-            # status foreign key refuses it under a live row); the row is kept here, its last form, so the report
-            # still names it and stands or falls on the component alone.
+            # status foreign key refuses it under a live row); the row is kept here, as a given-up key's is, so the
+            # report still names it and stands or falls on the component alone.
             wrap.kept_at = ADDED
             other.flush()
             component = other.get(m.UserKeyComponent, ids["component"])

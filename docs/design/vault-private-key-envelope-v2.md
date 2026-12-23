@@ -466,8 +466,10 @@ temporary credential. A write carries, beside the new text and its proof:
   request retires that component, by name, with the person's identity key proof (operation `0x0A`,
   `docs/design/vault-zk-key-proof-v1.md`, section 14.5), after the page has told the person what it would
   lose. That proof also names the component in use the person gives up (`gives_up`), or none: only the
-  component in use is given up, and any other component it retires must be waiting. A rewrite and a
-  passphrase change retire nothing, and name every component in `keeps`. Giving up a component that is a
+  component in use is given up, and any other component it retires must be waiting. A rewrite retires
+  nothing, and names every component in `keeps`. A passphrase change retires the person's waiting key, if
+  there is one, and nothing else: it leaves that key's seed out (section 8) and names it in `retires`, with
+  `gives_up` null, and every other component in `keeps`. Giving up a component that is a
   vault's only way to some of its keys needs the confirmation of section 10; retiring a waiting one loses
   nothing, since nothing is sealed to it. Outside a restore from a recovery kit the page does not ask the
   person: it keeps a component whose seed its envelope holds, and retires a `pending-pop` one whose seed it
@@ -485,8 +487,14 @@ temporary credential. A write carries, beside the new text and its proof:
   components `FOR SHARE` after the same vault rows, never misses it.
 
   An envelope write is the only way a person retires their own component, besides erasure; the server
-  deletes every wrap sealed to it in the same transaction, but the last form of an epoch or generation,
-  which it keeps (v3 design, section 3.3, "The kept last row").
+  deletes every wrap sealed to it in the same transaction, but a direct or team private-key row whose epoch
+  (direct) keeps no version-2 form, or whose generation (team private key) keeps none or has an epoch that
+  keeps none. That row it keeps, whoever else holds a row of it, until the person states that they opened the
+  row written to their new component (v3 design, section 3.3, "The kept row of a key given up"). Every other
+  row sealed to the component goes: a team data-key, name-index or link-token row is never kept. A key given
+  up as stolen keeps its rows the same way. Before the writing of version-3 rows is turned on, giving one up
+  as stolen must also end the person's other sessions and owe a rotation in every vault without version-2
+  wraps that they hold (v3 design, section 10.1, "A stolen key"); 0.41.0 does neither.
 
   While the deployment writes nothing new, or the person's wait has not passed
   (`docs/design/vault-pq-rewrap.md`, sections 4 and 5), the replacement route refuses only the person's
@@ -555,16 +563,22 @@ version-2 envelope of its own:
      nothing is restored. Here and in step 3 it says that any kit saved after the component was made holds
      its key, and on which day that was: a kit can be saved and its acknowledgement lost;
   3. otherwise the page names every vault the restore would lose **in whole or in part**: every vault with
-     any epoch or generation that no other active holder who may manage the vault holds. It reads them from
-     the rows by a route that answers only for the caller (`GET /ecc/keys/loss?for=restore`: for each vault,
-     whether it is lost in whole and how many files nobody could open afterwards), says how many saved link
-     addresses will be lost, and asks the person to confirm by typing. A sealed vault name is opened with the
-     account key the kit gave, for this question alone; a vault whose name stays closed is told by its label, the
-     day it was made and its size. Where the route gives no answer, the page says that it does not know what
-     would be lost, and nothing is written. The server compares the vaults the write names with its own set as
-     sets of ids, never as counts;
-  4. the write retires the component, names it as the one given up (`gives_up`), names that set of
-     vaults, and carries the identity key proof. The server takes the locks in the order of v3 design
+     any epoch or generation the person holds that keeps no version-2 form and for which no other holder
+     counts. Another holder counts only if they may manage the vault and have themselves opened a wrap of
+     that epoch or generation sealed to their key in use now, and said so by a verification report
+     (operation `0x08`), or a version-2 wrap of it is left. Neither their key row alone nor a wrap nobody
+     has opened counts. It reads them from the rows by a route that answers only for the caller
+     (`GET /ecc/keys/loss?for=restore`: for each vault, whether it is lost in whole and how many files nobody
+     could open afterwards), says how many saved link addresses will be lost, and asks the person to confirm by
+     typing. A sealed vault name is opened with the account key the kit gave, for this question alone; a vault
+     whose name stays closed is told by its label, the day it was made and its size. Where the route gives no
+     answer, the page says that it does not know what would be lost, and nothing is written. The server compares
+     the vaults the write names with its own set as sets of ids, never as counts;
+  4. the write retires the component, names it as the one given up (`gives_up`), names that set of vaults, and
+     carries the identity key proof. Before the route that takes this write is built, the confirmation must
+     also bind, beside the vault ids, the epochs or generations of each that would be lost, so that a loss
+     confirmed "in part" cannot become "whole" unseen; the body of operation `0x0A` in this version binds the
+     vault ids alone (key-proof design, section 14.5). The server takes the locks in the order of v3 design
      section 16.1 (the vault rows in id order, the account row, then the component's row `FOR UPDATE`),
      computes the same set under them, and refuses the write unless the two are equal
      (`loss-confirmation-required` when the write names none, else `loss-list-differs`).
@@ -580,7 +594,7 @@ version-2 envelope of its own:
   `docs/design/vault-zk-key-proof-v1.md`, section 14.3), and the server records `kit_acknowledged_at` on
   each component whose secret the kit holds; it records that a kit was saved, never the kit. The kit
   rule is kept per epoch and generation: in a vault without version-2 wraps, every epoch (direct) and
-  generation (hierarchical) that a counted version-3 row covers keeps at least one active holder who may
+  generation (hierarchical) in use keeps at least one active holder who may
   manage the vault with that record for their `active` hybrid component, or, where no manager holds it,
   any holder. Retirement and the creation of a version-3-only vault are refused without it, and a vault
   where it breaks is marked "at risk" (v3 design, section 16.1). After retirement, an epoch whose holders

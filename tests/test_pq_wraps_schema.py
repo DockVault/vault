@@ -360,7 +360,7 @@ def test_a_link_wrap_and_only_a_link_wrap_names_the_links_address(make):
 
 
 def test_only_a_direct_or_team_private_key_wrap_is_kept(make):
-    """A wrap kept as the last form of its epoch or generation, its component retired, is a direct or team
+    """A wrap kept when its person gave up the component it is sealed to is a direct or team
     private-key wrap (design section 3.3): `kept_at` on any other kind is refused, and it is empty by default."""
     db = make()
     ada = _person(db)
@@ -1399,7 +1399,7 @@ def with_foreign_keys():
 def test_a_wrap_is_sealed_only_to_an_active_component_and_a_component_with_rows_is_not_retired(with_foreign_keys):
     """With SQLite's foreign keys on, as PostgreSQL always has them: a row sealed to a person's waiting component is
     refused; one sealed to an active component is stored, and that component's retirement is refused while the row
-    is there, but goes through once the row is deleted first (a reset), or when the row is kept (its last form), and
+    is there, but goes through once the row is deleted first (a reset), or when the row is kept (a key given up), and
     a kept row may be sealed to a component already retired. A team component with a row is neither deleted nor
     retired, nor is a row sealed to a retired one. The vault's and the account's deletion still take every row.
     Mutations: either status foreign key gone, or the team's cascading: caught."""
