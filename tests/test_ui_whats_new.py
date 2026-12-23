@@ -7,6 +7,7 @@ so every highlight and every place it points at is tried before the release. Wha
 told more than is theirs, is in tests/test_whats_new.py; the page's own rules in tests/test_whats_new_page.py.
 """
 import json
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -202,6 +203,8 @@ def test_the_entry_stands_on_its_own_at_the_foot_of_the_menu(page: Page, person,
     assert 0 <= rail["y"] + rail["height"] - at["y"] - at["height"] <= 16, (rail, at)
     others = page.locator("#sidebar nav .sidebar-item:visible").all()
     assert len(others) >= 5
+    # What goes on under it does not show through.
+    assert not re.search(r"rgba\(.*, 0(\.\d+)?\)|/ 0?\.\d+\)", foot.evaluate("e => getComputedStyle(e).backgroundColor"))
     for other in others:                            # and nothing of the menu stays behind it
         other.evaluate("e => e.scrollIntoView({block: 'nearest'})")
         box = other.bounding_box()
