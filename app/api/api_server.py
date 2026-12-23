@@ -5811,7 +5811,13 @@ def store_settings(db: Session, payload: dict, existing: dict, *, user, ip_addre
     if payload.get(_mail_relay.PASSWORD):
         from app.core import email_send as _email_send
         payload = {**payload, _mail_relay.PASSWORD: _email_send.seal_relay_password(payload[_mail_relay.PASSWORD])}
-    merged = {**existing, **(payload or {})}
+    from app.core import rate_limit_settings as _rl_settings_write
+    try:
+        beside = _rl_settings_write.pairs_to_save(payload or {}, existing)
+    except ValueError as _rl_err:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(_rl_err))
+    merged = {**existing, **beside, **(payload or {})}
     settings_store.write(db, _SETTINGS_KEY, merged)
     # Mirror the BRAND fields into the effective-branding override row
     # SystemSetting('brand') (distinct from the 'global' settings row that
@@ -5855,7 +5861,6 @@ def store_settings(db: Session, payload: dict, existing: dict, *, user, ip_addre
         _api_rate_limit_policy_cache.replace(_rate_limit_overrides_in_force(merged))
     # Drop the login/vault/SFTP throttle-override cache so a just-saved change takes effect immediately
     # (the general-API buckets have their own cache, replaced just above).
-    from app.core import rate_limit_settings as _rl_settings_write
     if any(key in (payload or {}) for key in _rl_settings_write.OVERRIDE_KEYS):
         _rl_settings_write.invalidate_cache()
     # And the largest file the multipart upload's body limit allows (app/core/body_limit.py).

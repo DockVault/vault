@@ -109,25 +109,118 @@ def test_a_saved_request_limit_always_leaves_room_to_put_it_right(category):
     rls.validate_override(window, shipped[window].default)
 
 
-@pytest.mark.parametrize("category", CLASSES)
-def test_a_limit_an_earlier_release_saved_that_shuts_everybody_out_is_not_used(category, monkeypatch):
-    """One request a day, taken by a release before 0.41.0 and still stored: neither the requests nor the Settings page
-    go by it, so a vault it had shut opens at the update. Each half falls back by itself, and one from .env is used as
-    it is, whatever it says."""
+def _in_force(category, blob, *, env, monkeypatch):
+    """The (limit, window) in force of ``category`` with ``blob`` stored over ``env`` (limit, window) in .env: as the
+    requests are counted, which has to be what the Settings page says."""
     key, window = f"rate_limit_api_{category}", f"rate_limit_api_{category}_window"
-    defaults = {name: RateLimitRule(1234, 45) for name in API_RATE_LIMIT_CLASSES}
-    old = {key: 1, window: 86400}
-    assert resolve_api_rate_limit_policy(defaults, old)[category] == RateLimitRule(1234, 45)
-    assert resolve_api_rate_limit_policy(defaults, {key: 5000, window: 86400})[category] == RateLimitRule(5000, 45)
-    assert resolve_api_rate_limit_policy(defaults, {key: 1, window: 30})[category] == RateLimitRule(1234, 30)
-    monkeypatch.setattr(rls.settings, key, 1, raising=False)
-    monkeypatch.setattr(rls.settings, window, 86400, raising=False)
-    for blob in (old, {}):
-        rows = {r["key"]: r for r in rls.describe_all(blob)}
-        said = [tuple(rows[name][word] for word in ("custom", "effective", "deployment")) for name in (key, window)]
-        assert said == [(None, 1, 1), (None, 86400, 86400)]
-    own = {**defaults, category: RateLimitRule(1, 86400)}
-    assert resolve_api_rate_limit_policy(own, old)[category] == RateLimitRule(1, 86400)
+    monkeypatch.setattr(rls.settings, key, env[0], raising=False)
+    monkeypatch.setattr(rls.settings, window, env[1], raising=False)
+    defaults = {name: RateLimitRule(*env) for name in API_RATE_LIMIT_CLASSES}
+    counted = resolve_api_rate_limit_policy(defaults, rls.unlocked_overrides(blob))[category]
+    rows = {r["key"]: r for r in rls.describe_all(blob)}
+    assert (rows[key]["effective"], rows[window]["effective"]) == (counted.limit, counted.window)
+    assert (rls.resolve(key, blob), rls.resolve(window, blob)) == (counted.limit, counted.window)
+    for name, value in ((key, counted.limit), (window, counted.window)):
+        assert rows[name]["custom"] in (None, value)
+        if rows[name]["custom"] is not None:
+            rls.validate_override(name, value)          # what the page shows as saved can be saved
+    return counted.limit, counted.window
+
+
+@pytest.mark.parametrize("category", CLASSES)
+def test_a_limit_an_earlier_release_saved_that_shuts_everybody_out_no_longer_does(category, monkeypatch):
+    """One request a day, taken by a release before 0.41.0 and still stored, counts as the least that may be saved, a
+    minute: a vault it had shut opens at the update. One from .env is used as it is, whatever it says."""
+    key, window = f"rate_limit_api_{category}", f"rate_limit_api_{category}_window"
+    least = API_RATE_LIMIT_SAVED_MIN[category]
+    for old in ({key: 1, window: 86400}, {key: 1, window: 60}, {key: 1}, {window: 86400}):
+        assert _in_force(category, old, env=(1234, 45), monkeypatch=monkeypatch) == (least, 60), old
+        assert _in_force(category, old, env=(1, 86400), monkeypatch=monkeypatch) == (least, 60), old
+    for nothing in ({}, None, {key: 0, window: 0}, {key: "9", window: True}, {key: -3}, {window: 86401}):
+        assert _in_force(category, nothing, env=(1, 86400), monkeypatch=monkeypatch) == (1, 86400), nothing
+
+
+@pytest.mark.parametrize("saved, env, now", [
+    ((30, 3600), (10, 60), (10, 60)),              # was 30 a minute: sixty times what was chosen
+    ((600000, 3600), (10, 60), (10000, 60)),       # the same rate: a limit raised for many people is not lost
+    ((5000, 86400), (1234, 45), (10, 60)),
+    ((100, 0), (6000, 3600), (10, 60)),            # a limit alone, over an hour of .env: nobody waits an hour
+    ((90000, 0), (6000, 3600), (1500, 60)),
+    ((0, 3600), (6000, 60), (100, 60)),            # a window alone, over the limit of .env
+    ((5, 30), (1234, 45), (10, 60)),               # too few: the least, a minute
+    ((9, 1), (1234, 45), (540, 60)),
+    ((1000000, 61), (10, 60), (983606, 60)),
+    ((9, 60), (3, 60), (10, 60)),
+    ((10, 60), (1234, 3600), (10, 60)),            # what may be saved is what it says
+    ((10, 1), (1234, 3600), (10, 1)),
+    ((10, 0), (1234, 45), (10, 45)),
+    ((0, 7), (1234, 45), (1234, 7)),
+    ((0, 7), (3, 45), (3, 7)),                     # too few from .env: whoever writes it can change it
+])
+def test_a_saved_limit_and_its_window_are_read_together(saved, env, now, monkeypatch):
+    """Never one half with a window it was not meant for: a saved pair is used as it is, or read as the same number of
+    requests a minute. So it lets no more through than it did, but for the least that keeps the page open, and nobody
+    waits longer than a minute."""
+    blob = {"rate_limit_api_auth": saved[0], "rate_limit_api_auth_window": saved[1]}
+    limit, window = _in_force("auth", blob, env=env, monkeypatch=monkeypatch)
+    assert (limit, window) == now
+    before = (saved[0] or env[0]) / (saved[1] or env[1])
+    assert limit / window <= max(before, API_RATE_LIMIT_SAVED_MIN["auth"] / 60)
+    assert window <= 60
+
+
+def _env(monkeypatch, limit, window):
+    monkeypatch.setattr(rls.settings, "rate_limit_api_default", limit, raising=False)
+    monkeypatch.setattr(rls.settings, "rate_limit_api_default_window", window, raising=False)
+
+
+LIMIT, WINDOW = "rate_limit_api_default", "rate_limit_api_default_window"
+
+
+def test_a_limit_counted_over_more_than_a_minute_is_refused(monkeypatch):
+    """The window in force is the deployment's while none is saved: a limit is refused beside one of an hour, and so is
+    taking the saved window away from under it. With a window of its own it is taken."""
+    _env(monkeypatch, 6000, 3600)
+    for payload, stored in (({LIMIT: 100}, {}), ({LIMIT: 100, WINDOW: 0}, {}), ({WINDOW: 0}, {LIMIT: 200, WINDOW: 60})):
+        with pytest.raises(ValueError) as said:
+            rls.pairs_to_save(payload, stored)
+        assert f"{LIMIT} would be counted over 3600 seconds" in str(said.value) and WINDOW in str(said.value)
+    for payload, stored in (({LIMIT: 100, WINDOW: 60}, {}), ({LIMIT: 0}, {LIMIT: 200, WINDOW: 60}), ({WINDOW: 9}, {}),
+                            ({LIMIT: 300}, {LIMIT: 200, WINDOW: 60}), ({LIMIT: 0, WINDOW: 0}, {LIMIT: 200, WINDOW: 60}),
+                            ({"rate_limit_vault_attempts": 7}, {LIMIT: 100})):
+        assert rls.pairs_to_save(payload, stored) == {}, payload
+    _env(monkeypatch, 6000, 60)
+    assert rls.pairs_to_save({LIMIT: 100}, {}) == {}
+
+
+def test_a_change_of_one_half_keeps_the_other_as_the_page_showed_it(monkeypatch):
+    """5000 an hour, from an earlier release, shows as 100 a minute. A new limit is counted over that minute, not over
+    the stored hour nobody saw, and a new window counts the limit that was shown."""
+    _env(monkeypatch, 1234, 45)
+    old = {LIMIT: 60000, WINDOW: 3600, "other": 1}
+    assert rls.pairs_to_save({LIMIT: 500}, old) == {WINDOW: 60}
+    assert rls.pairs_to_save({WINDOW: 30}, old) == {LIMIT: 1000}
+    assert rls.pairs_to_save({LIMIT: 0}, old) == {WINDOW: 60}
+    assert rls.pairs_to_save({LIMIT: 0, WINDOW: 0}, old) == {}
+    assert rls.pairs_to_save({"rate_limit_api_poll": 100}, old) == {}, "another class is left as it is stored"
+    assert rls.pairs_to_save({LIMIT: 500}, {LIMIT: 3}) == {WINDOW: 60}, "too few a minute shows as the least, a minute"
+
+
+def test_the_window_the_deployment_locked_is_counted_with_the_limit(monkeypatch):
+    """The other half of a locked one counts only as it stands beside it: a limit meant for a minute is not counted over
+    the hour that is locked, and none can be saved to be."""
+    from app.core import settings_registry as reg
+    _env(monkeypatch, 6000, 3600)
+    blob = {LIMIT: 100, WINDOW: 60}
+    monkeypatch.setattr(reg._deployment_settings(), "settings_locked_keys", WINDOW, raising=False)
+    assert _in_force("default", blob, env=(6000, 3600), monkeypatch=monkeypatch) == (6000, 3600)
+    assert _in_force("default", blob, env=(6000, 60), monkeypatch=monkeypatch) == (100, 60)
+    _env(monkeypatch, 6000, 3600)
+    with pytest.raises(ValueError, match="would be counted over 3600 seconds"):
+        rls.pairs_to_save({LIMIT: 200}, blob)
+    monkeypatch.setattr(reg._deployment_settings(), "settings_locked_keys", LIMIT, raising=False)
+    assert _in_force("default", {LIMIT: 1, WINDOW: 7}, env=(6000, 3600), monkeypatch=monkeypatch) == (6000, 7)
+    assert _in_force("default", {LIMIT: 1, WINDOW: 3600}, env=(6000, 60), monkeypatch=monkeypatch) == (6000, 60)
 
 
 def test_the_limits_of_a_guess_keep_their_range():

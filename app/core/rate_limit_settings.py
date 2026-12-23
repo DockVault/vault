@@ -15,7 +15,8 @@ Security properties (relied on by the auth throttles, so they are enforced HERE,
     never to "unlimited" or "disabled". A bad override can only ever fall back to the shipped limit.
   * BOUNDED: a custom override is accepted only within the limit's bounds (custom_min, custom_max). A
     fat-finger cannot set a limit so high it is effectively off, nor so low, or over so long a window, that
-    nobody can open a page and put it right. One stored by an earlier release outside them is not used.
+    nobody can open a page and put it right. One stored by an earlier release outside them is not used, but for
+    the general API's: a limit and its window are read together there (rate_limiter.saved_api_pair).
   * DEPLOYMENT IS READ-ONLY: the deployment value is never written from the API; only the custom
     override is persisted (validated by :func:`validate_override`). The API refuses writes to the
     deployment-managed keys elsewhere.
@@ -35,10 +36,13 @@ from typing import Callable, Mapping, Optional
 
 from app.core.config import settings
 from app.core.rate_limiter import (
+    API_RATE_LIMIT_CLASSES,
     API_RATE_LIMIT_MAX_REQUESTS,
     API_RATE_LIMIT_MAX_WINDOW_SECONDS,
     API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS,
     API_RATE_LIMIT_SAVED_MIN,
+    RateLimitRule,
+    saved_api_pair,
 )
 
 # Bounds for the dedicated (non general-API) throttles. The attempt-counter ceiling is deliberately a
@@ -368,10 +372,55 @@ def unlocked_overrides(blob: Optional[Mapping]) -> Mapping:
     custom limits resolves from, so a locked limit is its deployment default."""
     if not isinstance(blob, Mapping):
         return {}
-    locked = [key for key in OVERRIDE_KEYS if key in blob and is_locked(key)]
+    locked = {key for key in OVERRIDE_KEYS if key in blob and is_locked(key)}
+    for category in API_RATE_LIMIT_CLASSES:
+        limit, window = _pair_keys(category)
+        if (limit in blob or window in blob) and is_locked(limit) != is_locked(window):
+            # The deployment set one of the two: what is saved of the other counts only as it stands beside it.
+            other = window if is_locked(limit) else limit
+            left = {other: blob.get(other)}
+            if _pair(category, left) != (left.get(limit) or 0, left.get(window) or 0):
+                locked.add(other)
     if not locked:
         return blob
     return {k: v for k, v in blob.items() if k not in locked}
+
+
+def _pair_keys(category: str) -> tuple:
+    return f"rate_limit_api_{category}", f"rate_limit_api_{category}_window"
+
+
+# {key: the class whose limit or window it is} of the general API's limits.
+_CLASS_OF: dict[str, str] = {key: category for category in API_RATE_LIMIT_CLASSES for key in _pair_keys(category)}
+
+
+def _pair(category: str, saved: Mapping) -> tuple:
+    """What ``saved`` holds of the class ``category``, as it is read (rate_limiter.saved_api_pair)."""
+    limit, window = _pair_keys(category)
+    return saved_api_pair(category, saved.get(limit), saved.get(window),
+                          RateLimitRule(deployment_default(limit), deployment_default(window)))
+
+
+def pairs_to_save(payload: Mapping, stored: Optional[Mapping]) -> dict:
+    """What a save of ``payload`` writes beside it: for each class of the general API it changes a limit or a window
+    of, the other one as the Settings page shows it. A value that an earlier release took is stored otherwise than it
+    is read, and beside a new one it would count as something nobody was shown. Raises ValueError when the limit
+    would then be counted over more than a minute: over the deployment's window, where none is saved with it."""
+    beside = {}
+    for category in sorted({_CLASS_OF[key] for key in payload if key in _CLASS_OF}):
+        keys = _pair_keys(category)
+        saved = unlocked_overrides(stored)
+        shown = dict(zip(keys, _pair(category, saved)))
+        beside.update({key: value for key, value in shown.items()
+                       if key not in payload and not is_locked(key) and value != (saved.get(key) or 0)})
+        limit, window = ({**shown, **payload}[key] for key in keys)
+        over = window or deployment_default(keys[1])
+        if limit and over > API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS:
+            raise ValueError(
+                f"{keys[0]} would be counted over {over} seconds, the time {keys[1].upper()} in .env says: everybody's "
+                f"requests count here, and whoever is over the limit would wait that long. Save {keys[1]} "
+                f"(1..{API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS}) with it, or 0 for both to use the deployment's")
+    return beside
 
 
 def deployment_default(key: str) -> int:
@@ -412,18 +461,17 @@ def _valid_custom(value: object, spec: RateLimitSpec) -> Optional[int]:
 def resolve(key: str, blob: Optional[Mapping]) -> int:
     """The effective limit for `key`: a valid, in-bounds custom override, else the deployment default.
     FAIL-SAFE — any problem with the override yields the deployment default, never an open limit."""
-    spec = _BY_KEY[key]
-    if isinstance(blob, Mapping) and not is_locked(key):
-        custom = _valid_custom(blob.get(key), spec)
-        if custom is not None:
-            return custom
-    return deployment_default(key)
+    custom = custom_value(key, blob)
+    return custom if custom is not None else deployment_default(key)
 
 
 def custom_value(key: str, blob: Optional[Mapping]) -> Optional[int]:
     """The stored custom override for `key` if one is set, usable and not locked, else None (UI: no
-    override)."""
+    override). One of the general API's as it is read with its other half (rate_limiter.saved_api_pair)."""
     if isinstance(blob, Mapping) and not is_locked(key):
+        if key in _CLASS_OF:
+            category = _CLASS_OF[key]
+            return _pair(category, unlocked_overrides(blob))[_pair_keys(category).index(key)] or None
         return _valid_custom(blob.get(key), _BY_KEY[key])
     return None
 

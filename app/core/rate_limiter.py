@@ -36,9 +36,9 @@ API_RATE_LIMIT_MAX_WINDOW_SECONDS = 86_400
 # These limits count everybody's requests, the administrators' too. One request a day, saved by mistake or on purpose,
 # shut the whole vault, and nobody could take it back: the page that would was refused with the rest. So a saved value
 # always leaves room to open a page, sign in with a second factor and put a limit right, and whoever is over one waits
-# a minute at most. A value outside these is refused when it is saved, and one that a release before 0.41.0 took is not
-# used: the deployment's own is. The deployment's (RATE_LIMIT_API_* in .env) keeps the whole range above: whoever writes
-# .env can also change it back.
+# a minute at most. A value outside these is refused when it is saved, and one that a release before 0.41.0 took is read
+# as the same number of requests a minute, but never as fewer than these (saved_api_pair). The deployment's
+# (RATE_LIMIT_API_* in .env) keeps the whole range above: whoever writes .env can also change it back.
 #
 # Counted in a browser, 0.41.0. An administrator, on the administration: the page before signing in 4 default and 1
 # auth; signing in with a code from an app 41 default, 4 auth and 2 poll; opening Settings 13 default; saving a limit 2
@@ -199,34 +199,46 @@ def sign_out_session_of(token: str) -> Optional[str]:
     return SIGN_OUT_SESSION_PREFIX + hash_session_token(session_token)
 
 
+def _saved(value, most: int) -> int:
+    """``value`` when it is a number that some release took for a class, else 0: nothing saved."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= most else 0
+
+
+def saved_api_pair(category: str, limit: object, window: object, fallback: RateLimitRule) -> Tuple[int, int]:
+    """What the saved ``limit`` and ``window`` of a class count as, (limit, window), each 0 where the deployment's own
+    (``fallback``) is used.
+
+    A limit says nothing without its window, so the two are judged together, with the deployment's half where one is
+    not saved. Within the bounds of a save (API_RATE_LIMIT_SAVED_MIN, API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS) they
+    are what they say. Outside, both are replaced: they are read as the same number of requests a minute, or as the
+    least that may be saved where that is more. So a limit over an hour, which a release before 0.41.0 took, lets no
+    more through than it did but for that least, and nobody waits longer than a minute. Taken one by one, a limit
+    meant for an hour was applied to a minute, and one meant for a minute to the hour of the deployment's window."""
+    limit = _saved(limit, API_RATE_LIMIT_MAX_REQUESTS)
+    window = _saved(window, API_RATE_LIMIT_MAX_WINDOW_SECONDS)
+    if not limit and not window:
+        return 0, 0
+    minute, least = API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS, API_RATE_LIMIT_SAVED_MIN[category]
+    over = window or fallback.window
+    if over <= minute and (not limit or limit >= least):
+        return limit, window
+    a_minute = (limit or fallback.limit) * minute // max(1, over)
+    return min(max(least, a_minute), API_RATE_LIMIT_MAX_REQUESTS), minute
+
+
 def resolve_api_rate_limit_policy(
     defaults: Mapping[str, RateLimitRule],
     overrides: Mapping[str, object] | None,
 ) -> Mapping[str, RateLimitRule]:
-    """Apply the stored fields that may be saved (API_RATE_LIMIT_SAVED_MIN, API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS);
-    zero, invalid ones and ones that would shut everybody out retain the deployment defaults, each by itself."""
+    """The limits in force: each class's saved limit and window as saved_api_pair reads the two, the deployment's
+    where nothing is saved."""
     overrides = overrides if isinstance(overrides, Mapping) else {}
     resolved = {}
     for category in API_RATE_LIMIT_CLASSES:
         fallback = defaults[category]
-        limit = overrides.get(f"rate_limit_api_{category}", 0)
-        window = overrides.get(f"rate_limit_api_{category}_window", 0)
-        resolved[category] = RateLimitRule(
-            limit
-            if (
-                isinstance(limit, int)
-                and not isinstance(limit, bool)
-                and API_RATE_LIMIT_SAVED_MIN[category] <= limit <= API_RATE_LIMIT_MAX_REQUESTS
-            )
-            else fallback.limit,
-            window
-            if (
-                isinstance(window, int)
-                and not isinstance(window, bool)
-                and 0 < window <= API_RATE_LIMIT_SAVED_MAX_WINDOW_SECONDS
-            )
-            else fallback.window,
-        )
+        limit, window = saved_api_pair(category, overrides.get(f"rate_limit_api_{category}"),
+                                       overrides.get(f"rate_limit_api_{category}_window"), fallback)
+        resolved[category] = RateLimitRule(limit or fallback.limit, window or fallback.window)
     return MappingProxyType(resolved)
 
 
