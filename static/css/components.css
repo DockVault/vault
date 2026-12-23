@@ -367,6 +367,10 @@
     animation: fadeIn var(--transition-base) forwards;
 }
 
+/* The question about a name that is taken always has a row of the tray behind it, which lies above windows, and on a
+   small screen over this one's buttons. */
+body:has(#upload-conflict-modal.active) #upload-tray { z-index: 900; }
+
 .modal.active {
     display: flex;
 }
