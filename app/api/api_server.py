@@ -17538,6 +17538,10 @@ async def admin_reset_second_factor(
     if target.id == current_user.id:
         mode = pol.effective_policy(_global_settings_blob(db))["mfa_mode"]
         if mode == "required":
+            # In the administrators' turn, after the account's own (the order in app/services/sign_in.py): of the last
+            # two who reset theirs at once, the second counts without the first.
+            _sessions_turn(db, target.id)
+            one_at_a_time.take_until_the_end(db, one_at_a_time.ADMIN_ADDRESSES)
             enrolled_admins = db.query(User.id).join(
                 SecondFactorEnrollment, SecondFactorEnrollment.user_id == User.id).filter(
                 User.role == RoleEnum.ADMIN, User.is_active.is_(True),
@@ -19081,6 +19085,8 @@ def _extend_expiry(db, request, current_user, *, item, kind, id_key, owner_id, b
         lock()
     elif one_at_a_time.as_it_stands(db, item) is None:
         raise HTTPException(status_code=404, detail="Not found.")
+    if getattr(item, "revoked", False) or getattr(item, "status", None) == "revoked":       # while this waited
+        raise HTTPException(status_code=400, detail=f"Only an active {kind} can be extended.")
     # Read again under the lock: an extension that committed meanwhile may have moved the expiry already.
     current = item.expires_at
     if current is None or new <= current:
@@ -19477,6 +19483,7 @@ async def create_note_link(
     tag = db.query(NoteLinkTag).filter(NoteLinkTag.id == payload.tag_id).first()
     if not tag or not tag.is_active:
         raise HTTPException(status_code=404, detail="Note-link tag not found")
+    tag_name = tag.name
 
     # Create-allowlist (same engine as vault share tags): fail closed.
     user_gids = [str(r[0]) for r in db.query(user_groups.c.group_id)
@@ -19536,7 +19543,8 @@ async def create_note_link(
         AuditLogger(db).log_action(
             action="note_link_create", status="success", user=current_user,
             resource_type="note_link", resource_id=str(link.id),
-            details={"note_id": str(note.id), "tag": tag.name, "secret_kind": link.secret_kind,
+            # The note as it was asked for: it may have been deleted by now, and the link stands without it.
+            details={"note_id": str(payload.note_id), "tag": tag_name, "secret_kind": link.secret_kind,
                      "token_len": link.token_len, "has_expiry": bool(expires_at),
                      "max_uses": link.max_uses},
             ip_address=get_client_ip(request))
@@ -23870,6 +23878,8 @@ async def revoke_share(
     the vault chokepoint on their next request (evaluated LIVE — there is no session to expire).
     Idempotent: revoking an already-revoked share is a no-op success."""
     share = _load_manageable_share(db, share_id, current_user)
+    if one_at_a_time.as_it_stands(db, share) is None:
+        raise HTTPException(status_code=404, detail="Share not found.")
     if share.status != "revoked":
         share.status = "revoked"
         share.revoked_at = datetime.utcnow()
@@ -23899,7 +23909,7 @@ async def revoke_share_claim(
     share = _load_manageable_share(db, share_id, current_user)
     claim = db.query(ShareClaim).filter(
         ShareClaim.share_id == share.id, ShareClaim.user_id == user_id).first()
-    if not claim:
+    if not claim or one_at_a_time.as_it_stands(db, claim) is None:
         raise HTTPException(status_code=404, detail="That recipient has not claimed this share.")
     if not claim.revoked:
         claim.revoked = True
@@ -24014,14 +24024,12 @@ def _claim_resolved_share(db: Session, share: Share, current_user: User, request
     if share.status == "revoked":
         raise HTTPException(status_code=410, detail="That share has been revoked.")
     if _share_effective_status(share) == "expired":
-        if share.status == "active":
+        # Read again under its lock: another claim may have marked it meanwhile, or its maker revoked it.
+        if share.status == "active" and one_at_a_time.as_it_stands(db, share) and share.status == "active":
             share.status = "expired"  # lazy expiry: flip the stored status for the UI
             db.commit()
-            # Audit the active->expired transition (ids only, name-redacted). The status=='active' guard
-            # above suppresses re-emit on any later claim of the already-flipped share, so sequential
-            # claims emit once; a rare concurrent claim race could still write a duplicate benign audit
-            # row (the flip is idempotent, so no data impact). Expiry is otherwise lazy (no periodic
-            # sweep), so this claim-time flip is the transition event.
+            # Audit the active->expired transition (ids only, name-redacted), once: the claim that marks it. Expiry
+            # is otherwise lazy (no periodic sweep), so this claim-time flip is the transition event.
             try:
                 AuditLogger(db).log_action(
                     action="share_expired", status="success", user=current_user,
@@ -24054,8 +24062,11 @@ def _claim_resolved_share(db: Session, share: Share, current_user: User, request
     # unique (share,user) constraint only guards the same-user race). The lock releases on commit.
     # Relies on READ COMMITTED (the engine default) so the post-lock count re-reads the committed
     # winner; REPEATABLE READ would use a stale snapshot and could reintroduce over-admit.
-    locked = db.query(Share).filter(Share.id == share.id).with_for_update().first()
-    if locked is not None and locked.max_recipients is not None:
+    locked = one_at_a_time.as_it_stands(db, share)
+    if locked is None or locked.status == "revoked":            # while this waited
+        db.rollback()
+        raise HTTPException(status_code=410, detail="That share has been revoked.")
+    if locked.max_recipients is not None:
         active = db.query(ShareClaim).filter(
             ShareClaim.share_id == share.id, ShareClaim.revoked.is_(False)).count()
         if active >= locked.max_recipients:

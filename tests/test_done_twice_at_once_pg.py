@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import text
 
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine, person, sessions  # noqa: F401
 from app.api import api_server as api, email_studio_router, push_router, user_management_api
@@ -42,6 +43,21 @@ def _note_link(db, me):
     db.add(m.NoteLink(id=(link := uuid.uuid4()), owner_id=me, token=os.urandom(16).hex(), token_len=20,
                       expires_at=SOON))
     return link
+
+
+def _share(db, me, **more):
+    db.add(m.ShareTag(id=(tag := uuid.uuid4()), name=str(tag), auto_enroll_new_users=True))
+    db.flush()
+    db.add(m.Share(id=(share := uuid.uuid4()), creator_id=me, vault_id=_vault(db, me), tag_id=tag, target_type="vault",
+                   claim_audience="anyone_internal", **{"expires_at": SOON, **more}))
+    return share
+
+
+def _claimed(db, me):
+    share = _share(db, me)
+    db.flush()
+    db.add(m.ShareClaim(id=(claim := uuid.uuid4()), share_id=share, user_id=me))
+    return claim
 
 
 def _receiver(db, me):
@@ -86,6 +102,7 @@ CASES = {
                               "public_link_revoke"),
     "a public link revoked by an administrator": (api.admin_revoke_public_link, _public_link, m.PublicLink, "link_id",
                                                   "done", "public_link_admin_revoke"),
+    "a share": (api.revoke_share, _share, m.Share, "share_id", "done", "share_revoked"),
     "an upload link paused": (api.pause_receiver, _receiver, m.Receiver, "receiver_id", "done", "receiver_pause"),
     "an email's image": (email_studio_router.delete_resource, _one(m.EmailResource, content_type="image/png",
                                                                    data=b"x"), m.EmailResource, "resource_id", 404,
@@ -168,6 +185,81 @@ def test_an_expiry_moved_later(sessions, engine, person):                       
         return "moved"
     said = _at_once(sessions, engine, f"SELECT 1 FROM note_public_links WHERE id = '{link}'", extend, extend)
     assert sorted(map(str, said)) == ["400", "moved"]
+
+
+def test_somebody_taken_off_a_share(sessions, engine, person):                               # noqa: F811
+    with sessions() as db:
+        claim = _claimed(db, person)
+        db.commit()
+        share = db.get(m.ShareClaim, claim).share_id
+    before = _recorded(sessions, "permission_revoked")
+    ask = _asked(api.revoke_share_claim, person, share_id=share, user_id=person)
+    assert _at_once(sessions, engine, f"SELECT 1 FROM share_claims WHERE id = '{claim}'", ask, ask) == ["done", "done"]
+    assert _recorded(sessions, "permission_revoked") - before == 1
+
+
+def test_a_share_that_ran_out_is_marked_once(sessions, engine, person):                      # noqa: F811
+    with sessions() as db:
+        share = _share(db, person, expires_at=datetime.utcnow() - timedelta(hours=1))
+        db.commit()
+    before = _recorded(sessions, "share_expired")
+
+    async def claim(db):
+        return api._claim_resolved_share(db, db.get(m.Share, share), db.get(m.User, person), _request())
+    held = f"SELECT 1 FROM shares WHERE id = '{share}'"
+    assert _at_once(sessions, engine, held, claim, claim) == [410, 410]
+    assert _recorded(sessions, "share_expired") - before == 1
+
+
+@pytest.mark.parametrize("what", ["claimed", "extended"])
+def test_a_share_revoked_meanwhile_is_not(sessions, engine, person, what):                   # noqa: F811
+    with sessions() as db:
+        share = _share(db, person)
+        db.commit()
+
+    async def ask(db):
+        item, me = db.get(m.Share, share), db.get(m.User, person)
+        if what == "claimed":
+            return api._claim_resolved_share(db, item, me, _request())
+        later = api.ExtendExpiryBody(expires_at=(SOON + timedelta(days=1)).isoformat() + "Z")
+        return api._extend_expiry(db, _request(), me, item=item, kind="share", id_key="share_id", owner_id=person,
+                                  ceiling=None, body=later)
+    revoke = text(f"UPDATE shares SET status = 'revoked' WHERE id = '{share}'")
+    held = f"SELECT 1 FROM shares WHERE id = '{share}'"
+    said = _at_once(sessions, engine, held, ask, then=lambda on: on.execute(revoke))
+    assert said == [410 if what == "claimed" else 400]
+
+
+def test_the_last_two_administrators_with_a_second_factor_reset_their_own(sessions, engine, monkeypatch):  # noqa: F811
+    """Each counted the other, and none was left. Mutation: the turn taken out of the route."""
+    monkeypatch.setattr(api, "_global_settings_blob", lambda db: {"mfa_mode": "required"})
+    with sessions() as db:
+        db.query(m.SecondFactorEnrollment).delete()
+        db.commit()
+    both = [_person(sessions, m.RoleEnum.ADMIN) for _ in range(2)]
+    with sessions() as db:
+        db.add_all(m.SecondFactorEnrollment(id=uuid.uuid4(), user_id=who, method="totp", status="active",
+                                            confirmed_at=datetime.utcnow()) for who in both)
+        db.commit()
+    said = _at_once(sessions, engine, "SELECT 1 FROM second_factor_enrollments",
+                    *[_asked(api.admin_reset_second_factor, who, user_id=who) for who in both])
+    assert sorted(map(str, said)) == ["400", "done"]
+    with sessions() as db:
+        assert db.query(m.SecondFactorEnrollment).count() == 1
+
+
+def test_a_link_to_a_note_deleted_meanwhile_is_recorded(sessions, engine, person, monkeypatch):  # noqa: F811
+    with sessions() as db:
+        note, tag = _one(m.Note, title="t")(db, person), uuid.uuid4()
+        db.add(m.NoteLinkTag(id=tag, name=str(tag), is_active=True, auto_enroll_new_users=True, require_secret="none",
+                             allowed_targets=["note"], min_token_len=6))
+        db.commit()
+    before = _recorded(sessions, "note_link_create")
+    ask = _asked(api.create_note_link, person, payload=api.NoteLinkCreate(note_id=note, tag_id=tag, ttl_hours=24))
+    gone = text(f"DELETE FROM notes WHERE id = '{note}'")
+    held = f"SELECT 1 FROM users WHERE id = '{person}'"
+    assert _at_once(sessions, engine, held, ask, then=lambda on: on.execute(gone)) == ["done"]
+    assert _recorded(sessions, "note_link_create") - before == 1
 
 
 def test_a_persons_own_choice(sessions, engine, person, monkeypatch):                        # noqa: F811
