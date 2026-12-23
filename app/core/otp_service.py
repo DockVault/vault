@@ -252,6 +252,11 @@ def _db_load(db, purpose, user_id):
 
 def _db_consume_verify(db, row, presented_hash) -> OtpResult:
     from app.core.models import OtpCode
+    # Read again under its lock: guesses made at once each count, and the one past the last finds the code gone.
+    row = (db.query(OtpCode).filter(OtpCode.id == row.id, OtpCode.consumed_at.is_(None))
+           .populate_existing().with_for_update().first())
+    if row is None:
+        return OtpResult(False, reason="not_found")
     now = datetime.utcnow()
     if row.expires_at is not None and row.expires_at <= now:
         row.consumed_at = now

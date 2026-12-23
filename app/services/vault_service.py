@@ -3360,15 +3360,17 @@ class VaultService:
         if str(candidate_parent_id) == str(folder_id):
             raise FileServiceError("Cannot move or copy a folder into itself.")
         seen = 0
-        node = self.db.query(Folder).filter(Folder.id == candidate_parent_id).first()
+
+        def lies_in(an_id):         # as the row is now, not as this session read it before
+            return self.db.query(Folder.id, Folder.parent_folder_id).filter(Folder.id == an_id).first()
+        node = lies_in(candidate_parent_id)
         while node is not None:
             if str(node.id) == str(folder_id):
                 raise FileServiceError("Cannot move or copy a folder into one of its own subfolders.")
             seen += 1
             if seen > self._COPY_MAX_ITEMS:  # defence against a pre-existing cycle in the data
                 raise FileServiceError("Folder hierarchy too deep to move or copy safely.")
-            node = (self.db.query(Folder).filter(Folder.id == node.parent_folder_id).first()
-                    if node.parent_folder_id else None)
+            node = lies_in(node.parent_folder_id) if node.parent_folder_id else None
 
     def _refuse_a_copy_without_room(self, dest_vault_id, add_bytes: int, *, largest: Optional[int] = None,
                                     user=None, stored_credit: int = 0) -> None:
@@ -3626,6 +3628,12 @@ class VaultService:
         self.permission_service.require_vault_permission(
             user, folder.vault_id, VaultPermissionEnum.WRITE)
         self._refuse_a_fixed_folder(folder.id)
+        # Moves within one vault take turns at the vault's row, and each looks at where the folders lie then: two moved
+        # into each other at once would each find the other still outside, and both would lie where nobody finds them.
+        self.db.query(Vault.id).filter(Vault.id == folder.vault_id).with_for_update(key_share=True).first()
+        folder = self.db.query(Folder).filter(Folder.id == folder_id).populate_existing().first()
+        if not folder:
+            raise FolderNotFoundError(f"Folder not found: {folder_id}")
         self._dest_folder_or_raise(dest_vault_id, dest_parent_folder_id)
         self._assert_not_into_self_or_descendant(folder_id, dest_parent_folder_id)
         if str(folder.parent_folder_id or '') == str(dest_parent_folder_id or ''):

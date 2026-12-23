@@ -28,7 +28,8 @@ A request that has committed something is never given up, however many wait: it 
 changed and no record of it, say, and its person told that it failed. It holds a connection already, and waits as long
 as it did before.
 
-PAUSE_ON_LOCK_WAIT=false turns it off: a route then runs, and waits, as it did before."""
+One route can be left out (holds_the_loop). PAUSE_ON_LOCK_WAIT=false turns it off: a route then runs, and waits, as it
+did before."""
 import asyncio
 import functools
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -126,6 +127,15 @@ class _Alone:
 async def alone(coroutine):
     """What ``coroutine``, a route, returns or raises, with its waits for a lock its own."""
     return await (_Alone(coroutine) if settings.pause_on_lock_wait else coroutine)
+
+
+def holds_the_loop(endpoint):
+    """Mark ``endpoint``, a route that is ``async``: it waits for its locks with the loop standing still, as every
+    route does with PAUSE_ON_LOCK_WAIT=false. For a route that looks and then writes, whose other requests must not
+    come between the two, until it takes a turn for that. It holds everybody up for as long as it waits, and what it
+    waits for may itself wait for the loop: take a turn instead wherever one can be taken."""
+    endpoint.holds_the_loop = True
+    return endpoint
 
 
 def _in_time(sent, seconds=PATIENCE_SECONDS) -> bool:

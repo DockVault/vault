@@ -64,6 +64,7 @@ from app.core import vault_attempt_throttle
 from app.core import link_terminal
 from app.core import page_files
 from app.core import lock_wait
+from app.core import one_at_a_time
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
 from app.core import zero_knowledge_rules as zk_rules
@@ -5048,7 +5049,14 @@ def _clearing_email_locks_out_all_admins(db: Session, target_user) -> bool:
     if _login_identifier(db) != "email":
         return False
     tid = getattr(target_user, "id", None)
-    return not any(a.id != tid and _admin_can_email_login(db, a) for a in _active_admins(db))
+    # Two administrators' addresses cleared at once would each count on the other's. The account's turn at its
+    # sessions first, as the caller takes it afterwards (app/services/sign_in.py, "The order of the locks").
+    _sessions_turn(db, tid)
+    one_at_a_time.take_until_the_end(db, one_at_a_time.ADMIN_ADDRESSES)
+    others = [a for a in _active_admins(db) if a.id != tid]
+    for other in others:
+        db.refresh(other)
+    return not any(_admin_can_email_login(db, a) for a in others)
 
 
 def _users_without_email_count(db: Session) -> int:
@@ -12582,13 +12590,11 @@ async def register_device_endpoint(
     # Per-account device cap (mirrors max_temp_creds_per_user): count ACTIVE devices; an admin
     # account is exempt; 0 = unlimited. 409 (well-formed request, conflicts with current state) at
     # the cap. This bounds total active device sync credentials per account together with the
-    # per-device cred cap, so unlimited registration can't make the total unbounded. This
-    # count-then-insert is NOT serialized (unlike the interactive per-user cap, which now takes a
-    # transaction-scoped ADVISORY lock across its count and insert): a concurrent burst can transiently exceed this
-    # device cap by a small bounded amount — acceptable for a resource/DoS bound (not a security
-    # invariant); strict enforcement would need a per-account lock or a DB constraint.
+    # per-device cred cap, so unlimited registration can't make the total unbounded. Counted in the account's turn,
+    # which it keeps until the device is written: devices registered at the same moment count each other.
     cap = getattr(settings, "max_devices_per_user", 0) or 0
     if cap > 0 and not acts_as_admin(current_user):
+        account_limits.take_devices_turn(db, current_user.id)
         active_devices = db.query(Device).filter(
             Device.user_id == current_user.id,
             Device.is_active == True,  # noqa: E712
@@ -18076,6 +18082,9 @@ async def update_group(
 ):
     """Rename / re-describe / re-color / re-parent a group (admin only). Under the step-up that changing its
     members asks for: a group is what its members are held to and what they reach."""
+    if 'parent_id' in payload.model_fields_set:
+        # Two groups put under each other at once would each find the other still outside.
+        one_at_a_time.take_until_the_end(db, one_at_a_time.DEPARTMENTS)
     group = db.query(Group).filter(Group.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
@@ -18098,12 +18107,12 @@ async def update_group(
             if not parent:
                 raise HTTPException(status_code=400, detail="Parent group not found")
             # Walk the proposed parent's ancestry to reject cycles.
-            cur, seen = parent, set()
-            while cur is not None and cur.id not in seen:
-                if cur.id == group_id:
+            cur, seen = new_parent, set()
+            while cur is not None and cur not in seen:
+                if cur == group_id:
                     raise HTTPException(status_code=400, detail="Cannot move a group under one of its own descendants")
-                seen.add(cur.id)
-                cur = cur.parent
+                seen.add(cur)
+                cur = db.query(Group.parent_id).filter(Group.id == cur).scalar()     # as the row is now
         group.parent_id = new_parent
     group.updated_at = datetime.now(timezone.utc)
     db.commit()
@@ -18155,6 +18164,7 @@ async def delete_group(
     the step-up that removing one member asks for. A group that a requirement names (a second factor, a temporary
     credential for SFTP: _requirement_a_group_holds) is not deleted while it is named: its members are held to the
     requirement through it, and the delete would lift that from all of them with nothing said (409)."""
+    one_at_a_time.take_until_the_end(db, one_at_a_time.DEPARTMENTS)      # its sub-groups are put elsewhere
     group = db.query(Group).filter(Group.id == group_id).first()
     if not group:
         raise HTTPException(status_code=404, detail="Group not found")
@@ -19393,10 +19403,7 @@ async def create_note_link(
     # file/folder links, so both create paths must count both — otherwise a user could hold ~2x the cap
     # by filling one kind then the other. "Active" = not revoked, not expired, not exhausted.
     now = datetime.utcnow()
-    cap = note_link_policy.public_note_link_user_cap(_global_settings_blob(db))
-    if _publiclink_active_count(db, current_user.id) >= cap:
-        raise HTTPException(status_code=409,
-                            detail=f"You have reached your limit of {cap} active links. Revoke one first.")
+    _refuse_more_public_links(db, current_user.id, "links")
 
     # Merge the tag floor with my overrides (tighten-only). resolve_link_policy raises on any loosen.
     overrides = payload.model_dump(exclude_unset=True)
@@ -19427,6 +19434,8 @@ async def create_note_link(
         title_snapshot=note.title or "", body_snapshot=note.body or "",
         secret_kind=pol["secret_kind"], password_hash=password_hash,
         expires_at=expires_at, max_uses=pol["max_uses"], message=_link_message(payload.message))
+    account_limits.take_public_links_turn(db, current_user.id)
+    _refuse_more_public_links(db, current_user.id, "links")
     db.add(link)
     try:
         db.commit()
@@ -20237,6 +20246,16 @@ def _publiclink_active_count(db, owner_id) -> int:
     return int(n_notes) + int(n_files)
 
 
+def _refuse_more_public_links(db, owner_id, what) -> None:
+    """The 409 for somebody who has as many public links as one may, note and file links together. Asked before a
+    link's password is hashed, and again in the person's turn (take_public_links_turn) just before the link is
+    written: links made at the same moment count each other there."""
+    cap = note_link_policy.public_note_link_user_cap(_global_settings_blob(db))
+    if _publiclink_active_count(db, owner_id) >= cap:
+        raise HTTPException(status_code=409,
+                            detail=f"You have reached your limit of {cap} active {what}. Revoke one first.")
+
+
 class PublicLinkCreate(BaseModel):
     vault_id: uuid.UUID
     target_type: str                       # 'file' | 'folder'
@@ -20343,10 +20362,7 @@ async def create_public_link(
         raise HTTPException(status_code=403, detail="You are not permitted to create links with this tag.")
 
     # Per-user public-exposure cap (shared budget with note links).
-    cap = note_link_policy.public_note_link_user_cap(_global_settings_blob(db))
-    if _publiclink_active_count(db, current_user.id) >= cap:
-        raise HTTPException(status_code=409,
-                            detail=f"You have reached your limit of {cap} active public links. Revoke one first.")
+    _refuse_more_public_links(db, current_user.id, "public links")
 
     overrides = payload.model_dump(exclude_unset=True)
     for k in ("vault_id", "target_type", "target_file_id", "target_folder_id", "tag_id"):
@@ -20377,6 +20393,8 @@ async def create_public_link(
         vault_id=vault.id, target_type=tt, target_file_id=tf_file, target_folder_id=tf_folder,
         secret_kind=pol["secret_kind"], password_hash=password_hash,
         expires_at=expires_at, max_uses=pol["max_uses"], message=_link_message(payload.message))
+    account_limits.take_public_links_turn(db, current_user.id)
+    _refuse_more_public_links(db, current_user.id, "public links")
     db.add(link)
     try:
         db.commit()
@@ -34426,7 +34444,6 @@ async def cleanup_expired_sessions():
 
     It runs on the event loop, so nothing that can take long belongs here: every timed deletion of records
     is a job of the pruner (app/core/retention.py), which runs on a thread of its own."""
-    from app.core import one_at_a_time
     from app.core.models import ActiveSession
     from app.core.database import get_db_context
 
@@ -36627,7 +36644,7 @@ async def _on_demand_administration_lifespan(app: FastAPI):
     (app/core/run_admins.py). As it stops it closes the record with its reason, in one transaction with the end of
     its sessions and the matching row (app/core/admin_run.py), then switches off the run's temporary administrators,
     then waits a few seconds for a notices' pass under way."""
-    from app.core import admin_run, one_at_a_time
+    from app.core import admin_run
     run = admin_run.current()
     if run is None:
         raise RuntimeError("the administration on demand serves only the run its launcher handed it")
@@ -36722,7 +36739,6 @@ async def lifespan(app: FastAPI):
     # The start's database work runs one process at a time across the deployment, and a process that waited while
     # another did it for this version skips it (app/core/one_at_a_time.py); one that could not read the mark before
     # it waited does it. The checks every process makes for itself run either way.
-    from app.core import one_at_a_time
     from app.core.data_requirements import running_version
     _version = running_version()
     _mark_before = one_at_a_time.read_mark()

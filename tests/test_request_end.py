@@ -1,11 +1,13 @@
 """A route that ends has let its locks go before the event loop goes on to another request (app/core/request_end.py),
 however it ended, and every route of the app is of the class that sees to it (app/api/route.py)."""
 import asyncio
+import functools
 import gc
 import inspect
 import json
 from types import SimpleNamespace
 
+import greenlet
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
@@ -15,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from _async_run import run_coroutine
 from app.api.route import Route, _in_pieces, api_router
-from app.core import database, request_end
+from app.core import database, lock_wait, request_end
 
 pytestmark = pytest.mark.unit
 
@@ -125,6 +127,34 @@ async def _get(app, path):
 
 def _ask(app, path):
     return run_coroutine(_get(app, path))
+
+
+@pytest.mark.parametrize("left_out", [True, False])
+def test_one_route_can_be_left_out_of_the_pause(left_out):
+    """The mark holds under what stands around the route. Mutations: the mark not asked; every route left out."""
+    kinds = []
+
+    async def plain():
+        kinds.append(type(greenlet.getcurrent()) is greenlet.greenlet)
+        return "done"
+
+    if left_out:
+        plain = lock_wait.holds_the_loop(plain)
+
+    @functools.wraps(plain)
+    async def route():
+        return await plain()
+    app = FastAPI()
+    app.router.route_class = Route
+    app.get("/")(route)
+    assert _ask(app, "/") == (200, b'"done"')
+    assert kinds == [left_out]
+
+
+def test_no_route_is_left_out_of_the_pause():
+    """Each would be a route that holds everybody up while it waits: it is named here, with the reason."""
+    from app.api import api_server
+    assert [r.path for r in api_server.app.routes if getattr(getattr(r, "endpoint", None), "holds_the_loop", 0)] == []
 
 
 @pytest.mark.parametrize("path, status", [("/refuses", 409), ("/breaks", 500), ("/forgets", 200)])

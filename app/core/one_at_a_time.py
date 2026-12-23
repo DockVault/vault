@@ -43,12 +43,14 @@ from sqlalchemy import text
 #   0x6762  app/core/rollback_markers.py      a row that stops an earlier release (one key per row)
 #   0x6976  app/core/host_accounts.py         the deployment's places (PLAN_MAX_USERS): accounts and invitations
 #   0x6978  app/core/background_maintenance.py  the database maintenance
+#   0x6b64  app/core/account_limits.py        a person's turn at the devices they registered
 #   0x6b63  app/core/kept_chats.py            who is in which conversation, and what a case covers of them
 #   0x6c68  app/core/legal_holds.py           a hold or a case, and the deletions they hold back
 #   0x6d76  app/core/upload_link_move.py      an upload link's turn at moving its files into the main vault
 #   0x6f62  app/core/owner_notices.py         the notice sender's pass
 #   0x6f73  app/core/account_limits.py        a person's turn at what the vaults they own store
 #   0x6f75  app/core/account_limits.py        a person's, or an upload link's, turn at the uploads open for them
+#   0x706c  app/core/account_limits.py        a person's turn at their public links (note and file links)
 #   0x7265  app/core/retention.py             the pruner's pass
 #   0x726d  app/core/rooms.py                 the rooms and their guests (PLAN_MAX_ROOMS, the guest maximums), and a room
 #   0x7362  app/services/vault_service.py     the deployment's stored total of storage
@@ -61,8 +63,22 @@ BOOT = (LOCK_CLASS, 1)               # the start's database work
 SESSION_CLEANUP = (LOCK_CLASS, 2)    # the session cleanup loop (app/api/api_server.py)
 FILE_EXPIRY = (LOCK_CLASS, 3)        # app/core/file_expiry.py
 EXPIRY_REMINDERS = (LOCK_CLASS, 4)   # app/core/expiry_reminders.py
+DEPARTMENTS = (LOCK_CLASS, 5)        # what lies under what among the departments (app/api/api_server.py)
+ADMIN_ADDRESSES = (LOCK_CLASS, 6)    # the administrators' addresses, one taken away (app/api/api_server.py)
 
 MARK_KEY = "schema_ready"            # the row of system_settings that holds the mark
+
+
+def take_until_the_end(db, lock) -> None:
+    """The turn at ``lock`` in ``db``'s transaction, held until that ends. For a request that looks before it writes:
+    whoever does the same meanwhile waits here, and then looks at what this one wrote. PostgreSQL only; elsewhere one
+    writer works at a time already."""
+    get_bind = getattr(db, "get_bind", None)
+    if get_bind is not None and get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), {"c": lock[0], "k": lock[1]})
+        from app.core import settings_store
+        settings_store.forget(db)
+
 
 _local_locks: dict = {}
 _local_guard = threading.Lock()

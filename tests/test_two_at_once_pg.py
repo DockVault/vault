@@ -1,0 +1,273 @@
+"""Requests of one kind at the same moment that each look before they write, on a real PostgreSQL in a throwaway
+container (docker). Another transaction holds the rows they write until every one of them waits for a lock, so each
+would write after it looked and before it could see what the others wrote. Each looks in a turn, so one of them sees
+the other. With each turn taken out its test fails: two folders lie inside each other and nothing in the vault leads
+to them, two departments likewise, an account that must hold a second factor has none, and more links and devices are
+made than one person may have."""
+import asyncio
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import time
+import uuid
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import sessionmaker
+
+from _bare_api_env import set_bare_api_env
+
+set_bare_api_env()
+
+from _async_run import run_coroutine  # noqa: E402
+from _throwaway_pg import reclaim_stale  # noqa: E402
+from app.api import api_server as api  # noqa: E402
+from app.core import lock_wait, models as m, otp_service, webauthn_settings  # noqa: E402
+from app.core.authorization import PermissionService  # noqa: E402
+from app.services.vault_service import FileServiceError, VaultService  # noqa: E402
+
+pytestmark = [pytest.mark.unit, pytest.mark.docker]
+
+_PG_NAME = "dvhx-pg-twoatonce-" + secrets.token_hex(4)
+_PG_PW = secrets.token_hex(16)
+
+
+@pytest.fixture(scope="module")
+def engine():
+    if shutil.which("docker") is None:
+        pytest.skip("docker not available")
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    reclaim_stale(_PG_NAME)
+    up = subprocess.run(["docker", "run", "-d", "--name", _PG_NAME, "-e", "POSTGRES_PASSWORD=" + _PG_PW,
+                         "-e", "POSTGRES_DB=twoatonce", "-p", f"{port}:5432", "postgres:15-alpine"],
+                        capture_output=True, text=True)
+    if up.returncode != 0:
+        pytest.skip("could not start throwaway postgres: %s" % up.stderr[:200])
+    made = create_engine(f"postgresql+psycopg2://postgres:{_PG_PW}@127.0.0.1:{port}/twoatonce", pool_size=12,
+                         connect_args={"options": "-c lock_timeout=8000"})
+    try:
+        for _ in range(60):
+            try:
+                m.Base.metadata.create_all(made)
+                break
+            except OperationalError:
+                time.sleep(1)
+        else:
+            pytest.fail("postgres never came up")
+        yield made
+    finally:
+        made.dispose()
+        subprocess.run(["docker", "rm", "-f", "-v", _PG_NAME], capture_output=True)
+
+
+@pytest.fixture
+def sessions(engine, monkeypatch):
+    monkeypatch.setattr(api, "_global_settings_blob", lambda db: {
+        "public_file_links_enabled": True, "public_note_link_user_cap": 2})
+    monkeypatch.setattr(api, "_login_identifier", lambda db: "email")
+    monkeypatch.setattr(api, "_audit_change", lambda *a, **k: None)
+    return sessionmaker(engine, autoflush=False)
+
+
+@pytest.fixture
+def person(sessions):
+    return _person(sessions)
+
+
+def _person(sessions, role=m.RoleEnum.USER, **more):
+    with sessions() as db:
+        name = "p" + secrets.token_hex(6)
+        db.add(m.User(id=(who := uuid.uuid4()), username=name, password_hash="x", role=role, is_active=True, **more))
+        db.commit()
+    return who
+
+
+def _bare(route):
+    """The route without what stands in front of it (the password asked for again)."""
+    while hasattr(route, "__wrapped__"):
+        route = route.__wrapped__
+    return route
+
+
+def _request():
+    return SimpleNamespace(headers={}, client=None, state=SimpleNamespace(), scope={}, cookies={})
+
+
+def _at_once(sessions, engine, held, *asked):
+    """What came of each of ``asked`` (a function of a session and nothing else), all sent while another transaction
+    holds the rows ``held`` selects, and let go once every one of them waits for a lock."""
+    def waiting():
+        with engine.connect() as on:
+            return on.execute(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")).scalar()
+
+    async def one(ask):
+        with sessions() as db:
+            try:
+                return await lock_wait.alone(ask(db))
+            except (HTTPException, FileServiceError) as refused:
+                return getattr(refused, "status_code", "refused")
+
+    async def all_of_them():
+        with engine.connect() as holder:
+            assert holder.execute(text(held + " FOR UPDATE")).all()
+            tasks = [asyncio.create_task(one(ask)) for ask in asked]
+            for _ in range(500):
+                if await asyncio.to_thread(waiting) == len(tasks):
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                raise AssertionError(f"not all wait: {[t for t in tasks if t.done()]}")
+            holder.rollback()
+        return await asyncio.gather(*tasks)
+    return run_coroutine(all_of_them())
+
+
+def test_two_folders_moved_into_each_other(sessions, engine, person):
+    vault, a, b = (uuid.uuid4() for _ in range(3))
+    with sessions() as db:
+        db.add(m.Vault(id=vault, name="v", owner_id=person))
+        db.flush()
+        db.add_all(m.Folder(id=i, vault_id=vault, name=str(i)) for i in (a, b))
+        db.commit()
+
+    def move(one, into):
+        async def ask(db):
+            read_before = db.query(m.Folder).filter_by(vault_id=vault).all()       # as a route may have
+            assert len(read_before) == 2
+            VaultService(db, PermissionService(db)).move_folder(one, db.get(m.User, person), vault, into)
+            return "moved"
+        return ask
+    said = _at_once(sessions, engine, f"SELECT 1 FROM folders WHERE vault_id = '{vault}'", move(a, b), move(b, a))
+    assert sorted(said) == ["moved", "refused"]
+    with sessions() as db:
+        assert db.query(m.Folder).filter_by(vault_id=vault, parent_folder_id=None).count() == 1
+
+
+def test_two_departments_put_under_each_other(sessions, engine, person):
+    a, b = uuid.uuid4(), uuid.uuid4()
+    with sessions() as db:
+        db.add_all(m.Group(id=i, name=str(i)) for i in (a, b))
+        db.commit()
+
+    def under(one, parent):
+        async def ask(db):
+            await _bare(api.update_group)(one, api.GroupUpdate(parent_id=parent), db.get(m.User, person), db,
+                                          _request())
+            return "moved"
+        return ask
+    said = _at_once(sessions, engine, f"SELECT 1 FROM groups WHERE id IN ('{a}', '{b}')", under(a, b), under(b, a))
+    assert sorted(map(str, said)) == ["400", "moved"]
+
+
+@pytest.mark.parametrize("other", ["a passkey", "the authenticator app"])
+def test_the_two_last_second_factors_removed(sessions, engine, person, monkeypatch, other):
+    monkeypatch.setattr(api, "_second_factor_effective", lambda db, user: {"required": True, "allowed": True})
+    monkeypatch.setattr(api, "_why_the_second_factor_stays", lambda db, user: None if webauthn_settings.
+                        usable_passkeys(db, user.id) else "It is the last one.")
+    monkeypatch.setattr(webauthn_settings, "why_a_key_is_no_factor", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_passkey_notice", lambda *a, **k: None)
+    keys = [uuid.uuid4() for _ in range(2 if other == "a passkey" else 1)]
+    with sessions() as db:
+        db.add_all(m.WebAuthnCredential(id=k, user_id=person, credential_id=os.urandom(16), public_key_cose=b"x",
+                                        cose_alg=-7, uv_initialized=True, label="k") for k in keys)
+        if other != "a passkey":
+            db.add(m.SecondFactorEnrollment(id=uuid.uuid4(), user_id=person, method="totp", status="active",
+                                            confirmed_at=datetime.utcnow()))
+        db.commit()
+
+    def passkey(which):
+        async def ask(db):
+            return await _bare(api.remove_my_passkey)(which, _request(), db.get(m.User, person), db) and "removed"
+        return ask
+
+    async def app(db):
+        return await _bare(api.disable_second_factor)(_request(), db.get(m.User, person), db) and "removed"
+    asked = [passkey(k) for k in keys] + ([] if other == "a passkey" else [app])
+    held = f"SELECT 1 FROM webauthn_credentials c WHERE c.user_id = '{person}'"
+    if other != "a passkey":
+        held = held.replace(" c WHERE", " c JOIN second_factor_enrollments e USING (user_id) WHERE")
+    said = _at_once(sessions, engine, held, *asked)
+    with sessions() as db:
+        left = (db.query(m.WebAuthnCredential).filter_by(user_id=person).count()
+                + db.query(m.SecondFactorEnrollment).filter_by(user_id=person).count())
+    assert left == 1 and sorted(map(str, said)) == ["409", "removed"], said
+
+
+def test_public_links_of_both_kinds_share_the_most_one_may_have(sessions, engine, person):
+    vault, note, file, tag = (uuid.uuid4() for _ in range(4))
+    with sessions() as db:
+        db.add_all([m.Vault(id=vault, name="v", owner_id=person), m.Note(id=note, owner_id=person, title="t"),
+                    m.NoteLinkTag(id=tag, name=str(tag), is_active=True, auto_enroll_new_users=True,
+                                  allowed_targets=["note", "file"], require_secret="none", min_token_len=6)])
+        db.flush()
+        db.add(m.File(id=file, vault_id=vault, name="f", size_bytes=1, storage_path="x"))
+        db.commit()
+
+    async def note_link(db):
+        await _bare(api.create_note_link)(api.NoteLinkCreate(note_id=note, tag_id=tag, ttl_hours=24), _request(),
+                                          db.get(m.User, person), db)
+        return "made"
+
+    async def file_link(db):
+        await _bare(api.create_public_link)(api.PublicLinkCreate(
+            vault_id=vault, target_type="file", target_file_id=file, tag_id=tag, ttl_hours=24), _request(),
+            db.get(m.User, person), db)
+        return "made"
+    said = _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'",
+                    note_link, file_link, note_link, file_link)
+    assert sorted(map(str, said)) == ["409", "409", "made", "made"]
+
+
+def test_devices(sessions, engine, person, monkeypatch):
+    monkeypatch.setattr(api.settings, "max_devices_per_user", 2)
+    monkeypatch.setattr(api, "_page_step_up", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_audit_device", lambda *a, **k: None)
+
+    async def register(db):
+        await _bare(api.register_device_endpoint)(api.DeviceRegisterRequest(label="Laptop"), db.get(m.User, person),
+                                                  db, _request())
+        return "made"
+    said = _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", *[register] * 4)
+    assert sorted(map(str, said)) == ["409", "409", "made", "made"]
+
+
+def test_wrong_guesses_at_an_emailed_code_each_count(sessions, engine, person):
+    """Kept in the database, while the cache is away. Five at once: three may be made, and they end the code."""
+    with sessions() as db:
+        db.add(m.OtpCode(id=uuid.uuid4(), purpose="p", user_id=person, code_hash=otp_service.hash_code("123456", "x"),
+                         attempts=0, max_attempts=3, expires_at=datetime.utcnow() + timedelta(minutes=5)))
+        db.commit()
+
+    async def guess(db):
+        return otp_service._db_consume_verify(db, otp_service._db_load(db, "p", person), "wrong").reason
+    said = _at_once(sessions, engine, f"SELECT 1 FROM otp_codes WHERE user_id = '{person}'", *[guess] * 5)
+    assert sorted(said) == ["invalid"] * 3 + ["not_found"] * 2
+
+
+def test_the_addresses_of_the_last_two_administrators_who_sign_in_by_address(sessions, engine):
+    both = [_person(sessions, m.RoleEnum.ADMIN, email=f"{secrets.token_hex(4)}@example.com") for _ in range(2)]
+    ids = ", ".join(f"'{i}'" for i in both)
+    with sessions() as db:
+        db.query(m.User).filter(m.User.id.not_in(both)).update({"email": None})
+        db.commit()
+
+    def clear(who):
+        async def ask(db):
+            user = db.get(m.User, who)
+            if api._clearing_email_locks_out_all_admins(db, user):
+                return "refused"
+            user.email = None
+            db.commit()
+            return "cleared"
+        return ask
+    said = _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id IN ({ids})", clear(both[0]), clear(both[1]))
+    assert sorted(said) == ["cleared", "refused"]

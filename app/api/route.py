@@ -54,11 +54,12 @@ class Route(APIRoute):
 
     def get_route_handler(self):
         answer = super().get_route_handler()
+        left_out = getattr(self.endpoint, "holds_the_loop", False)
 
         async def run(request):
             request_end.begin()
             try:
-                response = await lock_wait.alone(answer(request))
+                response = await (answer(request) if left_out else lock_wait.alone(answer(request)))
             finally:
                 request_end.let_go()        # nothing is awaited between the route's end and this
             if inspect.isasyncgen(getattr(response, "body_iterator", None)):

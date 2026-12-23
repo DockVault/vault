@@ -80,6 +80,11 @@ class _FakeQ:
         self.preds += [_pred(e) for e in exprs]
         return self
 
+    def populate_existing(self):
+        return self
+
+    with_for_update = populate_existing
+
     def order_by(self, *a):
         self._desc = True
         return self

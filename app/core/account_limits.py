@@ -136,6 +136,9 @@ VAULTS_LOCK = 0x7663
 STORED_LOCK = 0x6f73
 # The turn at the uploads open for one person, or through one upload link; keyed by the person's or the link's id.
 OPEN_UPLOADS_LOCK = 0x6f75
+# The same for the public links a person has, and the devices they registered: each is counted, then one more written.
+PUBLIC_LINKS_LOCK = 0x706c
+DEVICES_LOCK = 0x6b64
 # And the deployment's turn at its zero-knowledge vaults (PLAN_MAX_ZK_VAULTS), one for the whole deployment.
 ZERO_KNOWLEDGE_LOCK = (0x7a6b, 1)
 
@@ -886,13 +889,27 @@ def take_stored_turn(db, owner_id) -> None:
 
 
 def take_open_uploads_turn(db, whose_id) -> None:
-    """The turn at the uploads that are open for ``whose_id`` (a person, or an upload link), held until ``db``'s
-    transaction ends: they are counted under it before one more is written, so a second one meanwhile counts the
-    first. Taken before any row is locked. PostgreSQL only; elsewhere nothing."""
+    """The turn at the uploads that are open for ``whose_id`` (a person, or an upload link): see _take_count_turn."""
+    _take_count_turn(db, OPEN_UPLOADS_LOCK, whose_id)
+
+
+def take_public_links_turn(db, owner_id) -> None:
+    """The turn at the public links of ``owner_id``, note and file links together: see _take_count_turn."""
+    _take_count_turn(db, PUBLIC_LINKS_LOCK, owner_id)
+
+
+def take_devices_turn(db, owner_id) -> None:
+    """The turn at the devices ``owner_id`` registered: see _take_count_turn."""
+    _take_count_turn(db, DEVICES_LOCK, owner_id)
+
+
+def _take_count_turn(db, lock, whose_id) -> None:
+    """A turn held until ``db``'s transaction ends: what ``whose_id`` has is counted under it before one more is
+    written, so a second one meanwhile counts the first. Taken before any row is locked. PostgreSQL only; elsewhere
+    nothing."""
     if _on_postgres(db):
         from sqlalchemy import text
-        db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"),
-                   {"c": OPEN_UPLOADS_LOCK, "k": str(whose_id)})
+        db.execute(text("SELECT pg_advisory_xact_lock(:c, hashtext(:k))"), {"c": lock, "k": str(whose_id)})
         from app.core import settings_store
         settings_store.forget(db)
 
