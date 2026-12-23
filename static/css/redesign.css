@@ -322,9 +322,9 @@ code { background: color-mix(in srgb, var(--brand-secondary) 12%, var(--surface-
    10. Forms
    ---------------------------------------------------------------------------- */
 .form-group { margin-bottom: var(--space-md); }
-/* Header labels only — exempt checkbox/radio OPTION labels (`.flex`/`.checkbox-label`), whose
+/* Header labels only — exempt checkbox/radio OPTION labels (`.flex`/`.checkbox-label`/`.radio-row`), whose
    flex gap the block override otherwise made inert (Classic skin: cramped, but not uppercase). */
-.form-group label:not(.flex):not(.checkbox-label) { display: block; margin-bottom: .4rem; font-size: var(--text-sm); font-weight: 500; color: var(--text-secondary); }
+.form-group label:not(.flex):not(.checkbox-label, .radio-row) { display: block; margin-bottom: .4rem; font-size: var(--text-sm); font-weight: 500; color: var(--text-secondary); }
 label.checkbox-label,
 .form-group label.checkbox-label {
     display: flex; align-items: center; gap: var(--space-sm);
@@ -833,6 +833,7 @@ button.chip:hover { filter: brightness(1.05); }
 .seg-btn + .seg-btn { border-left: 1px solid var(--surface-3); }
 .seg-btn:hover { background: var(--surface-2); color: var(--text-primary); }
 .seg-btn.active { background: var(--brand-secondary); color: #fff; }
+[data-theme="dark"] .seg-btn.active { color: #0b1220; }      /* the accents are bright there, as on .btn-primary */
 .seg-btn.active svg { fill: currentColor; }
 
 /* Compact select used inline in the permissions table */

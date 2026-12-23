@@ -56,10 +56,10 @@ def test_index_has_no_meta_csp_header_is_authoritative():
 
 
 def test_form_group_option_labels_exempt_from_block_uppercase():
-    """Checkbox/radio OPTION labels (`.flex` / `.checkbox-label`) must be exempt from every
+    """Checkbox/radio OPTION labels (`.flex` / `.checkbox-label` / `.radio-row`) must be exempt from every
     `.form-group label { display:block; ...uppercase }` base rule, or their flex `gap` goes inert
     and the option text is forced uppercase (the earlier cramp/uppercase bug). Any `.form-group label` rule
-    that sets display:block or text-transform:uppercase must carry :not(.flex):not(.checkbox-label);
+    that sets display:block or text-transform:uppercase must carry :not(.flex):not(.checkbox-label, .radio-row);
     `.checkbox-label` must be defined as a flex row in each skin."""
     css_dir = ROOT / "static" / "css"
     for name in ("components.css", "ui-v2.css", "redesign.css"):
@@ -68,7 +68,7 @@ def test_form_group_option_labels_exempt_from_block_uppercase():
             sel, body = m.group(1), m.group(2)
             forces = re.search(r'display\s*:\s*block', body) or re.search(r'text-transform\s*:\s*uppercase', body)
             if forces:
-                assert ":not(.flex)" in sel and ":not(.checkbox-label)" in sel, \
+                assert ":not(.flex)" in sel and ":not(.checkbox-label, .radio-row)" in sel, \
                     f"{name}: a `.form-group label` block/uppercase rule doesn't exempt option labels: {sel.strip()[:90]!r}"
     for skin in ("ui-v2.css", "redesign.css"):
         s = _read(css_dir / skin)

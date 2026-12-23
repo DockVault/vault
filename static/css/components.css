@@ -231,10 +231,10 @@
     margin-bottom: var(--space-lg);
 }
 
-/* Header labels only — exempt checkbox/radio OPTION labels (`.flex` / `.checkbox-label`), whose
+/* Header labels only — exempt checkbox/radio OPTION labels (`.flex` / `.checkbox-label` / `.radio-row`), whose
    flex `gap` this shared display:block base otherwise makes inert (cramped). This is the base
    rule both skins load; the skin CSS carries the matching exemption + the .checkbox-label rule. */
-.form-group label:not(.flex):not(.checkbox-label) {
+.form-group label:not(.flex):not(.checkbox-label, .radio-row) {
     display: block;
     margin-bottom: var(--space-sm);
     font-weight: 500;
@@ -879,6 +879,7 @@ button.vault-sort-dir {
     border-radius: var(--radius-full); background: var(--error); color: #fff; font-size: 11px;
     font-weight: 700; line-height: 18px; text-align: center;
 }
+[data-theme="dark"] .notif-badge { color: #0b1220; }        /* the red is bright there */
 .notif-dropdown {
     position: absolute; top: calc(100% + var(--space-xs)); right: 0; width: 340px; max-width: 90vw;
     background: var(--surface-1); border: 1px solid var(--border-color); border-radius: var(--radius-lg);

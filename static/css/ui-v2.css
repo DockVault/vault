@@ -551,9 +551,10 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
    ---------------------------------------------------------------------------- */
 .form-group { margin-bottom: var(--space-md); }
 /* Field-group HEADER labels: the uppercase/tertiary caption above an input. Exempt checkbox/
-   radio OPTION labels (they carry `.flex` or `.checkbox-label`): the block override made their
-   flex `gap` inert and forced the option TEXT uppercase/tertiary (cramped, hard to read). */
-.form-group label:not(.flex):not(.checkbox-label) {
+   radio OPTION labels (they carry `.flex`, `.checkbox-label` or `.radio-row`): the block override made
+   their flex `gap` inert and forced the option TEXT uppercase/tertiary (cramped, hard to read, and a file
+   name in one was not the name the file gets). */
+.form-group label:not(.flex):not(.checkbox-label, .radio-row) {
     display: block; margin-bottom: .35rem;
     font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em;
     color: var(--text-tertiary);
@@ -1550,7 +1551,7 @@ button.chip:hover { filter: brightness(1.06); }
     min-height: 32px; padding: .4rem .55rem; font-size: var(--text-sm); border-width: 1px;
 }
 #settings-section .form-textarea { min-height: 72px; }
-#settings-section .form-group label:not(.flex):not(.checkbox-label) { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--text-tertiary); font-weight: 600; margin-bottom: .35rem; }
+#settings-section .form-group label:not(.flex):not(.checkbox-label, .radio-row) { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--text-tertiary); font-weight: 600; margin-bottom: .35rem; }
 
 /* Audit tab: filter grid + action button row + results table + count badge. */
 #settings-tab-audit .grid.grid-cols-4 { gap: var(--space-md); }

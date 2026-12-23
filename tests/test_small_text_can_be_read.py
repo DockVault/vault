@@ -63,6 +63,36 @@ def test_a_caption_still_looks_quieter_than_the_text_beside_it(sheet, theme):
         assert by[0] > by[1] + 1 > by[2] + 2, by
 
 
+def _ink(css, selector, theme):
+    """The text colour ``selector`` has in one theme: the dark theme's own rule, or the one for both."""
+    for asked in ([r'\[data-theme="dark"\] '] if theme == "dark" else []) + [""]:
+        found = re.search(r"^" + asked + re.escape(selector) + r"\s*\{([^}]*)\}", css, re.M)
+        colour = found and re.search(r"(?:^|[;\s])color:\s*(#[0-9a-fA-F]{3,6})\b", found.group(1))
+        if colour:
+            return "#" + "".join(c * 2 for c in colour.group(1)[1:]) if len(colour.group(1)) == 4 else colour.group(1)
+    raise AssertionError(selector)
+
+
+def test_the_chosen_part_of_a_switch_reads_on_every_accent_of_the_dark_look():
+    """"All" or "Table", filled with the accent: white on the dark theme's bright teal was 1.86:1."""
+    css = CSS["redesign.css"]
+    accents = {name: _colours(body)["brand-secondary"] for name, body in
+               re.findall(r'^\[data-theme="dark"\]\[data-accent="(\w+)"\]\s*\{([^}]*)\}', css, re.M)}
+    assert len(accents) == 6
+    ink = _ink(css, ".seg-btn.active", "dark")
+    assert {name: round(_contrast(ink, colour), 2) for name, colour in accents.items()
+            if _contrast(ink, colour) < 4.5} == {}
+    light = _backgrounds(css, "light")["slate"]["brand-secondary"]
+    assert _contrast(_ink(css, ".seg-btn.active", "light"), light) >= 4.5
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("sheet", ["redesign.css", "ui-v2.css"])
+def test_the_count_on_the_bell_reads(sheet, theme):
+    red = _backgrounds(CSS[sheet], theme)["slate"]["error"]
+    assert _contrast(_ink(CSS["components.css"], ".notif-badge", theme), red) >= 4.5
+
+
 def test_the_public_pages_wear_the_same_greys_as_the_app():
     for theme in ("light", "dark"):
         ours, theirs = _backgrounds(CSS["ui-v2.css"], theme)["slate"], _backgrounds(CSS["tokens.css"], theme)["slate"]
