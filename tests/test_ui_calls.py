@@ -137,9 +137,12 @@ def _page(browser, user, errors, init=()):
 def _of_the_page(errors: list) -> list:
     """The errors that are the page's own. A setup message still on its way as a call ended (a late network address) is
     refused (409: the call is over), and the browser notes every refused request on the console: the vault doing its
-    job. The page takes that answer as the call's end, and says and sends nothing more."""
+    job. The page takes that answer as the call's end, and says and sends nothing more. On another network the page
+    opens the app's socket anew, and Firefox notes each one that was closed before it was open."""
     refused = "Failed to load resource: the server responded with a status of 409"
-    return [e for e in errors if refused not in e]
+    socket = re.compile(r"Firefox can.t establish a connection to the server at \S+/ws/monitor|"
+                        r"The connection to \S+/ws/monitor was interrupted while the page was loading")
+    return [e for e in errors if refused not in e and not socket.search(e)]
 
 
 def _open_conversation(page: Page, title: str):

@@ -27,6 +27,7 @@ from playwright.sync_api import expect
 
 import _call_page as cp
 from _call_page import browser_of, call as _call, engine, every_pair, two  # noqa: F401
+from _page_wait import wait_until_true
 from conftest import BASE_URL
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_ui_calls import _of_the_page, pair  # noqa: F401
@@ -533,9 +534,23 @@ def test_a_connection_that_ends_while_it_is_read_is_replaced(two, who):  # noqa:
         expect(one.locator("#call-problem")).to_have_count(0)
 
 
-# The same end, but the browser had said "failed" before it and says nothing more; and nothing arrives.
+# What the other side's microphone and camera gave on the connection there is now.
+CAME = """async () => {
+    const out = { packets: 0, energy: 0, picture: 0 };
+    (await window.Calls._state.call.pc.getStats()).forEach((s) => {
+        if (s.type !== 'inbound-rtp') return;
+        if (s.kind === 'audio') { out.packets += s.packetsReceived || 0; out.energy += s.totalAudioEnergy || 0; }
+        else out.picture += (s.framesReceived || 0) + (s.framesDecoded || 0);
+    });
+    return out;
+}"""
+
+
+# The same end, but the browser had said "failed" before it and says nothing more; and nothing arrives, on its data
+# channel either.
 CONNECTION_HAS_ENDED = """() => {
-    const { pc } = window.Calls._state.call;
+    const { pc, dc } = window.Calls._state.call;
+    dc.onmessage = null;
     pc.onconnectionstatechange = null;
     pc.getStats = async () => new Map([['T', { id: 'T', type: 'transport', bytesReceived: 1 }]]);
     Object.defineProperty(pc, 'connectionState', { configurable: true, get: () => 'failed' });
@@ -556,14 +571,90 @@ def test_a_connection_that_ended_without_another_word_is_replaced(two, who):  # 
     _sound_is_back(a, b)
     now = page.evaluate(WIRE)
     assert all(now[k] != before[k] for k in ("line", "mine", "theirs", "fingerprint")), (before, now)
-    # No more are made than are needed, however often it is looked at meanwhile: one by the caller; the person called
-    # asks with one, and the caller's answer to that is another connection, which takes a second.
+    # One is enough, however often it is looked at meanwhile: the person called says which one ended, so what the
+    # caller offers next is a new one.
     page.wait_for_timeout(5000)
-    assert page.evaluate("() => window.__pcs.length") == made + (1 if who == "caller" else 2)
+    assert page.evaluate("() => window.__pcs.length") == made + 1
     for one in (a, b):
         cp.encrypted(one)
         expect(one.locator("#call-problem")).to_have_count(0)
     assert _of_the_page(two.errors) == [], two.errors
+
+
+# The vault loses the first of these on its way to the page.
+FIRST_LOST = """(e) => {
+    if (!e.signal || e.signal.type !== arg || window.__lost) return true;
+    window.__lost = true;
+    return false;
+}"""
+
+
+@pytest.mark.parametrize("lost", ["offer", "answer"])
+def test_a_first_offer_or_answer_that_is_lost_is_said_again(two, lost):  # noqa: F811
+    """The same offer again, with the same half of the secret and the same number, and the same answer to it."""
+    a, b, cid = two()
+    cp.meddle(b if lost == "offer" else a, FIRST_LOST, lost)
+    began = time.monotonic()
+    _call(a, b, cid)
+    assert time.monotonic() - began < 15
+    assert (b if lost == "offer" else a).evaluate("() => window.__lost")
+    for page, kind, least in ((a, "offer", 2), (b, "answer", 1 if lost == "offer" else 2)):
+        same = {(s["data"]["gen"], s["data"]["half"]) for s in cp.posts(page, "signal") if s["data"]["type"] == kind}
+        times = len([s for s in cp.posts(page, "signal") if s["data"]["type"] == kind])
+        assert len(same) == 1 and times >= least, (kind, times, len(same))
+    _sound_is_back(a, b)
+
+
+# The relay's credential has run out, and the vault gives another one.
+CREDENTIAL_ENDED = """() => {
+    const { call } = window.Calls._state;
+    call.relay = { half: Infinity, ends: 0 };
+    window.__asked = 0;
+    const real = window.fetch;
+    window.fetch = (url, options) => {
+        if (!/\\/calls\\/[^/]+\\/ice$/.test(String(url))) return real(url, options);
+        window.__asked += 1;
+        return Promise.resolve(new Response(JSON.stringify({
+            ice_servers: [{ urls: 'turn:127.0.0.1:3478', username: 'given-anew', credential: 'x' }], ice_seconds: 600,
+        }), { headers: { 'Content-Type': 'application/json' } }));
+    };
+}"""
+SERVERS = "() => window.Calls._state.call.pc.getConfiguration().iceServers.map((one) => one.username)"
+
+
+@pytest.mark.parametrize("how", ["another network", "ended"])
+def test_a_connection_late_in_a_long_call_has_a_credential_of_the_relay_that_holds(two, how):  # noqa: F811
+    """New addresses for the connection there is, and a new connection. The browsers take the new servers on a
+    connection whose frames go through the worker as well."""
+    a, b, cid = two()
+    _call(a, b, cid)
+    line = a.evaluate(WIRE)["line"]
+    a.evaluate(CREDENTIAL_ENDED)
+    a.evaluate(CONNECTION_ENDS if how == "ended" else "() => window.dispatchEvent(new Event('online'))")
+    wait_until_true(a, f"() => ({SERVERS})().includes('given-anew')", timeout=15000)
+    _sound_is_back(a, b)
+    assert a.evaluate(SERVERS) == ["given-anew"] and a.evaluate("() => window.__asked") == 1
+    assert (a.evaluate(WIRE)["line"] != line) == (how == "ended")
+
+
+@every_pair
+@pytest.mark.parametrize("who", ["caller", "callee"])
+def test_who_is_muted_with_the_camera_off_sends_nothing_on_a_new_connection(two, who):  # noqa: F811
+    """No frame of a picture and no sound but silence, from the first one on; and nothing is switched on again."""
+    a, b, cid = two()
+    cp.call(a, b, cid, kind="video", key="accept-video")
+    silent, other = (a, b) if who == "caller" else (b, a)
+    silent.get_by_role("button", name="Mute", exact=True).click()
+    silent.get_by_role("button", name="Turn camera off", exact=True).click()
+    silent.wait_for_timeout(500)
+    line = other.evaluate("() => window.Calls._state.call.wire.line")
+    other.evaluate(CONNECTION_ENDS)
+    other.wait_for_function("(was) => window.Calls._state.call.wire.line !== was", arg=line, timeout=15000)
+    _sound_is_back(a, b)
+    got = other.evaluate(CAME)
+    assert got["packets"] > 25 and got["energy"] < 1e-6 and got["picture"] == 0, got
+    call = silent.evaluate("() => { const c = window.Calls._state.call; return [c.muted, c.camOn, c.cam]; }")
+    assert call == [True, False, None]
 
 
 @pytest.mark.parametrize("engine", [one for one in cp.PAIRS if one != "chromium-calls-firefox"], indirect=True)

@@ -487,10 +487,6 @@
         if (call.speech) { call.speech.stop(); call.speech = null; }
     }
 
-    function pcEnded(pc) {
-        return pc.getSenders().some((sender) => !!sender.transport && sender.transport.state === 'failed');
-    }
-
     function onConnection(call) {
         if (C.call !== call) return;
         const s = call.pc.connectionState;
@@ -504,9 +500,8 @@
             adaptPicture(call);
         } else if (call.state === 'connected' && (s === 'disconnected' || s === 'failed')) {
             lose(call);
-            // The connection's own encryption has ended, not only the way to the other side: no new address brings that
-            // back (Firefox called by Chromium, after another network), so a new connection does.
-            if (call.seal && pcEnded(call.pc)) inTurn(call, () => beginAnew(call));
+            // Lost already, and ended only now: not left to the next look.
+            if (call.seal && pcEnded(call.pc)) tellEnded(call);
         } else if (s === 'failed') {
             // Never connected so far: once more with new addresses, then given up.
             if (call.role === 'caller' && !call.restarted) {
@@ -541,6 +536,7 @@
                 if (C.call !== call) return;
                 call.line.back(performance.now());
                 call.renewals.again();                // it is known why the last ones ended
+                Object.assign(call, { anew: 0, begunAt: 0 });
                 offerAnew(call);
                 sayHere(call);
             },
@@ -573,6 +569,7 @@
         const now = performance.now();
         if (report) link.flow.note(report, now);
         call.renewals.stands(now, !call.reconnecting);
+        if (call.seal) standsSealed(call, now);
         // A connection can be up and carry no sound: said, or two people sit before a call that looks whole.
         const unheard = link.flow.unheard(now, !call.reconnecting && call.peerState.mic) >= N.SOUND_MS;
         if (unheard !== call.unheard) { call.unheard = unheard; render(); }
@@ -592,15 +589,11 @@
             return;
         }
         if (!N.online()) return;
-        // At once, also when new addresses were offered just before: they do not help now.
-        if (call.toldEnded !== pc && pcEnded(pc)) {
+        // At once, also when new addresses were offered just before: they do not help now. An encrypted call looks for
+        // it each time (beginAnew has its own measure): when the way to the other side failed first, the connection had
+        // said "failed" already and says nothing more.
+        if (pcEnded(pc) && (call.seal || call.toldEnded !== pc)) {
             if (mayRenew(call, now)) tellEnded(call);            // else at a later look
-            return;
-        }
-        // Looked for each time: when the way to the other side failed before the connection's own encryption ended, the
-        // connection had said "failed" already, and says nothing more (onConnection).
-        if (call.seal && pcEnded(call.pc) && !(now - call.begunAt < STEP_MS)) {
-            inTurn(call, () => (pcEnded(call.pc) ? beginAnew(call) : null));
             return;
         }
         const since = now - call.offeredAt;
@@ -648,7 +641,8 @@
     function tellEnded(call) {
         call.toldEnded = call.pc;
         call.toldAt = performance.now();
-        offerAnew(call);
+        if (call.seal) inTurn(call, () => (pcEnded(call.pc) ? beginAnew(call) : null));
+        else offerAnew(call);
     }
 
     // New network addresses for the connection. Only the caller offers them, so two offers never cross; the person
@@ -665,7 +659,9 @@
         call.offeredAt = now;
         await freshRelay(call);
         if (C.call !== call) return;
-        const ended = !call.seal && pcEnded(call.pc);
+        if (call.seal && pcEnded(call.pc)) { tellEnded(call); return; }
+        // Of an encrypted call: that this side's new connection still waits for its first offer.
+        const ended = call.seal ? !call.wire.theirs && call.heard > 0 : pcEnded(call.pc);
         if (call.role !== 'caller') {
             call.asked = true;
             sendSignal(call, ended ? { type: 'restart', ended: call.heard } : { type: 'restart' });
@@ -853,9 +849,7 @@
         }
         // Said twice (the event, and the call as the server answers it): a call is taken up once, or one that is
         // already connected would wait for its connection again and be given up.
-        if (call.state !== 'ringing') return;
-        // Said twice (the event, and the word fetched with the call as it stands): a call is taken up once, or a second
-        // key half would be made for the same connection.
+        // A second key half would be made for the same connection too.
         if (call.state !== 'ringing') return;
         window.Sounds.quiet();
         call.state = 'connecting';
@@ -1340,7 +1334,7 @@
     function dropWire(wire) {
         wire.close();
         try { wire.dc.close(); } catch (_) { /* closed */ }
-        try { wire.pc.close(); } catch (_) { /* closed */ }
+        window.CallConnection.shut(wire.pc);
     }
 
     // Candidates carry the number of their connection, so one of a connection replaced since is not taken for another.
@@ -1414,15 +1408,33 @@
         if (!half || half.number !== wire.mine) return;
         call.offeredAt = performance.now();
         wire.asks += 1;
-        sendSignal(call, {
+        const say = () => sendSignal(call, {
             type: 'offer', sdp: ownText(wire), gen: half.number, key: call.seal.tab.publicKey, half: half.half, ...said,
         });
+        say();
         saidNumber(call, wire);
+        saySealedAgain(call, wire, say);
+    }
+
+    // As sayAgain: the offer of a call that never connected yet, with the same half, number and addresses, while no
+    // answer comes. Heard twice it is answered twice with the same half (call_keys.js).
+    function saySealedAgain(call, wire, say) {
+        if (call.state === 'connected') return;
+        const n = wire.tried;
+        later(call, () => inTurn(call, () => {
+            if (call.wire !== wire || wire.tried !== n || call.state === 'connected'
+                || wire.pc.signalingState !== 'have-local-offer') return;
+            call.sendChain = Promise.resolve();
+            say();
+            saySealedAgain(call, wire, say);
+        }), window.CallConnection.UNANSWERED_MS);
     }
 
     // A new connection with a new certificate, number and half. Only the caller makes one; the person called asks for
-    // it. No more often than once in STEP_MS and MOST_ANEW times in a row without one that worked: a vault that spoils
-    // every answer would else keep both browsers busy for nothing.
+    // it, and says which one of the caller's ended (``heard``: its number), so that the caller makes one at once and
+    // does not first offer new addresses for the old one. No more often than once in STEP_MS and MOST_ANEW times in a
+    // row without one that worked: a vault that spoils every answer would else keep both browsers busy for nothing.
+    // Another network is no such failure: the count begins again (watchLink).
     const STEP_MS = 4000;
     const MOST_ANEW = 5;
 
@@ -1430,9 +1442,11 @@
         const now = performance.now();
         if (call.begunAt && now - call.begunAt < STEP_MS) {
             if (!call.waitsAnew) {
+                const { wire } = call;
                 call.waitsAnew = later(call, () => {
                     call.waitsAnew = null;
-                    inTurn(call, () => beginAnew(call));
+                    // Replaced meanwhile, because the network came back or the other side began: that one stands.
+                    inTurn(call, () => (call.wire === wire ? beginAnew(call) : null));
                 }, STEP_MS - (now - call.begunAt));
             }
             return;
@@ -1440,13 +1454,18 @@
         call.begunAt = now;
         call.anew = (call.anew || 0) + 1;
         if (call.anew > MOST_ANEW) { stopFor(call, 'changed'); return; }
+        // What was sent before may hang on a network that went.
+        call.sendChain = Promise.resolve();
+        await freshRelay(call);
+        if (C.call !== call) return;
         const wire = await newWire(call);
         if (C.call !== call) return;
         if (call.role === 'callee') {
+            call.heard = call.wire.theirs || call.heard;
             await call.pair.close();
             useWire(call, wire);
             call.asked = true;
-            sendSignal(call, { type: 'restart' });
+            sendSignal(call, call.heard ? { type: 'restart', ended: call.heard } : { type: 'restart' });
             return;
         }
         useWire(call, wire);
@@ -1456,13 +1475,32 @@
         await offerSealed(call, false);
     }
 
+    // At each look: a connection that stood for a while was no failure, also when nobody has a microphone and so
+    // nothing comes that could open (playOpened). One of which nothing opens stays one.
+    function standsSealed(call, now) {
+        const { wire } = call;
+        if (call.reconnecting || !wire.flows || wire.opensNone) wire.since = 0;
+        else if (!wire.since) wire.since = now;
+        else if (now - wire.since >= STEP_MS) call.anew = 0;
+    }
+
+    // The person called asks: they did not get the last offer, or their connection ended, or opens nothing of what
+    // comes. One replaced since is not replaced again: the offer of the new one is said again.
+    async function askedAnew(call, ended) {
+        const { wire } = call;
+        if (call.role !== 'caller' || !call.offerSent) return;
+        if (ended && ended >= wire.mine) { await beginAnew(call); return; }
+        if (performance.now() - call.offeredAt >= 250) { offerAnew(call); return; }
+        // It may have gone just before their socket opened: said again if it is not answered at once.
+        const n = wire.tried;
+        later(call, () => {
+            if (C.call === call && call.wire === wire && wire.tried === n && waitsForAnswer(call)) offerAnew(call);
+        }, 500);
+    }
+
     // The other side's setup messages.
     async function hearSealed(call, data) {
-        if (data.type === 'restart') {
-            // Asked for by a side that did not get the last offer, or that opens nothing of what comes.
-            if (call.role === 'caller' && call.offerSent && performance.now() - call.offeredAt >= 250) offerAnew(call);
-            return;
-        }
+        if (data.type === 'restart') { await askedAnew(call, data.ended); return; }
         if (data.type === 'candidate' && data.candidate) {
             const { wire } = call;
             if (data.gen === wire.theirs && wire.pc.remoteDescription) {
@@ -1481,7 +1519,7 @@
     // they made up. But when nothing goes yet and nothing right comes either, the call does not wait in silence.
     const REFUSED_MS = 5000;
 
-    function refused(call, wire) {
+    function halfRefused(call, wire) {
         if (call.refusedTimer || wire.flows) return;
         call.refusedTimer = later(call, () => stopFor(call, 'changed'), REFUSED_MS);
     }
@@ -1496,12 +1534,15 @@
         call.offeredAt = performance.now();
         // A connection of another number is another connection, with a certificate of its own.
         const other = call.wire.theirs && data.gen !== call.wire.theirs;
+        // New addresses for a connection that has ended here: the caller does not know. They are told, not answered.
+        if (!other && pcEnded(call.pc)) { await beginAnew(call); return; }
+        if (other) await freshRelay(call);
         const wire = other ? await newWire(call) : call.wire;
         const heard = C.call === call && await call.pair.offered(
             { number: data.gen, half: data.half, sdp: data.sdp }, wire.fingerprint);
         if (!heard || C.call !== call || heard.result === 'old' || heard.result === 'refused') {
             if (other) dropWire(wire);
-            if (heard && heard.result === 'refused') refused(call, call.wire);
+            if (heard && heard.result === 'refused') halfRefused(call, call.wire);
             return;
         }
         accepted(call);
@@ -1539,7 +1580,7 @@
             if (['not opened', 'number'].includes(heard.why) && call.replaced > 0) { call.replaced -= 1; return; }
             // Another answer to what was offered once: the other side has begun anew, and this secret is not theirs.
             // The keys module says whether it is time for a new connection.
-            if (heard.why !== 'answered') refused(call, wire);
+            if (heard.why !== 'answered') halfRefused(call, wire);
             else if (heard.startOver) await beginAnew(call);
             return;
         }
@@ -1586,6 +1627,7 @@
     // Sound comes, and none of it opens: said after two seconds, and after four a new connection is made.
     function hearsNothing(call, wire, times) {
         if (C.call !== call || call.wire !== wire) return;
+        wire.opensNone = times > 0;
         call.sign.has(times ? 'cannot-hear' : null);
         if (times === 2) inTurn(call, () => beginAnew(call));
     }
