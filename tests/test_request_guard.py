@@ -546,6 +546,19 @@ def test_a_reader_that_takes_hardly_anything_stands_still_too(server, monkeypatc
         assert not reads(200 * KiB, 4), "4,000 are enough, whatever came before"
 
 
+def test_one_that_asks_often_and_reads_nothing_stands_still_as_well(server, monkeypatch):
+    """The end of one answer still waits for the reader when the next begins: its time goes on."""
+    monkeypatch.setattr(rg, "LOOK_SECONDS", 0.1)
+    monkeypatch.setattr(rg, "SLOW_AFTER_SECONDS", 1.0)
+    with server.connect() as c:
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * KiB)
+        c.sendall(_head(b"/short") * 40)
+        place = _place(server)
+        assert gs.wait_for(lambda: place.http.flow.write_paused and not place.http.answered(), 10)
+        time.sleep(1.5)
+        assert place.http.stands_still(time.monotonic(), 30), "by what it took, not by how long it took nothing"
+
+
 def test_what_waits_below_tls_is_taken_too(server, monkeypatch):
     """Two pieces of 5 MiB wait with TLS, one in it and one below: who takes the lower one was seen to take nothing."""
     monkeypatch.setattr(rg, "ANSWER_PIECE", 100 * MiB)
@@ -810,6 +823,7 @@ def test_the_bounds_leave_room_for_ordinary_people():
     assert rg.SLOW_AFTER_SECONDS == 10 and rg.SLOW_BYTES_A_SECOND == 1 * KiB and rg.SLOW_WITHIN_SECONDS == 60
     assert rg.PER_CONNECTION == 640 * KiB and rg.SOCKETS_A_PLACE == 4 and rg.TIGHT == 24
     assert response_tripwire.HELD_TOGETHER == 8 * MiB
+    assert rg.FILES_KEPT == 256, "for storage, the database, Redis and the log"
     assert rg.LINE_BYTES == 4 * MiB and rg.LINE_LOOK_SECONDS <= 0.2 and rg.LINE_PAUSE_SECONDS >= 0.05
 
 
@@ -949,6 +963,10 @@ def test_the_containers_own_question_has_a_place_beside_all_the_others(short):
     waits.raw.unread = 517
     crowd.goes_on(1)
     assert waits.place and [door.ended for door in held].count(True) == 1 and not any(door.ended for door in own)
+    more = [crowd.come(f"another {k}", "busy") for k in range(4)]
+    crowd.goes_on(3)
+    assert [bool(door.place) for door in more].count(True) == 3 and not any(door.ended for door in own), (
+        "nor when none of the others may go")
 
 
 def test_the_containers_own_question_is_answered_in_a_full_house(monkeypatch):
@@ -1255,6 +1273,15 @@ def test_with_little_memory_free_an_office_keeps_its_open_pages():
     assert crowd.come("office at home", "busy").place and not any(p.ended for p in pages)
 
 
+def test_one_that_went_with_another_is_not_counted_as_room_made():
+    crowd = _Crowd(100, fewest=8)
+    held = [crowd.come(f"{max(k, 2)}", "answered", age=60 - k) for k in range(12)]        # three of one address
+    first, second = held[0].place, held[1].place
+    held[0].raw.abort = lambda: crowd.book.leave(second)
+    crowd.book._make_room(2)
+    assert first not in crowd.book.places and [one.ended for one in held[2:]] == [True] + [False] * 9
+
+
 def test_with_little_memory_free_there_are_fewer_places_and_what_is_over_goes():
     crowd = _Crowd(200, fewest=50)
     held = [crowd.come(f"{k}", "answered" if k % 2 else "busy", age=9) for k in range(150)]
@@ -1300,9 +1327,10 @@ def test_while_memory_is_short_the_system_holds_little_for_each(monkeypatch):
     assert held == {one.raw: rg.NARROW for one in before + [after]}
     crowd.short = False
     crowd.goes_on(4)
+    assert set(held.values()) == {rg.NARROW}, "for a moment it is not"
     crowd.short = True
     crowd.goes_on(4)
-    assert set(held.values()) == {rg.NARROW}, "for a moment it was not"
+    assert set(held.values()) == {rg.NARROW}
     crowd.short = False
     crowd.goes_on(6)
     assert held == {one.raw: None for one in before + [after]}
@@ -1697,6 +1725,20 @@ def test_an_older_system_gets_the_most_that_may_be_asked_for_after_little(monkey
         assert a.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) == usual
 
 
+@pytest.mark.skipif(not hasattr(socket, "SO_REUSEPORT"), reason="the system's own bounds, on Linux")
+def test_what_new_ones_start_with_is_the_systems_to_change():
+    """Not held where it was set: a new one may take more at once as it goes on."""
+    with socket.socket() as a:
+        try:
+            a.setsockopt(socket.SOL_SOCKET, rg.SO_BUF_LOCK, 0)
+        except OSError:
+            pytest.skip("this system cannot say so")
+        listening = rg._Listening(a)
+        for narrow in (True, False):
+            listening.narrow(narrow)
+            assert a.getsockopt(socket.SOL_SOCKET, rg.SO_BUF_LOCK) == 0
+
+
 def test_one_that_goes_while_it_waits_leaves_nothing(monkeypatch):
     monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(1))
     for how in HOW:
@@ -1745,6 +1787,124 @@ def test_the_server_stops_with_handshakes_and_silent_ones_open(monkeypatch):
             assert time.monotonic() - t < 5
             for c in held:
                 c.close()
+
+
+def test_asyncios_tls_closed_twice_does_not_keep_the_server_from_its_stop(monkeypatch):
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
+    s = gs.Server(rg.server_options(), tls=True, stock=True)
+    with s, s.connect() as c:
+        c.sendall(_head())
+        assert gs.heard(c, until=b"/a 0")
+        http = _place(s).http
+
+        def twice():
+            http.transport.close()
+            http.transport.close()
+            http._leave()
+        s.loop.call_soon_threadsafe(twice)
+        assert gs.wait_for(lambda: not s.connections.places, 5)
+        t = time.monotonic()
+        s.stop()
+        assert time.monotonic() - t < 5
+
+
+# ---- what goes wrong with one connection ---------------------------------------------------------------------------
+
+def _wrong(*_, **__):
+    raise TypeError("something nobody thought of")
+
+
+def _a_place_goes_wrong(crowd, held, _waits):
+    held.place.http.answered = _wrong
+
+
+def _a_reader_goes_wrong(crowd, held, _waits):
+    held.place.http.stands_still = _wrong
+
+
+def _an_end_goes_wrong(crowd, held, _waits):
+    held.place.http.kind, held.raw.abort = "still", _wrong
+
+
+def _an_open_page_goes_wrong(crowd, held, _waits):
+    held.place.upgraded()
+    held.place.http.spoke = _wrong
+
+
+def _one_that_waits_goes_wrong(crowd, _held, waits):
+    waits.raw.is_closing = _wrong
+
+
+def _what_it_sent_goes_wrong(crowd, _held, waits):
+    waits.early = None
+
+
+def _its_way_in_goes_wrong(crowd, _held, waits):
+    waits.go = _wrong
+
+
+def _its_refusal_goes_wrong(crowd, _held, waits):
+    waits.came, waits.turned_away = crowd.now - 1000, _wrong
+
+
+@pytest.mark.parametrize("wrong", [
+    _a_place_goes_wrong, _a_reader_goes_wrong, _an_end_goes_wrong, _an_open_page_goes_wrong,
+    _one_that_waits_goes_wrong, _what_it_sent_goes_wrong, _its_way_in_goes_wrong, _its_refusal_goes_wrong])
+def test_what_goes_wrong_with_one_connection_costs_that_one_alone(log, wrong):
+    crowd = _Crowd(4)
+    held = [crowd.come(f"203.0.113.{n}", "busy", 60) for n in range(4)]
+    first, second = (crowd.come(f"198.51.100.{n}", "busy") for n in range(2))
+    assert first.waits and second.waits and not log()[1:]
+    wrong(crowd, held[0], first)
+    crowd.goes_on(3)
+    held[1].place.gone()
+    held[2].place.gone()
+    crowd.goes_on(3)
+    assert second.place in crowd.book.places and not second.ended and not held[3].ended
+    assert (first if held[0].place in crowd.book.places else held[0]).place not in crowd.book.places
+    assert crowd.book.waiting == 0
+    said = [line for line in log() if "wrong" in line]
+    assert said == ["Something went wrong with a connection. It was ended, and the others go on."]
+    assert not any(address in line for line in log()[1:] for address in ("203.0.113", "198.51.100"))
+    third = [crowd.come(f"192.0.2.{n}", "busy") for n in range(4)]
+    held[3].place.gone()
+    second.place.gone()
+    crowd.goes_on(3)
+    assert sum(1 for one in third if one.place) >= 3, "the line goes on"
+
+
+def test_nor_does_it_when_the_system_is_asked_to_hold_less_for_each(log, monkeypatch):
+    crowd = _Crowd(4)
+    held = [crowd.come(f"{n}", "busy") for n in range(3)]
+    asked = []
+    monkeypatch.setattr(rg, "_buffers", lambda raw, _size: _wrong() if raw is held[0].raw else asked.append(raw))
+    crowd.short = True
+    crowd.goes_on(2)
+    assert crowd.come("d", "busy").place
+    assert held[0].ended and held[0].place not in crowd.book.places
+    assert {held[1].raw, held[2].raw} <= set(asked) and not held[1].ended and len(log()) == 1
+
+
+def test_nor_does_it_go_unseen_when_the_line_itself_goes_wrong(log, monkeypatch):
+    crowd = _Crowd(1)
+    held, waits = crowd.come("a", "busy"), crowd.come("b", "busy")
+    monkeypatch.setattr(crowd.book, "_look_at_the_line", _wrong)
+    crowd.goes_on(3)
+    monkeypatch.undo()
+    monkeypatch.setattr(rg, "_unread", lambda raw: raw.unread)
+    held.place.gone()
+    crowd.goes_on(3)
+    assert waits.place in crowd.book.places
+    assert sum("could not all be looked at" in line for line in log()) == 1
+
+
+def test_nor_when_nobody_can_say_how_much_memory_is_free(log):
+    crowd = _Crowd(2)
+    crowd.book.little_free = _wrong
+    crowd.come("a", "answered", 60)
+    crowd.come("b", "busy")
+    assert crowd.come("c", "busy").place and not crowd.book.tight
+    assert log() == ["How much memory is free could not be read."]
 
 
 # ---- both servers of the app use it --------------------------------------------------------------------------------

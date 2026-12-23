@@ -256,6 +256,9 @@ class Connections:
     says whether memory is short, or "soon"; ``fewest``: how many have a place while it is; ``line``: how many wait;
     ``own``: how many of loopback have a place beside them; ``later``: calls something after so many seconds.
 
+    Whatever goes wrong while one connection is looked at, ended or let in costs that one its place, or its place in
+    the line, and is logged; the others are served all the same (_alone).
+
     What comes and waits is a Door: ``source``, what its address is counted under, ``loopback``, whether it is that,
     ``raw``, its transport, ``early``, what was read of it, ``go(place)`` and ``turned_away()``."""
 
@@ -283,10 +286,10 @@ class Connections:
         """The door has its place at once, or stands in the line."""
         self._ask_what_is_free()
         if len(self.own) < self.may_be_own and door.loopback:
-            self._give(door, own=True)
+            self._alone(door, self._give, door, True)
             return
         if door.source not in self.line and not self._full() and not self._too_many_of(door.source):
-            self._give(door)            # whoever waits now waits for a place of its own address
+            self._alone(door, self._give, door)     # whoever waits now waits for a place of its own address
             return
         door.came, door.sent = self.clock(), 0
         self.line.setdefault(door.source, []).append(door)
@@ -294,8 +297,8 @@ class Connections:
         self.told.waits()
         if self.waiting > self.may_wait:
             self._lose_one(door.source)
-        self._how_new_ones_start()
         self._look_again()
+        self._how_new_ones_start()
 
     def has_come(self) -> None:
         """Somebody who waits has sent something."""
@@ -354,15 +357,20 @@ class Connections:
         now = self.clock()
         if self.little_free is None or self._asked is not None and now - self._asked < FREE_FOR_SECONDS:
             return
-        short, self._asked = self.little_free(), now
+        self._asked = now
+        try:
+            short = self.little_free()
+        except Exception as wrong:
+            self.told.went_wrong(wrong, "How much memory is free could not be read.")
+            return                      # what was known goes on
         self.tight, was = short is True, self._narrow_until is not None
         if short:
             self._narrow_until = now + NARROW_FOR_SECONDS
         elif was and now >= self._narrow_until:
             self._narrow_until = None
         if was != (self._narrow_until is not None):
-            for place in self.places:
-                _buffers(place.raw, None if was else NARROW)
+            for place in list(self.places):
+                self._alone(place, _buffers, place.raw, None if was else NARROW)
 
     def _how_new_ones_start(self) -> None:
         narrow = bool(self.line) or self._narrow_until is not None
@@ -394,9 +402,8 @@ class Connections:
         too_many = self._taken(places, open_pages) - most + 1
         return max(0, too_many, places - open_pages - TIGHT + 1 if self.tight else 0)
 
-    @staticmethod
-    def _open_pages(sockets) -> int:
-        return sum(1 for place in sockets if place.http.spoke())
+    def _open_pages(self, sockets) -> int:
+        return sum(1 for place in list(sockets) if self._alone(place, lambda: place.http.spoke()))
 
     @staticmethod
     def _taken(places: int, open_pages: int) -> int:
@@ -433,15 +440,34 @@ class Connections:
                 self.line.move_to_end(source)
                 self.left_the_line(door)
                 self.told.waited(door)
-                self._give(door)
+                self._alone(door, self._give, door)
                 if source in self.line:
                     sources.append(source)
+        except Exception as wrong:
+            self.told.went_wrong(wrong, "The connections that wait could not all be looked at. It is tried again.")
         finally:
             self._serving = False
             self._can_go.clear()
+            if self.line or self._narrow_until is not None or len(self.places) >= WATCHED_FROM:
+                self._look_again(LINE_LOOK_SECONDS)
             self._how_new_ones_start()
-        if self.line or self._narrow_until is not None or len(self.places) >= WATCHED_FROM:
-            self._look_again(LINE_LOOK_SECONDS)
+
+    def _alone(self, one, step, *of_it):
+        """``step`` for ``one`` connection, a Place or a Door. When it raises, that one goes, and it alone (None)."""
+        try:
+            return step(*of_it)
+        except Exception as wrong:
+            self.told.went_wrong(wrong)
+        its = [one] if isinstance(one, Place) else [] if self.left_the_line(one) else \
+            [place for place in self.places if place.raw is one.raw]
+        for place in its:
+            place._dropped = True           # nothing of it is waited for
+            self.leave(place)
+        try:
+            one.raw.abort()
+        except Exception:
+            pass                            # what went wrong first is in the log
+        return None
 
     def _next_of(self, source: Optional[str]):
         """The door of this address that has its place now, or None."""
@@ -465,10 +491,13 @@ class Connections:
         """What each has sent, and who has waited too long or sent too much for one that waits."""
         now, wait = self.clock(), []
         for door in [door for doors in self.line.values() for door in doors]:
-            if now - door.came >= LINE_SECONDS or door.raw.is_closing():
+            gone = now - door.came >= LINE_SECONDS or self._alone(door, lambda: door.raw.is_closing())
+            if gone:
                 self._turn_away(door, "late")
+            sent = None if gone is not False else self._alone(door, _sent, door)
+            if sent is None:
                 continue
-            door.sent = _sent(door)
+            door.sent = sent
             wait.append(door)
             if now - door.came >= NOTICED_SECONDS:
                 self.told.noticed(door)
@@ -490,7 +519,7 @@ class Connections:
     def _turn_away(self, door, why: str) -> None:
         if self.left_the_line(door):
             self.told.waited(door, why)
-            door.turned_away()
+            self._alone(door, door.turned_away)
 
     # who goes
 
@@ -512,12 +541,13 @@ class Connections:
     def _make_room(self, too_many: int, *source) -> None:
         """Ends as many, or as many as may go; of this address only, where one is given."""
         if source not in self._can_go:                  # who may go does not change while the line is served
-            now = self.clock()
-            turns = ((self._turn(place, now), place) for place in self.places - self.own
+            now, there = self.clock(), len(self.places)
+            turns = ((self._alone(place, self._turn, place, now), place) for place in self.places - self.own
                      if not source or place.source == source[0])
             self._can_go[source] = [(turn, -self.of.get(place.source, 0), place.since, id(place), place)
                                     for turn, place in turns if turn is not None]
             heapq.heapify(self._can_go[source])
+            too_many -= there - len(self.places)        # one of these went as it was looked at
         can_go = self._can_go[source]
         while can_go and too_many > 0:
             turn, places, since, number, place = heapq.heappop(can_go)
@@ -528,7 +558,7 @@ class Connections:
                 continue
             too_many -= 1
             self.told.ends(turn)
-            place.end()
+            self._alone(place, place.end)
             self.leave(place)
 
 
@@ -545,6 +575,7 @@ class _Told:
         self.came = self.served = self.full = self.late = 0
         self.longest = 0.0
         self.heads, self.largest, self.lines = 0, 0, 0
+        self.wrong = 0
 
     def _something(self) -> None:
         if not self._counts:
@@ -592,11 +623,16 @@ class _Told:
                      f"{lines} lines" if size <= HEAD_LIMIT else f"{-(-size // KiB)} KiB",
                      HEAD_LIMIT // KiB, HEAD_LINES, kind="heads")
 
-    def _begins(self, words: str, *more, kind: str = "line") -> None:
+    def went_wrong(self, wrong: Exception, words: Optional[str] = None) -> None:
+        self.wrong += words is None
+        self._begins(words or "Something went wrong with a connection. It was ended, and the others go on.",
+                     kind=words or "wrong", exc_info=wrong)
+
+    def _begins(self, words: str, *more, kind: str = "line", exc_info=None) -> None:
         self._something()
         if kind not in self._going_on:
             self._going_on.add(kind)
-            logger.warning(words, *more)
+            logger.warning(words, *more, exc_info=exc_info)
 
     def _minute(self) -> None:
         said, waiting, now = [], self.book.waiting, self.book.clock()
@@ -617,9 +653,11 @@ class _Told:
         if self.heads:
             said.append(f"{self.heads} requests were refused for the size of their headers (431), the largest with at "
                         f"least {-(-self.largest // KiB)} KiB, the most lines at least {self.lines}")
+        if self.wrong:
+            said.append(f"something went wrong with {self.wrong}, which were ended")
         if said:
             logger.warning("Connections in the last minute: %s.", "; ".join(said))
-        self._going_on = {"line", "heads"} if said else set()
+        self._going_on = {"line", "heads", "wrong"} if said else set()
         self._counts = False
         if said or self.came or any(self.ended):
             self._something()
@@ -990,7 +1028,11 @@ class RequestGuard(HttpToolsProtocol):
         """What was written and not taken yet: here, and in the system, which takes far more and says how much of it the
         other side has not confirmed. Any change of either is a reader that reads. TLS says only what it has not handed
         on; what waits below it is counted by the connection it runs on."""
-        here, raw = self.transport.get_write_buffer_size(), self._raw()
+        raw = self._raw()
+        try:
+            here = self.transport.get_write_buffer_size()
+        except AttributeError:
+            here = 0                # asyncio's TLS, closed twice, has forgotten what it is of
         return here + (0 if raw is self.transport else raw.get_write_buffer_size()), _left(raw)
 
     def _cut(self) -> None:
@@ -1060,7 +1102,8 @@ class RequestGuard(HttpToolsProtocol):
         if self.cycle is not None and self.cycle.response_complete:         # else it is the next one, which waits
             self.cycle.body = b""                   # what came and was not read
         super().on_response_complete()
-        self._took = None
+        if not self.flow.write_paused:
+            self._took = None       # else the reader still owes the taking of this one, and its time goes on
         if self.place is not None:
             self.place.since = time.monotonic()
         if self._rest is not None and not self.pipeline and not self.transport.is_closing():
