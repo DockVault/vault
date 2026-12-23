@@ -55,7 +55,7 @@ proof of a hosted setting.
   stale or missing, and `tests/test_csp_workers.py` lists every worker the app starts.
 - A release lists its web files. Before it authenticates to the registry it builds
   `dockvault-vX.Y.Z-webfiles.json` (every file under `/static/` with its SHA-384, each page's scripts and
-  stylesheets, and the Content-Security-Policy the pages must carry) from each platform's own image, not
+  stylesheets, the scripts a page may add later, and the Content-Security-Policy the pages must carry) from each platform's own image, not
   from the checkout, refuses the release if the two platforms differ, and signs it with
   `WEB_FILES_SIGNING_KEY` (ECDSA P-384, SHA-384), a secret of the GitHub environment `web-files-signing`,
   which accepts release tags only. GitHub gives such a secret to the whole job that names the

@@ -151,6 +151,7 @@ _EXPECTED = """{
   "pages": {
     "/static/index.html": {
       "inline_scripts": 0,
+      "later_scripts": [],
       "scripts": [
         "/static/js/boot.js",
         "/static/js/app.js"
@@ -161,16 +162,19 @@ _EXPECTED = """{
     },
     "/static/note-link.html": {
       "inline_scripts": 0,
+      "later_scripts": [],
       "scripts": [],
       "styles": []
     },
     "/static/public-link.html": {
       "inline_scripts": 0,
+      "later_scripts": [],
       "scripts": [],
       "styles": []
     },
     "/static/recording.html": {
       "inline_scripts": 1,
+      "later_scripts": [],
       "scripts": [],
       "styles": [
         "/static/css/site.css"
@@ -178,6 +182,7 @@ _EXPECTED = """{
     },
     "/static/upload-link.html": {
       "inline_scripts": 0,
+      "later_scripts": [],
       "scripts": [],
       "styles": []
     }
@@ -288,10 +293,13 @@ def test_every_script_and_stylesheet_of_every_listed_page_carries_the_listed_has
             assert integrity == "sha384-" + doc["files"][path]["sha384"], (page, address)
             seen += 1
         assert len(doc["pages"][page]["scripts"]) + len(doc["pages"][page]["styles"]) > 0
-    assert seen == sum(len(p["scripts"]) + len(p["styles"]) for p in doc["pages"].values()) >= 60
+    assert seen == sum(len(p["scripts"]) + len(p["later_scripts"]) + len(p["styles"])
+                       for p in doc["pages"].values()) >= 60
     for path in sorted((_STATIC / "js").rglob("*.js")):
         code = path.read_text(encoding="utf-8")
         assert not re.search(r"""createElement\(\s*["'`](?:script|link)["'`]""", code), path.name
+        # One place adds a script later: the one that waits in the page, with its integrity value (loadPqLibrary).
+        assert code.count("importNode(") == (path.name == "app.js"), path.name
 
 
 @pytest.mark.parametrize("change, why", [
@@ -315,6 +323,34 @@ def test_the_release_refuses_a_page_whose_own_file_has_no_right_hash(tmp_path, c
 def test_of_two_addresses_on_one_tag_the_list_names_the_first_as_a_browser_does(tmp_path):
     files = {**_FIXTURE, "note-link.html": b'<script src="/static/js/boot.js" src="/static/js/app.js"></script>'}
     assert _build(_fixture(tmp_path, files))["pages"]["/static/note-link.html"]["scripts"] == ["/static/js/boot.js"]
+
+
+def test_a_script_that_waits_in_a_template_is_named_apart(tmp_path):
+    page = (b'<template><p>x</p><template></template><script src="/static/js/app.js?v=2"></script></template>'
+            b'<script src="/static/js/boot.js"></script>')
+    entry = _build(_fixture(tmp_path, {**_FIXTURE, "note-link.html": page}))["pages"]["/static/note-link.html"]
+    assert entry == {"inline_scripts": 0, "later_scripts": ["/static/js/app.js"], "scripts": ["/static/js/boot.js"],
+                     "styles": []}
+
+
+@pytest.mark.parametrize("held, why", [
+    (b"<script>run()</script></template>", "found script"),
+    (b'<link rel="stylesheet" href="/static/css/site.css"></template>', "found link"),
+    (b'<script src="/static/js/app.js"></script>', "no end"),
+    (b'<script src="/static/js/missing.js"></script></template>', "missing.js"),
+])
+def test_a_template_with_something_the_list_cannot_say_is_refused(tmp_path, held, why):
+    root = _fixture(tmp_path, {**_FIXTURE, "note-link.html": b"<template>" + held})
+    with pytest.raises(_WM.ManifestError, match=why):
+        _build(root)
+
+
+def test_a_script_that_waits_must_carry_its_hash_too(tmp_path, capsys):
+    page = b'<template><script src="/static/js/app.js"></script></template>'
+    root = _fixture(tmp_path / "static", {**_FIXTURE, "note-link.html": page})
+    out = tmp_path / "list.json"
+    assert _WM.main([str(root), "--version", "0.39.0", "--output", str(out)]) == 1
+    assert "/static/note-link.html -> /static/js/app.js" in capsys.readouterr().err and not out.exists()
 
 
 def test_a_file_of_a_type_the_list_cannot_name_is_refused(tmp_path):
@@ -401,11 +437,14 @@ def test_the_real_pages_name_their_scripts_and_stylesheets_in_order_without_the_
     index = pages["/static/index.html"]
     assert index["scripts"][:3] == ["/static/js/ui-boot.js", "/static/js/auth-boot.js", "/static/js/brand.js"]
     assert index["inline_scripts"] == 0
-    # The library that waits in a <template> of the page is on the page's list, with its hash, like what runs at once.
+    # The library that waits in a <template> is no script of the page as it loads: a checker that counts the page's
+    # script elements finds one fewer. It is named apart, as the one script the page may add later.
     waiting = "/static/js/vendor/noble/noble-pq.js"
-    assert waiting in index["scripts"] and doc["files"][waiting]["kind"] == "script"
+    assert waiting not in index["scripts"] and doc["files"][waiting]["kind"] == "script"
+    assert {page: entry["later_scripts"] for page, entry in pages.items() if entry["later_scripts"]} == {
+        "/static/index.html": [waiting]}
     for page, entry in pages.items():
-        for ref in entry["scripts"] + entry["styles"]:
+        for ref in entry["scripts"] + entry["later_scripts"] + entry["styles"]:
             assert "?" not in ref and ref in doc["files"], (page, ref)
     # Every route serves a listed page, and the service worker from the origin's root is the listed one.
     for route, target in doc["routes"].items():

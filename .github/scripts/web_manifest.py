@@ -18,7 +18,10 @@ JSON document, deterministic for the same input (sorted keys, LF, no time unless
     files           URL path -> {"sha384": base64, "size": bytes, "kind": page|script|service-worker|style|...}
                     (these seven are all there are: a browser extension that knows this format refuses a list that
                     names another kind, the whole of it)
-    pages           per page: its <script src> and stylesheet paths in document order, and its inline scripts
+    pages           per page: its <script src> and stylesheet paths in document order, its inline scripts, and
+                    later_scripts: those that wait in a <template> of the page. They are no part of the page as it
+                    loads; the page's own code may add one afterwards, with the integrity value its tag carries. Any
+                    other script added to a page later is not the release's
     csp_required    the Content-Security-Policy directives every page must carry, at least this strict
     documents       "listed-only": the vault serves no HTML document but the pages listed here, so any other
                     document from its address is not the vault's
@@ -140,15 +143,22 @@ class _PageReader(HTMLParser):
         self.scripts: list[str] = []
         self.styles: list[str] = []
         self.preloads: list[str] = []
+        self.later_scripts: list[str] = []
         self.inline_scripts = 0
+        self.templates = 0                              # how many <template> elements are open here
+        self.waiting: list[str] = []                    # what waits in one and is no script with an address
         self.integrity: list[tuple[str, str]] = []      # each script's and stylesheet's address, and its hash
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # Of two attributes with one name, a browser reads the first.
         values = {name: value or "" for name, value in reversed(attrs)}
-        if tag == "script":
+        if tag == "template":
+            self.templates += 1
+        elif self.templates and (tag == "link" or (tag == "script" and "src" not in values)):
+            self.waiting.append(tag)
+        elif tag == "script":
             if "src" in values:
-                self.scripts.append(values["src"])
+                (self.later_scripts if self.templates else self.scripts).append(values["src"])
                 self.integrity.append((values["src"], values.get("integrity", "")))
             else:
                 self.inline_scripts += 1
@@ -160,6 +170,10 @@ class _PageReader(HTMLParser):
             elif "preload" in rel or "modulepreload" in rel:
                 self.preloads.append(values.get("href", ""))
 
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "template" and self.templates:
+            self.templates -= 1
+
 
 def _page_reference(page: str, ref: str) -> str:
     """The URL path a page's script or stylesheet reference loads, its ?v= cache-buster dropped."""
@@ -170,15 +184,20 @@ def _page_reference(page: str, ref: str) -> str:
 
 
 def read_page(page: str, html: bytes) -> tuple[dict, list[str]]:
-    """The page's entry, and every path it needs listed (its scripts, stylesheets and preloaded files)."""
+    """The page's entry, and every path it needs listed (its scripts, those it may add later, stylesheets and preloaded
+    files)."""
     reader = _PageReader()
     reader.feed(html.decode("utf-8"))
     reader.close()
+    if reader.waiting or reader.templates:
+        raise ManifestError(f"{page}: a <template> may hold scripts with an address, and has an end; found "
+                            + (", ".join(reader.waiting) or "no end"))
     scripts = [_page_reference(page, ref) for ref in reader.scripts]
+    later = [_page_reference(page, ref) for ref in reader.later_scripts]
     styles = [_page_reference(page, ref) for ref in reader.styles]
     preloads = [_page_reference(page, ref) for ref in reader.preloads]
-    entry = {"inline_scripts": reader.inline_scripts, "scripts": scripts, "styles": styles}
-    return entry, scripts + styles + preloads
+    entry = {"inline_scripts": reader.inline_scripts, "later_scripts": later, "scripts": scripts, "styles": styles}
+    return entry, scripts + later + styles + preloads
 
 
 def style_references(path: str, css: bytes) -> list[str]:
