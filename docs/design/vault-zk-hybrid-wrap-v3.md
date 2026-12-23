@@ -197,7 +197,15 @@ key itself is in no unique key: a PostgreSQL btree entry holds at most 2,704 byt
 of some reserved key types. A person has at most one `active` component of a key
 type: a partial unique index on (`user_id`, `key_suite_id`) where `status` is `active` enforces it, and
 the proof of possession (5.4) sets a component `active` only under the account row lock. A person also
-has at most one `pending-pop` component of a key type: a new registration replaces the pending one.
+has at most one `pending-pop` component of a key type: a new registration replaces the pending one. A
+registration first looks up the person's component of the same key type and fingerprint: a `pending-pop` or
+`active` one is returned as it is, and a `retired` one is refused (`key-retired`). Otherwise a person with an
+`active` component of the type is refused (`active-exists`); else the registration must name the next
+generation, one more than the highest the person was ever given for the type, removed components included
+(`generation-not-next`), and it removes the `pending-pop` component it replaces. A generation is never used
+twice. The own-keys route gives the next generation, so that the envelope record of a seed carries its
+number before the registration is sent; it lists `pending-pop` and `active` components only, never a retired
+one.
 
 A component is registered only with the SHA-256 of the stored private-key envelope that holds its seed,
 compared with the stored bytes in the same transaction (`docs/design/vault-private-key-envelope-v2.md`,
@@ -208,12 +216,19 @@ A temporary credential is refused on the challenge, the registration, the proof 
 kit acknowledgement, before the rate budget is charged.
 
 **A component is retired in two ways only:** by the person's own envelope write that names it and leaves
-its seed out, which carries the person's identity key proof (envelope design, section 9), or by the
-person's erasure. Nothing else retires one: not a report, not a seed found missing at unlock (section 13),
-not the server on its own. In the transaction that retires a component, every `key_wraps` row sealed to
-it is deleted (3.3), but for one that is the last form of its epoch or generation, which is kept (3.3,
-"The kept last row"). Both come before the component's status changes: the table refuses to retire a
-component while a row that is not kept is sealed to it (3.3, "Foreign keys").
+its seed out, which carries the person's identity key proof under operation `0x0A` (key-proof design, section
+14.5; envelope design, section 9), or by the person's erasure. Nothing else retires one: not a report, not a
+seed found missing at unlock (section 13), not the server on its own. In the transaction that retires a
+component, every `key_wraps` row sealed to it is deleted (3.3), but for one that is the last form of its
+epoch or generation, which is kept (3.3, "The kept last row"). Both come before the component's status
+changes: the table refuses to retire a component while a row that is not kept is sealed to it (3.3,
+"Foreign keys").
+
+A `pending-pop` component, to which nothing is ever sealed, is also removed by the server in three cases: a
+new registration of another public key of the same type, the activation of another component of the type
+(or a proof of possession refused because one is already `active`), and 30 days after the component's row
+was created. Its generation stays spent. The next envelope write may leave out the record of a component
+that is neither `pending-pop` nor `active`; ids of removed components in `keeps` are ignored.
 
 The kit acknowledgement is reported with the identity key proof, as an account statement (operation
 `0x08` of `docs/design/vault-zk-key-proof-v1.md`, section 14.3). A session without the identity key
@@ -456,8 +471,9 @@ The kept row:
 - is offered to its own recipient alone, while their version-2 table row at its epoch or generation is
   active, on a read of its own that answers only the caller's kept rows and names each one's retired
   component, never among the rows served for use. Their browser opens it only with that component's private key,
-  from a newer recovery kit found later. It is never verified, reported, closed or written again: each such
-  statement on it is refused (`not-reportable`, 10.1);
+  from a newer recovery kit found later. That read is `GET /ecc/keys/kept-rows` (`docs/pq-key-routes-v1.json`).
+  It is never verified, reported, closed or written again: each such statement on it is refused
+  (`not-reportable`, 10.1);
 - is deleted with its epoch when a manager retires the old epochs (10.1), when its recipient's key rows are
   switched off, as above, and when their account is deleted (its components go, and the rows sealed to them).
 
@@ -764,7 +780,9 @@ proof is account-scoped: it binds the person and the component, never a vault.
      (`docs/design/vault-zk-key-proof-v1.md`, section 14.1); the answer, which the server computes from
      the values it captured from its own row (never from the request's) after opening `c`, and compares in
      constant time; an answer of any length but 48 bytes is a mismatch, a longer one whose first 48 bytes
-     are right included; and the envelope hash, which must equal the SHA-256 of the stored envelope.
+     are right included; and the envelope hash, which must equal the SHA-256 of the stored envelope. At the
+     route an answer whose decoded length is not 48 bytes never gets this far: it is malformed, refused with
+     the body's other shape checks before the challenge row is consumed.
 
    Only then is the component set `active`, with `pop_verified_at`, which the partial unique index of
    3.1 refuses while another component of the person and key type is `active`. Any failure leaves it
@@ -1245,12 +1263,17 @@ the answer needs):
 - for a vault whose current epoch has a version-2 form, the server answers as for a client that reads
   version 2 only, as it does today;
 - for a vault whose current epoch is version-3 only (condition (3) of 16.2, `vaults.v3_only_epoch` equal
-  to `vaults.dek_version`), whether it is `retiring` or `protected`, it refuses with a named cause ("this
-  page is older than the vault's key format; reload it"), never with an empty key list, which a page
-  would read as having no access. The refusal is keyed on that column, not on the state a page shows;
-- for a person whose stored envelope is version 2, the envelope route refuses in the same words. A tab
-  opened before the upgrade reads version-2 envelopes, so this is stricter than it needs; the server
-  cannot tell such a tab from the desktop preview, which cannot read them.
+  to `vaults.dek_version`), whether it is `retiring` or `protected`, it refuses with 428 and the reason
+  `zk-crypto-client-too-old` ("This page is older than the vault's key format. Reload the page. In
+  DockVault Desktop, use the web app until the app is updated."), never with an empty key list, which a
+  page would read as having no access. The refusal is keyed on that column, not on the state a page shows.
+  A page released before this amendment shows a 428 with a reason it does not know as an error with that
+  sentence, and starts no set-up and no loop;
+- for a person whose stored envelope is version 2, the envelope route refuses with 428 and the reason
+  `zk-envelope-client-too-old` ("Your encryption key is saved in a newer format that this app cannot
+  read. Reload the page. In DockVault Desktop, use the web app until the app is updated."). A tab opened
+  before the upgrade reads version-2 envelopes, so this is stricter than it needs; the server cannot tell
+  such a tab from the desktop preview, which cannot read them.
 
 The server also records every fetch of a person's private-key envelope, by any client that can fetch it
 (a web session or a token), with whether it carried the header listing `0x0503`. Each record keeps the
@@ -1751,10 +1774,20 @@ at every start and after every key write. A vault is `protected` when all of the
 The refusals key on condition (3) alone, never on the state a page shows, so a member who is pending, or
 a row written since, does not lift them. While it holds:
 
-- a share to a recipient without an `active` hybrid key is refused ("they need to unlock once to get
-  their post-quantum key");
+- a share to a recipient without an `active` hybrid key is refused ("They need to unlock once to get
+  their post-quantum key. Share again after that."; `recipient-not-ready`). Such a person may be
+  invited, and the invitation is cleared when their version-3 share lands, not when they register a
+  classical key. A share to a recipient with an `active` hybrid key writes the version-3 row alone: in
+  one transaction, their active `vault_member_keys` row with NULL version-2 columns and the `key_wraps`
+  row (`0x0204` at the current epoch, or `0x0223` at the current team generation), with the proof of a
+  wrap write (key-proof design, section 14.4). A share that carries version-2 wrap fields is refused
+  (`classical-wrap-refused`), whatever the page says it reads; a page that does not list the suites gets
+  `zk-crypto-client-too-old` first, before anything is written. After the share no version-2 wrap of the
+  current epoch exists in the vault, in any table or log;
 - every data-key rotation, team rotation and owner reset writes only version-3 rows;
-- a version-2 write of any kind is refused;
+- a version-2 write of any kind is refused (`classical-wrap-refused`, 409), checked before a challenge is
+  consumed and again under the vault lock; until the version-3 forms of the rotations and the owner reset
+  exist, those are refused too;
 - `CRYPTO_REWRAP=off` or `admin-run` stops none of the version-3 writes the vault needs: uploads' key
   changes, shares, rotations, re-grants, the earlier-files grant, and a member's replacement key and
   envelope (`docs/design/vault-pq-rewrap.md`, section 5).

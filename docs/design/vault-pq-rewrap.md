@@ -145,8 +145,9 @@ seen that the clients they use can:
   identity key proof (section 7) and is audited. It is never offered to someone with a recorded fetch
   without the header, under `CRYPTO_REWRAP=off`, or under `admin-run` before an administrator has started
   the run;
-- after the move, a fetch without the header gets a refusal that names the cause and the fix (use the
-  web app, or update the app), not a failure.
+- after the move, a fetch without the header gets the refusal `zk-envelope-client-too-old` (428), which
+  names the cause and the fix ("Reload the page. In DockVault Desktop, use the web app until the app is
+  updated."), not a failure.
 
 Until then the administrators' page lists the person as "waiting: 30 days of use" or "uses an app that
 cannot hold a post-quantum key yet". The person and the administrators see which client it is, its last
@@ -159,12 +160,13 @@ fetch and the date the wait ends, with "sign it out".
   none yet the first data marker is never written. `on-unlock` runs the add tasks at unlock. `admin-run`
   runs them only when an administrator starts them, and offers the early path only after that.
 
-  `off` and `admin-run` stop the move's tasks, first conversions and the early choice. They never stop a
-  version-3 write to a vault whose current epoch is version-3 only: its uploads' key changes, shares,
-  rotations, re-grants, the earlier-files grant, and a member's replacement key and envelope. `status`
-  counts such vaults. `off` holds in both directions: a new wrap of a vault that is not version-3 only
-  stays version 2 (no version-3 wrap is written there), and a vault whose current epoch is version-3 only
-  writes version 3 only.
+  `off` and `admin-run` stop the move's tasks, first conversions and the early choice. A person whose
+  envelope is version 2 already is converted: the envelope wait says so under every setting, and their
+  passphrase change or restore goes through. They never stop a version-3 write to a vault whose current
+  epoch is version-3 only: its uploads' key changes, shares, rotations, re-grants, the earlier-files grant,
+  and a member's replacement key and envelope. `status` counts such vaults. `off` holds in both directions:
+  a new wrap of a vault that is not version-3 only stays version 2 (no version-3 wrap is written there), and
+  a vault whose current epoch is version-3 only writes version 3 only.
 - `CRYPTO_REQUIRE_PQ_WRAPS`: false (the default) or true. The administration page can turn it on, never
   off, behind a step-up, and `SETTINGS_LOCKED_KEYS` can lock it. Once on:
   - new zero-knowledge vaults are created version-3 only (`v3_only_epoch` set, the second data marker
@@ -279,6 +281,8 @@ bound; it has its own operation, so a challenge issued for a share never serves 
 | a link token's version-3 wrap | the link's owner, sealed to their own component | operation `0x08`, `link-wrap` |
 | a report on a link token's wrap | the link's owner | operation `0x08`, `verified-link` |
 | retirement | the owner or a manager who holds the vault's keys | the rotation's key proof |
+| retiring one's own component in an envelope write | the person | operation `0x0A`, `envelope_retire` |
+| a share into a vault whose current epoch is version-3 only | a manager who holds it | operation `0x09` |
 
 A re-grant gives a member's new component exactly what they held, and nothing more. A person's component
 is retired only by their own envelope write naming it, or by their erasure, never by a report. Wrap
@@ -327,10 +331,12 @@ audited choice. The upgrade itself changes nobody's reach.
 3. **Rows, not only wraps.** A version-3 row counts only beside an active version-2 table row (v3 design,
    section 3.3). So the grant writes the person's active `vault_member_keys` rows at the epochs chosen,
    with NULL version-2 columns, and the `0x0204` wraps sealed to their `active` hybrid component. A share
-   of such a vault needs the person's active hybrid key (v3 design, section 16.2), so the grant is made
-   with the share, or later as a write of its own that names earlier epochs only, to a member who holds
-   the current epoch's row. A member who holds that row but has no `active` component (their component
-   was retired by a restore from an older kit) is pending: the grant writes the rows only.
+   of such a vault needs the person's active hybrid key (v3 design, section 16.2) and writes the current
+   epoch's version-3 row alone; the grant follows as a write of its own that names earlier epochs only, to
+   a member who holds the current epoch's row. When the share succeeds and the grant fails, the person is
+   told that the new member cannot open the earlier files yet, with a button to try again. A member who
+   holds that row but has no `active` component (their component was retired by a restore from an older
+   kit) is pending: the grant writes the rows only.
 4. **Pending, audited.** The audit event names the epochs granted and the epoch of the grant. The re-grant
    that later gives a pending person their wraps is limited to exactly those epochs, and to the epochs
    from the grant's own epoch on that they hold; a person removed before it gets nothing, because the

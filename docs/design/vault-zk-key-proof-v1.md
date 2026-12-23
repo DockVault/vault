@@ -916,6 +916,16 @@ Every request this section names refuses a temporary credential before the rate 
 setting up a key check and the owner reset do (§5.1): each one changes which keys others seal to, or what
 counts toward retirement.
 
+A route that stores a P-384 public key (the account's registration, a vault's creation and its rotation)
+stores it in one form only: the server decodes it, encodes it again as a SubjectPublicKeyInfo DER of 120
+bytes (an uncompressed point) and compares; any difference is refused (`key-not-canonical`). The input of the
+key's fingerprint, its compressed point, does not change.
+
+A crypto provider a route needs (the post-quantum key check, sealing a challenge, counting what a retirement
+loses) that the server cannot load is answered with its own refusal, 503 `crypto-unavailable`, which carries an
+`error_id` and no Retry-After, never with the busy answer (503 `busy`, with Retry-After), which a page retries.
+Nothing is written, and the page goes on with the classical keys.
+
 ### 14.1 A new operation for registering a hybrid key
 
 A hybrid key is registered as `pending-pop` and becomes `active` through its own proof of possession
@@ -1067,8 +1077,10 @@ link token report    {"statement":"verified-link","link_id":<uuid>,"wrap_sha256"
 A `link-wrap` is accepted only from the link's owner and only sealed to the owner's own `active`
 component; its link and kind must match a link that person owns. The three kinds are the vault's three links
 with a token, in the words of field 3 of the wrap's context (v3 design, section 5.2): a note link, a file link
-(a file or a folder) and an upload link. A failure report has the row binding and
-the rules for who may report of a verification report.
+(a file or a folder) and an upload link. The link must be live. The server records with the wrap the SHA-256 of
+the link's token as it is when the wrap is stored, and reads a wrap whose recorded hash is not the link's
+present one as no wrap, so a wrap made before the link's address changed opens nothing. A failure report has
+the row binding and the rules for who may report of a verification report.
 
 A close is accepted only from a person who may manage the vault's keys and holds the row's generation,
 only for `0x0213` team data-key rows, and only while the reporter it names has a failure report on each
@@ -1095,7 +1107,7 @@ nothing:
 | `malformed` | the body is not one of the forms above |
 | `no-such-row` | a row is not a row of the vault the statement names |
 | `row-changed` | a row's epoch or the SHA-256 of its stored wrap differs from the statement's |
-| `not-reportable` | the caller may not report the row (above), or, for a close, does not hold its key |
+| `not-reportable` | the caller has no key of the vault (asked first), may not report the row, or closes it keyless |
 | `classical-key-not-confirmed` | a verification or a close of a team row whose classical component is not its key |
 | `failure-report-open-on-row` | a verification report names a row with an open failure report |
 | `failure-report-open` | the caller already has a failure report on the row, open or recorded, not lapsed |
@@ -1130,10 +1142,13 @@ the challenge row, so a proof made for one operation never passes for the other.
 
 ### 14.4 Wrap writes: operation `0x09`
 
-Four requests write wraps of a vault, and so change what counts toward its retirement or what a member
+Five requests write wraps of a vault, and so change what counts toward its retirement or what a member
 can open (v3 design, sections 3.2 and 10.1). Only a manager who holds the keys concerned makes them:
 
-- a version-3 wrap of an earlier epoch or generation (back-fill);
+- a version-3 wrap of any epoch or generation the vault has (back-fill), the current one included for a
+  vault that keeps both forms;
+- the share into a vault whose current epoch is version-3 only (v3 design, section 16.2), which writes the
+  current epoch's version-3 row alone;
 - the hybrid components and wraps of an earlier team generation (generation back-fill);
 - a re-grant to a member's new component after the vault is protected;
 - the earlier-files grant made with a share after protection (`docs/design/vault-pq-rewrap.md`, section
@@ -1165,6 +1180,9 @@ back-fill, generation back-fill, re-grant
    "rows":[{"row_id","kind","epoch","recipient_id","component","blob"}, ...]}
 earlier-files grant (vaults that are not in Team mode)
   {"vault_id":<uuid>,"grant":{"recipient_id":<uuid>,"epochs":[<int>, ...]},"rows":[...]}
+share into a vault whose current epoch is version-3 only
+  {"vault_id":<uuid>,"share":{"recipient_id":<uuid>},
+   "row":{"row_id","kind","epoch","recipient_id","component","blob"}}
 ```
 
 A classical `public_key` is the 97-byte uncompressed P-384 point; `blob` is base64. A row's `kind` is one
@@ -1254,6 +1272,13 @@ changes. Each is described below; the envelope's own proof of possession is not 
 A request that was taken and is sent again is refused with `envelope-changed` and retires nothing: its
 envelope is then the stored one, so its `replaces` no longer matches, and this is checked first, before the
 key it gave up (now retired) is looked at.
+
+A write with `retires` that carries a `pop` or no `0x0A` proof is refused (`retires-needs-retire-proof`), and
+so is a `0x0A` proof on a write without `retires` (`retire-proof-without-retires`). The second-factor check of
+the envelope write is asked before the challenge is consumed. A restore from a recovery kit that leaves out a
+`pending-pop` component retires it with this proof too, with `gives_up` `null`. A rewrite and a passphrase
+change retire nothing: they carry the envelope-change proof and name every component in `keeps`. A server that
+predates this operation refuses such a write, because it has no `pop`.
 
 ### 14.6 What the first text of section 14 said that no longer holds
 

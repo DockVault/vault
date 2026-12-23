@@ -224,7 +224,10 @@ A writer derives at a cost of its own choosing between **the writer's floor** an
 writer's floor starts at **600,000** iterations for both PBKDF2 suites. A later release may raise it, so that
 new envelopes are stronger; it never lowers it, and raising it changes nothing a reader accepts. The cost a
 deployment writes, and the setting that chooses it, belong to the release that ships the writer, which also
-records the writer's floor in the registry entry of each envelope-kdf suite it writes.
+records the writer's floor in the registry entry of each envelope-kdf suite it writes. The server tells the
+page that cost as `envelope_kdf_cost` on the envelope read and the envelope wait (`docs/pq-key-routes-v1.json`):
+absent means 600,000; the page writes at the larger of 600,000 and that value, and stops, writing nothing, on a
+value above 10,000,000 or one that is not a positive integer.
 
 ## 5. What each seal binds
 
@@ -440,14 +443,19 @@ until the new one has been opened once.
 **The server's side of a replacement** (amended 2026-12-22, for the release that writes this version). The
 server reads one thing in an envelope: its top-level member `v`, which says whether the stored envelope is
 version 2. It reads nothing deeper, and otherwise compares what it can compare. Both routes that write an
-envelope apply the same rules: `POST /ecc/keys` (the first registration) and `PUT /ecc/keys/private` (every
+envelope apply the same rules: `POST /ecc/keys/register` (the first registration) and `PUT /ecc/keys/private` (every
 replacement: a rewrite, a passphrase change, a conversion and a restore from a kit). Each refuses a
 temporary credential. A write carries, beside the new text and its proof:
 
 - `replaces`: the SHA-256 of the stored envelope's exact bytes that the writer read and is replacing. The
   server compares it with the stored bytes under the account-row lock and refuses the write (409) if they
   differ, so two tabs cannot overwrite each other's records: the second reads the envelope again. Once the
-  stored envelope is version 2, a write without `replaces` is refused;
+  stored envelope is version 2, a write without `replaces` is refused, and so is one from a page that lists
+  `0x0503` in `X-DV-Crypto`, a write of a version-2 envelope and a write that retires a component. A write of
+  a version-1 envelope over a version-1 one, from a page that does not list `0x0503`, is taken without it. A
+  write of a version-1 envelope over a stored version-2 one is refused (`envelope-form-older`, "Your saved
+  encryption key is newer than this page. Reload the page or update the app. Nothing was saved."), checked
+  after `replaces`, so a write whose hash does not match is `envelope-changed` first;
 - `gives_up`, in a write that retires components: the id of the `active` component the person agreed to lose, or
   null. A write that would retire a component in use without naming it there is refused (409, `key-in-use`), and
   so is one that names a component no longer in use (409, `gives-up-not-in-use`): a key that came into use while a
@@ -461,7 +469,10 @@ temporary credential. A write carries, beside the new text and its proof:
   component in use is given up, and any other component it retires must be waiting. A rewrite and a
   passphrase change retire nothing, and name every component in `keeps`. Giving up a component that is a
   vault's only way to some of its keys needs the confirmation of section 10; retiring a waiting one loses
-  nothing, since nothing is sealed to it.
+  nothing, since nothing is sealed to it. Outside a restore from a recovery kit the page does not ask the
+  person: it keeps a component whose seed its envelope holds, and retires a `pending-pop` one whose seed it
+  lacks. Only in a restore from a kit that lacks an `active` secret does it tell the person what the
+  retirement would lose, and ask.
 
   The server takes its locks in the order of v3 design section 16.1. It reads, without a lock, the vaults
   in which the person has a key row or a wrap sealed to a component the write retires; locks those vault
@@ -477,9 +488,15 @@ temporary credential. A write carries, beside the new text and its proof:
   deletes every wrap sealed to it in the same transaction, but the last form of an epoch or generation,
   which it keeps (v3 design, section 3.3, "The kept last row").
 
+  While the deployment writes nothing new (`docs/design/vault-pq-rewrap.md`, section 5), the replacement
+  route refuses only the write that would make the person's first version-2 envelope. A person whose
+  envelope is version 2 already changes their passphrase or restores from a kit, `keeps` and `retires`
+  included, whatever the setting.
+
 **Registration and activation.** A hybrid key component is registered as `pending-pop` only with the
 SHA-256 of the stored envelope that holds its seed, which the server compares with the stored bytes in the
-registering transaction. The proof of possession that makes it `active` carries that hash again, and the
+registering transaction, under the account row lock, before anything is written (`envelope-differs`). The proof
+of possession that makes it `active` carries that hash again, and the
 server compares it once more under the account row lock before it activates (v3 design, section 5.4). With
 `keeps` covering `pending-pop` components, no write between the two drops the seed silently. So a component
 becomes `active` only while the stored envelope is the one its browser names, in the proof, as holding the
@@ -489,9 +506,12 @@ data can (its restore from a kit ignores both fields): the component then stays 
 missing, which v3 design section 13 reconciles. That the envelope holds the seed is the browser's
 statement, made true by the read-back rule above; the server compares hashes and ids, not records.
 
-**During an envelope hold** (`docs/design/vault-zk-key-proof-v1.md`, section 13.2), the read route gives a
-held session only the SHA-256 of the stored envelope, never the envelope. That is what a restore from a kit
-needs to name in `replaces`, and a hash of the sealed envelope does not help anyone guess the passphrase.
+**During an envelope hold** (`docs/design/vault-zk-key-proof-v1.md`, section 13.2), the read route
+answers a held session with its refusal, 403 `zk-envelope-hold`, which carries `envelope_sha256`, the
+SHA-256 of the stored envelope, and never the envelope. That is what a restore from a kit needs to name in
+`replaces`, and a hash of the sealed envelope does not help anyone guess the passphrase. It is also the
+read-back of a write made during the hold: when the refusal's `envelope_sha256` equals the SHA-256 of the
+bytes the page wrote, the write landed.
 
 ## 10. Recovery kit, version 2
 
@@ -520,21 +540,25 @@ version-2 envelope of its own:
   restores, the page compares the records the kit held with the key components the server lists as active,
   and names those the restore will not bring back before anything is written. A writer offers a new kit
   whenever a key record is added. Since the amendment of 2026-12-22 the restore is a replacement like any
-  other (section 9). A `pending-pop` component the kit lacks is retired by the same write, which loses
-  nothing: nothing is sealed to it. A kit that lacks the secret of an `active` component is restored only
+  other (section 9). A `pending-pop` component the kit lacks is retired by the same write, with the
+  retirement proof (operation `0x0A`) and `gives_up` `null`, which loses nothing: nothing is sealed to it. A kit
+  that lacks the secret of an `active` component is restored only
   in these steps:
   1. if the component has a kit acknowledgement, the page says so first, with its date, and asks for that file.
-     It goes on only once the person says they no longer have it;
+     The date is the component's `kit_acknowledged_at`, which the own-keys route lists. It goes on only once the
+     person says they no longer have it;
   2. the page asks whether the person still knows their passphrase; if they do, they unlock instead, and
      nothing is restored. Here and in step 3 it says that any kit saved after the component was made holds
      its key, and on which day that was: a kit can be saved and its acknowledgement lost;
   3. otherwise the page names every vault the restore would lose **in whole or in part**: every vault with
      any epoch or generation that no other active holder who may manage the vault holds. It reads them from
-     the rows by a route that answers only for the caller, says how many saved link addresses will be
-     lost, and asks the person to confirm by typing. A sealed vault name is opened with the account key the
-     kit gave, for this question alone; a vault whose name stays closed is told by its label, the day it was
-     made and its size. Where the route gives no answer, the page says that it does not know what would be
-     lost, and nothing is written;
+     the rows by a route that answers only for the caller (`GET /ecc/keys/loss?for=restore`: for each vault,
+     whether it is lost in whole and how many files nobody could open afterwards), says how many saved link
+     addresses will be lost, and asks the person to confirm by typing. A sealed vault name is opened with the
+     account key the kit gave, for this question alone; a vault whose name stays closed is told by its label, the
+     day it was made and its size. Where the route gives no answer, the page says that it does not know what
+     would be lost, and nothing is written. The server compares the vaults the write names with its own set as
+     sets of ids, never as counts;
   4. the write retires the component, names it as the one given up (`gives_up`), names that set of
      vaults, and carries the identity key proof. The server takes the locks in the order of v3 design
      section 16.1 (the vault rows in id order, the account row, then the component's row `FOR UPDATE`),
@@ -676,6 +700,13 @@ binds only the AES-256-GCM of its slot and body, and the slot derives through th
    deployment writes nothing new (`docs/design/vault-pq-rewrap.md`, section 5). After conversion, a fetch
    without the header is refused with the cause named.
 4. **Each person's envelope is converted at their next unlock** after the switch, under the read-back rule.
+   A person who sets up their account after the switch does it in one flow, in this order: the classical
+   key's registration; the web-only choice, which is offered because no fetch is recorded yet; a version-2
+   envelope that holds the new hybrid key's seed under the next generation; the hybrid key's registration;
+   its proof of possession; and last the recovery kit, offered once, after the last write. A break at any
+   step leaves a person who can unlock and open everything, and the next unlock resumes from what the
+   server lists. A seed the envelope holds that was never registered is left out and a new one drawn. The
+   kit is not offered while the deployment writes nothing new.
    From then on, a page without the version-2 reader cannot unlock that person's key in any vault. Keeping a
    version-1 copy beside it for such a page is not done: it would keep the weaker envelope on disk, which is
    what this version removes.

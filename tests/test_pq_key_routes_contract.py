@@ -1,0 +1,252 @@
+"""The wire contract of the post-quantum key routes, ``docs/pq-key-routes-v1.json``, against itself and the tree.
+
+The file is the one description of what the page and the server say to each other for post-quantum keys
+(``docs/pq-key-routes-v1.md`` says how it is read). These checks need only the file and the registration reference,
+``tests/pq_registration_reference.py``: the file is well formed, every code a route lists is defined and every
+defined code is used, each refusal has one action, no detail uses a word that signs a page out, each example fits
+its route, the signed bodies of the examples are compact and in their order, the body of operation 0x0A has the keys
+of the reference's ``envelope_retire_body`` in order, the reference's answers and the codes' ``answers`` agree, the
+two 503 answers are told apart by their reason, and the own-keys list names only waiting and active keys.
+
+The routes themselves are tested against the same file when they are built.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+import pq_registration_reference as pr
+
+pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
+
+CONTRACT = Path(__file__).resolve().parent.parent / "docs" / "pq-key-routes-v1.json"
+ACTION_MEMBERS = {"retry": {"kind", "when", "what"}, "ask-person": {"kind", "ask"}, "stop": {"kind", "show"}}
+RETRY_WHEN = ("at-once", "after-fetch", "after-reload", "after-wait")
+# The words pages of every version read in a detail as a sign-in problem (conventions.detail_words).
+SIGN_OUT_WORDS = ("inactive", "terminated", "locked", "password", "Password", "Unauthorized", "401")
+SIGN_OUT_CODES = ("account-gone", "session-ended")
+
+
+def _load() -> dict:
+    return json.loads(CONTRACT.read_bytes().decode("utf-8"))
+
+
+@pytest.fixture(scope="module")
+def contract() -> dict:
+    return _load()
+
+
+def _refusals(contract: dict) -> dict:
+    return {r["code"]: r for r in contract["refusals"]}
+
+
+def _routes(contract: dict) -> dict:
+    return {r["id"]: r for r in contract["routes"]}
+
+
+def test_the_file_is_one_lf_json_document_with_a_version():
+    raw = CONTRACT.read_bytes()
+    assert b"\r" not in raw
+    data = json.loads(raw.decode("utf-8"))
+    assert re.fullmatch(r"\d+\.\d+\.\d+", data["version"])
+    assert data["version"] == "1.1.0"
+    for key in ("conventions", "headers", "signed_bodies", "routes", "refusals", "examples"):
+        assert data[key], key
+
+
+def test_every_code_is_defined_once_and_used_and_has_one_action(contract):
+    codes = {}
+    for refusal in contract["refusals"]:
+        assert refusal["code"] not in codes, "defined twice: " + refusal["code"]
+        codes[refusal["code"]] = refusal
+        assert isinstance(refusal["status"], int) and 400 <= refusal["status"] <= 599, refusal["code"]
+        action = refusal["action"]
+        assert isinstance(action, dict) and action.get("kind") in ACTION_MEMBERS, refusal["code"]
+        assert set(action) == ACTION_MEMBERS[action["kind"]], refusal["code"]
+        if action["kind"] == "retry":
+            assert action["when"] in RETRY_WHEN, refusal["code"]
+    used = set()
+    ids = set()
+    for route in contract["routes"]:
+        assert route["id"] not in ids, "route twice: " + route["id"]
+        ids.add(route["id"])
+        assert isinstance(route["success"]["status"], int), route["id"]
+        assert len(set(route["refusals"])) == len(route["refusals"]), route["id"]
+        undefined = [code for code in route["refusals"] if code not in codes]
+        assert not undefined, (route["id"], undefined)
+        if route.get("rate") is None:
+            assert "rate-limited" not in route["refusals"], route["id"]
+        used.update(route["refusals"])
+    assert sorted(set(codes) - used) == []
+    for body in contract["signed_bodies"]:
+        assert re.fullmatch(r"0x0[0-9A]", body["operation"]), body["operation"]
+
+
+def test_no_detail_uses_a_word_that_signs_a_page_out(contract):
+    found = []
+    for refusal in contract["refusals"]:
+        if refusal["code"] in SIGN_OUT_CODES:
+            continue
+        found += [(refusal["code"], word) for word in SIGN_OUT_WORDS if word in refusal["detail"]]
+    assert found == []
+
+
+def _fields(fields: list) -> dict:
+    return {field["name"]: field for field in fields}
+
+
+def _check_object(obj: dict, fields: dict, where: str) -> list:
+    out = []
+    for key, value in obj.items():
+        if key not in fields:
+            out.append("%s: %s not in the schema" % (where, key))
+            continue
+        items = fields[key].get("items")
+        if isinstance(value, dict) and items:
+            out += _check_object(value, _fields(items), where + "." + key)
+        if isinstance(value, list) and items and value and isinstance(value[0], dict):
+            for i, entry in enumerate(value):
+                out += _check_object(entry, _fields(items), "%s.%s[%d]" % (where, key, i))
+    out += ["%s: %s missing" % (where, name) for name, field in fields.items()
+            if field.get("required") and name not in obj]
+    return out
+
+
+def _schemas(route: dict):
+    body = route["request"].get("body")
+    if not body:
+        return None
+    if "fields" in body:
+        return [_fields(body["fields"])]
+    return [_fields(form) for form in body["forms"].values()]
+
+
+def test_every_example_fits_its_route(contract):
+    routes = _routes(contract)
+    codes = _refusals(contract)
+    problems = []
+    covered = {}
+    for i, example in enumerate(contract["examples"]):
+        where = "example %d (%s)" % (i, example["name"])
+        route = routes.get(example["route"])
+        if route is None:
+            problems.append(where + ": unknown route")
+            continue
+        request = example["request"]
+        headers = request.get("headers", {})
+        if request["method"] != route["method"]:
+            problems.append(where + ": method")
+        if not re.fullmatch(re.sub(r"\{[a-z_]+\}", "[^/]+", route["path"]), request["path"]):
+            problems.append(where + ": path")
+        for header in route["request"]["headers"]:
+            if header != "X-ZK-Key-Proof" and header not in example.get("omits", []) and header not in headers \
+                    and "Authorization" not in headers:
+                problems.append(where + ": header %s not sent" % header)
+        if "body" in request:
+            body = json.loads(request["body"])
+            schemas = _schemas(route)
+            if schemas is None:
+                problems.append(where + ": a body on a route without one")
+            else:
+                errors = [_check_object(body, schema, where) for schema in schemas]
+                if all(errors):
+                    problems.append(min(errors, key=len)[0])
+            if route.get("signed_body") and headers.get("X-ZK-Key-Proof") and \
+                    json.dumps(body, separators=(",", ":"), ensure_ascii=False) != request["body"]:
+                problems.append(where + ": signed body not compact or not in order")
+        status = example["response"]["status"]
+        if status == route["success"]["status"]:
+            kind = "success"
+            answer = example["response"].get("body")
+            if isinstance(answer, dict):
+                problems += [e for e in _check_object(answer, _fields(route["success"]["fields"]), where + " answer")
+                             if "not in the schema" in e]
+        else:
+            kind = "refusal"
+            code = example["response"].get("code")
+            if code not in route["refusals"]:
+                problems.append(where + ": code %s not on the route" % code)
+            elif codes[code]["status"] != status:
+                problems.append(where + ": status differs from the refusal's")
+        covered.setdefault(route["id"], set()).add(kind)
+    for route in contract["routes"]:
+        if route["method"] != "GET" and covered.get(route["id"]) != {"success", "refusal"}:
+            problems.append("write route %s has no success and refusal example" % route["id"])
+    assert problems == []
+
+
+def test_the_retirement_body_has_the_keys_of_the_reference_in_order(contract):
+    keys = list(pr.ENVELOPE_RETIRE_BODY_KEYS)
+    built = json.loads(pr.envelope_retire_body("{}", bytes(32), [], ["00000000-0000-4000-8000-000000000001"], [],
+                                               None))
+    assert list(built) == keys
+    (signed,) = [body for body in contract["signed_bodies"] if body["operation"] == "0x0A"]
+    assert signed["http_body_fields"] == keys
+    route = _routes(contract)[signed["route"]]
+    assert [field["name"] for field in route["request"]["body"]["forms"]["retire"]] == keys
+    retiring = [example for example in contract["examples"] if example["route"] == route["id"]
+                and "body" in example["request"] and "retires" in json.loads(example["request"]["body"])]
+    assert retiring
+    for example in retiring:
+        assert list(json.loads(example["request"]["body"])) == keys, example["name"]
+
+
+def _reference_answers() -> set:
+    groups = [value for name, value in vars(pr).items()
+              if name.endswith("_ANSWERS") and name != "RETIREMENT_ANSWERS" and isinstance(value, tuple)]
+    assert len(groups) >= 7
+    return {answer for group in groups for answer in group}
+
+
+def test_the_reference_answers_and_the_codes_agree(contract):
+    reference = _reference_answers()
+    successes = set(contract["conventions"]["success_answers"]["answers"])
+    assert successes <= reference
+    standing_for = {}
+    for refusal in contract["refusals"]:
+        for answer in refusal["answers"]:
+            standing_for.setdefault(answer, []).append(refusal["code"])
+    assert sorted(set(standing_for) - reference) == []
+    assert sorted(reference - successes - set(standing_for)) == []
+    codes = _refusals(contract)
+    for route in contract["routes"]:
+        on_route = {}
+        for code in route["refusals"]:
+            for answer in codes[code]["answers"]:
+                on_route.setdefault(answer, []).append(code)
+        assert {a: c for a, c in on_route.items() if len(c) > 1} == {}, route["id"]
+    assert not successes & set(standing_for)
+    assert contract["conventions"]["retirement_answers"]["answers"] == list(pr.RETIREMENT_ANSWERS)
+
+
+def test_the_two_503_answers_are_told_apart_by_their_reason(contract):
+    codes = _refusals(contract)
+    busy, unavailable = codes["busy"], codes["crypto-unavailable"]
+    assert busy["status"] == unavailable["status"] == 503
+    assert busy["wire_reason"] == "busy"
+    assert unavailable["wire_reason"] == "crypto-unavailable"
+    assert busy["action"]["kind"] == "retry" and busy["action"]["when"] == "after-wait"
+    assert unavailable["action"]["kind"] == "stop"
+    assert "error_id" in [field["name"] for field in unavailable["extra_fields"]]
+    reasons = [r["wire_reason"] for r in contract["refusals"] if r["status"] == 503]
+    assert None not in reasons and len(reasons) == len(set(reasons))
+    for example in contract["examples"]:
+        response = example["response"]
+        if response["status"] == 503:
+            assert response["body"]["reason"] == codes[response["code"]]["wire_reason"], example["name"]
+            assert ("Retry-After" in response.get("headers", {})) == (response["code"] == "busy"), example["name"]
+
+
+def test_the_own_keys_list_names_only_waiting_and_active_keys(contract):
+    route = _routes(contract)["hybrid-keys-own"]
+    (components,) = [field for field in route["success"]["fields"] if field["name"] == "components"]
+    (status,) = [field for field in components["items"] if field["name"] == "status"]
+    assert status["values"] == ["pending-pop", "active"]
+    listed = [component["status"] for example in contract["examples"]
+              if example["route"] == route["id"] and example["response"]["status"] == route["success"]["status"]
+              for component in example["response"]["body"]["components"]]
+    assert listed and set(listed) <= set(status["values"])
