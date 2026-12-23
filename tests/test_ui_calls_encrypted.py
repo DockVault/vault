@@ -819,6 +819,26 @@ def test_an_answer_of_the_worker_that_does_not_come_does_not_leave_a_person_unhe
     assert _of_the_page(two.errors) == [], two.errors
 
 
+@pytest.mark.parametrize("off", [True, False], ids=["off", "on"])
+def test_called_again_what_was_off_stays_off(two, off):  # noqa: F811
+    """A microphone and a camera turned off before the call broke are not turned on by calling again."""
+    a, b, cid = two()
+    cp.call(a, b, cid, kind="video", key="accept-video")
+    if off:
+        a.get_by_role("button", name="Mute", exact=True).click()
+        a.get_by_role("button", name="Turn camera off", exact=True).click()
+    a.evaluate("() => window.Calls._state.call.seal.frames.worker.terminate()")
+    _ended(a, "worker", "The call stopped on this device. Join again.", timeout=40000)
+    _ended_by_the_other(b)
+    a.locator("#call-ended-again").click()
+    a.wait_for_function("() => { const c = window.Calls._state.call; return !!c && !!c.local; }", timeout=15000)
+    now = a.evaluate("""() => {
+        const c = window.Calls._state.call;
+        return [c.kind, c.muted, c.camOn, c.local.getAudioTracks()[0].enabled, c.local.getVideoTracks().length];
+    }""")
+    assert now == (["audio", True, False, False, 0] if off else ["video", False, True, True, 1])
+
+
 def test_a_microphone_that_never_gets_on_its_way_ends_the_call(two):  # noqa: F811
     text = cp.WORKER.read_text(encoding="utf-8")
     a, b, cid = two({"worker": text + DEAF_TO_THE_MICROPHONE % 1000})

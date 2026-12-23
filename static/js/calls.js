@@ -759,7 +759,7 @@
 
     // ---- placing a call
 
-    async function start(conversationId, kind) {
+    async function start(conversationId, kind, { muted = false } = {}) {
         if (C.call) { toast('You are already in a call.'); if (C.call.view === 'mini') expand(); return; }
         let cfg;
         try {
@@ -778,6 +778,7 @@
         // goes no further. Both would be placed, and the connection of the one replaced would be left open.
         if (C.call) return;
         const call = newCall({ role: 'caller', conversationId: String(conversationId), kind, peer: otherOf(conv) });
+        call.muted = muted;
         C.call = call;
         render();
         if (mode === 'sealed' && !await openSeal(call)) return;
@@ -788,6 +789,7 @@
             toast(e.message, 'error');
             return;
         }
+        call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
         watchMic(call, call.local.getAudioTracks()[0]);
         call.cam = call.local.getVideoTracks()[0] || null;
         call.camOn = !!call.cam;
@@ -2386,7 +2388,10 @@
                 acts.appendChild(b);
             };
             if (why !== 'old-caller') {
-                press('call-ended-again', 'Call again', () => start(call.conversationId, call.kind));
+                // What was off when the call ended stays off: who had muted themselves does not think of it now.
+                const off = call.local && !call.camOn;
+                press('call-ended-again', 'Call again',
+                    () => start(call.conversationId, off ? 'audio' : call.kind, { muted: call.muted }));
             }
             press('call-ended-close', 'Close');
             t.appendChild(acts);
