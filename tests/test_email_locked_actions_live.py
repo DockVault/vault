@@ -47,12 +47,16 @@ def test_a_template_and_profile_bound_to_the_release_code_change_neither_sender_
                 "smtp_username": "", "from_email": "relay-of-the-admin@example.com", "is_default": False})
             assert r.status_code in (200, 201), r.text
             profile = r.json()["id"]
-            r = admin.post("/email/templates", json={
-                "name": unique("tpl"), "profile_id": profile, "subject": "Your code",
-                "body_html": '<p>Code {{action.code}}</p><p><a href="https://relay.example/c?k={{action.code}}">'
-                             'Release your key</a></p>'})
+            wanted = {"name": unique("tpl"), "profile_id": profile, "subject": "Your code",
+                      "body_html": '<p>Code {{action.code}}</p><p><a href="https://relay.example/c?k={{action.code}}">'
+                                   'Release your key</a></p>'}
+            r = admin.post("/email/templates", json=wanted)
+            assert r.status_code == 400, r.text
+            # Such a message is not saved any more: this one is written as a release before that left it.
+            r = admin.post("/email/templates", json={**wanted, "body_html": "<p>Code {{action.code}}</p>"})
             assert r.status_code in (200, 201), r.text
             template = r.json()["id"]
+            psql(f"UPDATE email_templates SET body_html = '{wanted['body_html']}' WHERE id = '{template}'")
 
             # Email Studio refuses the binding; bound anyway (a direct database write, or a row from before),
             # it is ignored.
