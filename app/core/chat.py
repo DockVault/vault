@@ -1884,10 +1884,10 @@ def deliver_pending(attachment_ids) -> list:
     """Make each waiting recipient's copy: the file read as its sender may read it, written into the recipient's
     default vault's Shared folder as the recipient. Returns the ids of the conversations whose files changed, those of
     copies that could not be made among them: the sender and the recipient are told of these too. Never raises."""
-    return list({cid for cid in map(_deliver, attachment_ids) if cid})
+    return list({cid for cid in map(_deliver_in_tries, attachment_ids) if cid})
 
 
-def _deliver(aid):
+def _deliver_in_tries(aid):
     """One waiting copy, tried up to DELIVERY_TRIES times, each try in a session of its own. A try begins at the
     copy's row, and a copy, its row and what the Shared folder says of it are written in one transaction, so nothing
     arrives twice. A copy no try could make says so (``error``); when even that cannot be written, it stays waiting and
