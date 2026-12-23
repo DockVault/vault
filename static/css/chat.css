@@ -605,6 +605,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-people-row:hover { background: var(--hover-overlay); }
 .chat-people-row.is-picked { border-color: color-mix(in srgb, var(--brand-secondary) 45%, transparent); background: color-mix(in srgb, var(--brand-secondary) 8%, transparent); }
 .chat-delete-modal .modal-footer { flex-wrap: wrap; }
+.chat-delete-which { margin: 0 0 8px; }
 
 /* ---- the floating window ------------------------------------------------------------- */
 /* Above the page, below every dialog (1000 and up): a dialog the window opens (the file picker, a preview) covers it. */

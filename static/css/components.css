@@ -567,6 +567,12 @@
     color: var(--text-primary);
 }
 
+/* A name of one long word breaks inside its dialog. */
+.modal-header h3,
+.modal-body p {
+    overflow-wrap: anywhere;
+}
+
 .modal-body {
     padding: var(--space-xl);
 }

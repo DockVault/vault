@@ -469,8 +469,25 @@
         const shown = (v) => v.id === id && v.root.getClientRects().length && !v.root.closest('[inert]');
         if (!c || [...S.views].some(shown)) return;
         const what = (files || []).map((f) => `"${f.name}"`).join(', ') || 'Your message';
-        showToast(`${what} not sent to "${c.title || (c.channel === 'general' ? 'General' : 'Conversation')}": ${why}`,
-            'error');
+        showToast(`${what} not sent to "${titleOf(c)}": ${why}`, 'error');
+    }
+
+    // ------------------------------------------------------------------ what a question is about
+
+    function titleOf(c) {
+        return c.title || (c.channel === 'general' ? 'General' : 'Conversation');
+    }
+
+    // A conversation inside a sentence: a chat with one person by that person, the others by their name.
+    function chatOf(c) {
+        return c.kind === 'direct' ? `your chat with ${titleOf(c)}` : `"${titleOf(c)}"`;
+    }
+
+    // A message by how it begins, or by its first file.
+    function messageName(m) {
+        const file = (m.files || [])[0];
+        const text = String(m.text || (file && file.name) || 'Message').replace(/\s+/g, ' ').trim();
+        return `"${text.length > 60 ? text.slice(0, 60).trimEnd() + '…' : text}"`;
     }
 
     // Read, as it is in front of the person (visibleIn).
@@ -731,15 +748,19 @@
     }
 
     async function deleteMessage(id, message) {
+        const c = conv(id);
+        if (!c) return;
+        const which = `${messageName(message)}, in ${chatOf(c)}`;
         const own = String(message.sender_id) === String(S.me) && message.kind === 'text';
         const forAll = own && setting('allow_delete_for_everyone', true) && withinWindow(message, 'delete_window_minutes');
         let scope = 'me';
         if (forAll) {
-            scope = await chooseDeleteScope();
+            scope = await chooseDeleteScope(which);
             if (!scope) return;
         } else {
-            const ok = await showConfirm('The message is removed from your view of this chat. The others still see it.',
-                'Delete for you?', null, 'Delete for me');
+            const ok = await showConfirm(`${which}: removed from your view of it. ${c.kind === 'direct'
+                ? `${titleOf(c)} still sees it.` : 'The others still see it.'}`, 'Delete this message for you?', null,
+                'Delete for me');
             if (!ok) return;
         }
         try {
@@ -767,8 +788,9 @@
         return !isNaN(at.getTime()) && (Date.now() - at.getTime()) <= minutes * 60000;
     }
 
-    // Delete for me, or for everyone: a small dialog of its own (the shared confirm offers one choice).
-    function chooseDeleteScope() {
+    // Delete for me, or for everyone: a small dialog of its own (the shared confirm offers one choice). ``which``: the
+    // message, and the conversation it is in.
+    function chooseDeleteScope(which) {
         return new Promise((resolve) => {
             const opener = document.activeElement;
             const modal = el('div', 'modal chat-delete-modal');
@@ -780,6 +802,7 @@
             head.appendChild(el('h3', null, 'Delete message?'));
             head.lastChild.id = 'chat-delete-title';
             const body = el('div', 'modal-body');
+            body.appendChild(el('p', 'chat-delete-which', which));
             body.appendChild(el('p', 'text-secondary',
                 'Delete it for everyone, and the others see that a message was deleted; its text is removed from the ' +
                 'server. Delete it for you, and only your view of this chat loses it.'));
@@ -3302,7 +3325,8 @@
 
     async function renameGroup(c, value) {
         const v = value !== undefined ? value
-            : await showPrompt('The new name, seen by everyone in the group.', 'Rename group', { defaultValue: c.title || '' });
+            : await showPrompt('The new name, seen by everyone in the group.', `Rename "${titleOf(c)}"`,
+                { defaultValue: c.title || '' });
         if (!v || !v.trim() || v.trim() === c.title) return false;
         try {
             const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}`, { method: 'PATCH', body: JSON.stringify({ title: v.trim() }) });
@@ -3315,7 +3339,8 @@
 
     async function addPeople(c) {
         const ids = (c.members || []).concat(c.invited || []).map((p) => p.id);
-        const chosen = await choosePeople({ title: 'Add people', action: 'Add', exclude: ids, present: ids.length - 1 });
+        const chosen = await choosePeople({ title: `Add people to "${titleOf(c)}"`, action: 'Add', exclude: ids,
+            present: ids.length - 1 });
         if (!chosen) return;
         try {
             const out = await api(`/chat/conversations/${encodeURIComponent(c.id)}/members`, {
@@ -3351,7 +3376,8 @@
     }
 
     async function leaveGroup(c) {
-        const ok = await showConfirm('You stop seeing this group and its messages. Someone in it can add you again.', 'Leave group?', null, 'Leave');
+        const ok = await showConfirm('You stop seeing this group and its messages. Someone in it can add you again.',
+            `Leave "${titleOf(c)}"?`, null, 'Leave');
         if (!ok) return;
         try {
             await api(`/chat/conversations/${encodeURIComponent(c.id)}/leave`, { method: 'POST' });
@@ -3515,7 +3541,8 @@
             if (c.kind === 'group' && c.role === 'owner' && p.id !== String(S.me)) {
                 const rm = button('chat-tool', null, 'x', `Remove ${p.username}`);
                 rm.addEventListener('click', async () => {
-                    const ok = await showConfirm(`${p.username} stops seeing this group and its new messages.`, 'Remove from group?', null, 'Remove');
+                    const ok = await showConfirm(`${p.username} stops seeing this group and its new messages.`,
+                        `Remove ${p.username} from "${titleOf(c)}"?`, null, 'Remove');
                     if (!ok) return;
                     try {
                         await api(`/chat/conversations/${encodeURIComponent(c.id)}/members/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
