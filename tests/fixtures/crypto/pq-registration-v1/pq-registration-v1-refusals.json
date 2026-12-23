@@ -35739,13 +35739,13 @@
     {
       "name": "an envelope replacement once the stored envelope has changed",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "stored_envelope_sha256": "ce87d4e401075bbf51bbcb82a46a6ee244d449f2287a0213454bfd52b2c257e0",
       "header": [
         "v1",
-        "3c2e2980-c86b-4446-a344-b16c52e41603",
-        "0PetKx82-Mb_anmKjIB8Ej-PvCS65PmKQN-FkM2RASE",
+        "6002ead1-5a1e-4810-ac8b-13c30446f8a3",
+        "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
         "-",
         "-"
       ],
@@ -35754,7 +35754,7 @@
     {
       "name": "an envelope replacement sent with another body than its MAC was made over",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "body": [
         "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
@@ -35765,12 +35765,14 @@
         "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
         "36302d383137322d383339346135623663376438225d2c227265746972657322",
         "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
-        "36393736306233225d2c226c6f73745f7661756c7473223a5b5d7d"
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b5d2c2267697665",
+        "735f7570223a2232613033653262352d313866662d343065332d616237342d37",
+        "6566323936393736306233227d"
       ],
       "header": [
         "v1",
-        "3c2e2980-c86b-4446-a344-b16c52e41603",
-        "0PetKx82-Mb_anmKjIB8Ej-PvCS65PmKQN-FkM2RASE",
+        "6002ead1-5a1e-4810-ac8b-13c30446f8a3",
+        "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
         "-",
         "-"
       ],
@@ -35779,7 +35781,7 @@
     {
       "name": "an envelope replacement whose MAC was made with the operation byte of 0x08",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "challenge": {
         "challenge_id": "f687bd9e-5dce-467d-8abd-a3ff8ac891eb",
@@ -35801,7 +35803,7 @@
       "header": [
         "v1",
         "f687bd9e-5dce-467d-8abd-a3ff8ac891eb",
-        "J6X9LUFLCAjpbZmIiX6Fwc9KKoajVoNkQAWbdqZ0PT8",
+        "FlW0Uj73YuloEtFFA5ZXsnkZlYeccTho2Sou7nN_wzU",
         "-",
         "-"
       ],
@@ -35810,7 +35812,7 @@
     {
       "name": "an envelope replacement over a challenge issued for operation 0x08",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "challenge": {
         "challenge_id": "29ee9cd4-84c3-4532-8e7f-adce53a1057b",
@@ -35832,7 +35834,7 @@
       "header": [
         "v1",
         "29ee9cd4-84c3-4532-8e7f-adce53a1057b",
-        "-S8vqh0i2gtXkgJ9vSvH3T9vSyU2DTHb-V3gS68Dl9A",
+        "T6P3d26u73WBY_LorkGLpzcGmvcLE9AE4tQjqKZMLXU",
         "-",
         "-"
       ],
@@ -35841,7 +35843,7 @@
     {
       "name": "an envelope replacement serialized with spaces",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "challenge": {
         "challenge_id": "faabe367-7441-4705-b982-f0cebcefae87",
@@ -35871,12 +35873,13 @@
         "7469726573223a205b2232613033653262352d313866662d343065332d616237",
         "342d376566323936393736306233225d2c20226c6f73745f7661756c7473223a",
         "205b2238653037646638332d346635342d343036622d386461622d3434373062",
-        "63306566323136225d7d"
+        "63306566323136225d2c202267697665735f7570223a20223261303365326235",
+        "2d313866662d343065332d616237342d376566323936393736306233227d"
       ],
       "header": [
         "v1",
         "faabe367-7441-4705-b982-f0cebcefae87",
-        "ggmNLA-krK28xDCr0xpoYibAWb_Fu5zrV7TR4MHVn1A",
+        "hKJbji38PSEKJpWpN3nWbjXRh8mK3gubv3WuOvVzE9g",
         "-",
         "-"
       ],
@@ -35885,7 +35888,7 @@
     {
       "name": "an envelope replacement that retires no component",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "challenge": {
         "challenge_id": "65fc376e-21b2-4127-8421-d943fe9fea1f",
@@ -35913,12 +35916,14 @@
         "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
         "36302d383137322d383339346135623663376438225d2c227265746972657322",
         "3a5b5d2c226c6f73745f7661756c7473223a5b2238653037646638332d346635",
-        "342d343036622d386461622d343437306263306566323136225d7d"
+        "342d343036622d386461622d343437306263306566323136225d2c2267697665",
+        "735f7570223a2232613033653262352d313866662d343065332d616237342d37",
+        "6566323936393736306233227d"
       ],
       "header": [
         "v1",
         "65fc376e-21b2-4127-8421-d943fe9fea1f",
-        "_T0ufN2CyWeHU9pJbBPjyKoZ4MaMHeTJMAr7t64G_oY",
+        "Z5pDXdbNajSOHNtAEBH-VU8BH_7QAUr3KbHInI7GCyY",
         "-",
         "-"
       ],
@@ -35927,7 +35932,7 @@
     {
       "name": "an envelope replacement with the proof of possession of a new key",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "challenge": {
         "challenge_id": "db46029f-b63c-4512-ba8d-6830b9a01c86",
@@ -35957,14 +35962,15 @@
         "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
         "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
         "38332d346635342d343036622d386461622d343437306263306566323136225d",
-        "2c22706f70223a22414141414141414141414141414141414141414141414141",
+        "2c2267697665735f7570223a2232613033653262352d313866662d343065332d",
+        "616237342d376566323936393736306233222c22706f70223a22414141414141",
         "4141414141414141414141414141414141414141414141414141414141414141",
-        "4141414141414141227d"
+        "4141414141414141414141414141414141414141414141414141227d"
       ],
       "header": [
         "v1",
         "db46029f-b63c-4512-ba8d-6830b9a01c86",
-        "Ekw1SfCTwVd6B7Qqlio1HmZz5cHHDXUBZuYkqDEq6vY",
+        "XR5A9WAIeTibi7cagSw-CVadNftPxB-TOtHMwRsK2Ro",
         "-",
         "-"
       ],
@@ -35973,7 +35979,7 @@
     {
       "name": "an envelope replacement naming its hash in upper case",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "challenge": {
         "challenge_id": "1296e9df-7e9e-4266-a617-288e4ee43cfd",
@@ -36003,12 +36009,372 @@
         "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
         "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
         "38332d346635342d343036622d386461622d343437306263306566323136225d",
-        "7d"
+        "2c2267697665735f7570223a2232613033653262352d313866662d343065332d",
+        "616237342d376566323936393736306233227d"
       ],
       "header": [
         "v1",
         "1296e9df-7e9e-4266-a617-288e4ee43cfd",
-        "Ahd3nuKDKaQ9FbZcAZ4B3qKF1pD3_y5HqS0UO3ZndrA",
+        "6SogdKfKfSm2aSMzbO0Ats-nB1ki1A_WI0HbjMfWnnM",
+        "-",
+        "-"
+      ],
+      "answer": "malformed"
+    },
+    {
+      "name": "an envelope replacement of five keys, without its list of vaults lost",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "e37e5e60-8b3b-4769-ae3a-989bfa9c8398",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "IEunRCTVrRyEbd7B2Psctr6N66p+E/GlNJsqI6OazyA=",
+        "server_scalar": [
+          "96f2c2d77159f5624bde4552a9693f93709e100784d2c6394a8707e312ba8daa",
+          "8fa434be8766e03260af059b02b87b69"
+        ],
+        "server_public_point": [
+          "0490d0ab7f3a1af2d9d6786db1523d6f26b53fd9bb54f88cbe5f0ff87eb8c678",
+          "21ba4cdd4d098724e71e9efdd51403a5f28527369e91b29d06cca9e5f9f88882",
+          "2c0f16a00859015694dba1c2b550940c0c0ec8ecdcf5f8f0cfd1db67dfb21586",
+          "f1"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c2267697665735f7570223a2232613033653262352d31",
+        "3866662d343065332d616237342d376566323936393736306233227d"
+      ],
+      "header": [
+        "v1",
+        "e37e5e60-8b3b-4769-ae3a-989bfa9c8398",
+        "wQCz3IUiaR5sSqqF4pAriFsayuwqUBC6aJ2uXtbKcDY",
+        "-",
+        "-"
+      ],
+      "answer": "malformed"
+    },
+    {
+      "name": "an envelope replacement of seven keys",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "73659b7d-a75f-4be9-9ccc-e71656604f14",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "ectVKQk4ki41DTRdo24D2wcQy330CcdzhnB6khPQGMo=",
+        "server_scalar": [
+          "c8f173f2e5e4a69cdee86bd55c2e7a458435f2c521261bcbcb0e24f84e7f6968",
+          "293d69ae72f1f80dd794fde369ef4cd8"
+        ],
+        "server_public_point": [
+          "048540c380629d7cfe29f02dc5cc6a5a5fd6ed72872f046c3d2a398234e04dba",
+          "79467740d0d76778505277b0f0e71b35387f4729719bc0ad3259288a9bc8d722",
+          "9cc2259be9b1ca34e17847278da0d63f4a655e4f6dfcefaab97993a229e64c1e",
+          "78"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
+        "38332d346635342d343036622d386461622d343437306263306566323136225d",
+        "2c2267697665735f7570223a2232613033653262352d313866662d343065332d",
+        "616237342d376566323936393736306233222c226e6f7465223a226120736576",
+        "656e7468206b6579227d"
+      ],
+      "header": [
+        "v1",
+        "73659b7d-a75f-4be9-9ccc-e71656604f14",
+        "ENOnzopbq6ETckkrvMDQM9H4ohw9NRHC6gbXFHcwq9o",
+        "-",
+        "-"
+      ],
+      "answer": "malformed"
+    },
+    {
+      "name": "an envelope replacement naming the key it gives up twice",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "b51ae3bd-ced2-40d3-8251-aca3582f7d8b",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "0pREWxNAR4fdIGL98rEcnKbnoLp4tAvU1HtxFW0EGao=",
+        "server_scalar": [
+          "67226971c6a9254654f5d860382545526d9803baebb20010ede3426d254aae46",
+          "58c19e0e688c8118a8dae4f5189404d6"
+        ],
+        "server_public_point": [
+          "047403946c2142d5bf1e7936c71258df267206691dc5866f7a678ce5c897852a",
+          "4c0523fdad1f042fc2aca114d5a7908babdfd3f2541f61abfb83ff37446c809c",
+          "a500515f803ff28d06cb0338e97c96953b0b729a6d2d49f04e583f67e2865bd4",
+          "ac"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
+        "38332d346635342d343036622d386461622d343437306263306566323136225d",
+        "2c2267697665735f7570223a2232613033653262352d313866662d343065332d",
+        "616237342d376566323936393736306233222c2267697665735f7570223a6e75",
+        "6c6c7d"
+      ],
+      "header": [
+        "v1",
+        "b51ae3bd-ced2-40d3-8251-aca3582f7d8b",
+        "3UIcgcUS9lkqaJpnZde8OzUKVZF_F8RpJFhUA2Hwfrw",
+        "-",
+        "-"
+      ],
+      "answer": "malformed"
+    },
+    {
+      "name": "an envelope replacement of the first design, without the key it gives up",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "4832a4b3-9c4d-4e72-9bd8-3d8a6c86e1ab",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "F0H53JpLckEtgmxlPqSk0pUjORawjcs/64oIVBxA4YI=",
+        "server_scalar": [
+          "b30aca9703649a5c1c5b240949965a6a510bc80b9408fbf8cbfa03a393df3e7d",
+          "650ef6f87f730b25648d8231e0827e6a"
+        ],
+        "server_public_point": [
+          "042249f0ed2ed176ea567cb62cc574e799b479460ededa8d5eadf999b0a4cf11",
+          "e4deebfcf17a5d0f099da46fc2083252c9f796aace452b8b3723d298ed275ea2",
+          "a9bdb493b6d15cb1ed6685f2c273dcb12129a5200b97e23feab2d5ff8269ce62",
+          "f3"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
+        "38332d346635342d343036622d386461622d343437306263306566323136225d",
+        "7d"
+      ],
+      "header": [
+        "v1",
+        "4832a4b3-9c4d-4e72-9bd8-3d8a6c86e1ab",
+        "uSmyifyRjv6gWepNNFRITWG6uD7jOWZEpb_atfczbh0",
+        "-",
+        "-"
+      ],
+      "answer": "malformed"
+    },
+    {
+      "name": "an envelope replacement giving up the string null",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "ec02bbae-9224-42c4-a27e-2af8ed3fbeec",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "Czx8zwnL69HDJxE+ncHEbetZNhM7k6QR2FZzZXzpBuY=",
+        "server_scalar": [
+          "127ab5d54ea68b8c4c55a5687eff1b523098645077effb0c3bc5592a695add8b",
+          "e58e4ca1e1dcab652e7384f21093d8ac"
+        ],
+        "server_public_point": [
+          "0403bf546d646570ef5cd57d62f5344522372e31f133cdf95367e12e524c3d17",
+          "5770bf206ff3dcf74a9960ad313fa87529c05b8324370c91c74643acd0bc8808",
+          "dad80b6ca62f4cb0c4187bdb3e30268d0535d6f1566756eec997970315e9b27a",
+          "0b"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
+        "38332d346635342d343036622d386461622d343437306263306566323136225d",
+        "2c2267697665735f7570223a226e756c6c227d"
+      ],
+      "header": [
+        "v1",
+        "ec02bbae-9224-42c4-a27e-2af8ed3fbeec",
+        "LFXG6Omvb9LEck4zi1zCf9YVJo2l2UBhP1DW6vYC4mY",
+        "-",
+        "-"
+      ],
+      "answer": "malformed"
+    },
+    {
+      "name": "an envelope replacement naming the key it gives up in upper case",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "637c1ffc-3a94-4bfd-acee-6601dfc9160f",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "Nb7eagnCmsq3OpUWvpbd8mxz4EaG5ouBlAC75EyoMCQ=",
+        "server_scalar": [
+          "bde74bc237f7dfdbf906fbd9f654d0c2e2f16ba2bd37860b5808f5b49ac31419",
+          "b8e72871d973b46d0615d360899e8d9c"
+        ],
+        "server_public_point": [
+          "04a2972758f2ee3d7b6abe9427e3284eebae8b9f46c56b26ee759fe0cdf9a672",
+          "7ac018240da6d81a6d4699808508ddea28c12bbd0562fda65dcb37a80feafd1e",
+          "aaae5ffb3fdfefa6fd31a326803a53f7eb508e756a33fc2839a3db6cdbc1151d",
+          "e5"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
+        "38332d346635342d343036622d386461622d343437306263306566323136225d",
+        "2c2267697665735f7570223a2232413033453242352d313846462d343045332d",
+        "414237342d374546323936393736304233227d"
+      ],
+      "header": [
+        "v1",
+        "637c1ffc-3a94-4bfd-acee-6601dfc9160f",
+        "rITOFaPekOvgizUYEqC-1ORbeoen6i9paPA5F3Zbf8A",
+        "-",
+        "-"
+      ],
+      "answer": "malformed"
+    },
+    {
+      "name": "an envelope replacement naming the key it gives up without hyphens",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "53b006c1-3a5a-4412-a7fc-411825b55f34",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "bbf2wvd5r/hWB5cHHDcgGrE14mz0HA5W5K6dYVCCPPc=",
+        "server_scalar": [
+          "5df24af144d1612f10682fac15e40b5845a43c74a4835507ecb2e01fc24a6f91",
+          "35d75a72e70d5ae80661c80aedc694ce"
+        ],
+        "server_public_point": [
+          "0412042aafa00c1376f6bcffe7a44cd53bb4838bc0e2be81dd61441a4d4e79b5",
+          "2cfcd1a3768e44a75548b2354e840c63dc97e2244db104bf0d1d6b69e560c8fa",
+          "73d118f7a6e0c124fb27c8d84aae8f6fbf8f84c03b11e70a5114e241f9b88b28",
+          "78"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
+        "38332d346635342d343036622d386461622d343437306263306566323136225d",
+        "2c2267697665735f7570223a2232613033653262353138666634306533616237",
+        "34376566323936393736306233227d"
+      ],
+      "header": [
+        "v1",
+        "53b006c1-3a5a-4412-a7fc-411825b55f34",
+        "YXc9e6Wil_GspbSObl2KQHlxdjDCDEpdt9yLpjpebME",
+        "-",
+        "-"
+      ],
+      "answer": "malformed"
+    },
+    {
+      "name": "an envelope replacement giving up a key it does not retire",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "6c36ee1f-d5c7-49d8-9b51-aa728a8ed5ce",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "dDzFox7ciWhEIw5dH/yl9zOsS3n+ZdneM74uQYFhTBo=",
+        "server_scalar": [
+          "9178934bec9019292f9c1da264db8455e48771940bfc4fc06a98bb1555e0363b",
+          "2af54e73fd08aa1339058975ef9058c8"
+        ],
+        "server_public_point": [
+          "04dac589c727ccc37a38c605f9d0f4ea7bc994fa572096fbaf74c549ab61d5b2",
+          "1448032c44c2eb355ec494fd9bcb172642c9c89d585cb422de51e8938ebc4a30",
+          "16ab8e1d94c6bc32794f4726e0fd4629e67666866e62064904c19ee758daf492",
+          "82"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438222c2232613033653262352d",
+        "313866662d343065332d616237342d376566323936393736306233225d2c2272",
+        "657469726573223a5b2232323035306535322d303134322d346233622d616636",
+        "612d623531656661303335373432225d2c226c6f73745f7661756c7473223a5b",
+        "2238653037646638332d346635342d343036622d386461622d34343730626330",
+        "6566323136225d2c2267697665735f7570223a2232613033653262352d313866",
+        "662d343065332d616237342d376566323936393736306233227d"
+      ],
+      "header": [
+        "v1",
+        "6c36ee1f-d5c7-49d8-9b51-aa728a8ed5ce",
+        "SNGiVmSgQNMznzwT1Zw5x8kTxPXuPSzFocXCbvt48ag",
         "-",
         "-"
       ],
@@ -36017,13 +36383,13 @@
     {
       "name": "an envelope replacement with a current-key MAC beside its identity MAC",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "header": [
         "v1",
-        "3c2e2980-c86b-4446-a344-b16c52e41603",
-        "0PetKx82-Mb_anmKjIB8Ej-PvCS65PmKQN-FkM2RASE",
-        "0PetKx82-Mb_anmKjIB8Ej-PvCS65PmKQN-FkM2RASE",
+        "6002ead1-5a1e-4810-ac8b-13c30446f8a3",
+        "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
+        "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
         "-"
       ],
       "answer": "malformed"
@@ -36031,33 +36397,538 @@
     {
       "name": "an envelope replacement over an expired challenge",
       "kind": "envelope-retire",
-      "case": "an envelope replacement that retires a component",
+      "case": "an envelope replacement that gives up the key in use",
       "route": "0x0a",
       "challenge": {
-        "challenge_id": "3c2e2980-c86b-4446-a344-b16c52e41603",
+        "challenge_id": "6002ead1-5a1e-4810-ac8b-13c30446f8a3",
         "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
         "op": "0x0a",
-        "nonce_b64": "78J2iB+MpfNgOep7RaCTxmwBCv8qg5nVc1q/wJcZMdg=",
+        "nonce_b64": "QUgBhTFnwZNevUWuGdq1zXLI+V0rjEWzq0kNlyyWikE=",
         "server_scalar": [
-          "6752e3b08d0fe39f7b343682871f63407e1590bb8524c6c178d163ce8c38a6d6",
-          "b56600fff9322d4f84edaee0346279e8"
+          "8db71f602dc10f56f3f30861451a46261844fda32a832c51da9689d22dd3320c",
+          "3c0decd7085ec260ffaa82996a0751eb"
         ],
         "server_public_point": [
-          "044faf29ced89a79f13992b6094a462668bb59e6a506b881b2e1bd389d5d0ea5",
-          "ce76314ec0a65ed40c29ac43a16d79e2eaef9964d932f0fd02abd1c683a25eb1",
-          "fc19ca13158a46a8588f7b79c34cd1e37880767f82bf641bd3f69a1c7c8cc5f4",
-          "4b"
+          "047c61330a106f0c4e27129806544c61ecca2ee0f2a97c28f077009d1af04350",
+          "5580d49934849c539aba9b47f5895c3689e3020d720f5fc487a1913e5180aaed",
+          "a384cbc47265c6ccf46b65a87114d26229baf7f157c3ab9fcc09c401298b4ff2",
+          "1c"
         ],
         "expiry": 1798761540
       },
       "header": [
         "v1",
-        "3c2e2980-c86b-4446-a344-b16c52e41603",
-        "0PetKx82-Mb_anmKjIB8Ej-PvCS65PmKQN-FkM2RASE",
+        "6002ead1-5a1e-4810-ac8b-13c30446f8a3",
+        "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
         "-",
         "-"
       ],
       "answer": "no-challenge"
+    },
+    {
+      "name": "an envelope replacement giving up another person's key",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "560bbe87-21d4-4b82-8325-818e2e93aeec",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "Rwc6NrR1gY7pGyS0UCERoL/MaOp46acBerir/xqlQyA=",
+        "server_scalar": [
+          "4b4cbacbb978eb93292b9efd2b109cecdc00fb84949153f72d1789bd8ef61753",
+          "1d855c6a6e87a8907d9e1d7d3bc371fa"
+        ],
+        "server_public_point": [
+          "04b06ee965487ba1497608b08e9066b0d054e9119cf5448f10870606ba53279f",
+          "3c8e8a8717954b4091d8254c1fc1bf71d6dde95e62702975aca2d5333ab9b3c0",
+          "d8504f01d06fa235a66a9151ae70200fd1c0db552a5da349156d59615944039a",
+          "5c"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233222c2261396238633764362d653566342d346133622d396332",
+        "642d316530663961386237633664225d2c226c6f73745f7661756c7473223a5b",
+        "2238653037646638332d346635342d343036622d386461622d34343730626330",
+        "6566323136225d2c2267697665735f7570223a2261396238633764362d653566",
+        "342d346133622d396332642d316530663961386237633664227d"
+      ],
+      "header": [
+        "v1",
+        "560bbe87-21d4-4b82-8325-818e2e93aeec",
+        "q_wdgbGTAOItJLjXo8U6L4IJkHv4kWmgshZFD7-Irag",
+        "-",
+        "-"
+      ],
+      "answer": "gives-up-not-in-use"
+    },
+    {
+      "name": "an envelope replacement giving up a waiting key",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "3de38ef9-8ae7-4719-b2cd-aba448df8585",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "G0fDO/zpYZP99vHsTLyNmQhNloBjfSEkeXorySJ2RaQ=",
+        "server_scalar": [
+          "abd66ea4a2385d06cc8dc8bb188e1b5daa10d8bdb60314e0f17db07a10e50e39",
+          "127ade88af9ee1039f7429065e219e9b"
+        ],
+        "server_public_point": [
+          "044a097785efc2f8336d4e7dcd0e1888f02f219c40cf8c213b3db21bb06f3f92",
+          "8000bc1314a66a92b6cd76f348a81daeaeb4d23cdd94877851f1f54733925b92",
+          "8cf52ca2e60795b42b07d99d7bc1639b06a9e74e2dedf6477e91c803fb6d7065",
+          "8e"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b5d2c2272657469726573223a5b22633061",
+        "31623263332d643465352d346636302d383137322d3833393461356236633764",
+        "38222c2232613033653262352d313866662d343065332d616237342d37656632",
+        "3936393736306233225d2c226c6f73745f7661756c7473223a5b223865303764",
+        "6638332d346635342d343036622d386461622d34343730626330656632313622",
+        "5d2c2267697665735f7570223a2263306131623263332d643465352d34663630",
+        "2d383137322d383339346135623663376438227d"
+      ],
+      "header": [
+        "v1",
+        "3de38ef9-8ae7-4719-b2cd-aba448df8585",
+        "EMWXgLDRKF2yUkmvxn_Ril83WltItL4h-WzNlQ-Bk7U",
+        "-",
+        "-"
+      ],
+      "answer": "gives-up-not-in-use"
+    },
+    {
+      "name": "an envelope replacement giving up a key retired before",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "5a50e0f4-ef99-4744-bfeb-82cfc183d500",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "3m2SZHY+mPunFVCH/BeBumw/lAqZKH7kyZJRlo2Y61g=",
+        "server_scalar": [
+          "f5b55860ead2df58efcba52d20636ad0044b0ba71de67173afa0d23a59dce3c5",
+          "5eafbcafe7a57ec097b72468223fff07"
+        ],
+        "server_public_point": [
+          "04748afece5e1fa9bcb2bafeb37b5a6abe829f00aa589175fb977fee757e4a27",
+          "74712634dc67f89e9ade7b907aa0bfefb8d8071043b1e5c10ea37c0082a52a18",
+          "4a2fd2849cb35bfb4bb666c06d6fefd2efe82d4c39885bd4037a00e03fb5cd18",
+          "cc"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233222c2232323035306535322d303134322d346233622d616636",
+        "612d623531656661303335373432225d2c226c6f73745f7661756c7473223a5b",
+        "2238653037646638332d346635342d343036622d386461622d34343730626330",
+        "6566323136225d2c2267697665735f7570223a2232323035306535322d303134",
+        "322d346233622d616636612d623531656661303335373432227d"
+      ],
+      "header": [
+        "v1",
+        "5a50e0f4-ef99-4744-bfeb-82cfc183d500",
+        "yiZexVUi1s1YyWqPU4PiiCR2LvkWrracUMLYot6ulig",
+        "-",
+        "-"
+      ],
+      "answer": "gives-up-not-in-use"
+    },
+    {
+      "name": "an envelope replacement retiring the key in use without giving it up",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "8de404cb-9c7e-460f-b1c4-59b51ba60190",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "pvTSdt4mbsqIW7ID3Dr3w0gisOhQ0AiLklqYlxpMbK0=",
+        "server_scalar": [
+          "a807f650d9cf114d1644f336442ce1f1321a943f31ef2973fcce759dd54c4a45",
+          "81efc4b42ca21fb8c929dd3198a80a86"
+        ],
+        "server_public_point": [
+          "047c56f7aad60445a88552ba2ea602ff850569c616c8e18e9c642e1341004e7e",
+          "a6012e1c87cce85ebb5046a5984b0db57fa4f5b1c20bc258cca5427248e72633",
+          "e0bf9f1246f561dc6a7a36887f964c2bf513508e04efc566e0691c2507457072",
+          "9a"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b5d2c2267697665",
+        "735f7570223a6e756c6c7d"
+      ],
+      "header": [
+        "v1",
+        "8de404cb-9c7e-460f-b1c4-59b51ba60190",
+        "gzJNicGvuc_e0sz_7moNPnG_z65B8w9zptxvKsg2mL4",
+        "-",
+        "-"
+      ],
+      "answer": "key-in-use"
+    },
+    {
+      "name": "an envelope replacement retiring a key retired before",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "50d517a5-8e82-405c-ad33-eb49e18773c1",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "U3vlh9vlPBULsgzW0pfN862eeO2zOseAevtCByCiS9U=",
+        "server_scalar": [
+          "a40a6634b46a12d20c1ea9321795b2b3002572501c52740c8e9331c3a24121e7",
+          "1a2ada5fa290f11050a4e6f2c2332fd1"
+        ],
+        "server_public_point": [
+          "04e0b9074b8cf08bd0aa5cd651b85a8371315fee17068497ecfbe004e2bbb80a",
+          "66842f3d20db69ef1d54231b8c2f03beab7760219a239db98c023f95a0cd83ba",
+          "b66411e08049975ccdcfcccb820e6c61521b89df2401ed906d819fd8cf40b0d1",
+          "0a"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233222c2232323035306535322d303134322d346233622d616636",
+        "612d623531656661303335373432225d2c226c6f73745f7661756c7473223a5b",
+        "2238653037646638332d346635342d343036622d386461622d34343730626330",
+        "6566323136225d2c2267697665735f7570223a2232613033653262352d313866",
+        "662d343065332d616237342d376566323936393736306233227d"
+      ],
+      "header": [
+        "v1",
+        "50d517a5-8e82-405c-ad33-eb49e18773c1",
+        "Hny8pCAr-48R3KcRisMrIWLGAEDPvO4XOAh7rFhOS4Y",
+        "-",
+        "-"
+      ],
+      "answer": "key-in-use"
+    },
+    {
+      "name": "an envelope replacement retiring another person's key, and keeping nothing",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "eda34fa7-e9a3-4632-b372-cf619e82b2ae",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "XsX5xfYZ/5XoD/scVOWyhYFhMKCSWaO6cUa4516nxFk=",
+        "server_scalar": [
+          "6519820d0c09154896d97522fb6d63feb5ce79d096cb6f05df9b505ba48639f7",
+          "79b2daa8e0435f2e7e54dcf63a4a1f5f"
+        ],
+        "server_public_point": [
+          "047f9a37394e1730d9863664f61869559bb06c20f1e196b888b530ff089e85c0",
+          "4f428c6b3fdf49647d70ba8cc29050846ff5a8f6aee9fd7f1b456cf5b0dacaa7",
+          "e4d48089a86956e5bddc3a6adb0c58268c8860d4ed793ea25664ad569ed610ac",
+          "66"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b5d2c2272657469726573223a5b22326130",
+        "33653262352d313866662d343065332d616237342d3765663239363937363062",
+        "33222c2261396238633764362d653566342d346133622d396332642d31653066",
+        "3961386237633664225d2c226c6f73745f7661756c7473223a5b223865303764",
+        "6638332d346635342d343036622d386461622d34343730626330656632313622",
+        "5d2c2267697665735f7570223a2232613033653262352d313866662d34306533",
+        "2d616237342d376566323936393736306233227d"
+      ],
+      "header": [
+        "v1",
+        "eda34fa7-e9a3-4632-b372-cf619e82b2ae",
+        "3xjj3pP4gWewhxNKTwnOjrcUH95b0QjkuJ6xqDXflLg",
+        "-",
+        "-"
+      ],
+      "answer": "key-in-use"
+    },
+    {
+      "name": "an envelope replacement that neither keeps nor retires the waiting key, and confirms no vault",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "9a509490-465e-4317-a6ff-f81717fcf0a2",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "f91w5lu8Twb6RnKOCraA8P4Ddy3SNtreAqXr9Mlz7MM=",
+        "server_scalar": [
+          "f5aa3c94ecf4df8f2317ee897c088c3a2b978a810660fed57aaa7a9595a59bfb",
+          "09e7dc2869866ab1a24850b41bce224e"
+        ],
+        "server_public_point": [
+          "047370c04f03f9c63369790709225a173b24a64a053f69f42f644d0434b67d33",
+          "61e8f66b54fbac6f4a12106bbb14a3177bcb8ec47c09d5840a3088e5affc483c",
+          "ddff1369957cae255e7dc451165fc70639a37631c15dfd4ffd3eab87ead360f4",
+          "06"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b5d2c2272657469726573223a5b22326130",
+        "33653262352d313866662d343065332d616237342d3765663239363937363062",
+        "33225d2c226c6f73745f7661756c7473223a5b5d2c2267697665735f7570223a",
+        "2232613033653262352d313866662d343065332d616237342d37656632393639",
+        "3736306233227d"
+      ],
+      "header": [
+        "v1",
+        "9a509490-465e-4317-a6ff-f81717fcf0a2",
+        "SSqoRdjy7C-xRXvmGefvloPunF7Lth3xU9x8hoa3x1Y",
+        "-",
+        "-"
+      ],
+      "answer": "components-not-kept"
+    },
+    {
+      "name": "an envelope replacement giving up the key in use with no vault confirmed",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "0c9de271-7279-4162-bf62-f676558b93c3",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "rB3sMD5Nee1wUEF0t4GlhyJKtVrJi2KWmGWAmhX3hPU=",
+        "server_scalar": [
+          "23286363556e81bbf2333c682027d8bf6333e980a722b42e839ec383507e0afc",
+          "85dcd4f9a058bbfc5ea2dc11d60ae82e"
+        ],
+        "server_public_point": [
+          "049466eb2ae2f0a0c705ea6ed18adc4cabeac96159ca5f63ad6a5289692411dc",
+          "480c78a44cb0cc33b71566eab61e839ada41f3aea1784de0c111e0af0a632cff",
+          "d01ec956cc75ff6ada0be250fb7764d5012bb1fbc5f241555f87c1a6e0696892",
+          "ad"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b5d2c2267697665",
+        "735f7570223a2232613033653262352d313866662d343065332d616237342d37",
+        "6566323936393736306233227d"
+      ],
+      "header": [
+        "v1",
+        "0c9de271-7279-4162-bf62-f676558b93c3",
+        "WihzRdh7k_MksCMM_JU_-WIqvS5AplcJLLWjwEtdo-0",
+        "-",
+        "-"
+      ],
+      "answer": "loss-confirmation-required"
+    },
+    {
+      "name": "an envelope replacement confirming a vault the server does not find",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "4d161d73-54e2-4617-b305-d25368ec87ac",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "i/kW4AmAGDlVY/zTDmk/HFvoXGAdF897R6X9KVHxC+s=",
+        "server_scalar": [
+          "26a30e726cc9f032d92ddf97a1bc3bb14eb91db273e4d78b5780f0165a395478",
+          "589b4f9f03591393b5e3aa5331eb8f13"
+        ],
+        "server_public_point": [
+          "041740f57433826897ff3503f3d6b2e10c00bea391c4e67256bcf8d81f610849",
+          "6814430bfedc03a49a26b456331bde15718786a1385402255538f1ced6bcd588",
+          "3a9813466c1777d2fb46736f5eecaa2a397b8fffcbf9f62591cb9e2a88fdc95d",
+          "d2"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
+        "36302d383137322d383339346135623663376438225d2c227265746972657322",
+        "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
+        "38332d346635342d343036622d386461622d343437306263306566323136222c",
+        "2234353761326466642d393335352d343062352d383436392d65343833313664",
+        "3339353933225d2c2267697665735f7570223a2232613033653262352d313866",
+        "662d343065332d616237342d376566323936393736306233227d"
+      ],
+      "header": [
+        "v1",
+        "4d161d73-54e2-4617-b305-d25368ec87ac",
+        "KoZUStgZeiz9ISKeH0y6eUu7zFHyBmZVO1TKz0jeSwU",
+        "-",
+        "-"
+      ],
+      "answer": "loss-list-differs"
+    },
+    {
+      "name": "an envelope replacement retiring a waiting key and confirming a vault",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "32b0b520-3a59-4525-af11-eee90dd31e5a",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "RFdhQIN+W4TNIhyLN9uxbHQnC8jM556HGB3WelZczNA=",
+        "server_scalar": [
+          "e18d7e20d8b421eeb476a754a6dbea5553e4edd1770ba0eb78ca0513d55e3fe7",
+          "132d1e1f490405e730675b56dfe9bb53"
+        ],
+        "server_public_point": [
+          "04d069b42f7988d5b466efcbe15ad54a14efa65324c3a156b73f8eff8b62ba96",
+          "ae235b6317d9675bee7827e9978530fe9448987179dcc7275db89f48d68c499e",
+          "84dcf113487536f6c1faff41a54620a5536a70b2a9cf0d8b004136d56994f945",
+          "62"
+        ],
+        "expiry": 1798761600
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2232613033653262352d313866662d3430",
+        "65332d616237342d376566323936393736306233225d2c227265746972657322",
+        "3a5b2263306131623263332d643465352d346636302d383137322d3833393461",
+        "35623663376438225d2c226c6f73745f7661756c7473223a5b22386530376466",
+        "38332d346635342d343036622d386461622d343437306263306566323136225d",
+        "2c2267697665735f7570223a6e756c6c7d"
+      ],
+      "header": [
+        "v1",
+        "32b0b520-3a59-4525-af11-eee90dd31e5a",
+        "UiW9kje8w38kyr8PJrxa6-d217vyp5Z3doejsnDknGo",
+        "-",
+        "-"
+      ],
+      "answer": "loss-list-differs"
+    },
+    {
+      "name": "an envelope replacement sent again after it was taken",
+      "kind": "envelope-retire",
+      "case": "an envelope replacement that gives up the key in use",
+      "route": "0x0a",
+      "challenge": {
+        "challenge_id": "d2aafe1e-20d4-495a-968b-dfec07fed007",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "uvZK+r+OFLlHPaso3vlNzyRpcGrcMy6JN/pLz+jDCc8=",
+        "server_scalar": [
+          "1a4f6109264461c39541ccf34d3ebe83f0af6f7fdf099bef51f2e1ffcf07f1d5",
+          "eaa36729cdc0acbb5c00d690a56731a7"
+        ],
+        "server_public_point": [
+          "04ba2089379d187a9aa5d303597f79a796f1e4dbd77ee71a42b915dfa363daed",
+          "1de3def23091cb6268e3ebc71bc8b9f13a8e946b9caf3d44c8c5752bd56ce042",
+          "00c24b3c44829ec17fe45ec99b1fbbf61cb5b18ef8809332b512d171a041f112",
+          "12"
+        ],
+        "expiry": 1798761600
+      },
+      "stored_envelope_sha256": "0704cb188aa533172907515a8a4655a350c3d18b6c3d1ed04393024c132379c5",
+      "account": {
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "identity_scalar": "11",
+        "identity_public_point": [
+          "044099952208b4889600a5ebbcb13e1a32692befb0733b41e6dcc614e42e5805",
+          "f817012a991af1f486caf3a9add9ffcc035ecf94777833059839474594af6035",
+          "98163ad3f8008ad0cd9b797d277f2388b304da4d2faa9680ecfa650ef5e23b09",
+          "a0"
+        ],
+        "components": [
+          {
+            "component_id": "2a03e2b5-18ff-40e3-ab74-7ef2969760b3",
+            "status": "retired"
+          },
+          {
+            "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+            "status": "pending-pop"
+          },
+          {
+            "component_id": "22050e52-0142-4b3b-af6a-b51efa035742",
+            "status": "retired"
+          }
+        ]
+      },
+      "loss": [],
+      "header": [
+        "v1",
+        "d2aafe1e-20d4-495a-968b-dfec07fed007",
+        "BaS9YUo-mN7ZuQgPm4mKURzsuRsqq5KQDbE12ggAw54",
+        "-",
+        "-"
+      ],
+      "answer": "envelope-changed"
     },
     {
       "name": "a share once the vault is protected: the new holder's team private-key row of the current generation",

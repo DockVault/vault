@@ -7271,25 +7271,25 @@
       "answer": "accepted"
     },
     {
-      "name": "an envelope replacement that retires a component",
+      "name": "an envelope replacement that gives up the key in use",
       "kind": "envelope-retire",
       "op": "0x0a",
       "route": "0x0a",
       "now": 1798761540,
       "challenge": {
-        "challenge_id": "3c2e2980-c86b-4446-a344-b16c52e41603",
+        "challenge_id": "6002ead1-5a1e-4810-ac8b-13c30446f8a3",
         "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
         "op": "0x0a",
-        "nonce_b64": "78J2iB+MpfNgOep7RaCTxmwBCv8qg5nVc1q/wJcZMdg=",
+        "nonce_b64": "QUgBhTFnwZNevUWuGdq1zXLI+V0rjEWzq0kNlyyWikE=",
         "server_scalar": [
-          "6752e3b08d0fe39f7b343682871f63407e1590bb8524c6c178d163ce8c38a6d6",
-          "b56600fff9322d4f84edaee0346279e8"
+          "8db71f602dc10f56f3f30861451a46261844fda32a832c51da9689d22dd3320c",
+          "3c0decd7085ec260ffaa82996a0751eb"
         ],
         "server_public_point": [
-          "044faf29ced89a79f13992b6094a462668bb59e6a506b881b2e1bd389d5d0ea5",
-          "ce76314ec0a65ed40c29ac43a16d79e2eaef9964d932f0fd02abd1c683a25eb1",
-          "fc19ca13158a46a8588f7b79c34cd1e37880767f82bf641bd3f69a1c7c8cc5f4",
-          "4b"
+          "047c61330a106f0c4e27129806544c61ecca2ee0f2a97c28f077009d1af04350",
+          "5580d49934849c539aba9b47f5895c3689e3020d720f5fc487a1913e5180aaed",
+          "a384cbc47265c6ccf46b65a87114d26229baf7f157c3ab9fcc09c401298b4ff2",
+          "1c"
         ],
         "expiry": 1798761600
       },
@@ -7304,8 +7304,16 @@
         ],
         "components": [
           {
-            "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+            "component_id": "2a03e2b5-18ff-40e3-ab74-7ef2969760b3",
             "status": "active"
+          },
+          {
+            "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+            "status": "pending-pop"
+          },
+          {
+            "component_id": "22050e52-0142-4b3b-af6a-b51efa035742",
+            "status": "retired"
           }
         ]
       },
@@ -7320,9 +7328,13 @@
         "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
         "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
         "38332d346635342d343036622d386461622d343437306263306566323136225d",
-        "7d"
+        "2c2267697665735f7570223a2232613033653262352d313866662d343065332d",
+        "616237342d376566323936393736306233227d"
       ],
       "stored_envelope_sha256": "6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549",
+      "loss": [
+        "8e07df83-4f54-406b-8dab-4470bc0ef216"
+      ],
       "transcript_fields": [
         {
           "field": "L",
@@ -7335,13 +7347,13 @@
         {
           "field": "cid",
           "hex": [
-            "33633265323938302d633836622d343434362d613334342d6231366335326534",
-            "31363033"
+            "36303032656164312d356131652d343831302d616338622d3133633330343436",
+            "66386133"
           ]
         },
         {
           "field": "nonce",
-          "hex": "efc276881f8ca5f36039ea7b45a093c66c010aff2a8399d5735abfc0971931d8"
+          "hex": "414801853167c1935ebd45ae19dab5cd72c8f95d2b8c45b3ab490d972c968a41"
         },
         {
           "field": "uid",
@@ -7356,15 +7368,125 @@
         },
         {
           "field": "h_body",
-          "hex": "ba24fa87ce0e316ee527f65cce6706e5d1dc4711a79c0f1b669e7d3451d47e0f"
+          "hex": "512ba4851ef585193741186ebde6e4c9093cbdf50c91795e23e960af5c17bc1b"
         }
       ],
-      "transcript_sha256": "b3af80d8d73bbfc011baa71b06b17433331ff9e5cd51abfefb7bc96097ce6b7d",
-      "mac_identity_b64url": "0PetKx82-Mb_anmKjIB8Ej-PvCS65PmKQN-FkM2RASE",
+      "transcript_sha256": "c895302ee47f1e158a17b1a7dc7dad1ee569bafdb14c141c3305d8223a532b14",
+      "mac_identity_b64url": "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
       "header": [
         "v1",
-        "3c2e2980-c86b-4446-a344-b16c52e41603",
-        "0PetKx82-Mb_anmKjIB8Ej-PvCS65PmKQN-FkM2RASE",
+        "6002ead1-5a1e-4810-ac8b-13c30446f8a3",
+        "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
+        "-",
+        "-"
+      ],
+      "answer": "accepted"
+    },
+    {
+      "name": "an envelope replacement that retires a waiting key and gives up none",
+      "kind": "envelope-retire",
+      "op": "0x0a",
+      "route": "0x0a",
+      "now": 1798761540,
+      "challenge": {
+        "challenge_id": "76abe30b-f50a-4ef5-b3d3-1563cc93675c",
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "op": "0x0a",
+        "nonce_b64": "vq4JS91+hyjfvhN1W5q3DKFfDSTbSx1lD9gNsdF2How=",
+        "server_scalar": [
+          "68f6b80f0bb4843a339ba6d5bc5d70d12a82f956b94a89238ff433d233aa84c2",
+          "66b4700404d401b68a0cbf5755c21ba0"
+        ],
+        "server_public_point": [
+          "0445414564726519369fc5d9397f1090fc4ce1fdc4a740a32bf3f8be8e95119c",
+          "07d6fca9d33e236748daf64efbcb9da15e0c9dd95e3561ea431bf50a7b1c711d",
+          "a00452c68ffa64c4001e70ad5557e9917f7eda5798332592f29dc8556fadc7e9",
+          "43"
+        ],
+        "expiry": 1798761600
+      },
+      "account": {
+        "person_id": "4c7e9a1b-2d3f-4a5b-8c6d-7e8f9a0b1c2d",
+        "identity_scalar": "11",
+        "identity_public_point": [
+          "044099952208b4889600a5ebbcb13e1a32692befb0733b41e6dcc614e42e5805",
+          "f817012a991af1f486caf3a9add9ffcc035ecf94777833059839474594af6035",
+          "98163ad3f8008ad0cd9b797d277f2388b304da4d2faa9680ecfa650ef5e23b09",
+          "a0"
+        ],
+        "components": [
+          {
+            "component_id": "2a03e2b5-18ff-40e3-ab74-7ef2969760b3",
+            "status": "active"
+          },
+          {
+            "component_id": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8",
+            "status": "pending-pop"
+          },
+          {
+            "component_id": "22050e52-0142-4b3b-af6a-b51efa035742",
+            "status": "retired"
+          }
+        ]
+      },
+      "body": [
+        "7b22656e637279707465645f707269766174655f6b6579223a227b5c22765c22",
+        "3a322c5c226e616d655c223a5c22746865206e657720656e76656c6f70652c20",
+        "7769746820746865206b6570742073656564735c227d222c227265706c616365",
+        "73223a2236303331643263663763336163313563313664396265666137396661",
+        "3664376461616166376430643861373038323236336531363732653763643432",
+        "65353439222c226b65657073223a5b2232613033653262352d313866662d3430",
+        "65332d616237342d376566323936393736306233225d2c227265746972657322",
+        "3a5b2263306131623263332d643465352d346636302d383137322d3833393461",
+        "35623663376438225d2c226c6f73745f7661756c7473223a5b5d2c2267697665",
+        "735f7570223a6e756c6c7d"
+      ],
+      "stored_envelope_sha256": "6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549",
+      "loss": [
+        "8e07df83-4f54-406b-8dab-4470bc0ef216"
+      ],
+      "transcript_fields": [
+        {
+          "field": "L",
+          "hex": "646f636b7661756c742d7a6b2d6b65792d70726f6f662d7631"
+        },
+        {
+          "field": "op",
+          "hex": "0a"
+        },
+        {
+          "field": "cid",
+          "hex": [
+            "37366162653330622d663530612d346566352d623364332d3135363363633933",
+            "36373563"
+          ]
+        },
+        {
+          "field": "nonce",
+          "hex": "beae094bdd7e8728dfbe13755b9ab70ca15f0d24db4b1d650fd80db1d1761e8c"
+        },
+        {
+          "field": "uid",
+          "hex": [
+            "34633765396131622d326433662d346135622d386336642d3765386639613062",
+            "31633264"
+          ]
+        },
+        {
+          "field": "h_id",
+          "hex": "82c56b9fc50ef00a01347c837ca9c5b3c259c61aafe52faf3c282099770a3ec0"
+        },
+        {
+          "field": "h_body",
+          "hex": "ef724acee869116c8399fa0400909cbd9d0cbc34a9013b46e42bbeffaaacf9d8"
+        }
+      ],
+      "transcript_sha256": "7f34bba85ee5278d8dd5af1d8c92bd6064c3f8c3e56cce494d4e169c4ce5e465",
+      "mac_identity_b64url": "ImOzshilvrjY0A8W_6QHNbDGSjmRT2SM2iI-GDk4_Vc",
+      "header": [
+        "v1",
+        "76abe30b-f50a-4ef5-b3d3-1563cc93675c",
+        "ImOzshilvrjY0A8W_6QHNbDGSjmRT2SM2iI-GDk4_Vc",
         "-",
         "-"
       ],

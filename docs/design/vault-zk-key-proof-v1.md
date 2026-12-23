@@ -1080,9 +1080,10 @@ private-key, direct or name-index row is its recipient's alone and takes no clos
 
 The kit acknowledgement names only the caller's own `active` components. A row reported must also be
 served (v3 design, section 3.3); a row with an open failure report is served and may be reported by
-another holder. For a team row, while the reporter's own version-2 row of its generation still
-keeps its version-2 value, the generation's classical component must match the key that row opens to
-(v3 design, section 3.2).
+another holder. For a verification or a close of a team row, while the row's generation still keeps its
+version-2 value, the generation's classical component must match the key the caller's own version-2 row of
+it opens to (v3 design, section 3.2). A failure report is never refused for it: a person who finds the
+classical component wrong reports the row as failed.
 
 A report or a close that the server takes answers `accepted`; a failure report that is only recorded
 answers why: `row-verified` (the row counts now) or `failure-recorded-no-effect` (the row keeps no
@@ -1095,7 +1096,7 @@ nothing:
 | `no-such-row` | a row is not a row of the vault the statement names |
 | `row-changed` | a row's epoch or the SHA-256 of its stored wrap differs from the statement's |
 | `not-reportable` | the caller may not report the row (above), or, for a close, does not hold its key |
-| `classical-key-not-confirmed` | a team row's generation has a classical component that is not its key |
+| `classical-key-not-confirmed` | a verification or a close of a team row whose classical component is not its key |
 | `failure-report-open-on-row` | a verification report names a row with an open failure report |
 | `failure-report-open` | the caller already has a failure report on the row, open or recorded, not lapsed |
 | `failure-report-closed` | the caller's report on the row was closed, and the row still holds those bytes |
@@ -1104,6 +1105,17 @@ nothing:
 | `recipient-decides` | a close of a row that is not a `0x0213` team data-key row |
 | `no-open-failure-report` | a close names a reporter with no failure report on the row, or a lapsed one |
 | `reporter-manages` | a close names a reporter who manages the vault's keys |
+
+The table lists the answers; where a row fails more than one rule, the first in this order is given. Before
+any row: `malformed`, then `not-reportable` for a caller who holds no key of the vault; then for each row
+in turn, `no-such-row`, then `row-changed`, then the row's own rules. For a verification: `not-reportable`,
+`classical-key-not-confirmed`, `failure-report-open-on-row`. For a failure report: `not-reportable`,
+`failure-report-open`, `failure-report-closed`, and after every row `failure-report-limit`. For a close:
+`recipient-decides`, `not-a-manager`, `not-reportable`, `classical-key-not-confirmed`,
+`no-open-failure-report`, `reporter-manages`. A failure report the server takes is judged for each row: a
+row that keeps no version-2 form is `failure-recorded-no-effect` even if it counts, then a row that counts
+is `row-verified`, else the report takes effect. The statement answers `accepted` when it takes effect on
+any row it names, else `row-verified` when one of them counts, else `failure-recorded-no-effect`.
 
 The header carries the identity MAC and `-` in both other places. A header without the identity MAC,
 with a MAC in a place the operation does not use, or with a MAC that is not the one spelling of its 32 bytes
@@ -1194,23 +1206,64 @@ T = SHA-256( L 0x00 op 0x00 cid 0x00 nonce 0x00 uid 0x00 h_id 0x00 h_body )
 ```
 
 Roles: identity only; both other places of the header hold `-`. The body is compact JSON, read as signed
-as 14.3 says, with the keys in this order and no others:
+as 14.3 says, with exactly these six keys, in this order, each always present:
 
 ```
 {"encrypted_private_key":<the new envelope, as the string stored>,"replaces":<64 lowercase hex>,
- "keeps":[<uuid>, ...],"retires":[<uuid>, ...],"lost_vaults":[<uuid>, ...]}
+ "keeps":[<uuid>, ...],"retires":[<uuid>, ...],"lost_vaults":[<uuid>, ...],"gives_up":<uuid or null>}
 ```
 
 `replaces` is the SHA-256 of the stored envelope the writer read, `keeps` the components whose secrets the
 new envelope holds, `retires` the components it retires (never none: a write that retires nothing is not
-this operation) and `lost_vaults` the vaults the person confirmed losing (an empty list when none). So a
-proof authorizes one replacement of one envelope with one set of retirements and losses: a proof made
-before another tab wrote the envelope fails `replaces`, and a body that names other vaults fails the MAC.
+this operation), `lost_vaults` the vaults the person confirmed losing (an empty list when none) and
+`gives_up` the component in use that the person agreed to give up, one of those in `retires`, or `null`,
+written out, when the write gives up none and retires only waiting keys. A body with five keys or seven, a
+key twice, `gives_up` left out, the string `"null"`, or a uuid in capitals or without its hyphens is
+malformed, and so is a `gives_up` that is not `null` and is not in `retires`. So a proof authorizes one
+replacement of one envelope with one set of retirements and losses and one key given up: a proof made before
+another tab wrote the envelope fails `replaces`, and a body that names other vaults or another key fails the
+MAC.
 
 The challenge is account-scoped, from the same table as `0x07` and `0x08`, issued for operation `0x0A`,
 with the same lifetime and rate budget; it is consumed as in 14.1. The server checks, in this order: the
 header (`malformed`); the body (`malformed`); a live challenge of the caller's (`no-challenge`) issued for
-`0x0A` (`other-operation`); the identity MAC (`proof-failed`); then, under the account-row lock, `replaces`
-against the stored envelope (`envelope-changed`). Which components and vaults the write may name is decided
-after this, under the locks of the envelope design (section 10, step 4); the envelope's own proof of
-possession is not part of this write.
+`0x0A` (`other-operation`); the identity MAC (`proof-failed`); then, under the locks of section 16.1 of
+`docs/design/vault-zk-hybrid-wrap-v3.md` and with the caller's components as read under them: `replaces`
+against the stored envelope (`envelope-changed`); a `gives_up` that is not `null` against the caller's key
+in use at that moment (`gives-up-not-in-use`); each other component in `retires` against the caller's
+waiting keys at that moment (`key-in-use`); every component of the caller's in use or waiting against
+`keeps` and `retires` (`components-not-kept`); and the vaults lost against `lost_vaults`
+(`loss-confirmation-required`, then `loss-list-differs`). The first that fails is the answer, and nothing
+changes. Each is described below; the envelope's own proof of possession is not part of this write.
+
+- **`malformed`**, for a `gives_up` that is not `null` and not in `retires`, is answered 422: the body is
+  well formed but contradicts itself. The other forms above are refused as every malformed body is.
+- **`gives-up-not-in-use`** (409): `gives_up` names a key that is not the caller's key in use at that
+  moment: a key retired before, a waiting key, or another person's. The key in use is given up only by
+  being named here.
+- **`key-in-use`** (409): a component in `retires` other than `gives_up` is not one of the caller's waiting
+  keys at that moment: the key in use not named as given up, a key retired before, or another person's.
+- **`components-not-kept`** (409): a component of the caller's, in use or waiting, is in neither `keeps`
+  nor `retires`, so the new envelope would drop a seed without saying so.
+- **`loss-confirmation-required`** and **`loss-list-differs`** (409): the server computes the vaults the
+  write would lose, under the same locks (`docs/design/vault-private-key-envelope-v2.md`, section 10,
+  step 4). Only giving up the key in use loses vaults; retiring a waiting key loses none, since nothing is
+  sealed to it. When that set is not empty and `lost_vaults` is, the answer is the first; otherwise
+  `lost_vaults` must equal the set, or the answer is the second.
+
+A request that was taken and is sent again is refused with `envelope-changed` and retires nothing: its
+envelope is then the stored one, so its `replaces` no longer matches, and this is checked first, before the
+key it gave up (now retired) is looked at.
+
+### 14.6 What the first text of section 14 said that no longer holds
+
+The first text of 14.5 was replaced on 2026-12-23. What it said, and what holds instead:
+
+- **The body had five keys**, `{"encrypted_private_key", "replaces", "keeps", "retires", "lost_vaults"}`.
+  It has six: `gives_up` follows `lost_vaults`, always present, `null` written out. A five-key body is
+  malformed, so a page that writes the first body is refused before any challenge is consumed.
+- **The checks after the identity MAC ended at `envelope-changed`**, and which components and vaults a write
+  may name was left to the envelope design. 14.5 now names each check and its place in the order.
+- **A write that retires a component took that component's row first.** The order of the locks is now
+  that of section 16.1 of `docs/design/vault-zk-hybrid-wrap-v3.md`: the vault rows in id order, then the
+  account row, then the components.

@@ -454,13 +454,28 @@ temporary credential. A write carries, beside the new text and its proof:
   question waited is never given up unasked (`docs/design/vault-zk-key-proof-v1.md`, section 14);
 - `keeps`: the ids of the person's key components (`user_key_components`, v3 design section 3.1), `active`
   and `pending-pop` alike, whose secrets the new envelope holds. A write without `keeps` is read as keeping
-  none. A write that leaves out such a component is refused unless the same request retires that component,
-  by name, with the person's identity key proof, after the page has told the person what it would lose.
-  Retiring a component that is a vault's only way to some of its keys needs the confirmation of section
-  10. The server takes the component's row `FOR UPDATE` before it computes what the retirement would lose,
-  so a vault's retirement, which reads the components `FOR SHARE`, never misses it (v3 design, 16.1).
+  none. A write that leaves out such a component is refused (`components-not-kept`) unless the same
+  request retires that component, by name, with the person's identity key proof (operation `0x0A`,
+  `docs/design/vault-zk-key-proof-v1.md`, section 14.5), after the page has told the person what it would
+  lose. That proof also names the component in use the person gives up (`gives_up`), or none: only the
+  component in use is given up, and any other component it retires must be waiting. A rewrite and a
+  passphrase change retire nothing, and name every component in `keeps`. Giving up a component that is a
+  vault's only way to some of its keys needs the confirmation of section 10; retiring a waiting one loses
+  nothing, since nothing is sealed to it.
+
+  The server takes its locks in the order of v3 design section 16.1. It reads, without a lock, the vaults
+  in which the person has a key row or a wrap sealed to a component the write retires; locks those vault
+  rows in ascending id order; then the account row; then the person's components, those it retires
+  `FOR UPDATE`; and reads the set of vaults again. If the set names a vault it did not lock, it runs the
+  whole write again. Only then does it check, in this order (key-proof design, section 14.5): `replaces`
+  (`envelope-changed`), the component given up (`gives-up-not-in-use`), the other components retired
+  (`key-in-use`), the components kept (`components-not-kept`) and the vaults lost
+  (`loss-confirmation-required`, then `loss-list-differs`). So a vault's retirement, which reads the
+  components `FOR SHARE` after the same vault rows, never misses it.
+
   An envelope write is the only way a person retires their own component, besides erasure; the server
-  deletes every wrap sealed to it in the same transaction (v3 design, section 3.3).
+  deletes every wrap sealed to it in the same transaction, but the last form of an epoch or generation,
+  which it keeps (v3 design, section 3.3, "The kept last row").
 
 **Registration and activation.** A hybrid key component is registered as `pending-pop` only with the
 SHA-256 of the stored envelope that holds its seed, which the server compares with the stored bytes in the
@@ -520,9 +535,11 @@ version-2 envelope of its own:
      kit gave, for this question alone; a vault whose name stays closed is told by its label, the day it was
      made and its size. Where the route gives no answer, the page says that it does not know what would be
      lost, and nothing is written;
-  4. the write retires the component, names that set of vaults, and carries the identity key proof. The
-     server takes the component's row `FOR UPDATE`, computes the same set under the account-row lock, and
-     refuses the write unless the two are equal.
+  4. the write retires the component, names it as the one given up (`gives_up`), names that set of
+     vaults, and carries the identity key proof. The server takes the locks in the order of v3 design
+     section 16.1 (the vault rows in id order, the account row, then the component's row `FOR UPDATE`),
+     computes the same set under them, and refuses the write unless the two are equal
+     (`loss-confirmation-required` when the write names none, else `loss-list-differs`).
 
   What another holder who may manage the vault holds is regained by a re-grant, once the person has a new
   component (v3 design, section 10.1).

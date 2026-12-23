@@ -218,16 +218,20 @@ writes what it is about:
 - `older-releases-refuse-version-3-wraps` holds while any `key_wraps` row exists, and ends when none does. It
   asks for a version above every release that serves no version-3 wrap (0.41.1 while 0.41.0 serves none);
 - `older-releases-refuse-pq-only-vaults` holds while any zero-knowledge vault has `v3_only_epoch` equal to
-  its `dek_version`, or has had its version-2 forms retired, and ends when no vault does.
+  its `dek_version`, or still uses a data-key epoch that has no version-2 wrap left (for a file's content, a
+  folder's name, the vault's own name or what a legal hold kept), and ends when no vault does (v3 design,
+  16.3).
 
 - **While the first holds**, an older image refuses to start unless `ALLOW_START_ON_NEWER_DATA=true`. With
   it, every dual-wrapped vault opens through its version-2 wraps. It cannot change the passphrase of a
   person whose envelope is version 2 or save their kit, and its restore from a kit overwrites that envelope
   without the hybrid seed. The first marker's text says: do not restore anyone from a recovery kit under the
   escape.
-- **While the second holds**, some vaults hold only version-3 wraps. An older image started under the
-  escape cannot open them: it shows them as held and refuses uploads. Its owner key reset can write a
-  classical epoch to them.
+- **While the third holds**, some vaults hold only version-3 wraps. An older image started under the
+  escape cannot open them: it shows them as held, and its page refuses an upload, since it is served no
+  version-2 wrap of the current epoch. Its server does not: 0.40.0 takes an upload at the version-3-only
+  epoch from a program that brings a data key of its own, which no member's wrap opens. Its owner key reset
+  can write a classical epoch to them.
 
 **The upgrade edge.** In `docs/upgrade-matrix.json` the edge into the release that ships this is
 `"reversible": true` with `"requires_backup": true`, and carries three conditions named as the three markers.

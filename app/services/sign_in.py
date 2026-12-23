@@ -119,6 +119,10 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #   2b. the person's turn at the vaults they own (app/core/account_limits.py take_vault_turn), before any vault's row:
 #       taken by a vault's create, a change of the account's extras, and the deletion of the account, so a main vault
 #       made at a first sign-in is written before the deletion reads it, or is not made;
+#   2c. the rows of vaults (vaults), FOR UPDATE, in ascending id order: taken by the deletion and the switching off
+#       of an account, and by every write of the post-quantum keys and every account statement about them
+#       (docs/design/vault-zk-hybrid-wrap-v3.md, 16.1). Those writes take no turn at the sessions; one that ends
+#       sessions afterwards does so after its commit, in a transaction of its own;
 #   3. the account's turn at its sessions (take_sessions_turn there; api_server._sessions_turn);
 #   3a. the turn at the administrators' addresses (app/core/one_at_a_time.py ADMIN_ADDRESSES), taken where one is
 #       cleared, or somebody's held request to clear one is decided, and where an administrator is taken out
@@ -128,6 +132,8 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #   4a. a temporary credential's row, before the rows of its sessions (app/core/temp_cred_slot.py
 #       before_their_sessions): where it is changed or deleted, where a connection of its closes, a sign-out or the
 #       sweep ends a session of its, and where its account is deleted;
+#   4b. the key components of a person or a vault (user_key_components, vault_team_key_components), in ascending id
+#       order, FOR SHARE to read them and FOR UPDATE to change them: after the account's row, in the writes of 2c;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
 #      its standing has its open requests and its auditor right locked: after its turn, on every route);
 #   5a. the turns of the secure rooms the account is an admin of, in the order of their ids (app/core/rooms.py

@@ -11,7 +11,7 @@ PostgreSQL shows.
 - the start's statements on the tables as an earlier release made them, and as the build before this one made
   them: the columns added, the version-2 wrap columns nullable as a pair, a row of that release read as before,
   the former keys replaced under new names, and a second start changing nothing; the touched tables then the same
-  as in a new database;
+  as in a new database; a kept wrap sealed to a retired key left as it was;
 - two commits, one ending a vault's hold and one starting another's, in either order: the second row as every
   vault says;
 - the first row: written in the transaction of the first write, seen by nobody before its commit, and never after a
@@ -259,6 +259,41 @@ def test_a_kept_wrap_sealed_to_a_retired_key_goes_with_the_account_and_with_its_
     with pg.engine.begin() as c:
         c.execute(text("DELETE FROM users WHERE id = :a"), ids)
     assert _count(pg, "key_wraps", "id = :w", **ids) == 0, "a kept wrap goes with the account"
+
+
+def test_the_start_never_deletes_a_kept_wrap_sealed_to_a_retired_key(pg):
+    """The start's deletion never deletes a kept row (design section 3.3): a direct and a team private-key wrap kept
+    as the last form of their epoch and generation, sealed to a component retired since, come through the start's
+    statements, run twice, and the rollback markers brought in line, as they were. Mutation: a start statement that
+    deletes the wraps sealed to a retired component, or every wrap below the current epoch: caught."""
+    db = pg.factory()
+    ada = _person(db)
+    vault = _vault(db, _person(db, "bob"), dek_version=3)
+    comp = _component(db, ada)
+    _wrap(db, vault, user_component=comp, kept_at=NOW)
+    _wrap(db, vault, user_component=comp, kind="teampriv", kept_at=NOW)
+    db.commit()
+    comp.status, comp.retired_at = "retired", NOW
+    db.commit()
+    comp_id = comp.id
+    db.close()
+    columns = "id, kind, epoch, recipient_user_component_id, kept_at, blob, recipient_user_component_state"
+
+    def rows():
+        with pg.engine.connect() as c:
+            return sorted(tuple(r) for r in c.execute(text(f"SELECT {columns} FROM key_wraps")))
+    before = rows()
+    assert len(before) == 2 and all(r[4] == NOW and r[6] is None for r in before)
+    for _ in range(2):
+        _started(pg.engine)
+        session = pg.factory()
+        try:
+            rbm.sync_all(session, now=NOW)
+            session.commit()
+        finally:
+            session.close()
+        assert rows() == before
+    assert _one(pg, "SELECT status FROM user_key_components WHERE id = :c", c=comp_id) == "retired"
 
 
 def test_deleting_the_writer_of_team_keys_keeps_them_and_clears_who_wrote_them(pg):

@@ -169,9 +169,10 @@ def test_the_cases_and_refusals_are_the_ones_made():
                                                             *["wrap-write"] * 3, *["account-statement"] * 2,
                                                             "wrap-write", *["account-statement"] * 3,
                                                             "account-statement", "wrap-write", "wrap-write",
-                                                            "wrap-write", "wrap-write", "envelope-retire"]
+                                                            "wrap-write", "wrap-write", "envelope-retire",
+                                                            "envelope-retire"]
     names = [r["name"] for r in _load(REFUSALS)["cases"]]
-    assert len(names) == len(set(names)) == 281
+    assert len(names) == len(set(names)) == 300
     kinds = ("pop-check", "pop-open", "store-path", "wrap-epoch", "lineage", "lineage-rotation", "count",
              "account-statement", "wrap-write", "link-open", "second-holder", "components", "retirement",
              "registration-body", "report-step", "replacement", "lost-epoch", "envelope-retire", "protected-write")
@@ -180,7 +181,7 @@ def test_the_cases_and_refusals_are_the_ones_made():
     assert counts == {"pop-check": 19, "pop-open": 3, "store-path": 17, "wrap-epoch": 1, "lineage": 3,
                       "lineage-rotation": 3, "count": 5, "account-statement": 58, "wrap-write": 56, "link-open": 1,
                       "second-holder": 11, "components": 8, "retirement": 15, "registration-body": 5,
-                      "report-step": 27, "replacement": 25, "lost-epoch": 7, "envelope-retire": 10,
+                      "report-step": 27, "replacement": 25, "lost-epoch": 7, "envelope-retire": 29,
                       "protected-write": 7}
     assert len(_v2_stores()) == 7 and len(_v3_stores()) == 10
 
@@ -919,16 +920,18 @@ def test_a_refusal_that_changes_only_the_vault_is_the_case_against_another_vault
 # Key proof, 14.5: operation 0x0A, an envelope replacement that retires a component
 # --------------------------------------------------------------------------------------------------------------
 
-(ENVELOPE_RETIRE,) = [c for c in _load(VECTORS)["cases"] if c["kind"] == "envelope-retire"]
+ENVELOPE_CASES = [c for c in _load(VECTORS)["cases"] if c["kind"] == "envelope-retire"]
+ENVELOPE_RETIRE = ENVELOPE_CASES[0]
 ENVELOPE_REFUSALS = _refusals("envelope-retire")
 
 
 def _envelope_check(entry: dict, base: dict) -> str:
     challenge = _proof_challenge(entry.get("challenge", base["challenge"]))
     return pr.check_envelope_retire(
-        challenges={challenge.challenge_id: challenge}, account=_proof_account(base["account"]),
+        challenges={challenge.challenge_id: challenge}, account=_proof_account(entry.get("account", base["account"])),
         header=".".join(entry["header"]), body=_bytes(entry.get("body", base["body"])), now=base["now"],
-        stored_envelope_sha256=_bytes(entry.get("stored_envelope_sha256", base["stored_envelope_sha256"])))
+        stored_envelope_sha256=_bytes(entry.get("stored_envelope_sha256", base["stored_envelope_sha256"])),
+        loss=entry.get("loss", base["loss"]))
 
 
 def test_operation_0x0a_follows_section_14_5():
@@ -940,10 +943,15 @@ def test_operation_0x0a_follows_section_14_5():
     assert re.findall(r'"([a-z_]+)":', body) == list(pr.ENVELOPE_RETIRE_BODY_KEYS)
     flat = _flat(section)
     assert "Roles: identity only; both other places of the header hold `-`." in flat
-    order = re.search(r"The server checks, in this order: (.+?) Which components", flat).group(1)
-    named = re.findall(r"\(`([a-z-]+)`\)", order)
-    assert named == ["malformed", "malformed", "no-challenge", "other-operation", "proof-failed", "envelope-changed"]
+    order = re.search(r"The server checks, in this order: (.+?) The first that fails is the answer", flat).group(1)
+    named = re.findall(r"(?:\(|, then )`([a-z-]+)`", order)
+    assert named == ["malformed", "malformed", "no-challenge", "other-operation", "proof-failed",
+                     *pr.ENVELOPE_RETIRE_LOCKED_ORDER]
+    assert pr.ENVELOPE_RETIRE_LOCKED_ORDER == ("envelope-changed", "gives-up-not-in-use", "key-in-use",
+                                               "components-not-kept", "loss-confirmation-required",
+                                               "loss-list-differs")
     assert set(named) | {"accepted"} == set(pr.ENVELOPE_RETIRE_ANSWERS)
+    assert "with exactly these six keys, in this order, each always present:" in flat
     assert pr.OP_ENVELOPE_RETIRE == 0x0A
     assert pr.OP_ENVELOPE_RETIRE not in kp.OPS.values()
     assert len({pr.OP_HYBRID_KEY, pr.OP_ACCOUNT_STATEMENT, pr.OP_WRAP_WRITE, pr.OP_ENVELOPE_RETIRE}) == 4
@@ -951,8 +959,8 @@ def test_operation_0x0a_follows_section_14_5():
     assert "Operations `0x07` (14.1), `0x08` (14.3), `0x09` (14.4) and `0x0A` (14.5)" in intro
 
 
-def test_the_envelope_retirement_is_reproduced_byte_for_byte():
-    case = ENVELOPE_RETIRE
+@pytest.mark.parametrize("case", ENVELOPE_CASES, ids=[c["name"] for c in ENVELOPE_CASES])
+def test_the_envelope_retirement_is_reproduced_byte_for_byte(case):
     challenge, account, body = case["challenge"], case["account"], _bytes(case["body"])
     assert (case["op"], case["route"], challenge["op"]) == ("0x0a", "0x0a", "0x0a")
     assert "vault_id" not in challenge
@@ -960,6 +968,7 @@ def test_the_envelope_retirement_is_reproduced_byte_for_byte():
     assert list(value) == list(pr.ENVELOPE_RETIRE_BODY_KEYS)
     assert body == json.dumps(value, separators=(",", ":")).encode("ascii")
     assert value["replaces"] == _bytes(case["stored_envelope_sha256"]).hex() and value["retires"]
+    assert value["gives_up"] is None or value["gives_up"] in value["retires"]
     assert body == pr.envelope_retire_body(**{**value, "replaces": bytes.fromhex(value["replaces"])})
     fields = _statement_fields(challenge, account, body, op=0x0A)
     assert [_bytes(f["hex"]) for f in case["transcript_fields"]] == fields
@@ -1015,6 +1024,124 @@ def test_the_envelope_retirement_refusals_are_each_refused_for_the_one_thing_the
     # A MAC in a place the operation does not use.
     refusal = by_name["an envelope replacement with a current-key MAC beside its identity MAC"]
     assert refusal["header"][:3] == case["header"][:3] and refusal["header"][3] != "-"
+
+
+def test_the_two_envelope_retirements_give_up_the_key_in_use_or_none():
+    """14.5: the base gives up the caller's key in use and confirms the vault that loses; the second retires the
+    waiting key, gives up none and confirms no vault, since nothing is sealed to a waiting key, whatever giving up
+    the key in use would lose."""
+    statuses = {c["component_id"]: c["status"] for c in ENVELOPE_RETIRE["account"]["components"]}
+    in_use = [c for c, s in statuses.items() if s == "active"]
+    waiting = [c for c, s in statuses.items() if s == "pending-pop"]
+    base, other = (json.loads(_bytes(c["body"])) for c in ENVELOPE_CASES)
+    assert len(ENVELOPE_CASES) == 2 and ENVELOPE_CASES[1]["account"] == ENVELOPE_RETIRE["account"]
+    assert base["gives_up"] == in_use[0] and base["retires"] == in_use and base["keeps"] == waiting
+    assert base["lost_vaults"] == ENVELOPE_RETIRE["loss"] != []
+    assert other["gives_up"] is None and other["retires"] == waiting and other["keeps"] == in_use
+    assert other["lost_vaults"] == [] and ENVELOPE_CASES[1]["loss"] == ENVELOPE_RETIRE["loss"]
+    assert b'"gives_up":null}' in _bytes(ENVELOPE_CASES[1]["body"])
+
+
+def _envelope_variant(refusal: dict) -> dict:
+    """A refusal's body as a value, with the base's."""
+    return json.loads(_bytes(refusal.get("body", ENVELOPE_RETIRE["body"])))
+
+
+def test_each_envelope_body_rule_has_its_refusal():
+    """14.5: exactly six keys, once each, in their order; ``gives_up`` a lowercase hyphenated uuid or null written
+    out, and one of those retired. Each refusal differs from a body the server takes in that one thing."""
+    by_name = {r["name"]: r for r in ENVELOPE_REFUSALS}
+    base = json.loads(_bytes(ENVELOPE_RETIRE["body"]))
+    keys = list(pr.ENVELOPE_RETIRE_BODY_KEYS)
+    assert keys == ["encrypted_private_key", "replaces", "keeps", "retires", "lost_vaults", "gives_up"]
+    malformed = {
+        "an envelope replacement of five keys, without its list of vaults lost":
+            lambda v, raw: list(v) == [k for k in keys if k != "lost_vaults"],
+        "an envelope replacement of the first design, without the key it gives up":
+            lambda v, raw: list(v) == keys[:5],
+        "an envelope replacement of seven keys": lambda v, raw: list(v) == [*keys, "note"],
+        "an envelope replacement naming the key it gives up twice":
+            lambda v, raw: raw.count(b'"gives_up":') == 2 and v == {**base, "gives_up": None},
+        "an envelope replacement giving up the string null": lambda v, raw: v == {**base, "gives_up": "null"},
+        "an envelope replacement naming the key it gives up in upper case":
+            lambda v, raw: v == {**base, "gives_up": base["gives_up"].upper()},
+        "an envelope replacement naming the key it gives up without hyphens":
+            lambda v, raw: v == {**base, "gives_up": base["gives_up"].replace("-", "")},
+        "an envelope replacement giving up a key it does not retire":
+            lambda v, raw: v["gives_up"] == base["gives_up"] not in v["retires"],
+    }
+    for name, holds in malformed.items():
+        refusal = by_name[name]
+        raw = _bytes(refusal["body"])
+        assert refusal["answer"] == "malformed" and holds(json.loads(raw), raw), name
+        # Malformed whatever the challenge: the body is read before the challenge is looked up.
+        assert _envelope_check({**refusal, "challenge": {**refusal["challenge"], "expiry": 0}},
+                               ENVELOPE_RETIRE) == "malformed"
+    # The same rules, written as the server writes them, take the base body.
+    assert pr.signed_body_value(_bytes(ENVELOPE_RETIRE["body"])) == base
+    # A key given up in another form is refused as a form, whatever ``retires`` holds; one in the right form that
+    # is not retired is refused by the second rule, the form being right.
+    for name in ("an envelope replacement giving up the string null",
+                 "an envelope replacement naming the key it gives up in upper case",
+                 "an envelope replacement naming the key it gives up without hyphens"):
+        assert pr.signed_body_value(_bytes(by_name[name]["body"])) is None, name
+    value = pr.signed_body_value(_bytes(by_name["an envelope replacement giving up a key it does not retire"]["body"]))
+    assert value is not None and value["gives_up"] not in value["retires"]
+
+
+def test_each_envelope_lock_rule_has_its_refusal_and_its_order():
+    """14.5: under the locks, the key given up, the keys retired, the keys kept and the vaults lost, in that order.
+    Where a body fails two rules its answer is the earlier one, so a change of the order changes an answer."""
+    by_name = {r["name"]: r for r in ENVELOPE_REFUSALS}
+    locked = [r for r in ENVELOPE_REFUSALS if r["answer"] in pr.ENVELOPE_RETIRE_LOCKED_ORDER[1:]]
+    assert {r["answer"] for r in locked} == set(pr.ENVELOPE_RETIRE_LOCKED_ORDER[1:])
+    for refusal in locked:
+        # Each over a genuine MAC of its own body: the answer comes from the locks, not the proof.
+        assert "body" in refusal and refusal["challenge"]["op"] == "0x0a" and "account" not in refusal
+    statuses = {c["component_id"]: c["status"] for c in ENVELOPE_RETIRE["account"]["components"]}
+    other = _envelope_variant(by_name["an envelope replacement giving up another person's key"])
+    assert other["gives_up"] not in statuses
+    assert statuses[_envelope_variant(by_name["an envelope replacement giving up a waiting key"])["gives_up"]] == \
+        "pending-pop"
+    assert statuses[_envelope_variant(by_name["an envelope replacement giving up a key retired before"])[
+        "gives_up"]] == "retired"
+    # Two rules fail in each of these; the earlier is the answer.
+    two = {"an envelope replacement giving up a waiting key": ("gives-up-not-in-use", "key-in-use"),
+           "an envelope replacement retiring another person's key, and keeping nothing":
+               ("key-in-use", "components-not-kept"),
+           "an envelope replacement that neither keeps nor retires the waiting key, and confirms no vault":
+               ("components-not-kept", "loss-confirmation-required")}
+    for name, (first, then) in two.items():
+        refusal = by_name[name]
+        assert refusal["answer"] == first
+        order = list(pr.ENVELOPE_RETIRE_LOCKED_ORDER)
+        assert order.index(first) + 1 == order.index(then)
+    # A waiting key loses nothing: confirming a vault for it differs, and confirming none is taken.
+    refusal = by_name["an envelope replacement retiring a waiting key and confirming a vault"]
+    assert _envelope_variant(refusal)["gives_up"] is None and _envelope_variant(refusal)["lost_vaults"]
+    assert refusal["answer"] == "loss-list-differs"
+    assert _envelope_check(ENVELOPE_CASES[1], ENVELOPE_CASES[1]) == "accepted"
+    # Confirming none where the key in use loses a vault asks for the confirmation, not the list.
+    refusal = by_name["an envelope replacement giving up the key in use with no vault confirmed"]
+    assert _envelope_variant(refusal)["lost_vaults"] == [] and refusal["answer"] == "loss-confirmation-required"
+
+
+def test_an_envelope_retirement_sent_again_after_it_was_taken_retires_nothing():
+    """14.5: the same body, over a new challenge, once it was taken. The stored envelope is then the one it carries,
+    so ``replaces`` no longer matches, and that is checked first: before the key it gave up, now retired, is looked
+    at. Against the envelope it named it would be refused for that key, so even then it retires nothing."""
+    refusal = {r["name"]: r for r in ENVELOPE_REFUSALS}["an envelope replacement sent again after it was taken"]
+    case = ENVELOPE_RETIRE
+    assert "body" not in refusal and refusal["challenge"] != case["challenge"] and refusal["answer"] == \
+        "envelope-changed"
+    new_envelope = json.loads(_bytes(case["body"]))["encrypted_private_key"]
+    assert _bytes(refusal["stored_envelope_sha256"]) == hashlib.sha256(new_envelope.encode("utf-8")).digest()
+    before = {c["component_id"]: c["status"] for c in case["account"]["components"]}
+    after = {c["component_id"]: c["status"] for c in refusal["account"]["components"]}
+    gave_up = json.loads(_bytes(case["body"]))["gives_up"]
+    assert before[gave_up] == "active" and after == {**before, gave_up: "retired"}
+    assert _envelope_check({**refusal, "stored_envelope_sha256": case["stored_envelope_sha256"]},
+                           case) == "gives-up-not-in-use"
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -2923,9 +3050,10 @@ PINS = {
         "An epoch whose version-2 wrap was lost and that has no `0x0213` row (after a restore from an old "
         "backup) holds nothing the components could strand, and does not stop a replacement. That, and a row "
         "with an open failure report (10.1), are the only cases in which another recipient's stored component "
-        "or row is replaced while the vault keeps a version-2 form; after protection neither applies, and only "
-        "the re-grant of 10.1 replaces another recipient's row: one never verified, not a `0x0213` row, whose "
-        "own recipient's failure report on it still stands.",
+        "or row is replaced while the row keeps a version-2 form; for a row that keeps none, after protection or at "
+        "an epoch born version-3 only while the vault is `retiring`, neither applies, and only the re-grant of 10.1 "
+        "replaces another recipient's row: one never verified, not a `0x0213` row, whose own recipient's failure "
+        "report on it still stands.",
         "No `0x0213` or `0x0223` row of T is stored before T's components: only while T's hybrid `wrap` component is "
         "`active`, stored already or written by the same request (`generation-components-not-active`), since a row "
         "sealed before them would seal a seed of components that do not exist, and the first write of the components "
@@ -3005,8 +3133,9 @@ PINS = {
         "There are two exceptions, both only while the row keeps a version-2 form (10.1): a generation "
         "back-fill no row of whose generation counts yet, which another manager who holds the generation may "
         "replace together with its components (3.2); and a row with an open failure report, which a manager "
-        "settles by writing it again (10.1). After protection neither applies, and one narrower exception does:"
-        " a manager writes again a member's row that was never verified, not a `0x0213` row, while that "
+        "settles by writing it again (10.1). For a row that keeps no version-2 form, after protection or at an "
+        "epoch born version-3 only while the vault is `retiring` (16.2), neither applies, and one narrower "
+        "exception does: a manager writes again a member's row that was never verified, not a `0x0213` row, while that "
         "member's own failure report on it still stands (the re-grant of 10.1). A row that counts is never "
         "replaced, by anyone, but a `0x0213` row of a generation whose seed reaches nobody, which a write of "
         "the generation's components names again (3.2);",
@@ -3102,7 +3231,8 @@ PINS = {
         "Holders and verifiers are read from the rows now, under the vault row lock, at each check that asks "
         "whether a row counts (a failure report, a write, retirement, 16.1), never remembered from the time of "
         "the report: if a second holder exists by then, the only-holder exception no longer applies. The "
-        "verifier must hold the generation actively both when they report and when the row is counted: a "
+        "verifier must hold the generation actively both when they report and when the row is counted, that is, "
+        "hold an active team private-key row at it and an active hybrid component of their own: a "
         "verification by someone removed since does not count while they are out, and counts again once they "
         "are added again and hold the generation, since the row's bytes are the ones they checked.",
         "Verification is required only for rows that still keep a version-2 form, which is what retirement removes: "
@@ -3208,7 +3338,8 @@ PINS = {
     ],
     (V3_DOC, "### 16.1 "): [
         "- a team row counts as verified under the second-holder rule of 10.1, read now: its verifier is not its "
-        "writer and holds the generation actively now, or its writer is the generation's only holder now;",
+        "writer and holds the generation actively now (an active team private-key row at it and an active hybrid "
+        "component of their own), or its writer is the generation's only holder now;",
         "- no row of the vault has an open failure report (a lapsed, closed or recorded one is not open): such a row "
         "must be written again and verified first, or for a team data-key row its report closed (10.1);",
     ],

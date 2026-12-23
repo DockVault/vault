@@ -310,9 +310,10 @@ could not be written again, so while it has that row its generation's components
 epoch whose version-2 wrap was lost and that has no `0x0213` row (after a restore from an old backup)
 holds nothing the components could strand, and does not stop a replacement. That, and a row with an open
 failure report (10.1), are the only cases in which another recipient's stored component or row is
-replaced while the vault keeps a version-2 form; after protection neither applies, and only the re-grant of
-10.1 replaces another recipient's row: one never verified, not a `0x0213` row, whose own recipient's failure
-report on it still stands. Each row counts only once verified (10.1). T's two components count as
+replaced while the row keeps a version-2 form; for a row that keeps none, after protection or at an epoch
+born version-3 only while the vault is `retiring`, neither applies, and only the re-grant of 10.1 replaces
+another recipient's row: one never verified, not a `0x0213` row, whose own recipient's failure report on it
+still stands. Each row counts only once verified (10.1). T's two components count as
 confirmed only under the second-holder rule of 10.1: a holder of T other than the back-fill's writer has
 verified their own `0x0223` of T by rule 4, or the writer, who is T's only holder, has verified their own.
 
@@ -504,6 +505,14 @@ counts different things by kind, so one floor for all kinds would delete keys st
 
 A vault under a legal hold is skipped. Where a floor cannot be computed, nothing is deleted. A manager's
 retirement of a vault's old epochs uses the same two floors.
+
+The start's deletion never deletes a kept row (`kept_at` set; "The kept last row" above). Such a row is
+sealed to a retired component by design, so a retired component is never a subject or recipient that is
+gone, and the start leaves it below either floor too: it is the last form of its epoch or generation, and
+the start runs on what an older image may have left, without the records uploaded again that a manager's
+retirement of old epochs waits for. A kept row goes only as that paragraph says: with its epoch when a
+manager retires the old epochs, when its recipient's key rows are switched off, and with the account or
+the vault.
 
 So in a hierarchical vault whose `vaults.team_key` is NULL, after retirement, the team floor is the lowest
 generation of a `0x0213` row at or above the data floor; with neither such a row nor such an entry, no team
@@ -931,8 +940,9 @@ The server, when it stores a version-3 wrap:
   `vault_member_keys` today. There are two exceptions, both only while the row keeps a version-2 form
   (10.1): a generation back-fill no row of whose generation counts yet, which another manager who holds
   the generation may replace together with its components (3.2); and a row with an open failure report,
-  which a manager settles by writing it again (10.1). After protection neither applies, and one narrower
-  exception does: a manager writes again a member's row that was never verified, not a `0x0213` row, while
+  which a manager settles by writing it again (10.1). For a row that keeps no version-2 form, after
+  protection or at an epoch born version-3 only while the vault is `retiring` (16.2), neither applies, and
+  one narrower exception does: a manager writes again a member's row that was never verified, not a `0x0213` row, while
   that member's own failure report on it still stands (the re-grant of 10.1). A row that counts is never
   replaced, by anyone, but a `0x0213` row of a generation whose seed reaches nobody, which a write of the
   generation's components names again (3.2);
@@ -966,7 +976,10 @@ only when all of these hold, checked under the vault row lock:
   credential is refused;
 - the vault still keeps a version-2 form of one of the four kinds of section 16 (it may be `retiring`);
   otherwise a write of an earlier generation's components, or of a `0x0213` row of an earlier epoch, is
-  refused (`no-version-2-form-left`). The re-grant after protection (below) is the one write of an earlier
+  refused (`no-version-2-form-left`). Components the writer may not write at all (a generation the vault
+  never had, one they do not hold, or components stored already that the write may not replace) are
+  refused for that first (`component-refused`), whatever the vault keeps. The
+  re-grant after protection (below) is the one write of an earlier
   epoch or generation taken then, and it writes neither. The current generation and epoch stay writable,
   version 3 only: a share's rows, and a team rotation's or an owner reset's new generation with its
   components and rows (16.2);
@@ -1108,7 +1121,8 @@ So:
 Holders and verifiers are read from the rows now, under the vault row lock, at each check that asks
 whether a row counts (a failure report, a write, retirement, 16.1), never remembered from the time of the
 report: if a second holder exists by then, the only-holder exception no longer applies. The verifier must
-hold the generation actively both when they report and when the row is counted: a verification by someone
+hold the generation actively both when they report and when the row is counted, that is, hold an active
+team private-key row at it and an active hybrid component of their own: a verification by someone
 removed since does not count while they are out, and counts again once they are added again and hold the
 generation, since the row's bytes are the ones they checked. A vault waiting for this stays `moving`, and its
 settings say "waiting for another key holder to check". Nothing is a dead end: its version-2 forms simply
@@ -1151,7 +1165,8 @@ backup's included, holds its current epoch's entry, or a current epoch born vers
 holds the generation replaces its components with their rows, and the move goes on. No narrower way out is
 offered, such as deleting only the lost epoch's row while an older epoch is still in use: each kind of row
 is kept from its floor up, which the earlier-files grant and the re-grant read, and the start's deletion
-and the retirement of old epochs keep agreeing on what goes.
+and the retirement of old epochs keep agreeing on what goes, but for a kept row, which only the second
+deletes (3.3).
 
 **A manager's seed withheld, or a component lost.** When a generation's components were written with no good
 `0x0223` row for a manager, so that the seed reaches them through nothing they can open, the way out is that
@@ -1550,8 +1565,11 @@ how each was.
   included, in Chromium 151, Firefox 153 and WebKit 26.5 (`tests/test_ui_crypto_engines.py`), and Safari 27.2
   passed the step that works out the public point (2.2).
 
-Still open: arm64, phones and the desktop app have not run the vectors. The desktop preview reads neither version-3
-wraps nor version-2 envelopes; the request header keeps both from it (10.2), and a person with a client that fetched
+Still open: the whole-transaction retry of a write that meets a deadlock (16.1, "Lock order") is not built,
+because no route writes these rows yet. The helper and its PostgreSQL test, which forces one deadlock through it
+and shows one mail or notice sent and not two, come with the first route that writes. Arm64, phones and the
+desktop app have not run the vectors. The desktop preview reads neither version-3 wraps nor version-2
+envelopes; the request header keeps both from it (10.2), and a person with a client that fetched
 the envelope without the header in the last 30 days, signed out since or not, is not moved; they see which client, its
 last fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
@@ -1576,9 +1594,11 @@ All of these are checked inside each of the two transactions of 16.2, under the 
 - the vault is zero-knowledge, is not `protected` already, and has no legal hold. A hold keeps every key
   version; whether deleting version-2 wraps is compatible with it is a later decision, so until then the
   vault shows "moving: on legal hold";
-- every member who has an active key row has an `active` hybrid component; a member without one would
-  lose access (after protection, see "pending" in 16.2). A member who was never given a key does not
-  block; the vault lists them;
+- every member who holds a key that still keeps a version-2 form (an epoch, a generation or a name-index
+  version) has an `active` hybrid component: no row can be sealed to them otherwise, and they would lose
+  access (after protection, see "pending" in 16.2). A member whose keys keep no version-2 form, such as
+  one who holds only an epoch born version-3 only, and a member who was never given a key, do not block;
+  the vault lists them;
 - a direct vault: for each member and each epoch of their active rows that still has a version-2 form, a
   `0x0204` row sealed to their `active` component and verified (10.1);
 - a hierarchical vault:
@@ -1592,7 +1612,8 @@ All of these are checked inside each of the two transactions of 16.2, under the 
     other record sealed under a data-key epoch, not only the epochs some file uses;
 - for each member who holds a name-index key: a `0x0232` row sealed to their `active` component, verified;
 - a team row counts as verified under the second-holder rule of 10.1, read now: its verifier is not its
-  writer and holds the generation actively now, or its writer is the generation's only holder now;
+  writer and holds the generation actively now (an active team private-key row at it and an active hybrid
+  component of their own), or its writer is the generation's only holder now;
 - no row of the vault has an open failure report (a lapsed, closed or recorded one is not open): such a
   row must be written again and verified first, or for a team data-key row its report closed (10.1);
 - **the kit rule:** for every epoch (direct) and every generation (hierarchical) that a counted
@@ -1616,11 +1637,46 @@ missing or not confirmed; then the rows that must be present: a needed holder wi
 then a direct, a team data-key, a team private-key and a name-index row missing. The kit rule and the
 legal hold are checked beside these and answered by the settings page, not by this order.
 
-**Lock order.** The version-3-only writes, both transactions of 16.2 and a version-3-only creation take
-the vault row lock, then the members' component rows `FOR SHARE`, and only then read the preconditions. A
-write that retires a component (envelope design, section 9) takes that component's row `FOR UPDATE`
-first, and computes the set of vaults it would lose only once it holds that lock. So a retirement and a
-restore from an older kit never each miss the other: one waits for the other, and reads what it wrote.
+**Lock order.** Every version-3 write and every account statement takes its locks in one order, and
+only then reads what it checks:
+
+1. the rows of the vaults it touches (`vaults`, `FOR UPDATE`), in ascending id order;
+2. then the account row of the person it acts for (`users`, `FOR NO KEY UPDATE`), one account per
+   transaction: the caller, or for a reset the person whose key is reset;
+3. then the key components it reads, in ascending id order: `user_key_components` and
+   `vault_team_key_components` rows `FOR SHARE`, or `FOR UPDATE` where it changes them.
+
+This covers the reports and verifications of operation `0x08`, the back-fills of 10.1, a share, a rotation, a
+re-grant, both transactions of 16.2, a version-3-only creation, the retirement of a component, an envelope
+write that retires one (envelope design, section 9) and a reset. A write that retires a component cannot
+know its vaults before it reads them, so it first reads, without a lock, the vaults in which the person has
+a key row or a wrap sealed to a component it retires; locks those vault rows in id order; takes the account
+row and the component's row `FOR UPDATE`; and reads the set again. If the set names a vault it did not
+lock, it rolls back and runs again. So a retirement and a restore from an older kit never each miss the
+other: one waits for the other, and reads what it wrote. An acknowledgement of a kit touches no vault: it
+takes the account row, then its components `FOR UPDATE`.
+
+The order sits inside the vault's written order of locks (`app/services/sign_in.py`, "The order of the
+locks"): the vault rows after the person's turn at their vaults (its item 2b) and before the account's turn
+at its sessions (item 3), and the components after the account row (item 4). Only a version-3-only creation
+takes the turn at the vaults, before its vault row, as every creation does. None of these writes takes the
+turn at the sessions: none of them ends or checks a session. A write that is to end the person's other
+sessions afterwards does so after its commit, in a transaction of its own that takes the turn and then the
+account row. The turn must never be taken before the vault rows: the deletion and the switching off of an
+account take the vault rows, then that turn, then the account row, and a write that took them the other way
+round would close a ring with them.
+
+PostgreSQL still takes locks of its own beside these: a foreign key takes the referenced row `FOR KEY
+SHARE`, which `FOR NO KEY UPDATE` leaves free, but an implicit lock can still meet another transaction's in
+an order neither chose. A deadlock that remains (`40P01`) is answered by running the whole transaction
+again from its first read, a few times at most, after a short random wait, and then by the answer for a
+busy server. So nothing a write sends may be sent inside its transaction. Mail, in-app notices, pushes and
+audit rows written outside the transaction (`AuditLogger.log_action`, which commits its own row) are sent
+only after the commit: queued with `app/core/after_commit.py`'s `later`, which drops them on a rollback, or
+called once the commit has returned, as `app/services/zk_notices.py` and the routes' audit calls are today.
+An audit row written inside the transaction (`AuditLogger.build_row`) rolls back with it. A transaction
+that is run again therefore repeats none of them: the attempts that rolled back sent nothing, and the one
+that commits sends each once.
 
 ### 16.2 The two transactions, and the state
 

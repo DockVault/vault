@@ -399,7 +399,7 @@ def cases() -> list:
     return [pop_case(), key_proof_case(), earlier_case(), lineage_case(V3_ONLY_CASE, None),
             lineage_case(DUAL_CASE, v2_team_wrap()), rotation_case(), *statement_cases(), *wrap_write_cases(),
             *direct_cases(), *report_cases(), *amendment_cases(), *components_first_cases(), *foundation_cases(),
-            envelope_retire_case()]
+            *envelope_retire_cases()]
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -2951,41 +2951,68 @@ def foundation_steps() -> list:
 # Key proof, 14.5: operation 0x0A, an envelope replacement that retires components
 # --------------------------------------------------------------------------------------------------------------
 
-ENVELOPE_RETIRE_CASE = "an envelope replacement that retires a component"
+ENVELOPE_RETIRE_CASE = "an envelope replacement that gives up the key in use"
+ENVELOPE_RETIRE_WAITING_CASE = "an envelope replacement that retires a waiting key and gives up none"
 NEW_ENVELOPE = '{"v":2,"name":"the new envelope, with the kept seeds"}'
 RETIRED_COMPONENT = named_uuid("a component the new envelope leaves out")
+SPENT_COMPONENT = named_uuid("a component retired before")
 LOST_VAULT = named_uuid("a vault the person confirmed losing")
+OTHER_LOST_VAULT = named_uuid("a vault the server does not find lost")
 
 
-def envelope_retire_values() -> dict:
+def envelope_retire_values(**changes) -> dict:
+    """The base body: it keeps the waiting key, gives up the key in use and confirms the vault that loses."""
     return {"encrypted_private_key": NEW_ENVELOPE, "replaces": envelope_sha256(), "keeps": [COMPONENT],
-            "retires": [RETIRED_COMPONENT], "lost_vaults": [LOST_VAULT]}
+            "retires": [RETIRED_COMPONENT], "lost_vaults": [LOST_VAULT], "gives_up": RETIRED_COMPONENT, **changes}
 
 
-def envelope_retire_check(challenge: dict, account: dict, header: str, body: bytes, now: int, stored: bytes) -> str:
+def envelope_retire_account() -> dict:
+    """The caller of 0x0A: the key in use, which the base body gives up; the waiting key it keeps; and a key
+    retired before, which no body may name again."""
+    return {**account_entry(PERSON), "components": [{"component_id": RETIRED_COMPONENT, "status": "active"},
+                                                    {"component_id": COMPONENT, "status": "pending-pop"},
+                                                    {"component_id": SPENT_COMPONENT, "status": "retired"}]}
+
+
+def envelope_retire_check(challenge: dict, account: dict, header: str, body: bytes, now: int, stored: bytes,
+                          loss: list) -> str:
     return pr.check_envelope_retire(challenges={challenge["challenge_id"]: proof_challenge(challenge)},
                                     account=proof_account(account), header=header, body=body, now=now,
-                                    stored_envelope_sha256=stored)
+                                    stored_envelope_sha256=stored, loss=list(loss))
 
 
-def envelope_retire_case() -> dict:
+def envelope_retire_case(name: str = ENVELOPE_RETIRE_CASE, values: dict = None, account: dict = None) -> dict:
     """Operation 0x0A: 14.3's transcript under the operation byte 0x0A, over the body that names the envelope it
-    replaces, the new one, the components kept and retired and the vaults lost; the identity MAC alone."""
-    challenge = proof_challenge_entry(ENVELOPE_RETIRE_CASE, pr.OP_ENVELOPE_RETIRE, PERSON, vault=False)
-    account = account_entry(PERSON)
-    body = pr.envelope_retire_body(**envelope_retire_values())
+    replaces, the new one, the components kept and retired, the vaults lost and the key given up; the identity MAC
+    alone. ``loss`` is what the server finds that giving up the key in use would lose."""
+    challenge = proof_challenge_entry(name, pr.OP_ENVELOPE_RETIRE, PERSON, vault=False)
+    account = account or envelope_retire_account()
+    body = pr.envelope_retire_body(**(values or envelope_retire_values()))
     fields, transcript, mac = statement_proof(challenge, account, body, pr.OP_ENVELOPE_RETIRE)
     header = kp.proof_header(challenge["challenge_id"], mac, None, None)
     stored = envelope_sha256()
-    answer = envelope_retire_check(challenge, account, header, body, PROOF_NOW, stored)
+    loss = [LOST_VAULT]
+    answer = envelope_retire_check(challenge, account, header, body, PROOF_NOW, stored, loss)
     assert answer == pr.PROOF_ACCEPTED, answer
-    return {"name": ENVELOPE_RETIRE_CASE, "kind": "envelope-retire", "op": "0x0a", "route": "0x0a",
+    return {"name": name, "kind": "envelope-retire", "op": "0x0a", "route": "0x0a",
             "now": PROOF_NOW, "challenge": challenge, "account": account, "body": io.hexval(body),
-            "stored_envelope_sha256": io.hexval(stored),
+            "stored_envelope_sha256": io.hexval(stored), "loss": loss,
             "transcript_fields": [{"field": n, "hex": io.hexval(v)}
                                   for (n, _), v in zip(pr.ACCOUNT_STATEMENT_TRANSCRIPT_FIELDS, fields)],
             "transcript_sha256": io.hexval(transcript), "mac_identity_b64url": kp.b64url(mac),
             "header": header.split("."), "answer": answer}
+
+
+def envelope_retire_cases() -> list:
+    """The base, and a replacement that gives up no key: it retires the waiting key while the key in use stays,
+    and confirms no vault, since nothing is sealed to a waiting key, whatever giving up the key in use would lose."""
+    waiting = envelope_retire_values(keeps=[RETIRED_COMPONENT], retires=[COMPONENT], lost_vaults=[], gives_up=None)
+    return [envelope_retire_case(), envelope_retire_case(ENVELOPE_RETIRE_WAITING_CASE, waiting)]
+
+
+def _body_bytes(value: dict) -> bytes:
+    """A body as the browser would write it if it wrote ``value``: compact, in the dictionary's order."""
+    return json.dumps(value, separators=(",", ":")).encode("ascii")
 
 
 def envelope_retire_refusals() -> list:
@@ -2993,11 +3020,12 @@ def envelope_retire_refusals() -> list:
     body = io.hexjoin(base["body"])
     stored = io.hexjoin(base["stored_envelope_sha256"])
 
-    def refusal(name, answer, *, challenge=None, body_=None, header=None, stored_=None):
+    def refusal(name, answer, *, challenge=None, body_=None, header=None, stored_=None, account=None, loss=None):
         challenge = challenge or base["challenge"]
         use_body = body if body_ is None else body_
         use_stored = stored if stored_ is None else stored_
-        got = envelope_retire_check(challenge, base["account"], header, use_body, base["now"], use_stored)
+        got = envelope_retire_check(challenge, account or base["account"], header, use_body, base["now"],
+                                    use_stored, base["loss"] if loss is None else loss)
         assert got == answer, (name, got)
         entry = {"name": name, "kind": "envelope-retire", "case": ENVELOPE_RETIRE_CASE, "route": "0x0a"}
         if challenge is not base["challenge"]:
@@ -3006,6 +3034,10 @@ def envelope_retire_refusals() -> list:
             entry["body"] = io.hexval(body_)
         if stored_ is not None:
             entry["stored_envelope_sha256"] = io.hexval(stored_)
+        if account is not None:
+            entry["account"] = account
+        if loss is not None:
+            entry["loss"] = loss
         entry.update({"header": header.split("."), "answer": answer})
         return entry
 
@@ -3014,33 +3046,81 @@ def envelope_retire_refusals() -> list:
         mac = statement_proof(challenge, base["account"], payload, op)[2]
         return challenge, kp.proof_header(challenge["challenge_id"], mac, None, None)
 
+    def signed_refusal(name, answer, payload, **state):
+        challenge, signed_header = signed(name, payload)
+        return refusal(name, answer, challenge=challenge, body_=payload, header=signed_header, **state)
+
     header = ".".join(base["header"])
     value = json.loads(body)
     out = [refusal("an envelope replacement once the stored envelope has changed", pr.ENVELOPE_CHANGED,
                    header=header, stored_=envelope_sha256("another envelope")),
            refusal("an envelope replacement sent with another body than its MAC was made over", pr.PROOF_FAILED,
-                   header=header, body_=pr.envelope_retire_body(**{**envelope_retire_values(),
-                                                                   "lost_vaults": []}))]
+                   header=header, body_=pr.envelope_retire_body(**envelope_retire_values(lost_vaults=[])))]
     name = "an envelope replacement whose MAC was made with the operation byte of 0x08"
     challenge, signed_header = signed(name, body, op=pr.OP_ACCOUNT_STATEMENT)
     out.append(refusal(name, pr.PROOF_FAILED, challenge=challenge, header=signed_header))
     name = "an envelope replacement over a challenge issued for operation 0x08"
     challenge, signed_header = signed(name, body, issued=pr.OP_ACCOUNT_STATEMENT)
     out.append(refusal(name, pr.OTHER_OPERATION, challenge=challenge, header=signed_header))
+    without = {k: v for k, v in value.items() if k != "gives_up"}
     for name, payload in (
             ("an envelope replacement serialized with spaces", _spaced(body)),
-            ("an envelope replacement that retires no component", json.dumps(
-                {**value, "retires": []}, separators=(",", ":")).encode()),
+            ("an envelope replacement that retires no component", _body_bytes({**value, "retires": []})),
             ("an envelope replacement with the proof of possession of a new key",
              body[:-1] + b',"pop":"' + base64.b64encode(bytes(48)) + b'"}'),
             ("an envelope replacement naming its hash in upper case",
-             body.replace(value["replaces"].encode(), value["replaces"].upper().encode()))):
-        challenge, signed_header = signed(name, payload)
-        out.append(refusal(name, pr.PROOF_MALFORMED, challenge=challenge, body_=payload, header=signed_header))
+             body.replace(value["replaces"].encode(), value["replaces"].upper().encode())),
+            ("an envelope replacement of five keys, without its list of vaults lost",
+             _body_bytes({k: v for k, v in value.items() if k != "lost_vaults"})),
+            ("an envelope replacement of seven keys", _body_bytes({**value, "note": "a seventh key"})),
+            ("an envelope replacement naming the key it gives up twice", body[:-1] + b',"gives_up":null}'),
+            ("an envelope replacement of the first design, without the key it gives up", _body_bytes(without)),
+            ("an envelope replacement giving up the string null", _body_bytes({**value, "gives_up": "null"})),
+            ("an envelope replacement naming the key it gives up in upper case",
+             _body_bytes({**value, "gives_up": RETIRED_COMPONENT.upper()})),
+            ("an envelope replacement naming the key it gives up without hyphens",
+             _body_bytes({**value, "gives_up": RETIRED_COMPONENT.replace("-", "")})),
+            ("an envelope replacement giving up a key it does not retire",
+             _body_bytes({**value, "keeps": [COMPONENT, RETIRED_COMPONENT], "retires": [SPENT_COMPONENT]}))):
+        out.append(signed_refusal(name, pr.PROOF_MALFORMED, payload))
     out.append(refusal("an envelope replacement with a current-key MAC beside its identity MAC", pr.PROOF_MALFORMED,
                        header=".".join([*base["header"][:3], base["header"][2], "-"])))
     out.append(refusal("an envelope replacement over an expired challenge", pr.NO_CHALLENGE,
                        challenge={**base["challenge"], "expiry": PROOF_NOW}, header=header))
+    # Under the account row lock, after the identity MAC, in the order of 14.5. Where a body fails two of these,
+    # the earlier answer is given: a change of the order changes an answer below.
+    for name, answer, changes in (
+            ("an envelope replacement giving up another person's key", pr.GIVES_UP_NOT_IN_USE,
+             {"retires": [RETIRED_COMPONENT, OTHER_PERSONS_COMPONENT], "gives_up": OTHER_PERSONS_COMPONENT}),
+            ("an envelope replacement giving up a waiting key", pr.GIVES_UP_NOT_IN_USE,
+             {"keeps": [], "retires": [COMPONENT, RETIRED_COMPONENT], "gives_up": COMPONENT}),
+            ("an envelope replacement giving up a key retired before", pr.GIVES_UP_NOT_IN_USE,
+             {"retires": [RETIRED_COMPONENT, SPENT_COMPONENT], "gives_up": SPENT_COMPONENT}),
+            ("an envelope replacement retiring the key in use without giving it up", pr.KEY_IN_USE,
+             {"lost_vaults": [], "gives_up": None}),
+            ("an envelope replacement retiring a key retired before", pr.KEY_IN_USE,
+             {"retires": [RETIRED_COMPONENT, SPENT_COMPONENT]}),
+            ("an envelope replacement retiring another person's key, and keeping nothing", pr.KEY_IN_USE,
+             {"keeps": [], "retires": [RETIRED_COMPONENT, OTHER_PERSONS_COMPONENT]}),
+            ("an envelope replacement that neither keeps nor retires the waiting key, and confirms no vault",
+             pr.COMPONENTS_NOT_KEPT, {"keeps": [], "lost_vaults": []}),
+            ("an envelope replacement giving up the key in use with no vault confirmed",
+             pr.LOSS_CONFIRMATION_REQUIRED, {"lost_vaults": []}),
+            ("an envelope replacement confirming a vault the server does not find", pr.LOSS_LIST_DIFFERS,
+             {"lost_vaults": [LOST_VAULT, OTHER_LOST_VAULT]}),
+            ("an envelope replacement retiring a waiting key and confirming a vault", pr.LOSS_LIST_DIFFERS,
+             {"keeps": [RETIRED_COMPONENT], "retires": [COMPONENT], "gives_up": None})):
+        out.append(signed_refusal(name, answer, pr.envelope_retire_body(**envelope_retire_values(**changes))))
+    # The same body sent again once it was taken: the envelope stored is now the one it carries, the key it gave up
+    # is retired and the waiting key it kept is still waiting. Over a new challenge it is refused before anything
+    # else is read, and retires nothing.
+    after = {**base["account"], "components": [{"component_id": RETIRED_COMPONENT, "status": "retired"},
+                                               {"component_id": COMPONENT, "status": "pending-pop"},
+                                               {"component_id": SPENT_COMPONENT, "status": "retired"}]}
+    name = "an envelope replacement sent again after it was taken"
+    challenge, signed_header = signed(name, body)
+    out.append(refusal(name, pr.ENVELOPE_CHANGED, challenge=challenge, header=signed_header, account=after,
+                       stored_=hashlib.sha256(NEW_ENVELOPE.encode("utf-8")).digest(), loss=[]))
     return out
 
 
