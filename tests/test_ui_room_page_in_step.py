@@ -9,6 +9,7 @@
     again still counts;
   * after a press on a tab, a channel or Remove the focus is on what it led to; what happened is said in one place
     that stays;
+  * what is typed only in part (a date without its year) stays too;
   * a change that no message told of is seen once the connection stands;
   * on a phone nothing of the People page is beside the window.
 """
@@ -565,6 +566,58 @@ def test_what_another_admin_does_in_the_room_is_on_the_open_page(page: Page, peo
         expect(page.locator(".rooms-body").get_by_role("button", name="Withdraw")).to_have_count(0, timeout=8000)
     else:
         expect(shown).to_have_count(0, timeout=8000)
+    assert _ours(errors) == []
+
+
+@pytest.mark.parametrize("how", ["another field is saved", "Rooms is pressed"])
+@pytest.mark.parametrize("field", ["a number", "a date"])
+def test_what_is_typed_only_in_part_stays(page: Page, people, errors, field, how, browser_name):  # noqa: F811
+    """A date without its year has no value yet: as the name was saved, or Rooms pressed once more, the page was drawn
+    anew and the field stood empty. It goes on from where the person was. Mutations: only a value carried over
+    (carry), the field taken off the page and put back (drawAround), which Firefox does not forgive, or what stayed
+    left without use (drawRoom): caught."""
+    if field == "a date" and browser_name == "webkit":
+        pytest.skip("this WebKit shows one empty box for a date, with nothing typed in part")
+    _ada, bob_u, _room = _admin_of(people, "Lark deal")
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Lark deal")
+    _tab(page, "Settings")
+    if field == "a number":
+        half = page.get_by_label("Days to keep the room after closing")
+        half.focus()
+        page.keyboard.type("1e")
+    else:
+        half = page.get_by_label("Close the room by itself at")
+        half.focus()
+        page.keyboard.type("1224")
+    assert half.evaluate("(n) => [n.value, n.validity.badInput]") == ["", True]
+    name = page.get_by_label("Name of the room")
+    if how == "another field is saved":
+        name.fill("Lark two")
+        page.get_by_role("button", name="Rename", exact=True).click()
+        expect(page.locator(NAME)).to_have_text("Lark two", timeout=8000)
+    else:
+        name.fill("Lark tw")
+        page.evaluate("() => { document.querySelector('.rooms-room-head').id = 'the-head-before'; }")
+        page.click("#nav-rooms")
+        expect(page.locator("#the-head-before")).to_have_count(0, timeout=15000)          # drawn anew
+        expect(name).to_have_value("Lark tw")
+    page.wait_for_timeout(500)
+    assert half.count() == 1 and half.evaluate("(n) => [n.value, n.validity.badInput]") == ["", True]
+    if field == "a number":
+        half.focus()
+        page.keyboard.press("End")
+        page.keyboard.type("1")
+        expect(half).to_have_value("1e1")
+    else:
+        # From the first part on to the year, which was not typed yet, and the time. Firefox goes on by itself once a
+        # year has four digits.
+        half.focus()
+        on = [] if browser_name == "firefox" else ["ArrowRight"]
+        for keys in (["ArrowRight"] * 2, "2031", on, "0915AM"):
+            for key in keys:
+                page.keyboard.press(key)
+        expect(half).to_have_value("2031-12-24T09:15")
     assert _ours(errors) == []
 
 

@@ -673,10 +673,13 @@
         const fresh = roomBody();
         SHOW[R.tab](fresh, room, data);
         drawnAs(fresh);
-        const held = hold(body);
-        if (mine) carry(body, fresh);
+        const kept = mine ? carry(body, fresh) : new Map();
         keepLink(link, fresh, room, data);
-        swap(body, fresh, held);
+        if (kept.size) {
+            const held = hold(body);
+            drawAround(body, fresh, kept);
+            if (!body.contains(document.activeElement)) give(held, body);
+        } else swap(body, fresh);
         upToDate(now);
     }
 
@@ -710,19 +713,36 @@
     }
 
     // What is typed in the fields of ``old`` goes into the same fields of ``fresh``. Not a control that acts by itself
-    // (data-acts: a role, a box that is sent as it is ticked): that one shows what the server says.
+    // (data-acts: a role, a box that is sent as it is ticked): that one shows what the server says. What is typed only
+    // in part (a date without its year) is in no value that could be copied: its row, the field with its button, is
+    // to stay on the page as it is (drawAround). Returns those rows, each by the row of ``fresh`` it stands in for.
     function carry(old, fresh) {
         const there = Array.from(fresh.querySelectorAll('input, select, textarea'));
+        const kept = new Map();
         edited(old).filter((f) => !f.dataset.acts).forEach((f) => {
             const to = word(f) && there.find((n) => word(n) === word(f));
             if (!to || to.disabled) return;
-            const line = f.closest('.rooms-field');
-            if (f.validity && f.validity.badInput && line && to.closest('.rooms-field')) {
-                // Half a date is told to no script: the field itself goes along, on its line with its own button.
-                R.drawn.set(f, valueOf(to));
-                to.closest('.rooms-field').replaceWith(line);
-            } else if (f.type === 'checkbox') to.checked = f.checked;
+            const [row, its] = [f, to].map((n) => n.closest('.rooms-field'));
+            if (f.validity && f.validity.badInput && row && its) kept.set(its, row);
+            else if (f.type === 'checkbox') to.checked = f.checked;
             else to.value = f.value;
+        });
+        return kept;
+    }
+
+    // ``old`` with what ``fresh`` holds, drawn around the rows of ``kept`` (carry), which never leave the page: in some
+    // browsers a field taken off it for a moment comes back without what was typed in part.
+    function drawAround(old, fresh, kept) {
+        const childOf = (top, node) => { let n = node; while (n.parentNode !== top) n = n.parentNode; return n; };
+        const stays = new Map(Array.from(kept, ([its, row]) => [childOf(fresh, its), childOf(old, row)]));
+        const staying = new Set(stays.values());
+        Array.from(old.childNodes).forEach((n) => { if (!staying.has(n)) n.remove(); });
+        let at = old.firstChild;
+        Array.from(fresh.childNodes).forEach((n) => {
+            const same = stays.get(n);
+            if (!same) { old.insertBefore(n, at); return; }
+            at = same.nextSibling;
+            if (!kept.has(n)) drawAround(same, n, new Map(Array.from(kept).filter(([its]) => n.contains(its))));
         });
     }
 
@@ -780,8 +800,9 @@
         node.focus({ preventScroll: true });
     }
 
-    // ``fresh`` in the place of ``old``, with the focus where it was (``held``, where that was asked before).
-    function swap(old, fresh, held = hold(old)) {
+    // ``fresh`` in the place of ``old``, with the focus where it was.
+    function swap(old, fresh) {
+        const held = hold(old);
         old.replaceWith(fresh);
         give(held, fresh);
     }
@@ -1268,13 +1289,21 @@
         R.mine = 0;
         R.tries = 0;
         const body = roomBody();
-        page().replaceChildren(roomHead(room), roomTabs(room), body);
+        const sheet = el('div');
+        sheet.append(roomHead(room), roomTabs(room), body);
+        if (!old) page().replaceChildren(...sheet.childNodes);
         if (R.tab !== 'channels' && window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
         remember();
         const shown = SHOW[at.tab](body, room, data);
         drawnAs(body);
-        if (old) carry(old, body);
+        const kept = old ? carry(old, body) : new Map();
         keepLink(link, body, room, data);
+        if (old) {
+            drawAround(page(), sheet, kept);
+            // Where a row stayed, so did what it stands in, which took no press since this was asked for (setOff).
+            old.inert = false;
+            old.removeAttribute('aria-busy');
+        }
         land(from);
         await shown;
     }
