@@ -604,6 +604,66 @@ def test_a_tablet_asks_for_its_camera_as_a_phone_does_and_sends_it_as_a_laptop_d
     assert errors == [], errors
 
 
+def _covers_a_corner(page: Page, small: str, width: int, height: int, tall: float = 0.62):
+    """The call made small leaves most of the window free, and can be dragged out of the way with the mouse. ``tall``:
+    the share of the window's height it may take."""
+    page.set_viewport_size({"width": width, "height": height})
+    frame = page.locator(small)
+    page.wait_for_function("(s) => !document.querySelector(s).getAnimations().length", arg=small, timeout=5000)
+    page.wait_for_timeout(300)
+    box = frame.bounding_box()
+    assert box["x"] >= 0 and box["y"] >= 0, (width, height, box)
+    assert box["x"] + box["width"] <= width and box["y"] + box["height"] <= height, (width, height, box)
+    assert box["width"] <= 361 and box["height"] <= tall * height, (width, height, box)
+    shares = box["width"] * box["height"] / (width * height)
+    assert shares <= 0.45, f"{width}x{height}: the call covers {shares:.0%} of the window"
+    # Nothing of its own buttons is cut off.
+    for button in frame.get_by_role("button").all():
+        b = button.bounding_box()
+        assert b and b["y"] >= box["y"], (width, height, b, box)
+        assert b["y"] + b["height"] <= box["y"] + box["height"] + 1, (width, height, b, box)
+        assert b["x"] >= box["x"] and b["x"] + b["width"] <= box["x"] + box["width"] + 1, (width, height, b, box)
+    grip = page.evaluate("""(s) => { const f = document.querySelector(s), r = f.getBoundingClientRect();
+        for (let y = r.top + 6; y < r.bottom - 6; y += 6) for (let x = r.left + 6; x < r.right - 6; x += 6) {
+            const at = document.elementFromPoint(x, y);
+            if (at && f.contains(at) && !at.closest('button, select, input, a')) return [x, y]; } }""", small)
+    page.mouse.move(*grip)
+    page.mouse.down()
+    page.mouse.move(grip[0] - 60, grip[1] - 50, steps=5)
+    page.mouse.move(2, 60, steps=5)
+    page.mouse.up()
+    page.wait_for_timeout(200)
+    moved = frame.bounding_box()
+    assert (moved["x"], moved["y"]) != (box["x"], box["y"]) and moved["x"] <= 20, (width, height, box, moved)
+    page.evaluate("() => localStorage.removeItem('callWindowPlace')")
+
+
+def test_a_call_made_small_covers_a_corner_of_a_narrow_or_a_zoomed_window(media_browser, pair):  # noqa: F811
+    """At 640 by 400 (a laptop's window at 200 %) it took the whole window, its top off the screen, and could not be
+    dragged away. It is a dialog only while it fills the window."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, PHONE_UPRIGHT)
+    _video_call(a, b, bob)
+    _connected(a)
+    stage = a.locator(".call-stage")
+    expect(stage).to_have_attribute("role", "dialog")
+    expect(stage).to_have_attribute("aria-modal", "true")
+    stage.get_by_role("button", name="Shrink the call").click()
+    small = a.locator(".call-mini")
+    expect(small).to_be_visible(timeout=5000)
+    expect(small).to_have_attribute("role", "region")
+    assert small.get_attribute("aria-modal") is None
+    for size in ((1280, 800), (641, 400), (640, 400), (500, 700)):
+        _covers_a_corner(a, ".call-mini", *size)
+    a.set_viewport_size(LAPTOP["viewport"])
+    small.get_by_role("button", name="Leave").click()
+    expect(b.locator(".call-stage")).to_have_count(0, timeout=10000)
+    assert errors == [], errors
+
+
 # --------------------------------------------------------------------------------------------- group calls
 
 
@@ -641,6 +701,20 @@ def test_pressing_the_microphone_or_camera_leaves_the_group_call_window_as_it_is
         for button in ("Mute", "Unmute", "Turn the camera off", "Turn the camera on"):
             seen = _press_and_watch(page, ".group-call-stage", button)
             assert seen == {"same": True, "least": 1}, (button, seen)
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors
+
+
+def test_a_group_call_made_small_covers_a_corner_of_a_narrow_or_a_zoomed_window(browsers, trio):  # noqa: F811
+    errors = []
+    a, b, _ = _group(browsers, trio, errors, PHONE_UPRIGHT)
+    _join(b)
+    _connected_within([a, b], 30)
+    a.locator(".group-call-stage").get_by_role("button", name="Make the call small").click()
+    expect(a.locator(".group-call-stage.is-mini")).to_be_visible(timeout=5000)
+    for size in ((1280, 800), (641, 400), (640, 400), (500, 700)):
+        _covers_a_corner(a, ".group-call-stage.is-mini", *size, tall=0.66)
     for page in (a, b):
         page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     assert errors == [], errors

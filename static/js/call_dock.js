@@ -219,8 +219,7 @@
         const f = D.frame;
         if (!f || f.hasAttribute('data-docked')) return;
         const p = kept(WINDOW_KEY);
-        // A narrow window has it over its whole width, at the bottom (calls.css).
-        if (window.innerWidth <= 640 || typeof p.x !== 'number') { unplace(f); return; }
+        if (typeof p.x !== 'number') { unplace(f); return; }        // where calls.css has it
         const { top, bottom } = room(f.offsetHeight);
         const most = Math.max(GAP, window.innerWidth - f.offsetWidth - GAP);
         Object.assign(f.style, { right: 'auto', bottom: 'auto', left: `${GAP + fraction(p.x, 1) * (most - GAP)}px`,
@@ -234,7 +233,7 @@
         f.dataset.movable = '1';
         let start = null;
         f.addEventListener('pointerdown', (e) => {
-            if (D.frame !== f || e.button || window.innerWidth <= 640 || f.hasAttribute('data-docked')) return;
+            if (D.frame !== f || e.button || f.hasAttribute('data-docked')) return;
             if (e.target.closest('button, select, input, a')) return;
             const box = f.getBoundingClientRect();
             start = { x: e.clientX, y: e.clientY, dx: e.clientX - box.left, dy: e.clientY - box.top, going: false };

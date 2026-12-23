@@ -193,7 +193,8 @@
     animation: call-in 180ms cubic-bezier(.2, .8, .2, 1);
 }
 body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
-.call-mini .call-main { aspect-ratio: 16 / 9; padding: 0; background:
+/* In a window with little height (a page zoomed in) the picture is lower: the call covers a corner, never the page. */
+.call-mini .call-main { aspect-ratio: 16 / 9; max-height: 30vh; padding: 0; background:
     radial-gradient(260px 160px at 50% 45%, color-mix(in srgb, var(--call-brand) 20%, transparent), transparent 75%), var(--call-bg); }
 .call-mini .call-avatar { width: 64px; height: 64px; font-size: 1.35rem; }
 .call-mini .call-remote-video { border-radius: 0; }
@@ -256,7 +257,9 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
     .call-badges { left: .75rem; bottom: .75rem; max-width: calc(100% - 140px); }
     .call-stage .call-controls { gap: .45rem; flex-wrap: wrap; }
     .call-stage .call-controls .call-btn { width: 46px; height: 46px; }
-    .call-mini, body:has(.chat-float:not([hidden])) .call-mini { left: .5rem; right: .5rem; width: auto; bottom: .5rem; }
+    .call-mini, body:has(.chat-float:not([hidden])) .call-mini {
+        right: .5rem; bottom: .5rem; width: min(300px, calc(100vw - 1rem));
+    }
 }
 /* A phone held sideways has little height. The call's name and time stay above the picture and its buttons go in a
    column beside it, so the picture keeps the height; what is said about the picture goes below it, and one's own

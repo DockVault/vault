@@ -1339,7 +1339,8 @@
         const open = r.firstElementChild;
         const frame = open && open.className === kind ? open : el('div', kind);
         frame.replaceChildren();
-        frame.setAttribute('role', 'region');
+        // A dialog while it fills the window (aria-modal, below), a part of the page while it is small.
+        frame.setAttribute('role', call.view === 'full' ? 'dialog' : 'region');
         frame.setAttribute('aria-label', `Call with ${call.peer.username}`);
         if (!call.lostPanel && window.CallConnection) call.lostPanel = window.CallConnection.lostPanel();
 
