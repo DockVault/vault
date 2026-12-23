@@ -4,7 +4,9 @@ A deletion commits its row, then overwrites and removes the bytes. Each way of d
 the two, against a real (SQLite) database and real files, and the pruner's job then removes what is left: and only
 that. A file whose row stands, that a hold keeps, or that no deletion noted stays.
 """
+import errno
 import gc
+import inspect
 import json
 import os
 import subprocess
@@ -20,6 +22,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from app.api import api_server  # noqa: E402
 from app.core import kept_tables, removal_notes, retention  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.services.vault_service import VaultService  # noqa: E402
@@ -408,6 +411,39 @@ def test_a_deletion_goes_on_when_no_note_can_be_written(world, monkeypatch):
     assert not (world.root / rel).exists() and not world.notes()
 
 
+@pytest.mark.parametrize("way", [_delete, _expire, _replace, _purge])
+def test_nothing_is_deleted_where_the_disk_is_read_only(world, monkeypatch, way):
+    """Nothing there can be overwritten, and no note says later that it is still owed. Every way that deletes a row
+    stops before it, so nobody is told that a file is gone whose bytes all stand."""
+    paths, delete = way(world)
+    rows = lambda: (world.db.query(m.File).filter(m.File.storage_path.in_(paths)).count()       # noqa: E731
+                    + world.db.query(m.HeldFile).filter(m.HeldFile.storage_path.in_(paths)).count())
+    before = rows()
+
+    def read_only(*_a, **_k):
+        raise OSError(errno.EROFS, "Read-only file system")
+    monkeypatch.setattr(removal_notes.durable_write, "sync_file", read_only)
+    try:
+        delete()
+    except removal_notes.ReadOnlyStorageError as refused:
+        assert "nothing was deleted" in str(refused)
+    else:
+        assert way in (_expire, _purge), "a person is told"
+    monkeypatch.undo()
+    world.db.rollback()
+    assert rows() == before == len(paths) and not world.notes()
+    assert all((world.root / rel).read_bytes() == b"secret" for rel in paths)
+
+
+def test_the_two_routes_that_delete_say_that_the_disk_is_read_only():
+    source = inspect.getsource(api_server)
+    for route in ("async def delete_file(", "async def delete_folder("):
+        body = source[source.index(route):]
+        body = body[:body.index("\n@app.")]
+        answer = body.index("except removal_notes.ReadOnlyStorageError")
+        assert "HTTP_503_SERVICE_UNAVAILABLE" in body[answer:body.index("except Exception as e:", answer)], route
+
+
 def test_a_pass_whose_time_is_up_leaves_the_rest_for_the_next(world):
     rel = world.blob()
     world.note(rel)
@@ -427,7 +463,6 @@ def test_it_is_a_job_of_the_pruner(world):
 def test_a_failed_uploads_file_is_asked_about_before_it_goes(finish):
     """Never by _remove_blobs from a route: that one takes the caller's word that no row names the file."""
     import inspect
-    from app.api import api_server
     source = inspect.getsource(getattr(api_server, finish))
     assert "remove_unrecorded" in source and "_remove_blobs" not in source
 

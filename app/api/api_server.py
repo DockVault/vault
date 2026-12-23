@@ -32175,6 +32175,9 @@ async def delete_file(
         db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
                             detail="File not found" if isinstance(e, FileNotFoundError) else str(e))
+    except removal_notes.ReadOnlyStorageError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
     except Exception as e:
         db.rollback()
         raise HTTPException(
@@ -33283,6 +33286,9 @@ async def delete_folder(
         # A missing vault/folder is a clean 404, not a 500.
         db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vault or folder not found")
+    except removal_notes.ReadOnlyStorageError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to delete folder.") from e

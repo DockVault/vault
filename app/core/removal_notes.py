@@ -20,12 +20,17 @@ a file only when every one of these holds:
 - the path is a plain file below a vault's own directory, with no link on the way.
 
 A file whose row is there was never deleted, or was moved: it stays, and the note is done with it. So it is with one
-that a hold keeps: when the hold is over, its purge writes a note of its own. A deletion whose note cannot be written (a full disk) goes on without one: it must be possible to delete there above all.
+that a hold keeps: when the hold is over, its purge writes a note of its own.
+
+A deletion whose note cannot be written (a full disk) goes on without one: it must be possible to delete there above
+all. Not on a disk that has become read-only: nothing can be overwritten or removed there, so the deletion is refused
+before its commit (ReadOnlyStorageError), and nobody is told that a file is gone whose bytes all stand.
 
 Each pass goes on where the last one ended, so notes that wait never keep the others from their turn.
 """
 from __future__ import annotations
 
+import errno
 import functools
 import json
 import os
@@ -53,6 +58,14 @@ _CHUNK = 500
 _looked_at = ""
 
 
+class ReadOnlyStorageError(Exception):
+    """The disk with the files is read-only: nothing on it can be deleted."""
+
+    def __init__(self):
+        super().__init__("The server's storage is read-only at the moment, so nothing was deleted. "
+                         "Tell whoever runs the server.")
+
+
 class Noting(functools.partial):
     """What a deletion does with its note, as it hands it to whoever carries it out: it waits for the disk, but not
     behind the overwriting of other files."""
@@ -78,7 +91,8 @@ class Note:
 
 def write(root, files: Iterable[tuple]) -> Optional[Note]:
     """A note that ``files`` (the id and the stored path of each) are about to be removed, on the disk when this
-    returns. Before the commit that deletes their rows. None when there is nothing to note, or it cannot be written."""
+    returns. Before the commit that deletes their rows. None when there is nothing to note, or it cannot be written;
+    ReadOnlyStorageError where nothing can be."""
     files = [[str(fid), str(rel)] for fid, rel in files if fid and rel]
     if not files:
         return None
@@ -103,6 +117,8 @@ def write(root, files: Iterable[tuple]) -> Optional[Note]:
             handle.close()
             _remove(path.with_suffix(".new"))
             _remove(path)
+        if exc.errno == errno.EROFS:
+            raise ReadOnlyStorageError() from exc
         return None
 
 
