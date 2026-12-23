@@ -2641,7 +2641,7 @@ def test_the_servers_end_sends_the_notices_of_the_messages_it_has_taken(lanes, m
     assert "stopped before" not in capsys.readouterr().out
     assert 0 < api.PUSH_STOP_SECONDS < 10, "run_combined.py ends the server ten seconds after it asked it to stop"
     end = inspect.getsource(api.lifespan).split("\n    yield\n", 1)[1]
-    assert "await asyncio.gather(_stop_live_sockets(), _stop_push_workers())" in end
+    assert "await asyncio.gather(_stop_live_sockets(), _stop_push_workers(), " in end
 
 
 def test_the_push_workers_of_a_test_end_with_it(lanes, monkeypatch):

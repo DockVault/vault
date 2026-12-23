@@ -275,6 +275,71 @@ def test_a_tab_out_of_step_is_mended_and_says_its_mark_until_then():
     assert 2000 < got["took"] < 6000
 
 
+def test_who_is_out_of_step_is_read_from_the_whole_list_too():
+    """Whoever comes later never heard it, and a message about it may be lost."""
+    got = run("""
+        const [ada, ben] = await joins('ada', 'ben');
+        const [mine, his] = [ada.name, ben.name];
+        const whole = vault.whole.bind(vault);
+        let names = [his];
+        vault.whole = (tab) => ({ ...whole(tab), out: names });
+        const cyd = await vault.joins('cyd');
+        await vault.agree();
+        const seen = [cyd.secret.out.get(his)];
+        // The word that he is in step again does not reach ada and cyd; their next reading says it.
+        await ada.list.readNow();
+        seen.push(ada.secret.out.get(his));
+        names = [];
+        await ada.list.readNow();
+        seen.push(ada.secret.out.size);
+        // He himself says his mark again for as long as he is out of step.
+        names = [his];
+        const from = ben.said.length;
+        await ben.list.readNow();
+        await waits(12000);
+        const marks = ben.said.slice(from).filter((one) => one.type === 'tag').length;
+        // What was heard while the list was on its way is newer than the list.
+        names = [];
+        const reads = ada.list.readNow();
+        await new Promise((go) => { setImmediate(go); });           // it is under way
+        ada.secret.step({ name: cyd.name, step: 'cause' });
+        await reads;
+        seen.push(ada.secret.out.get(cyd.name));
+        names = [cyd.name];
+        await ada.list.readNow();
+        seen.push(ada.secret.out.get(cyd.name));
+        out({ seen, marks, stopped: [ada, ben, cyd].map((one) => one.stopped) });
+    """)
+    assert got["seen"] == ["out", "out", 0, "cause", "cause"] and got["stopped"] == [None] * 3
+    assert 2 <= got["marks"] <= 8
+
+
+@pytest.mark.parametrize("answer", ["new Promise(() => {})", "Promise.reject({ status: 429, wait: 5000 })"],
+                         ids=["none", "busy"])
+def test_a_vault_slow_to_take_the_secrets_does_not_hold_up_the_keepers_next_change(answer):
+    """Mutation: waited for in the turn, the change after it is not taken within ten seconds, and the keeper's page
+    says that the call stopped on this device."""
+    got = run("""
+        const [ada, ben, cyd] = await joins('ada', 'ben', 'cyd');
+        const { keeper } = vault;
+        const send = keeper.secret.on.send;
+        let tries = 0;
+        keeper.secret.on.send = (data) => {
+            if (data.type !== 'secrets') return send(data);
+            tries += 1;
+            return """ + answer + """;
+        };
+        vault.joins('dan');
+        await waits(3000);
+        vault.leaves(cyd);
+        await waits(100);
+        const soon = keeper.secret.list.people.length;
+        await waits(12000);
+        out({ soon, tries, stopped: keeper.stopped, behind: vault.n - keeper.list.n });
+    """)
+    assert got["soon"] == 3 and got["tries"] and got["stopped"] is None and got["behind"] == 0
+
+
 def test_a_list_that_does_not_add_up_stops_this_tab_and_no_other():
     got = run("""
         const [ada, ben, cyd] = await joins('ada', 'ben', 'cyd');

@@ -209,10 +209,10 @@
         p.muted.hidden = !info.muted;
         p.spin.hidden = !info.lost;
         set(p.time, info.time || '');
-        D.tab.classList.toggle('is-lost', !!info.lost);
+        D.tab.classList.toggle('is-lost', !!info.lost || !!info.trouble);
         const muted = info.own ? 'Your microphone is off' : 'They are muted';
         const label = [`Open the call with ${info.name}`, info.muted ? muted : '',
-            info.lost ? 'Connection lost, reconnecting' : ''].filter(Boolean).join('. ');
+            info.lost ? 'Connection lost, reconnecting' : info.trouble || ''].filter(Boolean).join('. ');
         if (D.tab.getAttribute('aria-label') !== label) D.tab.setAttribute('aria-label', label);
     }
 

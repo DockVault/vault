@@ -72,7 +72,8 @@ const CallList = (() => {
 
         // ---- what the vault says
 
-        begin(whole) { return this.turn(() => this.takes(this.reading(whole))); }
+        /** The first list. It is from before anything this tab was told since. */
+        begin(whole) { return this.turn(() => this.whole(whole, -Infinity)); }
 
         change(told) {
             return this.turn(async () => {
@@ -97,6 +98,7 @@ const CallList = (() => {
 
         async reads() {
             let whole = null;
+            const since = performance.now();
             clearTimeout(this.timer);
             try { whole = await this.on.read(); } catch (_) {
                 this.tries += 1;
@@ -106,7 +108,15 @@ const CallList = (() => {
                 return false;
             }
             this.tries = 0;
-            return this.takes(this.reading(whole));
+            return this.whole(whole, since);
+        }
+
+        /** A whole list as the vault gave it, asked for at ``since``: also who is out of step, which has no number. */
+        async whole(whole, since) {
+            const next = this.reading(whole);
+            const took = await this.takes(next);
+            if (!this.over && next.result !== 'old' && this.on.stands) this.on.stands(whole.out, since);
+            return took;
         }
 
         fails(why) {

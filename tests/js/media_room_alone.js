@@ -85,7 +85,7 @@ class LiveRoom extends Events {
         Object.assign(this, { options, state: 'new', remoteParticipants: new Map(), log: [], isE2EEEnabled: false });
         const me = new Events();
         Object.assign(me, {
-            isE2EEEnabled: false,
+            isE2EEEnabled: false, trackPublications: new Map(),
             async setE2EEEnabled(on) { live.log.push('encrypted'); live.isE2EEEnabled = LiveRoom.encrypts && on; },
             async publishTrack(track, how) {
                 live.log.push(`publish ${how.source}`);
@@ -93,35 +93,14 @@ class LiveRoom extends Events {
                 own.encodings = how.videoEncoding;
                 me.says('localSenderCreated', own, { kind: track.kind, mediaStreamTrack: track });
                 await LiveRoom.publishing;
+                if (LiveRoom.takesNone) throw new Error('not taken');
                 track.enabled = true;                           // as LiveKit's LocalTrack does
-                const pub = {
-                    source: how.source, kind: track.kind, isMuted: false,
-                    track: {
-                        sender: own, mediaStreamTrack: track,
-                        async replaceTrack(other) {
-                            live.log.push('replace');
-                            await LiveRoom.publishing;
-                            await own.replaceTrack(other);
-                            this.mediaStreamTrack = other;
-                            other.enabled = !pub.isMuted;
-                        },
-                    },
-                    async mute() {
-                        live.log.push('mute');
-                        pub.isMuted = true;
-                        this.track.mediaStreamTrack.enabled = false;
-                    },
-                    async unmute() {
-                        live.log.push('unmute');
-                        pub.isMuted = false;
-                        this.track.mediaStreamTrack.enabled = true;
-                    },
-                };
-                return pub;
+                return live.published(own, track, how);
             },
             async unpublishTrack(track) {
+                if (!track) return;
                 live.log.push(`unpublish ${track.mediaStreamTrack.kind}`);
-                track.sender.track = null;
+                live.unpublished(track);
             },
         });
         this.localParticipant = me;
@@ -141,6 +120,62 @@ class LiveRoom extends Events {
     }
 
     async disconnect() { this.state = 'disconnected'; this.log.push('disconnect'); }
+
+    /** What this page sends stands there as published. */
+    published(own, track, how) {
+        const live = this;
+        const { trackPublications } = this.localParticipant;
+        const pub = {
+            source: how.source, kind: track.kind, isMuted: false,
+            track: {
+                sender: own, mediaStreamTrack: track,
+                async replaceTrack(other) {
+                    live.log.push('replace');
+                    await LiveRoom.publishing;
+                    await own.replaceTrack(other);
+                    this.mediaStreamTrack = other;
+                    other.enabled = !pub.isMuted;
+                },
+            },
+            async mute() {
+                live.log.push('mute');
+                pub.isMuted = true;
+                this.track.mediaStreamTrack.enabled = false;
+            },
+            async unmute() {
+                live.log.push('unmute');
+                pub.isMuted = false;
+                this.track.mediaStreamTrack.enabled = true;
+            },
+        };
+        this.count = (this.count || 0) + 1;
+        trackPublications.set(`own ${this.count}`, pub);
+        return pub;
+    }
+
+    unpublished(track) {
+        const { trackPublications } = this.localParticipant;
+        trackPublications.forEach((pub, at) => {
+            if (pub.track !== track) return;
+            trackPublications.delete(at);
+            pub.track = undefined;                              // as LiveKit leaves it
+            track.sender.track = null;
+        });
+    }
+
+    /** It enters the room anew by itself: every track is published again, on new senders, before it says so. */
+    async anew() {
+        const all = Array.from(this.localParticipant.trackPublications.values());
+        this.says('reconnecting');
+        for (const pub of all) {
+            const { source, track } = pub;
+            const media = track.mediaStreamTrack;
+            this.unpublished(track);
+            await LiveRoom.entering;
+            await this.localParticipant.publishTrack(media, { source });
+        }
+        this.says('reconnected');
+    }
 
     /** Somebody publishes a sound or a picture. */
     comes(identity, source, { muted = false } = {}) {
@@ -179,7 +214,7 @@ class LiveRoom extends Events {
         this.says('trackUnsubscribed', track, pub, { identity });
     }
 }
-Object.assign(LiveRoom, { encrypts: true, refuses: false, connecting: null, publishing: null });
+Object.assign(LiveRoom, { encrypts: true, refuses: false, connecting: null, publishing: null, entering: null, takesNone: false });
 
 // The library is there already: how it is loaded is tests/test_livekit_vendor_js.py's.
 globalThis.LivekitClient = { Room: LiveRoom, setLogLevel() {} };

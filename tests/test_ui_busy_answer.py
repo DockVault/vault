@@ -309,8 +309,9 @@ def test_a_busy_sign_in_check_at_the_load_signs_this_tab_out_with_the_servers_se
 
 # --------------------------------------------------------------------------- nothing waits and sends again by itself
 
-# A function of its own, or one kept under a name inside another: ``const name = async (...) => {``.
-DECL = re.compile(r"^( *)(?:(?:async )?function ([A-Za-z_$][\w$]*)\(|"
+# A function of its own, a method of a class, or one kept under a name inside another: ``const name = async (...) => {``.
+DECL = re.compile(r"^( *)(?:(?:async )?(?:function (?=\w)|(?!(?:if|for|while|switch|catch|function)\b)(?=\w+\([^()]*\) \{$))"
+                  r"([A-Za-z_$][\w$]*)\(|"
                   r"const ([A-Za-z_$][\w$]*) = (?:async )?(?:\([^\n]*\)|[\w$]+) => \{$)", re.M)
 
 
@@ -345,10 +346,11 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     file copied from another vault (between-vaults.js) is read a part at a time, and each part is asked for again
     (RemoteFile._ask): six times at most when the answer is busy, and seven when none came. When its copy is stored, the
     page says so to the vault it came from (settle), three times more at most: the server answers a second telling as it
-    did the first, and the original of a move stands until it has heard one. No other 503 leads to a wait, and nothing
-    else after one sends a request again, nor goes round a loop that does, unless the person asks for it. (What a
-    function does with an error that one inside it has judged is not read here: for the set-up of an account's key,
-    which looks at what is stored after any failure,
+    did the first, and the original of a move stands until it has heard one. The messages of a call that goes
+    through a media server wait too (call_secret.js, says): without the new secret of the call nobody hears anybody.
+    No other 503 leads to a wait, and nothing else after one sends a request again, nor goes round a loop that does,
+    unless the person asks for it. (What a function does with an error that one inside it has judged is not read
+    here: for the set-up of an account's key, which looks at what is stored after any failure,
     test_zk_hybrid_page_js.py counts what is sent.)"""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
@@ -406,6 +408,10 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert "if (left && q.failed <= AGAIN_TIMES) {" in chat
     assert "if (S.listFailed > AGAIN_TIMES || S.roomsOnly) return;" in chat
     assert "if (failed >= AGAIN_TIMES || (e && e.status && e.status < 500 && e.status !== 429)) {" in chat
+    call = strip_comments((ROOT / "static" / "js" / "call_secret.js").read_text(encoding="utf-8"))
+    assert [s for s in seen if s[0] == "call_secret.js"] == [("call_secret.js", "passes", n) for n in ("503", "429")]
+    assert call.count("passes(") == 2 and call.count("await rest(") == 1, "one place asks, and one waits"
+    assert "if (n >= tries || this.over) return { ok: false, wait };" in call and "const TRIES = 5;" in call
     # The request code itself compares no status with 503: a busy answer, once nothing waits for it any more, leaves by
     # the branch every other refusal takes. What it sends through _fetchWhenFree is a read into a vault with a password.
     requests = strip_comments(_function("_apiRequestNow"))

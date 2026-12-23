@@ -167,6 +167,70 @@ out([!!held, vault.complete, made, ada.made, vault.log.filter((l) => l[0] === 'r
     assert got == [True, True, 1, 1, 1]
 
 
+def test_on_the_way_back_from_a_media_server_an_offer_waits_until_that_has_ended():
+    """Ben's page was quicker. Mutation: taken at once, Ada's page sends to him while the way through the media server
+    is still there, and then ends the connection it has just answered."""
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+let ends;
+const room = (closes) => ({ close: () => closes, listed: async () => {}, sends() {}, out: new Map(), of: () => null,
+    has: () => false, secret: { standing() {} }, state: 'on', paused: false, holds: 1 });
+[[ada, new Promise((go) => { ends = go; })], [ben, Promise.resolve()]].forEach(([tab, closes]) => {
+    tab.mesh.room = room(closes);
+    tab.mesh.arrived(tab.mesh.room);
+});
+const none = [ada, ben].map((tab) => tab.mesh.each.some((one) => one.peer && one.peer.link.flows));
+const [made, his] = [ada.made, ben.made];
+vault.tells({ joined: [], left: [] });                          // the call goes between the browsers again
+await rest(300);
+const meanwhile = [ada.made - made, ben.made - his];
+ends();
+const back = await until(() => vault.complete);
+await rest(300);
+out([none, meanwhile, back, ada.made - made, ben.made - his, vault.complete]);""")
+    assert got == [[False, False], [0, 1], True, 1, 1, True]
+
+
+def test_an_offer_waits_also_for_the_keys_of_somebody_met_through_the_media_server_only():
+    """Ada knows Ben's key, and has no keys with him yet. Mutation: his offer is dropped, and both wait for twenty
+    seconds."""
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+[ada, ben].forEach((tab) => {
+    tab.mesh.room = { close: async () => {}, listed: async () => {}, sends() {}, out: new Map(), of: () => null,
+        has: () => false, secret: { standing() {} }, state: 'on', paused: false, holds: 1 };
+    tab.mesh.arrived(tab.mesh.room);
+});
+const him = ada.mesh.with(ben.id);
+const { pair } = him;
+him.pair = null;
+ada.mesh.tab.meet = async () => { await rest(300); return pair; };
+vault.tells({ joined: [], left: [] });
+const from = performance.now();
+await rest(100);
+const back = await until(() => vault.complete);
+out([back, performance.now() - from]);""")
+    assert got[0] is True and got[1] < 5000
+
+
+def test_no_direct_connection_is_made_once_the_call_goes_through_a_media_server():
+    """Ada came back, Ben's page waits a moment before it connects to her again, and the call moves meanwhile. Mutation:
+    made all the same, nobody ends it: he does not hear her, and "Paused" and "Connection lost" are never said."""
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const page = ben.mesh.page;
+page.rests = () => 100;
+const made = ben.made;
+ada.mesh.offers(ada.mesh.with(ben.id));                         // a new connection of hers
+await rest(50);
+ben.mesh.room = { state: 'on', out: new Map(), of: () => null, has: () => false, paused: true, holds: 1, close() {},
+    secret: { without: 0 } };
+ben.mesh.arrived(ben.mesh.room);
+await rest(200);
+out([ben.made - made, ben.mesh.way, ben.mesh.whole]);""")
+    assert got == [0, "on", {"is": "paused", "again": False}]
+
+
 def test_a_change_that_never_came_is_noticed_by_the_vaults_number():
     got = run("""
 const [ada, ben, tom] = await join('ada', 'ben', 'tom');

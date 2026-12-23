@@ -113,7 +113,7 @@
             Object.assign(this, {
                 page, seal: null, tab: null, list: null, all: [], over: false, ones: new Map(), devices: new Map(),
                 early: new Map(), ahead: [], heardAt: 0, beatAt: 0,
-                wokeAt: -Infinity, timer: null, room: null, moving: null,
+                wokeAt: -Infinity, timer: null, room: null, moving: null, ending: false,
             });
         }
 
@@ -136,6 +136,7 @@
                 // The key has to be the one of the name on the list, for that name is what people check.
                 fits: async (key, name) => !!(await this.tab.meet('direct', key, name)),
                 changed: (change) => this.listed(change),
+                stands: (out, since) => { if (this.room) this.room.secret.standing(out, since); },
                 // Without an answer of this page's own the list is as good as any: it is this device that hangs.
                 failed: (why) => this.stop(why === 'slow' ? 'worker' : 'list'),
             });
@@ -192,6 +193,8 @@
             this.ahead = [];
             if (room) {
                 clearTimeout(this.moving);
+                // Nobody's offer is taken before the way through the media server has ended here: it is kept.
+                this.ending = true;
                 this.room = null;
                 await room.close();
                 // What they had before the media server is over on one side or the other, so all of it is made anew.
@@ -202,6 +205,7 @@
                     });
                     await this.closes(one);
                 }
+                this.ending = false;
             }
             // Whoever came later speaks first.
             const before = people.slice(0, people.findIndex((one) => one.name === mine));
@@ -322,7 +326,7 @@
 
         /** The offers kept, looked at again: the list has changed. */
         replay() {
-            if (this.room) return;
+            if (this.room || this.ending) return;
             for (const [at, kept] of Array.from(this.early)) {
                 const one = this.with(String(kept.events[0].actor_id));
                 if (one && one.key === kept.key) {
@@ -372,7 +376,8 @@
         async connects(one, offers, { certificate, fingerprint }) {
             const rest = this.page.rests(one.person);
             if (rest > 0) await new Promise((go) => { setTimeout(go, rest); });
-            if (!this.has(one)) return null;
+            // The call may have moved to the media server meanwhile: nobody would end this connection any more.
+            if (!this.has(one) || this.room) return null;
             const peer = this.page.make(one.person, this.devices.get(one.person), offers, certificate);
             // ``theirs``: the number they gave this connection; ``peer.gen`` is this side's. ``waits``: candidates go
             // once the message with the number has gone.
@@ -515,7 +520,8 @@
             }
             const one = this.with(person);
             // Through a media server nobody offers: they have heard already that the call goes between the browsers.
-            if (data.type === 'offer' && data.key && (this.room || !one || one.key !== data.key)) {
+            const early = this.room || this.ending || !one || one.key !== data.key || !one.pair;
+            if (data.type === 'offer' && data.key && early) {
                 this.keeps(person, ev.device, ev);
                 return null;
             }
@@ -786,6 +792,9 @@
         /** Whether nothing comes from the media server any more, so that the connection counts as lost. */
         get lost() { return this.way !== 'moves' && !!this.room && this.room.lost; }
 
+        /** When the vault last said that the media server is gone (performance.now()). */
+        get goneAt() { return this.room ? this.room.goneAt : -Infinity; }
+
         /** What is wrong with the way through the media server for the whole call: { is, again }, or null. ``again``:
          *  joining again is offered. */
         get whole() {
@@ -796,6 +805,7 @@
             if (room.paused) return { is: 'paused', again: stuck };
             if (mine) return { is: 'out-of-step', again: stuck };
             if (stuck) return { is: 'no-secret', again: true };
+            if (room.unsent) return { is: 'not-sent', again: true };
             return room.deafening ? { is: 'no-sound', again: true } : null;
         }
 

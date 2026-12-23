@@ -50,6 +50,7 @@ live.track('nobody', live.comes('nobody', 'camera'));
 const name = (it) => (it ? [it.stream.getTracks().length, { ...it.shows }, it.connected] : null);
 const before = name(room.of('ada'));
 const id = line.transform.options.stream;
+await quiet();
 room.opens(id, 'microphone');
 const says = told.filter((m) => m.op === 'stream' && m.side === 'receive').map((m) => [m.media, m.line, m.from]);
 out([live.how, live.log.slice(0, 2), asks(live), before, name(room.of('ada')), name(room.of('nobody')), says]);""")
@@ -90,6 +91,7 @@ const says = () => told.filter((m) => m.side === 'receive').map((m) => m.from).a
 const camera = live.comes('ada', 'camera');
 const line = live.track('ada', camera);
 const id = line.transform.options.stream;
+await quiet();
 room.opens(id, 'camera');
 const shows = [room.of('ada').shows.video];
 const screen = live.comes('ada', 'screen_share');
@@ -102,6 +104,7 @@ live.ends('ada', screen);
 shows.push(room.of('ada').shows.video, room.of('ada').stream.getTracks().length, says());
 live.track('ben', live.comes('ben', 'camera'), line);
 shows.push(says());
+await quiet();
 room.opens(id, 'camera');
 out([shows, room.of('ada').shows.video, room.of('ben').shows.video, room.carried.size]);""")
     assert got == [["camera", "ada", "screen", 1, None, 0, None, "ben"], None, "camera", 1]
@@ -115,13 +118,179 @@ await lists('me', 'ada');
 const [live] = lives;
 const camera = live.comes('ada', 'camera');
 const first = live.track('ada', camera);
+await quiet();
 room.opens(first.transform.options.stream, 'camera');
 const second = live.track('ada', live.comes('ada', 'screen_share'));
+await quiet();
 room.opens(second.transform.options.stream, 'screen');
 const both = room.of('ada').stream.getTracks().map((t) => t === second.track);
 live.ends('ada', camera);
 out([both, room.of('ada').shows.video, room.of('ada').stream.getTracks().map((t) => t === second.track)]);""")
     assert got == [[True], "screen", [True]]
+
+
+def test_a_line_given_to_somebody_else_shows_nothing_of_theirs_under_the_name_before():
+    """The media server gives Ada's line to Ben, and says only afterwards, or never, that Ada's has ended. A frame of
+    Ada's that opened just before is not Ben's either."""
+    got = run("""
+const { room, lists } = makes();
+await lists('me', 'ada', 'ben');
+const [live] = lives;
+const camera = live.comes('ada', 'camera');
+const line = live.track('ada', camera);
+const id = line.transform.options.stream;
+await quiet();
+room.opens(id, 'camera');
+const shows = () => ['ada', 'ben'].map((name) => [room.of(name).stream.getTracks().length, room.of(name).shows.video]);
+const before = shows();
+live.track('ben', live.comes('ben', 'camera'), line);
+room.opens(id, 'camera');                                       // said by the worker before it knew of Ben
+const given = shows();
+await quiet();
+room.opens(id, 'camera');
+const opened = shows();
+live.ends('ada', camera, { receiver: true });
+const late = shows();
+// Somebody who is not in the call is given the line: it is not Ben's any more either.
+live.track('mallory', live.comes('mallory', 'camera'), line);
+out([before, given, opened, late, shows()]);""")
+    before, given, opened, late, stranger = got
+    assert before == [[1, "camera"], [0, None]] and given == [[0, None], [0, None]]
+    assert opened == late == [[0, None], [1, "camera"]] and stranger == [[0, None], [0, None]]
+
+
+def test_after_the_library_entered_the_room_anew_the_page_steers_what_is_sent_now():
+    """LiveKit then publishes everything again by itself, and what the page had in hand is gone. Mutation: held on to,
+    the camera goes on beside a screen, another microphone is never sent, and Mute is not told."""
+    got = run("""
+const { room, page, stops, lists } = makes();
+Object.assign(page, { audio: new MediaStreamTrack('audio'), video: new MediaStreamTrack('video') });
+const [camera, screen, other] = [page.video, new MediaStreamTrack('video'), new MediaStreamTrack('audio')];
+await lists('me');
+await goes(300);
+const [live] = lives;
+const sent = () => Array.from(live.localParticipant.trackPublications.values(),
+    (pub) => [pub.source, pub.track.mediaStreamTrack === (pub.kind === 'audio' ? page.audio : page.video), pub.isMuted])
+    .sort();
+let enters;
+LiveRoom.entering = new Promise((go) => { enters = go; });
+const first = live.anew();
+await goes(600);                                                // the page looks meanwhile, and leaves it alone
+enters();
+await first;
+await goes(300);
+const seen = [sent()];
+const undone = live.log.filter((l) => l.startsWith('unpublish')).length;
+Object.assign(page, { audio: other, video: screen, shows: 'screen' });
+await goes(300);
+seen.push(sent());
+page.off.add('audio');
+await goes(300);
+seen.push(sent());
+await live.anew();
+Object.assign(page, { video: camera, shows: 'camera' });
+await goes(300);
+seen.push(sent());
+// It entered anew while the page took the screen away: what was published again of it does not stay.
+await live.localParticipant.publishTrack(screen, { source: 'screen_share' });
+await goes(600);
+seen.push(sent());
+// The media server takes the microphone's line away: it is published again.
+live.unpublished(room.sending.audio.pub.track);
+const gone = sent().length;
+await goes(600);
+out([seen, gone, sent(), stops, live.log.filter((l) => l === 'replace').length, undone]);""")
+    seen, gone, last, stops, replaced, undone = got
+    speaks, silent = ["microphone", True, False], ["microphone", True, True]
+    camera, screen = ["camera", True, False], ["screen_share", True, False]
+    assert seen == [[camera, speaks], [speaks, screen], [silent, screen], [camera, silent], [camera, silent]]
+    assert gone == 1 and last == [camera, silent] and stops == [] and (replaced, undone) == (1, 0)
+
+
+def test_a_microphone_taken_off_for_a_moment_is_still_watched():
+    """A phone call takes the microphone, LiveKit takes it off its line meanwhile, and the camera is turned on."""
+    got = run("""
+const { room, page, stops, lists } = makes();
+page.audio = new MediaStreamTrack('audio');
+await lists('me');
+await goes(300);
+const { sender } = room.sending.audio.pub.track;
+sender.track = null;
+page.video = new MediaStreamTrack('video');
+await goes(300);
+sender.track = page.audio;
+const watched = Array.from(room.outs, (one) => one.media).sort();
+page.audio = new MediaStreamTrack('audio');
+await goes(300);
+const taken = [sender.track === page.audio, stops.length];
+Object.assign(page, { video: null });
+await goes(300);
+page.video = new MediaStreamTrack('video');
+await goes(300);
+const many = room.outs.size;                                    // those of lines that have ended are not kept
+room.quiet();
+out([watched, taken, many, sender.track]);""")
+    assert got == [["audio", "video"], [True, 0], 2, None]
+
+
+def test_what_is_refused_again_and_again_is_said_and_asked_for_less_often():
+    got = run("""
+const { room, page, lists } = makes();
+page.audio = new MediaStreamTrack('audio');
+LiveRoom.takesNone = true;
+await lists('me');
+const [live] = lives;
+const tries = () => live.log.filter((l) => l.startsWith('publish')).length;
+const seen = [];
+for (const ms of [500, 8000, 60000]) { await goes(ms); seen.push([tries(), room.unsent]); }
+LiveRoom.takesNone = false;
+await goes(6000);
+out([seen, room.unsent, room.stands('audio')]);""")
+    (first, some, many), after, sent = got
+    assert first == [1, False] and some[1] and 3 <= some[0] <= 5 and 12 <= many[0] - some[0] <= 14
+    assert after is False and sent
+
+
+def test_what_was_published_late_in_a_room_that_ended_does_not_count_in_the_next():
+    got = run("""
+const { room, page, told, lists } = makes();
+page.audio = new MediaStreamTrack('audio');
+let late;
+LiveRoom.publishing = new Promise((go) => { late = go; });
+await lists('me', 'ada');
+const [first] = lives;
+first.track('ada', first.comes('ada', 'microphone'));
+await quiet();
+const lines = Array.from(room.carried.keys()).concat(Array.from(room.outs, (one) => one.id));
+first.says('disconnected');
+await goes(3000);
+LiveRoom.publishing = null;
+late();
+await goes(1000);
+const forgot = told.filter((m) => m.op === 'forget' && m.stream).map((m) => m.stream);
+out([lives.length, lines.length, forgot.sort().join() === lines.sort().join(),
+     lives[1].localParticipant.trackPublications.size, room.stands('audio'), room.outs.size]);""")
+    assert got == [2, 2, True, 1, True, 1]
+
+
+def test_the_vault_is_asked_again_while_the_library_reconnects_and_says_whose_fault_it_is():
+    got = run("""
+let alive = false;
+const { room, asked, lists } = makes({ silent: () => ({ alive, path: 'server' }) });
+await Promise.all([lists('me'), lists('me', 'ada')]);           // two changes while the library loads
+const entered = lives.length;
+const [live] = lives;
+const gone = () => performance.now() - room.goneAt < 1000;
+live.says('reconnecting');
+await goes(500);
+const first = [asked.length, gone()];
+await goes(20000);
+const later = asked.length;
+alive = true;
+await goes(20000);
+out([entered, first, later, asked.length, performance.now() - room.goneAt > 14000]);""")
+    entered, first, later, last, over = got
+    assert entered == 1 and first == [1, True] and later == 5 and last == 9 and over
 
 
 def test_nine_pictures_a_screen_first_then_who_spoke_last():
@@ -173,6 +342,33 @@ out([counts, all.length, new Set(all).size, all.slice(0, 99).every((l) => l.ends
     counts, all_of_them, different, sound_first = got
     assert counts[0] == 50 and all(9 <= b - a <= 13 for a, b in zip(counts, counts[1:])), counts
     assert all_of_them == different == 108 and sound_first
+
+
+def test_whoever_is_muted_stays_muted():
+    """Muted; into the room, another microphone, and a lost connection: at no moment is a microphone on."""
+    got = run("""
+const { room, page, lists } = makes();
+const mic = () => Object.assign(new MediaStreamTrack('audio'), { is: false });
+const wasOn = (track) => track.enabled || track.turned.includes(true);
+page.off.add('audio');                                          // muted
+const [first, second] = [mic(), mic()];
+page.audio = first;
+await lists('me');                                              // into the room
+const entered = [room.state, wasOn(first), room.sending.audio.pub.isMuted];
+page.audio = second;                                            // another microphone
+await room.sends();
+const swapped = [room.sending.audio.track === second, wasOn(second), room.sending.audio.pub.isMuted];
+lives[0].says('disconnected');                                  // the connection is lost, and there again
+await goes(5000);
+const again = [lives.length, room.state, wasOn(first), wasOn(second), room.sending.audio.pub.isMuted];
+page.off.clear();                                               // unmuted by the person
+await room.sends();
+out([entered, swapped, again, [wasOn(second), room.sending.audio.pub.isMuted]]);""")
+    entered, swapped, again, unmuted = got
+    assert entered == ["on", False, True]
+    assert swapped == [True, False, True]
+    assert again == [2, "on", False, False, True]
+    assert unmuted == [True, False]
 
 
 def test_a_microphone_is_on_when_the_person_has_it_on():

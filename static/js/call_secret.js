@@ -81,13 +81,19 @@ const CallSecret = (() => {
     const between = (low, high) => low + Math.random() * (high - low);
     const rest = (ms) => new Promise((go) => { setTimeout(go, ms); });
 
+    /** Whether the vault may take the same message a moment later: it was busy, or not reached. */
+    function passes(status) {
+        return !status || status === 503 || status === 429;
+    }
+
     class Secret {
         constructor(on) {
             Object.assign(this, {
                 on, me: on.tab.name, over: false, list: null, lists: new Map(), changes: [], ones: new Map(),
-                holds: 0, mark: null, made: 0, madeAt: -Infinity, giving: new Map(), out: new Map(),
+                holds: 0, mark: null, made: 0, madeAt: -Infinity, giving: new Map(), out: new Map(), stepped: new Map(),
                 early: { secrets: new Map(), offers: new Map() }, halfAt: Infinity, askAt: Infinity, tagAt: Infinity,
-                asking: false, busy: 0, readAt: -Infinity, readDue: Infinity, newerAt: -Infinity, turns: Promise.resolve(),
+                asking: false, busy: {}, handing: { n: 0, done: null }, readAt: -Infinity, readDue: Infinity,
+                newerAt: -Infinity, turns: Promise.resolve(),
             });
             this.timer = setInterval(() => this.look(), LOOK_MS);
         }
@@ -160,6 +166,7 @@ const CallSecret = (() => {
             const one = this.ones.get(name);
             this.ones.delete(name);
             this.out.delete(name);
+            this.stepped.delete(name);
             this.giving.delete(name);
             if (one) await one.pair.close();
         }
@@ -264,8 +271,13 @@ const CallSecret = (() => {
             for (const one of this.ones.values()) if (one.paired) await this.giveTo(one);
             if (!await this.holding(heard)) return;
             // Everybody's in one message, and this tab's mark once the others can have it.
+            this.marks(n, heard.mark);
+        }
+
+        /** Not waited for in the turn: the vault may be slow, and the next change of the list must not wait. */
+        async marks(n, mark) {
             await this.gives();
-            this.says({ type: 'tag', n, tag: heard.mark }, () => this.holds === n);
+            if (!this.over && this.holds === n) this.says({ type: 'tag', n, tag: mark }, () => this.holds === n);
         }
 
         /** The secret made last, sealed for one of the others; it goes with the next message. */
@@ -274,13 +286,23 @@ const CallSecret = (() => {
             if (sealed) this.giving.set(one.name, sealed);
         }
 
+        /** One message at a time for a number, also to a vault that is busy: what is ready meanwhile goes after it. A
+         *  newer secret does not wait for the message of an older one. */
         gives() {
-            const all = Array.from(this.giving);
-            this.giving.clear();
-            const n = Math.max(0, ...all.map(([, one]) => one.number));
-            const sealed = all.filter(([, one]) => one.number === n).map(([name, one]) => [name, one.sealed]);
-            if (!sealed.length) return null;
-            return this.says({ type: 'secrets', n, sealed }, () => this.isKeeper && this.made === n);
+            const n = this.made;
+            if (this.handing.n === n) return this.handing.done;
+            const handing = this.handing = { n, done: null };
+            handing.done = (async () => {
+                while (!this.over && this.handing === handing) {
+                    const all = Array.from(this.giving);
+                    this.giving.clear();
+                    const sealed = all.filter(([, one]) => one.number === n).map(([name, one]) => [name, one.sealed]);
+                    if (!sealed.length) break;
+                    await this.says({ type: 'secrets', n, sealed }, () => this.isKeeper && this.made === n);
+                }
+                if (this.handing === handing) this.handing = { n: 0, done: null };
+            })();
+            return handing.done;
         }
 
         // ---- two tabs
@@ -428,10 +450,22 @@ const CallSecret = (() => {
 
         /** Whose page is out of step, and whose no longer. */
         step({ name, step }) {
+            this.stepped.set(name, performance.now());
             if (step === 'in') this.out.delete(name);
             else this.out.set(name, step);
             if (name === this.me) this.tagAt = step === 'out' ? performance.now() + this.pause() : Infinity;
             this.on.changed();
+        }
+
+        /** The same from a whole list, asked for at ``since``: a step may have been lost, or told before this tab came.
+         *  One heard after that is newer than the list. */
+        standing(names, since) {
+            if (this.over || !this.list || !Array.isArray(names)) return;
+            for (const { name } of this.list.people) {
+                const is = names.includes(name);
+                if (is === this.out.has(name) || this.stepped.get(name) >= since) continue;
+                this.step({ name, step: is ? 'out' : 'in' });
+            }
         }
 
         /** One message to the vault: { ok, wait }. Again when it was busy or not reached, for as long as ``still``. */
@@ -440,18 +474,19 @@ const CallSecret = (() => {
                 let failed = null;
                 try {
                     const answer = await this.on.send(data);
-                    this.busy = 0;
+                    this.busy[data.type] = 0;
                     if (!this.over && answer && isNumber(answer.n)) this.on.heard(answer.n);
                     return { ok: true, wait: 0 };
                 } catch (e) { failed = e || {}; }
-                const passing = !failed.status || failed.status === 503 || failed.status === 429;
-                if (!passing) {
+                if (!passes(failed.status)) {
                     // Somebody left, or another keeper was named, and this tab has not heard of it.
                     if (!this.over && failed.status === 409) this.reads();
                     return { ok: false, wait: 0 };
                 }
-                this.busy = Math.min(PAUSES_AT_MOST, this.busy ? this.busy * 2 : 1);
-                const wait = (failed.wait || BUSY_MS) + this.busy * PAUSE_MS * between(0.5, 1.5);
+                // Counted for each kind of message: one that was taken says nothing of another.
+                const busy = Math.min(PAUSES_AT_MOST, (this.busy[data.type] || 0.5) * 2);
+                this.busy[data.type] = busy;
+                const wait = (failed.wait || BUSY_MS) + busy * PAUSE_MS * between(0.5, 1.5);
                 if (n >= tries || this.over) return { ok: false, wait };
                 await rest(wait);
                 if (this.over || !still()) return { ok: false, wait: 0 };

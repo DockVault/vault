@@ -59,6 +59,7 @@
         'no-secret': 'New keys do not arrive. The others may not hear you.',
         'out-of-step': 'Your page is out of step. The others may not hear you.',
         'no-sound': 'No sound comes through the media server.',
+        'not-sent': 'What you send does not go out. The others may not hear you.',
     });
 
     function el(tag, cls, text) {
@@ -205,7 +206,11 @@
             this.over = true;
             this.timers.forEach(clearTimeout);
             if (this.rounds) this.rounds.close();
+            this.aloud.remove();
         }
+
+        /** What is wrong for the whole call, in words; empty when nothing is. */
+        get warning() { return this.trouble ? WHOLE[this.trouble.is] : ''; }
 
         // ---- the rounds
 
@@ -399,7 +404,11 @@
             this.notes = polite(el('div', 'call-notes'));
             this.earlier = withId(el('div', 'call-note is-bad', 'A number was different earlier in this call.'),
                 'group-call-was-wrong');
-            this.stop = withId(polite(el('div', 'call-note is-bad')), 'group-call-trouble');
+            this.stop = withId(el('div', 'call-note is-bad'), 'group-call-trouble');
+            // Read out from outside the call, from a place that is there from the start: one that only appears as it
+            // speaks may not be read out, nor one inside a call that is small (static/js/call_dock.js).
+            this.aloud = polite(el('div', 'sr-only group-call-said'));
+            document.body.appendChild(this.aloud);
             this.stopText = el('span');
             this.join = withId(pushed('call-strip-btn', 'Join again', () => this.rejoin()), 'group-call-join-again');
             this.stop.append(this.stopText, this.join);
@@ -515,7 +524,8 @@
                 : `You can check this call ${state.roundsLeft} more ${state.roundsLeft === 1 ? 'time' : 'times'}.`);
             this.stop.hidden = !this.trouble;
             this.node.toggleAttribute('data-trouble', !!this.trouble);
-            say(this.stopText, this.trouble ? WHOLE[this.trouble.is] : '');
+            say(this.stopText, this.warning);
+            say(this.aloud, this.warning);
             this.join.hidden = !this.trouble || !this.trouble.again;
             this.drawNotes(state);
             this.drawTiles(state, view, shows);

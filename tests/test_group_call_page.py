@@ -483,6 +483,101 @@ out([ada.call, mic.readyState, link.secret, link.over, asked(ada, 'leave'), id('
     assert got == [None, "ended", None, True, 1, None, "worker", True]
 
 
+@pytest.mark.parametrize("press", ["ada.mesh.stop('worker'); id('group-call-ended-again').click();",
+                                   "was.sign.rejoin();"], ids=["after it stopped", "in the call"])
+def test_joining_again_never_turns_on_what_was_turned_off(press):
+    """Muted and with the camera off, and then Join again. Whoever was heard and seen is so again."""
+    got = run("""
+await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+await ada.joins('video');
+await until(() => vault.complete);
+const again = async () => {
+    const was = ada.call;
+    PRESS
+    await until(() => ada.call && ada.call !== was && ada.call.id && ada.call.stage && vault.complete);
+    const { call } = ada;
+    return [call.muted, call.camOn, call.local.getTracks().map((t) => [t.kind, t.enabled]),
+        call.micBtn.getAttribute('aria-label'), call.camBtn.getAttribute('aria-label'), !!call.camBtn.hidden];
+};
+const open = await again();
+ada.call.micBtn.click();
+ada.call.camBtn.click();
+await rest(20);
+out([open, await again()]);""".replace("PRESS", press))
+    assert got == [
+        [False, True, [["audio", True], ["video", True]], "Mute", "Turn the camera off", False],
+        [True, False, [["audio", False], ["video", False]], "Unmute", "Turn the camera on", False]]
+
+
+# A call through a media server, as far as the page looks at it. ``more``: how its room stands.
+SERVED = """
+const ada = await page(vault, 'ada');
+await ada.joins();
+await vault.quiet();                                            // its first list is taken
+await until(() => vault.places.length < 2 || vault.complete);
+const them = new Map(ada.mesh.each.map((one) => [one.name, { state: { mic: true, cam: false, screen: false },
+    stream: new MediaStream(), shows: {}, late: 0 }]));
+const room = { state: 'again', lost: true, goneAt: -Infinity, out: new Map(), paused: false, holds: 1, unsent: false,
+    of: (name) => them.get(name), has: () => true, secret: { without: 0 }, close() {}, sends() {} };
+const { call } = ada;
+ada.mesh.room = room;
+ada.mesh.arrived(room);
+"""
+
+
+@pytest.mark.parametrize("others", ["", "await join('ben', 'tom');"], ids=["alone", "with_others"])
+def test_a_page_that_never_reaches_the_media_server_says_so_and_gives_up_unless_that_server_is_gone(others):
+    got = run(others + SERVED + """
+fast(100);
+ada.mesh.page.changed();                                        // as a room says that it is entered again
+await until(() => call.lost);
+const lost = call.lost;
+const goes = setInterval(() => { room.goneAt = performance.now(); }, 1);
+await rest(900);                                                // ninety seconds
+clearInterval(goes);
+const waits = !!ada.call;
+await until(() => !ada.call);
+out([lost, waits, ada.call, ada.toasts]);""")
+    assert got == [True, True, None, ["The call ended: the connection was lost."]]
+
+
+def test_a_call_through_the_media_server_says_what_is_wrong_also_while_it_is_small():
+    got = run("await join('ben', 'tom');" + SERVED + """
+const docked = [];
+window.CallDock = { show: (owner, stage, info) => docked.push(info), clear() {} };
+const said = () => call.sign.aloud.textContent;
+const there = document.body.contains(call.sign.aloud);          // before anything is wrong
+Object.assign(room, { state: 'on', lost: false });
+call.view = 'mini';
+ada.mesh.page.changed();
+const good = [docked.at(-1).trouble, said()];
+room.paused = true;
+ada.mesh.page.changed();
+const paused = [docked.at(-1).trouble, said()];
+Object.assign(room, { paused: false, unsent: true });
+ada.mesh.page.changed();
+const unsent = docked.at(-1).trouble;
+// Staying signed in counts it for a while after it was lost, as with a direct connection.
+call.lastLinked = 0;
+await until(() => call.lastLinked > 0);
+room.state = 'again';
+const linked = window.GroupCalls.connected();
+// Who shows a screen is told before the browser asks which one.
+Object.assign(room, { state: 'on', unsent: false });
+them.get(ada.mesh.each[0].name).state.screen = true;
+let asked = 0;
+navigator.mediaDevices.getDisplayMedia = async () => { asked += 1; throw new Error('no'); };
+call.screenBtn.click();
+await rest(20);
+await window.GroupCalls.reset();
+out([good, paused, unsent, linked, asked, ada.toasts.at(-1).includes('is showing their screen'),
+     there, document.body.contains(call.sign.aloud)]);""")
+    nobody = "Paused: waiting for new keys. Nobody hears you."
+    assert got == [["", ""], [nobody, nobody], "What you send does not go out. The others may not hear you.", True, 0,
+                   True, True, False]
+
+
 def test_leaving_forgets_the_keys():
     got = run("""
 await join('ben');

@@ -66,6 +66,7 @@ class Tab {
                 await this.secret.listed(change);
                 for (const one of change.joined) await this.hearsFrom(one.name);
             },
+            stands: (names, since) => this.secret.standing(names, since),
             failed: (why) => { this.stopped = why; },
         });
         this.secret = new CallSecret.Secret({

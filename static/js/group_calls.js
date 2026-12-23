@@ -357,7 +357,8 @@
     // Group calls are a preview: said beside the start buttons and on the card.
     function previewMark() {
         const m = el('span', 'group-call-preview', 'Preview');
-        m.title = 'Group calls are a preview: at most 6 people, and each one sends their sound and picture to every other one.';
+        m.title = 'Group calls are a preview. Without a media server at most 6 people can take part, and each one '
+            + 'sends their sound and picture to every other one.';
         return m;
     }
 
@@ -559,11 +560,11 @@
 
     // ------------------------------------------------------------------ joining and leaving
 
-    async function startCall(conversationId, kind) {
+    async function startCall(conversationId, kind, as) {
         // Starting where a call goes on joins it: that call's id, when the card knows it.
         const known = (G.cards.get(String(conversationId)) || {}).id || null;
         const path = `/chat/conversations/${encodeURIComponent(conversationId)}/group-call`;
-        return enter(conversationId, kind, (keys) => press(path, { kind, device: DEVICE, ...keys }), known);
+        return enter(conversationId, kind, (keys) => press(path, { kind, device: DEVICE, ...keys }), known, as);
     }
 
     // A group call's start rang as a notice on this device (static/js/push.js): joining it, on this device or another
@@ -652,10 +653,12 @@
             },
             changed() {
                 if (G.call !== call) return;
-                // A call that goes through the media server from the start never has a direct connection come up.
-                if (call.mesh.way === 'on') watchLink(call);
+                // A call that goes through the media server from the start never has a direct connection come up, and
+                // one that never reaches that server has to say so.
+                if (call.mesh.way) watchLink(call);
                 call.sign.stands(call.mesh.each, call.mesh.whole);
                 render(call);
+                dock(call);
             },
             listed: () => call.sign.listed(call.mesh.shown()),
             stop: (why) => stopFor(call, why),
@@ -683,9 +686,13 @@
     // Out of the call and in again, with new keys: this page's own are of no use any more.
     async function joinAgain(call) {
         if (G.call !== call) return;
+        const as = asWas(call);
         await leave();
-        startCall(call.conversationId, call.kind);
+        startCall(call.conversationId, call.kind, as);
     }
+
+    // How somebody was in the call. Joining it again never turns on a microphone or a camera they had turned off.
+    const asWas = (call) => ({ muted: call.muted, camOn: call.camOn });
 
     function dropKeys(call) {
         if (call.mesh) call.mesh.close();
@@ -695,13 +702,15 @@
     // Nothing goes out any more, and the page says why until that is read.
     function stopFor(call, why) {
         if (G.call !== call) return;
+        const as = asWas(call);
         leave();
-        document.body.appendChild(window.GroupCallSign.ended(why, () => startCall(call.conversationId, call.kind)));
+        document.body.appendChild(window.GroupCallSign.ended(why,
+            () => startCall(call.conversationId, call.kind, as)));
     }
 
     // ``known``: the id of the call joined, when known before the answer (a tab closed while the join is on its way
-    // still says it leaves).
-    async function enter(conversationId, kind, request, known) {
+    // still says it leaves). ``as``: how they were in the call they join again (asWas).
+    async function enter(conversationId, kind, request, known, as) {
         if (G.call) { toast('You are in a group call already.'); expand(); return; }
         if (window.Calls && window.Calls.inCall && window.Calls.inCall()) { toast('You are in a call already.'); return; }
         // The settings read now, not those of the last minutes: an administrator may have just hidden network
@@ -767,7 +776,10 @@
         }
         // Left (or another call begun) while the browser asked for the microphone: this attempt goes no further.
         if (G.call !== call) { dropKeys(call); stopStream(call.local); return; }
-        call.camOn = call.local.getVideoTracks().length > 0;
+        call.camOn = call.local.getVideoTracks().length > 0 && (!as || as.camOn);
+        call.muted = !!as && as.muted;
+        call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
+        call.local.getVideoTracks().forEach((t) => { t.enabled = call.camOn; });
         call.local.getTracks().forEach((t) => watchDevice(call, t));
         renderBars(call.conversationId);
         let out;
@@ -1748,14 +1760,20 @@
             call.lost = false;
             window.Sounds.cue('back');
             alive(call);
-        } else if (call.lost && performance.now() - call.lostAt >= N.GIVE_UP_MS) {
+        } else if (call.lost && performance.now() - Math.max(call.lostAt, call.mesh.goneAt) >= N.GIVE_UP_MS) {
+            // Not while the vault says that it is the media server that is gone: the call waits for it.
             toast('The call ended: the connection was lost.', 'error');
             leave();
             return;
         }
         call.sign.stands(call.mesh.each, call.mesh.whole);
+        if (served(call)) call.lastLinked = Date.now();          // linked() counts from here
         showLost(call);
+        dock(call);
     }
+
+    // Whether this tab is in touch with somebody through the media server.
+    const served = (call) => !!call.mesh && call.mesh.way === 'on' && call.mesh.each.some((one) => one.connected);
 
     async function checkLinks(call) {
         const N = window.CallConnection;
@@ -1906,6 +1924,7 @@
         const name = (conversation(call.conversationId) || {}).title || 'Group call';
         K.show('group', call.stage, {
             name, initials: initials(name), own: true, muted: !!call.muted, lost: !!call.lost,
+            trouble: call.sign ? call.sign.warning : '',
             time: call.lost && call.lostPanel ? call.lostPanel.time() : '', open: expand,
         });
     }
@@ -2242,7 +2261,8 @@
         if (!canShowScreen()) { toast('This browser cannot show a screen.', 'info'); return; }
         if (!linesCanSend(call)) { toast(SCREEN_TOO_LATE, 'info'); return; }
         // Someone else shows theirs (their page said so): told at once, never asked which screen.
-        const other = Array.from(call.people.values()).find((p) => p.state.screen);
+        const other = Array.from(call.people.values()).concat(call.mesh ? call.mesh.each.map((one) => one.peer) : [])
+            .find((p) => p && p.state.screen);
         if (other) {
             toast(`${nameOf(call.conversationId, other.userId)} is showing their screen. One person at a time can show a screen in a group call.`, 'info');
             return;
@@ -2411,7 +2431,7 @@
         for (const peer of call.people.values()) {
             if (peer.pc && peer.pc.connectionState === 'connected') return true;
         }
-        if (call.mesh && call.mesh.way === 'on' && call.mesh.each.some((one) => one.connected)) return true;
+        if (served(call)) return true;
         return !!call.lastLinked && Date.now() - call.lastLinked < LINK_GRACE_MS;
     }
 

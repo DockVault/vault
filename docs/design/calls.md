@@ -873,7 +873,13 @@ every five seconds. No page decides alone that the media server is gone. The con
 seconds without an answer that it is alive; when it is alive and still nothing comes for ten, the page says that no
 sound arrives and offers to join again. A room lost for another reason is entered again after one, two, four and then
 every five seconds, each up to half shorter or longer, so that a full call does not come back all at once. A call of
-more than six people waits like this for a media server that is gone, and goes on by itself when it is back.
+more than six people waits like this for a media server that is gone, and goes on by itself when it is back: the page
+gives up only 45 seconds after the vault last said so. A page that never reaches the media server says so in the same
+way, also alone in the call, and leaves after 45 seconds.
+
+**When what a page sends is refused** by the media server it tries again after one, two, four and then every five
+seconds, and says so after the third time. Joining again, after this or anything else that ended the call on one
+device, never turns on a microphone or a camera that was off.
 
 **Check this call** is for up to six people, whichever way the call takes. With more it says that the call is too large
 to check: the encryption is the same, but nobody can tell by it that the vault passed on the right keys.

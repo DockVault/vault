@@ -56,6 +56,8 @@ const MediaRoom = (() => {
     const LOOK_MS = 250;
     // A room lost is entered again after these pauses; the last one stays.
     const AGAIN_MS = Object.freeze([1000, 2000, 4000, 5000]);
+    // So many refusals in a row before the page says that what it sends does not go out.
+    const REFUSED_AT_MOST = 3;
     // The vault's passage closes for a page that sends too much at once (100 messages, then 20 a second).
     const ASKS_AT_ONCE = 50;
     const ASKS_PER_SECOND = 12;
@@ -152,7 +154,8 @@ const MediaRoom = (() => {
                 // Streams this tab receives, by the worker's name for them, and its senders.
                 carried: new Map(), outs: new Set(), sources: new WeakMap(), sending: { audio: null, video: null },
                 asks: [], asksLeft: ASKS_AT_ONCE, askedAt: performance.now(), count: 0, tries: 0, over: false, blind: 0,
-                arrivedAt: 0, bytes: -1, silentAt: -Infinity, aliveAt: -Infinity, looking: false,
+                arrivedAt: 0, bytes: -1, silentAt: -Infinity, aliveAt: -Infinity, goneAt: -Infinity,
+                looking: false, begun: false, refusals: 0, sendAt: 0,
                 turns: Promise.resolve(), again: null,
             });
             this.secret = new CallSecret.Secret({
@@ -206,7 +209,7 @@ const MediaRoom = (() => {
             left.forEach(({ name }) => this.gone(name));
             joined.forEach(({ name }) => { if (name !== this.me && !this.people.has(name)) this.comes(name); });
             const done = this.secret.listed(change);
-            if (!this.lib && !this.over) this.enters();
+            if (!this.begun && !this.over) this.enters();
             this.chooses();
             return done;
         }
@@ -245,6 +248,9 @@ const MediaRoom = (() => {
         /** The media server answers the vault and passes nothing on. */
         get deafening() { return this.silence >= NOTHING_MS && this.alive; }
 
+        /** Something of this page's was refused several times in a row. */
+        get unsent() { return this.state === 'on' && this.refusals >= REFUSED_AT_MOST; }
+
         /** Whose page holds another secret. */
         get out() { return this.secret.out; }
 
@@ -253,6 +259,7 @@ const MediaRoom = (() => {
         async enters() {
             clearTimeout(this.again);
             this.again = null;
+            this.begun = true;
             let live = null;
             try {
                 this.lib = await load();
@@ -282,7 +289,7 @@ const MediaRoom = (() => {
                     stopMicTrackOnMute: false, forceStereo: false,
                 },
             });
-            this.live = live;
+            Object.assign(this, { live, asks: [], sendAt: 0 });
             this.carried.clear();
             this.outs.clear();
             this.sending = { audio: null, video: null };
@@ -297,7 +304,7 @@ const MediaRoom = (() => {
             // Only the passage is gone, as when the vault starts anew: sound and pictures go on.
             live.on('signalReconnecting', mine(() => this.asksServer()));
             live.on('reconnecting', mine(() => this.isAgain()));
-            live.on('reconnected', mine(() => this.isOn()));
+            live.on('reconnected', mine(() => { this.isOn(); this.sends(); }));
             live.on('disconnected', mine(() => this.dropped(live)));
             return live;
         }
@@ -319,8 +326,11 @@ const MediaRoom = (() => {
             if (this.live !== live || this.again) return;
             this.live = null;
             if (live) { live.removeAllListeners(); live.disconnect(false).catch(() => {}); }
+            const streams = [...this.carried.keys(), ...Array.from(this.outs, (out) => out.id)];
             for (const [id, it] of this.carried) this.loses(id, it);
+            this.carried.clear();
             this.outs.clear();
+            streams.forEach((stream) => this.tell({ op: 'forget', stream }));
             this.isAgain();
             const pause = AGAIN_MS[Math.min(this.tries, AGAIN_MS.length - 1)];
             this.tries += 1;
@@ -373,7 +383,7 @@ const MediaRoom = (() => {
             this.count += 1;
             const out = { id: `${this.line} out ${this.count}`, sender, media: track.kind, source, put: null };
             out.put = this.wraps(sender, out.id);
-            for (const old of this.outs) if (old.sender === sender || !old.sender.track) this.outs.delete(old);
+            for (const old of this.outs) if (old.sender === sender || !this.uses(old.sender)) this.outs.delete(old);
             this.outs.add(out);
             if (!source || this.over) { sender.replaceTrack(null).catch(() => {}); return; }
             this.tell({
@@ -381,11 +391,51 @@ const MediaRoom = (() => {
             }).then((took) => { if (!took && !this.over && this.outs.has(out)) this.on.stop('worker'); });
         }
 
+        /** Whether something can still go out of this sender. One without a track is in use while its line is
+         *  published: LiveKit takes the microphone off while the device keeps it (a phone call), and puts it back. */
+        uses(sender) {
+            return !!sender.track || this.published().some((pub) => pub.track.sender === sender);
+        }
+
+        /** What LiveKit has published, by its own word. */
+        published() {
+            return this.live ? Array.from(this.live.localParticipant.trackPublications.values())
+                .filter((pub) => pub.track) : [];
+        }
+
+        /**
+         * What is sent of this kind. When LiveKit enters the room anew by itself it publishes everything again, and the
+         * media server can take a line away: the publication in use is the one that carries the track now. ``strays``:
+         * what LiveKit published again of what this page had ended meanwhile.
+         */
+        current(kind) {
+            const own = this.sending[kind];
+            if (this.state !== 'on') return { own, strays: [] };
+            const all = this.published().filter((pub) => pub.kind === kind);
+            if (own && !all.includes(own.pub)) {
+                own.pub = all.find((pub) => pub.track.mediaStreamTrack === own.track) || null;
+                if (!own.pub) this.sending[kind] = null;
+            }
+            const now = this.sending[kind];
+            return { own: now, strays: all.filter((pub) => !now || pub !== now.pub) };
+        }
+
         /** Brings what this page sends to where the page wants it, one step after another. */
         sends() {
             this.turns = this.turns.then(async () => {
-                for (const kind of ['audio', 'video']) await this.settle(kind);
-            }).catch(() => { /* tried again with the next look */ });
+                const { live } = this;
+                let refused = false;
+                for (const kind of ['audio', 'video']) {
+                    try { await this.settle(kind); } catch (_) { refused = true; }
+                }
+                // Of a room that has ended meanwhile it says nothing.
+                if (this.over || this.live !== live) return;
+                const was = this.unsent;
+                this.refusals = refused ? this.refusals + 1 : 0;
+                this.sendAt = refused
+                    ? performance.now() + AGAIN_MS[Math.min(this.refusals, AGAIN_MS.length) - 1] : 0;
+                if (this.unsent !== was) this.on.changed();
+            }).catch(() => { /* the page's own drawing: the next look goes on */ });
             return this.turns;
         }
 
@@ -413,7 +463,8 @@ const MediaRoom = (() => {
 
         stands(kind) {
             const want = this.wants(kind);
-            const now = this.sending[kind];
+            const { own: now, strays } = this.current(kind);
+            if (strays.length) return false;
             if (!want || !now) return !want && !now;
             return now.track === want.track && now.source === want.source && now.pub.isMuted === want.muted;
         }
@@ -424,6 +475,8 @@ const MediaRoom = (() => {
             const want = this.wants(kind);
             const now = this.sending[kind];
             const me = live.localParticipant;
+            for (const pub of this.current(kind).strays) await me.unpublishTrack(pub.track, false);
+            if (this.over || this.live !== live) return;
             if (now && (!want || now.source !== want.source)) {
                 // Another source has other keys, so it is another line.
                 this.sending[kind] = null;
@@ -465,7 +518,8 @@ const MediaRoom = (() => {
             if (had) return had;
             this.count += 1;
             const id = `${this.line} in ${this.count}`;
-            const it = { id, receiver, media: track.kind, name: null, pub: null, track, source: null, opened: false };
+            const it = { id, receiver, media: track.kind, name: null, told: null, pub: null, track, source: null,
+                opened: false };
             this.carried.set(id, it);
             this.wraps(receiver, id);
             this.hears(it);
@@ -477,18 +531,20 @@ const MediaRoom = (() => {
         }
 
         hears(it) {
+            const { name } = it;
             return this.tell({
-                op: 'stream', stream: it.id, side: 'receive', media: it.media, line: it.name ? this.line : null,
-                from: it.name,
-            });
+                op: 'stream', stream: it.id, side: 'receive', media: it.media, line: name ? this.line : null,
+                from: name,
+            }).then((took) => { it.told = name; return took; });
         }
 
         /** The media server says whose stream it is. That may be the first word of the receiver, too. */
         belongs(track, pub, name) {
             const it = this.receiver(track.mediaStreamTrack, track.receiver);
+            // The line carried somebody else, and the word that theirs has ended may come later or not at all.
+            if (it.name && it.name !== name) this.loses(it.id, it);
             if (!this.people.has(name)) { this.asksFor(pub, false); return; }
-            if (it.name !== name) Object.assign(it, { name, opened: false, source: null });
-            Object.assign(it, { track: track.mediaStreamTrack, pub });
+            Object.assign(it, { name, track: track.mediaStreamTrack, pub });
             this.hears(it);
             this.shown(name);
         }
@@ -519,7 +575,8 @@ const MediaRoom = (() => {
         opens(id, source) {
             const it = this.carried.get(id);
             const one = it && this.people.get(it.name);
-            if (!one || this.over) return;
+            // Until the worker has answered whose the line is now, its word is about whoever was on it before.
+            if (!one || this.over || it.told !== it.name) return;
             Object.assign(it, { opened: true, source });
             one.shows[it.media] = source;
             for (const old of one.stream.getTracks()) {
@@ -615,7 +672,9 @@ const MediaRoom = (() => {
         look() {
             if (this.over) return;
             this.asking();
-            if (!this.stands('audio') || !this.stands('video')) this.sends();
+            if (this.state === 'again') this.asksServer();
+            const stands = this.stands('audio') && this.stands('video');
+            if (!stands && performance.now() >= this.sendAt) this.sends();
             this.arrives();
         }
 
@@ -647,7 +706,7 @@ const MediaRoom = (() => {
             if (this.over || now - this.silentAt < SILENT_AGAIN_MS) return;
             this.silentAt = now;
             Promise.resolve(this.on.silent()).then((answer) => {
-                if (answer && answer.alive) this.aliveAt = performance.now();
+                if (answer) this[answer.alive ? 'aliveAt' : 'goneAt'] = performance.now();
                 if (answer && answer.path && answer.path !== 'server' && !this.over) this.on.read();
             }).catch(() => { /* the vault is away too: said by the call's own watch */ });
         }

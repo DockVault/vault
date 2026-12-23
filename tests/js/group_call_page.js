@@ -16,6 +16,7 @@ window.dispatchEvent = (e) => { (listeners[e.type] || []).slice().forEach((f) =>
 window.dockvaultSocketState = 'open';
 window.Sounds = { cue() {} };
 run('static/js/call_connection.js');
+run('static/js/media_room.js');
 
 class Track {
     constructor(kind, name) {

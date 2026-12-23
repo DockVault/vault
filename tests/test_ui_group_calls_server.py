@@ -175,12 +175,12 @@ TURNED_ON = """(() => {
 })();"""
 
 
-def _muted_there(page, value):
-    """What the media server was told of this page's microphone and picture."""
-    page.wait_for_function("""(value) => {
+def _muted_there(page, value, kinds=2):
+    """What the media server was told of this page's microphone and picture (``kinds`` 1: the microphone alone)."""
+    page.wait_for_function("""([value, kinds]) => {
         const all = window.GroupCalls._state.call.mesh.room.live.localParticipant.getTrackPublications();
-        return all.length === 2 && all.every((p) => p.isMuted === value);
-    }""", arg=value, timeout=5000)
+        return all.length === kinds && all.every((p) => p.isMuted === value);
+    }""", arg=[value, kinds], timeout=10000)
 
 
 def test_nobody_but_the_person_turns_a_microphone_or_a_camera_on(crew):  # noqa: F811
@@ -351,3 +351,101 @@ def test_a_seventh_person_moves_a_direct_call_to_the_media_server(small_calls_di
     call.everyone(*range(7), timeout=45000)
     _sound_goes_on(call, *range(7), within=30)
     assert call.own_errors() == [], call.errors
+
+
+# What goes out of this page's microphone, on every connection it has: how loud it was at the loudest, looked at ten
+# times a second.
+LOUDEST = """(() => {
+    window.__loudest = 0;
+    const all = [];
+    const Was = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Was { constructor(...a) { super(...a); all.push(this); } };
+    setInterval(() => all.filter((pc) => pc.signalingState !== 'closed').forEach(async (pc) => {
+        (await pc.getStats()).forEach((s) => {
+            if (s.type === 'media-source' && s.kind === 'audio') {
+                window.__loudest = Math.max(window.__loudest, s.audioLevel || 0);
+            }
+        });
+    }), 100);
+})();"""
+
+
+def test_whoever_is_muted_stays_muted(small_calls_direct, crew):  # noqa: F811
+    """Muted; then another microphone, the move to the media server and a lost connection: still muted, and silent."""
+    call = crew(*(["chromium"] * 7), has={0: {"init": [LOUDEST, TURNED_ON]}}, tapped=False)
+    call.calls(*range(6))
+    page = call.pages[0]
+    stage = page.locator(".group-call-stage")
+
+    def is_heard():
+        page.evaluate("() => { window.__loudest = 0; }")
+        page.wait_for_function("() => window.__loudest > 0.01", timeout=15000)
+
+    def stays_muted_after(what):
+        page.wait_for_timeout(3000)
+        expect(stage.get_by_role("button", name="Unmute", exact=True)).to_be_visible()
+        assert page.evaluate("() => [window.__loudest, window.__on]") == [0, []], what
+
+    def another_microphone():
+        page.evaluate("""() => { const [mic] = window.GroupCalls._state.call.local.getAudioTracks();
+            window.__was = mic; mic.stop(); mic.dispatchEvent(new Event('ended')); }""")
+        page.wait_for_function("""() => { const [mic] = window.GroupCalls._state.call.local.getAudioTracks();
+            return !!mic && mic !== window.__was; }""", timeout=10000)
+
+    is_heard()                                                  # so that silence means something
+    stage.get_by_role("button", name="Mute", exact=True).click()
+    page.wait_for_timeout(1500)                                 # the browser lets its number for the loudness fade
+    page.evaluate("() => { window.__loudest = 0; window.__on = []; }")
+    stays_muted_after("Mute")
+    another_microphone()
+    stays_muted_after("another microphone")
+    call.joins(6)
+    _through_the_server(call, *range(7))
+    _muted_there(page, True, kinds=1)
+    stays_muted_after("the move to the media server")
+    another_microphone()
+    stays_muted_after("another microphone at the media server")
+    before = page.evaluate_handle("() => window.GroupCalls._state.call.mesh.room.live")
+    page.evaluate("(live) => live.disconnect(false)", before)
+    page.wait_for_function("""(before) => { const { room } = window.GroupCalls._state.call.mesh;
+        return room && room.live !== before && room.state === 'on'; }""", arg=before, timeout=30000)
+    _muted_there(page, True, kinds=1)
+    stays_muted_after("a lost connection")
+    stage.get_by_role("button", name="Unmute", exact=True).click()
+    is_heard()
+
+
+def test_one_page_that_is_cut_off_comes_back_and_the_others_do_not_notice(crew):  # noqa: F811
+    """Its connection to the media server is gone, that server is not: the vault is asked, and the call stays there."""
+    call = crew(*MIXED)
+    call.calls(0, 1, 2)
+    _through_the_server(call, 0, 1, 2)
+    call.pages[1].evaluate("""() => { const { live } = window.GroupCalls._state.call.mesh.room;
+        const { subscriber, publisher } = live.engine.pcManager; subscriber.close(); publisher.close(); }""")
+    _sound_goes_on(call, 0, 2, within=3)
+    call.everyone(0, 1, 2, timeout=40000)
+    _sound_goes_on(call, 0, 1, 2, within=40)
+    assert {page.evaluate(WAY) for page in call.pages} == {"on"}
+
+
+def test_the_small_call_says_when_nobody_hears_it(crew):  # noqa: F811
+    call = crew("chromium", "chromium")
+    call.calls(0, 1)
+    _through_the_server(call, 0, 1)
+    page = call.pages[0]
+    page.locator(".group-call-stage").get_by_role("button", name="Make the call small").click()
+    small, told = page.locator(".group-call-stage.is-mini"), page.locator("#group-call-trouble")
+    expect(small).to_be_visible()
+    expect(told).to_be_hidden()
+    expect(page.locator(".group-call-seal")).to_be_hidden()
+    says = """(op) => { const { room } = window.GroupCalls._state.call.mesh; room.said({ op, line: room.line }); }"""
+    page.evaluate(says, "paused")
+    expect(told).to_have_text(re.compile("Nobody hears you"))
+    expect(told).to_be_visible()
+    expect(page.locator("#group-call-checked")).to_be_hidden()
+    inside = page.evaluate("""() => { const [a, b] = ['.group-call-stage.is-mini', '#group-call-trouble']
+        .map((s) => document.querySelector(s).getBoundingClientRect());
+        return b.left >= a.left && b.right <= a.right && b.top >= a.top && b.bottom <= a.bottom; }""")
+    assert inside
+    page.evaluate(says, "resumed")
+    expect(told).to_be_hidden()
