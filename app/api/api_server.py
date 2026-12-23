@@ -28570,28 +28570,28 @@ def _told_to_replace(value) -> Optional[frozenset]:
     raise HTTPException(status_code=400, detail="'replaces' must be the ids of files, or \"none\".")
 
 
-def _files_seen(db, user, vault, ids) -> list:
-    """The files of ``ids`` in ``vault`` that its lists show to ``user``: none to somebody whom they show nothing."""
-    if not ids or not _has_vault_cap(user, vault.id, "vault.see_files"):
+def _files_seen(db, user, vault_id, ids) -> list:
+    """The files of ``ids`` in the vault that its lists show to ``user``: none to somebody whom they show nothing."""
+    if not ids or not _has_vault_cap(user, vault_id, "vault.see_files"):
         return []
-    files = db.query(File).filter(File.id.in_(ids), File.vault_id == vault.id).all()
+    files = db.query(File).filter(File.id.in_(ids), File.vault_id == vault_id).all()
     seen = []
     for folder_id in {f.folder_id for f in files}:
-        seen += filter_listing_for_scope(db, user, vault.id, folder_id, [],
+        seen += filter_listing_for_scope(db, user, vault_id, folder_id, [],
                                          [f for f in files if f.folder_id == folder_id])[1]
     return seen
 
 
-def _of_the_files_seen(db, user, vault, may_replace) -> Optional[frozenset]:
-    """What a write may replace, without the ids of files that are not in ``vault`` or that ``user`` may not see: they
+def _of_the_files_seen(db, user, vault_id, may_replace) -> Optional[frozenset]:
+    """What a write may replace, without the ids of files that are not in the vault or that ``user`` may not see: they
     are taken for not there, and nothing says so."""
-    return may_replace and frozenset(f.id for f in _files_seen(db, user, vault, may_replace))
+    return may_replace and frozenset(f.id for f in _files_seen(db, user, vault_id, may_replace))
 
 
 def _name_taken(db, user, vault, standing) -> RefusedWithMore:
     """The answer to a write whose name another file has (NameTakenError): each file as its folder's list shows it to
     ``user``, and none to somebody whom the list shows nothing."""
-    files = _files_seen(db, user, vault, standing)
+    files = _files_seen(db, user, vault.id, standing)
     member = _member_grade_principal(user, vault.id)
     names = _names_found(db, user, vault, {f.modified_by or f.uploaded_by for f in files}) if member else {}
     return RefusedWithMore(
@@ -28603,7 +28603,7 @@ def _name_taken(db, user, vault, standing) -> RefusedWithMore:
 
 def _refuse_a_taken_name(db, user, vault, folder_id, may_replace, **named) -> Optional[frozenset]:
     """Before any byte is written: the look finalize takes again under its lock. What the write may replace."""
-    may_replace = _of_the_files_seen(db, user, vault, may_replace)
+    may_replace = _of_the_files_seen(db, user, vault.id, may_replace)
     if may_replace is not None:
         standing = VaultService(db, PermissionService(db)).files_in_the_way(
             vault, vault.id, folder_id, may_replace, **named)
@@ -32930,7 +32930,7 @@ async def copy_file_endpoint(
             # another user's file (same rule as every other replace path, _principal_can_replace_file).
             replace = ((body.replace_same_name or told is not None)
                        and _principal_can_replace_file(db, user, body.dest_vault_id))
-            return user, replace, _of_the_files_seen(db, user, db.get(Vault, body.dest_vault_id), told)
+            return user, replace, _of_the_files_seen(db, user, body.dest_vault_id, told)
 
         # Each vault's password hash, to compare with once the copy has its slot (_admitted_again). Read before the
         # door checks the passwords: a change committed between the two then fails that comparison, rather than
@@ -33021,7 +33021,7 @@ async def move_file_endpoint(
             # there, not just the client flag.
             replace = ((body.replace_same_name or told is not None)
                        and _principal_can_replace_file(db, user, body.dest_vault_id))
-            return user, replace, _of_the_files_seen(db, user, db.get(Vault, body.dest_vault_id), told)
+            return user, replace, _of_the_files_seen(db, user, body.dest_vault_id, told)
 
         # Each vault's password hash, to compare with once the move has its slot (_admitted_again). Read before the
         # door checks the passwords: a change committed between the two then fails that comparison, rather than
