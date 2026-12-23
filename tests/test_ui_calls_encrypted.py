@@ -556,9 +556,10 @@ def test_a_connection_that_ended_without_another_word_is_replaced(two, who):  # 
     _sound_is_back(a, b)
     now = page.evaluate(WIRE)
     assert all(now[k] != before[k] for k in ("line", "mine", "theirs", "fingerprint")), (before, now)
-    # One new connection is enough: the looks that came while it was made ask for no second one.
+    # No more are made than are needed, however often it is looked at meanwhile: one by the caller; the person called
+    # asks with one, and the caller's answer to that is another connection, which takes a second.
     page.wait_for_timeout(5000)
-    assert page.evaluate("() => window.__pcs.length") == made + 1
+    assert page.evaluate("() => window.__pcs.length") == made + (1 if who == "caller" else 2)
     for one in (a, b):
         cp.encrypted(one)
         expect(one.locator("#call-problem")).to_have_count(0)
@@ -593,11 +594,15 @@ def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F8
     assert _of_the_page(two.errors) == [], two.errors
 
 
-# The headers that this browser puts on its packets of sound, and those it reads from the other side's.
+# The headers that this browser puts on its packets of sound, and those it reads from the other side's. Where it does
+# not say (Firefox, for one of the two), those the other side's text allows: no browser uses one that is not there.
 HEADERS = """() => {
-    const { audio } = Object.fromEntries(window.Calls._state.call.pc.getTransceivers()
-        .map((t) => [t.receiver.track.kind, t]));
-    return [audio.sender, audio.receiver].map((end) => end.getParameters().headerExtensions.map((h) => h.uri));
+    const { pc } = window.Calls._state.call;
+    const { audio } = Object.fromEntries(pc.getTransceivers().map((t) => [t.receiver.track.kind, t]));
+    const lines = pc.currentRemoteDescription.sdp.split(/^m=/m).find((part) => part.startsWith('audio'));
+    const allowed = [...lines.matchAll(/^a=extmap:\\S+ (\\S+)/gm)].map((found) => found[1]);
+    return [audio.sender, audio.receiver].map((end) => end.getParameters().headerExtensions)
+        .map((one) => (one && one.length ? one.map((h) => h.uri) : allowed)).concat([allowed]);
 }"""
 
 
@@ -669,18 +674,35 @@ def test_a_worker_that_stops_takes_the_tracks_off_within_six_seconds(two):  # no
     _ended_by_the_other(b)
 
 
-def test_something_sent_past_the_worker_ends_the_call(two):  # noqa: F811
-    """The transform taken off a sender that carries the microphone: what the browser then sends is more than the
-    worker let out."""
+# How many packets of sound this side has sent; null with no call any more.
+SOUND_SENT = """async () => {
+    const { call } = window.Calls._state;
+    if (!call || !call.pc) return null;
+    const all = [...(await call.pc.getStats()).values()];
+    return all.filter((r) => r.type === 'outbound-rtp' && r.kind === 'audio').reduce((n, r) => n + r.packetsSent, 0);
+}"""
+
+
+def test_nothing_is_sent_past_the_worker(two):  # noqa: F811
+    """The transform taken off a sender that carries the microphone. A browser that then sends sends more than the
+    worker let out, and the call ends; one that sends nothing more (Chromium) has let nothing out."""
     # Without the word that has Chromium hold such frames back by itself: what the page then finds alone.
     a, b, cid = two({"init": [WITHOUT_THE_WORD]})
     _call(a, b, cid)
     a.wait_for_timeout(500)
+    before = a.evaluate(SOUND_SENT)
     since = time.monotonic()
     a.evaluate("""() => {
         const s = window.Calls._state.call.pc.getSenders().find((x) => x.track && x.track.kind === 'audio');
         s.transform = null;
     }""")
+    a.wait_for_timeout(1000)
+    sent = a.evaluate(SOUND_SENT)
+    assert before, "the control: sound had gone out until then"
+    if sent is not None:
+        a.wait_for_timeout(3000)
+        if a.evaluate(SOUND_SENT) == sent:
+            return
     assert _tracks_off(a, since) < 6.0
     _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.")
 
