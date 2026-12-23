@@ -1438,7 +1438,7 @@ def test_each_deleting_path_says_why_for_what_a_hold_keeps():
           "self.db.query(File).filter(File.id.in_([r.id for r in rows])).delete(")
     order(VaultService.delete_folder_tree, 'kept_tables.mark_deletes(self.db, "deleted", user)',
           "self.db.query(Folder).filter(Folder.id.in_(tree)).delete(")
-    order(VaultService.move_file, "self._stream_copy_file_record(", 'self.delete_file(file_id, user, reason="moved")')
+    order(VaultService.move_file, "self._stream_copy_file_record(", 'self.delete_file(file_id, user, reason="moved",')
     assert "actor=file_info.get('uploaded_by')" in inspect.getsource(VaultService.finalize_streaming_upload)
     api = (root / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
     collapse = api.split("def _add_name_uniqueness", 1)[1].split("\ndef ", 1)[0]

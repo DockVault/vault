@@ -15,6 +15,7 @@ import mimetypes
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_, func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 
 from app.core.models import User, Vault, Folder, File, VaultPermissionEnum
 from app.core import durable_write, file_expiry
@@ -24,7 +25,7 @@ from app.core.safe_log import safe_event
 from app.core.security import (
     encrypt_file_content, decrypt_file_content,
     calculate_file_checksum, verify_file_integrity,
-    hash_password, sanitize_filename
+    hash_password, sanitize_filename, ObjectChangedDuringRead
 )
 from app.core.authorization import VAULT_NOT_FOUND, PermissionService, PermissionDeniedError
 from app.core.config import settings
@@ -273,10 +274,11 @@ class StorageLimitExceeded(FileTooLargeError):
 class DestinationGoneError(FileServiceError):
     """The folder or the vault a file was being stored into, or the account it was being stored for,
     was deleted before the file's row was written. Nothing is stored: finalize_streaming_upload rolls
-    back and removes the new file, and the routes answer 409. ``gone`` names it, one of _GONE's keys."""
+    back and removes the new file, and the routes answer 409. ``gone`` names it, one of _GONE's keys.
+    ``said``: other words for it, of a copy or a move."""
 
-    def __init__(self, gone: str):
-        super().__init__(_GONE[gone])
+    def __init__(self, gone: str, said: Optional[str] = None):
+        super().__init__(said or _GONE[gone])
         self.gone = gone
 
 
@@ -293,7 +295,13 @@ _GONE = {
     # A foreign key the database did not name: the folder or the account, as far as finalize can tell.
     'either': "The folder this file was going into, or the account it was being stored for, was deleted "
               "before the file was stored. Nothing has been stored.",
+    # What a copy stored, deleted before the copy was done with it.
+    'copy': "The copy was deleted again as soon as it was stored.",
 }
+# What a move to another vault adds to any of them: the file is deleted from its own vault only while its copy stands.
+_NOT_MOVED = "The file is still where it was."
+# What a move within a vault says when the folder it was going to was deleted meanwhile.
+_FOLDER_GONE = "The folder you chose was deleted meanwhile. Nothing was moved."
 
 
 def said_when_its_vault_went(db, vault_id):
@@ -328,6 +336,13 @@ def vault_is_gone(db, vault_id) -> bool:
 
 # PostgreSQL's code for an insert that names a row which does not exist.
 _FOREIGN_KEY_VIOLATION = "23503"
+
+
+def _names_a_row_that_went(error) -> bool:
+    """Whether a write failed because a row it names (its folder, its vault, its account) is not there any more, not
+    because its name is taken."""
+    return getattr(getattr(error, 'orig', None), 'pgcode', None) == _FOREIGN_KEY_VIOLATION
+
 
 # A file name's longest form, as the name columns and most filesystems have it.
 _NAME_MAX = 255
@@ -2329,7 +2344,7 @@ class VaultService:
             # tried again, from the lock, under the next free name. The file is removed only when the
             # retries are spent.
             self.db.rollback()
-            gone = getattr(getattr(e, 'orig', None), 'pgcode', None) == _FOREIGN_KEY_VIOLATION
+            gone = _names_a_row_that_went(e)
             if not gone and rename_on_clash and _name_retries > 0:
                 return self.finalize_streaming_upload(
                     file_info, total_size, checksum, zk_key_version=zk_key_version,
@@ -2690,7 +2705,7 @@ class VaultService:
             file.original_name, mime, file.checksum_sha256,
             content_mac=_etag_mac)
     
-    def delete_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted"):
+    def delete_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None):
         """
         Securely delete a file.
 
@@ -2699,6 +2714,10 @@ class VaultService:
             user: User deleting file
             reason: why, as a legal hold keeps it (``deleted``, or ``moved`` for a cross-vault move's
                 source; app/core/kept_tables.py)
+            while_stands: (vault id, file id) of the copy a move made of it. The file is deleted only while that copy
+                stands, both decided in this one transaction, and DestinationGoneError says it did not: the vault it
+                went to, or the copy, may be deleted at any moment after it is stored, and a look before the deletion
+                would leave a gap between the two in which both files went.
         """
         file = self.db.query(File).filter(File.id == file_id).first()
         
@@ -2722,6 +2741,15 @@ class VaultService:
                   .filter(File.id == file_id).with_for_update().first())
         if locked is None:
             raise FileNotFoundError("File not found")
+        if while_stands is not None:
+            # FOR KEY SHARE: whoever deletes the copy, its vault's deletion among them, waits for this transaction, or
+            # this one waits for theirs and finds no copy. Not the vault's row, which its deletion takes after the
+            # rows of its files: taken here before the copy's, each would wait for the other.
+            copy_vault, copy_id = while_stands
+            if (self.db.query(File.id).filter(File.id == copy_id)
+                    .with_for_update(read=True, key_share=True).first()) is None:
+                self.db.rollback()
+                raise self._the_copy_went(copy_vault)
 
         # Update stats, delete the row, and COMMIT before touching the blob. An irreversible
         # secure_delete sequenced BEFORE the commit would, on a commit failure, leave a live row
@@ -3258,8 +3286,18 @@ class VaultService:
                 raise StorageLimitExceeded(account_limits.storage_refusal(owned, room, add_bytes, own=own),
                                            kind='account', used=owned, cap=room)
 
-    def _stream_copy_file_record(self, source_file, user, dest_vault_id, dest_folder_id, *,
-                                 source_file_password=None, replace_same_name=False, moving_within_owner=False):
+    def _the_copy_went(self, vault_id) -> DestinationGoneError:
+        """What to say of a copy that is not there any more: its vault was deleted, or the copy alone was."""
+        return DestinationGoneError('vault' if vault_is_gone(self.db, vault_id) else 'copy')
+
+    def _stream_copy_file_record(self, source_file, user, dest_vault_id, dest_folder_id, **how):
+        """_copy_file_record, with a vault deleted under it said as that, wherever the copy stood by then: its file or
+        its row was gone, and the person was told of an internal error."""
+        return said_when_its_vault_went(self.db, dest_vault_id)(self._copy_file_record)(
+            source_file, user, dest_vault_id, dest_folder_id, **how)
+
+    def _copy_file_record(self, source_file, user, dest_vault_id, dest_folder_id, *,
+                          source_file_password=None, replace_same_name=False, moving_within_owner=False):
         """Re-encrypt one file's content + name into dest as a NEW file; returns the new File.
 
         Content is read through open_download_stream (decrypts under the deployment key + the source
@@ -3300,7 +3338,8 @@ class VaultService:
         mime = source_file.mime_type
         # Open the decrypting reader first: this authorizes READ on the source vault and enforces any
         # per-file password, so a copier who cannot read the source never reaches the write.
-        reader = self.open_download_stream(source_file.id, user,
+        source_id = source_file.id
+        reader = self.open_download_stream(source_id, user,
                                            file_password=source_file_password, allow_share=False)
         try:
             file_info, ctx = self.upload_file_streaming(
@@ -3308,13 +3347,26 @@ class VaultService:
             )
             hasher = hashlib.sha256()
             with ctx:
-                for chunk in reader.chunks():
-                    hasher.update(chunk)
-                    ctx.write_chunk(chunk)
+                try:
+                    for chunk in reader.chunks():
+                        hasher.update(chunk)
+                        ctx.write_chunk(chunk)
+                except ObjectChangedDuringRead:
+                    # Deleted while it was read: said as that, not as an internal error.
+                    if self.db.query(File.id).filter(File.id == source_id).first() is None:
+                        raise FileNotFoundError("File not found") from None
+                    raise
             total = ctx.total_bytes
         finally:
             reader.close()
         file_info['stored_credit'] = min(credit, total)
+        # A file-level password goes with the copy (same hash → same protection), in the row it is stored with. The
+        # reader above already proved the caller can read the source, so this grants no new access. Asked as it stands
+        # now; a source deleted while it was read is not copied.
+        source = self.db.query(File.password_hash).filter(File.id == source_id).first()
+        if source is None:
+            self._give_up(file_info, FileNotFoundError("File not found"))
+        file_info['password_hash'] = source.password_hash
         try:
             new_file = self.finalize_streaming_upload(
                 file_info, total, hasher.hexdigest(), replace_same_name=replace_same_name,
@@ -3326,12 +3378,10 @@ class VaultService:
                 raise
             raise StorageLimitExceeded(_COPY_REFUSALS[refused.kind], kind=refused.kind,
                                        used=refused.used, cap=refused.cap) from None
-        # Preserve a file-level password on the copy (same hash → same protection). The reader above
-        # already proved the caller can read the source, so this grants no new access.
-        if source_file.password_hash:
-            new_file.password_hash = source_file.password_hash
-            self.db.commit()
-            self.db.refresh(new_file)
+        try:
+            new_file.id                                    # read here: the callers name the copy by it
+        except ObjectDeletedError:
+            raise self._the_copy_went(dest_vault_id) from None
         return new_file
 
     def copy_file(self, file_id, user, dest_vault_id, dest_folder_id=None, *,
@@ -3390,18 +3440,39 @@ class VaultService:
         # Quota is enforced in _stream_copy_file_record (per-vault size_limit + deployment cap). Between two vaults
         # of one owner, or of one secure room, the file's bytes leave one as they reach the other: credited to the
         # owner's storage limit, or the room's.
-        new_file = self._stream_copy_file_record(
-            src_file, user, dest_vault_id, dest_folder_id,
-            source_file_password=source_file_password, replace_same_name=replace_same_name,
-            moving_within_owner=((getattr(src_vault, 'owner_id', None) is not None
-                                  and src_vault.owner_id == getattr(dest_vault, 'owner_id', None))
-                                 or (getattr(src_vault, 'room_id', None) is not None
-                                     and src_vault.room_id == getattr(dest_vault, 'room_id', None))),
-        )
-        # Copy is durable before the source is removed: a failure here leaves a copy (safe), never a
-        # hole. delete_file re-checks DELETE and securely destroys the source blob.
-        self.delete_file(file_id, user, reason="moved")
+        try:
+            new_file = self._stream_copy_file_record(
+                src_file, user, dest_vault_id, dest_folder_id,
+                source_file_password=source_file_password, replace_same_name=replace_same_name,
+                moving_within_owner=((getattr(src_vault, 'owner_id', None) is not None
+                                      and src_vault.owner_id == getattr(dest_vault, 'owner_id', None))
+                                     or (getattr(src_vault, 'room_id', None) is not None
+                                         and src_vault.room_id == getattr(dest_vault, 'room_id', None))),
+            )
+            # Copy is durable before the source is removed: a failure here leaves a copy (safe), never a
+            # hole. delete_file re-checks DELETE, and that the copy still stands, and securely destroys the
+            # source blob. The copy is read out first: once the source is gone it may be deleted at any
+            # moment, and the answer still names it.
+            self.db.expunge(new_file)
+            self.delete_file(file_id, user, reason="moved", while_stands=(dest_vault_id, new_file.id))
+        except DestinationGoneError as gone:
+            raise DestinationGoneError(gone.gone, f"{gone} {_NOT_MOVED}") from None
         return new_file
+
+    def _commit_a_move(self, kind):
+        """Commit a move within a vault (``kind``: a file or a folder). What was deleted while it waited is said as
+        that: a folder that went is not a name that is taken."""
+        try:
+            self.db.commit()
+        except StaleDataError:
+            self.db.rollback()
+            raise {"file": FileNotFoundError, "folder": FolderNotFoundError}[kind](
+                f"{kind.capitalize()} not found") from None
+        except IntegrityError as e:
+            self.db.rollback()
+            if _names_a_row_that_went(e):
+                raise DestinationGoneError('folder', _FOLDER_GONE) from None
+            raise DuplicateNameError(f"A {kind} with that name already exists in the destination.") from None
 
     def move_folder(self, folder_id, user, dest_vault_id, dest_parent_folder_id=None):
         """Move a folder within its vault (a reparent). Cross-vault folder moves are not supported."""
@@ -3420,11 +3491,7 @@ class VaultService:
             return folder  # already there
         folder.parent_folder_id = dest_parent_folder_id
         folder.updated_at = datetime.now(timezone.utc)
-        try:
-            self.db.commit()
-        except IntegrityError:
-            self.db.rollback()
-            raise DuplicateNameError("A folder with that name already exists in the destination.")
+        self._commit_a_move("folder")
         self.db.refresh(folder)
         return folder
 
@@ -3452,7 +3519,8 @@ class VaultService:
             # the vault owner's file size. A tree of folders alone copies no bytes, and is not asked, as before.
             self._refuse_a_copy_without_room(dest_vault_id, size, largest=largest, user=user)
         counter = [0]
-        return self._copy_folder_recursive(folder, user, dest_vault_id, dest_parent_folder_id, counter)
+        return said_when_its_vault_went(self.db, dest_vault_id)(self._copy_folder_recursive)(
+            folder, user, dest_vault_id, dest_parent_folder_id, counter)
 
     def _folder_tree_size(self, folder):
         """(folders, files, bytes, the largest file's bytes) of the copy of ``folder`` that _copy_folder_recursive

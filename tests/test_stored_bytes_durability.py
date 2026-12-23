@@ -364,9 +364,12 @@ class _Query:
 class _DB:
     def __init__(self, vault):
         self.vault = vault
+        self.source = None          # the file a copy is made of
 
     def query(self, *entities):
-        from app.core.models import Vault
+        from app.core.models import File, Vault
+        if entities[0] is File.password_hash:
+            return _Query(self.source)
         return _Query(self.vault if entities and entities[0] is Vault else None)
 
 
@@ -417,6 +420,7 @@ def test_a_copy_is_on_the_disk_before_its_row(disk, tmp_path, monkeypatch):
     svc.open_download_stream = lambda *a, **k: _reader([b"one ", b"two"])
     source = SimpleNamespace(id=uuid.uuid4(), vault_id=vault.id, size_bytes=7, original_name="a.txt", name="a.txt",
                              mime_type="text/plain", password_hash=None)
+    svc.db.source = source
     svc._stream_copy_file_record(source, SimpleNamespace(id="u"), vault.id, None)
     (info,) = committed
     blob = tmp_path / info["storage_path"]

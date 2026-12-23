@@ -441,6 +441,7 @@ def _copy_service(monkeypatch, refusal_kind):
     svc.finalize_streaming_upload = refuse
     source = SimpleNamespace(id=uuid.uuid4(), vault_id=dest.id, size_bytes=10, original_name="a.txt", name="a.txt",
                              mime_type="text/plain", password_hash=None)
+    svc.db.tables[vs.File] = [source]
     return svc, source, dest
 
 
