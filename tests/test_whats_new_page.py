@@ -88,6 +88,7 @@ const put = (tag, id, cls) => { const n = document.createElement(tag); n.id = id
 const entry = put('a', 'nav-whats-new'); entry.style.display = 'none';
 ['nav-whats-new-said', 'nav-whats-new-dot'].forEach((id) => { const n = document.createElement('span'); n.id = id;
                                                               n.hidden = true; entry.appendChild(n); });
+const foot = put('div', 'nav-foot'); foot.hidden = true;
 const menuButton = put('button', 'mobile-nav-toggle');
 const menuDot = document.createElement('span'); menuDot.className = 'menu-dot'; menuDot.hidden = true;
 menuButton.appendChild(menuDot);
@@ -171,7 +172,7 @@ def test_the_entry_the_dot_and_the_card_are_drawn_from_the_answer_and_nothing_is
     got = _node("""
 const see = () => ({ entry: entry.style.display, dot: !entry.children[1].hidden, said: !entry.children[0].hidden,
     menuDot: !menuDot.hidden, menu: Live.named('Open menu'), card: card.hidden ? null : card.textContent,
-    title: document.title });
+    foot: !foot.hidden, title: document.title });
 const before = see();
 W.take(block());
 const told = see();
@@ -189,16 +190,16 @@ W.take({ version: 'dev', items: {} });
 out({ before, told, two, many, three, quiet, none, odd: see(), asked, fetched, window: !!box() });
 """)
     nothing = {"entry": "none", "dot": False, "said": False, "menuDot": False, "menu": "Open menu", "card": None,
-               "title": "Acme Vault"}
+               "foot": False, "title": "Acme Vault"}
     assert got["before"] == nothing
-    assert got["told"] == dict(nothing, entry="flex", dot=True, said=True, menuDot=True,
+    assert got["told"] == dict(nothing, entry="flex", foot=True, dot=True, said=True, menuDot=True,
                                menu="Open menu. What's new has news.",
                                card="Your vault was updated to 2.0.0A, b, d, and more. Version 1.9.0 also came out "
                                     "since your last visit.See what's newDismiss")
     assert got["two"].startswith("Your vault was updated to 2.0.0Photos and groups.See")
     assert "4 more versions came out since your last visit." in got["many"]
     assert "Versions 1.9.0 and 1.8.0 also came out since your last visit." in got["three"]
-    assert got["quiet"] == dict(nothing, entry="flex"), "the entry stays where nothing is new or the switch is off"
+    assert got["quiet"] == dict(nothing, entry="flex", foot=True), "the entry stays where nothing is new or the switch is off"
     assert got["none"] == got["odd"] == nothing
     assert got["asked"] == got["fetched"] == [], "a page load asks for nothing more"
     assert got["window"] is False, "nothing opens by itself"
@@ -1527,6 +1528,7 @@ def test_the_page_loads_the_script_after_what_it_draws_with():
     menu, foot = rail.split("</nav>")
     assert 'data-section="settings"' in menu and "whats-new" not in menu
     assert re.findall(r'data-section="([^"]+)"', foot) == ["whats-new"], "on its own, after the menu"
+    assert 'id="nav-foot" hidden>' in foot, "and no line over nothing where there is no entry"
 
 
 def test_the_app_hands_it_the_answer_and_clears_it_at_a_sign_out():

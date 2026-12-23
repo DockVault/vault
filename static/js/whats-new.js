@@ -75,6 +75,7 @@
         folded.clear();
         const entry = at('nav-whats-new');
         if (entry) entry.style.display = told ? 'flex' : 'none';
+        if (at('nav-foot')) at('nav-foot').hidden = !told;      // or its line would stand there over nothing
         drawDot(!!(told && told.dot));
         drawCard(told ? told.card : null);
     }

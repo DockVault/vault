@@ -1268,6 +1268,7 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
    and at the end of the scrolling; it is taken back for both, so that the foot stands at the very edge and does not move
    as the menu is scrolled. What is scrolled to does not stay behind it. */
 .sidebar { scroll-padding-bottom: 4.5rem; }
+.sidebar-nav.sidebar-foot[hidden] { display: none; }
 .sidebar-nav.sidebar-foot {
     position: sticky; bottom: calc(-1 * var(--space-lg)); z-index: 1; flex: none;
     margin-top: auto; margin-bottom: calc(-1 * var(--space-lg)); padding-top: var(--space-sm); padding-bottom: var(--space-sm);

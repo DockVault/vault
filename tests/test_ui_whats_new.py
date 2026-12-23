@@ -228,7 +228,7 @@ def test_a_temporary_credential_gets_neither_entry_nor_dot_nor_card(page: Page, 
     page.click("#login-form button[type=submit]")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.wait_for_load_state("networkidle")
-    for what in ("#nav-whats-new", "#nav-whats-new-dot", CARD):
+    for what in ("#nav-whats-new", "#nav-foot", "#nav-whats-new-dot", CARD):
         expect(page.locator(what)).to_be_hidden()
 
 
