@@ -67,7 +67,7 @@
     color: var(--text-primary);
 }
 .topsearch-item.is-active { background: var(--hover-overlay, var(--surface-2)); }
-.topsearch-item.is-active .topsearch-item-title { color: var(--brand-accent); }
+.topsearch-item.is-active .topsearch-item-title { color: var(--brand-on-tint, var(--brand-strong)); }
 .topsearch-item-avatar {
     flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px;
 }

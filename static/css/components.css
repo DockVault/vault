@@ -174,6 +174,11 @@
     border-bottom: 1px solid var(--surface-3);
 }
 
+/* A card of what cannot be undone: its heading on a tint of the error colour, in the shade that reads on it. */
+.card-danger { border-color: var(--error); }
+.card-danger > .card-header { background: color-mix(in srgb, var(--error) 12%, transparent); }
+.card-danger > .card-header h3 { color: var(--error-strong, var(--error)); }
+
 .card-body {
     padding: var(--space-lg);
 }
@@ -519,7 +524,7 @@
 .ear-head { display: flex; align-items: center; gap: var(--space-sm); }
 .ear-name { font-weight: 600; color: var(--text-primary); }
 .ear-badge { font-size: var(--text-xs); padding: 1px 8px; border-radius: 999px; }
-.ear-badge-system { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); }
+.ear-badge-system { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info-strong, var(--info)); }
 .ear-badge-optional { background: var(--surface-3); color: var(--text-secondary); }
 .ear-desc { font-size: var(--text-sm); color: var(--text-secondary); margin: 4px 0 8px; }
 .ear-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-md); }
@@ -527,9 +532,9 @@
 .ear-template { min-width: 220px; width: auto; }
 .ear-msg { min-width: 60px; }
 .epc-badge { font-size: var(--text-xs); padding: 1px 7px; border-radius: 999px; margin-left: 6px; }
-.epc-badge-system { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info); }
+.epc-badge-system { background: color-mix(in srgb, var(--info) 18%, transparent); color: var(--info-strong, var(--info)); }
 .epc-badge-inuse { background: var(--surface-3); color: var(--text-secondary); }
-.epc-badge-default { background: color-mix(in srgb, var(--success, #16a34a) 18%, transparent); color: var(--success, #16a34a); }
+.epc-badge-default { background: color-mix(in srgb, var(--success, #16a34a) 18%, transparent); color: var(--success-strong, #166534); }
 .epc-badge-notsent { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning-strong, var(--warning)); white-space: nowrap; }
 .email-not-sent { font-size: var(--text-sm); color: var(--warning-strong, var(--warning)); margin: 4px 0; overflow-wrap: anywhere; }
 
@@ -900,7 +905,7 @@ button.vault-sort-dir {
 }
 .notif-dropdown-title { font-weight: 600; color: var(--text-primary); font-size: var(--text-base); }
 .notif-mark-all {
-    background: none; border: none; cursor: pointer; color: var(--brand-accent);
+    background: none; border: none; cursor: pointer; color: var(--brand-on-tint, var(--brand-strong));
     font-size: var(--text-sm); padding: 0;
 }
 .notif-mark-all:hover { text-decoration: underline; }
@@ -2203,8 +2208,8 @@ details summary:hover {
 .ci-item.ci-sel { background: var(--surface-2); }
 .ci-check { margin-top: 3px; }
 .ci-badge { align-self: start; margin-top: 1px; padding: 1px 7px; border-radius: var(--radius-full, 999px); font-size: 10px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
-.ci-badge-copy { background: rgba(46,160,67,.18); color: var(--success, #2ea043); }
-.ci-badge-move { background: rgba(210,153,34,.18); color: var(--warning, #d29922); }
+.ci-badge-copy { background: rgba(46,160,67,.18); color: var(--success-strong, #166534); }
+.ci-badge-move { background: rgba(210,153,34,.18); color: var(--warning-strong, #92400e); }
 .ci-item-main { min-width: 0; }
 .ci-item-name { font-size: var(--text-sm); color: var(--text-primary); word-break: break-word; }
 .ci-item-loc, .ci-item-meta { font-size: var(--text-xs); color: var(--text-secondary); word-break: break-word; }
@@ -2225,7 +2230,7 @@ details summary:hover {
     border: 1px solid transparent; width: fit-content; margin: 2px 0 4px; vertical-align: middle;
 }
 .vault-badge .icon { width: 12px; height: 12px; flex-shrink: 0; }
-.vault-badge-zk  { background: color-mix(in srgb, var(--info) 14%, transparent);          color: var(--info);            border-color: color-mix(in srgb, var(--info) 34%, transparent); }
+.vault-badge-zk  { background: color-mix(in srgb, var(--info) 14%, transparent);          color: var(--info-strong, var(--info)); border-color: color-mix(in srgb, var(--info) 34%, transparent); }
 .vault-badge-std { background: color-mix(in srgb, var(--text-tertiary) 14%, transparent); color: var(--text-secondary);  border-color: color-mix(in srgb, var(--text-tertiary) 26%, transparent); }
 /* The person's own main vault: the word, and a soft ring in the accent colour round its card. Both stand still. */
 .vault-badge-main { background: color-mix(in srgb, var(--brand-secondary) 14%, transparent); color: var(--text-primary); border-color: color-mix(in srgb, var(--brand-secondary) 45%, transparent); }
@@ -2253,7 +2258,7 @@ details summary:hover {
 #share-tags-list, #nl-tags-list, #rt-tags-list { max-height: 260px; overflow-y: auto; }
 
 /* Link-styled Members count in the vault Permissions department table (opens the members modal). */
-.vga-members { background: none; border: none; padding: 0; font: inherit; cursor: pointer; color: var(--info); text-decoration: underline; text-underline-offset: 2px; }
+.vga-members { background: none; border: none; padding: 0; font: inherit; cursor: pointer; color: var(--info-strong, var(--info)); text-decoration: underline; text-underline-offset: 2px; }
 .vga-members:hover { color: var(--text-primary); }
 
 /* Upload Links -> Drop vaults tab: each link's dedicated vault as a card with a storage ring. */

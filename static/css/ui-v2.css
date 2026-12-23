@@ -1295,7 +1295,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
     display: inline-flex; align-items: center; gap: .35rem; align-self: flex-start;
     font-size: var(--text-xs); font-weight: 600;
     padding: .12rem .45rem; border-radius: var(--radius-sm);
-    background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success);
+    background: color-mix(in srgb, var(--success) 12%, transparent); color: var(--success-strong);
     border: 1px solid color-mix(in srgb, var(--success) 28%, transparent);
 }
 
@@ -1344,7 +1344,6 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
 .exp-table { width: 100%; }
 .exp-table th.col-toggle, .exp-table td.col-toggle { width: 38px; padding-left: var(--space-md); }
 .exp-row { cursor: pointer; }
-.exp-row:hover > td { background: var(--hover-overlay); }
 .exp-toggle { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--radius-sm); color: var(--text-tertiary); background: transparent; transition: transform var(--transition-fast), color var(--transition-fast); }
 .exp-row.open .exp-toggle { color: var(--brand-secondary); transform: rotate(90deg); }
 .exp-detail { display: none; }
@@ -1406,13 +1405,15 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
     font-size: var(--text-xs); font-weight: 600; padding: .12rem .45rem;
     border-radius: var(--radius-sm);
     background: color-mix(in srgb, var(--chip, var(--brand-secondary)) 12%, transparent);
-    color: var(--chip, var(--brand-secondary));
+    /* The department's colour with much ink (white in dark) in it, so that the name reads on its own tint, 4.5:1 or
+       better, whichever colour was chosen for the department. */
+    color: color-mix(in srgb, var(--chip, var(--brand-secondary)) 33%, var(--text-primary));
     border: 1px solid color-mix(in srgb, var(--chip, var(--brand-secondary)) 28%, transparent);
     cursor: default;
 }
 button.chip { cursor: pointer; }
 button.chip:hover { filter: brightness(1.06); }
-[data-theme="dark"] .chip { background: color-mix(in srgb, var(--chip, var(--brand-secondary)) 22%, transparent); color: color-mix(in srgb, var(--chip, var(--brand-secondary)) 60%, #ffffff); border-color: color-mix(in srgb, var(--chip, var(--brand-secondary)) 40%, transparent); }
+[data-theme="dark"] .chip { background: color-mix(in srgb, var(--chip, var(--brand-secondary)) 22%, transparent); color: color-mix(in srgb, var(--chip, var(--brand-secondary)) 42%, #ffffff); border-color: color-mix(in srgb, var(--chip, var(--brand-secondary)) 40%, transparent); }
 .chip-remove { display: inline-flex; align-items: center; padding: 0; margin-left: .1rem; color: inherit; opacity: .7; background: transparent; border: none; border-radius: 50%; cursor: pointer; }
 .chip-remove:hover { opacity: 1; }
 .chip-remove .icon { width: .85em; height: .85em; }
