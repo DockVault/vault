@@ -340,18 +340,27 @@ out({
     assert got["reach"] == {"reachable_by": "contacts"}
 
 
-DETAILS_SEEN = ("This also decides what others may see of you: your full name and email address. With the switch off, "
-                "only your contacts see them; hidden from your contacts too, only administrators do.")
+DETAILS_SEEN = ("This also decides what others may see of you: your full name. Your email address only your contacts "
+                "see on this vault. With the switch off, only they see your full name too; hidden from your contacts "
+                "too, only administrators do.")
 
 
 def test_the_page_names_only_what_the_vault_shows_of_a_person():
     got = _privacy("""
 P.sessionKnown({ is_temp_session: false });
 const seen = {};
-for (const [name, fields] of [['all', ['full_name', 'email', 'phone']], ['one', ['full_name']], ['none', []]]) {
-    answers = { 'GET /account/privacy': privacy({ others_see: fields, directory_discovery: 'off' }) };
+const open = { directory_discovery: 'prefix', share_with_contacts_only: false };
+for (const [name, fields, over] of [
+    ['all', ['full_name', 'email', 'phone'], open], ['one', ['full_name'], { directory_discovery: 'off' }],
+    ['none', [], { directory_discovery: 'off' }],
+    ['exact', ['full_name', 'email', 'phone'], { ...open, directory_discovery: 'exact_username' }],
+    ['contactsShare', ['full_name', 'email'], { ...open, share_with_contacts_only: true }],
+    ['off', ['email', 'phone'], { ...open, directory_discovery: 'off' }]]) {
+    answers = { 'GET /account/privacy': privacy({ others_see: fields, ...over }) };
     await P.openPrivacy();
+    const note = document.getElementById('find-me-modal-body').querySelector('#privacy-details-note');
     seen[name] = page().text;
+    seen[name + 'Note'] = note && note.textContent;
 }
 out(seen);
 """)
@@ -361,6 +370,13 @@ out(seen);
             "your contacts too, only administrators do.") in got["one"]
     assert not re.search("full name|email address and|phone number|may see of you", got["none"])
     assert "Your choices decide who finds you once that changes." in got["none"]
+    # An address and a number go no further than a contact where a stranger is not found by the start of one, or may
+    # not share: the card keeps them back there whatever this person chooses (app/core/person_card.py).
+    assert got["exactNote"].startswith("This also decides what others may see of you: your full name. Your email "
+                                       "address and phone number only your contacts see on this vault.")
+    assert got["contactsShareNote"] == DETAILS_SEEN
+    assert got["offNote"] == ("Your contacts see your email address and phone number, and nobody else does; hidden "
+                              "from your contacts too, only administrators do.")
 
 
 def test_the_page_says_plainly_what_each_choice_does_and_saves_what_changed():

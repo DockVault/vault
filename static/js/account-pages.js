@@ -327,16 +327,31 @@
                 ? privacy.chat_finds_you : null,
             seen: [['full_name', 'full name'], ['email', 'email address'], ['phone', 'phone number']]
                 .filter(([field]) => (privacy.others_see || []).includes(field)).map(([, words]) => words),
+            // An address and a number go to people who are no contact only where people are found by the start of a
+            // name or address, and not where only contacts may share (app/core/person_card.py, _address_goes_to).
+            addressToContacts: mode !== 'prefix' || privacy.share_with_contacts_only === true,
         };
     }
 
     // What the choice shows of the person beside their username and photo: only what this vault shows to others, and
-    // null where that is nothing.
-    function seenByOthers(seen) {
+    // null where that is nothing. ``addressToContacts``: their address and number are for their contacts alone here,
+    // whatever they choose, and it says so.
+    function seenByOthers(seen, addressToContacts) {
         if (!seen.length) return null;
-        const all = seen.slice(0, -2).concat(seen.slice(-2).join(' and ')).join(', ');
-        return `This also decides what others may see of you: your ${all}. With the switch off, only your contacts `
-            + `see ${seen.length > 1 ? 'them' : 'it'}; hidden from your contacts too, only administrators do.`;
+        const list = (words) => words.slice(0, -2).concat(words.slice(-2).join(' and ')).join(', ');
+        const others = addressToContacts ? seen.filter((words) => words === 'full name') : seen;
+        const contacts = seen.filter((words) => !others.includes(words));
+        const administrators = 'hidden from your contacts too, only administrators do.';
+        if (!others.length) {
+            return `Your contacts see your ${list(contacts)}, and nobody else does; ${administrators}`;
+        }
+        if (!contacts.length) {
+            return `This also decides what others may see of you: your ${list(others)}. With the switch off, only your `
+                + `contacts see ${others.length > 1 ? 'them' : 'it'}; ${administrators}`;
+        }
+        return `This also decides what others may see of you: your ${list(others)}. Your ${list(contacts)} only your `
+            + `contacts see on this vault. With the switch off, only they see your ${list(others)} too; `
+            + administrators;
     }
 
     const GROUP_CHOICES = [[FIND.ANYONE, 'Anyone who can message me'], [FIND.CONTACTS, 'Only my contacts'],
@@ -425,7 +440,7 @@
             'On: nobody can find you, your contacts included: they no longer see you in a search or when they choose '
             + 'people to share with. They stay your contacts and may still share with you. Turns the switch above '
             + 'off.');
-        const seen = seenByOthers(view.seen);
+        const seen = seenByOthers(view.seen, view.addressToContacts);
         const details = seen && el('p', 'text-secondary text-sm', seen);
         if (details) details.id = 'privacy-details-note';
         hide.input.checked = view.hidden;
