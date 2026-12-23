@@ -173,7 +173,7 @@ def test_the_cases_and_refusals_are_the_ones_made():
                                                             "wrap-write", "wrap-write", "envelope-retire",
                                                             "envelope-retire"]
     names = [r["name"] for r in _load(REFUSALS)["cases"]]
-    assert len(names) == len(set(names)) == 325
+    assert len(names) == len(set(names)) == 344
     kinds = ("pop-check", "pop-open", "store-path", "wrap-epoch", "lineage", "lineage-rotation", "count",
              "account-statement", "wrap-write", "link-open", "second-holder", "components", "retirement",
              "registration-body", "report-step", "replacement", "lost-epoch", "envelope-retire", "protected-write",
@@ -183,8 +183,8 @@ def test_the_cases_and_refusals_are_the_ones_made():
     assert counts == {"pop-check": 19, "pop-open": 3, "store-path": 17, "wrap-epoch": 1, "lineage": 3,
                       "lineage-rotation": 3, "count": 5, "account-statement": 58, "wrap-write": 56, "link-open": 1,
                       "second-holder": 11, "components": 8, "retirement": 15, "registration-body": 5,
-                      "report-step": 31, "replacement": 25, "lost-epoch": 7, "envelope-retire": 29,
-                      "protected-write": 7, "loss-list": 9, "leaving": 5,
+                      "report-step": 31, "replacement": 25, "lost-epoch": 7, "envelope-retire": 46,
+                      "protected-write": 7, "loss-list": 11, "leaving": 5,
                       "demotion": 3, "passed-over": 4}
     assert len(_v2_stores()) == 7 and len(_v3_stores()) == 10
 
@@ -1050,6 +1050,35 @@ def _envelope_variant(refusal: dict) -> dict:
     return json.loads(_bytes(refusal.get("body", ENVELOPE_RETIRE["body"])))
 
 
+def _malformed_lost_vaults(base: list) -> dict:
+    """Each refusal of the form of ``lost_vaults`` (14.5), by name, and the list it carries in place of the base's
+    one vault lost: the base body in all else, so the list alone is what is refused."""
+    (entry,) = base
+    vault, numbers = entry["vault_id"], entry["generations"]
+    other = {r["name"]: r for r in ENVELOPE_REFUSALS}["an envelope replacement confirming a vault the server does "
+                                                        "not find"]
+    two = _envelope_variant(other)["lost_vaults"]
+    assert len(two) == 2 and entry in two and two[0]["vault_id"] < two[1]["vault_id"]
+    return {
+        "an envelope replacement naming its vaults lost by id alone, as the first body did": [vault],
+        "an envelope replacement naming a vault lost with both epochs and generations":
+            [{**entry, "epochs": numbers}],
+        "an envelope replacement naming a vault lost with neither epochs nor generations": [{"vault_id": vault}],
+        "an envelope replacement naming a vault lost with no generation": [{**entry, "generations": []}],
+        "an envelope replacement naming the generations of a vault lost out of order":
+            [{**entry, "generations": numbers[::-1]}],
+        "an envelope replacement naming a generation of a vault lost twice":
+            [{**entry, "generations": [numbers[0], *numbers]}],
+        "an envelope replacement naming its vaults lost out of order": two[::-1],
+        "an envelope replacement naming a vault lost twice": [entry, entry],
+        "an envelope replacement naming a vault lost by its generations before its id":
+            [{"generations": numbers, "vault_id": vault}],
+        "an envelope replacement naming a generation of a vault lost as text":
+            [{**entry, "generations": [str(n) for n in numbers]}],
+        "an envelope replacement naming whether a vault is lost in whole": [{**entry, "whole": True}],
+    }
+
+
 def test_each_envelope_body_rule_has_its_refusal():
     """14.5: exactly six keys, once each, in their order; ``gives_up`` a lowercase hyphenated uuid or null written
     out, and one of those retired. Each refusal differs from a body the server takes in that one thing."""
@@ -1072,6 +1101,8 @@ def test_each_envelope_body_rule_has_its_refusal():
             lambda v, raw: v == {**base, "gives_up": base["gives_up"].replace("-", "")},
         "an envelope replacement giving up a key it does not retire":
             lambda v, raw: v["gives_up"] == base["gives_up"] not in v["retires"],
+        **{name: (lambda lost_vaults: lambda v, raw: v == {**base, "lost_vaults": lost_vaults})(lost_vaults)
+           for name, lost_vaults in _malformed_lost_vaults(base["lost_vaults"]).items()},
     }
     for name, holds in malformed.items():
         refusal = by_name[name]
@@ -1090,6 +1121,17 @@ def test_each_envelope_body_rule_has_its_refusal():
         assert pr.signed_body_value(_bytes(by_name[name]["body"])) is None, name
     value = pr.signed_body_value(_bytes(by_name["an envelope replacement giving up a key it does not retire"]["body"]))
     assert value is not None and value["gives_up"] not in value["retires"]
+    # Each list of vaults lost in another form than the one is refused as a form; so is a body with a list of ids,
+    # the first body's form, and so is the one form's own list if a vault's id is in capitals.
+    for name in _malformed_lost_vaults(base["lost_vaults"]):
+        assert pr.signed_body_value(_bytes(by_name[name]["body"])) is None, name
+        assert not pr.lost_vaults_form(json.loads(_bytes(by_name[name]["body"]))["lost_vaults"]), name
+    assert pr.lost_vaults_form(base["lost_vaults"]) and pr.lost_vaults_form([])
+    upper = [{**base["lost_vaults"][0], "vault_id": base["lost_vaults"][0]["vault_id"].upper()}]
+    assert not pr.lost_vaults_form(upper)
+    with pytest.raises(ValueError):
+        pr.envelope_retire_body(**{**base, "replaces": bytes.fromhex(base["replaces"]),
+                                   "lost_vaults": [base["lost_vaults"][0]["vault_id"]]})
 
 
 def test_each_envelope_lock_rule_has_its_refusal_and_its_order():
@@ -1127,6 +1169,97 @@ def test_each_envelope_lock_rule_has_its_refusal_and_its_order():
     # Confirming none where the key in use loses a vault asks for the confirmation, not the list.
     refusal = by_name["an envelope replacement giving up the key in use with no vault confirmed"]
     assert _envelope_variant(refusal)["lost_vaults"] == [] and refusal["answer"] == "loss-confirmation-required"
+
+
+def test_the_vaults_lost_are_compared_with_their_epochs_or_generations():
+    """14.5: the body binds which vaults and which epochs or generations of each; the server compares them with what
+    it finds under its locks as sets, and any difference is ``loss-list-differs``: a part that became more or less
+    after the read, a vault more or fewer, a vault whose kind changed. Each refusal differs from the accepted base in
+    that one thing, and the base's own list against the base's loss is taken."""
+    by_name = {r["name"]: r for r in ENVELOPE_REFUSALS}
+    base = ENVELOPE_RETIRE
+    body = json.loads(_bytes(base["body"]))
+    ((vault, kind, numbers),) = [(e["vault_id"], k, e[k]) for e in base["loss"] for k in ("epochs", "generations")
+                                 if k in e]
+    assert body["lost_vaults"] == base["loss"] and kind == "generations" and len(numbers) == 2
+    grown = numbers + [numbers[-1] + 1]
+    # The server's loss changed after the read; the body is the base's, over a MAC of its own.
+    against = {
+        "an envelope replacement whose vault lost grew a generation after the read":
+            [{"vault_id": vault, "generations": grown}],
+        "an envelope replacement whose vault lost has one generation fewer since the read":
+            [{"vault_id": vault, "generations": numbers[1:]}],
+        "an envelope replacement against a vault whose kind changed after the read, its generations confirmed and "
+        "its epochs found": [{"vault_id": vault, "epochs": numbers}],
+    }
+    for name, loss in against.items():
+        refusal = by_name[name]
+        assert _bytes(refusal["body"]) == _bytes(base["body"]) and refusal["loss"] == loss, name
+        assert refusal["answer"] == "loss-list-differs", name
+        assert _envelope_check({**refusal, "loss": base["loss"]}, base) == "accepted", name
+    more = by_name["an envelope replacement against a vault lost since the read"]
+    assert _bytes(more["body"]) == _bytes(base["body"]) and base["loss"][0] in more["loss"] and len(more["loss"]) == 2
+    assert _envelope_check({**more, "loss": base["loss"]}, base) == "accepted"
+    # The body changed against the base's loss.
+    confirmed = {
+        "an envelope replacement confirming a generation the server does not find":
+            [{"vault_id": vault, "generations": grown}],
+        "an envelope replacement whose kind changed after the read, its epochs confirmed and its generations found":
+            [{"vault_id": vault, "epochs": numbers}],
+    }
+    for name, lost_vaults in confirmed.items():
+        refusal = by_name[name]
+        assert _envelope_variant(refusal) == {**body, "lost_vaults": lost_vaults} and "loss" not in refusal, name
+        assert refusal["answer"] == "loss-list-differs", name
+    # Compared as sets of (vault, kind, number): equal exactly when the lists are, since each is in its one form.
+    assert pr.loss_set(base["loss"]) == {(vault, "generations", n) for n in numbers}
+    assert pr.loss_set([{"vault_id": vault, "epochs": numbers}]) != pr.loss_set(base["loss"])
+
+
+@pytest.mark.parametrize("mutant", ["ids-only", "kind-ignored", "fewer-is-enough", "more-is-enough",
+                                    "any-order", "a-list-of-ids", "both-kinds", "no-number", "extra-key"])
+def test_mutant_the_vaults_lost_rule(monkeypatch, mutant):
+    """Each part of the rule of ``lost_vaults``, mutated back, gives another answer in a vector: the vaults compared
+    by id alone (the first body's rule), the kind ignored, a body naming less or more than the server finds taken,
+    the order of the numbers or the vaults not read, the first body's list of ids taken, a vault with both kinds or
+    with no number taken, a third key in a vault lost taken."""
+    if mutant == "ids-only":
+        monkeypatch.setattr(pr, "loss_set", lambda entries: {e["vault_id"] for e in entries})
+    elif mutant == "kind-ignored":
+        monkeypatch.setattr(pr, "loss_set", lambda entries: {(e["vault_id"], n) for e in entries
+                                                             for k in pr.LOST_NUMBER_KEYS if k in e for n in e[k]})
+    elif mutant in ("fewer-is-enough", "more-is-enough"):
+        decide = pr.envelope_retire_decision
+
+        def lenient(value, stored, components, loss):
+            answer = decide(value, stored, components, loss)
+            confirmed, found = pr.loss_set(value["lost_vaults"]), pr.loss_set(loss)
+            if answer == pr.LOSS_LIST_DIFFERS and value["gives_up"] is not None and confirmed and \
+                    (confirmed < found if mutant == "fewer-is-enough" else confirmed > found):
+                return pr.PROOF_ACCEPTED
+            return answer
+        monkeypatch.setattr(pr, "envelope_retire_decision", lenient)
+    elif mutant == "any-order":
+        monkeypatch.setattr(pr, "_ascending", lambda values: True)
+    else:
+        form = pr.lost_vaults_form
+
+        def loose(value):
+            if mutant == "a-list-of-ids" and isinstance(value, list) and value and all(isinstance(v, str)
+                                                                                     for v in value):
+                return True
+            if mutant != "a-list-of-ids" and isinstance(value, list) and value and isinstance(value[0], dict):
+                entry = value[0]
+                if mutant == "both-kinds" and set(entry) == {"vault_id", *pr.LOST_NUMBER_KEYS}:
+                    return True
+                if mutant == "no-number" and any(entry.get(k) == [] for k in pr.LOST_NUMBER_KEYS):
+                    return True
+                if mutant == "extra-key" and len(entry) == 3 and list(entry)[:1] == ["vault_id"] and \
+                        not set(pr.LOST_NUMBER_KEYS) <= set(entry):
+                    return True
+            return form(value)
+        monkeypatch.setattr(pr, "lost_vaults_form", loose)
+    assert any(_envelope_check(r, ENVELOPE_RETIRE) != r["answer"] for r in ENVELOPE_REFUSALS), mutant
 
 
 def test_an_envelope_retirement_sent_again_after_it_was_taken_retires_nothing():
@@ -2971,8 +3104,13 @@ def test_the_vaults_a_person_would_lose_by_giving_up_their_key(entry):
     generations of each vault lost."""
     vaults = _loss_vaults(entry)
     assert pr.lost_vaults(vaults, entry["person_id"]) == entry["lost_vaults"]
+    assert pr.lost_vaults_form(entry["lost_vaults"])
     lost = {v: pr.lost_in_vault(vault, entry["person_id"]) for v, vault in vaults.items()}
-    assert [{"vault_id": v, "numbers": n} for v, n in sorted(lost.items()) if n] == entry["lost"]
+    assert [{"vault_id": v, ("epochs" if vaults[v].mode == "direct" else "generations"): n}
+            for v, n in sorted(lost.items()) if n] == entry["lost_vaults"]
+    # What the read names and the write sends back, ready for the body as it is: one form, nothing else.
+    body = pr.envelope_retire_body("{}", bytes(32), [], [entry["person_id"]], entry["lost_vaults"], None)
+    assert json.loads(body)["lost_vaults"] == entry["lost_vaults"]
 
 
 def test_another_holder_counts_only_as_a_manager_who_opened_a_wrap():
@@ -2981,18 +3119,47 @@ def test_another_holder_counts_only_as_a_manager_who_opened_a_wrap():
     rows alone, or rows nobody has verified, or a holder who does not manage the vault, leave the vault lost; a vault
     that retires loses a generation whose version-2 team private key is left but one of whose epochs was born
     version-3 only."""
-    lost = {e["name"]: e["lost"] for e in _refusals("loss-list")}
-    assert len(lost) == 9 and sum(1 for v in lost.values() if v) == 6
-    assert [e["numbers"] for e in lost["a protected vault: the member gives up their key; the back-fill's writer "
-                                       "manages the vault and holds both generations, but has opened neither"]] == [
-        [2, 3]]
+    lost = {e["name"]: e["lost_vaults"] for e in _refusals("loss-list")}
+    assert len(lost) == 11 and sum(1 for v in lost.values() if v) == 8
+    assert [e["generations"] for e in lost["a protected vault: the member gives up their key; the back-fill's "
+                                           "writer manages the vault and holds both generations, but has opened "
+                                           "neither"]] == [[2, 3]]
     assert lost["a protected vault: the member gives up their key; the back-fill's writer has opened both "
                 "generations"] == []
-    assert [e["numbers"] for e in lost["a protected vault: the member gives up their key; the back-fill's writer has "
-                                       "opened generation 3 alone"]] == [[2]]
-    assert [e["numbers"] for e in lost["a vault that retires: generation 3 keeps its version-2 team private key, but "
-                                       "its epoch 7 was born version-3 only"]] == [[3]]
+    assert [e["generations"] for e in lost["a protected vault: the member gives up their key; the back-fill's "
+                                           "writer has opened generation 3 alone"]] == [[2]]
+    assert [e["generations"] for e in lost["a vault that retires: generation 3 keeps its version-2 team private "
+                                           "key, but its epoch 7 was born version-3 only"]] == [[3]]
     assert lost["a vault that moves: the member gives up their key; every generation keeps its version-2 forms"] == []
+
+
+def test_the_vaults_lost_are_named_in_the_order_of_their_ids():
+    """The loss names its vaults in ascending order of their ids, whatever order they are read in: the vector gives
+    two vaults lost with the later id first, and the list it names has the earlier first."""
+    (entry,) = [e for e in _refusals("loss-list") if e["name"].startswith("two protected vaults:")]
+    given = [v["vault_id"] for v in entry["vaults"]]
+    named = [v["vault_id"] for v in entry["lost_vaults"]]
+    assert given == sorted(given, reverse=True) and named == sorted(given)
+    assert [v["generations"] for v in entry["lost_vaults"]] == [[2, 3], [2, 3]]
+    vaults = _loss_vaults(entry)
+    assert pr.lost_vaults(dict(reversed(list(vaults.items()))), entry["person_id"]) == entry["lost_vaults"]
+
+
+def test_a_vault_lost_in_part_names_the_same_epochs_as_one_lost_in_whole():
+    """14.5: what is bound is which vaults and which epochs or generations of each; whether a vault is lost in whole
+    is named, not bound. The pending person who also holds epoch 2, which keeps its version-2 form, loses the vault
+    in part; without it, in whole; the epochs lost, and so the body, are the same."""
+    by_name = {e["name"]: e for e in _refusals("loss-list")}
+    whole = by_name["a protected direct vault: the pending person gives up their key; the manager's rows of epochs 3 "
+                    "and 4 are not verified"]
+    part = by_name["a direct vault: the pending person gives up their key; they also hold epoch 2, which keeps its "
+                   "version-2 form, so the vault is lost in part, with the same epochs"]
+    assert part["lost_vaults"] == whole["lost_vaults"] and [e.get("epochs") for e in part["lost_vaults"]] == [[3, 4]]
+    (direct,) = [v for v in _loss_vaults(part).values() if v.mode == "direct"]
+    held = direct.members[part["person_id"]]
+    assert held == {2, 3, 4} and pr.keeps_version_2_at(direct, 2)
+    (direct,) = [v for v in _loss_vaults(whole).values() if v.mode == "direct"]
+    assert direct.members[whole["person_id"]] == {3, 4}
 
 
 @pytest.mark.parametrize("mutant", ["key-rows-count", "any-holder-counts", "unverified-counts",
@@ -3012,10 +3179,7 @@ def test_mutant_the_vaults_lost(monkeypatch, mutant):
     else:
         monkeypatch.setattr(pr, "keeps_version_2_at", lambda vault, number: number in (
             vault.version_2_epochs if isinstance(vault, pr.DirectVault) else vault.version_2_team_keys))
-    assert any(pr.lost_vaults(_loss_vaults(e), e["person_id"]) != e["lost_vaults"] or
-               [{"vault_id": v, "numbers": n} for v, n in sorted(
-                   (v, pr.lost_in_vault(x, e["person_id"])) for v, x in _loss_vaults(e).items()) if n] != e["lost"]
-               for e in _refusals("loss-list"))
+    assert any(pr.lost_vaults(_loss_vaults(e), e["person_id"]) != e["lost_vaults"] for e in _refusals("loss-list"))
 
 
 @pytest.mark.parametrize("entry", _refusals("leaving"), ids=_ids("leaving"))
@@ -3749,20 +3913,26 @@ PINS = {
         "version-2 wraps that they hold (v3 design, section 10.1, \"A stolen key\"); 0.41.0 does neither.",
     ],
     (KEY_PROOF_DOC, "### 14.5 ") + ("what the confirmation binds",): [
-        "**What the confirmation must bind before the route is built.** `lost_vaults` names the vaults, not what of "
-        "each is lost. A vault the person confirmed losing in part (one epoch or generation) and a vault lost whole "
-        "give the same body, so a change between the page's read and the write that turns \"in part\" into \"whole\" "
-        "is not seen. Before a release builds the route that takes this operation, the confirmation must bind, "
-        "beside the vault ids, the epochs (direct) or generations (hierarchical) of each that would be lost, as the "
-        "loss read names them, and the server must compare them under its locks as it compares the ids. Not the "
-        "number of saved link addresses lost: those are named, not bound. That is a new body, so a new form of this "
-        "operation and new vectors; the body above is the one this version's vectors fix.",
+        "`lost_vaults` is written in one order only, so that one loss has exactly one body. Each vault lost is an "
+        "object with exactly two keys: `vault_id` first, then `epochs` for a direct vault or `generations` for a "
+        "hierarchical one, never both and never neither. The numbers are whole numbers in ascending order, none "
+        "twice, and never none. The vaults are in ascending order of their ids, none twice;",
+        "Named by the read and not bound: whether a vault is lost in whole (`whole`), how many files nobody could "
+        "open afterwards (`files`) and how many saved link addresses are lost (`links_lost`).",
+        "The server computes the loss again under its locks and compares the two as sets of vault, kind and number. "
+        "Anything more than was confirmed is a difference, and so is anything less:",
+        "The same epochs or generations lost are the same loss, whatever else changed:",
+        "The route reads at most 1 MiB (1,048,576 bytes) of body,",
+        "So a loss may be too long to confirm in one body.",
+        "\"This restore would lose more vaults than one confirmation can name. Nothing was saved. Leave or delete "
+        "the vaults you will not need again, or ask the people who manage them to open them, so that fewer are "
+        "lost, and try again.\"",
     ],
     (ENVELOPE_DOC, "## 10. ") + ("what the confirmation binds",): [
-        "Before the route that takes this write is built, the confirmation must also bind, beside the vault ids, the "
-        "epochs or generations of each that would be lost, so that a loss confirmed \"in part\" cannot become "
-        "\"whole\" unseen; the body of operation `0x0A` in this version binds the vault ids alone (key-proof design, "
-        "section 14.5).",
+        "names that loss in `lost_vaults`: each vault with its epochs or generations, exactly as the read gave "
+        "them, in their one order (key-proof design, section 14.5), so that a loss confirmed \"in part\" cannot "
+        "grow unseen.",
+        "whether a vault is lost in whole, the files and the link addresses are told, never confirmed.",
     ],
     (ENVELOPE_DOC, "## 10. "): [
         "every vault with any epoch or generation the person holds that keeps no version-2 form and for which no "
@@ -3880,6 +4050,12 @@ def test_the_documents_state_the_failure_report_rules_the_reference_models():
                  "A rewrite and a passphrase change retire nothing", "The one case: the start deletes"):
         assert text not in v3, text
         assert text not in _flat(ENVELOPE_DOC.read_text(encoding="utf-8")), text
+    # The confirmation binds the epochs or generations now: the paragraphs that said it must, before the route
+    # is built, are gone.
+    for doc, text in ((KEY_PROOF_DOC, "What the confirmation must bind before the route is built"),
+                      (KEY_PROOF_DOC, "the body above is the one this version's vectors fix"),
+                      (ENVELOPE_DOC, "binds the vault ids alone")):
+        assert text not in _flat(doc.read_text(encoding="utf-8")), text
     # A stolen key, uploading again and a rotation's holders are written, no longer left open.
     for text in ("Not settled here: whether the rows", "Not settled here: a rotation",
                  "Not settled here: what a team rotation"):

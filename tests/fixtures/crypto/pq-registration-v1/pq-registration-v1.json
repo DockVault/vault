@@ -7326,14 +7326,21 @@
         "65353439222c226b65657073223a5b2263306131623263332d643465352d3466",
         "36302d383137322d383339346135623663376438225d2c227265746972657322",
         "3a5b2232613033653262352d313866662d343065332d616237342d3765663239",
-        "36393736306233225d2c226c6f73745f7661756c7473223a5b22386530376466",
-        "38332d346635342d343036622d386461622d343437306263306566323136225d",
-        "2c2267697665735f7570223a2232613033653262352d313866662d343065332d",
-        "616237342d376566323936393736306233227d"
+        "36393736306233225d2c226c6f73745f7661756c7473223a5b7b227661756c74",
+        "5f6964223a2238653037646638332d346635342d343036622d386461622d3434",
+        "37306263306566323136222c2267656e65726174696f6e73223a5b322c335d7d",
+        "5d2c2267697665735f7570223a2232613033653262352d313866662d34306533",
+        "2d616237342d376566323936393736306233227d"
       ],
       "stored_envelope_sha256": "6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549",
       "loss": [
-        "8e07df83-4f54-406b-8dab-4470bc0ef216"
+        {
+          "vault_id": "8e07df83-4f54-406b-8dab-4470bc0ef216",
+          "generations": [
+            2,
+            3
+          ]
+        }
       ],
       "transcript_fields": [
         {
@@ -7368,15 +7375,15 @@
         },
         {
           "field": "h_body",
-          "hex": "512ba4851ef585193741186ebde6e4c9093cbdf50c91795e23e960af5c17bc1b"
+          "hex": "128d69b1368f585b327c66e72d6bc54512fc1dc9c4677fe88ba1915a304fc607"
         }
       ],
-      "transcript_sha256": "c895302ee47f1e158a17b1a7dc7dad1ee569bafdb14c141c3305d8223a532b14",
-      "mac_identity_b64url": "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
+      "transcript_sha256": "a6850edeb2be0fbe1ed04869695b6616090552f09e4aacb81780e7c96bd81dfb",
+      "mac_identity_b64url": "kyS8eKpDkbjCBmj_N8AJmsu0yzEuhbVZe9lazqh6es0",
       "header": [
         "v1",
         "6002ead1-5a1e-4810-ac8b-13c30446f8a3",
-        "9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M",
+        "kyS8eKpDkbjCBmj_N8AJmsu0yzEuhbVZe9lazqh6es0",
         "-",
         "-"
       ],
@@ -7443,7 +7450,13 @@
       ],
       "stored_envelope_sha256": "6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549",
       "loss": [
-        "8e07df83-4f54-406b-8dab-4470bc0ef216"
+        {
+          "vault_id": "8e07df83-4f54-406b-8dab-4470bc0ef216",
+          "generations": [
+            2,
+            3
+          ]
+        }
       ],
       "transcript_fields": [
         {

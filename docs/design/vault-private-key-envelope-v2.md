@@ -568,20 +568,26 @@ version-2 envelope of its own:
      that epoch or generation sealed to their key in use now, and said so by a verification report
      (operation `0x08`), or a version-2 wrap of it is left. Neither their key row alone nor a wrap nobody
      has opened counts. It reads them from the rows by a route that answers only for the caller
-     (`GET /ecc/keys/loss?for=restore`: for each vault, whether it is lost in whole and how many files nobody
-     could open afterwards), says how many saved link addresses will be lost, and asks the person to confirm by
-     typing. A sealed vault name is opened with the account key the kit gave, for this question alone; a vault
-     whose name stays closed is told by its label, the day it was made and its size. Where the route gives no
-     answer, the page says that it does not know what would be lost, and nothing is written. The server compares
-     the vaults the write names with its own set as sets of ids, never as counts;
-  4. the write retires the component, names it as the one given up (`gives_up`), names that set of vaults, and
-     carries the identity key proof. Before the route that takes this write is built, the confirmation must
-     also bind, beside the vault ids, the epochs or generations of each that would be lost, so that a loss
-     confirmed "in part" cannot become "whole" unseen; the body of operation `0x0A` in this version binds the
-     vault ids alone (key-proof design, section 14.5). The server takes the locks in the order of v3 design
-     section 16.1 (the vault rows in id order, the account row, then the component's row `FOR UPDATE`),
-     computes the same set under them, and refuses the write unless the two are equal
-     (`loss-confirmation-required` when the write names none, else `loss-list-differs`).
+     (`GET /ecc/keys/loss?for=restore`: for each vault, the epochs (direct) or generations (hierarchical) of
+     it that are lost, whether it is lost in whole and how many files nobody could open afterwards), says how
+     many saved link addresses will be lost, and asks the person to confirm by typing. A sealed vault name is
+     opened with the account key the kit gave, for this question alone; a vault whose name stays closed is told by
+     its label, the day it was made and its size. Where the route gives no answer, the page says that it does not
+     know what would be lost, and nothing is written. The vaults and their epochs or generations are what the
+     person confirms, in the form the write carries them; whether a vault is lost in whole, the files and the
+     link addresses are told, never confirmed. The server compares what the write names with its own loss as
+     sets, never as counts;
+  4. the write retires the component, names it as the one given up (`gives_up`), and names that loss in
+     `lost_vaults`: each vault with its epochs or generations, exactly as the read gave them, in their one
+     order (key-proof design, section 14.5), so that a loss confirmed "in part" cannot grow unseen. It carries
+     the identity key proof. The server takes the locks in the order of v3 design section 16.1 (the vault rows
+     in id order, the account row, then the component's row `FOR UPDATE`), computes the same loss under them,
+     and refuses the write unless the two are equal as sets of vault, kind and number
+     (`loss-confirmation-required` when the write names none, else `loss-list-differs`): an epoch or
+     generation more or fewer than confirmed, a vault more or fewer, or a vault whose kind changed is a
+     difference, and the same epochs or generations are the same loss whatever else of the vault changed. A
+     loss too long for one request (more than the route's 1 MiB) is not sent: the page tells the person what
+     section 14.5 of the key-proof design says, and how to make it shorter.
 
   What another holder who may manage the vault holds is regained by a re-grant, once the person has a new
   component (v3 design, section 10.1).

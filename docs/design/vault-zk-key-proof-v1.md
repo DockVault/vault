@@ -1234,28 +1234,72 @@ as 14.3 says, with exactly these six keys, in this order, each always present:
 
 ```
 {"encrypted_private_key":<the new envelope, as the string stored>,"replaces":<64 lowercase hex>,
- "keeps":[<uuid>, ...],"retires":[<uuid>, ...],"lost_vaults":[<uuid>, ...],"gives_up":<uuid or null>}
+ "keeps":[<uuid>, ...],"retires":[<uuid>, ...],"lost_vaults":[<a vault lost>, ...],"gives_up":<uuid or null>}
+```
+
+```
+a vault lost   {"vault_id":<uuid>,"epochs":[<int>, ...]}         a direct vault
+               {"vault_id":<uuid>,"generations":[<int>, ...]}    a hierarchical vault
 ```
 
 `replaces` is the SHA-256 of the stored envelope the writer read, `keeps` the components whose secrets the
 new envelope holds, `retires` the components it retires (never none: a write that retires nothing is not
-this operation), `lost_vaults` the vaults the person confirmed losing (an empty list when none) and
+this operation), `lost_vaults` the vaults the person confirmed losing, each with the epochs (direct) or team
+generations (hierarchical) of it that are lost, as the loss read named them (an empty list when none), and
 `gives_up` the component in use that the person agreed to give up, one of those in `retires`, or `null`,
 written out, when the write gives up none and retires only waiting keys. A body with five keys or seven, a
 key twice, `gives_up` left out, the string `"null"`, or a uuid in capitals or without its hyphens is
-malformed, and so is a `gives_up` that is not `null` and is not in `retires`. So a proof authorizes one
-replacement of one envelope with one set of retirements and losses and one key given up: a proof made before
-another tab wrote the envelope fails `replaces`, and a body that names other vaults or another key fails the
-MAC.
+malformed, and so is a `gives_up` that is not `null` and is not in `retires`.
 
-**What the confirmation must bind before the route is built.** `lost_vaults` names the vaults, not what of
-each is lost. A vault the person confirmed losing in part (one epoch or generation) and a vault lost whole
-give the same body, so a change between the page's read and the write that turns "in part" into "whole" is not
-seen. Before a release builds the route that takes this operation, the confirmation must bind, beside the vault
-ids, the epochs (direct) or generations (hierarchical) of each that would be lost, as the loss read names them,
-and the server must compare them under its locks as it compares the ids. Not the number of saved link
-addresses lost: those are named, not bound. That is a new body, so a new form of this operation and new
-vectors; the body above is the one this version's vectors fix.
+`lost_vaults` is written in one order only, so that one loss has exactly one body. Each vault lost is an
+object with exactly two keys: `vault_id` first, then `epochs` for a direct vault or `generations` for a
+hierarchical one, never both and never neither. The numbers are whole numbers in ascending order, none
+twice, and never none. The vaults are in ascending order of their ids, none twice; an id is lowercase, so
+the order of its text is the order of its bytes. Anything else is malformed: a list of bare vault ids (the
+form of the first text of this section), a vault with both lists or neither, an empty list of numbers,
+numbers or vaults out of order or named twice, a number written as text, the numbers before the id, and a
+third key, `whole` among them. So a proof authorizes one replacement of one envelope with one set of
+retirements, one loss and one key given up: a proof made before another tab wrote the envelope fails
+`replaces`, and a body that names other vaults, other epochs or generations or another key fails the MAC.
+
+**What the confirmation binds.** The signature binds which vaults are lost and which epochs or generations
+of each. The loss read (`GET /ecc/keys/loss?for=restore`, `docs/design/vault-private-key-envelope-v2.md`,
+section 10, step 3) names the same thing in the same form: each vault it lists carries its `epochs` or its
+`generations` beside `whole` and `files`. The page sends back what it showed, as it read it, and works
+nothing out itself. Named by the read and not bound: whether a vault is lost in whole (`whole`), how many
+files nobody could open afterwards (`files`) and how many saved link addresses are lost (`links_lost`).
+They are told to the person, never sent back. The server computes the loss again under its locks and
+compares the two as sets of vault, kind and number. Anything more than was confirmed is a difference, and so
+is anything less: an epoch or generation more or fewer, a vault more or fewer, and a vault whose kind changed
+between the read and the write (its epochs confirmed and its generations found now, or the reverse) are each
+`loss-list-differs`, and the page reads the loss again and asks again. The same epochs or generations lost
+are the same loss, whatever else changed: where another epoch or generation of the vault went away in
+between for another reason, so that what was lost in part is now all the person held of it, the same body is
+taken.
+
+**How long the body may be.** The route reads at most 1 MiB (1,048,576 bytes) of body, as every key route
+but the wrap write; a longer body is refused before the route runs (`body-too-large`, 413). Everything but
+the vaults lost takes at most 49,425 bytes: the envelope is at most 16,384 bytes, which the compact form
+writes in at most three bytes each (a character outside ASCII is escaped), and `replaces`, the keys and
+their names take 273 more with the two components a person can have at once named in `keeps` and
+`retires`. That leaves 999,151 bytes for `lost_vaults`. A vault lost takes 68 bytes besides its numbers
+with `generations` (63 with `epochs`), and one more for the comma before it; a number takes at most eleven,
+since an epoch and a generation are stored as 32-bit integers (at most ten digits) and a comma comes
+before each but the first. So 12,647 vaults of one epoch each fit, or 1,000 vaults of 84 epochs each, or
+one vault of 90,825 epochs, each epoch of ten digits; numbers of fewer digits leave more room. Nothing bounds
+how many vaults a person holds a key of: their own vault limit counts only the vaults they own, may be no
+limit at all (and is at most 100,000 when set), and no limit counts the vaults shared with them, while a
+deployment's limit on zero-knowledge vaults is unlimited by default. Nothing bounds how many epochs or
+generations a vault has either: each rotation adds one. So a loss may be too long to confirm in one body.
+The page works out the body's length before it asks for a challenge, and when it would pass 1 MiB it sends
+nothing and tells the person: "This restore would lose more vaults than one confirmation can name. Nothing
+was saved. Leave or delete the vaults you will not need again, or ask the people who manage them to open
+them, so that fewer are lost, and try again." The reason it gives is that the confirmation must name every
+vault and every epoch or generation lost, and one request carries at most 1 MiB. Either way out makes the
+loss shorter: a vault the person no longer holds a key of is not lost to them (a member's own leaving is
+never refused for what it leaves unopened, v3 design, section 16.1), and an epoch or generation that
+another holder who may manage the vault has opened no longer counts. A body sent anyway is
+`body-too-large`; no other refusal is needed.
 
 The challenge is account-scoped, from the same table as `0x07` and `0x08`, issued for operation `0x0A`,
 with the same lifetime and rate budget; it is consumed as in 14.1. The server checks, in this order: the
@@ -1278,15 +1322,16 @@ changes. Each is described below; the envelope's own proof of possession is not 
   keys at that moment: the key in use not named as given up, a key retired before, or another person's.
 - **`components-not-kept`** (409): a component of the caller's, in use or waiting, is in neither `keeps`
   nor `retires`, so the new envelope would drop a seed without saying so.
-- **`loss-confirmation-required`** and **`loss-list-differs`** (409): the server computes the vaults the
-  write would lose, under the same locks (`docs/design/vault-private-key-envelope-v2.md`, section 10,
-  step 4). Only giving up the key in use loses vaults; retiring a waiting key loses none, since nothing is
-  sealed to it. A vault is lost in part where an epoch or generation the caller holds keeps no version-2 form
-  and no other holder counts. Another holder counts only if they may manage the vault and have themselves
-  opened a wrap of that epoch or generation sealed to their key in use now, and said so by a verification
-  report (14.3), or a version-2 wrap of it is left. Neither their key row alone nor a wrap nobody has opened
-  counts. When that set is not empty and `lost_vaults` is, the answer is the first; otherwise
-  `lost_vaults` must equal the set, or the answer is the second.
+- **`loss-confirmation-required`** and **`loss-list-differs`** (409): the server computes what the write
+  would lose, under the same locks (`docs/design/vault-private-key-envelope-v2.md`, section 10, step 4): the
+  vaults, and the epochs or generations of each. Only giving up the key in use loses vaults; retiring a
+  waiting key loses none, since nothing is sealed to it. A vault is lost in part where an epoch or generation
+  the caller holds keeps no version-2 form and no other holder counts. Another holder counts only if they may
+  manage the vault and have themselves opened a wrap of that epoch or generation sealed to their key in use
+  now, and said so by a verification report (14.3), or a version-2 wrap of it is left. Neither their key row
+  alone nor a wrap nobody has opened counts. When that set is not empty and `lost_vaults` is, the answer is
+  the first; otherwise `lost_vaults`, read as a set of vault, kind and number, must equal the set, or the
+  answer is the second.
 
 A request that was taken and is sent again is refused with `envelope-changed` and retires nothing: its
 envelope is then the stored one, so its `replaces` no longer matches, and this is checked first, before the
@@ -1306,6 +1351,9 @@ The first text of 14.5 was replaced on 2026-12-23. What it said, and what holds 
 - **The body had five keys**, `{"encrypted_private_key", "replaces", "keeps", "retires", "lost_vaults"}`.
   It has six: `gives_up` follows `lost_vaults`, always present, `null` written out. A five-key body is
   malformed, so a page that writes the first body is refused before any challenge is consumed.
+- **`lost_vaults` was a list of vault ids**, so a vault confirmed lost in part and one lost in whole gave the
+  same body. Each vault lost now names its epochs or generations, in one order, and the server compares
+  them too. A list of bare ids is malformed. No release took the first form, so the operation stays `0x0A`.
 - **The checks after the identity MAC ended at `envelope-changed`**, and which components and vaults a write
   may name was left to the envelope design. 14.5 now names each check and its place in the order.
 - **A write that retires a component took that component's row first.** The order of the locks is now

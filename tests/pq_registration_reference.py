@@ -1174,14 +1174,16 @@ def _b64(text) -> bytes:
 # link_id, wrap_sha256`` and a row's ``row_id, epoch, wrap_sha256``; a wrap write's ``vault_id, components | grant,
 # rows``, a component's ``generation, kind, public_key``, a row's ``row_id, kind, epoch, recipient_id, component,
 # blob`` and a grant's ``recipient_id, epochs``; an envelope retirement's ``encrypted_private_key, replaces, keeps,
-# retires, lost_vaults, gives_up``. One order serves them all, since no two keys stand in opposite orders in two
-# bodies.
+# retires, lost_vaults, gives_up`` and a vault lost's ``vault_id, epochs | generations``. One order serves them all,
+# since no two keys stand in opposite orders in two bodies.
 SIGNED_KEY_ORDER = ("statement", "component_ids", "encrypted_private_key", "replaces", "keeps", "retires",
                     "lost_vaults", "gives_up", "vault_id", "grant", "reporter_id", "components", "rows", "link_id",
-                    "link_kind", "generation", "row_id", "kind", "epoch", "recipient_id", "epochs", "component",
-                    "public_key", "blob", "wrap_sha256")
+                    "link_kind", "generation", "row_id", "kind", "epoch", "recipient_id", "epochs", "generations",
+                    "component", "public_key", "blob", "wrap_sha256")
 _UUID_KEYS = ("vault_id", "reporter_id", "row_id", "recipient_id", "link_id")
-_UUID_LIST_KEYS = ("component_ids", "keeps", "retires", "lost_vaults")
+_UUID_LIST_KEYS = ("component_ids", "keeps", "retires")
+# What a vault lost names beside its id: the epochs of a direct vault, the team generations of a hierarchical one.
+LOST_NUMBER_KEYS = ("epochs", "generations")
 _HEX_KEYS = ("wrap_sha256", "replaces")
 _B64_KEYS = ("blob", "public_key")
 _STRING_KEYS = ("statement", "link_kind", "kind", "encrypted_private_key")
@@ -1193,6 +1195,8 @@ def _field_form(key: str, value) -> bool:
         return _is_uuid(value)
     if key in _UUID_LIST_KEYS:
         return isinstance(value, list) and all(_is_uuid(v) for v in value)
+    if key == "lost_vaults":
+        return lost_vaults_form(value)
     if key in _HEX_KEYS:
         return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
     if key in _B64_KEYS:
@@ -1216,6 +1220,31 @@ def _field_form(key: str, value) -> bool:
     if key == "gives_up":
         return value is None or _is_uuid(value)
     return False
+
+
+def _ascending(values: list) -> bool:
+    """Each value above the one before it: in order, and none twice."""
+    return all(a < b for a, b in zip(values, values[1:]))
+
+
+def lost_vaults_form(value) -> bool:
+    """The one form of ``lost_vaults`` (key proof, 14.5): a list of objects, each with exactly two keys, ``vault_id``
+    first, then ``epochs`` (a direct vault) or ``generations`` (a hierarchical vault), never both and never neither;
+    the numbers whole, ascending, none twice, never none; the vaults ascending by id, none twice. Ids are lowercase,
+    so their order as text is the order of their bytes. An empty list is the form of no vault lost. A list of bare
+    vault ids, the form before this one, is not this form."""
+    if not isinstance(value, list):
+        return False
+    for entry in value:
+        keys = list(entry) if isinstance(entry, dict) else []
+        if len(keys) != 2 or keys[0] != "vault_id" or keys[1] not in LOST_NUMBER_KEYS or \
+                not _is_uuid(entry["vault_id"]):
+            return False
+        numbers = entry[keys[1]]
+        if not isinstance(numbers, list) or not numbers or not all(_whole_number(n) for n in numbers) or \
+                not _ascending(numbers):
+            return False
+    return _ascending([entry["vault_id"] for entry in value])
 
 
 def _signed_form(value: dict) -> bool:
@@ -1292,20 +1321,22 @@ def envelope_retire_body(encrypted_private_key: str, replaces: bytes, keeps: lis
     """The body of operation 0x0A (key proof, 14.5): an envelope replacement that retires components by name, as the
     browser serializes it once, in the order of ``ENVELOPE_RETIRE_BODY_KEYS``: the new envelope as the string it
     stores, the SHA-256 of the stored envelope it replaces in lowercase hex, the ids of the components whose seeds
-    the new envelope keeps, of those it retires (never none), of the vaults the person confirmed losing, and the id
+    the new envelope keeps, of those it retires (never none), the vaults the person confirmed losing with the
+    epochs or generations of each, in the one form of ``lost_vaults_form`` (as the loss read names them), and the id
     of the key in use that the person agreed to give up, one of those it retires, or null, written out, when it
     gives up none. All six keys are always there."""
-    if len(replaces) != 32 or not retires or (gives_up is not None and gives_up not in retires):
-        raise ValueError("an envelope hash is 32 bytes, a retirement names a component, and the key given up is "
-                         "one it retires")
+    if len(replaces) != 32 or not retires or (gives_up is not None and gives_up not in retires) or \
+            not lost_vaults_form(list(lost_vaults)):
+        raise ValueError("an envelope hash is 32 bytes, a retirement names a component, the key given up is one it "
+                         "retires, and the vaults lost are in their one form")
     return _compact({"encrypted_private_key": encrypted_private_key, "replaces": replaces.hex(), "keeps": list(keeps),
                      "retires": list(retires), "lost_vaults": list(lost_vaults), "gives_up": gives_up})
 
 
 def envelope_retire_transcript(**values) -> bytes:
     """T of 14.5: 14.3's transcript under the operation byte 0x0A. The body hash covers the envelope it replaces,
-    the new one, the components kept and retired and the vaults lost; the transcript adds the account and its
-    identity key."""
+    the new one, the components kept and retired, the vaults lost with the epochs or generations of each, and the
+    key given up; the transcript adds the account and its identity key."""
     return account_statement_transcript(op=OP_ENVELOPE_RETIRE, **values)
 
 
@@ -1317,7 +1348,8 @@ def check_envelope_retire(*, challenges: dict, account: ProofAccount, header: st
     one proof of such a write: the envelope proof is absent. Then, under the account row lock
     (``envelope_retire_decision``): ``replaces``, the key given up, the keys retired, the keys kept and the vaults
     lost. The caller's key components are ``account.components``, by id with their status as read under that lock;
-    ``loss`` holds the vaults the server finds that giving up the caller's key in use would lose."""
+    ``loss`` holds what the server finds that giving up the caller's key in use would lose, in the form of
+    ``lost_vaults`` (``lost_vaults``, the function, read under the locks)."""
     try:
         challenge_id, mac_identity, mac_current, mac_new = parse_proof_header(header)
     except ValueError:
@@ -1354,8 +1386,12 @@ def envelope_retire_decision(value: dict, stored_envelope_sha256: bytes, compone
       only as the key given up, and a retired key or another person's is never named;
     * every component of the caller's in use or waiting is kept or retired (``components-not-kept``);
     * the vaults lost: giving up the key in use loses what ``loss`` names, a waiting key nothing, since nothing is
-      sealed to it. Where that set is not empty, an empty ``lost_vaults`` asks for the confirmation
-      (``loss-confirmation-required``); otherwise ``lost_vaults`` is that set exactly (``loss-list-differs``)."""
+      sealed to it. Both are compared as sets of (vault, kind, number): which vaults, whether each is named by its
+      epochs or its generations, and which. Where the server's set is not empty, an empty ``lost_vaults`` asks for
+      the confirmation (``loss-confirmation-required``); otherwise ``lost_vaults`` is that set exactly
+      (``loss-list-differs``): a vault, an epoch or a generation more or less than confirmed, or a vault whose kind
+      changed, is a difference. Whether a vault is lost in whole, its files and the saved link addresses lost are
+      named by the loss read, not bound."""
     if not hmac.compare_digest(bytes.fromhex(value["replaces"]), stored_envelope_sha256):
         return ENVELOPE_CHANGED
     gives_up = value["gives_up"]
@@ -1366,12 +1402,20 @@ def envelope_retire_decision(value: dict, stored_envelope_sha256: bytes, compone
     named = set(value["keeps"]) | set(value["retires"])
     if any(status in ("active", "pending-pop") and c not in named for c, status in components.items()):
         return COMPONENTS_NOT_KEPT
-    lost = set(loss) if gives_up is not None else set()
-    if lost and not value["lost_vaults"]:
+    lost = loss_set(loss) if gives_up is not None else set()
+    confirmed = loss_set(value["lost_vaults"])
+    if lost and not confirmed:
         return LOSS_CONFIRMATION_REQUIRED
-    if set(value["lost_vaults"]) != lost:
+    if confirmed != lost:
         return LOSS_LIST_DIFFERS
     return PROOF_ACCEPTED
+
+
+def loss_set(entries: list) -> set:
+    """A list in the form of ``lost_vaults`` as the server compares it: a set of (vault id, kind, number), the kind
+    ``epochs`` or ``generations``."""
+    return {(entry["vault_id"], kind, number) for entry in entries for kind in LOST_NUMBER_KEYS if kind in entry
+            for number in entry[kind]}
 
 
 def _person_components(vault) -> dict:
@@ -2614,11 +2658,23 @@ def lost_in_vault(vault, person: str) -> list:
                   if not keeps_version_2_at(vault, n) and not any(opened_by(vault, q, n) for q in others))
 
 
+def lost_kind(vault) -> str:
+    """What a vault lost names beside its id: ``epochs`` for a direct vault, ``generations`` for a hierarchical one."""
+    return "epochs" if isinstance(vault, DirectVault) else "generations"
+
+
 def lost_vaults(vaults: dict, person: str) -> list:
-    """The ids of the vaults ``person`` would lose in whole or in part by giving up their key in use, the list the
-    page names and the write's ``lost_vaults`` must equal (``envelope_retire_decision``), read under the write's
-    locks (``lost_in_vault``). Retiring a waiting key loses none: nothing is sealed to it."""
-    return sorted(v.vault_id for v in vaults.values() if lost_in_vault(v, person))
+    """What ``person`` would lose by giving up their key in use, in the one form of the body's ``lost_vaults``
+    (``lost_vaults_form``): each vault lost in whole or in part, by id in ascending order, with the epochs (direct)
+    or generations (hierarchical) of it that are lost (``lost_in_vault``). It is what the loss read names beside
+    ``whole`` and ``files``, what the page sends back, and what the write's ``lost_vaults`` must equal under the
+    write's locks (``envelope_retire_decision``). Retiring a waiting key loses none: nothing is sealed to it."""
+    out = []
+    for vault in sorted(vaults.values(), key=lambda v: v.vault_id):
+        numbers = lost_in_vault(vault, person)
+        if numbers:
+            out.append({"vault_id": vault.vault_id, lost_kind(vault): numbers})
+    return out
 
 
 def unopened_after_leaving(vault, person: str) -> list:

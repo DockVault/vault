@@ -147,7 +147,9 @@ REFUSALS_DESCRIPTION = [
     "registration-body: the server's reading of a 0x07 body against the SHA-256 of the stored",
     "envelope, once the identity MAC has passed. envelope-retire: operation 0x0A, an envelope",
     "replacement that retires components, checked against the SHA-256 of the stored envelope",
-    "(stored_envelope_sha256); its transcript is 0x08's under the operation byte 0x0A.",
+    "(stored_envelope_sha256); its transcript is 0x08's under the operation byte 0x0A. Its loss is",
+    "what the server finds under its locks that giving up the key in use would lose, in the form of",
+    "the body's lost_vaults.",
     "Notes. used (pop-check) is a row kept and marked used where the server deletes it, so that",
     "a second answer can be shown. A vault's verified list (store-path, wrap-write, replacement) names",
     "rows by kind, epoch, recipient and component that count as verified, whether or not they are among",
@@ -168,7 +170,8 @@ REFUSALS_DESCRIPTION = [
     "up the component it is sealed to. A report-step change may also be retire-old-epochs: a manager's",
     "retirement of old epochs once nothing uses an epoch below lowest_in_use; or write: a wrap write by",
     "writer, its body decided by write_decision and, when taken, stored with its classical components.",
-    "loss-list: the vaults person_id would lose by giving up their key in use (lost_vaults), among vaults.",
+    "loss-list: what person_id would lose by giving up their key in use, among vaults (lost_vaults, in the",
+    "form of the 0x0A body: each vault by id, ascending, with its epochs or generations lost, ascending).",
     "leaving: the epochs (direct) or generations of vault that nobody who stays has opened once person_id",
     "leaves (unopened).",
     "demotion: the epochs (direct) or generations of vault that nobody who stays and may manage its keys has",
@@ -2544,14 +2547,15 @@ def _opened(entry: dict, person: str, component: str, generations, *, verified: 
 
 
 def loss_list(name: str, vaults: list, person: str, lost: dict) -> dict:
-    """A loss-list vector: the vaults ``person`` would lose by giving up their key in use (``pr.lost_vaults``),
-    with the epochs or generations of each (``pr.lost_in_vault``), checked here as it is made."""
+    """A loss-list vector: what ``person`` would lose by giving up their key in use (``pr.lost_vaults``), each vault
+    with its epochs (direct) or generations (hierarchical), in the one form the body's ``lost_vaults`` carries,
+    checked here as it is made against ``pr.lost_in_vault``."""
     readers = {e["vault_id"]: proof_vault(e) for e in vaults}
     got = {v: pr.lost_in_vault(vault, person) for v, vault in readers.items()}
     assert {v: n for v, n in got.items() if n} == lost, (name, got)
-    assert pr.lost_vaults(readers, person) == sorted(lost), name
-    return {"name": name, "kind": "loss-list", "vaults": vaults, "person_id": person,
-            "lost_vaults": sorted(lost), "lost": [{"vault_id": v, "numbers": n} for v, n in sorted(lost.items())]}
+    lost_vaults = [{"vault_id": v, pr.lost_kind(readers[v]): n} for v, n in sorted(lost.items())]
+    assert pr.lost_vaults(readers, person) == lost_vaults and pr.lost_vaults_form(lost_vaults), name
+    return {"name": name, "kind": "loss-list", "vaults": vaults, "person_id": person, "lost_vaults": lost_vaults}
 
 
 def _direct_protected(*, opened: bool) -> dict:
@@ -2598,7 +2602,35 @@ def loss_lists() -> list:
         loss_list("a protected direct vault: the pending person gives up their key; the manager's rows of epochs 3 "
                   "and 4 are not verified", [_direct_protected(opened=False), protected], PENDING_PERSON,
                   {DIRECT_VAULT: [3, 4]}),
+        loss_list(LOST_IN_PART_CASE, [_direct_in_part(), protected], PENDING_PERSON, {DIRECT_VAULT: [3, 4]}),
+        loss_list(TWO_VAULTS_LOST_CASE, [protected, _second_protected(protected)], member,
+                  {VAULT: [2, 3], SECOND_LOST_VAULT: [2, 3]}),
     ]
+
+
+TWO_VAULTS_LOST_CASE = ("two protected vaults: the member gives up their key and loses both generations of each; the "
+                        "vaults are given out of the order of their ids, and are named in it")
+SECOND_LOST_VAULT = named_uuid("a second vault the member holds")
+
+
+def _second_protected(protected: dict) -> dict:
+    """A copy of the protected vault under another id, one that sorts before the first vault's: the loss names the
+    two vaults in the order of their ids, whatever order the server reads them in."""
+    assert SECOND_LOST_VAULT < protected["vault_id"]
+    return json.loads(json.dumps(protected).replace(protected["vault_id"], SECOND_LOST_VAULT))
+
+
+LOST_IN_PART_CASE = ("a direct vault: the pending person gives up their key; they also hold epoch 2, which keeps its "
+                     "version-2 form, so the vault is lost in part, with the same epochs")
+
+
+def _direct_in_part() -> dict:
+    """The direct vault of the vector before it, where the pending person also holds epoch 2 and epoch 2 keeps its
+    version-2 data key: they lose epochs 3 and 4 and keep epoch 2, so the vault is lost in part, not in whole. The
+    epochs lost are the same, and so is the body: whether a vault is lost in whole is named, never bound."""
+    entry = _direct_protected(opened=False)
+    members = [{**m, "epochs": [2, *m["epochs"]]} if m["person_id"] == PENDING_PERSON else m for m in entry["members"]]
+    return {**entry, "members": members, "version_2_epochs": [2]}
 
 
 def leaving(name: str, entry: dict, person: str, unopened: list) -> dict:
@@ -3216,12 +3248,20 @@ RETIRED_COMPONENT = named_uuid("a component the new envelope leaves out")
 SPENT_COMPONENT = named_uuid("a component retired before")
 LOST_VAULT = named_uuid("a vault the person confirmed losing")
 OTHER_LOST_VAULT = named_uuid("a vault the server does not find lost")
+# The generations of LOST_VAULT that giving up the key in use loses: the server's loss and the base body's.
+LOST_GENERATIONS = [2, 3]
+
+
+def lost_entry(vault_id: str = LOST_VAULT, numbers=None, kind: str = "generations") -> dict:
+    """One vault lost, in the form of ``lost_vaults``: its id, then its epochs or its generations."""
+    return {"vault_id": vault_id, kind: list(LOST_GENERATIONS if numbers is None else numbers)}
 
 
 def envelope_retire_values(**changes) -> dict:
-    """The base body: it keeps the waiting key, gives up the key in use and confirms the vault that loses."""
+    """The base body: it keeps the waiting key, gives up the key in use and confirms the vault that loses, with the
+    generations of it that are lost."""
     return {"encrypted_private_key": NEW_ENVELOPE, "replaces": envelope_sha256(), "keeps": [COMPONENT],
-            "retires": [RETIRED_COMPONENT], "lost_vaults": [LOST_VAULT], "gives_up": RETIRED_COMPONENT, **changes}
+            "retires": [RETIRED_COMPONENT], "lost_vaults": [lost_entry()], "gives_up": RETIRED_COMPONENT, **changes}
 
 
 def envelope_retire_account() -> dict:
@@ -3249,7 +3289,7 @@ def envelope_retire_case(name: str = ENVELOPE_RETIRE_CASE, values: dict = None, 
     fields, transcript, mac = statement_proof(challenge, account, body, pr.OP_ENVELOPE_RETIRE)
     header = kp.proof_header(challenge["challenge_id"], mac, None, None)
     stored = envelope_sha256()
-    loss = [LOST_VAULT]
+    loss = [lost_entry()]
     answer = envelope_retire_check(challenge, account, header, body, PROOF_NOW, stored, loss)
     assert answer == pr.PROOF_ACCEPTED, answer
     return {"name": name, "kind": "envelope-retire", "op": "0x0a", "route": "0x0a",
@@ -3266,6 +3306,11 @@ def envelope_retire_cases() -> list:
     and confirms no vault, since nothing is sealed to a waiting key, whatever giving up the key in use would lose."""
     waiting = envelope_retire_values(keeps=[RETIRED_COMPONENT], retires=[COMPONENT], lost_vaults=[], gives_up=None)
     return [envelope_retire_case(), envelope_retire_case(ENVELOPE_RETIRE_WAITING_CASE, waiting)]
+
+
+def _by_id(entries: list) -> list:
+    """Vaults lost in ascending order of their ids, the one order of ``lost_vaults``."""
+    return sorted(entries, key=lambda entry: entry["vault_id"])
 
 
 def _body_bytes(value: dict) -> bytes:
@@ -3365,10 +3410,49 @@ def envelope_retire_refusals() -> list:
             ("an envelope replacement giving up the key in use with no vault confirmed",
              pr.LOSS_CONFIRMATION_REQUIRED, {"lost_vaults": []}),
             ("an envelope replacement confirming a vault the server does not find", pr.LOSS_LIST_DIFFERS,
-             {"lost_vaults": [LOST_VAULT, OTHER_LOST_VAULT]}),
+             {"lost_vaults": _by_id([lost_entry(), lost_entry(OTHER_LOST_VAULT)])}),
             ("an envelope replacement retiring a waiting key and confirming a vault", pr.LOSS_LIST_DIFFERS,
-             {"keeps": [RETIRED_COMPONENT], "retires": [COMPONENT], "gives_up": None})):
+             {"keeps": [RETIRED_COMPONENT], "retires": [COMPONENT], "gives_up": None}),
+            ("an envelope replacement confirming a generation the server does not find", pr.LOSS_LIST_DIFFERS,
+             {"lost_vaults": [lost_entry(numbers=[*LOST_GENERATIONS, LOST_GENERATIONS[-1] + 1])]}),
+            ("an envelope replacement whose kind changed after the read, its epochs confirmed and its generations "
+             "found", pr.LOSS_LIST_DIFFERS,
+             {"lost_vaults": [lost_entry(kind="epochs")]})):
         out.append(signed_refusal(name, answer, pr.envelope_retire_body(**envelope_retire_values(**changes))))
+    # The base body, against what the server finds under its locks once something changed after the page's read.
+    # Only the same vaults, kinds and numbers are the same loss.
+    for name, loss in (
+            ("an envelope replacement whose vault lost grew a generation after the read",
+             [lost_entry(numbers=[*LOST_GENERATIONS, LOST_GENERATIONS[-1] + 1])]),
+            ("an envelope replacement whose vault lost has one generation fewer since the read",
+             [lost_entry(numbers=LOST_GENERATIONS[1:])]),
+            ("an envelope replacement against a vault lost since the read",
+             _by_id([lost_entry(), lost_entry(OTHER_LOST_VAULT)])),
+            ("an envelope replacement against a vault whose kind changed after the read, its generations confirmed "
+             "and its epochs found", [lost_entry(kind="epochs")])):
+        out.append(signed_refusal(name, pr.LOSS_LIST_DIFFERS, body, loss=loss))
+    # The one form of lost_vaults: anything else is malformed, before the challenge is looked up.
+    entry = lost_entry()
+    for name, lost_vaults in (
+            ("an envelope replacement naming its vaults lost by id alone, as the first body did", [LOST_VAULT]),
+            ("an envelope replacement naming a vault lost with both epochs and generations",
+             [{**entry, "epochs": LOST_GENERATIONS}]),
+            ("an envelope replacement naming a vault lost with neither epochs nor generations",
+             [{"vault_id": LOST_VAULT}]),
+            ("an envelope replacement naming a vault lost with no generation", [lost_entry(numbers=[])]),
+            ("an envelope replacement naming the generations of a vault lost out of order",
+             [lost_entry(numbers=LOST_GENERATIONS[::-1])]),
+            ("an envelope replacement naming a generation of a vault lost twice",
+             [lost_entry(numbers=[LOST_GENERATIONS[0], *LOST_GENERATIONS])]),
+            ("an envelope replacement naming its vaults lost out of order",
+             _by_id([lost_entry(), lost_entry(OTHER_LOST_VAULT)])[::-1]),
+            ("an envelope replacement naming a vault lost twice", [entry, entry]),
+            ("an envelope replacement naming a vault lost by its generations before its id",
+             [{"generations": LOST_GENERATIONS, "vault_id": LOST_VAULT}]),
+            ("an envelope replacement naming a generation of a vault lost as text",
+             [lost_entry(numbers=[str(n) for n in LOST_GENERATIONS])]),
+            ("an envelope replacement naming whether a vault is lost in whole", [{**entry, "whole": True}])):
+        out.append(signed_refusal(name, pr.PROOF_MALFORMED, _body_bytes({**value, "lost_vaults": lost_vaults})))
     # The same body sent again once it was taken: the envelope stored is now the one it carries, the key it gave up
     # is retired and the waiting key it kept is still waiting. Over a new challenge it is refused before anything
     # else is read, and retires nothing.
