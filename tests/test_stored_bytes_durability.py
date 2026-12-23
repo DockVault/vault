@@ -638,6 +638,36 @@ def test_an_sftp_upload_replaces_a_file_only_with_the_right_it_has_at_the_close(
     assert [kw["replace_same_name"] for kw in committed] == [still]
 
 
+@pytest.mark.parametrize("how", ["streamed", "buffered"])
+def test_an_sftp_upload_that_may_not_replace_the_file_is_recorded(disk, tmp_path, monkeypatch, how):
+    """The client is told nothing: a close has no answer for it. No lock is held while the record is written."""
+    from app.services.vault_service import DuplicateNameError
+    from app.sftp import sftp_server as mod
+    if how == "streamed":
+        stream, blob, _committed = _streaming(monkeypatch, tmp_path, disk, insert_error=DuplicateNameError("there"))
+        interface, close = stream._interface, stream.close
+    else:
+        finalize, staged, blob, _committed, _answers = _buffered(monkeypatch, tmp_path, disk,
+                                                                 insert_error=DuplicateNameError("there"))
+        interface = inspect.getclosurevars(finalize).nonlocals["interface"]
+
+        def close():
+            with pytest.raises(DuplicateNameError):
+                finalize(str(staged))
+    said = []
+
+    @contextlib.contextmanager
+    def a_db():
+        yield SimpleNamespace(rollback=lambda: said.append("let go"))
+    monkeypatch.setattr(mod, "get_db_context", a_db)
+    monkeypatch.setattr(interface, "_audit", lambda user, action, about, details, status: said.append(
+        (user.id, action, details, status)))
+    close()
+    assert said == ["let go", ("U", "file_upload", {"vault_id": "V", "file_name": "report.pdf", "via": "sftp",
+                                                    "reason": "name_taken"}, "failure")]
+    assert not blob.exists()
+
+
 def test_an_sftp_buffered_upload_whose_sync_fails_writes_no_row(disk, tmp_path, monkeypatch):
     finalize, staged, blob, committed, answers = _buffered(monkeypatch, tmp_path, disk)
     disk.fail_kind = "file"

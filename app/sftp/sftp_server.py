@@ -63,6 +63,7 @@ from app.core.authorization import PermissionService, PermissionDeniedError
 from app.services.vault_service import (
     VaultService,
     VaultNotFoundError,
+    DuplicateNameError,
     FolderNotFoundError,
     PasswordRequiredError,
     InvalidPasswordError,
@@ -1171,10 +1172,12 @@ class _StreamingUpload:
                         file_info=self._file_info, total_size=total_size, checksum=checksum,
                         replace_same_name=self._can_overwrite and self._interface._may_replace_files(
                             vault_service, user, self._vault_id))
-                except Exception:
+                except Exception as refused:
                     # finalize failed AFTER the terminal was written -> remove the blob, unless the row was
                     # stored all the same, so a failed put leaves no encrypted file with no File row.
                     vault_service.remove_unrecorded(self._file_info)
+                    if isinstance(refused, DuplicateNameError):
+                        self._interface._audit_kept_the_old_file(db, user, self._vault_id, self._filename)
                     raise
                 self._interface._audit(user, "file_upload", str(new_file.id),
                                        {"vault_id": str(self._vault_id), "file_name": self._filename,
@@ -1850,6 +1853,15 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
         return (self._has_cap(user, vault_id, "file.delete")
                 and vault_service.permission_service.can_access_vault(user, vault_id, VaultPermissionEnum.DELETE))
 
+    def _audit_kept_the_old_file(self, db, user, vault_id, filename) -> None:
+        """An upload that ended with nothing stored, because its name is another file's and may not be replaced: the
+        right to was taken away since the open, or the file came meanwhile. The close of a file cannot tell the client
+        that it was refused, so the record says it."""
+        db.rollback()                       # no lock of the upload is held while the record is written
+        self._audit(user, "file_upload", None,
+                    {"vault_id": str(vault_id), "file_name": filename, "via": "sftp", "reason": "name_taken"},
+                    status="failure")
+
     def _open_write(self, segments: List[str]):
         # The rule every way a name comes in follows (app/core/item_names.py): without control characters,
         # otherwise as given. What is left of one may be ".." or nothing: refused, as a rename to it is.
@@ -2160,10 +2172,14 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     # right may have been taken away since the open. When the principal can't
                     # overwrite, replace_same_name=False and a clash that slipped past the open()
                     # no-clobber check fails the put (DuplicateName).
-                    new_file = vault_service.finalize_streaming_upload(
-                        file_info=file_info, total_size=total_size, checksum=checksum,
-                        replace_same_name=can_overwrite and interface._may_replace_files(vault_service, user, vault_id),
-                    )
+                    try:
+                        new_file = vault_service.finalize_streaming_upload(
+                            file_info=file_info, total_size=total_size, checksum=checksum,
+                            replace_same_name=can_overwrite and interface._may_replace_files(
+                                vault_service, user, vault_id))
+                    except DuplicateNameError:
+                        interface._audit_kept_the_old_file(db, user, vault_id, filename)
+                        raise
                     committed = True
                     interface._audit(user, "file_upload", str(new_file.id),
                                      {"vault_id": str(vault_id), "file_name": filename, "via": "sftp"})
