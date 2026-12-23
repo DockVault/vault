@@ -63,6 +63,17 @@
 .person-c11 { --person-bg: var(--person-11-bg); --person-fg: var(--person-11-fg); }
 .person-c12 { --person-bg: var(--person-12-bg); --person-fg: var(--person-12-fg); }
 
+/* A table of people and their addresses (a department's): a long name is cut short and a long address breaks, so what
+   stands after them stays in view. On a phone the address goes under the name. */
+.people-table .people-who { width: 45%; max-width: 0; }
+.people-table .people-mail, .people-table .people-mail-under { overflow-wrap: anywhere; }
+.people-table .people-mail-under { display: none; margin-top: .2rem; }
+@media (max-width: 640px) {
+    .people-table .people-who { width: 100%; }
+    .people-table .people-mail { display: none; }
+    .people-table .people-mail-under { display: block; }
+}
+
 /* The Console skin draws people a little smaller and squarer, like its other badges. */
 html[data-ui="v2"] .person-avatar { width: 26px; height: 26px; border-radius: 8px; font-weight: 600; }
 html[data-ui="v2"] .person-avatar.person-sm { width: 20px; height: 20px; border-radius: 6px; }

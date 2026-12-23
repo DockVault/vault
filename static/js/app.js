@@ -25692,18 +25692,26 @@ async function openGroupMembersModal(groupId, groupName) {
         const p = document.createElement('p'); p.className = 'text-tertiary text-sm';
         p.textContent = 'This department has no members yet.'; body.appendChild(p);
     } else {
-        const table = document.createElement('table'); table.className = 'data-table';
+        const table = document.createElement('table'); table.className = 'data-table people-table';
         const thead = document.createElement('thead'); const hr = document.createElement('tr');
-        ['User', 'Email', 'Role'].forEach(t => { const th = document.createElement('th'); th.textContent = t; hr.appendChild(th); });
+        [['User', 'people-who'], ['Email', 'people-mail'], ['Role', '']].forEach(([t, cls]) => {
+            const th = document.createElement('th'); th.textContent = t; th.className = cls; hr.appendChild(th);
+        });
         thead.appendChild(hr); table.appendChild(thead);
         const tb = document.createElement('tbody');
         members.forEach(m => {
             const tr = document.createElement('tr');
-            const u = document.createElement('td'); tr.appendChild(u);
+            const u = document.createElement('td'); u.className = 'people-who'; tr.appendChild(u);
             if (m.username) u.appendChild(People.chip({ id: m.id, username: m.username }, { small: true }));
             else u.textContent = '—';
-            const e = document.createElement('td'); e.textContent = m.email || '—'; tr.appendChild(e);
-            e.style.overflowWrap = 'anywhere';                          // a long address breaks, the role stays in view
+            const e = document.createElement('td'); e.className = 'people-mail'; e.textContent = m.email || '—';
+            tr.appendChild(e);
+            // On a phone the address stands under the name, where there is room for it (static/css/people.css).
+            if (m.email) {
+                const under = document.createElement('div');
+                under.className = 'people-mail-under text-xs text-secondary';
+                under.textContent = m.email; u.appendChild(under);
+            }
             const r = document.createElement('td'); r.textContent = m.group_role || m.role || '—'; tr.appendChild(r);
             tb.appendChild(tr);
         });
