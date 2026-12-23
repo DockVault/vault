@@ -2214,7 +2214,7 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 return paramiko.SFTP_NO_SUCH_FILE
             fid = f.id
             try:
-                vault_service.delete_file(fid, user)
+                vault_service.delete_file(fid, user, still_in=lambda now: now == folder_id)
             except PermissionDeniedError:
                 return paramiko.SFTP_PERMISSION_DENIED
             except VaultFileNotFoundError:

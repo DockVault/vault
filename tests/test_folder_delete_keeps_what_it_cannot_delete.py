@@ -184,8 +184,8 @@ def test_a_file_uploaded_while_the_files_were_deleted_keeps_the_folder(tmp_path)
     (tmp_path / "blob-99").write_bytes(b"x" * 5)
     real = svc.deletion_of_file
 
-    def delete_then_an_upload_lands(file_id, user):
-        yield from real(file_id, user)
+    def delete_then_an_upload_lands(file_id, user, **asked):
+        yield from real(file_id, user, **asked)
         if file_id == files["c1"].id:
             db.rows_of(File).append(newcomer)
     svc.deletion_of_file = delete_then_an_upload_lands
@@ -210,6 +210,46 @@ def test_a_file_someone_else_deleted_meanwhile_does_not_stop_it(tmp_path):
     assert outcome == FolderDeletion(deleted=3, left=0, folder_deleted=True)
     assert totals == {vault.id: (-110, -3)}
     assert _left(db, Folder) == _ids([folders["D"], folders["X"]])
+
+
+@pytest.mark.parametrize("moved, kept", [("b1", ["b1"]), ("B", ["b1", "c1"]), ("C", ["c1"])])
+def test_what_is_moved_out_meanwhile_is_kept_where_it_went(tmp_path, moved, kept):
+    """A file, or a folder with files in it, leaves the folder after the delete listed the files and before it reaches
+    them: the move was answered as done, and the delete destroyed them in their new place. Mutation: delete_file does
+    not ask where the file lies, or asks before its row is locked."""
+    db, vault, folders, files = _world(tmp_path)
+    totals = {}
+
+    def move():
+        if moved in files:
+            files[moved].folder_id = folders["D"].id
+        else:
+            folders[moved].parent_folder_id = folders["D"].id
+    db.on_lock.append(move)
+    outcome = _service(db, tmp_path, totals).delete_folder_tree(vault.id, folders["A"].id, object())
+
+    assert outcome == FolderDeletion(deleted=4 - len(kept), left=0, folder_deleted=True)
+    assert _left(db, File) == _ids([files[k] for k in (*kept, "d1", "r1")])
+    assert {files[k].storage_path for k in kept} <= set(_blobs(tmp_path))
+    size = sum(f.size_bytes for k, f in files.items() if k in {"a1", "a2", "b1", "c1"} - set(kept))
+    assert totals == {vault.id: (-size, -(4 - len(kept)))}, "nothing is taken off for what stays"
+    assert folders["D"].id in _left(db, Folder)
+    if moved in folders:
+        assert folders[moved].id in _left(db, Folder)
+
+
+def test_a_credential_limited_to_a_folder_does_not_delete_what_just_left_it(tmp_path):
+    """The file leaves the credential's folder between the check of its request and the lock."""
+    from app.services.vault_service import FileNotFoundError as Gone
+    db, vault, folders, files = _world(tmp_path)
+    limited = SimpleNamespace(_share_vault_scope={str(vault.id): {"files": [], "folders": [str(folders["A"].id)]}})
+    svc = _service(db, tmp_path, {})
+    svc.delete_file(files["b1"].id, limited)
+    assert files["b1"].id not in _left(db, File), "a file in a folder under its own is in its reach"
+    db.on_lock.append(lambda: setattr(files["a1"], "folder_id", folders["D"].id))
+    with pytest.raises(Gone):
+        svc.delete_file(files["a1"].id, limited)
+    assert files["a1"].id in _left(db, File) and (tmp_path / files["a1"].storage_path).exists()
 
 
 def test_a_file_the_caller_may_not_delete_stops_it_and_is_raised(tmp_path):
@@ -343,12 +383,16 @@ def test_a_folder_delete_the_server_stops_records_what_it_deleted(monkeypatch, t
     assert _left(db, Folder) == _ids(folders.values()) and files["c1"].id in _left(db, File)
 
 
-def _sftp_rmdir(monkeypatch, tmp_path, *, held=()):
+def _sftp(monkeypatch, tmp_path, ask, *, held=(), meanwhile=None):
+    """What SFTP answers to ``ask`` (of the interface). ``meanwhile``: done to the files and folders before a lock is
+    held."""
     from app.sftp import sftp_server as mod
 
     db, vault, folders, files = _world(tmp_path)
     db.held = {files[name].id for name in held}
     vault.name = "V"
+    if meanwhile is not None:
+        db.on_lock.append(lambda: meanwhile(files, folders))
     totals = {}
     svc = _service(db, tmp_path, totals)
     user = SimpleNamespace(id=uuid.uuid4())
@@ -367,9 +411,28 @@ def _sftp_rmdir(monkeypatch, tmp_path, *, held=()):
     interface._has_cap = lambda user, vault_id, cap: True
     interface._resolve_folder = lambda db, vault_id, segments: folders["A"].id
     interface._scope_ok_folder = lambda db, user, vault_id, folder_id: True
+    interface._resolve_file = lambda db, vault_id, folder_id, name: files[name]
+    interface._scope_ok_file = lambda db, user, vault_id, file_id: True
     interface._audit = lambda user, action, resource_id, details, status="success": audited.append(
         (action, status, details))
-    return interface.rmdir("/V/A"), db, folders, files, audited
+    return ask(interface), db, folders, files, audited
+
+
+def _sftp_rmdir(monkeypatch, tmp_path, *, held=()):
+    return _sftp(monkeypatch, tmp_path, lambda interface: interface.rmdir("/V/A"), held=held)
+
+
+def test_sftp_remove_leaves_a_file_that_is_moved_away_from_the_path_it_was_asked_for(monkeypatch, tmp_path, monitor):
+    """Mutation: remove() does not say which folder the file must still lie in."""
+    def remove(interface):
+        return interface.remove("/V/A/a1")
+    answer, db, folders, files, audited = _sftp(monkeypatch, tmp_path, remove, meanwhile=lambda files, folders: setattr(
+        files["a1"], "folder_id", folders["D"].id))
+    assert answer == paramiko.SFTP_NO_SUCH_FILE and files["a1"].id in _left(db, File) and not audited
+
+    (tmp_path / "again").mkdir()
+    answer, db, folders, files, audited = _sftp(monkeypatch, tmp_path / "again", remove)
+    assert answer == paramiko.SFTP_OK and files["a1"].id not in _left(db, File)
 
 
 def test_sftp_rmdir_fails_and_keeps_the_folder_when_a_file_cannot_be_deleted(monkeypatch, tmp_path, monitor):

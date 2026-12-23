@@ -30,6 +30,7 @@ from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.api import api_server as api  # noqa: E402
 from app.core import lock_wait, models as m, otp_service, webauthn_settings  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
+from app.core.config import settings  # noqa: E402
 from app.services.vault_service import FileServiceError, VaultService  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -102,9 +103,10 @@ def _request():
     return SimpleNamespace(headers={}, client=None, state=SimpleNamespace(), scope={}, cookies={})
 
 
-def _at_once(sessions, engine, held, *asked):
+def _at_once(sessions, engine, held, *asked, then=None):
     """What came of each of ``asked`` (a function of a session and nothing else), all sent while another transaction
-    holds the rows ``held`` selects, and let go once every one of them waits for a lock."""
+    holds the rows ``held`` selects, and let go once every one of them waits for a lock. ``then``: what that transaction
+    does last, and saves."""
     def waiting():
         with engine.connect() as on:
             return on.execute(text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")).scalar()
@@ -126,6 +128,9 @@ def _at_once(sessions, engine, held, *asked):
                 await asyncio.sleep(0.01)
             else:
                 raise AssertionError(f"not all wait: {[t for t in tasks if t.done()]}")
+            if then is not None:
+                then(holder)
+                holder.commit()
             holder.rollback()
         return await asyncio.gather(*tasks)
     return run_coroutine(all_of_them())
@@ -150,6 +155,37 @@ def test_two_folders_moved_into_each_other(sessions, engine, person):
     assert sorted(said) == ["moved", "refused"]
     with sessions() as db:
         assert db.query(m.Folder).filter_by(vault_id=vault, parent_folder_id=None).count() == 1
+
+
+@pytest.mark.parametrize("moved", ["the file", "the folder it lies in"])
+def test_what_is_moved_out_of_a_folder_that_is_being_deleted_stays(sessions, engine, person, tmp_path, monkeypatch,
+                                                                   moved):
+    """The delete has listed the files and waits while a move is on its way: it asks again where they lie."""
+    monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
+    vault, folder, under, file = (uuid.uuid4() for _ in range(4))
+    (tmp_path / "blob").write_bytes(b"x")
+    with sessions() as db:
+        db.add(m.Vault(id=vault, name="v", owner_id=person))
+        db.flush()
+        db.add(m.Folder(id=folder, vault_id=vault, name="f"))
+        db.flush()
+        db.add(m.Folder(id=under, vault_id=vault, name="u", parent_folder_id=folder))
+        db.flush()
+        db.add(m.File(id=file, vault_id=vault, folder_id=under, name="f", size_bytes=1, storage_path="blob"))
+        db.commit()
+
+    async def delete(db):
+        me = db.get(m.User, person)
+        return VaultService(db, PermissionService(db)).delete_folder_tree(vault, folder, me)
+
+    def move(on):
+        what = "files SET folder_id" if moved == "the file" else "folders SET parent_folder_id"
+        on.execute(text(f"UPDATE {what} = NULL WHERE id = '{file if moved == 'the file' else under}'"))
+    said, = _at_once(sessions, engine, f"SELECT 1 FROM vaults WHERE id = '{vault}'", delete, then=move)
+    assert (said.deleted, said.left, said.folder_deleted) == (0, 0, True)
+    with sessions() as db:
+        assert db.query(m.File.id).filter_by(id=file).one() and (tmp_path / "blob").exists()
+        assert db.get(m.Folder, folder) is None
 
 
 def test_two_departments_put_under_each_other(sessions, engine, person):

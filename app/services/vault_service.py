@@ -2759,11 +2759,14 @@ class VaultService:
                 return done.value
             bytes_of_one()
 
-    def delete_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None):
+    def delete_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None,
+                    still_in=None):
         """Securely delete a file, all of it here (deletion_of_file). Not for the event loop."""
-        self._at_once(self.deletion_of_file(file_id, user, reason=reason, while_stands=while_stands))
+        self._at_once(self.deletion_of_file(file_id, user, reason=reason, while_stands=while_stands,
+                                            still_in=still_in))
 
-    def deletion_of_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None):
+    def deletion_of_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None,
+                         still_in=None):
         """
         Securely delete a file, in two steps: a generator that deletes the row, commits, and yields the function that
         overwrites and removes the bytes. That one uses no database and takes seconds for a large file: a gigabyte
@@ -2778,7 +2781,11 @@ class VaultService:
                 stands, both decided in this one transaction, and DestinationGoneError says it did not: the vault it
                 went to, or the copy, may be deleted at any moment after it is stored, and a look before the deletion
                 would leave a gap between the two in which both files went.
+            still_in: asked, once nobody can move the file any more, with the id of the folder it lies in then
+                (None: the vault itself). A file for which it says no was moved away and is "not found".
         """
+        from app.core.id_scope import id_in_scope
+        from app.core.temp_scope import scope_ids
         file = self.db.query(File).filter(File.id == file_id).first()
         
         if not file:
@@ -2797,9 +2804,14 @@ class VaultService:
         # is not found.
         vault_id = file.vault_id
         self.db.query(Vault.id).filter(Vault.id == vault_id).with_for_update(key_share=True).first()
-        locked = (self.db.query(File.size_bytes, File.storage_path)
+        locked = (self.db.query(File.size_bytes, File.storage_path, File.folder_id)
                   .filter(File.id == file_id).with_for_update().first())
-        if locked is None:
+        # It may also have been moved since it was looked up: out of the folder that is being deleted, or out of what
+        # a limited credential reaches. Then it is no longer the file that was to go.
+        if locked is None or (still_in is not None and not still_in(locked.folder_id)):
+            raise FileNotFoundError("File not found")
+        reach = scope_ids(user, vault_id)
+        if reach is not None and not id_in_scope(reach, file_id, folder_ancestry(self.db, vault_id, locked.folder_id)):
             raise FileNotFoundError("File not found")
         if while_stands is not None:
             # FOR KEY SHARE: whoever deletes the copy, its vault's deletion among them, waits for this transaction, or
@@ -2866,15 +2878,19 @@ class VaultService:
             raise FolderNotFoundError("Folder not found")
         file_ids = [fid for (fid,) in self.db.query(File.id)
                     .filter(File.folder_id.in_(tree)).order_by(File.id).all()]
+
+        def lies_under_it(now):
+            return str(folder_id) in folder_ancestry(self.db, vault_id, now)
         deleted = 0
         for position, fid in enumerate(file_ids):
             try:
-                for remove in self.deletion_of_file(fid, user):
+                for remove in self.deletion_of_file(fid, user, still_in=lies_under_it):
                     so_far(FolderDeletion(deleted + 1, len(file_ids) - position - 1, False))
                     yield remove
             except FileNotFoundError:
                 # Deleted meanwhile by someone else (the expiry sweep, another request), who took its
-                # size off. Nothing is owed for it; the rollback lets go of the vault row.
+                # size off, or moved out of this folder, by itself or with a folder it lies in: it stays where it
+                # is now. Nothing is owed for it; the rollback lets go of the vault row.
                 self.db.rollback()
                 continue
             except PermissionDeniedError:
