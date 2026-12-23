@@ -155,3 +155,33 @@ def test_a_cleared_mail_server_and_a_profile_made_the_default_do_not_block_each_
     # The save committed first. Its answer reads the profile again, which the clearing may have removed by then.
     assert saving.outcome in (("ok", "saved"), (404, "Profile not found.")), saving.outcome
     assert clearing.outcome[0] == "ok" and clearing.outcome[1]["profiles"] == 2, clearing.outcome
+
+
+# ------------------------------------------------------------------------------ a deletion whose rows went
+
+@pytest.mark.parametrize("gone", ["the right", "the vault"])
+def test_a_right_or_vault_that_goes_during_the_deletion_is_answered_busy_and_the_next_works(two, gone):  # noqa: F811
+    """Mutation: StaleDataError not caught by delete_user: 500, caught."""
+    vault = uuid.uuid4()
+    with two.engine.begin() as c:
+        c.execute(text("INSERT INTO vaults (id, name, owner_id, type, created_at, updated_at) VALUES "
+                       "(:v, 'Shared', :o, 'standard', now(), now())"), {"v": vault, "o": two.root})
+        c.execute(text("INSERT INTO vault_members (vault_id, user_id, read_permission) VALUES (:v, :u, true)"),
+                  {"v": vault, "u": two.cy})
+    other = two.engine.connect()
+    held = other.begin()
+    other.execute(text("DELETE FROM vault_members WHERE user_id = :i" if gone == "the right"
+                       else "DELETE FROM vaults WHERE id = :i"), {"i": two.cy if gone == "the right" else vault})
+    deleting = _deletion(two, "administrator")
+    deleting.start()
+    waited = _waits_for_a_row(two.url, deleting)
+    held.commit()
+    other.close()
+    deleting.join(60)
+    assert waited, deleting.outcome
+    assert deleting.outcome == (503, api.BUSY_TRY_AGAIN), deleting.outcome
+    assert _left(two)["accounts"] == 1, "nothing half deleted"
+    again = _deletion(two, "administrator")
+    again.start()
+    again.join(60)
+    assert again.outcome[0] == "ok" and _left(two) == NOTHING, again.outcome

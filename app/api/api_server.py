@@ -373,7 +373,7 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
 
 
 from sqlalchemy.exc import OperationalError as _OperationalError  # noqa: E402
-from sqlalchemy.orm.exc import ObjectDeletedError  # noqa: E402
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError as _StaleDataError  # noqa: E402
 app.add_exception_handler(_OperationalError, _lock_wait_ran_out_handler)
 
 # The routes that answer busy in the sign-in's own words (app/services/sign_in.py BUSY), as their own refusals do.
@@ -17431,7 +17431,9 @@ async def delete_user(
     # A compliance step the account takes meanwhile may hold a row that names it (its column the delete sets to null)
     # and wait for the account's row this holds: the database ends one of the two (a deadlock). When it ends this one,
     # nothing was deleted, and the answer is the busy one, to try again (the step, made by then, is not in the way);
-    # when it ends the step, the step is refused (app/api/compliance_router.py, _caller_kept).
+    # when it ends the step, the step is refused (app/api/compliance_router.py, _caller_kept). The same answer when a
+    # right of theirs in a vault, revoked meanwhile or gone with the vault, went while this waited for its row
+    # (StaleDataError): this transaction ends whole, and the next try no longer finds the row.
     main_service = None
     try:
         lost = _account_lost_standing(db, user, actor=current_user, because="deleted")
@@ -17444,8 +17446,9 @@ async def delete_user(
             main_service.delete_vaults_rows_at_once([main_id], current_user)
         db.delete(user)
         db.commit()
-    except _OperationalError as failed:
-        if getattr(getattr(failed, "orig", None), "pgcode", None) != DEADLOCK_DETECTED:
+    except (_OperationalError, _StaleDataError) as failed:
+        if isinstance(failed, _OperationalError) and \
+                getattr(getattr(failed, "orig", None), "pgcode", None) != DEADLOCK_DETECTED:
             raise
         db.rollback()
         raise _busy_try_again() from None

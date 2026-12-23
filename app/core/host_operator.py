@@ -1018,18 +1018,22 @@ def run(argv=None) -> int:
             surfaces.serve_as(surfaces.ADMIN)
             import app.api.api_server as api
             from sqlalchemy.exc import OperationalError
+            from sqlalchemy.orm.exc import StaleDataError
             started_before = set(threading.enumerate())
             try:
                 load_the_stored_settings()
                 _run(args, api)
             except _Answer as done:
                 answer, code = done.obj, done.code
-            except OperationalError as exc:
+            except (OperationalError, StaleDataError) as exc:
                 # A change here takes the account's turn on the same connections as the web app, with the same
                 # lock wait (app/core/database.py). When that wait ran out, the statement that waited failed and
                 # wrote nothing, and the open transaction is rolled back: refused as busy, in the web app's words,
-                # for the operator to try again. Any other database error is unexpected, as before.
-                if getattr(getattr(exc, "orig", None), "pgcode", None) != api.LOCK_WAIT_RAN_OUT:
+                # for the operator to try again. So is a change the database ended because it and another waited for
+                # each other (a deadlock), and one whose row somebody else removed as it waited for it
+                # (StaleDataError). Any other database error is unexpected, as before.
+                if isinstance(exc, OperationalError) and getattr(getattr(exc, "orig", None), "pgcode", None) not in (
+                        api.LOCK_WAIT_RAN_OUT, api.DEADLOCK_DETECTED):
                     raise
                 answer, code = {"ok": False, "busy": True, "error": api.BUSY_TRY_AGAIN}, 2
             finally:

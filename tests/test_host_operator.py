@@ -381,6 +381,26 @@ def test_the_host_tool_answers_busy_when_it_waits_too_long_for_an_account(monkey
     assert "Traceback" not in err
 
 
+@pytest.mark.parametrize("ended", ["a deadlock", "a row somebody else removed"])
+def test_the_host_tool_answers_busy_when_another_change_ended_its_own(monkeypatch, capsys, ended):
+    # The database ends one of two changes that wait for each other, and a deletion fails whose row went while it
+    # waited for it (a right taken back as the account is deleted). Nothing of it was written: try again, as the web
+    # says it. Both were told as "stopped", with a traceback. Mutations: each of the two taken out of run(): caught.
+    import json
+    from sqlalchemy.orm.exc import StaleDataError
+    host_operator = _database_refuses(monkeypatch, "40P01")
+    if ended == "a row somebody else removed":
+        def stale(args, api):
+            raise StaleDataError("DELETE statement on table 'vault_members' expected to delete 1 row(s); Only 0")
+        monkeypatch.setattr(host_operator, "_run", stale)
+    code = host_operator.run(["delete-person", "--username", "alice", "--confirm-username", "alice"])
+    out, err = capsys.readouterr()
+    assert code == 2
+    assert [json.loads(line) for line in out.splitlines() if line.strip()] == [
+        {"ok": False, "busy": True, "error": "The vault is busy with this right now. Try again in a moment."}]
+    assert "Traceback" not in err
+
+
 def test_the_host_tool_still_stops_on_any_other_database_error(monkeypatch, capsys):
     import json
     host_operator = _database_refuses(monkeypatch, "08006")   # connection_failure
