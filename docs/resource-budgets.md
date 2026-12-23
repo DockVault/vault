@@ -800,6 +800,47 @@ The other two forms the framework writes to `/tmp`, a brand's logo and an email 
 ones. A file sent to an upload link with `curl` does not go through `/tmp`: it is read as it arrives and stored in
 pieces. Four files of 300 MB at once through one link took the same vault to 355 MiB.
 
+## Connections
+
+Before a request can be judged its connection has to be held, and anyone who reaches the port can open one. So the
+server has a number of places for connections, by the memory its container may use (`app/core/request_guard.py`):
+
+| Memory limit | Places | One address, at most | While little memory is free: all, one address |
+|---|---|---|---|
+| 448 MiB | 64 | 48 | 64, 24 |
+| 512 MiB | 137 | 103 | 137, 24 |
+| 600 MiB | 278 | 209 | 176, 24 |
+| 768 MiB | 547 | 411 | 137, 24 |
+| 1 GiB | 956 | 717 | 240, 24 |
+| 4 GiB | 4,096 | 3,072 | 4,096, 24 |
+
+- **A browser that opens the page uses six,** for as long as it loads and a moment longer. An open page's live connection
+  counts for a quarter of a place.
+- **Who finds no place waits for one,** up to 1,024 connections and for a minute at most; that costs about 7 KiB each.
+  So when many people open the page at once, all of them get it, later. Room is made by ending connections that sent
+  nothing, that stopped half way, or that have nothing more to do.
+- **A connection keeps its place until its last answer was taken,** or nothing of it for a minute, also when the server
+  has closed it: until then the system holds that answer. Where a connection is ended for another, it is dropped at once.
+- **Little memory is free** when the password checks that may still begin (each takes 64 MiB, and more of them may run
+  at once in a larger container) might not fit. That is why the last column is not in step with the others. Somewhat
+  before that the system is told to hold no more than 128 KiB each way for a connection, where it may hold 4 MiB
+  otherwise; a transfer over a long line is slower while that lasts, and an upload that begins while others wait for a
+  place takes a second or two longer to come to its speed.
+- **More memory is the way to more people at once.** Neither the places nor the wait has a setting.
+
+A request's head has bounds too: 32 KiB and 128 lines for its first line and headers together, over which the answer is
+`431`. It must be whole within 30 seconds, and a TLS handshake within 60. An answer whose reader takes nothing for 30
+seconds, or less than 1 KiB a second, gives its place up when somebody waits for one, and not before; from an address
+that holds half of all places it is 5 seconds.
+
+The log says when somebody has to wait, and then once a minute how many waited, for how long, and whose connections
+were ended for them.
+
+**Behind a reverse proxy, name it in `TRUSTED_PROXIES`.** Every connection comes from the proxy's address, and without
+that setting it is one address like any other: all people together get what one may have. With it the proxy's connections
+are not counted by address, and the limit for each person is the proxy's to set
+([the hardening checklist](guides/hardening.md#the-checklist)).
+
 ## WebSocket messages
 
 The page's live socket (`/ws/monitor`) is opened by anyone and learns who is calling from its first

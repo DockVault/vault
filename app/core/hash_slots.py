@@ -250,6 +250,10 @@ class _Turns:
             self._this_process()
             return bool(self._held or self._line) or time.monotonic() - self._last_ended < JUST_NOW_SECONDS
 
+    def running(self) -> int:
+        """How many hashes this process runs now."""
+        return len(self._held)
+
     def _wake_the_first(self) -> None:
         """Under self._lock."""
         if self._line:

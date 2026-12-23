@@ -24,6 +24,7 @@ import pytest
 import _guarded_server as gs
 from _async_run import run_coroutine
 from app.core import request_guard as rg
+from app.core import response_tripwire, websocket_guard
 
 pytestmark = pytest.mark.unit
 
@@ -45,6 +46,7 @@ def server(request, monkeypatch):
 @pytest.fixture
 def quick(monkeypatch):
     monkeypatch.setattr(rg, "HEAD_SECONDS", 1.0)
+    monkeypatch.setattr(rg, "HANDSHAKE_SECONDS", 1.0)
 
 
 def _head(path=b"/a", more=b"", method=b"GET"):
@@ -206,7 +208,8 @@ def test_a_head_that_drips_has_no_more(quick, server):
         assert time.monotonic() - t < 3
 
 
-def test_a_handshake_has_the_same_time(quick, monkeypatch):
+def test_a_handshake_has_a_time_of_its_own(monkeypatch):
+    monkeypatch.setattr(rg, "HANDSHAKE_SECONDS", 1.0)
     monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
     for stock in (False, True):
         with gs.Server(rg.server_options(), tls=True, stock=stock) as s:
@@ -257,6 +260,27 @@ def test_a_body_that_stops_after_its_answer_ends_the_connection(server, monkeypa
         assert _bodies(said) == ["/early 0"]
         assert time.monotonic() - t < 5 and gs.closed(c, 1)
     assert gs.wait_for(lambda: not server.connections.places)
+
+
+def test_the_answer_to_a_body_that_was_refused_is_read_to_its_end_however_slowly(server, monkeypatch):
+    """The rest of the body never comes and the connection ends, but not before the reader has the answer, and not
+    for a reader that takes nothing."""
+    monkeypatch.setattr(rg, "REST_SECONDS", 0.3)
+    monkeypatch.setattr(rg, "LEAVE_SECONDS", 0.3)
+    refused = _head(b"/refused", b"Content-Length: 65536\r\n", b"POST") + b"a" * 100
+    with _narrow(server, 128 * KiB) as c:
+        c.sendall(refused)
+        said, t = b"", time.monotonic()
+        while said.count(b"x") < server.app.MUCH:
+            more = c.recv(256 * KiB)
+            assert more, f"cut off after {len(said)} bytes"
+            said += more
+            time.sleep(0.08)
+        assert time.monotonic() - t > 1.5, "it was not slow"
+    with _narrow(server, 128 * KiB) as c:
+        c.sendall(refused)
+        assert gs.wait_for(lambda: server.connections.places)
+        assert gs.wait_for(lambda: not server.connections.places, 6), "one that reads nothing is kept"
 
 
 HEAD_OF_CHUNKS = b"POST %s HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -355,6 +379,35 @@ def test_what_waits_is_not_read_on(server):
         assert held and held[0] <= 1024 * KiB
 
 
+def test_the_body_of_a_request_that_waits_is_not_read_either(server):
+    """Where the first one's answer waits for something, the application listens meanwhile whether the client is still
+    there, and uvicorn reads on for that."""
+    monitored = threading.Event()
+
+    async def listens(scope, receive, send):
+        while (await receive()).get("more_body"):
+            pass
+        if scope["path"] == "/first":
+            gone = asyncio.ensure_future(receive())
+            while not monitored.is_set():
+                await asyncio.sleep(0.01)
+            gone.cancel()
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+    with gs.Server(rg.server_options(), tls=server.tls, around=lambda _app: listens) as s, s.connect() as c:
+        c.sendall(_head(b"/first") + _head(b"/second", b"Content-Length: 4194304\r\n", b"POST"))
+        c.settimeout(1)
+        try:
+            c.sendall(b"x" * 4194304)
+        except OSError:
+            pass                            # nor does the system take all of it, where it has less room
+        (place,) = s.connections.places
+        data, at = place.http._rest
+        paused = place.http.flow.read_paused
+        monitored.set()
+        assert paused and len(data) - at <= 256 * KiB, "it was read on"
+
+
 def test_a_body_of_the_second_request_comes_whole(server):
     post = _head(b"/b", b"Content-Length: 700000\r\n", b"POST") + b"z" * 700000
     with server.connect() as c:
@@ -384,6 +437,33 @@ def test_a_websocket_opens_and_gives_its_place_back(quick, server):
     assert gs.wait_for(lambda: server.app.ended == ["socket"])
 
 
+def test_an_open_page_counts_for_a_quarter(monkeypatch):
+    """With the vault's own WebSocket: one on which nothing was said is a silent one, and one on which something was
+    said is never ended."""
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(8))
+    monkeypatch.setattr(rg, "JUST_NOW_SECONDS", 0.3)
+    for stock in (False, True):
+        with gs.Server({**websocket_guard.server_options(), **rg.server_options()}, stock=stock) as s:
+            silent = s.connect()
+            assert b" 101 " in _upgrade(silent)
+            pages = [s.connect() for _ in range(23)]
+            for k, c in enumerate(pages):
+                assert b" 101 " in _upgrade(c), k
+                c.sendall(b"\x81\x82\0\0\0\0hi")
+                assert b"\x81" in gs.heard(c, until=b"\x81")
+            assert len(s.connections.sockets) == len(pages) + (not gs.closed(silent, 0.1))
+            assert _bodies(s.ask(LAST)) == ["/a 0"]
+            time.sleep(0.4)
+            crowd = [s.connect() for _ in range(12)]
+            for c in crowd:
+                c.sendall(LAST)
+            assert [_bodies(gs.heard(c)) for c in crowd] == [["/a 0"]] * 12
+            for c in pages:
+                c.sendall(b"\x81\x82\0\0\0\0hi")
+                assert b"\x81" in gs.heard(c, until=b"\x81"), "an open page was ended"
+                c.close()
+
+
 # ---- the reader that reads nothing ---------------------------------------------------------------------------------
 
 def _place(server):
@@ -403,6 +483,29 @@ def test_an_answer_waits_in_little_memory(server):
         assert said.count(b"x") >= 400 * 65536
 
 
+@pytest.mark.skipif(not hasattr(socket, "SO_REUSEPORT"), reason="the system's own bounds, on Linux")
+def test_a_reader_that_was_fast_and_stops_costs_little_while_memory_is_short(server):
+    """What the system holds for it goes with how fast it was: 4 MiB each, which nobody else counts."""
+    def stops(short):
+        server.connections.little_free = lambda: short
+        with server.connect() as c:
+            c.sendall(_head(b"/large"))
+            for _ in range(60):
+                got = 0
+                while got < 128 * KiB:
+                    got += len(c.recv(128 * KiB))
+            place = _place(server)
+            assert gs.wait_for(lambda: place.http.stands_still(time.monotonic(), 1.2), 8)
+            return sum(rg._waiting(place.http.transport))
+    free, soon = stops(False), stops("soon")
+    assert not server.connections.tight
+    short = stops(True)
+    assert server.connections.tight
+    assert max(short, soon) < 300 * KiB < free, (short, soon, free)
+    server.connections._narrow_until = 0.0
+    assert stops(False) > 300 * KiB, "for ever after"
+
+
 def test_a_reader_that_takes_a_little_now_and_then_does_not_stand_still(server, monkeypatch):
     monkeypatch.setattr(rg, "LOOK_SECONDS", 0.2)
     with server.connect() as c:
@@ -415,6 +518,166 @@ def test_a_reader_that_takes_a_little_now_and_then_does_not_stand_still(server, 
             time.sleep(0.25)
             still = place.http.stands_still(time.monotonic(), 1.2)
         assert not still, "one that reads a little"
+
+
+def test_a_reader_that_takes_hardly_anything_stands_still_too(server, monkeypatch):
+    monkeypatch.setattr(rg, "LOOK_SECONDS", 0.1)
+    monkeypatch.setattr(rg, "SLOW_AFTER_SECONDS", 1.0)
+    monkeypatch.setattr(rg, "SLOW_WITHIN_SECONDS", 2.0)
+    monkeypatch.setattr(rg, "SLOW_BYTES_A_SECOND", 1024 * KiB)
+    with server.connect() as c:
+        c.sendall(_head(b"/large"))
+        place = _place(server)
+        c.settimeout(5)
+
+        def reads(size, seconds):
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                left = size
+                while left > 0:
+                    left -= len(c.recv(left))
+                time.sleep(0.05)
+            return place.http.stands_still(time.monotonic(), 30)
+        assert not reads(4 * KiB, 0.7), "before its time"
+        assert reads(4 * KiB, 3.5), "80 KiB a second where 1,024 are asked for"
+        assert not reads(200 * KiB, 4), "4,000 are enough, whatever came before"
+
+
+def test_only_the_time_in_which_an_answer_waits_counts_for_how_fast_it_is_read(server):
+    with server.connect() as c:
+        c.sendall(_head(b"/large"))
+        place = _place(server)
+        http = place.http
+        assert gs.wait_for(lambda: http.flow.write_paused)
+        now, waits = time.monotonic(), rg._waiting(http.transport)
+        assert not http._too_slow(waits, now + rg.SLOW_AFTER_SECONDS - 5)
+        assert http._too_slow(waits, now + rg.SLOW_AFTER_SECONDS + 5)
+        http._slow = False
+        http._waits_since += 10
+        assert not http._too_slow(waits, now + rg.SLOW_AFTER_SECONDS + 5)
+
+
+def _narrow(server, size):
+    """A connection whose side of the system holds little, so that the server's holds the rest."""
+    raw = socket.socket()
+    raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, size)
+    raw.settimeout(10)
+    raw.connect(("127.0.0.1", server.port))
+    if not server.tls:
+        return raw
+    context = ssl.create_default_context()
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    return context.wrap_socket(raw)
+
+
+ASKS_AND_LEAVES = _head(b"/short", b"Connection: close\r\n")
+
+
+@pytest.fixture
+def short_goodbye(monkeypatch):
+    assert rg.GOODBYE_SECONDS == 30
+    monkeypatch.setattr(rg, "GOODBYE_SECONDS", 0.5)
+
+
+def _closed_and_held(server, many=1):
+    """As many connections that the server is done with, whose answers only the system still holds."""
+    held = [_narrow(server, 4 * KiB) for _ in range(many)]
+    for c in held:
+        c.sendall(ASKS_AND_LEAVES)
+    assert gs.wait_for(lambda: sum(isinstance(place.http, rg._Rest) for place in server.connections.places) == many, 8)
+    assert not server.server.server_state.connections
+    return held
+
+
+def test_a_place_is_given_back_when_the_system_has_let_go(server, short_goodbye):
+    (c,) = _closed_and_held(server)
+    time.sleep(1)
+    (place,) = server.connections.places
+    left = rg._left(place.http)
+    assert left > 32 * KiB
+    said = b""
+    while more := c.recv(65536):
+        said += more
+    assert said.count(b"x") == server.app.SHORT, "the end of the answer was lost"
+    assert gs.wait_for(lambda: not server.connections.places)
+    c.close()
+
+
+def test_and_at_once_when_the_other_side_has_gone(server, short_goodbye):
+    held = _closed_and_held(server, 3)
+    for c in held:
+        c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        c.close()
+    assert gs.wait_for(lambda: not server.connections.places)
+
+
+def test_or_when_nothing_was_taken_for_a_minute(server, short_goodbye, monkeypatch):
+    assert rg.REST_STILL_SECONDS == 60
+    monkeypatch.setattr(rg, "REST_STILL_SECONDS", 1.5)
+    (c,) = _closed_and_held(server)
+    assert gs.wait_for(lambda: not server.connections.places, 6)
+    assert _lost(c), "it was let go of, and the system still sends"
+    c.close()
+
+
+def _lost(c):
+    """Whether the other side dropped what it had for this one: it does not come whole."""
+    said = b""
+    try:
+        while more := c.recv(65536):
+            said += more
+    except OSError:
+        pass
+    return said.count(b"x") < gs.App.SHORT
+
+
+@pytest.mark.parametrize("path", [b"/short", b"/large"])
+def test_what_the_system_holds_of_one_that_is_ended_for_another_is_dropped(server, short_goodbye, monkeypatch, path):
+    """Else each reader that reads nothing leaves its part behind, and the next one brings another."""
+    monkeypatch.setattr(rg, "STILL_SECONDS", 0.5)
+    monkeypatch.setattr(rg, "LOOK_SECONDS", 0.1)
+    server.connections.most = server.connections.fewest = 4
+    held = [_narrow(server, 4 * KiB) for _ in range(3)]             # as many as one address may have
+    for c in held:
+        c.sendall(_head(path, b"Connection: close\r\n" if path == b"/short" else b""))
+    assert gs.wait_for(lambda: len(server.connections.places) == 3 and all(
+        place.http is not None and (rg._left(place.http if path == b"/short" else place.raw) or 0) > 16 * KiB
+        for place in server.connections.places))
+    dropped = []
+    monkeypatch.setattr(rg, "_drop", lambda own, real=rg._drop: (dropped.append(rg._left(own)), real(own)))
+    assert [_bodies(server.ask(LAST)) for _ in range(4)] == [["/a 0"]] * 4
+    assert dropped and all(dropped)
+    assert path == b"/large" or any([_lost(c) for c in held])
+    for c in held:
+        c.close()
+
+
+def test_an_idle_connection_whose_answer_is_still_on_its_way_is_a_reader(server):
+    """A telephone on a poor line takes the end of an answer long after the server wrote it."""
+    with _narrow(server, 4 * KiB) as c:
+        c.sendall(_head(b"/short"))
+        place = _place(server)
+        assert gs.wait_for(place.http.answered)
+        assert place.http.owed()
+        now = time.monotonic()
+        assert not place.http.stands_still(now, 5)
+        assert server.connections._turn(place, now + 4) is None
+        assert place.http.stands_still(now + 6, 5)
+        c.recv(65536)
+        assert gs.wait_for(lambda: not place.http.stands_still(now + 7, 5))
+        gs.heard(c)
+        assert gs.wait_for(lambda: not place.http.owed())
+
+
+def test_the_end_of_an_answer_has_a_least_speed_as_well():
+    tail = rg._Tail()
+    assert not tail.stands_still(100 * KiB, 0.0, 30)
+    assert not tail.stands_still(99 * KiB, 9.0, 30)
+    assert tail.stands_still(98 * KiB, 10.0, 30), "two in ten seconds"
+    assert not tail.stands_still(50 * KiB, 20.0, 30)
+    assert not tail.stands_still(30 * KiB, 60.0, 30)
+    assert not tail.stands_still(29 * KiB, 65.0, 30), "a new minute"
+    assert tail.stands_still(29 * KiB, 95.0, 30)
 
 
 # ---- how many ------------------------------------------------------------------------------------------------------
@@ -436,11 +699,18 @@ def test_this_process_has_a_number():
     assert here.most >= 1 and (here.files is None or here.files >= here.most)
 
 
-def test_the_administrations_own_process_has_few_places(monkeypatch):
+def _here(monkeypatch, limit, *, files=16128, at_most=None):
+    """The connections of a web server with its SFTP server beside it, in ``limit`` MiB."""
     from app.core import hash_slots
-    monkeypatch.setattr(hash_slots, "turns", lambda: types.SimpleNamespace(limit=2048 * MiB))
-    monkeypatch.setattr(rg, "_files", lambda: 16128)
+    turns = hash_slots._Turns(hash_slots.turns_for(limit * MiB, 318 * MiB), None, limit * MiB)
+    monkeypatch.setattr(hash_slots, "turns", lambda: turns)
+    monkeypatch.setenv(hash_slots.COMBINED_SFTP_ENV, "on")
+    monkeypatch.setattr(rg, "_files", lambda: files)
+    return rg._connections_here(rg.MOST if at_most is None else at_most), turns
 
+
+def test_the_administrations_own_process_has_few_places(monkeypatch):
+    _here(monkeypatch, 2048)
     with_door = rg._with_door
 
     async def opened(at_most):
@@ -453,23 +723,57 @@ def test_the_administrations_own_process_has_few_places(monkeypatch):
     assert web > 1000 and administration == rg.LEAST
 
 
-def test_what_a_crowd_takes_leaves_a_password_check_its_memory(monkeypatch):
+@pytest.mark.parametrize("limit,most,fewest", [
+    (448, 64, 64), (512, 137, 137), (600, 278, 176), (768, 547, 137), (1024, 956, 240), (4096, 4096, 4096)])
+def test_a_vault_of_each_size(limit, most, fewest, monkeypatch):
+    """These stand in docs/resource-budgets.md."""
+    here, _ = _here(monkeypatch, limit)
+    assert (here.most, here.fewest, here.may_wait) == (most, fewest, 1024)
+
+
+@pytest.mark.parametrize("limit", [512, 600, 768, 1024, 1536, 2048])
+def test_every_password_check_that_may_run_fits_beside_the_places_there_are_while_memory_is_short(limit, monkeypatch):
     """What came at once is not given back at once, and a vault takes more after a while than right after its start."""
-    from app.core import hash_slots, memory_limit
-    for limit, most in ((448, 64), (512, 137), (600, 278)):
-        monkeypatch.setattr(hash_slots, "turns", lambda: types.SimpleNamespace(limit=limit * MiB))
-        monkeypatch.setenv(hash_slots.COMBINED_SFTP_ENV, "on")
-        monkeypatch.setattr(rg, "_files", lambda: 16128)
-        assert rg._connections_here(rg.MOST).most == most
-    for free, little in ((100 * MiB, False), (95 * MiB, True), (None, False)):
-        monkeypatch.setattr(memory_limit, "free_now", lambda: free)
-        assert rg._connections_here(rg.MOST).little_free() is little
+    from app.core import forms_in_memory, hash_slots, memory_limit
+    here, turns = _here(monkeypatch, limit)
+    together = (318 * MiB + forms_in_memory.GROWN_SINCE_THE_START + hash_slots.BESIDE_A_HASH_BYTES
+                + turns.count * hash_slots.PER_HASH_BYTES + here.fewest * rg.PER_CONNECTION)
+    assert together <= limit * MiB
+    # And it is short as soon as those that may still begin would not fit, with 16 MiB to spare.
+    for running in range(turns.count + 1):
+        turns._held = set(range(running))
+        needs = (turns.count - running) * 64 + 16 + 16
+        soon = needs * MiB + here.fewest * rg.PER_CONNECTION // 2
+        for free, little in ((soon, False), (soon - 1, "soon"), (needs * MiB, "soon"), (needs * MiB - 1, True),
+                             (None, False)):
+            monkeypatch.setattr(memory_limit, "free_now", lambda: free)
+            assert here.little_free() == little
+
+
+def test_few_open_files_are_shared_by_those_that_wait(monkeypatch):
+    here, _ = _here(monkeypatch, 4096, files=768)
+    assert (here.most, here.files, here.may_wait) == (576, 576, 192)
+    here, _ = _here(monkeypatch, 4096, files=1)
+    assert (here.most, here.files, here.may_wait) == (1, 1, 1)
+
+
+def test_the_bounds_leave_room_for_ordinary_people():
+    """Each in figures: one made so small that people are turned away, or so large that it is none, fails here."""
+    assert rg.HEAD_LIMIT == 32 * KiB and rg.HEAD_LINES == 128
+    assert rg.HEAD_SECONDS == 30 and rg.HANDSHAKE_SECONDS == rg.LINE_SECONDS == 60
+    assert rg.NEW_NARROW == 8 * KiB, "a browser's first word is 1.8 KiB"
+    assert rg.JUST_NOW_SECONDS == 2 and 2 <= rg.STILL_OF_BOTH_SECONDS <= rg.STILL_OF_MANY_SECONDS == 5
+    assert rg.STILL_SECONDS == 30 and rg.REST_SECONDS == 5 and rg.LEAVE_SECONDS == 1
+    assert rg.SLOW_AFTER_SECONDS == 10 and rg.SLOW_BYTES_A_SECOND == 1 * KiB and rg.SLOW_WITHIN_SECONDS == 60
+    assert rg.PER_CONNECTION == 640 * KiB and rg.SOCKETS_A_PLACE == 4 and rg.TIGHT == 24
+    assert response_tripwire.HELD_TOGETHER == 8 * MiB
+    assert rg.LINE_BYTES == 4 * MiB and rg.LINE_LOOK_SECONDS <= 0.2 and rg.LINE_PAUSE_SECONDS >= 0.05
 
 
 def test_open_pages_have_a_file_each():
     crowd = _Crowd(100, files=150)
-    pages = [crowd.come("office", "page")[0] for _ in range(150)]
-    assert crowd.come("office", "busy")[1] is None and not any(r.ended for r in pages)
+    pages = [crowd.come("office", "page") for _ in range(150)]
+    assert crowd.come("office", "busy").waits and not any(p.ended for p in pages)
 
 
 def test_the_limit_on_open_files_is_raised_as_far_as_it_may_be():
@@ -487,10 +791,20 @@ def test_the_limit_on_open_files_is_raised_as_far_as_it_may_be():
 
 
 class _Raw:
-    ended = False
+    ended = closing = False
+    unread = 0
 
     def abort(self):
         self.ended = True
+
+    def is_closing(self):
+        return self.closing
+
+
+@pytest.fixture(autouse=True)
+def _what_a_crowd_sent(monkeypatch):
+    real = rg._unread
+    monkeypatch.setattr(rg, "_unread", lambda raw: raw.unread if isinstance(raw, _Raw) else real(raw))
 
 
 class _Http:
@@ -503,6 +817,9 @@ class _Http:
     def unread(self):
         return self.kind == "unread"
 
+    def owed(self):
+        return False
+
     def stands_still(self, _now, within):
         word, _, most = self.kind.partition(" ")
         return word == "still" and (not most or within <= int(most))
@@ -511,141 +828,476 @@ class _Http:
         return self.kind == "page"
 
 
+class _Came:
+    """One connection of a crowd; ``kind``: what it does once it has its place."""
+
+    def __init__(self, crowd, source, kind, age):
+        self.crowd, self.source, self.kind, self.age = crowd, source, kind, age
+        self.raw, self.place, self.early = _Raw(), None, b""
+
+    def go(self, place):
+        self.place, self.raw.unread = place, 0
+        self.crowd.order.append(self)
+        place.http, place.since = _Http(self.kind), self.crowd.now - self.age
+        if self.kind != "silent":
+            place.asked()
+        if self.kind in ("page", "opened"):
+            place.upgraded()
+
+    def turned_away(self):
+        self.raw.ended = True
+
+    @property
+    def ended(self):
+        return self.raw.ended
+
+    @property
+    def waits(self):
+        return self.place is None and not self.ended
+
+
 class _Crowd:
-    def __init__(self, most, files=None):
-        self.now, self.short = 1000.0, False
-        self.book = rg.Connections(most, files, lambda: self.short, clock=lambda: self.now)
+    def __init__(self, most, files=None, **more):
+        self.now, self.short, self.order, self.calls = 1000.0, False, [], []
+        self.book = rg.Connections(most, files, lambda: self.short, clock=lambda: self.now, later=self._later, **more)
 
-    def come(self, source, kind="silent", age=0.0):
-        raw = _Raw()
-        place = self.book.come(raw, source)
-        if place is not None:
-            place.http = _Http(kind)
-            place.since = self.now - age
-            if kind != "silent":
-                place.asked()
-            if kind in ("page", "opened"):
-                place.upgraded()
-        return raw, place
+    def _later(self, seconds, call):
+        entry = [self.now + seconds, call]
+        self.calls.append(entry)
+        return types.SimpleNamespace(cancel=lambda: entry in self.calls and self.calls.remove(entry))
+
+    def goes_on(self, seconds):
+        """So much time passes."""
+        end = self.now + seconds
+        while True:
+            entry = min(self.calls, key=lambda e: e[0], default=None)
+            if entry is None or entry[0] > end:
+                break
+            self.calls.remove(entry)
+            self.now = max(self.now, entry[0])
+            entry[1]()
+        self.now = end
+
+    def come(self, source, kind="silent", age=0.0, says=517):
+        """``says``: what it sends at once."""
+        door = _Came(self, source, kind, age)
+        door.raw.unread = says
+        self.book.come(door)
+        self.goes_on(0.05)
+        return door
 
 
-def test_the_silent_go_first_then_those_that_stand_still_then_the_newest_then_the_answered():
-    crowd = _Crowd(6)
-    kinds = [("answered", 4), ("silent", 0), ("still", 60), ("silent", 9), ("busy", 900), ("unread", 50)]
-    held = {k: crowd.come(f"{k}", *k)[0] for k in kinds}
+def test_little_memory_alone_does_not_end_a_reader_that_pauses():
+    """A telephone's download stops for ten seconds. Only an address with many has less time than half a minute."""
+    crowd = _Crowd(64, fewest=16)
+    crowd.short = True
+    held = [crowd.come(f"{k}", "still 10", age=20) for k in range(16)]
+    last = crowd.come("another")
+    crowd.goes_on(1)
+    assert last.place is None and not any(door.raw.ended for door in held)
+    held[0].place.http.kind = "still 30"
+    crowd.goes_on(1)
+    assert last.place is not None and [door.raw.ended for door in held] == [True] + [False] * 15
+
+
+def test_who_goes_first_and_who_never_does():
+    crowd = _Crowd(9)
+    kinds = [("answered", 4), ("silent", 0), ("still", 60), ("silent", 9), ("busy", 900), ("unread", 50),
+             ("answered", 0), ("unread", 1), ("still 10", 900)]
+    held = {k: crowd.come(f"{k}", *k) for k in kinds}
     gone = []
-    for _ in range(5):
-        crowd.come("b", "busy")
-        gone += [k for k, raw in held.items() if raw.ended and k not in gone]
-    assert gone == [("silent", 9), ("still", 60), ("unread", 50), ("silent", 0), ("answered", 4)]
-    raw, place = crowd.come("c", "busy")
-    assert place is None and not held[("busy", 900)].ended, "one being answered was ended for a newcomer"
+    for _ in range(4):
+        assert crowd.come("b", "busy").place
+        gone += [k for k, one in held.items() if one.ended and k not in gone]
+    assert gone == [("silent", 9), ("still", 60), ("unread", 50), ("answered", 4)]
+    new = crowd.come("c", "busy")
+    assert new.waits and not any(held[k].ended for k in kinds if k not in gone), "one that came just now was ended"
+    crowd.goes_on(2)
+    assert new.place and [k for k in kinds if held[k].ended and k not in gone] == [("unread", 1)]
 
 
-def test_the_address_with_the_most_silent_ones_pays_first():
-    crowd = _Crowd(128)
-    mine = [crowd.come("office", age=100)[0] for _ in range(3)]
-    many = [crowd.come("stranger", age=5)[0] for _ in range(61)]
-    crowd.come("new")
-    assert sum(r.ended for r in many) == 8 and not any(r.ended for r in mine)
+def test_one_that_has_sent_something_is_not_ended_before_it_is_read():
+    crowd = _Crowd(2)
+    held = [crowd.come("a", age=60), crowd.come("b", "answered", age=60)]
+    for one in held:
+        one.raw.unread = 100
+    new = crowd.come("c", "busy")
+    crowd.goes_on(5)
+    assert new.waits and not any(one.ended for one in held)
+    held[1].raw.unread = 0
+    crowd.goes_on(0.3)
+    assert new.place and held[1].ended and not held[0].ended
 
 
-def test_for_one_place_nobody_goes_who_would_have_been_later():
-    crowd = _Crowd(128)
-    silent = [crowd.come(f"{k}", age=100)[0] for k in range(3)]
-    kept = [crowd.come(f"{k}", "answered")[0] for k in range(125)]
-    crowd.come("new", "busy")
-    assert all(r.ended for r in silent) and not any(r.ended for r in kept)
+def test_the_address_with_the_most_pays_first_and_one_goes_for_one():
+    crowd = _Crowd(64)
+    mine = [crowd.come("office", age=100) for _ in range(3)]
+    many = [crowd.come("stranger", age=5) for _ in range(45)]
+    mine += [crowd.come(f"{k}", age=900) for k in range(16)]
+    assert len(crowd.book.silent) == 64, "all of them may be silent while nobody needs their places"
+    for k in range(1, 9):
+        crowd.come("new", "busy")
+        assert sum(one.ended for one in many) == k and not any(one.ended for one in mine)
+
+
+def test_of_two_addresses_with_as_many_both_pay():
+    crowd = _Crowd(40)
+    held = [crowd.come(f"stranger {k % 2}", age=5) for k in range(40)]
+    new = [_Came(crowd, "new", "busy", 0) for _ in range(20)]
+    crowd.now += 1
+    for door in new:
+        door.raw.unread = 1
+        crowd.book.come(door)
+    crowd.goes_on(0.05)
+    assert all(door.place for door in new)
+    assert [sum(one.ended for one in held[k::2]) for k in (0, 1)] == [10, 10]
 
 
 def test_four_open_pages_have_one_place():
     crowd = _Crowd(100)
-    pages = [crowd.come(f"office {k % 2}", "page")[0] for k in range(399)]
-    assert crowd.come("a", "busy")[1], "the last place"
-    assert crowd.come("b", "busy")[1] is None and not any(r.ended for r in pages)
+    pages = [crowd.come(f"office {k % 2}", "page") for k in range(399)]
+    assert crowd.come("a", "busy").place, "the last place"
+    assert crowd.come("b", "busy").waits and not any(p.ended for p in pages)
 
 
 def test_a_socket_on_which_nothing_was_said_is_a_silent_one():
     crowd = _Crowd(100)
-    for k in range(1000):
-        raw, place = crowd.come(f"{k}", "opened")
-        assert place, "sockets that say nothing kept a newcomer out"
-    pages = [crowd.come(f"{k}", "page")[0] for k in range(300)]
-    assert not any(r.ended for r in pages)
+    pages = [crowd.come(f"{k}", "page") for k in range(200)]
+    silent = [crowd.come(f"s{k}", "opened") for k in range(300)]
+    crowd.goes_on(15)
+    assert all(one.place for one in silent), "sockets that say nothing kept a newcomer out"
+    assert sum(not one.ended for one in silent) == 50 and not any(p.ended for p in pages)
 
+
+def test_a_place_is_given_back_once():
+    """The server ends one connection for another; that it was lost comes later and says so again."""
+    crowd = _Crowd(4)
+    held = [crowd.come("a", age=9) for _ in range(3)]
+    crowd.come("b", "busy")
+    crowd.come("b", "busy")
+    [gone] = [one for one in held if one.ended]
+    gone.place.gone()
+    gone.place.upgraded()
+    assert crowd.book.of == {"a": 2, "b": 2} and len(crowd.book.places) == 4 and not crowd.book.sockets
+    for k in range(50):
+        crowd.come(f"{k}", "answered", age=9)
+    crowd.goes_on(3)
+    for place in list(crowd.book.places):
+        place.gone()
+    assert not crowd.book.of and not crowd.book.line and not crowd.book.waiting, "an address stays that has left"
+
+
+# ---- the line ------------------------------------------------------------------------------------------------------
+
+def test_an_office_that_arrives_at_once_has_all_its_pages():
+    """Sixty people, six connections each, sixteen places: every one of them is answered, and none is ended."""
+    crowd = _Crowd(16, line=1024)
+    people = [_Came(crowd, "office", "busy", 0) for _ in range(360)]
+    for one in people:
+        one.raw.unread = 517
+        crowd.book.come(one)
+    for _ in range(400):
+        crowd.goes_on(0.05)
+        for one in people:                          # each is answered and goes
+            if one.place in crowd.book.places:
+                one.place.gone()
+    assert all(one.place for one in people) and not any(one.ended for one in people)
+    assert crowd.order == people, "one was served before those that came before it"
+
+
+def test_the_line_is_served_one_address_after_the_other():
+    crowd = _Crowd(2)
+    held = [crowd.come(f"{k}", "busy") for k in range(2)]
+    many = [crowd.come("many", "busy") for _ in range(50)]
+    few = [crowd.come("few", "busy") for _ in range(2)] + [crowd.come("one", "busy")]
+    crowd.order.clear()
+    for _ in range(4):
+        held.pop().place.gone()
+        crowd.goes_on(0.3)
+        held += crowd.order[-1:]
+    assert crowd.order[:4] == [many[0], few[0], few[2], many[1]]
+
+
+def test_one_that_says_nothing_waits_for_a_free_place_and_nobody_goes_for_it():
+    crowd = _Crowd(2)
+    idle, busy = crowd.come("a", "answered", age=60), crowd.come("b", "busy")
+    silent = crowd.come("c", "busy", says=0)
+    crowd.goes_on(5)
+    assert silent.waits and not idle.ended
+    speaks = crowd.come("c", "busy")
+    assert speaks.place and idle.ended and silent.waits, "the one that says something is first"
+    busy.place.gone()
+    crowd.goes_on(0.3)
+    assert silent.place, "there was a free place"
+
+
+def test_a_line_that_is_full_loses_one_of_the_address_with_the_most():
+    crowd = _Crowd(1, line=10)
+    crowd.come("a", "busy")
+    mine = [crowd.come("few", "busy") for _ in range(4)]
+    silent = [crowd.come("many", "busy", says=0) for _ in range(2)]
+    many = [crowd.come("many", "busy") for _ in range(4)]
+    more = [crowd.come("many", "busy") for _ in range(2)]
+    assert all(one.ended for one in silent) and all(one.waits for one in many + more), "the silent ones first"
+    last = crowd.come("many", "busy")
+    assert last.ended and all(one.waits for one in many + more), "then the last"
+    new = crowd.come("few", "busy")
+    assert new.waits and more[-1].ended and all(one.waits for one in mine), "and never the others'"
+    assert crowd.book.waiting == 10 == sum(map(len, crowd.book.line.values()))
+
+
+def test_of_two_that_wait_the_one_with_more_places_loses_first():
+    """Whoever comes to a full house has at least one connection, before others have their sixth."""
+    crowd = _Crowd(5, line=3)
+    for _ in range(3):
+        crowd.come("early", "busy")
+    for k in range(2):
+        crowd.come(f"{k}", "busy")
+    sixth, one, two = crowd.come("early", "busy"), crowd.come("a", "busy"), crowd.come("b", "busy")
+    three = crowd.come("c", "busy")
+    assert sixth.ended and one.waits and two.waits and three.waits
+
+
+def test_nobody_waits_for_ever():
+    crowd = _Crowd(1)
+    crowd.come("a", "busy")
+    new = crowd.come("b", "busy")
+    crowd.goes_on(rg.LINE_SECONDS - 1)
+    assert new.waits
+    crowd.goes_on(1.5)
+    assert new.ended and not crowd.book.waiting
+
+
+def test_one_that_goes_while_it_waits_is_forgotten():
+    crowd = _Crowd(1)
+    held = crowd.come("a", "busy")
+    gone, closing, new = (crowd.come("b", "busy") for _ in range(3))
+    assert crowd.book.left_the_line(gone) and not crowd.book.left_the_line(gone)
+    closing.raw.closing = True
+    held.place.gone()
+    crowd.goes_on(0.3)
+    assert new.place and gone.place is None and closing.place is None and not crowd.book.waiting
+
+
+def test_what_those_that_wait_have_sent_is_bounded_together():
+    crowd = _Crowd(1)
+    crowd.come("a", "busy")
+    small = [crowd.come("b", "busy", says=2 * KiB) for _ in range(100)]
+    large = [crowd.come("b", "busy", says=64 * KiB) for _ in range(100)]
+    crowd.goes_on(0.3)
+    kept = sum(one.raw.unread for one in small + large if one.waits)
+    assert rg.LINE_BYTES - 64 * KiB < kept <= rg.LINE_BYTES and all(one.waits for one in small)
+
+
+# ---- one address, and little memory --------------------------------------------------------------------------------
 
 def test_one_address_leaves_a_quarter_to_the_others():
+    crowd = _Crowd(100, line=500)
+    came = [crowd.come("one", "busy") for _ in range(200)]
+    assert sum(one.place is not None for one in came) == 75 and not any(one.ended for one in came)
+    assert all(crowd.come(f"{k}", "busy").place for k in range(25)), "others found no place"
     crowd = _Crowd(100)
-    came = [crowd.come("one", "busy")[1] for _ in range(500)]
-    assert sum(map(bool, came)) == 75
-    assert all(crowd.come(f"{k}", "busy")[1] for k in range(25)), "others found no place"
+    assert all(crowd.come(None, "busy").place for _ in range(100)), "a proxy is no one address"
     crowd = _Crowd(100)
-    came = [crowd.come("one", "answered")[1] for _ in range(500)]
-    assert all(came), "what it had done with goes for its next one"
-    crowd = _Crowd(100)
-    assert all(crowd.come(None, "busy")[1] for _ in range(100)), "a proxy is no one address"
-    crowd = _Crowd(100)
-    pages = [crowd.come("office", "page")[1] for _ in range(299)]
-    assert all(pages) and crowd.come("office", "busy")[1]
+    pages = [crowd.come("office", "page") for _ in range(299)]
+    assert all(p.place for p in pages) and crowd.come("office", "busy").place
 
 
-def test_a_reader_that_stands_still_has_less_time_where_one_address_holds_half_of_all():
+def test_what_is_too_many_of_one_address_costs_nobody_else():
     crowd = _Crowd(100)
-    held = [crowd.come("one" if k < 49 else f"{k}", "still 10")[0] for k in range(100)]
-    assert crowd.come("new")[1] is None and not any(r.ended for r in held)
+    others = [crowd.come(f"{k}", "answered", age=99) for k in range(10)]
+    own = [crowd.come("one", "answered" if k < 5 else "busy", age=50) for k in range(75)]
+    new = [crowd.come("one", "busy") for _ in range(8)]
+    assert [bool(one.place) for one in new] == [True] * 5 + [False] * 3
+    assert all(one.ended for one in own[:5]) and not any(one.ended for one in others + own[5:])
+    others[0].place.gone()
+    crowd.goes_on(1)
+    assert new[5].waits, "a place that is free is not for an address that has as many as it may"
+
+
+def test_a_reader_that_paused_goes_last_and_only_where_one_address_holds_half_of_all():
     crowd = _Crowd(100)
-    held = [crowd.come("one" if k < 50 else f"{k}", "still 10")[0] for k in range(100)]
-    assert crowd.come("new")[1] is not None
-    assert all(k < 50 for k, r in enumerate(held) if r.ended) and any(r.ended for r in held)
+    held = [crowd.come("one" if k < 49 else f"{k}", "still 10", age=20) for k in range(100)]
+    assert crowd.come("new").waits and not any(one.ended for one in held)
+    crowd = _Crowd(100)
+    held = [crowd.come("one" if k < 50 else f"{k}", "still 10", age=20) for k in range(99)]
+    idle = crowd.come("two", "answered", age=3)
+    assert crowd.come("new", "busy").place and idle.ended and not any(one.ended for one in held)
+    assert crowd.come("new", "busy").place
+    assert [k < 50 for k, one in enumerate(held) if one.ended] == [True]
 
 
 def test_with_little_memory_free_one_address_has_few_places_until_there_is_more():
     crowd = _Crowd(100)
-    held = [crowd.come("one", "busy" if k < 10 else "still 2")[0] for k in range(70)]
-    assert not any(r.ended for r in held)
+    held = [crowd.come("one", "busy" if k < 10 else "still 2") for k in range(70)]
+    assert not any(one.ended for one in held)
     crowd.short, crowd.now = True, crowd.now + 1
-    assert crowd.come("one", "busy")[1], "room was made"
-    assert not any(r.ended for r in held[:10]), "nothing that goes on"
-    assert sum(not r.ended for r in held) + 1 == rg.TIGHT
-    here = [crowd.come("one", "busy")[1] for _ in range(20)]
-    assert [bool(p) for p in here] == [True] * 13 + [False] * 7, "the ones that stood still went, one for one"
-    crowd.short, crowd.now = False, crowd.now + 1
-    assert crowd.come("one", "busy")[1]
+    assert crowd.come("one", "busy").place, "room was made"
+    assert not any(one.ended for one in held[:10]), "nothing that goes on"
+    assert sum(not one.ended for one in held) + 1 == rg.TIGHT
+    here = [crowd.come("one", "busy") for _ in range(20)]
+    assert [bool(one.place) for one in here] == [True] * 13 + [False] * 7, "those that stood still went, one for one"
+    crowd.short = False
+    crowd.goes_on(1)
+    assert all(one.place for one in here)
 
 
-def test_with_little_memory_free_nobody_else_is_turned_away():
+def test_with_little_memory_free_nobody_else_waits():
     crowd = _Crowd(100)
-    held = [crowd.come("one", "busy")[0] for _ in range(70)]
+    held = [crowd.come("one", "busy") for _ in range(70)]
     crowd.short, crowd.now = True, crowd.now + 1
-    assert crowd.come("one", "busy")[1] is None
-    assert all(crowd.come(f"{k}", "busy")[1] for k in range(20))
-    assert all(crowd.come(None, "busy")[1] for _ in range(10)), "nor one whose address says nothing"
-    assert not any(r.ended for r in held)
+    assert crowd.come("one", "busy").waits
+    assert all(crowd.come(f"{k}", "busy").place for k in range(20))
+    assert all(crowd.come(None, "busy").place for _ in range(10)), "nor one whose address says nothing"
+    assert not any(one.ended for one in held)
 
 
 def test_with_little_memory_free_an_office_keeps_its_open_pages():
     crowd = _Crowd(100)
-    pages = [crowd.come("office", "page")[0] for _ in range(200)]
+    pages = [crowd.come("office", "page") for _ in range(200)]
     crowd.short, crowd.now = True, crowd.now + 1
-    assert all(crowd.come("office", "busy")[1] for _ in range(rg.TIGHT))
-    assert crowd.come("office", "busy")[1] is None
-    assert crowd.come("office at home", "busy")[1] and not any(r.ended for r in pages)
+    assert all(crowd.come("office", "busy").place for _ in range(rg.TIGHT))
+    assert crowd.come("office", "busy").waits
+    assert crowd.come("office at home", "busy").place and not any(p.ended for p in pages)
 
 
-def test_with_few_connections_nobody_asks_what_is_free():
-    crowd = _Crowd(100)
-    crowd.book.little_free = lambda: pytest.fail("asked")
-    for k in range(rg.TIGHT):
-        assert crowd.come(f"{k}", "busy")[1]
+def test_with_little_memory_free_there_are_fewer_places_and_what_is_over_goes():
+    crowd = _Crowd(200, fewest=50)
+    held = [crowd.come(f"{k}", "answered" if k % 2 else "busy", age=9) for k in range(150)]
+    crowd.goes_on(5)
+    assert not any(one.ended for one in held)
+    crowd.short = True
+    crowd.goes_on(1.5)                               # though nobody comes
+    assert [k % 2 for k, one in enumerate(held) if one.ended] == [1] * 75
+    assert crowd.come("new", "busy").waits
+    for one in held[:52:2]:
+        one.place.gone()
+    crowd.goes_on(0.3)
+    assert len(crowd.book.places) == 50
+    crowd.short = False
+    crowd.goes_on(0.3)
+    assert all(crowd.come("new", "busy").place for _ in range(100))
 
 
-def test_the_silent_ones_have_half_the_places_at_most():
-    crowd = _Crowd(128)
-    for k in range(1000):
-        crowd.come(f"{k}")
-        assert len(crowd.book.silent) == len(crowd.book.places) <= 64
-    assert all(crowd.come("a", "busy")[1] for _ in range(64)), "a request found no place"
+def test_how_much_is_free_is_asked_while_there_are_some_and_not_all_day_for_a_few():
+    crowd, asked = _Crowd(100), []
+    crowd.book.little_free = lambda: asked.append(crowd.now)
+    held = [crowd.come(f"{k}", "busy") for k in range(rg.WATCHED_FROM - 1)]
+    asked.clear()
+    crowd.goes_on(60)
+    assert not asked
+    held.append(crowd.come("a", "busy"))
+    asked.clear()
+    crowd.goes_on(60)
+    assert 250 < len(asked) <= 301
+    held.pop().place.gone()
+    crowd.goes_on(1)
+    assert not crowd.calls
 
+
+def test_while_memory_is_short_the_system_holds_little_for_each(monkeypatch):
+    crowd, held = _Crowd(100), {}
+    monkeypatch.setattr(rg, "_buffers", lambda raw, size: held.update({raw: size}))
+    before = [crowd.come(f"{k}", "busy") for k in range(20)]
+    assert not held
+    crowd.short = True
+    crowd.goes_on(0.3)
+    after = crowd.come("a", "busy")
+    assert held == {one.raw: rg.NARROW for one in before + [after]}
+    crowd.short = False
+    crowd.goes_on(4)
+    crowd.short = True
+    crowd.goes_on(4)
+    assert set(held.values()) == {rg.NARROW}, "for a moment it was not"
+    crowd.short = False
+    crowd.goes_on(6)
+    assert held == {one.raw: None for one in before + [after]}
+    held.clear()
+    crowd.come("b", "busy")
+    assert not held
+
+
+def test_new_ones_start_small_while_somebody_waits_or_memory_is_soon_short():
+    crowd, said = _Crowd(8), []
+    crowd.book.listening = [types.SimpleNamespace(narrow=said.append)]
+    before = [crowd.come(f"{k}", "busy") for k in range(8)]
+    assert said == []
+    crowd.come("a"), crowd.come("b")
+    assert said == [True]
+    before[0].place.gone()
+    crowd.goes_on(0.3)
+    assert said == [True], "one still waits"
+    before[1].place.gone()
+    crowd.goes_on(0.3)
+    assert said == [True, False]
+    crowd.short = "soon"
+    crowd.goes_on(0.3)
+    assert said == [True, False, True]
+    crowd.short = False
+    crowd.goes_on(6)
+    assert said == [True, False] * 2
+
+
+# ---- what the log says ---------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def log(caplog):
+    caplog.set_level("WARNING", "uvicorn.error")
+    return lambda: [r.getMessage() for r in caplog.records if r.module == "request_guard"]
+
+
+def test_the_log_says_when_somebody_waits_and_then_what_each_minute_brought(log, monkeypatch):
+    monkeypatch.setattr(rg, "LINE_SECONDS", 30.0)
+    crowd = _Crowd(6, line=5)
+    for kind, age in (("silent", 9), ("still", 60), ("answered", 4), ("busy", 0), ("busy", 0), ("busy", 0)):
+        crowd.come(kind, kind, age)
+    assert log() == []
+    came = [crowd.come(f"{k}", "busy") for k in range(3)]
+    assert log() == ["All 6 connections this server has room for are taken. New ones wait for a place."]
+    came += [crowd.come(f"{k}", "busy") for k in range(7)]
+    crowd.goes_on(10)
+    came[0].place.gone()
+    crowd.goes_on(50)
+    assert log()[1:] == [
+        "Connections in the last minute: 10 new connections had to wait for a place, the longest 30.2 s; 4 got one and "
+        "0 still wait; 1 that had sent no request were ended for others; 1 that did not go on with their request were "
+        "ended for others; 1 that had nothing more to do were ended for others; 2 were turned away because too many "
+        "waited; 4 were turned away after 30 s of waiting."]
+    crowd.goes_on(300)
+    assert len(log()) == 2 and not crowd.calls, "a quiet minute is not told"
+    crowd.come("a", "busy")
+    crowd.goes_on(60)
+    assert len(log()) == 4
+
+
+def test_the_log_says_whether_it_is_one_address_or_little_memory(log):
+    crowd = _Crowd(40)
+    for _ in range(31):
+        crowd.come("203.0.113.9", "busy")
+    assert log() == ["203.0.113.9 has 30 connections, as many as one address may have. New ones wait for a place."]
+    crowd = _Crowd(60, fewest=30)
+    held = [crowd.come(f"{k}", "busy") for k in range(29)] + [crowd.come("a", "busy")]
+    crowd.short = True
+    crowd.goes_on(1)
+    crowd.come("b", "busy")
+    assert log()[1:] == ["Little memory is free, and all 30 connections this server has room for then are taken. New "
+                         "ones wait for a place."] and not any(one.ended for one in held)
+
+
+def test_the_log_names_the_size_of_a_head_that_was_refused(server, log, monkeypatch):
+    monkeypatch.setattr(rg, "SAY_AGAIN_SECONDS", 1.5)
+    server.ask(_head(more=_cookie(40 * KiB)))
+    server.ask(_head(more=b"a: b\r\n" * (rg.HEAD_LINES + 1)))
+    assert gs.wait_for(lambda: len(log()) == 2, 5)
+    first, minute = log()
+    assert re.fullmatch(r"A request from 127\.0\.0\.1 was refused \(431\): its headers have at least (3[3-9]|40) KiB\. "
+                        r"At most 32 KiB and 128 lines are taken\.", first), first
+    assert re.fullmatch(r"Connections in the last minute: 2 requests were refused for the size of their headers "
+                        r"\(431\), the largest with at least (3[3-9]|40) KiB, the most lines at least 1(29|30)\.",
+                        minute), minute
+
+
+# ---- bodies and readers that stop -----------------------------------------------------------------------------------
 
 def test_a_body_that_stops_stands_still_and_one_that_comes_does_not(server):
     with server.connect() as c:
@@ -676,6 +1328,16 @@ def test_the_time_in_which_the_server_does_not_read_is_not_the_senders(server):
         assert not place.http.stands_still(place.http.flow.resumed_at + 0.9, 1.0) and place.http.flow.paused_for > 1.4
         sender.join(10)
         assert gs.wait_for(lambda: place.http.stands_still(time.monotonic(), 1.0), 5)       # now it is the sender
+
+
+def test_nor_is_a_body_still_that_waits_for_the_servers_word(server):
+    with server.connect() as c:
+        c.sendall(_head(b"/unread", b"Content-Length: 5\r\nExpect: 100-continue\r\n", b"POST"))
+        place = _place(server)
+        assert not place.http.stands_still(time.monotonic() + 3600, 1.0)
+        server.app.go.set()
+        assert b" 100 " in gs.heard(c, until=b"\r\n\r\n")
+        assert gs.wait_for(lambda: place.http.stands_still(time.monotonic() + 3600, 1.0))
 
 
 def test_nor_does_that_time_count_for_how_fast_a_body_comes(server):
@@ -733,21 +1395,21 @@ def test_the_time_a_body_has_begins_when_its_request_does(request_, monkeypatch)
 
 def test_an_office_of_two_hundred_behind_one_address_is_not_ended_for_the_silent():
     crowd = _Crowd(700)
-    office = [crowd.come("office", kind, age=50)[0] for _ in range(200) for kind in ("busy", "answered")]
-    for _ in range(3000):
-        crowd.now += 0.01
-        crowd.come(f"stranger {_ % 7}")
-    assert not any(r.ended for r in office)
-    assert len(crowd.book.places) <= 700
+    office = [crowd.come("office", kind, age=50) for _ in range(200) for kind in ("busy", "answered")]
+    for k in range(3000):
+        crowd.come(f"stranger {k % 7}", says=0)
+    assert not any(one.ended for one in office)
+    assert len(crowd.book.places) <= 700 and crowd.book.waiting <= rg.LINE
 
 
 def test_behind_a_proxy_the_address_says_nothing():
-    crowd = _Crowd(128)
-    proxied = [crowd.come(None, age=5)[0] for _ in range(62)]
-    alone = [crowd.come("one", age=9)[0], crowd.come("one", age=8)[0]]
+    crowd = _Crowd(64)
+    proxied = [crowd.come(None, age=5) for _ in range(62)]
+    alone = [crowd.come("one", age=9), crowd.come("one", age=8)]
+    crowd.come(None)
     crowd.come(None)
     # Counted as an address of its own, the proxy would be the one with the most and pay for the other two.
-    assert all(r.ended for r in alone) and sum(r.ended for r in proxied) == 6
+    assert all(one.ended for one in alone) and not any(one.ended for one in proxied)
 
 
 @pytest.mark.parametrize("host,source", [
@@ -849,6 +1511,100 @@ def test_many_handshakes_at_once_all_come_through(monkeypatch):
                 said = list(pool.map(lambda _: _bodies(s.ask(LAST)), range(400)))
             assert said == [["/a 0"]] * 400
             assert gs.wait_for(lambda: not s.connections.places)
+
+
+def test_a_crowd_that_finds_no_place_waits_and_is_answered(monkeypatch):
+    """Eight places and two hundred at once, a body of each among its first words; none is ended or loses a byte."""
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(8, line=512))
+    body = _head(b"/a", b"Content-Length: 20000\r\nConnection: close\r\n", b"POST") + b"a" * 20000
+    for how in HOW:
+        with gs.Server(rg.server_options(), **how.values[0]) as s:
+            held = [s.bare() for _ in range(8)]                 # say nothing, and give way after a while
+            assert gs.wait_for(lambda: len(s.connections.places) == 6), "one address has three quarters"
+            with ThreadPoolExecutor(200) as pool:
+                said = list(pool.map(lambda _: _bodies(s.ask(body)), range(200)))
+            assert said == [["/a 20000"]] * 200, how.id
+            for c in held:
+                c.close()
+            assert gs.wait_for(lambda: not s.connections.places and not s.connections.waiting), how.id
+            assert not s.server.server_state.connections
+
+
+@pytest.mark.skipif(not hasattr(socket, "SO_REUSEPORT"), reason="the system's own bounds, on Linux")
+def test_the_system_holds_little_of_what_new_ones_send_while_somebody_waits(monkeypatch):
+    """1,024 that wait and had sent 64 KiB each took 66 MiB, and as many may stand before the server's door."""
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(1))
+    body = _head(b"/a", b"Content-Length: 3000000\r\nConnection: close\r\n", b"POST") + b"a" * 3000000
+    for how in HOW[:2]:
+        with gs.Server(rg.server_options(), **how.values[0]) as s, s.connect() as busy, ThreadPoolExecutor(3) as pool:
+            def size():
+                return s.server.servers[0].sockets[0].getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+            usual, waits = size(), []
+            busy.sendall(_head(b"/slow"))
+            assert gs.wait_for(lambda: s.app.seen == ["/slow"])
+            for k in range(3):
+                waits.append(pool.submit(s.ask, body))
+                assert gs.wait_for(lambda: s.connections.waiting == k + 1)
+            time.sleep(1)
+            assert size() == 2 * rg.NEW_NARROW < usual
+            (first, *others), = s.connections.line.values()
+            assert 0 < max(rg._unread(door.raw) for door in others) <= 2 * rg.NEW_NARROW < rg._unread(first.raw)
+            s.app.go.set()
+            assert _statuses(gs.heard(busy, until=b"/slow 0")) == [200]
+            busy.close()
+            assert [_bodies(one.result(20)) for one in waits] == [["/a 3000000"]] * 3
+            assert gs.wait_for(lambda: size() == usual), "for ever after"
+
+
+@pytest.mark.skipif(not hasattr(socket, "SO_REUSEPORT"), reason="the system's own bounds, on Linux")
+def test_an_older_system_gets_the_most_that_may_be_asked_for_after_little(monkeypatch):
+    with socket.socket() as a:
+        raw = types.SimpleNamespace(get_extra_info=lambda _: a)
+        rg._buffers(raw, rg.NARROW)
+        narrow = a.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        monkeypatch.setattr(rg, "SO_BUF_LOCK", 9999)
+        rg._buffers(raw, None)
+        assert narrow == 2 * rg.NARROW < a.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+        # And a listener is left alone there: what new ones start with would stay so.
+        listening, usual = rg._Listening(a), a.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+        listening.narrow(True)
+        assert a.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF) == usual
+
+
+def test_one_that_goes_while_it_waits_leaves_nothing(monkeypatch):
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(1))
+    for how in HOW:
+        with gs.Server(rg.server_options(), **how.values[0]) as s, s.connect() as busy:
+            busy.sendall(_head(b"/slow"))
+            assert gs.wait_for(lambda: s.app.seen == ["/slow"])
+            silent, spoke, stays = s.bare(), s.bare(), s.bare()
+            spoke.sendall(b"\x16\x03\x01")
+            stays.sendall(b"G")
+            assert gs.wait_for(lambda: s.connections.waiting == 3)
+            silent.close()
+            assert gs.wait_for(lambda: s.connections.waiting == 2), "it was gone, and nobody noticed"
+            spoke.close()
+            s.app.go.set()
+            assert _statuses(gs.heard(busy, until=b"/slow 0")) == [200]
+            busy.close()
+            assert gs.wait_for(lambda: not s.connections.waiting)
+            stays.close()
+            assert gs.wait_for(lambda: not s.connections.places)
+
+
+def test_the_server_stops_while_some_wait(monkeypatch):
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(1))
+    for how in HOW:
+        s = gs.Server(rg.server_options(), **how.values[0])
+        with s:
+            held = [s.bare() for _ in range(5)]
+            held[2].sendall(b"\x16\x03\x01")
+            assert gs.wait_for(lambda: s.connections.waiting == 4)
+            t = time.monotonic()
+            s.stop()
+            assert time.monotonic() - t < 5 and all(gs.closed(c, 1) for c in held), how.id
+            for c in held:
+                c.close()
 
 
 def test_the_server_stops_with_handshakes_and_silent_ones_open(monkeypatch):

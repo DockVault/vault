@@ -25,7 +25,9 @@ def _certificate():
 
 class App:
     """Answers with the path and how much body came. /slow waits for ``go`` before it answers, /unread before it reads,
-    /early does not read, /large sends 25 MiB."""
+    /early does not read, /refused does not either and says much at once, /large sends 25 MiB, /short 200 KiB."""
+
+    MUCH, SHORT = 6 << 20, 200 << 10
 
     def __init__(self):
         self.seen, self.at_once, self.most_at_once = [], 0, 0
@@ -38,6 +40,12 @@ class App:
             return
         self.seen.append(scope["path"])
         self.sends.append(send)
+        if scope["path"] in ("/refused", "/short"):
+            status, size = (413, self.MUCH) if scope["path"] == "/refused" else (200, self.SHORT)
+            await send({"type": "http.response.start", "status": status,
+                        "headers": [(b"content-length", b"%d" % size)]})
+            await send({"type": "http.response.body", "body": b"x" * size})
+            return
         if scope["path"] == "/large":
             await send({"type": "http.response.start", "status": 200, "headers": []})
             for _ in range(400):

@@ -12,8 +12,8 @@ One connection:
 - A request's head, its first line and headers together, is at most HEAD_LIMIT bytes and HEAD_LINES lines (nginx
   takes 32 KiB as shipped, Apache 100 lines). Over it the answer is 431 and the connection is closed. The same count
   runs on for what comes between the pieces of a body sent in chunks and for the lines after it.
-- A head is whole within HEAD_SECONDS, counted from the connection's start or the head's first byte, and so is a TLS
-  handshake: past it the connection is closed.
+- A head is whole within HEAD_SECONDS, counted from the connection's start or the head's first byte, and a TLS
+  handshake within HANDSHAKE_SECONDS, which a telephone on a poor line may need: past it the connection is closed.
 - One request is answered at a time. The next one is read only as far as its headers, and what comes after it stays
   unread until its turn (no browser and no common proxy sends a second request before the first one's answer).
 - An answer waits in memory for its reader up to WRITE_BUFFER, with TLS as without it.
@@ -24,31 +24,52 @@ One connection:
 - A body in small chunks is the one thing that takes far more work than it has bytes. It is read for TURN_SECONDS at a
   time, and then the others have their turn.
 
-All of them together (Connections): as many as the memory and the open files this process may have leave room for (it
-raises its own limit on open files first), and of those that have sent no request yet no more than half as many. When
-a new one comes and there is no place, room is made in this order, a few at a time:
+All of them together (Connections): as many have a place as the memory and the open files this process may have leave
+room for (it raises its own limit on open files first). One that comes and finds no place waits for one: it is
+accepted, but no more than its first words are read and it has no TLS yet, so it costs a few KiB instead of a few
+hundred. A browser opens six connections at once and shows a page without its files if one of them is ended, and sees
+no difference in one that is answered two seconds later. Room is made for those that wait, one for one, in this order:
 
-  1. one that has sent no request at all, or opened a WebSocket and said nothing on it, unless it did so just now;
-  2. one that keeps a request open without going on with it: a body that comes too slowly, or that was answered
-     already, and a reader that has taken nothing for a while. A slow reader that takes something now and then is not
-     one of them;
-  3. one of the first kind that came just now;
-  4. one whose requests are all answered.
+  1. one that has sent no request at all for JUST_NOW_SECONDS, or opened a WebSocket and said nothing on it;
+  2. one that keeps a request open without going on with it: a body that comes too slowly, or the rest of one that was
+     answered already, and a reader that takes nothing or hardly anything (stands_still);
+  3. one whose requests have all been answered for JUST_NOW_SECONDS, and the answers taken: a browser sends its next one
+     on a new connection;
+  4. one of the second kind that has only paused, where its address holds half of all places.
 
-Within each, those of the address that holds the most places first, then the oldest. One address has three quarters of
-all places at most, so that others find one whatever it does. The address of a trusted proxy or of this container's
-gateway stands for everybody behind it, so it says nothing and does not count. A request that is being answered is
-never ended for another: when there is nothing else, the new connection is refused.
+Within each, those of the address that holds the most places first, then the oldest. Never one that came just now, nor
+one that has sent something that was not read yet, nor one that is being answered and goes on.
 
-The number is made for connections alone. While so little memory is free that a password check might soon not fit (files
-on their way, previews, the checks themselves), one address has only TIGHT places, its open pages apart, and what stands
-still has less time. Everybody else has what they had: turned away for a stranger they would be no better off.
+A place is given back when the system has let go of what was written, which may be long after the connection was closed
+here (_Rest): it holds that until the other side has taken it, so a stranger who reads nothing could have it hold as
+much as they like. Where one is ended for another, the system lets go at once.
+
+The line has an end (line_for) and is served one address after the other, the ones that have said something first: a
+place is given to the others only while there are free ones. When it is full, the address with the most in it loses one
+that has said nothing, else its last. Nobody waits longer than LINE_SECONDS.
+
+One address has three quarters of all places at most, so that others find one whatever it does; more of it wait, and
+room for those is made among its own. The address of a trusted proxy or of this container's gateway stands for
+everybody behind it, so it says nothing and does not count.
+
+The number of places is made for one password check beside them. While so little memory is free that the checks which
+may run at once might soon not fit (_connections_here), there are only as many places as leave room for all of those,
+one address gets no more than TIGHT, its open pages apart, and what is over goes in the order above. Then, and somewhat
+before, the system holds no more than NARROW for each, whatever it would hold otherwise for one that was fast and
+stopped.
+
+What happened is in the log: a line as soon as somebody has to wait, and each minute how many did, how long, who was
+ended for them and who was turned away (_Told).
 
 This leans on uvicorn's own class. tests/test_request_guard.py says loudly when a new uvicorn changes what it leans on.
 """
 import asyncio
 import collections
+import heapq
 import logging
+import os
+import socket
+import struct
 import time
 from functools import lru_cache
 from typing import Optional
@@ -62,6 +83,8 @@ MiB = 1024 * KiB
 HEAD_LIMIT = 32 * KiB
 HEAD_LINES = 128
 HEAD_SECONDS = 30.0
+HANDSHAKE_SECONDS = 60.0            # uvloop's own,
+GOODBYE_SECONDS = 30.0              # and so is this: how long TLS waits for the other side's last word
 LEAVE_SECONDS = 1.0
 # Less than one piece of an answer (64 KiB), so that one waits here and not two; below TLS as much again.
 WRITE_BUFFER = 32 * KiB
@@ -84,19 +107,41 @@ LEAST, MOST = 64, 4096
 TIGHT = 24
 # Memory is short this much before a password check might not fit: what a crowd took is not given back at once.
 SHORT_BEFORE = 16 * MiB
-FREE_FOR_SECONDS = 0.2           # how long the answer to how much is free is kept
+FREE_FOR_SECONDS = 0.2           # how long the answer to how much is free is kept,
+WATCHED_FROM = 8                  # and how many connections there are before it is asked again and again
+# What the system may hold for a connection each way while memory is short or soon will be; it counts twice as much.
+# Left alone it goes up to 4 MiB for what a reader that was fast does not take, and further for what was sent and is not
+# read yet. What it holds already it keeps, so this begins while there is room for it.
+NARROW = 64 * KiB
+NARROW_FOR_SECONDS = 5.0          # and so long after it was short
+SO_BUF_LOCK = 72                  # Linux since 5.14: the system decides again. Before, it gets
+WIDE = 4 * MiB                    # as much as one may ask for, which the system cuts to 416 KiB as a rule
 FILES_KEPT = 256                  # files left for storage, the database, Redis and the log
 FILES_WANTED = 4 * MOST
 
 JUST_NOW_SECONDS = 2.0
 STILL_SECONDS = 30.0              # a reader that took nothing for this long,
-STILL_OF_MANY_SECONDS = 5.0       # and one of an address that holds half of all places, or with little memory free;
-STILL_OF_BOTH_SECONDS = 2.0       # and one of which both is true
+STILL_OF_MANY_SECONDS = 5.0       # and one of an address that holds half of all places,
+STILL_OF_BOTH_SECONDS = 2.0       # or half of the few that one address may have while memory is short
 LOOK_SECONDS = 1.0                # whether it takes anything is looked at this often
-SLOW_AFTER_SECONDS = 10.0         # a body is not looked at before; no more of it for as long is a stop, and
-SLOW_BYTES_A_SECOND = 1 * KiB
+REST_STILL_SECONDS = 60.0         # what the system holds of a closed connection goes when nothing was taken so long
+SLOW_AFTER_SECONDS = 10.0         # how fast a body comes or a reader takes is not looked at before; no more of a body
+SLOW_BYTES_A_SECOND = 1 * KiB     # for as long is a stop, and so is less than this
+SLOW_WITHIN_SECONDS = 60.0        # a reader's: what it took longer ago does not count
 REST_SECONDS = 5.0                # the rest of a body that was answered already is looked at this often
 SAY_AGAIN_SECONDS = 60.0
+
+# Those that wait. One costs 7 KiB, and what its other side sends before it is read: that together has a bound.
+LINE = 1024                       # more than two hundred people who come within a minute
+LINE_BYTES = 4 * MiB
+# While somebody waits or memory is soon short, the system takes this much from a new connection before anything is read
+# of it, and not 128 KiB: up to two thousand may stand there of which this process does not know yet. An upload over a
+# long line takes a second or two longer to come to its speed, so it is not so all the time.
+NEW_NARROW = 8 * KiB
+EARLY = 2 * KiB                   # a browser's first word in TLS is 1.8 KiB
+LINE_SECONDS = 60.0               # a browser gives up by itself after 30, other programs later or never
+LINE_LOOK_SECONDS = 0.2           # whether there is room for them is looked at this often,
+LINE_PAUSE_SECONDS = 0.05         # and when a place is given back, but never sooner than this after the last time
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -108,6 +153,11 @@ def most_for(limit: Optional[int], taken: int, files: Optional[int]) -> int:
     (None: unknown)."""
     most = MOST if limit is None else max(LEAST, min(MOST, (limit - taken) // PER_CONNECTION))
     return most if files is None else max(1, min(most, files))
+
+
+def line_for(files: Optional[int]) -> int:
+    """How many may wait, of ``files`` for them and for those that have a place (None: unknown)."""
+    return LINE if files is None else max(1, min(LINE, files // 4))
 
 
 def _files() -> Optional[int]:
@@ -142,17 +192,41 @@ def _source(host: str) -> Optional[str]:
 
 class Place:
     """One connection, from its accept to its end."""
-    __slots__ = ("raw", "source", "since", "http", "_book")
+    __slots__ = ("raw", "source", "since", "http", "_book", "_over", "_dropped")
 
     def __init__(self, book, raw, source, now):
         self.raw, self.source, self.since, self.http, self._book = raw, source, now, None, book
+        self._over = self._dropped = False
 
     def gone(self) -> None:
-        self._book.leave(self)
+        """The connection is over, and its socket about to be closed (or closed, where this was said before)."""
+        if self._over:
+            return
+        self._over = True
+        rest = None if self._dropped else _Rest.of(self)
+        if rest is None:
+            self._book.leave(self)
+        else:
+            self._book.closed(self, rest)
+
+    def end(self) -> None:
+        """Ends it at once. What the other side has not taken by now is dropped, and it is told."""
+        if isinstance(self.http, _Rest):
+            self.http.end()
+            return
+        self._dropped = True
+        if _left(self.raw):
+            own = _own(self.raw)
+            if own is not None:
+                _drop(own)
+        self.raw.abort()
 
     def asked(self) -> None:
         """Its first request has come."""
         self._book.silent.discard(self)
+
+    def head_too_large(self, size: int, lines: int) -> None:
+        self._book.told.too_large(size, lines, self.source)
 
     def upgraded(self) -> None:
         if self in self._book.places:
@@ -160,59 +234,135 @@ class Place:
 
 
 class Connections:
-    """The connections of this process, and who goes when there is no place. ``most``: how many have one; ``files``:
-    how many there may be at all, open pages included (None: no matter); ``little_free``: says whether memory is
-    short."""
+    """The connections of this process: who has a place, who waits for one, and who goes for them. ``most``: how many
+    have a place; ``files``: how many there may be at all, open pages included (None: no matter); ``little_free``:
+    says whether memory is short, or "soon"; ``fewest``: how many have a place while it is; ``line``: how many wait;
+    ``later``: calls something after so many seconds.
 
-    def __init__(self, most: int, files: Optional[int] = None, little_free=None, clock=time.monotonic):
+    What comes and waits is a Door: ``source``, what its address is counted under, ``raw``, its transport,
+    ``early``, what was read of it, ``go(place)`` and ``turned_away()``."""
+
+    def __init__(self, most: int, files: Optional[int] = None, little_free=None, clock=time.monotonic, *,
+                 fewest: Optional[int] = None, line: int = LINE, later=None):
         self.most, self.files, self.little_free, self.clock = most, files, little_free, clock
-        self.tight, self._asked = False, None
+        self.fewest, self.may_wait = most if fewest is None else min(fewest, most), line
+        self.later = later or (lambda seconds, call: asyncio.get_running_loop().call_later(seconds, call))
+        self.tight, self._asked, self._narrow_until = False, None, None
         self.places = set()
         self.silent = set()               # those of them that have sent no request yet
         self.sockets = set()              # and those that are a WebSocket now
         self.of = collections.Counter()
-        self.ended = self.refused = 0
-        self._said = None
+        self.line = collections.OrderedDict()       # address -> its doors as they came; the next address first
+        self.waiting = 0
+        self.told = _Told(self)
+        self._timer, self._timer_at, self._served = None, 0.0, float("-inf")
+        self._serving, self._can_go = False, {}
+        self.listening, self._new_narrow = [], False        # what new ones come from, see NEW_NARROW
+
+    # who comes and goes
+
+    def come(self, door) -> None:
+        """The door has its place at once, or stands in the line."""
+        self._ask_what_is_free()
+        if door.source not in self.line and not self._full() and not self._too_many_of(door.source):
+            self._give(door)            # whoever waits now waits for a place of its own address
+            return
+        door.came, door.sent = self.clock(), 0
+        self.line.setdefault(door.source, []).append(door)
+        self.waiting += 1
+        self.told.waits(door, self._full())
+        if self.waiting > self.may_wait:
+            self._lose_one(door.source)
+        self._how_new_ones_start()
+        self._look_again()
+
+    def has_come(self) -> None:
+        """Somebody who waits has sent something."""
+        self._look_again()
+
+    def _give(self, door) -> None:
+        place = Place(self, door.raw, door.source, self.clock())
+        self.places.add(place)
+        self.silent.add(place)
+        if place.source is not None:
+            self.of[place.source] += 1
+        if len(self.places) >= WATCHED_FROM:
+            self._look_again(LINE_LOOK_SECONDS)
+        if self._narrow_until is not None:
+            _buffers(door.raw, NARROW)
+        door.go(place)
+
+    def leave(self, place: Place) -> None:
+        place.http = None
+        if place not in self.places:
+            return
+        self.places.discard(place)
+        self.silent.discard(place)
+        self.sockets.discard(place)
+        if place.source is not None:
+            self.of[place.source] -= 1
+            if self.of[place.source] <= 0:
+                del self.of[place.source]
+        if self.line:
+            self._look_again()
+
+    def left_the_line(self, door) -> bool:
+        """The door waits no longer. False: it did not."""
+        doors = self.line.get(door.source, ())
+        if door not in doors:
+            return False
+        doors.remove(door)
+        self.waiting -= 1
+        if not doors:
+            del self.line[door.source]
+        return True
+
+    def closed(self, place: Place, rest) -> None:
+        """The place stays taken for what the system still holds."""
+        self.silent.discard(place)
+        self.sockets.discard(place)
+        if place in self.places:
+            place.http = rest
+
+    # how many
 
     def _ask_what_is_free(self) -> None:
         now = self.clock()
-        if self.little_free is None or len(self.places) < TIGHT:
-            return                              # it makes no difference to so few
-        if self._asked is None or now - self._asked >= FREE_FOR_SECONDS:
-            self.tight, self._asked = self.little_free(), now
+        if self.little_free is None or self._asked is not None and now - self._asked < FREE_FOR_SECONDS:
+            return
+        short, self._asked = self.little_free(), now
+        self.tight, was = short is True, self._narrow_until is not None
+        if short:
+            self._narrow_until = now + NARROW_FOR_SECONDS
+        elif was and now >= self._narrow_until:
+            self._narrow_until = None
+        if was != (self._narrow_until is not None):
+            for place in self.places:
+                _buffers(place.raw, None if was else NARROW)
 
-    def come(self, raw, source: Optional[str]) -> Optional[Place]:
-        self._ask_what_is_free()
-        if self._full() or 2 * len(self.silent) >= self.most:
-            self._make_room(self.places if self._full() else self.silent)
-            if self._full():
-                return self._refuse()
-        too_many = self._too_many_of(source)
-        if too_many:
-            self._make_room([place for place in self.places if place.source == source], too_many)
-            if self._too_many_of(source):
-                return self._refuse()
-        place = Place(self, raw, source, self.clock())
-        self.places.add(place)
-        self.silent.add(place)
-        if source is not None:
-            self.of[source] += 1
-        return place
+    def _how_new_ones_start(self) -> None:
+        narrow = bool(self.line) or self._narrow_until is not None
+        if narrow != self._new_narrow:
+            self._new_narrow = narrow
+            for one in self.listening:
+                one.narrow(narrow)
 
-    def _refuse(self) -> None:
-        self.refused += 1
-        self._say()
+    def _at_most(self) -> int:
+        return self.fewest if self.tight else self.most
+
+    def _over(self) -> int:
+        """How many have a place and more than there are."""
+        if len(self.places) < self.fewest:
+            return -1
+        over = self._taken(len(self.places), self._open_pages(self.sockets)) - self._at_most()
+        return over if self.files is None else max(over, len(self.places) - self.files)
 
     def _full(self) -> bool:
-        if len(self.places) < self.most:
-            return False
-        if self.files is not None and len(self.places) >= self.files:
-            return True
-        return self._taken(len(self.places), self._open_pages(self.sockets)) >= self.most
+        return self._over() >= 0
 
     def _too_many_of(self, source: Optional[str]) -> int:
         """How many of this address would have to go for one more of it."""
-        most, places = self.most - self.most // 4, self.of.get(source, 0)
+        most, places = self._at_most() - self._at_most() // 4, self.of.get(source, 0)
         if source is None or places < min(most, TIGHT):
             return 0
         open_pages = self._open_pages(place for place in self.sockets if place.source == source)
@@ -227,71 +377,231 @@ class Connections:
     def _taken(places: int, open_pages: int) -> int:
         return places - open_pages + open_pages // SOCKETS_A_PLACE
 
-    def leave(self, place: Place) -> None:
-        place.http = None
-        if place not in self.places:
+    # the line
+
+    def _look_again(self, after: float = 0.0) -> None:
+        """The line is looked at in so many seconds, or sooner; never twice within LINE_PAUSE_SECONDS."""
+        if self._serving:
             return
-        self.places.discard(place)
-        self.silent.discard(place)
-        self.sockets.discard(place)
-        if place.source is not None:
-            self.of[place.source] -= 1
-            if self.of[place.source] <= 0:
-                del self.of[place.source]
+        now = self.clock()
+        at = max(now + after, self._served + LINE_PAUSE_SECONDS)
+        if self._timer is not None:
+            if self._timer_at <= at:
+                return
+            self._timer.cancel()
+        self._timer, self._timer_at = self.later(at - now, self.serve), at
+
+    def serve(self) -> None:
+        """Gives those that wait the places there are, and makes room for the ones that have said something."""
+        self._timer, self._served, self._serving = None, self.clock(), True
+        try:
+            self._ask_what_is_free()
+            if self.tight and self._over() > 0:
+                self._make_room(self._over())
+            self._look_at_the_line()
+            sources = collections.deque(self.line)
+            while sources:
+                source = sources.popleft()
+                door = self._next_of(source)
+                if door is None:
+                    continue
+                self.line.move_to_end(source)
+                self.left_the_line(door)
+                self.told.waited(door)
+                self._give(door)
+                if source in self.line:
+                    sources.append(source)
+        finally:
+            self._serving = False
+            self._can_go.clear()
+            self._how_new_ones_start()
+        if self.line or self._narrow_until is not None or len(self.places) >= WATCHED_FROM:
+            self._look_again(LINE_LOOK_SECONDS)
+
+    def _next_of(self, source: Optional[str]):
+        """The door of this address that has its place now, or None."""
+        for door in self.line[source]:
+            if door.sent:
+                return door if self._room_for(source) else None
+        # Nothing was said on any of these: they have a place where one is free, and nobody goes for them.
+        return None if self._full() or self._too_many_of(source) else self.line[source][0]
+
+    def _room_for(self, source: Optional[str]) -> bool:
+        too_many = self._too_many_of(source)
+        if too_many:
+            self._make_room(too_many, source)
+            if self._too_many_of(source):
+                return False
+        if self._full():
+            self._make_room(self._over() + 1)
+        return not self._full()
+
+    def _look_at_the_line(self) -> None:
+        """What each has sent, and who has waited too long or sent too much for one that waits."""
+        now, wait = self.clock(), []
+        for door in [door for doors in self.line.values() for door in doors]:
+            if now - door.came >= LINE_SECONDS or door.raw.is_closing():
+                self._turn_away(door, "late")
+                continue
+            door.sent = _sent(door)
+            wait.append(door)
+        held = sum(door.sent for door in wait)
+        if held > LINE_BYTES:
+            wait.sort(key=lambda door: door.sent)
+            while held > LINE_BYTES:
+                held -= wait[-1].sent
+                self._turn_away(wait.pop(), "full")
+
+    def _lose_one(self, source: Optional[str]) -> None:
+        """The line is longer than it may be: the address with the most in it, of several the one with the most places,
+        loses the one that has said nothing for longest, or else its last."""
+        doors = self.line[max(self.line, key=lambda other: (len(self.line[other]), self.of.get(other, 0),
+                                                            other == source))]
+        silent = next((door for door in doors[:-1] if not door.sent and not _sent(door)), None)
+        self._turn_away(silent or doors[-1], "full")
+
+    def _turn_away(self, door, why: str) -> None:
+        if self.left_the_line(door):
+            self.told.waited(door, why)
+            door.turned_away()
+
+    # who goes
 
     def _turn(self, place: Place, now: float) -> Optional[int]:
         """When this one goes, 0 first; None: not for another."""
-        http = place.http
+        http, a_while = place.http, now - place.since >= JUST_NOW_SECONDS
         if place in self.silent or place in self.sockets and not http.spoke():
-            return 0 if now - place.since >= JUST_NOW_SECONDS else 2
-        if http.answered():
-            return 1 if http.unread() else 3
-        many = 2 * self.of.get(place.source, 0) >= (TIGHT if self.tight else self.most)
-        within = (STILL_OF_BOTH_SECONDS if many and self.tight else STILL_OF_MANY_SECONDS if many or self.tight
-                  else STILL_SECONDS)
-        return 1 if http.stands_still(now, within) else None
+            return 0 if a_while and not _unread(place.raw) else None
+        if http.answered() and (http.unread() or not http.owed()):
+            return None if not a_while else 1 if http.unread() else 2 if not _unread(place.raw) else None
+        if http.stands_still(now, STILL_SECONDS):
+            return 1
+        # With little memory free alone this is no shorter: a telephone may pause, and what each may hold is bounded.
+        if (2 * self.of.get(place.source, 0) >= (TIGHT if self.tight else self.most)
+                and http.stands_still(now, STILL_OF_BOTH_SECONDS if self.tight else STILL_OF_MANY_SECONDS)):
+            return 3
+        return None
 
-    def _make_room(self, among, too_many: int = 1) -> None:
-        now = self.clock()
-        can_go = []
-        for place in among:
-            turn = self._turn(place, now)
-            if turn is not None:
-                can_go.append((turn, -self.of.get(place.source, 0), place.since, id(place), place))
-        # A few at a time, so that a crowd does not have every one of its connections looked at for each that comes,
-        # or all that are too many since memory is short; but never one of a later kind for more room than is needed.
-        can_go.sort()
-        first = can_go[0][0] if can_go else None
-        for turn, *_, place in can_go[:max(1, self.most // 16, too_many)]:
-            if turn != first:
-                break
-            self.ended += 1
+    def _make_room(self, too_many: int, *source) -> None:
+        """Ends as many, or as many as may go; of this address only, where one is given."""
+        if source not in self._can_go:                  # who may go does not change while the line is served
+            now = self.clock()
+            turns = ((self._turn(place, now), place) for place in self.places
+                     if not source or place.source == source[0])
+            self._can_go[source] = [(turn, -self.of.get(place.source, 0), place.since, id(place), place)
+                                    for turn, place in turns if turn is not None]
+            heapq.heapify(self._can_go[source])
+        can_go = self._can_go[source]
+        while can_go and too_many > 0:
+            turn, places, since, number, place = heapq.heappop(can_go)
+            if place not in self.places:
+                continue
+            if -places != self.of.get(place.source, 0):         # some of its address have gone or come meanwhile
+                heapq.heappush(can_go, (turn, -self.of.get(place.source, 0), since, number, place))
+                continue
+            too_many -= 1
+            self.told.ended[turn] += 1
+            place.end()
             self.leave(place)
-            place.raw.abort()
-        self._say()
 
-    def _say(self) -> None:
-        now = self.clock()
-        if self._said is not None and now - self._said < SAY_AGAIN_SECONDS:
-            return
-        if self.ended or self.refused:
-            self._said = now
-            logger.warning("All %d connections this server has room for are taken: %d that did nothing were ended, "
-                           "%d new ones were refused.", self.most, self.ended, self.refused)
-            self.ended = self.refused = 0
+
+class _Told:
+    """What the log says of it: a line when somebody has to wait or is refused and nothing was said for a while, and
+    from then on what each minute brought, until one brings nothing."""
+
+    def __init__(self, book):
+        self.book, self._going_on = book, set()
+        self._new()
+
+    def _new(self) -> None:
+        self.ended = [0] * 4
+        self.came = self.served = self.full = self.late = 0
+        self.longest = 0.0
+        self.heads, self.largest, self.lines = 0, 0, 0
+
+    def waits(self, door, full: bool) -> None:
+        self.came += 1
+        if full and self.book.tight:
+            why = (f"Little memory is free, and all {self.book.fewest} connections this server has room for then "
+                   "are taken")
+        elif full:
+            why = f"All {self.book.most} connections this server has room for are taken"
+        else:
+            why = (f"{door.source} has {self.book.of.get(door.source, 0)} connections, as many as one address may have"
+                   f"{' while little memory is free' if self.book.tight else ''}")
+        self._begins("%s. New ones wait for a place.", why)
+
+    def waited(self, door, why: Optional[str] = None) -> None:
+        self.longest = max(self.longest, self.book.clock() - door.came)
+        if why is None:
+            self.served += 1
+        elif why == "late":
+            self.late += 1
+        else:
+            self.full += 1
+
+    def too_large(self, size: int, lines: int, source: Optional[str]) -> None:
+        self.heads, self.largest, self.lines = self.heads + 1, max(self.largest, size), max(self.lines, lines)
+        self._begins("A request%s was refused (431): its headers have at least %s. "
+                     "At most %d KiB and %d lines are taken.",
+                     f" from {source}" if source else "",
+                     f"{lines} lines" if size <= HEAD_LIMIT else f"{-(-size // KiB)} KiB",
+                     HEAD_LIMIT // KiB, HEAD_LINES, kind="heads")
+
+    def _begins(self, words: str, *more, kind: str = "line") -> None:
+        if not self._going_on:
+            self.book.later(SAY_AGAIN_SECONDS, self._minute)
+        if kind not in self._going_on:
+            self._going_on.add(kind)
+            logger.warning(words, *more)
+
+    def _minute(self) -> None:
+        said, waiting = [], self.book.waiting
+        if self.came or self.served or self.full or self.late:
+            said.append(f"{self.came} new connections had to wait for a place, the longest {self.longest:.1f} s; "
+                        f"{self.served} got one and {waiting} still wait")
+        for count, words in zip(self.ended, ("had sent no request", "did not go on with their request",
+                                             "had nothing more to do", "had paused, of an address with many,")):
+            if count:
+                said.append(f"{count} that {words} were ended for others")
+        if self.full:
+            said.append(f"{self.full} were turned away because too many waited")
+        if self.late:
+            said.append(f"{self.late} were turned away after {LINE_SECONDS:.0f} s of waiting")
+        if self.heads:
+            said.append(f"{self.heads} requests were refused for the size of their headers (431), the largest with at "
+                        f"least {-(-self.largest // KiB)} KiB, the most lines at least {self.lines}")
+        if said:
+            logger.warning("Connections in the last minute: %s.", "; ".join(said))
+            self.book.later(SAY_AGAIN_SECONDS, self._minute)
+            self._going_on = {"line", "heads"}
+        else:
+            self._going_on = set()
+        self._new()
 
 
 def _connections_here(at_most: int) -> Connections:
     from app.core import forms_in_memory, hash_slots, memory_limit
-    a_hash = hash_slots.PER_HASH_BYTES + hash_slots.BESIDE_A_HASH_BYTES
+    turns = hash_slots.turns()
+    a_hash, beside = hash_slots.PER_HASH_BYTES, hash_slots.BESIDE_A_HASH_BYTES
 
-    def little_free() -> bool:
+    def little_free():
+        """Whether the checks that may still begin might not fit; those that run have taken theirs already. "soon" when
+        the connections would only have to take half of what the fewest of them may."""
         free = memory_limit.free_now()
-        return free is not None and free < a_hash + SHORT_BEFORE
+        if free is None:
+            return False
+        free -= (turns.count - turns.running()) * a_hash + beside + SHORT_BEFORE
+        return free < 0 or free < fewest * PER_CONNECTION // 2 and "soon"
     files = _files()
-    taken = hash_slots.at_rest(administration=False) + forms_in_memory.GROWN_SINCE_THE_START + a_hash
-    most = most_for(hash_slots.turns().limit, taken, files)
-    return Connections(min(at_most, most), files, little_free)
+    at_rest = hash_slots.at_rest(administration=False) + forms_in_memory.GROWN_SINCE_THE_START + beside
+    most = min(at_most, most_for(turns.limit, at_rest + a_hash, files))
+    line = line_for(files)
+    if files is not None:
+        files = max(1, files - line)
+        most = min(most, files)
+    fewest = most_for(turns.limit, at_rest + turns.count * a_hash, files)
+    return Connections(most, files, little_free, line=line, fewest=fewest)
 
 
 # ---- the door ----------------------------------------------------------------------------------------------------
@@ -306,35 +616,80 @@ def _tls_protocol(loop):
     return SSLProtocol
 
 
-class Door(asyncio.Protocol):
-    """A connection as it is accepted: it takes its place, then its TLS handshake, if there is one, and goes on to
-    uvicorn's protocol."""
+@lru_cache(maxsize=None)
+def _tls_with_place(base):
+    class Tls(base):
+        place = None
+
+        def connection_lost(self, exc) -> None:
+            self.place.gone()           # while the socket is still open; what is above TLS hears of it later
+            super().connection_lost(exc)
+    return Tls
+
+
+class Door(asyncio.BufferedProtocol):
+    """A connection as it is accepted: it takes its place, or waits for one; then its TLS handshake, if there is one,
+    and it goes on to uvicorn's protocol. While it waits no more than its first EARLY bytes are read, which say that
+    there is somebody: uvloop reads once whatever it is told."""
 
     def __init__(self, loop, make, context, connections: Connections):
         self.loop, self.context, self.connections = loop, context, connections
         self.http = make()
-        self.place = self.raw = None
+        self.place = self.raw = self.source = None
+        self.early, self._buffer = b"", None
 
     def connection_made(self, raw) -> None:
         self.raw = raw
         raw.set_write_buffer_limits(high=WRITE_BUFFER)
         peer = raw.get_extra_info("peername")
         host = peer[0] if isinstance(peer, (tuple, list)) and peer else None
-        self.place = self.http.place = self.connections.come(raw, _source(host) if host else None)
-        if self.place is None:
-            self._end()
-            return
+        self.source = _source(host) if host else None
+        self.http.connections.add(self)           # so that the server's stop ends it
+        self.connections.come(self)
+
+    def get_buffer(self, _size: int) -> bytearray:
+        self._buffer = bytearray(EARLY)
+        return self._buffer
+
+    def buffer_updated(self, size: int) -> None:
+        self.early, self._buffer = bytes(self._buffer[:size]), None
+        self.raw.pause_reading()
+        self.connections.has_come()
+
+    def go(self, place: Place) -> None:
+        """It has its place."""
+        raw, self.place, self.http.place = self.raw, place, place
         if self.context is None:
+            self.http.connections.discard(self)
             raw.set_protocol(self.http)
             self.http.connection_made(raw)
-            return
-        self.http.connections.add(self)           # so that the server's stop ends it
-        waiter = self.loop.create_future()
-        waiter.add_done_callback(self._shaken)
-        tls = _tls_protocol(self.loop)(self.loop, self.http, self.context, waiter, server_side=True,
-                                       ssl_handshake_timeout=HEAD_SECONDS)
-        raw.set_protocol(tls)
-        tls.connection_made(raw)
+            if self.early:
+                self.http.data_received(self.early)
+        else:
+            waiter = self.loop.create_future()
+            waiter.add_done_callback(self._shaken)
+            tls = _tls_with_place(_tls_protocol(self.loop))(
+                self.loop, self.http, self.context, waiter, server_side=True,
+                ssl_handshake_timeout=HANDSHAKE_SECONDS, ssl_shutdown_timeout=GOODBYE_SECONDS)
+            tls.place = place
+            raw.set_protocol(tls)
+            tls.connection_made(raw)
+            if self.early:
+                tls.get_buffer(EARLY)[:len(self.early)] = self.early
+                tls.buffer_updated(len(self.early))
+        if self.early and not raw.is_closing():
+            raw.resume_reading()
+        self.early = b""
+
+    def turned_away(self) -> None:
+        self.http.connections.discard(self)
+        self._end()
+
+    def connection_lost(self, _exc) -> None:
+        """Ended while it waited."""
+        self.connections.left_the_line(self)
+        self.http.connections.discard(self)
+        self.http.parser = None
 
     def _shaken(self, waiter) -> None:
         """The handshake is over: uvicorn's protocol has its transport, or there was none (not TLS, too slow, gone)."""
@@ -362,7 +717,9 @@ def _with_door(loop, at_most: int):
         nonlocal connections
         if connections is None:
             connections = loop.connections = _connections_here(at_most)
-        return await create_server(lambda: Door(loop, protocol_factory, ssl, connections), *args, **kwargs)
+        server = await create_server(lambda: Door(loop, protocol_factory, ssl, connections), *args, **kwargs)
+        connections.listening += map(_Listening, server.sockets)
+        return server
 
     loop.create_server = guarded
     return loop
@@ -412,11 +769,16 @@ class _Line:
     TLS is a quarter of a MiB each."""
 
     def __init__(self, transport):
-        self.write, self.close, self.is_closing = transport.write, transport.close, transport.is_closing
+        self._write, self.close, self.is_closing = transport.write, transport.close, transport.is_closing
         self.resume_reading, self.pause_reading = transport.resume_reading, transport.pause_reading
+        self.written = 0
+
+    def write(self, data) -> None:
+        self.written += len(data)
+        self._write(data)
 
     def cut(self) -> None:
-        self.write = self.close = self.resume_reading = self.pause_reading = lambda *_: None
+        self._write = self.close = self.resume_reading = self.pause_reading = lambda *_: None
         self.is_closing = lambda: True
 
 
@@ -440,6 +802,11 @@ class RequestGuard(HttpToolsProtocol):
         self._still_timer = None
         self._leave_timer = None
         self._still = None              # what waited for the reader at the last look, and since when
+        self._took = None               # what it had taken when its speed was first looked at for this answer,
+        self._waited = 0.0              # how long the answer waited for it since then,
+        self._waits_since = 0.0         # but for this time, which goes on,
+        self._slow = False              # and whether it took too little in that time
+        self._tail = None               # the same for the end of an answer, which only the system holds
 
     # what comes in
 
@@ -468,6 +835,7 @@ class RequestGuard(HttpToolsProtocol):
             to = self._piece(data, at, size)
             if not self._left:
                 if self._loose + to - at > HEAD_LIMIT:
+                    self._loose += size - at
                     self._too_large()
                     return
                 self._loose += to - at
@@ -517,6 +885,8 @@ class RequestGuard(HttpToolsProtocol):
         return most if found < 0 else found + len(END)
 
     def _too_large(self) -> None:
+        if self.place is not None:
+            self.place.head_too_large(self._loose, len(self.headers or ()))
         if self.cycle is None or self.cycle.response_complete:
             words = b"The request's headers are too large."
             self.transport.write(b"".join([
@@ -542,6 +912,8 @@ class RequestGuard(HttpToolsProtocol):
         still = still + 1 if waits == before else 0
         if any(waits) and still < 5:
             self._leave_timer = self.loop.call_later(LEAVE_SECONDS, self._left_yet, waits, still)
+        elif self.place is not None:
+            self.place.end()
         else:
             self._cut()
 
@@ -563,6 +935,7 @@ class RequestGuard(HttpToolsProtocol):
         if len(self.headers) > HEAD_LINES:
             raise ValueError("too many lines")      # to the parser an error: send_400_response, above
         self._loose = self._came = self._beside = 0
+        self._tail = None
         self.flow.paused_for = 0.0
         for name, value in self.headers:
             if name == b"content-length":
@@ -615,6 +988,7 @@ class RequestGuard(HttpToolsProtocol):
         if self.cycle is not None and self.cycle.response_complete:         # else it is the next one, which waits
             self.cycle.body = b""                   # what came and was not read
         super().on_response_complete()
+        self._took = None
         if self.place is not None:
             self.place.since = time.monotonic()
         if self._rest is not None and not self.pipeline and not self.transport.is_closing():
@@ -631,6 +1005,10 @@ class RequestGuard(HttpToolsProtocol):
     def unread(self) -> bool:
         """Of a request that is answered: whether some of its body has not come."""
         return bool(self._left or self._chunks)
+
+    def owed(self) -> bool:
+        """Of a request that is answered: whether the other side has not taken all of the answer."""
+        return any(_waiting(self.transport))
 
     def _watch(self) -> None:
         """While no request is being answered, a head has HEAD_SECONDS to be whole, and what is left of a body whose
@@ -677,9 +1055,16 @@ class RequestGuard(HttpToolsProtocol):
 
     def pause_writing(self) -> None:
         super().pause_writing()
-        self._still = None
+        self._still, self._waits_since = None, time.monotonic()
+        if self._took is None:
+            self._took, self._waited, self._slow = self._taken(_waiting(self.transport)), 0.0, False
         if self._still_timer is None:
             self._look()
+
+    def resume_writing(self) -> None:
+        if self.flow.write_paused:
+            self._waited += time.monotonic() - self._waits_since
+        super().resume_writing()
 
     def _look(self) -> None:
         """Whether the reader takes anything while an answer waits for it."""
@@ -689,14 +1074,33 @@ class RequestGuard(HttpToolsProtocol):
         waits = _waiting(self.transport)
         if self._still is None or self._still[0] != waits:
             self._still = (waits, time.monotonic())
+        self._too_slow(waits, time.monotonic())
         self._still_timer = self.loop.call_later(LOOK_SECONDS, self._look)
 
+    def _taken(self, waits: tuple) -> int:
+        return self._line.written - sum(filter(None, waits))
+
+    def _too_slow(self, waits: tuple, now: float) -> bool:
+        """Whether the reader took less than it must in the last SLOW_WITHIN_SECONDS, or fewer: only the time in which
+        an answer waited for it counts."""
+        taken, waited = self._taken(waits), self._waited + now - self._waits_since
+        if waited >= SLOW_AFTER_SECONDS:
+            self._slow = taken - self._took < waited * SLOW_BYTES_A_SECOND
+        if waited >= SLOW_WITHIN_SECONDS:
+            self._took, self._waited, self._waits_since = taken, 0.0, now
+        return self._slow
+
     def stands_still(self, now: float, within: float) -> bool:
-        """Whether the request being answered goes on neither way: the reader took nothing for so long, or no more of
-        the body comes."""
+        """Whether the request being answered goes on neither way: the reader took nothing for so long, or hardly
+        anything for longer, or no more of the body comes."""
+        if self.answered():
+            if self._tail is None:
+                self._tail = _Tail()
+            return self._tail.stands_still(sum(filter(None, _waiting(self.transport))), now, within)
         if self.flow.write_paused:
-            return (self._still is not None and now - self._still[1] >= within
-                    and self._still[0] == _waiting(self.transport))
+            waits = _waiting(self.transport)
+            return (self._still is not None and now - self._still[1] >= within and self._still[0] == waits
+                    or self._too_slow(waits, now))
         if (self.cycle.more_body and self.place is not None and not self.flow.read_paused
                 and not self.cycle.waiting_for_100_continue):       # else it is the server that has not read on
             age = now - self.place.since - self.flow.paused_for
@@ -705,18 +1109,185 @@ class RequestGuard(HttpToolsProtocol):
         return False
 
 
+class _Tail:
+    """How the other side takes the end of what was written, which only the system still holds."""
+    __slots__ = ("left", "at", "_first", "_since", "_slow")
+
+    def __init__(self):
+        self.left, self._slow = None, False
+
+    def stands_still(self, left: int, now: float, within: float) -> bool:
+        if self.left is None:
+            self._first, self._since = left, now
+        if left != self.left:
+            self.left, self.at = left, now
+        waited = now - self._since
+        if waited >= SLOW_AFTER_SECONDS:
+            self._slow = self._first - left < waited * SLOW_BYTES_A_SECOND
+        if waited >= SLOW_WITHIN_SECONDS:
+            self._first, self._since = left, now
+        return self._slow or now - self.at >= within
+
+
+class _Rest:
+    """A connection that was closed here while the system still holds some of what was written on it. It has its place
+    until that was taken, or nothing of it for REST_STILL_SECONDS. For Connections it is a reader like the others."""
+
+    @classmethod
+    def of(cls, place: Place):
+        """None where the system holds nothing any more."""
+        if not _left(place.raw):
+            return None
+        own = _own(place.raw)
+        if own is None:
+            return None
+        try:
+            if not _closed(own):
+                own.shutdown(socket.SHUT_WR)            # as closing it would, which this second number for it keeps off
+                return cls(place, own)
+        except OSError:
+            pass
+        own.close()
+        return None
+
+    def __init__(self, place: Place, own):
+        self.place, self.own, self.tail, self._after = place, own, _Tail(), LINE_PAUSE_SECONDS
+        self._look()
+
+    def _look(self) -> None:
+        if self.own is None:
+            return
+        left, now = _left(self), time.monotonic()
+        self.tail.stands_still(left or 0, now, 0.0)
+        if not left or _closed(self.own) or now - self.tail.at >= REST_STILL_SECONDS:
+            self.end()
+            return
+        self.place._book.later(self._after, self._look)
+        self._after = min(2 * self._after, LOOK_SECONDS)
+
+    def end(self) -> None:
+        own, self.own = self.own, None
+        if own is None:
+            return
+        if _left(own):
+            _drop(own)
+        else:
+            own.close()
+        self.place._book.leave(self.place)
+
+    def get_extra_info(self, _name: str):
+        return self.own
+
+    def answered(self) -> bool:
+        return True
+
+    def unread(self) -> bool:
+        return False
+
+    def owed(self) -> bool:
+        return True
+
+    def spoke(self) -> bool:
+        return False
+
+    def stands_still(self, now: float, within: float) -> bool:
+        return self.tail.stands_still(_left(self) or 0, now, within)
+
+
+def _own(transport):
+    """A connection's socket under a second number: the loop's own object for it does not let one set anything."""
+    try:
+        return socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0,
+                             os.dup(transport.get_extra_info("socket").fileno()))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+class _Listening:
+    """A socket that new connections come from. They start with its buffer, and with the lock on that taken off again
+    the system lets theirs grow as they are read, as it always does. Where it cannot be taken off nothing is done."""
+
+    def __init__(self, listener):
+        self.listener = listener
+        self.usual = listener.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+
+    def narrow(self, narrow: bool) -> None:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0, os.dup(self.listener.fileno())) as own:
+                own.setsockopt(socket.SOL_SOCKET, SO_BUF_LOCK, 0)
+                own.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, min(NEW_NARROW, self.usual // 2)
+                               if narrow else self.usual // 2)          # the system doubles it
+                own.setsockopt(socket.SOL_SOCKET, SO_BUF_LOCK, 0)
+        except (OSError, ValueError):
+            pass
+
+
+def _drop(own) -> None:
+    """Closed so that the system drops what it holds, and tells the other side."""
+    try:
+        own.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    except OSError:
+        pass
+    own.close()
+
+
+def _closed(own) -> bool:
+    """Whether the connection is over for the system, too: the other side has ended it."""
+    try:
+        return own.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0] == 7
+    except (AttributeError, OSError):
+        return True
+
+
+def _buffers(transport, size: Optional[int]) -> None:
+    """The system holds no more than this for a connection from now on, or as much as it likes (None)."""
+    s = _own(transport)
+    if s is None:
+        return
+    with s:
+        if size is None:
+            try:
+                s.setsockopt(socket.SOL_SOCKET, SO_BUF_LOCK, 0)
+                return
+            except OSError:
+                size = WIDE
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, size)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, size)
+        except OSError:
+            pass
+
+
+def _asks(transport, what: str) -> Optional[int]:
+    """What the system says of a connection's socket; None where it says nothing."""
+    try:
+        import fcntl
+        import termios
+        number = (transport if isinstance(transport, socket.socket) else transport.get_extra_info("socket")).fileno()
+        return struct.unpack("i", fcntl.ioctl(number, getattr(termios, what), b"\0" * 4))[0]
+    except (ImportError, AttributeError, OSError, ValueError):
+        return None
+
+
+def _unread(transport) -> Optional[int]:
+    """How many bytes have come and were not read."""
+    return _asks(transport, "FIONREAD")
+
+
+def _left(transport) -> Optional[int]:
+    """How many bytes the system holds that the other side has not confirmed."""
+    return _asks(transport, "TIOCOUTQ")
+
+
+def _sent(door) -> int:
+    """How much one that waits has sent so far."""
+    return len(door.early) + (_unread(door.raw) or 0)
+
+
 def _waiting(transport) -> tuple:
     """What was written and not taken yet: here, and in the system, which takes far more and says how much of it the
     other side has not confirmed. Any change of either is a reader that reads."""
-    here = transport.get_write_buffer_size()
-    try:
-        import fcntl
-        import struct
-        import termios
-        number = transport.get_extra_info("socket").fileno()
-        return here, struct.unpack("i", fcntl.ioctl(number, termios.TIOCOUTQ, b"\0" * 4))[0]
-    except (ImportError, AttributeError, OSError, ValueError):
-        return here, None
+    return transport.get_write_buffer_size(), _left(transport)
 
 
 class _Socket:
@@ -728,6 +1299,9 @@ class _Socket:
         self.protocol = protocol
 
     def answered(self) -> bool:
+        return False
+
+    def owed(self) -> bool:
         return False
 
     def spoke(self) -> bool:
