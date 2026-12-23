@@ -195,6 +195,27 @@ def test_a_department_is_not_both_named_and_removed(sessions, engine, key, named
     assert there == (str(group) in _global(sessions).get(key, [])), said
 
 
+@pytest.mark.parametrize("turn", ["DEPARTMENTS", "ADMIN_ADDRESSES"])
+def test_the_servers_own_command_waits_for_both_turns_before_the_settings(sessions, engine, turn):  # noqa: F811
+    """Held first, the settings and a turn would be two that a page's save and the command wait for in a circle."""
+    from app.core import host_settings
+    who = _person(sessions, m.RoleEnum.ADMIN, email=f"{secrets.token_hex(4)}@example.com")
+    _settings(sessions, login_identifier="username")
+    free = []
+
+    async def command(db):
+        host_settings.set_from(db, api, json.dumps({"password_min_length": 14}))
+        return "saved"
+
+    def look(on):
+        free.append(on.execute(text("SELECT count(*) FROM (SELECT 1 FROM system_settings WHERE key = 'global' "
+                                    "FOR UPDATE SKIP LOCKED) AS held")).scalar())
+    held = "SELECT pg_advisory_xact_lock({}, {}) FROM users WHERE id = '{}'".format(
+        *getattr(api.one_at_a_time, turn), who)
+    assert _at_once(sessions, engine, held, command, then=look) == ["saved"]
+    assert free == [1] and _global(sessions)["password_min_length"] == 14
+
+
 @pytest.mark.parametrize("key, one, other, save", [
     (api.LOGS_SETTINGS_KEY, "web", "sftp", api._set_logs_settings),
     ("brand", "org_name", "product_name", set_brand_overrides)])
@@ -300,7 +321,7 @@ def case(sessions):
 
 
 @pytest.mark.parametrize("step", ["approve", "reject"])
-def test_a_case_withdrawn_meanwhile_is_not_decided_at_the_server(sessions, engine, case, step, monkeypatch):  # noqa: F811
+def test_a_case_withdrawn_meanwhile_is_not_decided_at_the_server(sessions, engine, case, step, monkeypatch):  # noqa
     from app.core import case_eligibility
     from app.core.host_operator import _Answer
     monkeypatch.setattr(auditor_rights, "access_enabled", lambda: True)

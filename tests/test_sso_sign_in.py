@@ -1538,6 +1538,23 @@ def test_a_rooms_guest_kept_out_for_want_of_a_place_is_told_so_and_recorded_unde
     assert "no place left" in words and "another account" not in words and words != sso.reason_text(sso.ACCOUNT_LIMIT)
 
 
+def test_a_sign_in_whose_account_is_being_changed_goes_back_to_the_page_as_busy(monkeypatch):
+    """The groups wait for the account's turn, and refuse when it does not come: said on the sign-in page as every
+    refusal is, not as an error of the server. Mutation: the groups applied outside the refusals' way out."""
+    from app.services import sso_groups
+    from app.services import sso_sign_in as sso
+    alice, p = _user(), _provider()
+    h = Harness(monkeypatch, [alice], [p], identities=[_identity(alice, p)])
+
+    def applied(db, row, user, answer):
+        raise sso.Refusal(sso.BUSY, sso.ACCOUNT_BUSY)
+    monkeypatch.setattr(sso_groups, "apply", applied)
+    _status, out = h.start(p)
+    state, _ = h.state_of(out["authorization_url"])
+    status, location, _ = h.callback(p, state)
+    assert (status, location) == (302, f"/#sso-error={sso.BUSY}")
+
+
 REFUSALS = ("login_failure", "sso_sign_in_refused", "sso_flow_refused")
 
 

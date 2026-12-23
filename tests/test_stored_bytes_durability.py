@@ -430,6 +430,31 @@ def test_a_copy_is_on_the_disk_before_its_row(disk, tmp_path, monkeypatch):
     assert synced[1:] == (_ino(blob), blob.stat().st_size)
 
 
+@pytest.mark.parametrize("asked, still, replaces", [(True, True, True), (True, False, False), (False, True, False)])
+def test_a_copy_replaces_a_file_only_with_the_right_there_is_when_its_bytes_are_written(disk, tmp_path, monkeypatch,
+                                                                                         asked, still, replaces):
+    """As an upload over SFTP. A move to another vault and a folder's copy come here too. Mutation: what was asked
+    before the bytes is used."""
+    from app.services import vault_service as vs
+    svc, vault, _committed = _service(tmp_path, disk)
+    monkeypatch.setattr(vs, "would_exceed_deployment_storage", lambda db, n: (False, 0, 0))
+    written, told, rights = [], [], [True]
+
+    def chunks():
+        yield b"one "
+        rights[0] = still           # taken away while the bytes are on their way
+        written.append("bytes")
+    svc.open_download_stream = lambda *a, **k: SimpleNamespace(chunks=chunks, close=lambda: None)
+    svc.permission_service.can_access_vault = lambda user, vault_id, right: (
+        rights[0] and (vault_id, right) == (vault.id, vs.VaultPermissionEnum.DELETE) and written == ["bytes"])
+    svc.finalize_streaming_upload = lambda info, total, checksum, **kw: told.append(kw["replace_same_name"]) or (
+        SimpleNamespace(id=info["id"], password_hash=None))
+    source = SimpleNamespace(id=uuid.uuid4(), vault_id=vault.id, size_bytes=4, original_name="a.txt", name="a.txt",
+                             mime_type="text/plain", password_hash=None)
+    svc._stream_copy_file_record(source, SimpleNamespace(id="u"), vault.id, None, replace_same_name=asked)
+    assert told == [replaces]
+
+
 def test_a_copy_whose_sync_fails_writes_no_row_and_leaves_no_file(disk, tmp_path, monkeypatch):
     from app.services import vault_service as vs
     svc, vault, committed = _service(tmp_path, disk)
