@@ -295,21 +295,11 @@ def _another_case_meanwhile(name):
     return write
 
 
-def _between_the_look_and_the_write(w, monkeypatch, write):
+def _after_the_first_look(w, monkeypatch, write):
     """As _meanwhile, for an administrator's create: its password is hashed before its first look at the name, so
     ``write`` is committed just after that look."""
     from app.services import auth_service
-    done, real = [], auth_service.email_in_use
-
-    def looked(db, address):
-        if not done:
-            done.append(True)
-            with w.factory() as other:
-                write(other)
-                other.commit()
-        return real(db, address)
-    monkeypatch.setattr(auth_service, "email_in_use", looked)
-    return done
+    return _between_the_look_and_the_write(monkeypatch, w, auth_service, "email_in_use", write)
 
 
 @pytest.fixture(params=[-1, 5], ids=["no limit", "a limit"])
@@ -340,7 +330,7 @@ def test_an_account_made_meanwhile_in_another_case_is_found_under_the_turn(w, mo
     elif path in ("invited", "invited_through"):
         made = _invite(w, "mona")
     turns.clear()
-    done = (_between_the_look_and_the_write if path == "create" else _meanwhile)(
+    done = (_after_the_first_look if path == "create" else _meanwhile)(
         w, monkeypatch, _another_case_meanwhile("MONA"))
     failures = "account_invitation_accept_failed"
     if path == "signup":
