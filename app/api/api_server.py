@@ -33204,11 +33204,13 @@ async def delete_folder(
 ):
     """Delete a folder and everything inside it (recursive, secure file wipe). When a file in it
     cannot be deleted, the delete stops there and answers 409: the folder is kept, with that file and
-    the ones not reached yet."""
+    the ones not reached yet. So it does when the caller may no longer do this: their session, account or
+    credential was ended meanwhile, which each file asks again."""
     permission_service = PermissionService(db)
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
     try:
+        password_before = _vault_credential_fingerprint(db, vault_id)       # before the check, as a move reads it
         await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password, require_password=True)
         # A path-scoped temp credential may only delete a folder (subtree) within its scope.
         require_folder_scope(db, current_user, vault_id, folder_id)
@@ -33230,6 +33232,13 @@ async def delete_folder(
         # is kept: deleting it anyway would take that file's row with it and leave its bytes on disk
         # and its size in the vault's counters.
         person_id, outcome = current_user.id, None
+        token = _bearer_credentials(request).credentials
+
+        def still_allowed():
+            # The same account object as the deletion has: what is read again of it (its scope too) is what it goes by.
+            user, _ = _admitted_again(db, token, vault_id, password_before, "FOLDER_MANAGE", "folder.delete")
+            require_folder_scope(db, user, vault_id, folder_id)
+            return True
 
         def so_far(now):
             nonlocal outcome
@@ -33258,7 +33267,8 @@ async def delete_folder(
 
         try:
             outcome = await _deleted_off_the_loop(
-                db, vault_service.deletion_of_folder_tree(vault_id, folder_id, current_user, so_far=so_far))
+                db, vault_service.deletion_of_folder_tree(vault_id, folder_id, current_user, so_far=so_far,
+                                                          still_allowed=still_allowed))
         except BaseException:
             # The server stops, or the permission was taken away meanwhile: what is deleted already is recorded.
             if outcome is not None and outcome.deleted:

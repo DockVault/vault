@@ -1169,7 +1169,8 @@ class _StreamingUpload:
                 try:
                     new_file = vault_service.finalize_streaming_upload(
                         file_info=self._file_info, total_size=total_size, checksum=checksum,
-                        replace_same_name=self._can_overwrite)
+                        replace_same_name=self._can_overwrite and self._interface._may_replace_files(
+                            vault_service, user, self._vault_id))
                 except Exception:
                     # finalize failed AFTER the terminal was written -> remove the blob, unless the row was
                     # stored all the same, so a failed put leaves no encrypted file with no File row.
@@ -2155,12 +2156,13 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                     # SAME transaction as the new insert (old same-name row deleted before
                     # the new one commits) — so a failed/oversize upload never destroys the
                     # existing file, and the two never coexist under the name unique index.
-                    # Still gated by file.delete (no silent capability bypass): when the
-                    # principal can't overwrite, replace_same_name=False and a clash that
-                    # slipped past the open() no-clobber check fails the put (DuplicateName).
+                    # Still gated by file.delete (no silent capability bypass), as it is now: the
+                    # right may have been taken away since the open. When the principal can't
+                    # overwrite, replace_same_name=False and a clash that slipped past the open()
+                    # no-clobber check fails the put (DuplicateName).
                     new_file = vault_service.finalize_streaming_upload(
                         file_info=file_info, total_size=total_size, checksum=checksum,
-                        replace_same_name=can_overwrite,
+                        replace_same_name=can_overwrite and interface._may_replace_files(vault_service, user, vault_id),
                     )
                     committed = True
                     interface._audit(user, "file_upload", str(new_file.id),
@@ -2418,9 +2420,13 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
             # counters); the folders only when none is left -- mirrors the web delete_folder
             # handler. A file that cannot be deleted stops it and the folder is kept: removing it
             # anyway would take that file's row with it, and leave its bytes on disk and its size
-            # in the vault's counters.
+            # in the vault's counters. Before each file it is asked again whether this connection still
+            # stands: the session, device or credential may be ended, or the account locked, meanwhile.
+            vault_id, person_id = vault.id, user.id
             try:
-                outcome = vault_service.delete_folder_tree(vault.id, folder_id, user)
+                outcome = vault_service.delete_folder_tree(
+                    vault_id, folder_id, user,
+                    still_allowed=lambda: self._check_session_valid() and self._load_principal(db) is not None)
             except PermissionDeniedError:
                 db.rollback()
                 return paramiko.SFTP_PERMISSION_DENIED
@@ -2429,22 +2435,27 @@ class SFTPServerInterface(paramiko.SFTPServerInterface):
                 return paramiko.SFTP_NO_SUCH_FILE
             except Exception as e:  # noqa: BLE001
                 db.rollback()
-                safe_event('rmdir.failed', e, vault=vault.id)
+                safe_event('rmdir.failed', e, vault=vault_id)
                 return paramiko.SFTP_FAILURE
             # Feed the whole subtree to the bulk-deletion detector as ONE record (SFTP rmdir is a
             # high-throughput deletion vector), also when it stopped part way. Best-effort:
             # monitoring must never fail the rmdir.
             if outcome.deleted:
-                self._count_deleted(db, user, vault.id, outcome.deleted)
+                try:
+                    from app.services.security_monitor import get_security_monitor
+                    get_security_monitor(db).record_file_deletion(
+                        str(person_id), str(vault_id), file_count=outcome.deleted)
+                except Exception:
+                    pass
             if not outcome.folder_deleted:
-                safe_event('rmdir.incomplete', vault=vault.id, removed=outcome.deleted)
+                safe_event('rmdir.incomplete', vault=vault_id, removed=outcome.deleted)
                 self._audit(user, "folder_delete", str(folder_id),
-                            {"vault_id": str(vault.id), "via": "sftp",
+                            {"vault_id": str(vault_id), "via": "sftp",
                              "files_deleted": outcome.deleted, "files_left": outcome.left},
                             status="failure")
-                return paramiko.SFTP_FAILURE
+                return paramiko.SFTP_PERMISSION_DENIED if outcome.refused else paramiko.SFTP_FAILURE
             self._audit(user, "folder_delete", str(folder_id),
-                        {"vault_id": str(vault.id), "via": "sftp"})
+                        {"vault_id": str(vault_id), "via": "sftp"})
             return paramiko.SFTP_OK
 
     def chattr(self, path: str, attr: paramiko.SFTPAttributes):

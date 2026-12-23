@@ -445,10 +445,12 @@ def _files(n: int) -> str:
 
 class FolderDeletion(NamedTuple):
     """What VaultService.delete_folder_tree did: how many files it deleted, how many are still in
-    the folder, and whether the folder went -- which it does only when no file is left in it."""
+    the folder, and whether the folder went -- which it does only when no file is left in it.
+    ``refused``: it stopped part way because the caller may no longer do this."""
     deleted: int
     left: int
     folder_deleted: bool
+    refused: bool = False
 
     def refusal(self) -> str:
         """What to tell the person whose folder was kept."""
@@ -2920,12 +2922,26 @@ class VaultService:
         self._removed([locked.storage_path])
 
     def delete_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID,
-                           user: User) -> "FolderDeletion":
-        """Delete a folder with what is in it, all of it here (deletion_of_folder_tree). Not for the event loop."""
-        return self._at_once(self.deletion_of_folder_tree(vault_id, folder_id, user))
+                           user: User, *, still_allowed=None) -> "FolderDeletion":
+        """Delete a folder with what is in it, all of it here (deletion_of_folder_tree). Not for the event loop. When
+        the caller may no longer delete a later file, no further one is deleted and the outcome says so (``refused``),
+        so that what is gone can be recorded."""
+        outcome = None
+
+        def so_far(now):
+            nonlocal outcome
+            outcome = now
+        try:
+            return self._at_once(self.deletion_of_folder_tree(vault_id, folder_id, user, so_far=so_far,
+                                                              still_allowed=still_allowed))
+        except PermissionDeniedError:
+            if outcome is None:
+                raise
+        self.db.rollback()
+        return outcome._replace(refused=True)
 
     def deletion_of_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID, user: User, *,
-                                so_far=lambda outcome: None):
+                                so_far=lambda outcome: None, still_allowed=None):
         """A generator, as deletion_of_file: it yields one note, then the removal of each file's bytes, one after
         another, and returns a FolderDeletion. ``so_far`` is called with one as soon as a file's row is gone, for
         whoever stops part way and never gets the last one.
@@ -2949,7 +2965,14 @@ class VaultService:
         Returns how many files were deleted, how many are still in the folder, and whether the
         folder was deleted. Raises FolderNotFoundError if the folder is not in the vault, and
         PermissionDeniedError, deleting no further file, if `user` may not delete one.
+        `still_allowed` is asked before every file and before the folders: whether the one who asked
+        for this is still let in at all. It returns whether they are, or raises.
         """
+        def ask_again():
+            if still_allowed is not None and not still_allowed():
+                self.db.rollback()
+                raise PermissionDeniedError("You may no longer delete this folder")
+
         self._refuse_a_fixed_folder(folder_id)
         tree = self._folder_tree_ids(vault_id, folder_id, lock=False)
         if not tree:
@@ -2966,6 +2989,7 @@ class VaultService:
             return str(folder_id) in folder_ancestry(self.db, vault_id, now)
         deleted = 0
         for position, fid in enumerate(file_ids):
+            ask_again()
             try:
                 for remove in self.deletion_of_file(fid, user, still_in=lies_under_it, noted=True):
                     so_far(FolderDeletion(deleted + 1, len(file_ids) - position - 1, False))
@@ -2991,6 +3015,7 @@ class VaultService:
             so_far(FolderDeletion(deleted, len(file_ids) - position - 1, False))
         yield removal_notes.Noting(self._removed, stored)
 
+        ask_again()
         try:
             # The vault row first, as every other writer takes it, then the folders from the top.
             self.db.query(Vault.id).filter(Vault.id == vault_id).with_for_update(key_share=True).first()
@@ -3611,8 +3636,11 @@ class VaultService:
             self._give_up(file_info, FileNotFoundError("File not found"))
         file_info['password_hash'] = source.password_hash
         try:
+            # The right to replace a file as it is now: it was asked before the whole file was written.
             new_file = self.finalize_streaming_upload(
-                file_info, total, hasher.hexdigest(), replace_same_name=replace_same_name,
+                file_info, total, hasher.hexdigest(),
+                replace_same_name=replace_same_name and self.permission_service.can_access_vault(
+                    user, dest_vault_id, VaultPermissionEnum.DELETE),
             )
         except StorageLimitExceeded as refused:
             # Another file took the room since the check above; the copy is removed already. Over the

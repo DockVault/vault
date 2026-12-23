@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import inspect
 import os
 import stat
 import uuid
@@ -480,7 +481,8 @@ def _sftp_fakes(monkeypatch, tmp_path, disk):
 
     monkeypatch.setattr(interface, "_authorize_upload_persist", authorize)
     monkeypatch.setattr(interface, "_audit", lambda *a, **k: disk.mark("audit"))
-    vault_service.answers = answers
+    monkeypatch.setattr(interface, "_may_replace_files", lambda service, user, vault_id: vault_service.may_replace)
+    vault_service.answers, vault_service.may_replace = answers, True
     return mod, interface, vault_service, committed
 
 
@@ -592,6 +594,23 @@ def test_an_sftp_buffered_upload_is_on_the_disk_before_its_row(disk, tmp_path, m
     assert disk.kinds() == _expect("lock", "file", "dir", "lock", "commit", "audit")
     assert disk.events[1][1] == _ino(blob) and len(committed) == 1
     assert blob.read_bytes() == b"buffered upload", "the committed file's blob was removed"
+
+
+@pytest.mark.parametrize("still", [True, False])
+@pytest.mark.parametrize("how", ["streamed", "buffered"])
+def test_an_sftp_upload_replaces_a_file_only_with_the_right_it_has_at_the_close(disk, tmp_path, monkeypatch, how,
+                                                                                still):
+    """The right to delete was there at the open and taken away before the close: the file that has the name stays.
+    Mutation: what the open found is used."""
+    if how == "streamed":
+        stream, _blob, committed = _streaming(monkeypatch, tmp_path, disk)
+        interface, close = stream._interface, stream.close
+    else:
+        finalize, staged, _blob, committed, _answers = _buffered(monkeypatch, tmp_path, disk)
+        interface, close = inspect.getclosurevars(finalize).nonlocals["interface"], lambda: finalize(str(staged))
+    monkeypatch.setattr(interface, "_may_replace_files", lambda service, user, vault_id: still)
+    close()
+    assert [kw["replace_same_name"] for kw in committed] == [still]
 
 
 def test_an_sftp_buffered_upload_whose_sync_fails_writes_no_row(disk, tmp_path, monkeypatch):

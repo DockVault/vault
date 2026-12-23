@@ -291,7 +291,8 @@ def monitor(monkeypatch):
     return fed
 
 
-def _web_delete(monkeypatch, tmp_path, *, held=()):
+def _web_delete(monkeypatch, tmp_path, *, held=(), until=None):
+    """``until``: the session ends after so many steps."""
     import app.api.api_server as S
 
     db, vault, folders, files = _world(tmp_path)
@@ -305,8 +306,19 @@ def _web_delete(monkeypatch, tmp_path, *, held=()):
     monkeypatch.setattr(S, "AuditLogger", lambda db: audit)
     monkeypatch.setattr(S, "require_folder_scope", lambda *a, **k: None)
     monkeypatch.setattr(S, "get_client_ip", lambda request: "203.0.113.9")
+    monkeypatch.setattr(S, "_vault_credential_fingerprint", lambda db, vault_id: "hash")
+    asked = []
+
+    def admitted(db, token, vault_id, password_before, group, cap):
+        assert (token, vault_id, password_before, group, cap) == ("t", vault.id, "hash", "FOLDER_MANAGE",
+                                                                  "folder.delete")
+        asked.append(cap)
+        if until is not None and len(asked) > until:
+            raise HTTPException(status_code=401, detail="Not signed in")
+        return SimpleNamespace(id=uuid.uuid4()), vault
+    monkeypatch.setattr(S, "_admitted_again", admitted)
     call = inspect.unwrap(S.delete_folder)(
-        vault_id=vault.id, folder_id=folders["A"].id, request=None,
+        vault_id=vault.id, folder_id=folders["A"].id, request=SimpleNamespace(headers={"authorization": "Bearer t"}),
         current_user=SimpleNamespace(id=uuid.uuid4()), db=db, x_vault_password=None)
     return call, db, folders, files, totals, audit
 
@@ -333,6 +345,52 @@ def test_the_web_delete_of_a_folder_whose_files_all_go_succeeds(monkeypatch, tmp
     (row,) = audit.rows
     assert (row["action"], row["status"]) == ("folder_delete", "success")
     assert monitor == [4]
+
+
+def test_the_web_delete_stops_where_its_caller_is_shut_out(monkeypatch, tmp_path, monitor):
+    """The account, the session or the credential ended after two of four files: the rest stays, and what went is
+    recorded. Mutation: the steps ask nothing."""
+    call, db, folders, files, totals, audit = _web_delete(monkeypatch, tmp_path, until=2)
+    with pytest.raises(HTTPException) as answered:
+        run_coroutine(call)
+    assert answered.value.status_code == 401
+    assert _left(db, Folder) == _ids(folders.values()) and len(_left(db, File)) == len(files) - 2
+    (row,) = audit.rows
+    assert (row["status"], row["details"]["files_deleted"], row["details"]["files_left"]) == ("failure", 2, 2)
+    assert monitor == [2]
+
+
+@pytest.mark.parametrize("ended, before", [("session", 2), ("account", 2), ("session", 0), ("permission", 2)])
+def test_sftp_rmdir_stops_where_its_caller_is_shut_out(monkeypatch, tmp_path, monitor, ended, before):
+    """As on the web. Mutation: rmdir asks once."""
+    asked = []
+
+    def rmdir(interface):
+        def stands(what, yes, no):
+            def ask(*a):
+                asked.append(what)
+                return no if ended == what and asked.count(what) > before + 1 else yes
+            return ask
+        me = interface._load_principal(None)
+        interface._check_session_valid = stands("session", True, False)
+        interface._load_principal = stands("account", me, None)
+        return interface.rmdir("/V/A")
+    if ended == "permission":
+        real = _Allow.require_vault_permission
+
+        def until(self, *a, **k):
+            asked.append(ended)
+            if asked.count(ended) > before + 1:
+                raise PermissionDeniedError("no more")
+            return real(self, *a, **k)
+        monkeypatch.setattr(_Allow, "require_vault_permission", until)
+    answer, db, folders, files, audited = _sftp(monkeypatch, tmp_path, rmdir)
+    assert answer == paramiko.SFTP_PERMISSION_DENIED
+    assert _left(db, Folder) == _ids(folders.values()) and len(_left(db, File)) == len(files) - before
+    if before:
+        ((action, status, details),) = audited
+        assert (action, status, details["files_deleted"], details["files_left"]) == ("folder_delete", "failure", 2, 2)
+    assert monitor == ([before] if before else []) and (before or not audited)
 
 
 def _slowly(monkeypatch, tmp_path):
