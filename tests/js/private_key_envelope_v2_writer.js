@@ -10,9 +10,10 @@
 //   secretsSeen   how many of them there were
 //   keysMade, keysLeft   after a refusal, the hybrid keys it had made and how many of them still work
 // "spoil" changes one step on its way, so that only the read-back can notice: "body", "record", "dropped record",
-// "another seed", "kept", "one more unlock" or "slot". "sourceOf" takes what an earlier item wrote as the source, a
-// kit's envelope for a kit. "overwrite" gives the source as an object and changes it while the call runs. "trouble" has
-// the platform fail at the account key once its checks are passed: "import", or "verify", which says yes to all.
+// "another kind", "another seed", "kept", "another unlock", "one more unlock" or "slot". "sourceOf" takes what an
+// earlier item wrote as the source, a kit's envelope for a kit. "overwrite" gives the source as an object and changes
+// it while the call runs. "trouble" has the platform fail at the account key once its checks are passed: "import", or
+// "verify", which says yes to all.
 
 const fs = require('fs');
 const path = require('path');
@@ -107,7 +108,16 @@ function watched(lib, spoil) {
             const at = given.findIndex(r => r.suite === lib.V3_HYBRID_KEY);
             given[at] = { ...given[at], secret: new Uint8Array(32).fill(7) };
         }
+        if (spoil === 'another kind') {
+            const at = given.findIndex(r => ![lib.V3_HYBRID_KEY, given[0].suite].includes(r.suite));
+            given[at] = { ...given[at], suite: given[at].suite + 1 };
+        }
         if (spoil === 'kept') others = kept.slice(0, -1);
+        if (spoil === 'another unlock') {
+            const value = Uint8Array.from(kept[kept.length - 1].value);
+            value[value.length - 1] ^= 1;
+            others = [...kept.slice(0, -1), { ...kept[kept.length - 1], value }];
+        }
         if (spoil === 'one more unlock') others = [...kept, { type: 0x7001, value: new Uint8Array(8) }];
         const text = await seal.call(lib, given, spoil === 'slot' ? password + ' ' : password, iterations,
             others, rawKey);

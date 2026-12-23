@@ -32,7 +32,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
 
 HARNESS = Path(__file__).parent / "js" / "private_key_envelope_v2_writer.js"
 NEW, RECOVERY = "a new passphrase, ünïcode too", "the recovery passphrase"
-SPOILED = ("body", "record", "dropped record", "another seed", "kept", "one more unlock", "slot")
+SPOILED = ("body", "record", "dropped record", "another kind", "another seed", "kept", "another unlock",
+           "one more unlock", "slot")
+NOT_IN_A_KIT = ("kept", "another unlock")
 ACCOUNT = {"userId": "0d9c8b7a-1111-4222-8333-444455556666", "fingerprint": "ab:cd"}
 HYBRID = 0x0102
 
@@ -133,8 +135,9 @@ def _items() -> list:
     items.append({"name": "spoiled: a new hybrid key", **full, "change": {"newHybridKey": 9}, "spoil": "body"})
     for spoil in SPOILED:
         items.append({"name": f"spoiled: {spoil}", **full, "change": {}, "spoil": spoil})
-        items.append({"name": f"spoiled kit: {spoil}", "make": "kit", **full, "recoveryPassword": RECOVERY,
-                      "account": ACCOUNT, "spoil": spoil})
+        if spoil not in NOT_IN_A_KIT:
+            items.append({"name": f"spoiled kit: {spoil}", "make": "kit", **full, "recoveryPassword": RECOVERY,
+                          "account": ACCOUNT, "spoil": spoil})
     return items
 
 
@@ -296,7 +299,7 @@ def test_nothing_that_does_not_read_back_is_handed_out(written, spoil):
     """One step of the writing is changed on its way; the text of a kit has no other outer record to lose."""
     got = written[f"spoiled: {spoil}"]
     assert got.get("operation") == "writePrivateEnvelope.read-back", got
-    if spoil != "kept":
+    if spoil not in NOT_IN_A_KIT:
         got = written[f"spoiled kit: {spoil}"]
         assert got.get("operation") == "writeRecoveryKit.read-back", got
 
