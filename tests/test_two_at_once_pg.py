@@ -28,9 +28,12 @@ set_bare_api_env()
 from _async_run import run_coroutine  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.api import api_server as api  # noqa: E402
-from app.core import kept_chats, kept_tables, lock_wait, models as m, one_at_a_time, otp_service, webauthn_settings  # noqa: E402
+from app.core import (  # noqa: E402
+    kept_chats, kept_tables, lock_wait, models as m, one_at_a_time, otp_service, vault_access, webauthn_settings,
+)
 from app.core.authorization import PermissionService  # noqa: E402
 from app.core.config import settings  # noqa: E402
+from app.core.security import name_blind_index  # noqa: E402
 from app.services.vault_service import FileServiceError, VaultService  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -220,6 +223,70 @@ def test_a_folder_and_a_file_deleted_at_once_wait_for_a_lock_beside_the_others(s
         assert db.query(m.File.id).filter_by(vault_id=vault).count() == 0
         kept = db.get(m.Vault, vault)
         assert (kept.total_size_bytes, kept.file_count) == (0, 0)
+
+
+def _three_files(sessions, person, tmp_path, monkeypatch):
+    """A vault with "a" and "b", and a folder in it with "wanted". That it was opened is not noted: the note is written
+    in a thread of its own, and would be one more that waits for the vault's row."""
+    monkeypatch.setattr(settings, "file_storage_path", str(tmp_path))
+    monkeypatch.setattr(vault_access, "_due", lambda *a: False)
+    vault, folder, a, b, c = (uuid.uuid4() for _ in range(5))
+    with sessions() as db:
+        db.add(m.Vault(id=vault, name="v", owner_id=person, total_size_bytes=3, file_count=3))
+        db.flush()
+        db.add(m.Folder(id=folder, vault_id=vault, name="f"))
+        db.flush()
+        for one, lies_in, name in ((a, None, "a"), (b, None, "b"), (c, folder, "wanted")):
+            (tmp_path / str(one)).write_bytes(b"x")
+            db.add(m.File(id=one, vault_id=vault, folder_id=lies_in, name=name, original_name=name, size_bytes=1,
+                          storage_path=str(one), name_bi=name_blind_index(vault, name)))
+        db.commit()
+    return vault, a, b, c
+
+
+def _rename_to_wanted(person, vault, file):
+    async def ask(db):
+        await _bare(api.rename_file)(vault, file, api.FileRename(new_name="wanted"), _request(),
+                                     current_user=db.get(m.User, person), db=db, x_vault_password=None)
+        return "done"
+    return ask
+
+
+def test_renames_and_a_move_to_one_name_wait_beside_the_others(sessions, engine, person, tmp_path, monkeypatch):
+    """A rename takes its vault's row before it looks, a move the file's row. All three reach their lock on the one event
+    loop, and one of them gets the name. Mutation: the call of lock_wait.alone left out of _at_once: the first holds up
+    the other two."""
+    vault, a, b, c = _three_files(sessions, person, tmp_path, monkeypatch)
+
+    async def move(db):
+        asked = _request()
+        asked.headers["authorization"] = "Bearer none"
+        await _bare(api.move_file_endpoint)(vault, c, api.ItemMoveCopy(dest_vault_id=vault), asked,
+                                            current_user=db.get(m.User, person), db=db, x_vault_password=None,
+                                            x_dest_vault_password=None, x_file_password=None)
+        return "done"
+    said = _at_once(sessions, engine, f"SELECT 1 FROM vaults, files WHERE vaults.id = '{vault}' AND files.id = '{c}'",
+                    _rename_to_wanted(person, vault, a), _rename_to_wanted(person, vault, b), move)
+    assert said.count("done") == 1 and set(said) <= {"done", 400, 409}, said     # 409: refused by the index
+    with sessions() as db:
+        assert db.query(m.File.id).filter_by(vault_id=vault, folder_id=None, name="wanted").count() == 1
+        assert db.query(m.File.id).filter_by(vault_id=vault).count() == 3
+
+
+def test_a_rename_and_the_deletion_of_its_vault_wait_beside_the_others(sessions, engine, person, tmp_path,
+                                                                       monkeypatch):
+    """The deletion takes the vault's row first too: neither ends the other, whichever comes first."""
+    vault, a, _b, _c = _three_files(sessions, person, tmp_path, monkeypatch)
+
+    async def delete(db):
+        VaultService(db, PermissionService(db)).delete_vaults_rows_at_once([vault], db.get(m.User, person))
+        db.commit()
+        return "deleted"
+    renamed, deleted = _at_once(sessions, engine, f"SELECT 1 FROM vaults WHERE id = '{vault}'",
+                                _rename_to_wanted(person, vault, a), delete)
+    assert deleted == "deleted" and renamed in ("done", 404)
+    with sessions() as db:
+        assert db.get(m.Vault, vault) is None and not db.query(m.File.id).filter_by(vault_id=vault).count()
 
 
 def test_two_departments_put_under_each_other(sessions, engine, person):

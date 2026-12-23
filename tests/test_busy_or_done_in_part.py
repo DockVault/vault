@@ -22,6 +22,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 import app.api.api_server as S  # noqa: E402
+from app.core.crypto_providers import ProviderError  # noqa: E402
 from app.core.lock_wait import LockWaitGivenUp  # noqa: E402
 from app.core.transfer_admission import TransferAdmission  # noqa: E402
 from test_uploads_asked_again_after_the_wait import _raw, _request, _World  # noqa: E402
@@ -159,9 +160,13 @@ def test_a_500_made_of_another_database_error_stays_one():
     assert (status, retry) == (500, None) and detail != S.BUSY_TRY_AGAIN
 
 
-def test_a_route_that_did_something_already_keeps_its_500():
-    status, detail, retry = _answer(_made_of(_ran_out(), make=lambda: S.DoneInPart("Failed")))
-    assert (status, retry) == (500, None) and detail != S.BUSY_TRY_AGAIN
+@pytest.mark.parametrize("beneath", [_ran_out, lambda: ProviderError("none could do it")],
+                         ids=["a lock wait that ran out", "encryption that could not run"])
+def test_a_route_that_did_something_already_keeps_its_500(beneath):
+    """A 503 is sent again by the page. Mutation: either of the two answers without the look at DoneInPart."""
+    assert _answer(_made_of(beneath()))[0] == 503
+    status, detail, retry = _answer(_made_of(beneath(), make=lambda: S.DoneInPart("Failed")))
+    assert (status, retry) == (500, None) and detail not in (S.BUSY_TRY_AGAIN, S.ENCRYPTION_UNAVAILABLE)
 
 
 # ---- a vault's password: the new one holds, and the request sent again would bring the old one ---------------------
