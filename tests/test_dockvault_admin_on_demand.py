@@ -1675,7 +1675,7 @@ def test_every_hand_run_compose_command_says_what_an_on_demand_deployment_adds()
     production = text.split("### Production without the script (advanced)", 1)[1].split("\n### ", 1)[0]
     layouts = text.split("To switch back to `combined`:", 1)[1].split("\n## ", 1)[0]
     upgrading = text.split("**From source:**", 1)[1].split("\n### ", 1)[0]
-    for part, command in ((production, "up -d --build"), (layouts, "up --build -d --force-recreate --remove-orphans"),
+    for part, command in ((production, "up -d --build"), (layouts, "up --build -d --force-recreate"),
                           (upgrading, "up -d")):
         flat = " ".join(part.split())
         assert "`docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml %s`" \
@@ -1683,7 +1683,7 @@ def test_every_hand_run_compose_command_says_what_an_on_demand_deployment_adds()
         assert "ADMIN_SURFACE=on_demand" in flat
     header = SECURE_FILE.read_text(encoding="utf-8").split("services:", 1)[0]
     assert ("#   docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up --build -d "
-            "--force-recreate --remove-orphans") in header
+            "--force-recreate") in header
 
 
 # --- the certificate, the starting run, and passkeys -----------------------------------------------------------------

@@ -323,7 +323,7 @@ def test_the_stack_is_not_recreated_with_a_value_docker_would_refuse(tmp_path, m
     assert "DOCKER_LOG_MAX_SIZE=0m is not a size Docker reads" in capsys.readouterr().out
     (tmp_path / ".env").write_text("COMPOSE_PROFILES=combined\nDOCKER_LOG_MAX_SIZE=20m\n", encoding="utf-8")
     assert tool._recreate_stack(build=True) is True
-    assert calls[-1] == ("up", "--build", "-d", "--force-recreate", "--remove-orphans")
+    assert calls[-1] == ("up", "--build", "-d", "--force-recreate")
 
 
 def test_a_release_image_is_not_pulled_with_a_value_docker_would_refuse(tmp_path, monkeypatch):

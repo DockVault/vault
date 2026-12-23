@@ -2285,7 +2285,7 @@ def test_stop_keeps_containers_via_compose_stop(tmp_path, monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(tool, "_run_dc", _dc_recorder(calls))
     tool.stop(argparse.Namespace())
-    assert calls and calls[0][0] == "stop" and "down" not in calls[0], "stop must keep containers (compose stop)"
+    assert calls == [(*dv.BOTH_LAYOUTS, "stop")], "stop must keep containers (compose stop)"
     assert "run 'down'" in capsys.readouterr().out, "stop must point at 'down' to clear the config secrets"
 
 
@@ -2298,7 +2298,7 @@ def test_down_removes_containers_and_never_passes_v(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(tool, "_run_dc", _dc_recorder(calls))
     tool.down(argparse.Namespace(lock=False, yes=True))
-    assert calls and calls[0][0] == "down", "down must run `compose down`"
+    assert calls and calls[0] == (*dv.BOTH_LAYOUTS, "down"), "down must run `compose down`"
     assert "-v" not in calls[0], "down must NEVER pass -v"
 
 
@@ -3020,8 +3020,9 @@ def test_compose_calls_close_stdin(tmp_path, monkeypatch):
     tool._stop_stack()
     tool._recreate_stack(build=True)
     assert seen, "no compose call was made"
+    assert len([cmd for cmd, _ in seen if cmd[:2] == ["docker", "compose"]]) >= 3
     for cmd, kw in seen:
-        assert cmd[:2] == ["docker", "compose"]
+        assert cmd[:2] in (["docker", "compose"], ["docker", "ps"])
         assert kw.get("stdin") is dv.subprocess.DEVNULL, \
             "%s ran with stdin open - Compose could block on an unseen prompt" % " ".join(cmd[:4])
 
@@ -3055,7 +3056,7 @@ def test_recreate_removes_only_inactive_app_profile_before_up(
     assert calls[0][0] == inactive
     assert calls[0][1]["capture"] is False
     assert "-v" not in calls[0][0]
-    assert calls[1][0] == ("up", "--build", "-d", "--force-recreate", "--remove-orphans")
+    assert calls[1][0] == ("up", "--build", "-d", "--force-recreate")
 
 
 @pytest.mark.parametrize(
@@ -3084,7 +3085,7 @@ def test_recreate_persists_legacy_or_empty_profile_before_compose(
     _without_the_start_check(tool, monkeypatch)
     assert tool._recreate_stack(build=False) is True
     assert calls[0][0] == inactive
-    assert calls[1][0] == ("up", "-d", "--force-recreate", "--remove-orphans")
+    assert calls[1][0] == ("up", "-d", "--force-recreate")
     assert dv.parse_env(env_path.read_text(encoding="utf-8"))["COMPOSE_PROFILES"] == selected
 
 

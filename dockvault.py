@@ -1254,6 +1254,37 @@ def profile_reconciliation_args(profile):
     return ("--profile", "split", "rm", "-s", "-f", "vault-api", "vault-sftp")
 
 
+# Every service this tool may stop or remove: those of the compose files here, in both layouts, and those that a release
+# since 0.30 had (none has gone so far; one that goes stays in this line, or its container is left behind).
+# Any other container of the project is the operator's own: a reverse proxy added with an override file, say.
+OWN_SERVICES = ("vault", "vault-api", "vault-sftp", "vault-db", "vault-redis", "call-relay")
+# Before a Compose command that is meant for both layouts, whichever .env selects.
+BOTH_LAYOUTS = ("--profile", "combined", "--profile", "split")
+
+
+def compose_project(env, environ=None):
+    """The project's name as Compose works it out: COMPOSE_PROJECT_NAME of the shell, else of .env, else the name the
+    compose files give."""
+    environ = os.environ if environ is None else environ
+    return (environ.get("COMPOSE_PROJECT_NAME") or env.get("COMPOSE_PROJECT_NAME") or "").strip() or DEFAULT_PROJECT
+
+
+def project_containers(project, run=subprocess.run):
+    """The containers of a Compose project, running or not, as (service, container name, running); None when Docker did
+    not answer."""
+    fmt = '{{.Label "com.docker.compose.service"}}\t{{.Names}}\t{{.State}}'
+    try:
+        r = run(["docker", "ps", "-a", "--filter", "label=com.docker.compose.project=%s" % project, "--format", fmt],
+                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if getattr(r, "returncode", 1) != 0:
+        return None
+    rows = [line.split("\t") for line in (getattr(r, "stdout", "") or "").splitlines()]
+    return [(service, name, state != "exited" and state != "created" and state != "dead")
+            for service, name, state in (row for row in rows if len(row) == 3)]
+
+
 def _allowed_hosts_name(value):
     """The host name of ALLOWED_HOSTS's first entry that is not a wildcard (a bare name, or a full origin such as
     https://name:8443, which setup writes on a web port other than 443), in lower case as the application reads it
@@ -7755,6 +7786,7 @@ class DockVault:
         self.root = root
         # Set by _start_db_only: whether vault-db was already up before the secret probe.
         self._db_was_running = False
+        self._left_said = set()          # the operator's own containers already named (_say_left_running)
         # Set by _verify_env_against_volume: the pg volume the current check is about.
         self._guard_vol = None
         # Set by _guard_db_secret: how a .env whose database password opens the volume has its ENCRYPTION_KEY checked
@@ -8228,9 +8260,9 @@ class DockVault:
         self._print_status(profiles)
 
     def _tear_down_containers(self):
-        """`compose down --remove-orphans` (removes containers, keeps data volumes). Removing the
-        containers also removes Docker's on-disk copy of their environment, so the deployment's secrets
-        stop sitting in config.v2.json / `docker inspect`. Returns True if it ran, False when there was
+        """`compose down` for both layouts (removes this tool's containers, keeps data volumes; _compose_down).
+        Removing the containers also removes Docker's on-disk copy of their environment, so the deployment's
+        secrets stop sitting in config.v2.json / `docker inspect`. Returns True if it ran, False when there was
         nothing to address (no .env). Raises SystemExit on docker-unavailable or a compose failure."""
         pal = self.pal
         ok, _ = docker_available()
@@ -8242,11 +8274,55 @@ class DockVault:
             print(pal.paint("  .env is not present (locked?); nothing to remove by this tool.", "yellow"))
             return False
         try:
-            self._run_dc("down", "--remove-orphans", capture=False, timeout=120)
+            self._compose_down(capture=False, timeout=120)
         except (OSError, subprocess.SubprocessError) as exc:
             print(pal.paint("  Down failed: %s" % exc, "red"))
             raise SystemExit(1)
         return True
+
+    def _compose_down(self, *flags, **kw):
+        """`docker compose down` for this tool's own containers, of both layouts, with any ``flags``: plain `down` leaves
+        out a container of the layout that is not selected, secrets and all. Nothing else of the project is touched
+        (no --remove-orphans): a container the operator added keeps running, and Compose then keeps the network it is
+        on, says so and answers 0. The call relay goes too when .env no longer runs it."""
+        self._remove_unnamed()
+        return self._run_dc(*(BOTH_LAYOUTS + ("down",) + flags), **kw)
+
+    def _project_containers(self):
+        """project_containers for this deployment."""
+        return project_containers(compose_project(self._admin_env(lenient=True)), run=subprocess.run)
+
+    def _unnamed(self):
+        """The names of this tool's own containers whose service is in none of the files _dc names now, so that no
+        Compose command reaches them: the call relay once CALL_RELAY is off."""
+        named = set(OWN_SERVICES)
+        if not call_relay_on(self._admin_env(lenient=True)):
+            named.discard("call-relay")
+        return [name for service, name, _ in self._project_containers() or []
+                if service in OWN_SERVICES and service not in named]
+
+    def _remove_unnamed(self):
+        """Stop and remove what _unnamed finds, by name. False, having said so, when Docker did not do it."""
+        for name in self._unnamed():
+            try:
+                for command in (["docker", "stop", name], ["docker", "rm", "-f", name]):
+                    r = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                r = None
+            if getattr(r, "returncode", 1) != 0:
+                print(self.pal.paint("  The container %s is no longer part of this deployment and could not be "
+                                     "removed (docker rm -f %s)." % (name, name), "red"))
+                return False
+        return True
+
+    def _say_left_running(self):
+        """Name, once, the running containers of the project that are not this tool's: it left them as they are."""
+        others = sorted({service or name for service, name, running in self._project_containers() or []
+                         if running and service not in OWN_SERVICES} - self._left_said)
+        if others:
+            self._left_said.update(others)
+            print("  Left running: %s. %s in this project, but not part of DockVault."
+                  % (", ".join(others), "They are" if len(others) > 1 else "It is"))
 
     def _confirm_remove(self, args):
         """Confirm removing the containers. `--yes` bypasses. Otherwise prompt, defaulting to NO -- so a
@@ -8278,13 +8354,18 @@ class DockVault:
         print(pal.paint("  Stopping the deployment, keeping its containers (data volumes kept) ...",
                         "cyan"))
         try:
-            self._run_dc("stop", capture=False, timeout=120)
+            left = self._unnamed()
+            if left:
+                subprocess.run(["docker", "stop"] + left, capture_output=True, text=True, timeout=60,
+                               stdin=subprocess.DEVNULL)
+            self._run_dc(*(BOTH_LAYOUTS + ("stop",)), capture=False, timeout=120)
         except (OSError, subprocess.SubprocessError) as exc:
             print(pal.paint("  Stop failed: %s" % exc, "red"))
             raise SystemExit(1)
         print(pal.paint("  Stopped (containers kept). WARNING: the stopped containers STILL hold the "
                         "deployment secrets in Docker's on-disk config - run 'down' to remove them "
                         "(or 'down --lock' to also seal .env).", "yellow"))
+        self._say_left_running()
 
     def down(self, args=None):
         """Stop the deployment and REMOVE its containers (`docker compose down`, never `-v` - data
@@ -8305,8 +8386,20 @@ class DockVault:
             print(pal.paint("  Stopping the deployment and removing its containers (data volumes are "
                             "kept) ...", "cyan"))
             self._tear_down_containers()
-            print(pal.paint("  Stopped and removed - the deployment's secrets are no longer held in "
-                            "Docker's container config.", "green"))
+            there = self._project_containers()
+            still = [name for service, name, _ in there or [] if service in OWN_SERVICES]
+            if still:
+                print(pal.paint("  Not all of it was removed: %s. Docker still holds the deployment's secrets with a "
+                                "container that is there. Run down again, or docker rm -f %s."
+                                % (", ".join(still), " ".join(still)), "red"))
+                raise SystemExit(1)
+            if there is None:
+                print(pal.paint("  Docker did not say whether every container is gone: docker ps -a lists what is "
+                                "there.", "yellow"))
+            else:
+                print(pal.paint("  Stopped and removed - the deployment's secrets are no longer held in "
+                                "Docker's container config.", "green"))
+            self._say_left_running()
         else:
             # Nothing this tool can address; still allow a --lock to seal a stray plaintext .env below.
             print(pal.paint("  .env is not present (locked?); nothing to remove by this tool.", "yellow"))
@@ -9610,6 +9703,9 @@ class DockVault:
         `capture` (default True) captures stdout/stderr; pass capture=False to stream Compose's own
         progress straight to the terminal for long steps."""
         capture = kw.pop("capture", True)
+        # Compose's own notice about the project's other containers advises --remove-orphans, which would remove them;
+        # and a COMPOSE_REMOVE_ORPHANS in the shell or in .env would do so without being asked.
+        kw["env"] = dict(kw.get("env") or os.environ, COMPOSE_IGNORE_ORPHANS="1", COMPOSE_REMOVE_ORPHANS="0")
         kw.setdefault("cwd", self.root)
         kw.setdefault("text", True)
         if capture:
@@ -9850,9 +9946,11 @@ class DockVault:
         # by the image about to start, before anything is taken down (_ensure_internal_tls).
         if not self._ensure_internal_tls():
             return False
-        if not self._remove_inactive_profile(inactive):
+        # By name, what is this tool's and no longer selected; never --remove-orphans, which would remove every
+        # container the operator added to the project as well.
+        if not self._remove_inactive_profile(inactive) or not self._remove_unnamed():
             return False
-        args = ["up", "-d", "--force-recreate", "--remove-orphans"]
+        args = ["up", "-d", "--force-recreate"]
         if build:
             args.insert(1, "--build")
         try:
@@ -9860,6 +9958,7 @@ class DockVault:
         except (OSError, subprocess.SubprocessError):
             return False
         up = getattr(r, "returncode", 1) == 0
+        self._say_left_running()
         # Every container was started again on the certificates just made: once the vault is healthy on them, an
         # authority a renewal replaced is no longer needed (_wait_secure_healthy, _drop_replaced_authorities).
         self._tls_restarted = up and internal_tls_on(self._load_env())
@@ -10590,9 +10689,10 @@ class DockVault:
         repoint: the fixed container names mean two sets can't run at once, so the current deployment
         must be stopped before we point at (and probe) a different set. Data is untouched (no -v)."""
         try:
-            self._run_dc("down", "--remove-orphans", timeout=120)
+            self._compose_down(timeout=120)
         except (OSError, subprocess.SubprocessError):
             pass
+        self._say_left_running()
 
     def _tail_logs(self, service=None, lines=40):
         """Print the tail of the stack's (or one service's) logs. Called when a start/health step
@@ -10891,9 +10991,10 @@ class DockVault:
             print(pal.paint("  Nothing was deleted.", "yellow"))
             return False
         try:
-            r = self._run_dc("down", "-v", "--remove-orphans", capture=False, timeout=180)
+            r = self._compose_down("-v", capture=False, timeout=180)
         except (OSError, subprocess.SubprocessError) as exc:
             self._fail("teardown failed: %s" % exc)
+        self._say_left_running()
         if getattr(r, "returncode", 1) != 0:
             # The data may survive (a volume still in use, say): setup must not go on as if it were gone, or it would
             # start on a volume the current .env may not open.
@@ -12542,9 +12643,10 @@ class DockVault:
             print(pal.paint("  Cancelled - nothing was deleted.\n", "yellow"))
             return
         try:
-            r = self._run_dc("down", "-v", "--remove-orphans", capture=False, timeout=180)
+            r = self._compose_down("-v", capture=False, timeout=180)
         except (OSError, subprocess.SubprocessError) as exc:
             self._fail("teardown failed: %s" % exc)
+        self._say_left_running()
         if getattr(r, "returncode", 1) != 0:
             # down -v did NOT succeed (e.g. a volume still in use) -> the data may survive. Do NOT move
             # the paired .env aside, or a later Setup would mint fresh secrets against surviving volumes

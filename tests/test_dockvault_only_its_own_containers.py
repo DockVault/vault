@@ -1,0 +1,342 @@
+"""dockvault.py stops and removes the containers of DockVault and no others. It gave `docker compose up` and `down`
+--remove-orphans, which removes every container of the project that is in none of the files the command names: a reverse
+proxy an operator had added with an override file was gone after an update, without a word."""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import dockvault as dv  # noqa: E402
+
+unit = pytest.mark.unit
+
+
+def _services(path):
+    text = path.read_text(encoding="utf-8")
+    block = re.split(r"^services:\s*$", text, maxsplit=1, flags=re.M)[1]
+    block = re.split(r"^[a-z]", block, maxsplit=1, flags=re.M)[0]
+    return set(re.findall(r"^  ([a-z][a-z0-9_-]*):", block, flags=re.M))
+
+
+class _Docker:
+    """Docker with containers of one project, as (service, name, state); what it is asked to do is kept."""
+
+    def __init__(self, *containers, silent=False, stuck=()):
+        self.containers, self.silent, self.stuck, self.asked = list(containers), silent, set(stuck), []
+
+    def __call__(self, cmd, **kw):
+        self.asked.append(cmd)
+        out, code = "", 0
+        if cmd[:3] == ["docker", "ps", "-a"]:
+            out, code = "\n".join("\t".join(c) for c in self.containers), int(self.silent)
+        elif cmd[:2] == ["docker", "rm"]:
+            code = int(cmd[-1] in self.stuck)
+            self.containers = [c for c in self.containers if c[1] != cmd[-1] or code]
+        elif "down" in cmd:
+            # Compose knows the services of the files it is given: the relay's only while its file is named.
+            known = set(dv.OWN_SERVICES) - (set() if any("call-relay" in word for word in cmd) else {"call-relay"})
+            self.containers = [c for c in self.containers if c[0] not in known or c[1] in self.stuck]
+        return subprocess.CompletedProcess(cmd, code, stdout=out, stderr="")
+
+    def composed(self):
+        """The Compose commands, from their first word after the files on."""
+        return [cmd[len(cmd) - 1 - cmd[::-1].index("-f") + 2:] if "rm" not in cmd else cmd[cmd.index("--profile"):]
+                for cmd in self.asked if cmd[:2] == ["docker", "compose"]]
+
+
+CADDY = ("caddy", "proxy-caddy-1", "running")
+RELAY = ("call-relay", "vault-call-relay", "running")
+VAULT = ("vault", "vault", "running")
+LEFT = "Left running: caddy. It is in this project, but not part of DockVault."
+
+
+def _tool(tmp_path, monkeypatch, docker, env="COMPOSE_PROFILES=combined\n"):
+    (tmp_path / ".env").write_text(env, encoding="utf-8")
+    monkeypatch.setattr(dv, "docker_available", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(dv.subprocess, "run", docker)
+    tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
+    monkeypatch.setattr(tool, "_refuse_what_the_vault_refuses", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda *a, **k: True)
+    return tool
+
+
+def _down(tool):
+    tool.down(argparse.Namespace(yes=True, lock=False, non_interactive=True))
+
+
+@unit
+def test_the_tool_knows_every_service_of_its_compose_files():
+    """A service missing here would be left behind when it is no longer selected, and named as somebody else's."""
+    here = set().union(*(_services(path) for path in (ROOT / "deploy").glob("docker-compose*.yml")))
+    assert "vault" in here and here <= set(dv.OWN_SERVICES), here - set(dv.OWN_SERVICES)
+
+
+@unit
+def test_no_command_of_the_tool_asks_compose_to_remove_what_it_does_not_know():
+    source = (ROOT / "dockvault.py").read_text(encoding="utf-8")
+    assert '"--remove-orphans"' not in source and "'--remove-orphans'" not in source
+    for name in ("README.md", "deploy/docker-compose.secure.yml"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert not [line for line in text.splitlines() if "docker compose" in line and "--remove-orphans" in line], name
+
+
+@unit
+@pytest.mark.parametrize("given", [None, {"PATH": "/bin", "COMPOSE_REMOVE_ORPHANS": "true"}])
+def test_compose_is_told_to_leave_them_whatever_the_shell_says(tmp_path, monkeypatch, given):
+    """COMPOSE_REMOVE_ORPHANS, in the shell or in .env, makes a plain `up` remove them; the process's own word wins."""
+    monkeypatch.setenv("COMPOSE_REMOVE_ORPHANS", "true")
+    seen = []
+    tool = _tool(tmp_path, monkeypatch, lambda cmd, **kw: seen.append(kw["env"]) or subprocess.CompletedProcess(cmd, 0))
+    tool._run_dc("ps", **({"env": given} if given else {}))
+    assert seen[0]["COMPOSE_REMOVE_ORPHANS"] == "0" and seen[0]["COMPOSE_IGNORE_ORPHANS"] == "1"
+    assert seen[0]["PATH"] == (given or os.environ)["PATH"]
+
+
+@unit
+def test_an_offline_test_never_sees_a_deployment_of_the_host_it_runs_on(tmp_path):
+    """The tool stops and removes by name what its project's list shows. Nothing here stands in for Docker: conftest.py
+    answers for it as a host where none of the vault exists, so a test cannot take a container from a real one."""
+    (tmp_path / ".env").write_text("COMPOSE_PROFILES=combined\n", encoding="utf-8")
+    tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
+    assert not tool._project_containers() and tool._unnamed() == []
+
+
+@unit
+def test_the_project_is_the_one_compose_works_out():
+    assert dv.compose_project({}, {}) == dv.DEFAULT_PROJECT
+    assert dv.compose_project({"COMPOSE_PROJECT_NAME": "mine"}, {}) == "mine"
+    assert dv.compose_project({"COMPOSE_PROJECT_NAME": "mine"}, {"COMPOSE_PROJECT_NAME": "shell"}) == "shell"
+
+
+@unit
+def test_the_projects_containers_are_read_with_their_state():
+    docker = _Docker(VAULT, ("caddy", "c", "exited"), ("", "by-hand", "paused"))
+    assert dv.project_containers("p", run=docker) == [("vault", "vault", True), ("caddy", "c", False),
+                                                     ("", "by-hand", True)]
+    assert "label=com.docker.compose.project=p" in docker.asked[0]
+    assert dv.project_containers("p", run=_Docker(silent=True)) is None
+
+
+@unit
+def test_a_start_removes_the_other_layout_by_name_and_leaves_the_operators_own(tmp_path, monkeypatch, capsys):
+    docker = _Docker(VAULT, CADDY)
+    tool = _tool(tmp_path, monkeypatch, docker)
+    assert tool._recreate_stack(build=False) is True
+    assert docker.composed() == [["--profile", "split", "rm", "-s", "-f", "vault-api", "vault-sftp"],
+                                 ["up", "-d", "--force-recreate"]]
+    assert not [cmd for cmd in docker.asked if cmd[:2] in (["docker", "stop"], ["docker", "rm"])]
+    assert tool._recreate_stack(build=False) is True
+    assert capsys.readouterr().out.count(LEFT) == 1                 # said once, whatever the command does
+
+
+@unit
+@pytest.mark.parametrize("relay, kept", [("CALL_RELAY=on\n", True), ("CALL_RELAY=off\n", False), ("", False)])
+def test_a_start_removes_the_call_relay_only_once_env_no_longer_runs_it(tmp_path, monkeypatch, capsys, relay, kept):
+    """With CALL_RELAY off its file is not named any more, so no Compose command reaches its container."""
+    docker = _Docker(VAULT, RELAY)
+    tool = _tool(tmp_path, monkeypatch, docker, "COMPOSE_PROFILES=combined\n" + relay)
+    assert tool._recreate_stack(build=False) is True
+    assert (RELAY in docker.containers) is kept
+    assert (["docker", "stop", "vault-call-relay"] in docker.asked) is not kept
+    assert "Left running" not in capsys.readouterr().out
+
+
+@unit
+def test_a_start_that_cannot_remove_its_own_leftover_does_not_go_on(tmp_path, monkeypatch, capsys):
+    docker = _Docker(VAULT, RELAY, stuck=["vault-call-relay"])
+    assert _tool(tmp_path, monkeypatch, docker)._recreate_stack(build=False) is False
+    assert not [cmd for cmd in docker.composed() if cmd[0] == "up"]
+    assert "The container vault-call-relay is no longer part of this deployment" in capsys.readouterr().out
+
+
+@unit
+def test_down_takes_both_layouts_and_names_what_it_left(tmp_path, monkeypatch, capsys):
+    docker = _Docker(VAULT, ("vault-api", "vault-api", "exited"), RELAY, CADDY, ("shop", "shop-1", "exited"))
+    _down(_tool(tmp_path, monkeypatch, docker))
+    said = capsys.readouterr().out
+    assert docker.composed() == [["--profile", "combined", "--profile", "split", "down"]]
+    assert docker.containers == [CADDY, ("shop", "shop-1", "exited")]
+    assert "Stopped and removed" in said and LEFT in said and "shop" not in said
+
+
+@unit
+def test_down_does_not_say_the_secrets_are_gone_while_a_container_holds_them(tmp_path, monkeypatch, capsys):
+    tool = _tool(tmp_path, monkeypatch, _Docker(VAULT, CADDY, stuck=["vault"]))
+    with pytest.raises(SystemExit) as stopped:
+        _down(tool)
+    said = capsys.readouterr().out
+    assert stopped.value.code == 1 and "Not all of it was removed: vault." in said and "Stopped and removed" not in said
+    _down(_tool(tmp_path, monkeypatch, _Docker(silent=True)))
+    said = capsys.readouterr().out
+    assert "Docker did not say whether every container is gone" in said and "Stopped and removed" not in said
+
+
+@unit
+def test_stop_stops_both_layouts_and_a_relay_no_longer_run(tmp_path, monkeypatch, capsys):
+    docker = _Docker(VAULT, RELAY, CADDY)
+    _tool(tmp_path, monkeypatch, docker).stop()
+    assert docker.composed() == [["--profile", "combined", "--profile", "split", "stop"]]
+    assert ["docker", "stop", "vault-call-relay"] in docker.asked and LEFT in capsys.readouterr().out
+
+
+# ---- with Docker ----------------------------------------------------------------------------------------------------
+
+real = [pytest.mark.unit, pytest.mark.docker, pytest.mark.timeout(300, method="signal", func_only=True)]
+IMAGE = re.search(r"image: (redis:\S+)", (ROOT / "deploy" / "docker-compose.secure.yml").read_text(encoding="utf-8"))[1]
+BOX = 'image: "%s", command: ["sleep", "600"], init: true, stop_grace_period: 1s' % IMAGE
+APP = {"combined": {"vault"}, "split": {"vault-api", "vault-sftp"}}
+
+
+class _Project:
+    """A small project with the layouts and service names of the shipped files, driven by the real tool, with two
+    containers that are not the tool's: caddy, from an override file, and shop, from another stack of the same name."""
+
+    def __init__(self, root):
+        self.root, self.name = root, "dvown" + uuid.uuid4().hex[:8]
+        lines = ["name: %s" % self.name, "services:",
+                 "  vault-db: {%s, volumes: ['vault_pg_data:/data']}" % BOX, "  vault-redis: {%s}" % BOX]
+        lines += ["  %s: {%s, profiles: [%s]}" % (service, BOX, layout)
+                  for layout in APP for service in sorted(APP[layout])]
+        lines += ["volumes:", "  vault_pg_data: {name: '%s_vault_pg_data'}" % self.name]
+        (root / "docker-compose.secure.yml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (root / "deploy").mkdir()
+        shutil.copy(ROOT.joinpath(*dv.ADMIN_ON_DEMAND_COMPOSE), root.joinpath(*dv.ADMIN_ON_DEMAND_COMPOSE))
+        (root / "own.yml").write_text("services:\n  caddy: {%s, volumes: ['caddy_data:/data', '/unnamed']}\n"
+                                      "volumes: {caddy_data: {}}\n" % BOX, encoding="utf-8")
+        (root / "relay.yml").write_text("services:\n  call-relay: {%s}\n" % BOX, encoding="utf-8")
+        (root / "shop").mkdir()
+        (root / "shop" / "compose.yml").write_text("name: %s\nservices:\n  shop: {%s, volumes: ['shop_data:/data']}\n"
+                                                   "volumes: {shop_data: {}}\n" % (self.name, BOX), encoding="utf-8")
+
+    def env(self, layout, *lines):
+        own = ("COMPOSE_PROFILES=%s" % layout, "COMPOSE_PROJECT_NAME=%s" % self.name,
+               "VAULT_VOLUME_PREFIX=%s" % self.name)
+        (self.root / ".env").write_text("\n".join(own + lines) + "\n", encoding="utf-8")
+
+    def docker(self, *args):
+        done = subprocess.run(["docker", *args], cwd=self.root, capture_output=True, text=True, timeout=120,
+                              stdin=subprocess.DEVNULL)
+        return done.stdout.split()
+
+    def compose(self, *args):
+        done = subprocess.run(["docker", "compose", "--env-file", ".env", *args], cwd=self.root, capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+        assert done.returncode == 0, done.stderr
+
+    def running(self):
+        return {service for service, _, up in dv.project_containers(self.name) if up}
+
+    def volumes(self):
+        return {name[len(self.name) + 1:] for name in self.docker("volume", "ls", "-q") if name.startswith(self.name)}
+
+    def unnamed(self):
+        """caddy's volume without a name: `down -v` removes those of the containers it removes."""
+        return self.docker("inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/unnamed"}}{{.Name}}{{end}}{{end}}',
+                           "%s-caddy-1" % self.name)[0]
+
+    def fill(self):
+        """Everything stands: the layout, a leftover of the other one, a call relay no longer run (CALL_RELAY is not
+        set), and the two that are not the tool's."""
+        base = ("-f", "docker-compose.secure.yml")
+        self.compose(*base, "-f", "own.yml", "-f", "relay.yml", "up", "-d")
+        self.compose(*base, *dv.BOTH_LAYOUTS, "up", "-d", "--no-recreate")
+        self.compose("-f", "shop/compose.yml", "up", "-d")
+        assert self.running() == {"vault-db", "vault-redis", "call-relay", "caddy", "shop"}.union(*APP.values())
+
+    def clear(self, *unnamed):
+        ids = self.docker("ps", "-aq", "--filter", "label=com.docker.compose.project=%s" % self.name)
+        if ids:
+            self.docker("rm", "-f", "-v", *ids)
+        for volume in self.docker("volume", "ls", "-q"):
+            if volume.startswith(self.name + "_") or volume in unnamed:
+                self.docker("volume", "rm", volume)
+        self.docker("network", "rm", "%s_default" % self.name)
+
+
+@pytest.fixture
+def project(tmp_path):
+    if shutil.which("docker") is None or subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+        pytest.skip("no Docker here")
+    here = _Project(tmp_path)
+    try:
+        yield here
+    finally:
+        here.clear()
+
+
+def _real_tool(project, monkeypatch):
+    tool = dv.DockVault(dv.Palette(False), root=str(project.root))
+    monkeypatch.setattr(tool, "_refuse_what_the_vault_refuses", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda *a, **k: True)
+    return tool
+
+
+def _mark(*marks):
+    def on(function):
+        for mark in marks:
+            function = mark(function)
+        return function
+    return on
+
+
+@_mark(*real)
+@pytest.mark.parametrize("layout, extra", [("combined", ()), ("split", ("COMPOSE_REMOVE_ORPHANS=true",)),
+                                           ("combined", ("ADMIN_SURFACE=on_demand", "ADMIN_HOST_PORT=0"))])
+def test_a_start_removes_the_other_layout_and_nothing_else(project, monkeypatch, capsys, layout, extra):
+    project.env(layout)
+    project.fill()
+    project.env(layout, *extra)
+    kept = project.docker("ps", "-q", "--filter", "name=%s-caddy-1" % project.name)
+    assert _real_tool(project, monkeypatch)._recreate_stack(build=False) is True
+    assert project.running() == {"vault-db", "vault-redis", "caddy", "shop"} | APP[layout]
+    assert project.docker("ps", "-q", "--filter", "name=%s-caddy-1" % project.name) == kept     # not even made again
+    assert "Left running: caddy, shop. They are in this project, but not part of DockVault." in capsys.readouterr().out
+
+
+@_mark(*real)
+def test_down_and_reset_take_their_own_and_nothing_else(project, monkeypatch, capsys):
+    """The network stays, since the two still use it, and Compose answers 0 to that. Reset takes the vault's volumes and
+    none of theirs, not even one without a name."""
+    project.env("combined")
+    project.fill()
+    unnamed = project.unnamed()
+    tool = _real_tool(project, monkeypatch)
+    tool.down(argparse.Namespace(yes=True, lock=False, non_interactive=True))
+    said = capsys.readouterr().out
+    assert project.running() == {"caddy", "shop"} and len(dv.project_containers(project.name)) == 2
+    assert "Stopped and removed" in said and "Left running: caddy, shop." in said
+    assert project.volumes() == {"vault_pg_data", "caddy_data", "shop_data"}
+    assert project.docker("network", "ls", "-q", "--filter", "name=%s_default" % project.name)
+    tool = _real_tool(project, monkeypatch)
+    assert tool._recreate_stack(build=False) is True
+    tool.reset(argparse.Namespace(non_interactive=True, confirm=True))
+    said = capsys.readouterr().out
+    assert "Set '%s' destroyed." % project.name in said
+    assert project.running() == {"caddy", "shop"} and project.volumes() == {"caddy_data", "shop_data"}
+    assert unnamed in project.docker("volume", "ls", "-q")
+
+
+@_mark(*real)
+@pytest.mark.parametrize("files", [(), ("-f", "deploy/docker-compose.admin-on-demand.yml")])
+def test_the_commands_the_readme_gives_switch_the_layout_without_the_word(project, files):
+    """The section "Deployment modes", for whoever runs Compose directly, with and without the second file."""
+    section = (ROOT / "README.md").read_text(encoding="utf-8").split("## Deployment modes: combined vs split", 1)[1]
+    given = [line.split()[2:] for line in section.split("## Update notifications", 1)[0].splitlines()
+             if line.strip().startswith("docker compose ")]
+    assert len(given) == 4
+    for layout, (remove, up) in (("split", given[:2]), ("combined", given[2:])):
+        project.env("combined" if layout == "split" else "split", "ADMIN_HOST_PORT=0")
+        project.compose("-f", "docker-compose.secure.yml", "-f", "own.yml", "up", "-d")
+        project.env(layout, "ADMIN_HOST_PORT=0")
+        project.compose(*remove)
+        project.compose(*up[:2], *files, *[word for word in up[2:] if word != "--build"])
+        assert project.running() == {"vault-db", "vault-redis", "caddy"} | APP[layout]

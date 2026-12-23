@@ -7,6 +7,7 @@
 # CALL_TURN_URLS (what the vault gives the browsers). If you drive Compose yourself, name both files in every command,
 # from the repository root:
 #   docker compose -f docker-compose.secure.yml -f deploy/docker-compose.call-relay.yml up -d
+# and when you stop using it, remove its container: docker rm -f vault-call-relay (dockvault.py does so by itself).
 #
 # What it sees: the two network addresses of a call and how much was sent. Never the sound, the picture or a shared
 # screen: the browsers encrypt those end to end (DTLS-SRTP) before the relay gets them.

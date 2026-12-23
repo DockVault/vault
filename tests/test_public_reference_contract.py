@@ -128,11 +128,11 @@ def test_manual_profile_transition_commands_render_safe_reconciliation():
     assert commands == [
         "docker compose -f docker-compose.secure.yml --profile combined rm -s -f vault",
         "docker compose -f docker-compose.secure.yml up --build -d "
-        "--force-recreate --remove-orphans",
+        "--force-recreate",
         "docker compose -f docker-compose.secure.yml --profile split rm -s -f "
         "vault-api vault-sftp",
         "docker compose -f docker-compose.secure.yml up --build -d "
-        "--force-recreate --remove-orphans",
+        "--force-recreate",
     ]
     assert all("-v" not in command for command in commands)
     assert "exactly one value: `combined` or `split`" in section

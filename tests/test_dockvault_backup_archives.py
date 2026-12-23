@@ -1081,7 +1081,7 @@ def test_setup_destroying_the_data_of_a_set_whose_restore_did_not_finish_removes
     monkeypatch.setattr(dv, "confirm", lambda *a, **k: True)
     monkeypatch.setattr(dv, "set_volumes_left", lambda *a, **k: [])
     assert tool._destroy_data("dvarchcmd_vault_pg_data") is True
-    assert ["down", "-v", "--remove-orphans"] in composed and not _marker(tmp_path, "dvarchcmd").exists()
+    assert [*dv.BOTH_LAYOUTS, "down", "-v"] in composed and not _marker(tmp_path, "dvarchcmd").exists()
 
 
 def test_setup_whose_destroy_failed_does_not_go_on_as_if_the_data_were_gone(tmp_path, monkeypatch, capsys):

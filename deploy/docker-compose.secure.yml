@@ -17,10 +17,11 @@
 # collects the required settings, writes .env (secrets) at the repo root,
 # generates certs/{cert.pem,key.pem} there, and starts this file. Manual start
 # (from the repo root; the root docker-compose.secure.yml shim auto-loads ./.env):
-#   docker compose -f docker-compose.secure.yml up --build -d --force-recreate --remove-orphans
+#   docker compose -f docker-compose.secure.yml up --build -d --force-recreate
+# When you change COMPOSE_PROFILES, remove the other layout's containers first (README, "Deployment modes").
 # With ADMIN_SURFACE=on_demand in .env, name the file that publishes the administration's port as well, in this
 # command and every other one you run by hand (dockvault.py names it for you):
-#   docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up --build -d --force-recreate --remove-orphans
+#   docker compose -f docker-compose.secure.yml -f deploy/docker-compose.admin-on-demand.yml up --build -d --force-recreate
 #
 # Differences from deploy/docker-compose.yml (the local dev stack):
 #   - the app publishes 443:8000 (not 8200:8000) and runs with

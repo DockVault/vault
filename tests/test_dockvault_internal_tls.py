@@ -61,6 +61,7 @@ def _docker(answers, calls):
 
 
 INFO = ("docker", "info")
+PS = ("docker", "ps")
 MAKER = ("docker", "run")
 
 
@@ -471,7 +472,7 @@ def test_certificates_that_cannot_be_made_stop_the_start(tmp_path, monkeypatch, 
 def test_every_start_makes_the_certificates_before_up(tmp_path, monkeypatch):
     tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=cache-password-abc\nCOMPOSE_PROFILES=combined\n")
     order = []
-    monkeypatch.setattr(dv.subprocess, "run", _docker([(INFO, _Proc(0, "Linux|\n")),
+    monkeypatch.setattr(dv.subprocess, "run", _docker([(INFO, _Proc(0, "Linux|\n")), (PS, _Proc(0, "")),
                                                        (MAKER, _Proc(0, json.dumps(USABLE)))], order))
     monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: order.append(list(a)) or _Proc(0, "{}"))
     monkeypatch.setattr(tool, "_refuse_what_the_vault_refuses", lambda *a, **k: None)
@@ -632,6 +633,8 @@ def test_renew_and_a_healthy_restart_leave_only_the_new_authority_trusted(tmp_pa
         if list(argv[:2]) == ["docker", "inspect"]:
             calls.append(list(argv))
             return _Proc(0, "healthy\n")
+        if tuple(argv[:2]) == PS:
+            return _Proc(0, "")
         return maker(argv, *a, **k)
     monkeypatch.setattr(dv.subprocess, "run", run)
     assert tool._ensure_internal_tls() is True
@@ -663,7 +666,7 @@ def test_a_release_image_is_made_present_before_its_certificate_maker_runs(tmp_p
     order = []
     monkeypatch.setattr(dv.subprocess, "run", _docker([
         (INFO, _Proc(0, "Linux|\n")), (MAKER, _Proc(0, json.dumps(USABLE))),
-        (("docker", "image", "inspect"), _Proc(1, "")), (("docker", "pull"), _Proc(0, "")),
+        (("docker", "image", "inspect"), _Proc(1, "")), (("docker", "pull"), _Proc(0, "")), (PS, _Proc(0, "")),
         (("docker", "compose"), _Proc(0, "{}"))], order))
     monkeypatch.setattr(tool, "_refuse_what_the_vault_refuses", lambda *a, **k: None)
     monkeypatch.setattr(tool, "_container_logs_readable", lambda: True)
