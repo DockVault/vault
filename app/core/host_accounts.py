@@ -623,6 +623,7 @@ def restore_sftp(db, api, user) -> dict:
         raise Refused(MADE_WITHOUT_SFTP.format(name=user.username))
     api._sessions_turn(db, user.id)
     sftp_switches.read_again(db, user)
+    db.refresh(user, attribute_names=["sso_only"])         # they may have come to have no password meanwhile
     held = [switch for switch in sftp_switches.HELD if sftp_switches.is_held(user, switch)]
     left_off = None
     if user.sso_only and sftp_switches.PASSWORD in held:

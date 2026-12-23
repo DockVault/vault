@@ -123,6 +123,17 @@ def test_the_switches_are_read_again_in_the_accounts_turn(world, capsys, monkeyp
     assert _audit(world, "user_updated") == [] == world.told
 
 
+def test_whether_there_is_a_password_is_read_again_in_the_turn_as_well(world, capsys, monkeypatch):
+    """The account was made its provider's alone while the command waited. Mutation: judged by what was read before:
+    caught."""
+    ann = _person(world, "ann")
+    _off(world, ann, PASSWORD)
+    monkeypatch.setattr(api, "_sessions_turn", lambda db, user_id: db.execute(sa.text("UPDATE users SET sso_only = 1")))
+    answer, code, _err = _host(capsys, "restore-sftp", *_named("ann"))
+    assert (answer["turned_on"], code) == ([], 0) and "signs in only through" in answer["left_off"]
+    assert _stand(world, ann)[PASSWORD] == (False, True)
+
+
 def test_the_person_is_told_where_their_sftp_stands(world, capsys, monkeypatch):
     """The notice opens the SFTP tab of Your account. Mutation: the first tab: caught."""
     told = []
