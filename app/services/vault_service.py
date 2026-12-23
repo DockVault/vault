@@ -14,7 +14,7 @@ import mimetypes
 
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 
 from app.core.models import User, Vault, Folder, File, VaultPermissionEnum
@@ -1346,20 +1346,25 @@ class VaultService:
         """The rows of ``vault_ids`` and everything they hold, in the caller's transaction and in three statements:
         their files, their folders, then the vaults, with the rest (members and their keys, links, shares, upload
         links, grants, favourites, unfinished uploads) by the database's own cascades, which every table that names
-        a vault, a folder or a file has. The ORM's cascades (the Vault object deleted from a session) delete the same
-        rows, a file at a time, which takes seconds for every few thousand files (tests/test_vault_rows_deleted_alike.py
-        and its PostgreSQL twin compare the two row by row). Deleted as by ``actor`` (an account, or a name: what a
-        kept row records, kept_tables.mark_deletes); a legal hold refuses it (the vaults trigger, as the statement
-        runs). Nothing on the disk: once the caller has committed, it removes each vault's directory with
-        remove_vault_dir, or through vault_dir_removal. For the deletion of a vault (delete_vault_rows) and the
-        server's operator deleting a person with their data (app/core/host_accounts.py). What the session holds
-        unsent is sent first: a change to a row these statements delete, or a new row naming one of the vaults,
-        would otherwise fail at the commit. Afterwards the session holds no vault, folder or file object of them;
-        another object it holds that names them (a storage grant, a link) stays in it."""
+        a vault, a folder or a file has. The vaults' rows are locked before the three, in id order: whatever stores,
+        deletes, replaces or renames a file holds its vault's row before the file's, and a legal hold takes its
+        vaults' rows in that order, so whoever comes second waits and then finds what the first left. The files
+        taken first, each held what the other waited for, and the database ended one of the two. The ORM's cascades
+        (the Vault object deleted from a session) delete the same rows, a file at a time, which takes seconds for
+        every few thousand files (tests/test_vault_rows_deleted_alike.py and its PostgreSQL twin compare the two row
+        by row). Deleted as by ``actor`` (an account, or a name: what a kept row records, kept_tables.mark_deletes);
+        a legal hold refuses it (the vaults trigger, as the statement runs). Nothing on the disk: once the caller
+        has committed, it removes each vault's directory with remove_vault_dir, or through vault_dir_removal. For
+        the deletion of a vault (delete_vault_rows) and the server's operator deleting a person with their data
+        (app/core/host_accounts.py). What the session holds unsent is sent first: a change to a row these statements
+        delete, or a new row naming one of the vaults, would otherwise fail at the commit. Afterwards the session
+        holds no vault, folder or file object of them; another object it holds that names them (a storage grant, a
+        link) stays in it."""
         from sqlalchemy import delete
         ids = list(vault_ids)
         if not ids:
             return
+        self.db.query(Vault.id).filter(Vault.id.in_(ids)).order_by(Vault.id).with_for_update().all()
         kept_tables.mark_deletes(self.db, "deleted", actor)
         self.db.flush()                     # what the session holds unsent goes before the statements (above)
         for statement in (delete(File).where(File.vault_id.in_(ids)), delete(Folder).where(Folder.vault_id.in_(ids)),
@@ -2783,8 +2788,8 @@ class VaultService:
             raise FileNotFoundError("File not found")
         if while_stands is not None:
             # FOR KEY SHARE: whoever deletes the copy, its vault's deletion among them, waits for this transaction, or
-            # this one waits for theirs and finds no copy. Not the vault's row, which its deletion takes after the
-            # rows of its files: taken here before the copy's, each would wait for the other.
+            # this one waits for theirs and finds no copy. Not the copy's vault's row: a deletion of both vaults at once
+            # may hold that one and wait for this file's vault, held here.
             copy_vault, copy_id = while_stands
             if (self.db.query(File.id).filter(File.id == copy_id)
                     .with_for_update(read=True, key_share=True).first()) is None:
@@ -2969,6 +2974,15 @@ class VaultService:
         )
         if folder is not None:
             self._refuse_a_fixed_folder(folder.id)
+        # From here to the commit the vault's row is held, as by whatever stores, replaces or deletes a file: of two
+        # renames at once, the second looks when the first is done. Each found the name free otherwise, and a file and a
+        # folder of one name were left. The row of the file or folder comes after it, held and read again: it may have
+        # been moved, which takes that row alone, or deleted while this one waited.
+        self.db.query(Vault.id).filter(Vault.id == target.vault_id).with_for_update(key_share=True).first()
+        try:
+            self.db.refresh(target, with_for_update={"key_share": True})
+        except InvalidRequestError:
+            raise FileNotFoundError("File or folder not found. It may have been deleted.") from None
         fvault = self.db.query(Vault).filter(Vault.id == target.vault_id).first()
 
         # Zero-knowledge rename: store the browser-encrypted name + blind index; the server
