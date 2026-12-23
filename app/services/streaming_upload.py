@@ -131,8 +131,12 @@ class StreamingUploadContext:
                 # leaking a descriptor and a file is not a good way to express that.
                 failed = e
             finally:
-                handle.close()
-                self.write_out.close()
+                try:
+                    handle.close()
+                except Exception as e:      # noqa: BLE001 - closing writes what was left, and a full disk refuses it
+                    failed = failed or e    # the file is closed all the same
+                finally:
+                    self.write_out.close()
             if exc_type is None and failed is None:
                 try:
                     durable_write.sync_directory(self.storage_path.parent)
@@ -146,7 +150,8 @@ class StreamingUploadContext:
             except:
                 pass
 
-        if failed is not None:
+        # An error the caller brings goes on as it is: what the close said after it adds nothing.
+        if failed is not None and exc_type is None:
             raise failed
         return False
 

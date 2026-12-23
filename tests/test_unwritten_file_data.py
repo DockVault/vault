@@ -7,6 +7,8 @@ These count, at each write of each writer of whole files, what no write-out has 
 only in a container: a reading of its memory.stat makes the system hold the writer up by itself, so a test that watches
 that number cannot see the fault.
 """
+import errno
+import io
 import os
 import threading
 import uuid
@@ -18,7 +20,7 @@ from _async_run import run_coroutine
 from app.core import durable_write, upload_chunk_crypto
 from app.core.durable_write import ONE_AT_LEAST, TOGETHER_AT_LEAST, WriteOut
 from app.core.security import IdentityChunkCodec
-from app.services import encrypted_file_storage
+from app.services import encrypted_file_storage, streaming_upload
 from app.services.encrypted_file_storage import EncryptedFileStorage
 from app.services.streaming_upload import StreamingUploadContext
 
@@ -186,3 +188,34 @@ def test_a_disk_error_at_a_write_out_fails_the_upload(tmp_path, monkeypatch):
                 ctx.write_chunk(b"x" * MiB)
     assert not Path(path).exists()
     assert WriteOut._together == 0
+
+
+class _FullDisk(io.FileIO):
+    """A file on a disk with room for its first 100 bytes."""
+
+    def write(self, data):
+        if self.tell() + len(data) > 100:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return super().write(data)
+
+
+@pytest.mark.parametrize("ends", ["with its last write", "with a write before it", "with the caller's own error"])
+def test_an_upload_on_a_full_disk_leaves_no_file_and_counts_for_nothing_more(tmp_path, monkeypatch, ends):
+    """The close writes what was left, so a full disk refuses that too: with an error of its own, which skipped the
+    removal and the count. The file kept the disk full, and after a few of them every upload waited for the disk at
+    each step until the next start. Mutation: the close not in a ``try`` of its own: caught."""
+    monkeypatch.setattr(streaming_upload, "open", lambda path, mode: io.BufferedWriter(_FullDisk(path, "w"), 4096),
+                        raising=False)
+    path = tmp_path / "blob"
+    ctx = StreamingUploadContext(uuid.uuid4(), path, IdentityChunkCodec())
+    with pytest.raises((OSError, KeyError)) as said:
+        with ctx:
+            ctx.write_chunk(b"x" * 3000)            # held by the buffer
+            if ends == "with a write before it":
+                ctx.write_chunk(b"x" * 3000)        # more than it holds: refused here, and again at the close
+            if ends == "with the caller's own error":
+                raise KeyError("the caller's")
+    assert isinstance(said.value, KeyError) == (ends == "with the caller's own error")
+    assert not path.exists(), "part of a file nobody has keeps the disk full"
+    assert WriteOut._together == 0, "a file that is gone still counts"
+    ctx.__exit__(None, None, None)                  # a second one finds nothing to do
