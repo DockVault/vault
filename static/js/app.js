@@ -699,13 +699,15 @@ function updateNavigationPermissions() {
 
 // What this session may do with a temporary credential, as the routes ask for it: the right to manage them
 // (TEMP_CREDS_MANAGE), or in a scoped temporary credential each of its own sub-permissions. Until those are known,
-// nothing.
+// nothing. Whether one may be made is the server's own word (GET /auth/session): a temporary session, an account from
+// outside or a temporary administrator may hold the right and be refused all the same.
 function tempCredRights() {
     const own = (sessionAccess && sessionAccess.temp_perms) || {};
     const manage = hasPermission('TEMP_CREDS_MANAGE');
+    const told = sessionAccess ? sessionAccess.may_make_temp_credentials === true : manage && !isScopedTemp;
     return isScopedTemp
-        ? { create: !!own.create, end: !!own.invalidate, remove: !!own.clear }
-        : { create: manage, end: manage, remove: manage };
+        ? { create: told, end: !!own.invalidate, remove: !!own.clear }
+        : { create: told, end: manage, remove: manage };
 }
 
 // Update action button visibility/state based on permissions

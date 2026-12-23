@@ -4673,7 +4673,9 @@ def test_every_door_that_gives_access_asks_the_rooms_rules():
     claim = body(api_src, "def _claim_resolved_share(", "\n\n\n")
     assert claim.index("rooms_core.refused_outside_rooms(current_user)") < claim.index("ShareClaim(")
     temp = body(api_src, "async def create_temp_credentials(")
-    assert temp.index("rooms_core.temp_credentials_refusal(current_user)") < temp.index("AuthService(db)")
+    assert temp.index("_refuse_temp_credentials_from(current_user)") < temp.index("AuthService(db)")
+    assert "rooms_core.temp_credentials_refusal(current_user)" in body(
+        api_src, "def _refuse_temp_credentials_from(", "\n\n\n")
     assert "_seed_rooms_settings(_admin_bootstrap_status)" in api_src
     seed = body(api_src, "def _seed_rooms_settings(", "\n\n\n")
     assert "should_seed_settings(bootstrap_status)" in seed and "room_settings.seed_fresh(db)" in seed

@@ -124,7 +124,7 @@ def test_every_way_in_carries_the_check():
             in _function("navigateToSection"))
     assert "if (!(await tempCredsOfferedKnown())) { showTempCredsNotOffered(); return; }" in _function("loadTempCreds")
     assert "if (!(await tempCredsOfferedKnown())) return true;" in _function("loadDashboardCounts")
-    quick = ACTIONS[ACTIONS.index("may('TEMP_CREDS_MANAGE')"):ACTIONS.index("label: 'New temporary credential'")]
+    quick = ACTIONS[ACTIONS.index("if (tempCredRights().create) {"):ACTIONS.index("label: 'New temporary credential'")]
     assert "await tempCredsOfferedKnown()" in quick and "if (offered) {" in quick
     # A sidebar item clicked while hidden (a script, a restored view) opens the sentence, not the home page (navHome).
     click = APP[APP.index("if (section !== navHome() && navItemHidden(item)) {"):][:300]
@@ -300,10 +300,11 @@ def test_sftp_runs_is_kept_for_the_dialog_and_asked_afresh_when_generate_opens()
     assert "_tcSftpRuns().then((runs) => {" in _function("showTempCredsModal"), "the dialog reads that answer"
 
 
-def _quick_actions(*, offered, scoped=False):
+def _quick_actions(*, offered, scoped=False, told=True):
     """Draw the dashboard's quick actions (static/js/dashboard-actions.js) for a person who may make a temporary
     credential: ``offered`` is what tempCredsOfferedKnown resolves to, "absent" for a page without it, or "hang" for
-    app.js's own tempCredsOfferedKnown with a GET /features that never answers."""
+    app.js's own tempCredsOfferedKnown with a GET /features that never answers. ``told`` is what GET /auth/session
+    says of this session (may_make_temp_credentials), None for one that has not answered."""
     module = ACTIONS.replace("window.DashboardActions = { render,",
                              "window.DashboardActions = { renderQuickActions, render,", 1)
     assert module != ACTIONS
@@ -323,13 +324,14 @@ global.document = {
 };
 var authToken = 'token-of-the-person';
 var isScopedTemp = __SCOPED__;
-var sessionAccess = { temp_perms: { create: true }, scope_caps: [] };
+var sessionAccess = __TOLD__ === null ? null : { may_make_temp_credentials: __TOLD__, scope_caps: [] };
 function hasPermission(group) { return group === 'TEMP_CREDS_MANAGE'; }
 const OFFERED_ANSWER = __OFFERED__;
 if (OFFERED_ANSWER !== 'absent' && OFFERED_ANSWER !== 'hang') {
     global.tempCredsOfferedKnown = () => Promise.resolve(OFFERED_ANSWER);
 }
-""".replace("__SCOPED__", json.dumps(scoped)).replace("__OFFERED__", json.dumps(offered)) + (r"""
+""".replace("__SCOPED__", json.dumps(scoped)).replace("__OFFERED__", json.dumps(offered)).replace("__TOLD__", json.dumps(told)) \
+        + _function("tempCredRights") + (r"""
 const API_BASE = 'https://vault.example.com';
 const TEMP_CREDS_ASK_MS = 50;
 let tempCredsOffered = null;
@@ -350,6 +352,15 @@ def test_the_quick_action_follows_whether_they_are_offered(scoped):
     assert _quick_actions(offered=True, scoped=scoped) == {"ids": ["qa-temp-cred"], "hidden": False}
     assert _quick_actions(offered=False, scoped=scoped) == {"ids": [], "hidden": True}
     assert _quick_actions(offered="absent", scoped=scoped) == {"ids": ["qa-temp-cred"], "hidden": False}
+
+
+def test_the_quick_action_goes_by_the_servers_word_on_this_session():
+    """The account's right alone is not enough: a temporary session, an account from outside and a temporary
+    administrator are refused with it. Not known yet: offered to an ordinary session, not to a scoped one."""
+    assert _quick_actions(offered=True, told=False)["ids"] == []
+    assert _quick_actions(offered=True, told=False, scoped=True)["ids"] == []
+    assert _quick_actions(offered=True, told=None)["ids"] == ["qa-temp-cred"]
+    assert _quick_actions(offered=True, told=None, scoped=True)["ids"] == []
 
 
 def test_the_quick_actions_are_drawn_when_features_never_answers():

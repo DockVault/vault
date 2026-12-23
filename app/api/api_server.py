@@ -11276,6 +11276,50 @@ def _serving_admin_on_demand() -> bool:
         and surfaces_here.current_surface() == surfaces_here.ADMIN
 
 
+def _refuse_temp_credentials_from(current_user) -> None:
+    """Why this session may not make a temporary credential, raised as the refusal it gets, beside the right to manage
+    them. Asked by the route that makes one and by GET /auth/session, so the page offers what the route allows."""
+    # The one decision whether this deployment offers temporary credentials, which GET /features reports too
+    # (app/core/deployment_profile.py: temporary_credentials_offered).
+    from app.core import deployment_profile
+    if not deployment_profile.temporary_credentials_offered():
+        raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
+    # A temporary administrator leaves behind nothing that signs in (app/core/run_admins.py).
+    from app.core import run_admins
+    if run_admins.is_one(current_user):
+        raise HTTPException(status_code=403, detail=run_admins.NO_TEMPORARY_CREDENTIAL)
+    why = rooms_core.temp_credentials_refusal(current_user)
+    if why:
+        raise HTTPException(status_code=403, detail=why)
+    # Gate creation for temp sessions. A scoped cred needs the 'create' sub-perm;
+    # a legacy cred falls back to the can_create flag. This stops someone given
+    # vault access from minting and handing out more accounts.
+    if getattr(current_user, '_is_temp_session', False):
+        if getattr(current_user, '_temp_scope', None) is not None:
+            from app.core.temp_scope import require_temp_perm
+            require_temp_perm(current_user, 'create')
+        elif not getattr(current_user, '_temp_can_create', False):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This temporary account is not permitted to create credentials."
+            )
+
+
+def _may_make_temp_credentials(db: Session, current_user) -> bool:
+    """Whether POST /auth/temp-credentials would let this session make one: the right to manage them, as the route's
+    own gate judges it, and none of the refusals above."""
+    from app.core.endpoint_permissions import holds_groups
+    from app.core.temp_scope import temp_session_allows_group
+    if getattr(current_user, "_is_temp_session", False) \
+            and not temp_session_allows_group(current_user, "TEMP_CREDS_MANAGE", {}):
+        return False
+    try:
+        _refuse_temp_credentials_from(current_user)
+    except HTTPException:
+        return False
+    return holds_groups(db, current_user, "TEMP_CREDS_MANAGE")
+
+
 @app.get("/auth/session")
 async def get_session_access(
     current_user: User = Depends(get_current_user),
@@ -11296,6 +11340,8 @@ async def get_session_access(
 
     Non-scoped sessions (regular users, admins, and legacy unscoped temp creds)
     return accessible_sections=null and keep their normal role/permission nav.
+
+    ``may_make_temp_credentials``: whether this session may make a temporary credential, for the page's Generate.
 
     ``administration_elsewhere``: for an administrator's own session where the administration is not served to this
     request, why (``own_address``: the user surface; ``not_from_here``: outside the access rule), else null; with
@@ -11330,6 +11376,7 @@ async def get_session_access(
         "role": current_user.role.value if current_user.role is not None else None,
         "accessible_sections": sections,
         "admin_on_demand": _serving_admin_on_demand(),
+        "may_make_temp_credentials": _may_make_temp_credentials(db, current_user),
     }
     # An administrator's account where the administration is not served to this request: why (the web app says so
     # in a line), and on the user surface the administration's own address when ADMIN_SURFACE_URL names one. Only
@@ -11388,37 +11435,13 @@ async def create_temp_credentials(
     override the configured default lifetime. When omitted, the server defaults
     are used.
     """
-    # The one decision whether this deployment offers temporary credentials, which GET /features reports too
-    # (app/core/deployment_profile.py: temporary_credentials_offered).
-    from app.core import deployment_profile
-    if not deployment_profile.temporary_credentials_offered():
-        raise HTTPException(status_code=403, detail=deployment_profile.NO_TEMPORARY_CREDENTIALS)
-    # A temporary administrator leaves behind nothing that signs in (app/core/run_admins.py).
-    from app.core import run_admins
-    if run_admins.is_one(current_user):
-        raise HTTPException(status_code=403, detail=run_admins.NO_TEMPORARY_CREDENTIAL)
-    why = rooms_core.temp_credentials_refusal(current_user)
-    if why:
-        raise HTTPException(status_code=403, detail=why)
+    _refuse_temp_credentials_from(current_user)
     auth_service = AuthService(db)
     audit_logger = AuditLogger(db)
     client_ip = get_client_ip(request)
 
     is_temp = getattr(current_user, '_is_temp_session', False)
     scoped = getattr(current_user, '_temp_scope', None) is not None
-
-    # Gate creation for temp sessions. A scoped cred needs the 'create' sub-perm;
-    # a legacy cred falls back to the can_create flag. This stops someone given
-    # vault access from minting and handing out more accounts.
-    if is_temp:
-        if scoped:
-            from app.core.temp_scope import require_temp_perm
-            require_temp_perm(current_user, 'create')
-        elif not getattr(current_user, '_temp_can_create', False):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This temporary account is not permitted to create credentials."
-            )
 
     # Resolve the requested scope. A delegating temp session passes its own scope
     # as the parent so the child is intersected down to a subset.

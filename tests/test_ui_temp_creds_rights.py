@@ -77,6 +77,22 @@ def test_a_scoped_credential_is_offered_what_its_own_rights_allow(page: Page, ad
     assert _offered(page, inner) == offered
 
 
+@pytest.mark.parametrize("may_make", [False, True])
+def test_a_credential_without_a_scope_is_offered_generate_only_when_it_may_make_others(page: Page, admin, may_make):
+    """It has its maker's rights, and making another is still refused unless it was allowed: Generate was there."""
+    made = admin.post("/auth/temp-credentials", json={"validity_minutes": 60,
+                                                      "can_create_temp_credentials": may_make})
+    assert made.status_code == 200, made.text
+    _open(page, made.json()["temp_username"], made.json()["credential"])
+    expect(page.locator("#temp-creds-section")).to_be_visible(timeout=15000)
+    page.wait_for_function("() => sessionAccess !== null")
+    assert page.locator("#generate-temp-creds-btn").is_visible() is may_make
+    status = page.evaluate("""async () => (await fetch('/auth/temp-credentials', { method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) },
+        body: JSON.stringify({ validity_minutes: 30 }) })).status""")
+    assert (status != 403) is may_make, status
+
+
 @pytest.mark.parametrize("skin", ["v1", "v2"])
 def test_a_credential_is_offered_no_more_than_the_account_that_made_it(page: Page, admin, temp_user, temp_user_client,
                                                                        skin):

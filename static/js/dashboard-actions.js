@@ -120,7 +120,6 @@
         const vaults = ctx.vaults || [];
         const scoped = typeof isScopedTemp !== 'undefined' && isScopedTemp;
         const caps = (typeof sessionAccess !== 'undefined' && sessionAccess && sessionAccess.scope_caps) || [];
-        const tempPerms = (typeof sessionAccess !== 'undefined' && sessionAccess && sessionAccess.temp_perms) || {};
         const actions = [];
         if (vaults.length) {
             actions.push({ id: 'qa-upload', icon: 'upload', label: 'Upload a file',
@@ -150,7 +149,7 @@
         if (isAdmin() && may('USER_MANAGE') && typeof currentSettings !== 'undefined' && currentSettings.invite_enabled === true) {
             actions.push({ id: 'qa-invite', icon: 'users', label: 'Invite a user', run: () => goAndPress('users', 'invite-user-btn') });
         }
-        if (scoped ? !!tempPerms.create : may('TEMP_CREDS_MANAGE')) {
+        if (tempCredRights().create) {
             // Only where the deployment offers them (app.js tempCredsOfferedKnown: GET /features).
             const offered = typeof tempCredsOfferedKnown !== 'function' || await tempCredsOfferedKnown();
             if (gone(who)) return;
