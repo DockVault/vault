@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "title": "Post-quantum key routes: the wire contract between the vault's page and its server",
   "status": "settled. The server and the page are built against this version. A change follows the version rules of the README.",
   "conventions": {
@@ -75,7 +75,9 @@
         "deleting an account"
       ],
       "notes": "These answer with a warning, never a refusal: the change is made, and the success answer carries vaults_nobody_else_opens. The routes are not in this file yet; each carries this optional field when it is, and none of them refuses for this cause."
-    }
+    },
+    "lost_vaults": "The vaults lost, as the loss routes name them and the body of 0x0A carries them: each vault an object of exactly two keys, vault_id first, then epochs (a direct vault) or generations (a hierarchical vault), never both and never neither; the numbers whole, ascending, none twice, never none; the vaults ascending by id, none twice. One loss has one body. The page sends back the vaults and numbers the loss route gave, as it gave them, and works nothing out itself. The server computes the loss again under its locks and compares the two as sets of vault, kind and number: an epoch or generation more or fewer, a vault more or fewer, or a vault whose kind changed is loss-list-differs; the same epochs or generations lost are the same loss whatever else of the vault changed. whole, files and links_lost are named on the loss routes and never bound (key-proof design, section 14.5).",
+    "lost_vaults_size": "envelope-replace reads at most 1 MiB. Everything of the retire form but lost_vaults takes at most 49,425 bytes (an envelope of 16,384 bytes at most three bytes each, and 273 bytes more with the two keys a person can have at once), which leaves 999,151 bytes: a vault lost takes 68 bytes besides its numbers with generations (63 with epochs) and one for the comma before it, a number at most eleven. Nothing bounds how many vaults a person holds a key of or how many epochs or generations a vault has, so a loss may not fit. The page works out the body's length before it asks for a challenge; when it would pass 1 MiB it sends nothing and shows: \"This restore would lose more vaults than one confirmation can name. Nothing was saved. Leave or delete the vaults you will not need again, or ask the people who manage them to open them, so that fewer are lost, and try again.\" A body sent anyway is body-too-large; there is no other code for it (key-proof design, section 14.5)."
   },
   "headers": [
     {
@@ -274,8 +276,8 @@
         "gives_up"
       ],
       "challenge_op": "envelope_retire, from account-statement-challenge",
-      "body_rule": "compact JSON, exactly these six keys in this order, each always present; pop is absent. retires is not empty; keeps and lost_vaults may be empty lists, written out as []; gives_up is a UUID or null, written out. A body of five or seven keys, a key twice, gives_up left out, the string \"null\", or a UUID in capitals or without its hyphens is zk-key-proof-malformed; a gives_up that is not null and not in retires is gives-up-not-retired (422).",
-      "covers": "The body hash covers the SHA-256 of the envelope it replaces (replaces), the new envelope, keeps, retires, lost_vaults and gives_up; the transcript adds the account and its identity key. It is the one proof of the request: a write with retires carries no pop.",
+      "body_rule": "compact JSON, exactly these six keys in this order, each always present; pop is absent. retires is not empty; keeps and lost_vaults may be empty lists, written out as []; gives_up is a UUID or null, written out. lost_vaults is in the one form of conventions.lost_vaults: a list of bare vault ids (the form of 1.1.0), a vault with both epochs and generations or neither, an empty list of numbers, numbers or vaults out of order or twice, a number as text, the numbers before the id, or a third key is zk-key-proof-malformed. A body of five or seven keys, a key twice, gives_up left out, the string \"null\", or a UUID in capitals or without its hyphens is zk-key-proof-malformed; a gives_up that is not null and not in retires is gives-up-not-retired (422).",
+      "covers": "The body hash covers the SHA-256 of the envelope it replaces (replaces), the new envelope, keeps, retires, lost_vaults (each vault with its epochs or generations) and gives_up; the transcript adds the account and its identity key. It is the one proof of the request: a write with retires carries no pop.",
       "check_order": [
         "the header (zk-key-proof-malformed)",
         "the body (zk-key-proof-malformed, or gives-up-not-retired)",
@@ -285,7 +287,7 @@
         "gives_up against the key in use (gives-up-not-in-use)",
         "each other key retired against the waiting keys (key-in-use)",
         "every key in use or waiting against keeps and retires (components-not-kept)",
-        "the vaults lost against lost_vaults (loss-confirmation-required, then loss-list-differs)"
+        "the vaults lost against lost_vaults, as sets of vault, kind and number (loss-confirmation-required, then loss-list-differs)"
       ]
     }
   ],
@@ -409,20 +411,20 @@
         "zk-envelope-hold",
         "key-malformed",
         "no-encryption-key",
-        "pq-key-waiting",
         "pq-key-writes-off",
+        "pq-key-waiting",
         "envelope-differs",
         "key-retired",
-        "generation-not-next",
         "active-exists",
+        "waiting-exists",
+        "generation-not-next",
         "route-absent"
       ],
       "notes": [
-        "The server first looks up the caller's row of the same key type and public key. A waiting or active row is returned as it is (201, created false); a retired row gets key-retired.",
-        "Otherwise, a person who has an active key of this type gets active-exists.",
-        "Otherwise generation must equal the person's next number (generation-not-next). Any waiting key of the person and type is then removed, its number spent, and the new row is made waiting, in one transaction under the account row lock. A person has at most one waiting key of a type.",
-        "A waiting key that is not activated is removed 30 days after its row was created.",
-        "The envelope hash is compared with the stored bytes in the writing transaction, under the account row lock, before anything is written (envelope-differs).",
+        "The checks, in this order; the first that fails is the answer: whether the server writes new keys now (pq-key-writes-off, then pq-key-waiting); the envelope hash against the stored bytes (envelope-differs); the caller's row of the same key type and public key, a waiting or active row returned as it is (201, created false) and a retired row refused (key-retired); an active key of this type (active-exists); another waiting key of this type (waiting-exists); then the generation (generation-not-next).",
+        "A person who has another waiting key of this type gets waiting-exists, and nothing is written: a registration never retires or removes anything. Otherwise the new row is made waiting under the generation the request names, in one transaction under the account row lock. A person has at most one waiting key of a type.",
+        "A waiting key goes in three ways only: by name in an envelope write with the identity key proof (operation 0x0A, gives_up null); by the clean-up 30 days after its row was created, which retires it and never deletes it; or with the account.",
+        "The envelope hash is compared with the stored bytes in the writing transaction, under the account row lock, before anything is written.",
         "A session whose sign-in details an administrator changed recently is held (zk-envelope-hold) and cannot register.",
         "A replacement key for a person who has had one is outside the 30-day wait.",
         "Set-up order, one flow: classical registration (key-register); the web-only statement where it is offered and chosen; an envelope write of the new format that holds the seed under next_generation (envelope-replace); this registration; the possession check; then the recovery kit, offered once, after the last write. A break at any point leaves a person who can unlock and open everything: the page resumes from hybrid-keys-own, envelope-read and envelope-wait. A seed the envelope holds that was never registered is never registered later: the page leaves it out and draws a new one under next_generation in the same envelope-replace. The kit is not offered while the server writes nothing new."
@@ -655,8 +657,8 @@
         "route-absent"
       ],
       "notes": [
-        "Activation removes any other waiting key of the person and key type in the same transaction.",
-        "If another key of the type is already active, the answer is active-exists and this waiting key is removed; its number is not used again.",
+        "A person has at most one waiting key of a type, since a registration is refused while one exists (waiting-exists), so activation leaves no other waiting key behind.",
+        "If another key of the type is already active, the answer is active-exists and nothing is written: this waiting key stays until an envelope write retires it by name or the 30-day clean-up retires it. A registration refuses a key while another is active or waiting, so this is not reached by the page's own flow.",
         "The envelope hash is compared with the stored bytes in the activating transaction, under the account row lock, before anything is written (envelope-differs)."
       ]
     },
@@ -752,7 +754,7 @@
             "name": "next_generation",
             "type": "integer",
             "required": true,
-            "notes": "The number the person's next key must carry: one more than the highest number ever given to the person for this key type, removed waiting keys included; 1 for a person who never had one."
+            "notes": "The number the person's next key must carry: one more than the highest number ever given to the person for this key type, retired waiting keys included; 1 for a person who never had one."
           }
         ]
       },
@@ -3031,7 +3033,7 @@
                 "type": "array",
                 "encoding": "uuid",
                 "required": false,
-                "notes": "Ids of the caller's keys, active and waiting, whose seeds the new envelope holds. Absent means none. Ids of keys the server removed are ignored. A rewrite and a passphrase change retire nothing and name every key here."
+                "notes": "Ids of the caller's keys, active and waiting, whose seeds the new envelope holds. Absent means none. Ids of keys that are neither active nor waiting are ignored. A rewrite and a passphrase change retire nothing and name every key here."
               }
             ],
             "retire": [
@@ -3068,9 +3070,29 @@
               {
                 "name": "lost_vaults",
                 "type": "array",
-                "encoding": "uuid",
                 "required": true,
-                "notes": "The vaults the person confirmed losing, written out as [] when none. Compared, as a set of ids, with the set the server computes; never as a count."
+                "notes": "The vaults the person confirmed losing, each with its epochs or generations, exactly as the loss route gave them, in the one form of conventions.lost_vaults; [] when none. Compared, as a set of vault, kind and number, with what the server computes under its locks; never as a count.",
+                "items": [
+                  {
+                    "name": "vault_id",
+                    "type": "string",
+                    "encoding": "uuid",
+                    "required": true,
+                    "chars": 36
+                  },
+                  {
+                    "name": "epochs",
+                    "type": "array",
+                    "required": false,
+                    "notes": "A direct vault's epochs lost: whole numbers, ascending, none twice, never none. Present exactly when generations is absent."
+                  },
+                  {
+                    "name": "generations",
+                    "type": "array",
+                    "required": false,
+                    "notes": "A hierarchical vault's team generations lost: whole numbers, ascending, none twice, never none. Present exactly when epochs is absent."
+                  }
+                ]
               },
               {
                 "name": "gives_up",
@@ -3152,13 +3174,14 @@
       "notes": [
         "Order of checks: temporary credential; second factor (step-up-required), before any challenge is consumed; the rate budget; the shape (pop-required, retires-needs-retire-proof, retire-proof-without-retires, the signed body check and gives-up-not-retired); then the proof is consumed and checked; then, under the locks of conventions.lock_order: replaces (envelope-changed), the format (envelope-form-older), gives_up (gives-up-not-in-use), the other keys retired (key-in-use), the keys kept (components-not-kept) and the vaults lost (loss-confirmation-required, then loss-list-differs).",
         "A write with retires carries one proof, envelope_retire (0x0A), from account-statement-challenge, and no pop.",
-        "A rewrite and a passphrase change retire nothing: the replace form, with pop, naming every key in keeps. A restore from a recovery kit that leaves out a waiting key retires it by name, with the 0x0A proof and gives_up null; nothing is lost. A restore whose kit lacks the seed of the key in use gives it up (gives_up) and names the vaults the restore's loss route lists (key-loss-restore).",
+        "A rewrite and a passphrase change retire nothing: the replace form, with pop, naming every key in keeps. A restore from a recovery kit that leaves out a waiting key retires it by name, with the 0x0A proof and gives_up null; nothing is lost. A restore whose kit lacks the seed of the key in use gives it up (gives_up) and names the vaults the restore's loss route lists, each with its epochs or generations, as it lists them (key-loss-restore).",
         "Giving up or retiring a key keeps every row sealed to it, whoever else holds one, until its person has opened their row to the new key; the kept rows are read on kept-rows-own (conventions.kept_rows).",
         "The locks: the vault rows in which the key has a key row or a wrap, read first without a lock, then locked in id order; then the account row; then the caller's keys, those retired FOR UPDATE; then the set of vaults is read again, and the whole write runs again if it names a vault not locked. Only then is the loss computed (conventions.lock_order).",
         "pq-key-writes-off and pq-key-waiting refuse only the account's first envelope of the new format, as conventions.first_envelope decides it: by the account's keys, so a person with a listed key and an older-format envelope still changes the passphrase and restores while the server writes nothing new or waits, and a restore's first envelope of the new format is taken.",
         "The answer's envelope_sha256 is the SHA-256 of the bytes as stored, lowercase hex.",
         "A server built to this version answers a missing post-quantum provider with crypto-unavailable, never busy.",
-        "Its server tests of replaces and of a key in use left out land with the first routes (conventions.tests_with_the_first_routes)."
+        "Its server tests of replaces and of a key in use left out land with the first routes (conventions.tests_with_the_first_routes).",
+        "lost_vaults is in the one form of conventions.lost_vaults. A loss too long for the route's 1 MiB is not sent: the page shows the sentence of conventions.lost_vaults_size."
       ],
       "signed_body": "0x0A"
     },
@@ -3425,7 +3448,7 @@
             "name": "vaults",
             "type": "array",
             "required": true,
-            "notes": "The set the server compares with lost_vaults, as a set of ids.",
+            "notes": "What the server compares with lost_vaults: each vault with its epochs or generations, as a set of vault, kind and number. Ascending by vault_id.",
             "items": [
               {
                 "name": "vault_id",
@@ -3435,17 +3458,29 @@
                 "chars": 36
               },
               {
+                "name": "epochs",
+                "type": "array",
+                "required": false,
+                "notes": "A direct vault's epochs lost, ascending; present exactly when generations is absent. Sent back in lost_vaults as given."
+              },
+              {
+                "name": "generations",
+                "type": "array",
+                "required": false,
+                "notes": "A hierarchical vault's team generations lost, ascending; present exactly when epochs is absent. Sent back in lost_vaults as given."
+              },
+              {
                 "name": "whole",
                 "type": "boolean",
                 "required": true,
-                "notes": "True when the vault is lost in whole, false when in part."
+                "notes": "True when the vault is lost in whole, false when in part. Shown, never sent back."
               },
               {
                 "name": "files",
                 "type": "integer",
                 "required": true,
                 "nullable": true,
-                "notes": "Files nobody could open afterwards; null when not counted in time (conventions.loss_counts)."
+                "notes": "Files nobody could open afterwards; null when not counted in time (conventions.loss_counts). Shown, never sent back."
               }
             ]
           },
@@ -3471,7 +3506,7 @@
       ],
       "notes": [
         "Answers only for the caller. The page shows vault names it can read itself.",
-        "The answer's shape: {\"component_id\", \"vaults\": [{\"vault_id\", \"whole\", \"files\"}, ...], \"links_lost\"}.",
+        "The answer's shape: {\"component_id\", \"vaults\": [{\"vault_id\", \"epochs\" | \"generations\", \"whole\", \"files\"}, ...], \"links_lost\"}.",
         "Retiring a waiting key loses nothing: vaults is empty and links_lost 0, since nothing is sealed to it.",
         "The counts run as conventions.loss_counts says: off the event loop, one after another, one loss answer per account at a time, each count in its own savepoint or connection.",
         "The retirement question (\"after this, only your passphrase or the kit saved on <date> opens this vault\") takes its date from kit_acknowledged_at of the key on hybrid-keys-own.",
@@ -3527,7 +3562,7 @@
             "name": "vaults",
             "type": "array",
             "required": true,
-            "notes": "The set the server compares with lost_vaults, as a set of ids.",
+            "notes": "What the server compares with lost_vaults: each vault with its epochs or generations, as a set of vault, kind and number. Ascending by vault_id.",
             "items": [
               {
                 "name": "vault_id",
@@ -3537,17 +3572,29 @@
                 "chars": 36
               },
               {
+                "name": "epochs",
+                "type": "array",
+                "required": false,
+                "notes": "A direct vault's epochs lost, ascending; present exactly when generations is absent. Sent back in lost_vaults as given."
+              },
+              {
+                "name": "generations",
+                "type": "array",
+                "required": false,
+                "notes": "A hierarchical vault's team generations lost, ascending; present exactly when epochs is absent. Sent back in lost_vaults as given."
+              },
+              {
                 "name": "whole",
                 "type": "boolean",
                 "required": true,
-                "notes": "True when the vault is lost in whole, false when in part."
+                "notes": "True when the vault is lost in whole, false when in part. Shown, never sent back."
               },
               {
                 "name": "files",
                 "type": "integer",
                 "required": true,
                 "nullable": true,
-                "notes": "Files nobody could open afterwards; null when not counted in time (conventions.loss_counts)."
+                "notes": "Files nobody could open afterwards; null when not counted in time (conventions.loss_counts). Shown, never sent back."
               }
             ]
           },
@@ -3572,8 +3619,8 @@
         "route-absent"
       ],
       "notes": [
-        "The answer's shape: {\"component_id\", \"vaults\": [{\"vault_id\", \"whole\", \"files\"}, ...], \"links_lost\"}: the vaults in which any epoch or generation is held by no other holder who counts (conventions.loss_other_holder), read from the rows, for the caller only.",
-        "It describes giving up the key in use; a waiting key adds nothing, since wraps are sealed to the active key only. The write names these vaults in lost_vaults, and the server compares the two as sets of vault ids under its locks, never as counts.",
+        "The answer's shape: {\"component_id\", \"vaults\": [{\"vault_id\", \"epochs\" | \"generations\", \"whole\", \"files\"}, ...], \"links_lost\"}: the vaults in which any epoch or generation is held by no other holder who counts (conventions.loss_other_holder), read from the rows, for the caller only.",
+        "It describes giving up the key in use; a waiting key adds nothing, since wraps are sealed to the active key only. The write sends back these vaults with their epochs or generations in lost_vaults, as given, and the server compares the two as sets of vault, kind and number under its locks, never as counts; whole, files and links_lost are not sent back (conventions.lost_vaults).",
         "A missing for, or another value, is request-invalid.",
         "The counts run as conventions.loss_counts says: off the event loop, one after another, one loss answer per account at a time, each count in its own savepoint or connection.",
         "The restore's question (\"You saved a newer recovery kit on <date>\") takes its date from kit_acknowledged_at of the key in use on hybrid-keys-own."
@@ -5719,9 +5766,23 @@
       "action": {
         "kind": "retry",
         "when": "after-fetch",
-        "what": "List your own keys and go on with the active one. The server has removed the waiting key; the next envelope write may leave its record out."
+        "what": "List your own keys and go on with the active one. A waiting key the list still names goes into retires of the next envelope write, with the retirement proof and gives_up null."
       },
-      "notes": "On registration: the person already has an active key of this type. On the possession check: another tab made a key active first; the waiting key of this request is removed in the same transaction and its number is not used again."
+      "notes": "On registration: the person already has an active key of this type. On the possession check: a key of the type is already active; nothing is written and the waiting key of this request stays until it is retired by name or by the 30-day clean-up."
+    },
+    {
+      "code": "waiting-exists",
+      "status": 409,
+      "wire_reason": "waiting-exists",
+      "detail": "Your post-quantum key is being set up in another tab or on another device. Try again in a moment.",
+      "answers": [],
+      "existing": false,
+      "action": {
+        "kind": "retry",
+        "when": "after-fetch",
+        "what": "List your own keys. While the list names a waiting key the page did not make, it registers nothing and shows the detail; the tab or device that made that key finishes its set-up (the possession check). Once the list names an active key, go on with it; a waiting key retired in the meantime is gone from the list, and the page registers again under next_generation."
+      },
+      "notes": "On registration: the person has a waiting key of this type of another public key. Nothing is written and no number is spent. The same public key sent again is not this answer: it is 201, created false. A waiting key goes only by name in an envelope write with the identity key proof (0x0A, gives_up null), by the 30-day clean-up, which retires it, or with the account."
     },
     {
       "code": "envelope-changed",
@@ -5828,9 +5889,9 @@
       "action": {
         "kind": "retry",
         "when": "after-fetch",
-        "what": "List your own keys again and ask for a new challenge. For each key the write left out: if the envelope this page holds has its seed, send the write again with the key in keeps. A waiting key whose seed the envelope lacks goes into retires without a question, with the retirement proof and gives_up null. Only in a restore from a recovery kit, when the seed of the key in use is missing, ask the person whether to give it up, showing what the restore's loss route lists; on yes send the write with the key in retires and in gives_up, and the vaults listed in lost_vaults."
+        "what": "List your own keys again and ask for a new challenge. For each key the write left out: if the envelope this page holds has its seed, send the write again with the key in keeps. A waiting key whose seed the envelope lacks goes into retires without a question, with the retirement proof and gives_up null. Only in a restore from a recovery kit, when the seed of the key in use is missing, ask the person whether to give it up, showing what the restore's loss route lists; on yes send the write with the key in retires and in gives_up, and the vaults listed, each with its epochs or generations, in lost_vaults."
       },
-      "notes": "A key in use or waiting is in neither keeps nor retires, so the new envelope would drop a seed without saying so. A rewrite and a passphrase change retire nothing and name every key in keeps. A key that is neither active nor waiting (removed by the server) need not be named anywhere."
+      "notes": "A key in use or waiting is in neither keeps nor retires, so the new envelope would drop a seed without saying so. A rewrite and a passphrase change retire nothing and name every key in keeps. A key that is neither active nor waiting (retired) need not be named anywhere."
     },
     {
       "code": "loss-confirmation-required",
@@ -5843,7 +5904,7 @@
       "existing": false,
       "action": {
         "kind": "ask-person",
-        "ask": "Show the vaults the loss route lists and ask the person to type the confirmation; then send the write with that list."
+        "ask": "Show the vaults the loss route lists and ask the person to type the confirmation; then send the write with that list, each vault with its epochs or generations as the route gave them."
       },
       "notes": "Giving up the key in use is the only way to some vault's keys and lost_vaults is empty. Only giving up the key in use loses vaults; retiring a waiting key loses none, and an empty lost_vaults against an empty set is accepted. Holders are counted as conventions.loss_other_holder says."
     },
@@ -5860,7 +5921,7 @@
         "kind": "ask-person",
         "ask": "Fetch the loss list again, show it, and ask the person to confirm it again by typing."
       },
-      "notes": "lost_vaults, read as a set of vault ids, is not the set the server computes under the locks; a vault named when the set is empty is such a difference. Saved link addresses lost are shown to the person, never confirmed by id. The server's set counts holders as conventions.loss_other_holder says."
+      "notes": "lost_vaults, read as a set of vault, kind and number, is not the set the server computes under the locks: an epoch or generation more or fewer than confirmed, a vault more or fewer, or a vault whose kind changed since the read; a vault named when the set is empty is such a difference. The same epochs or generations lost are the same loss whatever else changed. Whether a vault is lost in whole, its files and the saved link addresses lost are shown to the person, never confirmed. The server's set counts holders as conventions.loss_other_holder says."
     },
     {
       "code": "key-update-proof-failed",
@@ -6581,7 +6642,7 @@
         "when": "after-fetch",
         "what": "List your own keys. Draw a new key under next_generation, store its seed in the envelope (leaving out any seed that was never registered) and register that one."
       },
-      "notes": "The generation the registration names is not the server's next number for the person and key type. A number is never used twice, those of removed waiting keys included.",
+      "notes": "The generation the registration names is not the server's next number for the person and key type. A number is never used twice, those of retired waiting keys included.",
       "extra_fields": null
     },
     {
@@ -7091,7 +7152,7 @@
     {
       "name": "a registration under a number already spent",
       "route": "hybrid-key-register",
-      "given": "next_generation is 3 (a waiting key of generation 2 was replaced in another tab).",
+      "given": "next_generation is 3 (a waiting key of generation 2 was retired by name in an envelope write in another tab).",
       "request": {
         "method": "POST",
         "path": "/ecc/keys/hybrid",
@@ -7108,6 +7169,32 @@
         "body": {
           "detail": "Your key set-up was overtaken by another tab. Try again.",
           "reason": "generation-not-next"
+        }
+      },
+      "make": [
+        "request.body.envelope_sha256"
+      ]
+    },
+    {
+      "name": "a second waiting key is refused",
+      "route": "hybrid-key-register",
+      "given": "The person has a waiting key of generation 1, of another public key, made in another tab, and next_generation is 2. Nothing is written and no number is spent.",
+      "request": {
+        "method": "POST",
+        "path": "/ecc/keys/hybrid",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503"
+        },
+        "body": "{\"public_key\":\"BZCixaLEqMsVEpKkUJwY6eOrybNBpqeikKSopsabeRFTNFWlU4Fq08Q+lodTSyavg/AaGnZ1MeUAENZIPuxt+tcRfhrFvtKcIDNnQnUWwAC0QaWVrnat+OByd0vOZ4jGNQmuZXNCqsM3juY4i0K32HWRNVWTbeS3yHW7u6HId6duR9I24PBSFneQX3HPYNo0pAKLVEezVmF5BCJFSye7umGFINABu3ADNIw/fxfI1XAxXEbPLiynIMkhafFA+3JHnNxdghUNfwa1YxqH/ZKo0ABQGktb3HcSzJtBLFXPVRid5de2pWMrixgGOkEi+FsxKtmOCXBkFpg0qrhaQlAg96mphLRlbQU2VgWY+gRwWde0GJQBNaJLl5SGzZhWVLGi7IkWkypfBFw46toVjyI1TwcQeeeLYpogbppuhil5tFKHo/mo6zkOVaauMegik7pL3DgMnSR/YsGu15NdawBforyqBJlNWoYBupCA0ogCjHxRsMLKo6bDQuG2o+QcNda5oUlEZqwbS+JBVKiqnHZSvmY98GB0oOGIj3nNviKuUsg3pCoTSnhld7lYfNoXk7V5tAikXYxNFTAndQizWztLAGsVE6MI0uckmeJDpfhJ3IM4Ueh2D4IPwXq5igSoIAgMg2ozv/AP7DB9NqgjXUyQelMxhGBqzShbIFVvAOpKWkNALXKaoSV6WAvQRjBuNHgrcGscmfgE9sBve+YfTSAyWLKdpeScdlWL6zlTydo2wuMSgOq9TRIZl3UKQFA2OzGGzmYGsRwGdNxasTxd3Xx77rI2WsA2GkJBxFSjEjm5mEHAx0c2+eIRYqh2vdahidMPqpROLnbJzfWgG0GgUSwjRvMVD4LIhJxxcVxDmhF340bB6wYoprQRdtd9YbuCCUQWqYdhtRIqIWWxZ0FpM1YlMyOCFltiDyMlehp+DBDFz1Mxh3tPlQTN5bvHmFWNM6xrqtNkikbD26SVykdP9tR4gRVaa4rLZFOhYqhxeOutj2JP58c0NKzHk7i6QacS7SRTKqdDWHWMiPlCSAI8AJg+LMFNCzMnTzSoL/ymLVrGyWh1fKUMzmJBc3JZbDMEs8ZUFyBWMCdu0yGQUNVAshRNcvA6GSyqnoQkWVzKg4Yj8UOz4kAPyTkXlArMvyG5OuG+t0df+qCvhISWrKKwQpJPWzW9p/SXcZod5rqt58SrCpszItEPXaaAiaNjeYuSbGJow+tCRBWQ3QM7L3Kt47kUl6BRdXGsY8JH4hIdSZwMyDLA2re3NNRpjizH1fQ/B+FAwilXwPLLANoJmOA1qgJrV1a0twcoDEMGFWCI8vF3JZbN/WSnHkqiT0i3PudXNcqxmlgMA9hsYgnOc0Rll/kF1PSDD/oz3zI5v/Zb3Wt3I2RoVwJkhyJ7+cN6QpQfCSrFiiWsPKvEpfOdwovDYck7PWSBq5LKhKV8AEZ2YEkHk9GnRnk7iuxacVnLzRkprjzHHYvFHbEEaCqnATAZnzGdFfCJgeMTGqWZK4y5fCWW4yITXgKbtEGKKhZrcxukMfqz7xgD+iUqXyVi7vEUB7GJ3zSDxdJKcFkP8vlhsCKlPrFJohpaG2fDFyBa1DSWOql9SrKn9LtLvgUIgdO5lYy6DrdcQDkdWxIdduBtE5Gn3IA5xVQpa3eYnbNKodqh/FJCaHNHWoYH+bEZ3gN5KydjZdbIhmmYc0CywxVrhMFAf+fA/JSwdGPCPlDH5Ne55bhp5gGlyIWxHmldcNq+wAcx9LxyEKxfC/Kx42zJj8kchye6XNWGNrIs5womKDCpO6RDadiD/VUp/QQS3/sduOixbpVnCPBaj8RE7koWifIoWYqPeIycRDYMAxlJVBoghCOeu2bLB1xv46asNEyrqCU2yqlUG2ZHijfL5RdUq+OkdnNZlWpJKNFhvne/qHSJ4PIFtfvOjewO/hV2jAA2dHikzgyHgQQmJMxJ8zdRhkI+iNl2P3i+RXd38OGwfsMNgvQQk5dicaW5sXB6KWTNIDg3dmsiR7kebyKiy5KP1blrSacn9KhltsLEu0sV59u0h+RXtLx3IDC4XMGa06fK/K1YUtLs4d0nNVoKCuvEHfm8UKQEe5FNoxViROx+vdwmHsOnGjZoN1odSzwWw9m2zHsKorO93qD5j7lygQQ3FoKVJi1MaKvUNHGHzD2okxd0GZG9w3x22OrHpXwfYdXNcTG8SVgBY6xCvUZdC//inL55lI3G\",\"generation\":2,\"envelope_sha256\":\"c85f1f73154c7535d0ffaf527b6002c22afd766deff412184c00d233144e1684\"}"
+      },
+      "response": {
+        "status": 409,
+        "code": "waiting-exists",
+        "body": {
+          "detail": "Your post-quantum key is being set up in another tab or on another device. Try again in a moment.",
+          "reason": "waiting-exists"
         }
       },
       "make": [
@@ -8137,7 +8224,7 @@
     {
       "name": "a restore that gives up the key in use",
       "route": "envelope-replace",
-      "given": "A restore from a recovery kit that lacks the seed of the key in use 2a03e2b5-18ff-40e3-ab74-7ef2969760b3: the person confirmed losing the vault the restore's loss route listed. The stored envelope's SHA-256 is 6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549; the challenge 6002ead1-5a1e-4810-ac8b-13c30446f8a3 was issued for 0x0A. Taken from the reference vector \"an envelope replacement that gives up the key in use\".",
+      "given": "A restore from a recovery kit that lacks the seed of the key in use 2a03e2b5-18ff-40e3-ab74-7ef2969760b3: the person confirmed losing generations 2 and 3 of the vault the restore's loss route listed. The stored envelope's SHA-256 is 6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549; the challenge 6002ead1-5a1e-4810-ac8b-13c30446f8a3 was issued for 0x0A. Taken from the reference vector \"an envelope replacement that gives up the key in use\".",
       "request": {
         "method": "PUT",
         "path": "/ecc/keys/private",
@@ -8145,9 +8232,9 @@
           "X-DV-Client": "page",
           "X-DV-Session": "0123456789abcdef0123456789abcdef",
           "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
-          "X-ZK-Key-Proof": "v1.6002ead1-5a1e-4810-ac8b-13c30446f8a3.9T2-UK2W07WeQN8hevmodeQ1DO6hnAKKA6d82G0KN8M.-.-"
+          "X-ZK-Key-Proof": "v1.6002ead1-5a1e-4810-ac8b-13c30446f8a3.kyS8eKpDkbjCBmj_N8AJmsu0yzEuhbVZe9lazqh6es0.-.-"
         },
-        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[\"8e07df83-4f54-406b-8dab-4470bc0ef216\"],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
       },
       "response": {
         "status": 200,
@@ -8250,9 +8337,9 @@
           "X-DV-Client": "page",
           "X-DV-Session": "0123456789abcdef0123456789abcdef",
           "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
-          "X-ZK-Key-Proof": "v1.3de38ef9-8ae7-4719-b2cd-aba448df8585.EMWXgLDRKF2yUkmvxn_Ril83WltItL4h-WzNlQ-Bk7U.-.-"
+          "X-ZK-Key-Proof": "v1.3de38ef9-8ae7-4719-b2cd-aba448df8585.U31fN9TF5XeKJQti8OZYcTvjML25BkhCdOdkFVTNMTQ.-.-"
         },
-        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[],\"retires\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\",\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[\"8e07df83-4f54-406b-8dab-4470bc0ef216\"],\"gives_up\":\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"}"
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[],\"retires\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\",\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]}],\"gives_up\":\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"}"
       },
       "response": {
         "status": 409,
@@ -8380,9 +8467,9 @@
           "X-DV-Client": "page",
           "X-DV-Session": "0123456789abcdef0123456789abcdef",
           "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
-          "X-ZK-Key-Proof": "v1.6c36ee1f-d5c7-49d8-9b51-aa728a8ed5ce.SNGiVmSgQNMznzwT1Zw5x8kTxPXuPSzFocXCbvt48ag.-.-"
+          "X-ZK-Key-Proof": "v1.6c36ee1f-d5c7-49d8-9b51-aa728a8ed5ce.wU1yU35J4vJtCOE8M_FvprL_LVAiH_KOC1nRYQoJt_4.-.-"
         },
-        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\",\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"retires\":[\"22050e52-0142-4b3b-af6a-b51efa035742\"],\"lost_vaults\":[\"8e07df83-4f54-406b-8dab-4470bc0ef216\"],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\",\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"retires\":[\"22050e52-0142-4b3b-af6a-b51efa035742\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
       },
       "response": {
         "status": 422,
@@ -8390,6 +8477,281 @@
         "body": {
           "detail": "This change names a key to give up that it does not remove. This is a fault in the page.",
           "reason": "gives-up-not-retired"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore whose loss grew after the read",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement whose vault lost grew a generation after the read\": the account's keys as the vector gives them; the person confirmed generations 2 and 3 of the vault, and under the locks the server finds generations 2, 3 and 4 lost.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.1f25f63c-4dc3-4845-8d09-f829e330292f.bqkuV6EUWDOpqhrpJCziN_JVZEk0usUUveng2amn2aM.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 409,
+        "code": "loss-list-differs",
+        "body": {
+          "detail": "The list of vaults you would lose has changed. Check it again.",
+          "reason": "loss-list-differs"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore whose loss shrank after the read",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement whose vault lost has one generation fewer since the read\": the account's keys as the vector gives them; the person confirmed generations 2 and 3 of the vault, and under the locks the server finds generation 3 alone lost.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.f078cd98-3d2f-4a23-ab6c-c4c23f9b3d53.Gw0oLF7eMBaEm07DhTb9kJvAE9264jbBxPEfCh4j-4E.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 409,
+        "code": "loss-list-differs",
+        "body": {
+          "detail": "The list of vaults you would lose has changed. Check it again.",
+          "reason": "loss-list-differs"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore confirming epochs where the server finds generations",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement whose kind changed after the read, its epochs confirmed and its generations found\": the account's keys as the vector gives them; the server finds generations 2 and 3 of the vault lost.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.c716a088-b0d5-487b-b7aa-61ea37ea773b.Z6UIeMD9Amj85EzvJ9jeU3t_TgGGwR3RMckJsmoj_Kk.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"epochs\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 409,
+        "code": "loss-list-differs",
+        "body": {
+          "detail": "The list of vaults you would lose has changed. Check it again.",
+          "reason": "loss-list-differs"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore confirming generations where the server finds epochs",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement against a vault whose kind changed after the read, its generations confirmed and its epochs found\": the account's keys as the vector gives them; the server finds epochs 2 and 3 of the vault lost.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.3646df14-d18f-446f-b32e-2ef79ec1490f.-7d3mlMByYGhi39m3siS4s2bZFtn3CFUMRJiKCftZKw.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 409,
+        "code": "loss-list-differs",
+        "body": {
+          "detail": "The list of vaults you would lose has changed. Check it again.",
+          "reason": "loss-list-differs"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore naming its vaults lost by id alone",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement naming its vaults lost by id alone, as the first body did\": the form of version 1.1.0, refused before the challenge is looked up.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.063f3cc8-0d71-4140-861e-771d82dfcf90.WvQsP22un0ETEdgVWNHalE_ZvBbVOxsf_YDrMdpwMHM.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[\"8e07df83-4f54-406b-8dab-4470bc0ef216\"],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 400,
+        "code": "zk-key-proof-malformed",
+        "body": {
+          "detail": "This request's key proof or key material is malformed.",
+          "reason": "zk-key-proof-malformed"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore naming a vault lost with epochs and generations",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement naming a vault lost with both epochs and generations\": refused before the challenge is looked up.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.5630d530-0a56-486f-9098-48a74fde4362.2yS962iF-ypbRP4agdY5M2FYwo8_M6vCFwYRpIE79Uc.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3],\"epochs\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 400,
+        "code": "zk-key-proof-malformed",
+        "body": {
+          "detail": "This request's key proof or key material is malformed.",
+          "reason": "zk-key-proof-malformed"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore naming a vault lost with no generation",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement naming a vault lost with no generation\": refused before the challenge is looked up.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.d1cc90dd-7701-4d29-82b9-7d9e5bfdbb4d.7oba5mSEfzA6llN-pI2zRg-n_hr6sm7erM6V4vtjiJw.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 400,
+        "code": "zk-key-proof-malformed",
+        "body": {
+          "detail": "This request's key proof or key material is malformed.",
+          "reason": "zk-key-proof-malformed"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore naming generations out of order",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement naming the generations of a vault lost out of order\": refused before the challenge is looked up.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.4e6c938d-3171-40fb-99a4-297ea5628cbb.Mcq-slss2wDCKpcz3TOvABtYJSBCRfiD8kq3c0RGW4I.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[3,2]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 400,
+        "code": "zk-key-proof-malformed",
+        "body": {
+          "detail": "This request's key proof or key material is malformed.",
+          "reason": "zk-key-proof-malformed"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore naming a generation twice",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement naming a generation of a vault lost twice\": refused before the challenge is looked up.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.9c13c47a-a549-4e46-8ee3-f11520c940a7.OnHBu0nUvEIKOTT2sFsU7rE7uUPQyJZ6TtKMjEcyhng.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 400,
+        "code": "zk-key-proof-malformed",
+        "body": {
+          "detail": "This request's key proof or key material is malformed.",
+          "reason": "zk-key-proof-malformed"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore naming a vault lost twice",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement naming a vault lost twice\": refused before the challenge is looked up.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.01fdb92b-2ed1-4b48-8404-c715de8f8ac7.9Dc9dsQEmQajSxbUKEruOYk8l96p0AK78ddxcMgYT-c.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]},{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 400,
+        "code": "zk-key-proof-malformed",
+        "body": {
+          "detail": "This request's key proof or key material is malformed.",
+          "reason": "zk-key-proof-malformed"
+        }
+      },
+      "make": []
+    },
+    {
+      "name": "a restore naming its vaults lost out of order",
+      "route": "envelope-replace",
+      "given": "Taken from the reference vector \"an envelope replacement naming its vaults lost out of order\": refused before the challenge is looked up.",
+      "request": {
+        "method": "PUT",
+        "path": "/ecc/keys/private",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503",
+          "X-ZK-Key-Proof": "v1.0f86a4e9-7ddf-46d6-a1c2-ec99a9031ebd.ZunquoHFxeTDN-ZSASY14dy8dOa3cpetJKIObtvQEgM.-.-"
+        },
+        "body": "{\"encrypted_private_key\":\"{\\\"v\\\":2,\\\"name\\\":\\\"the new envelope, with the kept seeds\\\"}\",\"replaces\":\"6031d2cf7c3ac15c16d9befa79fa6d7daaaf7d0d8a7082263e1672e7cd42e549\",\"keeps\":[\"c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8\"],\"retires\":[\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"],\"lost_vaults\":[{\"vault_id\":\"8e07df83-4f54-406b-8dab-4470bc0ef216\",\"generations\":[2,3]},{\"vault_id\":\"457a2dfd-9355-40b5-8469-e48316d39593\",\"generations\":[2,3]}],\"gives_up\":\"2a03e2b5-18ff-40e3-ab74-7ef2969760b3\"}"
+      },
+      "response": {
+        "status": 400,
+        "code": "zk-key-proof-malformed",
+        "body": {
+          "detail": "This request's key proof or key material is malformed.",
+          "reason": "zk-key-proof-malformed"
         }
       },
       "make": []
@@ -8986,7 +9348,7 @@
     {
       "name": "the restore's loss",
       "route": "key-loss-restore",
-      "given": "The caller's key in use 00000000-0000-4000-8000-000000000011 is the only way to the keys of vault 00000000-0000-4000-8000-000000000031, which keeps 2 files under them, and to part of vault 00000000-0000-4000-8000-000000000032, whose count ran past its time; one saved link address is sealed to it.",
+      "given": "The caller's key in use 00000000-0000-4000-8000-000000000011 is the only way to the keys of vault 00000000-0000-4000-8000-000000000031, a direct vault whose epochs 1 and 2 keep 2 files under them, and to generation 3 of vault 00000000-0000-4000-8000-000000000032, a hierarchical vault whose generation 4 keeps its version-2 forms and whose count ran past its time; one saved link address is sealed to it.",
       "request": {
         "method": "GET",
         "path": "/ecc/keys/loss",
@@ -9005,11 +9367,18 @@
           "vaults": [
             {
               "vault_id": "00000000-0000-4000-8000-000000000031",
+              "epochs": [
+                1,
+                2
+              ],
               "whole": true,
               "files": 2
             },
             {
               "vault_id": "00000000-0000-4000-8000-000000000032",
+              "generations": [
+                3
+              ],
               "whole": false,
               "files": null
             }

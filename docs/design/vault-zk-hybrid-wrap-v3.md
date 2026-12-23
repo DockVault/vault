@@ -197,20 +197,26 @@ key itself is in no unique key: a PostgreSQL btree entry holds at most 2,704 byt
 of some reserved key types. A person has at most one `active` component of a key
 type: a partial unique index on (`user_id`, `key_suite_id`) where `status` is `active` enforces it, and
 the proof of possession (5.4) sets a component `active` only under the account row lock. A person also
-has at most one `pending-pop` component of a key type: a new registration replaces the pending one. A
-registration first looks up the person's component of the same key type and fingerprint: a `pending-pop` or
-`active` one is returned as it is, and a `retired` one is refused (`key-retired`). Otherwise a person with an
-`active` component of the type is refused (`active-exists`); else the registration must name the next
-generation, one more than the highest the person was ever given for the type, removed components included
-(`generation-not-next`), and it removes the `pending-pop` component it replaces. A generation is never used
-twice. The own-keys route gives the next generation, so that the envelope record of a seed carries its
-number before the registration is sent; it lists `pending-pop` and `active` components only, never a retired
-one.
-A `pending-pop` component that no proof of possession made `active` is deleted 30 days after its
-`created_at`, by one conditional statement (`DELETE FROM user_key_components WHERE id = :id AND status =
-'pending-pop'`) or under the account row lock: a proof of possession that activates it in between, under that
-lock, leaves it in place, where a deletion that read the component first and ran later would delete a key just
-made `active`.
+has at most one `pending-pop` component of a key type: a registration is refused while another one exists,
+and a registration never retires or removes anything. A registration's checks come in this order, and the
+first that fails is the answer: whether the server writes new keys now (`pq-key-writes-off`, and
+`pq-key-waiting` before the 30-day wait has passed); the envelope hash against the stored bytes
+(`envelope-differs`); the person's component of the same key type and fingerprint, a `pending-pop` or
+`active` one returned as it is (201, `created` false) and a `retired` one refused (`key-retired`); a person
+with an `active` component of the type (`active-exists`); a person with another `pending-pop` component of
+the type (`waiting-exists`, 409: "Your post-quantum key is being set up in another tab or on another device.
+Try again in a moment."), and nothing is written; then the generation, which must be the next one, one more
+than the highest the person was ever given for the type, retired components included
+(`generation-not-next`). A generation is never used twice. The own-keys route gives the next generation, so
+that the envelope record of a seed carries its number before the registration is sent; it lists
+`pending-pop` and `active` components only, never a retired one.
+A `pending-pop` component goes in three ways only: by name in the person's envelope write with the identity
+key proof (operation `0x0A` with `gives_up` null, key-proof design, section 14.5), by the clean-up 30 days
+after its `created_at`, which retires it and never deletes it, or with the account. The clean-up is one
+conditional statement (`UPDATE user_key_components SET status = 'retired' WHERE id = :id AND status =
+'pending-pop'`, with `retired_at` set) or runs under the account row lock: a proof of possession that
+activates it in between, under that lock, leaves it as it is, where a clean-up that read the component first
+and ran later would retire a key just made `active`.
 
 A component is registered only with the SHA-256 of the stored private-key envelope that holds its seed,
 compared with the stored bytes in the same transaction (`docs/design/vault-private-key-envelope-v2.md`,
@@ -222,18 +228,20 @@ kit acknowledgement, before the rate budget is charged.
 
 **A component is retired in two ways only:** by the person's own envelope write that names it and leaves
 its seed out, which carries the person's identity key proof under operation `0x0A` (key-proof design, section
-14.5; envelope design, section 9), or by the person's erasure. Nothing else retires one: not a report, not a
-seed found missing at unlock (section 13), not the server on its own. In the transaction that retires a
+14.5; envelope design, section 9), or by the person's erasure; a `pending-pop` one, to which nothing is
+sealed, also by the 30-day clean-up above. Nothing else retires one: not a report, not a seed found missing
+at unlock (section 13), not a registration, not the server on its own. In the transaction that retires a
 component, every `key_wraps` row sealed to it is deleted (3.3), but a direct or team private-key row that no
 version-2 form stands in for, which is kept, whoever else holds a row of it (3.3, "The kept row of a key
 given up"). Both come before the component's status changes: the table refuses to retire a component while a
 row that is not kept is sealed to it (3.3, "Foreign keys").
 
-A `pending-pop` component, to which nothing is ever sealed, is also removed by the server in three cases: a
-new registration of another public key of the same type, the activation of another component of the type
-(or a proof of possession refused because one is already `active`), and 30 days after the component's row
-was created. Its generation stays spent. The next envelope write may leave out the record of a component
-that is neither `pending-pop` nor `active`; ids of removed components in `keeps` are ignored.
+A `pending-pop` component, to which nothing is ever sealed, is never removed by a registration of another
+public key of the same type (`waiting-exists`, which writes nothing) or by a proof of possession refused
+because another component of the type is already `active` (`active-exists`, which writes nothing either);
+with one `pending-pop` component at most, an activation leaves no other behind. Its generation stays spent
+once it is retired. The next envelope write may leave out the record of a component that is neither
+`pending-pop` nor `active`; ids of retired components in `keeps` are ignored.
 
 The kit acknowledgement is reported with the identity key proof, as an account statement (operation
 `0x08` of `docs/design/vault-zk-key-proof-v1.md`, section 14.3). A session without the identity key

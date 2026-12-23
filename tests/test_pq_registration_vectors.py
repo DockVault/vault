@@ -2393,8 +2393,11 @@ def test_the_v3_document_states_the_rules_the_reference_models():
     flat = {p: _flat(_doc_section(V3_DOC, p)) for p in ("### 3.1 ", "### 5.4 ", "## 10. ", "### 10.1 ", "### 16.1 ",
                                                          "### 16.2 ")}
     pins = {
-        "### 3.1 ": ["A person also has at most one `pending-pop` component of a key type: a new registration "
-                     "replaces the pending one."],
+        "### 3.1 ": ["A person also has at most one `pending-pop` component of a key type: a registration is "
+                     "refused while another one exists, and a registration never retires or removes anything.",
+                     "a person with another `pending-pop` component of the type (`waiting-exists`, 409: \"Your "
+                     "post-quantum key is being set up in another tab or on another device. Try again in a "
+                     "moment.\"), and nothing is written; then the generation,"],
         "### 5.4 ": ["`answer = HMAC-SHA384(key = c, message = context)`, 48 bytes"],
         "## 10. ": ["`CRYPTO_REWRAP` works in both directions: under `off`, a vault that is not version-3 only gets "
                     "no new version-3 wrap, and a vault whose current epoch is version-3 only still gets version-3 "
@@ -3773,11 +3776,11 @@ PINS = {
         "In the transaction that retires a component, every `key_wraps` row sealed to it is deleted (3.3), but a "
         "direct or team private-key row that no version-2 form stands in for, which is kept, whoever else holds a "
         "row of it (3.3, \"The kept row of a key given up\").",
-        "A `pending-pop` component that no proof of possession made `active` is deleted 30 days after its "
-        "`created_at`, by one conditional statement (`DELETE FROM user_key_components WHERE id = :id AND status = "
-        "'pending-pop'`) or under the account row lock: a proof of possession that activates it in between, under "
-        "that lock, leaves it in place, where a deletion that read the component first and ran later would delete a "
-        "key just made `active`.",
+        "A `pending-pop` component goes in three ways only: by name in the person's envelope write with the "
+        "identity key proof (operation `0x0A` with `gives_up` null, key-proof design, section 14.5), by the "
+        "clean-up 30 days after its `created_at`, which retires it and never deletes it, or with the account.",
+        "a proof of possession that activates it in between, under that lock, leaves it as it is, where a clean-up "
+        "that read the component first and ran later would retire a key just made `active`.",
     ],
     (V3_DOC, "### 3.3 ") + ("kept row of a key given up",): [
         "| `kept_at` | when its person gave up the component it is sealed to and the row was kept (3.1), or empty |",
@@ -4056,6 +4059,10 @@ def test_the_documents_state_the_failure_report_rules_the_reference_models():
                       (KEY_PROOF_DOC, "the body above is the one this version's vectors fix"),
                       (ENVELOPE_DOC, "binds the vault ids alone")):
         assert text not in _flat(doc.read_text(encoding="utf-8")), text
+    # A registration never removes a waiting key, and the clean-up retires one, never deletes it.
+    for text in ("a new registration replaces the pending one", "it removes the `pending-pop` component it replaces",
+                 "DELETE FROM user_key_components", "is also removed by the server in three cases"):
+        assert text not in _flat(V3_DOC.read_text(encoding="utf-8")), text
     # A stolen key, uploading again and a rotation's holders are written, no longer left open.
     for text in ("Not settled here: whether the rows", "Not settled here: a rotation",
                  "Not settled here: what a team rotation"):

@@ -3,7 +3,7 @@
 `pq-key-routes-v1.json` is the one description of what the vault's page and its server say to each other for
 post-quantum keys: hybrid key registration and its possession check, account statements, post-quantum wrap
 writes, the version-3 share, the `X-DV-Crypto` header, the link token wraps, and the server side of the new
-envelope and recovery kit. Version 1.1.0 is settled: the server and the page are built against it at the same
+envelope and recovery kit. Version 1.2.0 is settled: the server and the page are built against it at the same
 time, and both test suites read it. In the vault repository it lives at `docs/pq-key-routes-v1.json`, beside
 `docs/crypto-suites.json`, and this text at `docs/pq-key-routes-v1.md`. The design documents it follows are
 `docs/design/vault-zk-hybrid-wrap-v3.md`, `docs/design/vault-zk-key-proof-v1.md`,
@@ -25,8 +25,10 @@ design differ, the design is right and this file is changed.
   (`withdrawn_codes`), the word for "this server makes no new keys now" (`no_new_keys`), the server tests
   that land with the first routes (`tests_with_the_first_routes`), which rows a given-up key keeps
   (`kept_rows`), which other holders a loss answer counts (`loss_other_holder`), the warning the removal,
-  leaving, switching off and deletion routes give in place of a refusal (`removal_warning`), and how the
-  examples are read (`examples`).
+  leaving, switching off and deletion routes give in place of a refusal (`removal_warning`), the one form of
+  the vaults lost that the loss answers give and the body of `0x0A` sends back (`lost_vaults`), how long that
+  body may grow and what the page says when a loss does not fit (`lost_vaults_size`), and how the examples are
+  read (`examples`).
 - `headers[]`: each header, its grammar (a `regex` where one applies) and its rules.
 - `signed_bodies[]`: for operations `0x07`, `0x08`, `0x09` and `0x0A`, the routes that carry the body, the
   challenge operation it is issued under, which values go into the transcript and which travel in the HTTP
@@ -96,11 +98,14 @@ design differ, the design is right and this file is changed.
 - `tests/test_pq_key_routes_contract.py` reads this file and the tree only: every code a route uses exists,
   none is unused, each has one action of a known kind, no detail uses a word of `conventions.detail_words`,
   each example fits its route, the signed bodies of the examples are compact and in order, the body of
-  `0x0A` has the keys of the reference's `envelope_retire_body` in their order, every answer of the
+  `0x0A` has the keys of the reference's `envelope_retire_body` in their order, an example taken from a
+  reference vector carries that vector's body and proof header byte for byte, the vaults lost of the loss
+  answers and of the body of `0x0A` have the same fields, every answer of the
   reference for these routes stands for a code here and every code's `answers` are answers of the
   reference, the two 503s are told apart by `wire_reason`, the own-keys list has only `pending-pop` and
   `active`, no withdrawn code is defined or used, the envelope wait's states carry the word for "no new
-  keys now", and the removal warning is an optional field that no refusal carries.
+  keys now", the removal warning is an optional field that no refusal carries, and a registration is refused
+  with `waiting-exists` while another waiting key exists and never removes one.
 - The step that builds the routes adds the tests that need the server: each route's failure paths against
   its list, the examples replayed against a fixture, the field bounds, the two 503 answers of the shared
   handlers, the lock order on PostgreSQL, and the route tests the notes name (an envelope write without
@@ -123,3 +128,19 @@ change is made in place, and the change log says which changes these rules would
   commit.
 
 Settling an open question that changes the file is a minor or a major change by these rules.
+
+## Changes
+
+- **1.2.0.** `lost_vaults` in the body of `0x0A` was a list of vault ids. It is now a list of objects, each a
+  vault's id and the epochs or generations of it that are lost, in one order (`conventions.lost_vaults`), and
+  the server compares them as sets of vault, kind and number; a list of ids is malformed. By the rules above
+  this is a major change (a signed body's form changes). The loss answers (`key-loss`, `key-loss-restore`)
+  name each vault's `epochs` or `generations` beside `whole` and `files`, a new field the page sends back:
+  minor. `conventions.lost_vaults_size` says how long the body may grow and what the page says when a loss
+  does not fit: no code is added. A registration never retires or removes anything: while the person has
+  another waiting key of the type, `hybrid-key-register` answers 409 `waiting-exists` and writes nothing, a
+  check after `active-exists` and before `generation-not-next` (the same key sent again stays 201, created
+  false); the route's notes give the whole order of its checks. A waiting key goes only by name in an envelope
+  write with the identity key proof (`0x0A`, `gives_up` null), by the 30-day clean-up, which retires it, or
+  with the account; the possession check's `active-exists` writes nothing either. A new refusal code: minor.
+  Before the first release, so the changes are made in place.
