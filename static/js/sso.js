@@ -372,14 +372,19 @@
 
     // The person's linked providers, and the providers they could link, in Your account. Hidden when the vault has
     // no provider for them.
+    let drawn = 0;             // of the times this was asked for: the answer to an earlier one draws nothing
+
     async function renderAccount() {
         const section = document.getElementById('us-identities-section');
         const body = document.getElementById('us-identities-body');
         if (!section || !body) return;
+        const mine = ++drawn;
         body.replaceChildren(_el('div', 'spinner'));
         let data;
         try { data = await apiRequest('/users/me/identities', { silent: true }); }
-        catch (_) { section.style.display = 'none'; return; }
+        catch (_) { data = null; }
+        if (mine !== drawn) return;
+        if (!data) { section.style.display = 'none'; return; }
         const identities = (data && Array.isArray(data.identities)) ? data.identities : [];
         const providers = (data && Array.isArray(data.providers)) ? data.providers : [];
         const linkable = providers.filter((p) => p && !p.linked);
