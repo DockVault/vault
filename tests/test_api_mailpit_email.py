@@ -1,10 +1,10 @@
 """End-to-end email delivery through a local Mailpit sink.
 
 Runs only when the round exposes Mailpit (``VAULT_MAILPIT_URL`` set — see the ``WITH_MAILPIT`` round
-harness); skips cleanly otherwise, so a normal round and CI are unaffected. These prove the one thing
-the enumeration-safe stand-ins in test_api_email_change_verification.py cannot: that a real message
-actually leaves the vault and lands in a mailbox, and that the one-time email-change code read back
-from that mailbox completes the change.
+harness), and skips cleanly otherwise; the scenarios job of .github/workflows/tests.yml starts it with one.
+These prove the one thing the enumeration-safe stand-ins in test_api_email_change_verification.py cannot:
+that a real message actually leaves the vault and lands in a mailbox, and that the one-time email-change
+code read back from that mailbox completes the change.
 
 The vault reaches Mailpit in-network at ``VAULT_MAILPIT_SMTP_HOST``:``VAULT_MAILPIT_SMTP_PORT`` (no
 auth, plaintext — the send path skips login when no username is set and only STARTTLSes if offered);

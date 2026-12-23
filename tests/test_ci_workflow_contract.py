@@ -57,6 +57,7 @@ _SCENARIO_STEPS = (
     "Exercise two web processes on one database and one cache",
     "Exercise the audit log's integrity warnings over an hour that has closed",
     "Exercise a deployment without an address that locks two settings",
+    "Exercise the email the vault sends, read from a mail server",
     "Exercise the general API fail-open during a Redis outage",
     "Exercise login throttling and Redis outage fallback",
     "Exercise the device-sync pre-flight states",

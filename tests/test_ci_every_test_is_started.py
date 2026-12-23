@@ -28,14 +28,11 @@ pytestmark = pytest.mark.unit
 _ROOT = Path(__file__).parents[1]
 _TESTS = _ROOT / "tests"
 
-_NO_MAIL = "the workflows start no mail server for the vault to send to; run it on a stack started with Mailpit"
 _PERSONAL = "the workflows start no personal deployment; run it on a stack started with that profile"
 _CANDIDATE = "binds its evidence to one image a person names (docs/guides/crypto-compatibility-candidate-round.md)"
 
 # What no workflow starts: {(file, or * for any; the word): why}. An entry nothing needs any more fails below.
 NOT_STARTED = {
-    ("*", "VAULT_MAILPIT_URL"): _NO_MAIL,
-    ("*", "VAULT_MAILPIT_SMTP_HOST"): _NO_MAIL,
     ("*", "DEPLOYMENT_PROFILE"): _PERSONAL,
     ("*", "VAULT_ADMIN_SURFACE_URL"): _PERSONAL,
     ("*", "CRYPTO_COMPAT_ROUND_ID"): _CANDIDATE,

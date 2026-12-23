@@ -439,10 +439,10 @@ jobs:
     # three times that: room for a slow day, and a hang is still reported in half an hour rather
     # than consuming the suite's cap. The seventh, the size accounting with no storage ceiling,
     # adds about a minute and a half (its file took 39 seconds when measured, plus two recreates
-    # of the API). With eight steps the job took 13 minutes; the four between the size accounting and
-    # the Redis outage add about five (four of them the many sockets and the slow upload, measured on
-    # a machine of 8 cores). 40 minutes is about twice the whole.
-    timeout-minutes: 40
+    # of the API). With eight steps the job took 13 minutes; the five between the size accounting and
+    # the Redis outage's add about ten (four of them the many sockets and the slow upload, five the
+    # email, measured on a machine of 8 cores). 45 minutes is about twice the whole.
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1031,6 +1031,55 @@ jobs:
             fi
             sleep 3
           done
+
+      # The tests that read the mail the vault sends wait for a mail server that keeps what it is given: Mailpit, on
+      # the stack's own network, where the vault sends to mailpit:1025. The tests read it at 127.0.0.1:8025; nothing
+      # else of it is published. It has no password and is gone when the step ends, passed or not.
+      - name: Exercise the email the vault sends, read from a mail server
+        shell: bash
+        timeout-minutes: 20
+        env:
+          MAILPIT_IMAGE: axllent/mailpit:v1.33.0@sha256:9b3a463be15354c0f0eba91697d80e3e0d8a5623ef0e627cacc836bc17fd5231
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if docker pull --quiet "$MAILPIT_IMAGE"; then break; fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::the mail server's image could not be pulled ($MAILPIT_IMAGE), so no email test ran"
+              exit 1
+            fi
+            sleep 10
+          done
+          trap 'docker rm --force mailpit >/dev/null' EXIT
+          docker run --detach --name mailpit --cap-drop ALL --security-opt no-new-privileges \
+            --network "$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' vault-api)" \
+            --network-alias mailpit --publish 127.0.0.1:8025:8025 "$MAILPIT_IMAGE"
+          for attempt in $(seq 1 20); do
+            if curl -fsS --max-time 5 http://127.0.0.1:8025/readyz >/dev/null 2>&1; then break; fi
+            if [ "$attempt" -eq 20 ]; then
+              echo "::error::the mail server did not answer"
+              docker logs mailpit
+              exit 1
+            fi
+            sleep 1
+          done
+          VAULT_MAILPIT_URL=http://127.0.0.1:8025 VAULT_MAILPIT_SMTP_HOST=mailpit VAULT_MAILPIT_SMTP_PORT=1025 \
+            python -m pytest --maxfail=5 --junitxml=mail-junit.xml \
+            tests/test_account_change_notices_live.py tests/test_api_mailpit_email.py \
+            tests/test_email_actions.py tests/test_email_locked_actions_live.py \
+            tests/test_email_profiles.py tests/test_email_send_flow.py tests/test_email_triggers.py \
+            tests/test_password_reset.py tests/test_ssh_key_provenance_live.py \
+            tests/test_ui_email_templates.py tests/test_ui_password_reset.py tests/test_ui_test_email.py \
+            tests/test_ui_zk_passphrase_and_hold.py tests/test_zk_envelope_hold_live.py \
+            tests/test_zk_notices_live.py
+          python .github/scripts/tests_ran.py mail-junit.xml \
+            tests/test_account_change_notices_live.py tests/test_api_mailpit_email.py \
+            tests/test_email_actions.py tests/test_email_locked_actions_live.py \
+            tests/test_email_profiles.py tests/test_email_send_flow.py tests/test_email_triggers.py \
+            tests/test_password_reset.py tests/test_ssh_key_provenance_live.py \
+            tests/test_ui_email_templates.py tests/test_ui_password_reset.py tests/test_ui_test_email.py \
+            tests/test_ui_zk_passphrase_and_hold.py tests/test_zk_envelope_hold_live.py \
+            tests/test_zk_notices_live.py
 
       # This check gates on VAULT_REDIS_OUTAGE_TEST, which was set only on the command line
       # of an invocation naming a different file -- so the assertion that the general API
