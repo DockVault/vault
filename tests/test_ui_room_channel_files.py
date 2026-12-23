@@ -553,7 +553,8 @@ def test_a_message_that_fails_after_its_upload_is_sent_again_without_uploading(p
     expect(page.locator("#rooms-section .chat-failed")).to_have_count(0, timeout=15000)
     sent = _sent(page, "minutes attached")
     expect(sent.locator(".chat-file-name", has_text="minutes.txt")).to_be_visible()
-    assert seen == ["check", "vault", "upload", "message", "message"], seen    # the message again, not the file
+    # Whether the file is still there, then the message again; not the file.
+    assert seen == ["check", "vault", "upload", "message", "check", "message"], seen
     assert list(_names(ada, cvault)) == ["minutes.txt"]
     assert _files_seen(bob, room, "minutes attached") == [("minutes.txt", "ref", True)]
     assert [e for e in errors if "409" not in e] == []
