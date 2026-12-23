@@ -109,7 +109,7 @@ class Harness:
                                              confirmed_at=datetime.utcnow() - timedelta(days=90))] if totp else []
         # The session the caller acts from: a factor is written from it only while it stands.
         self.session = types.SimpleNamespace(id=uuid.uuid4(), user_id=user.id, is_active=True, revoked=False,
-                                             session_token=S.hash_session_token("the-session"))
+                                             renewed_as=None, session_token=S.hash_session_token("the-session"))
         monkeypatch.setattr(S, "_current_session_token", lambda request: "the-session")
         self.db = DB({User: [user], WebAuthnCredential: [], SecondFactorEnrollment: enrollments,
                             SecondFactorRecoveryCode: [], SecondFactorAction: [], SystemSetting: [],

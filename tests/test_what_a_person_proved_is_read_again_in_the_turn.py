@@ -151,6 +151,7 @@ def world(monkeypatch, request):
     monkeypatch.setattr(S, "_why_the_second_factor_stays", lambda db, user: None)
     monkeypatch.setattr(S, "_passkey_last_factor_refusal", lambda db, user, row: None)
     monkeypatch.setattr(second_factor, "consume_step_up_receipt_detail", lambda *a, **k: "totp")
+    monkeypatch.setattr("app.services.auth_service.is_session_denylisted", lambda stored: False)
     from app.core.rate_limiter import rate_limiter
     monkeypatch.setattr(rate_limiter, "check_rate_limit", lambda **k: (True, 1, 0))
     with kept_database() as (factory, engine):
@@ -206,6 +207,62 @@ def test_with_nothing_in_between_it_is_written(world, monkeypatch, what):
     outcome, answer = _call(world, what)
     assert outcome == "done", answer
     assert world.held() != before
+
+
+def _comes_first(world, act):
+    """In the place of the account's turn: ``act``, done and committed before the first turn is given."""
+    done = []
+
+    def turn(db, user_id):
+        if not done:
+            done.append(act)
+            world.then(act)
+    return turn
+
+
+def _stay_signed_in(replacement, owner=None):
+    """What a renewal of the session the request came with leaves: another session in its place."""
+    def act(s, user, session):
+        session.is_active, session.revoked, session.renewed_as = False, True, hash_session_token(replacement)
+        now = datetime.utcnow()
+        s.add(ActiveSession(id=uuid.uuid4(), user_id=owner or user.id, session_token=hash_session_token(replacement),
+                            channel="web", ip_address="192.0.2.7", is_active=True, revoked=False, last_activity=now,
+                            expires_at=now + timedelta(hours=8)))
+    return act
+
+
+@pytest.mark.parametrize("what", ROUTES)
+def test_a_change_goes_on_when_its_session_was_renewed_meanwhile(world, monkeypatch, what):
+    """"Stay signed in", pressed in another tab or by the page itself, ends the session the change came with and puts
+    another in its place. The person was told to sign in again, with a one-time code or a confirmation used up.
+    Mutation: the session asked for as the token names it: refused, caught."""
+    before = world.held()
+    monkeypatch.setattr(S, "_sessions_turn", _comes_first(world, _stay_signed_in("in-its-place")))
+    outcome, answer = _call(world, what)
+    assert outcome == "done", answer
+    assert world.held() != before
+
+
+@pytest.mark.parametrize("ended", ["the renewed one ended too", "a row that names somebody else's"])
+@pytest.mark.parametrize("what", ROUTES)
+def test_a_renewed_session_that_ended_or_is_not_the_accounts_lets_nothing_through(world, monkeypatch, what, ended):
+    """Mutation: a renewed session taken as standing without a look at the one in its place: written, caught."""
+    with world.factory() as s:
+        other = User(id=uuid.uuid4(), username="somebody", password_hash="x", role=RoleEnum.USER, is_active=True,
+                     is_locked=False)
+        s.add(other)
+        s.commit()
+        other_id = other.id
+    before = world.held()
+
+    def act(s, user, session):
+        _stay_signed_in("in-its-place", owner=other_id if "somebody" in ended else None)(s, user, session)
+        s.flush()
+        if "somebody" not in ended:
+            s.query(ActiveSession).update({"revoked": True, "is_active": False})
+    monkeypatch.setattr(S, "_sessions_turn", _comes_first(world, act))
+    assert _call(world, what) == (401, "Session has been terminated. Please login again.")
+    assert world.held() == before
 
 
 @pytest.mark.parametrize("what", ROUTES)

@@ -255,6 +255,7 @@ def test_the_same_credential_on_another_account_is_refused_at_registration(monke
     from app.core.models import ActiveSession, User
     h.db.rows_of(User).append(bob)
     h.db.rows_of(ActiveSession).append(types.SimpleNamespace(id=uuid.uuid4(), user_id=bob.id, is_active=True, revoked=False,
+                                                             renewed_as=None,
                                                              session_token=h.S.hash_session_token("the-session")))
     monkeypatch.setitem(h.S.app.dependency_overrides, h.S.get_current_user, lambda: bob)
     monkeypatch.setitem(h.S.app.dependency_overrides, h.S.get_enrolling_principal, lambda: (bob, None))

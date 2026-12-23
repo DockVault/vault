@@ -104,7 +104,7 @@ def test_an_authenticator_is_made_active_from_a_session_only_while_the_session_s
     begun = types.SimpleNamespace(id=uuid.uuid4(), user_id=alice.id, method="totp", status="unconfirmed",
                                   confirmed_at=datetime.utcnow())
     session = types.SimpleNamespace(id=uuid.uuid4(), user_id=alice.id, is_active=True, revoked=False,
-                                    session_token=S.hash_session_token("the-session"))
+                                    renewed_as=None, session_token=S.hash_session_token("the-session"))
     db = MemoryDB({User: [alice], SecondFactorEnrollment: [begun], ActiveSession: [session]})
     monkeypatch.setattr(S, "_sf_recovery_remaining", lambda db_, user_id: 10)
     monkeypatch.setattr(S, "_current_session_token", lambda request: "the-session")

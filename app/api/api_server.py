@@ -11917,21 +11917,24 @@ def _revoke_sessions(db, *, user_id=None, temp_credential_id=None, actor_usernam
     would reach nothing that can still act.
 
     For an account, the account's turn at its sessions is taken first (_sessions_turn), so a renewal under way
-    is wholly before this or wholly after it.
+    is wholly before this or wholly after it. The caller's own session (``except_session_token``) is left as what it
+    stands as now: renewed while the request waited, the one in its place (app/core/live_session.py stands_as).
 
     ``why`` (app/core/session_end.py: a password change, another change of how the account signs in, an
     administrator who ends every session) is what the sign-in page of each session ended here then says."""
     from app.core.models import ActiveSession
     from app.core.database import redis_client
 
+    kept = hash_session_token(except_session_token) if except_session_token is not None else None
     if user_id is not None:
         _sessions_turn(db, user_id)
+        if kept is not None:
+            kept = live_session.stands_as(db, hash_session_token(except_session_token), user_id) or kept
         if durable:
             _count_the_end_of_the_accounts_sessions(db, user_id)
             if why is not None:
                 from app.core import session_end
-                session_end.note(db, user_id, why, kept=(hash_session_token(except_session_token)
-                                                         if except_session_token is not None else None))
+                session_end.note(db, user_id, why, kept=kept)
 
     # Release any chunked upload the credential had open. Those sessions are bound to the
     # principal that started them, so once the credential is gone nobody can finish them and
@@ -11960,10 +11963,10 @@ def _revoke_sessions(db, *, user_id=None, temp_credential_id=None, actor_usernam
         matching = matching.filter(ActiveSession.id.in_(ids))
     # Optionally keep the caller's OWN session (e.g. enrolling a second factor should revoke the
     # account's OTHER sessions but leave the one doing the enrollment logged in). except_session_token
-    # is the PLAINTEXT token; the stored value is its hash, so we hash at the comparison — never
+    # is the PLAINTEXT token; the stored value is its hash, and `kept` above is that hash — never
     # compare a session token plaintext.
-    if except_session_token is not None:
-        matching = matching.filter(ActiveSession.session_token != hash_session_token(except_session_token))
+    if kept is not None:
+        matching = matching.filter(ActiveSession.session_token != kept)
     count = 0
     handled_ids = []
     for s in matching.filter(ActiveSession.is_active == True).all():  # noqa: E712
@@ -14203,14 +14206,12 @@ def _session_still_stands_in_the_turn(db, user, request) -> None:
 
     Refused: a session that is gone or was revoked, which is what the session check itself refuses. A session
     only marked inactive (the periodic cleanup marks one so after an hour idle, and its token goes on working)
-    is the account's own still."""
-    from app.core.models import ActiveSession
+    is the account's own still. So is one that "Stay signed in" replaced while the request waited: the person is
+    signed in, in the session that stands in its place (app/core/live_session.py stands_as, which follows the
+    account's own sessions only). Refused, the page sent the change again, with a one-time code that was spent."""
     _sessions_turn(db, user.id)
     token = _current_session_token(request)
-    stands = (db.query(ActiveSession.revoked).filter(
-                  ActiveSession.session_token == hash_session_token(token), ActiveSession.user_id == user.id).first()
-              if token else None)
-    if stands is None or stands[0]:
+    if token is None or live_session.stands_as(db, hash_session_token(token), user.id) is None:
         raise HTTPException(status_code=401, detail="Session has been terminated. Please login again.")
 
 
