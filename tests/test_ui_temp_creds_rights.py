@@ -75,3 +75,27 @@ def test_a_scoped_credential_is_offered_what_its_own_rights_allow(page: Page, ad
             vault_caps_default: [], temp: { view: true } } }) })).temp_username""")
     page.evaluate("() => loadTempCreds()")
     assert _offered(page, inner) == offered
+
+
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_a_credential_is_offered_no_more_than_the_account_that_made_it(page: Page, admin, temp_user, temp_user_client,
+                                                                       skin):
+    """Its maker may no longer manage temporary credentials: every button was still there, and each was refused."""
+    scope = {"v": 1, "pages": ["temp_creds"], "caps": [], "vault_caps_default": [],
+             "temp": {right: True for right in ("view", "create", "invalidate", "clear")}}
+    minted = temp_user_client.post("/auth/temp-credentials", json={"validity_minutes": 60, "scope": scope,
+                                                                   "can_create_temp_credentials": True})
+    assert minted.status_code == 200, minted.text
+    outer = minted.json()
+    _open(page, outer["temp_username"], outer["credential"], skin)
+    inner = page.evaluate("""async () => (await apiRequest('/auth/temp-credentials', { method: 'POST',
+        body: JSON.stringify({ validity_minutes: 30, scope: { v: 1, pages: ['temp_creds'], caps: [],
+            vault_caps_default: [], temp: { view: true } } }) })).temp_username""")
+    page.evaluate("() => loadTempCreds()")
+    assert _offered(page, inner) == ALL
+    admin.delete(f"/permissions/users/{temp_user['id']}/revoke/TEMP_CREDS_MANAGE").raise_for_status()
+    page.reload()
+    expect(page.locator("#temp-creds-section")).to_be_visible(timeout=15000)
+    assert _offered(page, inner) == set()
+    rights = page.evaluate("async () => (await apiRequest('/auth/session')).temp_perms")
+    assert {right for right, on in rights.items() if on} == {"view"}, rights

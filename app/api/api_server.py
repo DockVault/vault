@@ -11293,7 +11293,8 @@ async def get_session_access(
         # Effective capabilities, so the frontend can also hide ACTION controls the
         # scope forbids (not just nav) — matching require_cap / require_vault_cap:
         #   caps               = global caps (e.g. vault.create)
-        #   temp_perms         = the temp-creds sub-permissions (view/create/…)
+        #   temp_perms         = the temp-creds sub-permissions (view/create/…), but only "view" once the account
+        #                        that made this credential may no longer manage temporary credentials itself
         #   vault_access_mode  = 'all' | 'selected'
         #   vault_caps_default = per-vault caps when mode is 'all'
         #   vault_caps         = {vault_id: [caps]} when mode is 'selected'
@@ -11301,7 +11302,10 @@ async def get_session_access(
         # must do the same when gating a per-vault button.
         sc = getattr(current_user, "_temp_scope", None) or {}
         resp["caps"] = list(sc.get("caps", []))
-        resp["temp_perms"] = dict(sc.get("temp", {}))
+        rights = dict(sc.get("temp", {}))
+        if not _grants("TEMP_CREDS_MANAGE"):
+            rights = {right: bool(on) and right == "view" for right, on in rights.items()}
+        resp["temp_perms"] = rights
         resp["vault_access_mode"] = getattr(current_user, "_temp_vault_mode", "selected")
         resp["vault_caps_default"] = list(sc.get("vault_caps_default", []))
         resp["vault_caps"] = dict(getattr(current_user, "_temp_vault_caps", {}) or {})
