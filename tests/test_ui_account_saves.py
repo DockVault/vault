@@ -11,6 +11,7 @@ and the person closes the window, looks at another tab, or goes on typing meanwh
   * Cancel rests while the save runs;
   * the question whether to close goes away when nothing is left to ask about.
 """
+import json
 import re
 
 import pytest
@@ -219,7 +220,8 @@ def test_a_refusal_keeps_the_waiting_window_open_when_nothing_is_typed_too(page:
     page.click("#us-close")
     expect(page.locator("#us-saving")).to_contain_text("This window closes then.")
     _release(page)
-    expect(page.locator(WINDOW)).to_contain_text("The vault is busy. Try again.", timeout=10000)
+    _toast(page, "Your photo was not removed: The vault is busy. Try again.")
+    page.wait_for_timeout(500)
     expect(page.locator(WINDOW)).to_be_visible()
     page.click("#us-close")                                    # there is nothing to ask about
     expect(page.locator(WINDOW)).to_be_hidden()
@@ -340,7 +342,7 @@ def test_the_form_of_a_save_that_a_sign_out_cut_short_is_free_for_the_next_perso
 
 # --------------------------------------------------------------------------- an answer that never came
 
-LINE = ".us-page:visible .us-form-error:visible"
+LINE = ".us-page:visible :is(.us-form-error, .us-field-error):visible"
 # What each save is said to be when nobody can tell what became of it.
 PERHAPS = {"details": "Your details may have been saved.", "email": "Your new address may have been saved.",
            "sftp": "Your SFTP options may have been saved.", "key": "Your SSH key may have been added.",
@@ -376,7 +378,7 @@ def test_what_was_done_though_its_answer_was_lost_is_told_as_done(page: Page, op
         expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
         return
     _toast(page, TAKEN[save])
-    expect(page.locator(".us-page:visible .us-form-error:visible")).to_have_count(0)
+    expect(page.locator(LINE)).to_have_count(0)
     expect(page.locator("#toast-container")).not_to_contain_text(" not ")
     assert _dots(page) == []
     if save == "details":
@@ -427,7 +429,8 @@ def test_closed_meanwhile_the_page_looks_again_at_the_next_opening(page: Page, o
 
 def test_a_photo_and_a_key_taken_away_are_told_as_gone_though_the_answer_was_lost(page: Page, opened):
     keys = [{"id": 71, "name": "old laptop", "fingerprint": "SHA256:abc", "added_by": opened["_username"]}]
-    page.route("**/users/*/ssh-keys", lambda route: route.fulfill(status=200, json=keys))
+    page.route("**/users/*/ssh-keys", lambda route: route.fulfill(
+        status=200, body=json.dumps(keys), content_type="application/json"))
     page.route("**/users/*/ssh-keys/*", lambda route: (keys.clear(), route.abort("connectionreset")))
     photo = {"enabled": True, "photo": 7, "size": 256, "max_bytes": 65536}
 
@@ -530,9 +533,9 @@ def _asked_before(page, account):
     assert waiting, "it asked nothing of the account"
 
     def answer():
-        page.unroute("**/users/me")
         for route in waiting:
             route.fulfill(json=account)
+        page.unroute("**/users/me")
     return answer
 
 
@@ -758,6 +761,23 @@ def test_a_provider_waits_for_what_is_being_saved_and_goes_only_while_the_window
     expect(link).to_be_enabled()
     assert len(started) == 1
     expect(page.locator("#us-saving")).to_be_hidden()
+
+
+def test_an_answer_to_an_earlier_question_does_not_draw_over_the_providers(page: Page, opened):
+    waiting = []
+    page.route("**/users/me/identities", lambda route: waiting.append(route))
+    page.evaluate("() => { Sso.renderAccount(); Sso.renderAccount(); }")
+    for _ in range(50):
+        if len(waiting) == 2:
+            break
+        page.wait_for_timeout(100)
+    waiting[1].fulfill(json={"identities": [], "providers": [{"id": "p1", "label": "Contoso", "linked": False}]})
+    show_tab(page, "sign-in")
+    link = page.get_by_role("button", name="Link Contoso")
+    expect(link).to_be_visible(timeout=10000)
+    waiting[0].fulfill(json={"identities": [], "providers": []})
+    page.wait_for_timeout(500)
+    expect(link).to_be_visible()
 
 
 @pytest.mark.skipif(personal(), reason="A personal deployment runs no SFTP")
