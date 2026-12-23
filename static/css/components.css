@@ -489,6 +489,18 @@
 .et-image-size-row select { width: auto; min-width: 150px; }
 .et-image-size-row input[type="number"] { width: auto; min-width: 110px; }
 
+/* What the page says when the folder or the vault it showed is gone: a line in the page (at the top of an open dialog),
+   so it covers no button, with a button of its own to put it away. */
+.gone-line > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.gone-line-close {
+    flex: none; width: 28px; height: 28px; margin: -4px -6px -4px 0; padding: 0;
+    border: 0; border-radius: var(--radius-sm); background: none; color: inherit;
+    font-size: 1.25rem; line-height: 1; cursor: pointer;
+}
+.gone-line-close:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.gone-line-close:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 1px; }
+.modal-content > .gone-line { flex: none; margin: var(--space-md) var(--space-lg) 0; }
+
 /* An info/help box that flows as normal text. Deliberately NOT `.alert`, whose flex layout scatters
    inline <strong>/<em> into separate flex items. */
 .email-hint {

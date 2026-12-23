@@ -62,13 +62,9 @@ const said = [];
 function showError(m) { said.push(m); }
 function showWarning(m) { said.push(m); }
 function showInfo() {} function showSuccess() {} function showPermissionDenied() {}
-// The sentences that stay on the page until they are closed (sayWhatIsGone).
-const toasts = [];
-function showToast(text, kind, ms) {
-    const toast = { text, stays: ms === 0, remove() { toasts.splice(toasts.indexOf(toast), 1); } };
-    toasts.push(toast);
-    return toast;
-}
+// The page waits before it asks a second time whether the vault is gone: here it only notes for how long.
+const waited = [];
+globalThis.setTimeout = (fn, ms) => { waited.push(ms); Promise.resolve().then(fn); return waited.length; };
 function isZkVault() { return false; }
 function updateBreadcrumb() {}
 function _retryAfterMs() { return null; }
@@ -82,7 +78,11 @@ globalThis.clearInterval = (n) => { ticks[n - 1] = null; };
 const tick = async () => { for (const fn of ticks.slice()) if (fn) await fn(); };
 
 const el = (tag, id, into) => { const e = document.createElement(tag); e.id = id; into.appendChild(e); return e; };
-const view = el('div', 'vault-view-section', document.body); view.className = 'content-section active';
+const page = el('main', 'page', document.body); page.className = 'main-content';
+const view = el('div', 'vault-view-section', page); view.className = 'content-section active';
+// The sentences about what is gone, in the page or in a dialog (sayWhatIsGone).
+const lines = (within) => Array.from((within || document.body).querySelectorAll('.gone-line'))
+    .map((line) => line.children[0].textContent);
 const tab = el('div', 'vault-files-tab', view); tab.className = 'vault-tab-content active';
 el('tbody', 'vault-files-table-body', tab);
 const cover = el('div', 'vault-covered', view); cover.hidden = true;
@@ -242,9 +242,9 @@ def test_the_folder_and_the_tab_that_were_open_are_opened_again():
         ? (server.sent.push('folder'), answer(404, { detail: 'Folder not found', reason: 'folder_gone' }))
         : real(url, opts));
     await openCoveredVault('new');
-    out({ sent: server.sent, cover: covered().shown, drawn, clicks, said, toasts: toasts.map((t) => t.text) });""")
+    out({ sent: server.sent, cover: covered().shown, drawn, clicks, said, lines: lines() });""")
     assert got == {"sent": ["folder", "new"], "cover": NEITHER, "drawn": ["plan.txt"], "clicks": [2], "said": [],
-                   "toasts": ["This folder was deleted or moved, so you are back at the top of the vault."]}
+                   "lines": ["This folder was deleted or moved, so you are back at the top of the vault."]}
 
 
 def test_what_the_vault_does_not_ask_for_covers_nothing():

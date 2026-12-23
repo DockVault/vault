@@ -88,6 +88,7 @@ class Element extends Node {
     dispatch(t, ev) { const e = Object.assign({ type: t, target: this, preventDefault() {}, stopPropagation() {} }, ev || {}); (this.listeners[t] || []).forEach((f) => f(e)); return e; }
     click() { return this.dispatch('click'); }
     focus() { this.ownerDocument.activeElement = this; }
+    scrollIntoView() {}
     matches(sel) { return sel.split(',').some((part) => matchCompound(this, part.trim())); }
     closest(sel) { let n = this; while (n && n.nodeType === 1) { if (n.matches(sel)) return n; n = n.parentNode; } return null; }
     get isConnected() { return this.ownerDocument.documentElement.contains(this); }
@@ -114,13 +115,16 @@ function matchCompound(el, compound) {
     const m = rest.match(/^[a-zA-Z][\w-]*|^\*/);
     if (m) { if (m[0] !== '*' && el.localName !== m[0].toLowerCase()) return false; rest = rest.slice(m[0].length); }
     let consumed = 0;
-    for (const t of rest.matchAll(/\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:not\(([^)]*)\)/g)) {
+    for (const t of rest.matchAll(/\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:(\*)?="([^"]*)")?\]|:not\(([^)]*)\)/g)) {
         if (t.index !== consumed) throw new Error('unsupported selector: ' + compound);
         consumed += t[0].length;
         if (t[1] !== undefined) { if (!el.classList.contains(t[1])) return false; }
         else if (t[2] !== undefined) { if (el.id !== t[2]) return false; }
-        else if (t[3] !== undefined) { if (!el.hasAttribute(t[3])) return false; if (t[4] !== undefined && el.getAttribute(t[3]) !== t[4]) return false; }
-        else if (t[5] !== undefined) { if (el.matches(t[5])) return false; }
+        else if (t[3] !== undefined) {
+            if (!el.hasAttribute(t[3])) return false;
+            const held = el.getAttribute(t[3]);
+            if (t[5] !== undefined && !(t[4] ? held.includes(t[5]) : held === t[5])) return false;
+        } else if (t[6] !== undefined) { if (el.matches(t[6])) return false; }
     }
     if (consumed !== rest.length) throw new Error('unsupported selector: ' + compound);
     return true;
@@ -150,7 +154,9 @@ function select(root, selector) {
         });
         set.forEach((el) => { if (!found.includes(el)) found.push(el); });
     });
-    return found.sort((a, b) => a.uid - b.uid);
+    // In the order of the page, as a browser gives them: a row put back stands where it is, not where it was made.
+    const place = new Map(found.length > 1 ? descendants(root, []).map((el, i) => [el, i]) : []);
+    return found.sort((a, b) => place.get(a) - place.get(b));
 }
 
 class Document {

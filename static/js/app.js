@@ -16291,6 +16291,7 @@ async function openVault(vaultId, options) {
         refreshZkKeyChecks();
 
         // Show vault view section (don't hide navbar/sidebar)
+        goneLineOver();
         document.querySelectorAll('.content-section').forEach(s => s.classList.remove('active'));
         document.getElementById('vault-view-section').classList.add('active');
         
@@ -16370,6 +16371,7 @@ async function loadVaultFiles(how = {}) {
         const shown = state.unlockedVaultId === vault.id;   // a refusal of what is on screen is put in words below
         const data = await apiRequest(url, { headers, silent: !!how.refused || shown });
         if (how.password && state.currentVault === vault) state.setVaultPassword(how.password);
+        if (folder) goneLineOver();    // the line said the person is back at the top
 
         // Baseline for the live-change watcher, computed on the RAW server response (the
         // watcher computes it the same way, pre-decrypt) so zero-knowledge name decryption
@@ -16669,6 +16671,9 @@ function renderVaultFiles() {
     setupFilesViewControls();
     updateFilesBulkBar();
     updateMoveCopyBar();
+    // A row's menu goes with the rows it was opened on: it would stand at another file's button. Somebody who was in it
+    // with the keyboard is back at their own row's.
+    if (_ctxMenuEl && !_ctxMenuEl.hidden) closeContextMenu({ keepFocus: !_ctxMenuEl.contains(document.activeElement) });
 }
 
 function filesEmptyStateHtml(grid, needle) {
@@ -22210,30 +22215,72 @@ async function refreshFilesIfChanged() {
 
 // ---- An open vault, or folder, that is gone --------------------------------------------------------------------
 // Somebody else deleted what is on screen, moved it away, or took it from this person. The page goes to where there is
-// something to show and says in one sentence what happened, and the sentence stays until it is closed: the person may
-// be away. While a dialog is open the page says it and waits until the dialog is closed, so nothing typed in it is lost.
+// something to show and says in one sentence what happened. While a dialog is open the page says it there and waits
+// until the dialog is closed, so nothing typed in it is lost.
 
 let _leavingGone = null;   // the timer that waits for the dialog to close, or null
-let _goneToast = null;     // the sentence, while it is on the page
+let _goneLine = null;      // the sentence, while it is on the page
+let _askingGone = null;    // {vaultId, answer}: whether the open vault is gone, while that is being asked
 
 const FOLDER_GONE = 'This folder was deleted or moved, so you are back at the top of the vault.';
+const GONE_ASK_AGAIN_MS = 2000;
 
-function sayWhatIsGone(sentence) {
-    if (_goneToast) _goneToast.remove();
-    _goneToast = showToast(sentence, 'warning', 0);
+// The sentence is a line of the page, above what the page shows, or of the dialog that is open: a message laid over the
+// page would cover its buttons for as long as it stays. It stays until it is closed, since the person may be away, and
+// goes when they go on to another page or folder (goneLineOver).
+function sayWhatIsGone(sentence, dialog) {
+    goneLineOver();
+    const line = document.createElement('div');
+    line.className = 'alert alert-warning gone-line';
+    line.setAttribute('role', 'alert');
+    const said = document.createElement('span');
+    said.textContent = sentence;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'gone-line-close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', 'Close this message');
+    close.addEventListener('click', goneLineOver);
+    line.append(said, close);
+    _goneLine = line;
+    putGoneLine(dialog);
+}
+
+function putGoneLine(dialog) {
+    if (dialog) {
+        const box = dialog.querySelector('.modal-content') || dialog;
+        const head = box.querySelector('.modal-header');
+        if (head) head.insertAdjacentElement('afterend', _goneLine);
+        else box.insertAdjacentElement('afterbegin', _goneLine);
+        return;
+    }
+    const page = document.querySelector('.main-content');
+    if (!page) return;
+    page.insertAdjacentElement('afterbegin', _goneLine);
+    _goneLine.scrollIntoView({ block: 'center' });      // the person may have been far down a long list
+}
+
+function goneLineOver() {
+    if (_goneLine) _goneLine.remove();
+    _goneLine = null;
 }
 
 // ``said``: the sentence when the page leaves at once; ``waits``: the one while a dialog holds it back. ``here()``:
 // whether what is gone is still what the page shows; ``go()``: leaves it.
 function leaveWhatIsGone(said, waits, here, go) {
     if (_leavingGone || !here()) return;
-    const dialogOpen = () => !!(window.Dialogs && window.Dialogs.top());
-    if (!dialogOpen()) { sayWhatIsGone(said); go(); return; }
-    sayWhatIsGone(waits);
+    const dialog = () => (window.Dialogs && window.Dialogs.top()) || null;
+    if (!dialog()) { go(); sayWhatIsGone(said); return; }
+    sayWhatIsGone(waits, dialog());
     _leavingGone = setInterval(() => {
-        if (here() && dialogOpen()) return;
+        const open = here() && dialog();
+        if (open) {
+            // Another dialog than before, or one that was drawn again: the line is in the one that is seen.
+            if (_goneLine && !open.contains(_goneLine)) putGoneLine(open);
+            return;
+        }
         forgetWhatIsGone();
-        if (here()) { sayWhatIsGone(said); go(); }
+        if (here()) { go(); sayWhatIsGone(said); }
     }, 300);
 }
 
@@ -22241,8 +22288,7 @@ function leaveWhatIsGone(said, waits, here, go) {
 function forgetWhatIsGone() {
     if (_leavingGone) clearInterval(_leavingGone);
     _leavingGone = null;
-    if (_goneToast) _goneToast.remove();
-    _goneToast = null;
+    goneLineOver();
 }
 
 function topOfVault() {
@@ -22262,13 +22308,38 @@ function folderIsGone(vault, folder) {
 async function leaveVaultIfGone(vaultId) {
     if (_leavingGone) return true;
     const here = () => !!state.currentVault && state.currentVault.id === vaultId;
-    let resp;
+    if (!_askingGone || _askingGone.vaultId !== vaultId) {
+        const asking = { vaultId };
+        asking.answer = openVaultRefused(vaultId, here).finally(() => {
+            if (_askingGone === asking) _askingGone = null;
+        });
+        _askingGone = asking;
+    }
+    const status = await _askingGone.answer;
+    if (!here()) return true;
+    if (!status) return false;
+    const said = status === 404 ? 'The vault you had open was deleted.'
+        : 'You no longer have access to the vault you had open.';
+    leaveWhatIsGone(said, `${said} It closes when you close this window.`, here, closeVault);
+    return true;
+}
+
+// 404 or 403 where the vault itself says, twice, that the open vault is not there or not this person's; 0 otherwise.
+// What stands in front of it (a reverse proxy, while the vault is restarted or updated) answers with a 404 or a 403 of
+// its own for a moment, and nothing was deleted and nobody lost anything then.
+async function openVaultRefused(vaultId, here) {
+    if (!await askOpenVault(vaultId, here) || !here()) return 0;
+    await new Promise((resolve) => setTimeout(resolve, GONE_ASK_AGAIN_MS));
+    return here() ? askOpenVault(vaultId, here) : 0;
+}
+
+async function askOpenVault(vaultId, here) {
     try {
         // 'X-Access-Check': nobody opens the vault with this. Without it a vault left open in a background tab would
         // stamp its own "last viewed" three times a minute and stay at the top of that ordering.
-        resp = await fetch(`${API_BASE}/vaults/${vaultId}`,
+        const resp = await fetch(`${API_BASE}/vaults/${vaultId}`,
             { headers: { ...authHeaders(authToken), 'X-Access-Check': '1' } });
-        if (!here()) return true;
+        if (!here()) return 0;
         if (resp.ok && state.vaultCovered) {
             // Covered, and its password was taken off meanwhile: there is nothing left to ask for.
             const now = await resp.json();
@@ -22277,12 +22348,11 @@ async function leaveVaultIfGone(vaultId) {
                 await openCoveredVault('');
             }
         }
-    } catch (_) { return false; }   // the network: asked again later
-    if (resp.status !== 403 && resp.status !== 404) return false;
-    const said = resp.status === 404 ? 'The vault you had open was deleted.'
-        : 'You no longer have access to the vault you had open.';
-    leaveWhatIsGone(said, `${said} It closes when you close this window.`, here, closeVault);
-    return true;
+        if (resp.status !== 403 && resp.status !== 404) return 0;
+        // The vault's own refusal is a sentence in ``detail``; "Not Found" is the one for an address nobody knows.
+        const why = await resp.json();
+        return why && typeof why.detail === 'string' && why.detail !== 'Not Found' ? resp.status : 0;
+    } catch (_) { return 0; }   // the network, or a page that is not the vault's: asked again later
 }
 
 // ---- An open vault whose password changed ----------------------------------------------------------------------
@@ -22368,6 +22438,7 @@ async function openCoveredVault(typed) {
 }
 
 function closeVault() {
+    goneLineOver();
     if (state.accessCheckInterval) { clearInterval(state.accessCheckInterval); state.accessCheckInterval = null; }
     stopVaultFileWatch();
     state.lastFilesSignature = null;
@@ -29098,6 +29169,8 @@ function cleanupPreviousView(newSection) {
     // connected in case a prior drop left it closed.
     ensureAppSocket();
     
+    goneLineOver();
+
     // Cleanup temp creds refresh intervals
     if (newSection !== 'temp-creds') {
         // Stop temp creds countdown timers if any
