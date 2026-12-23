@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Error, Page, expect
 
 from _account_change_helpers import psql
 from _settings_ui import settings_put_back
@@ -37,7 +37,8 @@ RING, WORDS = ".wn-show-ring", ".wn-show-box"
 
 # What a highlight may need that a personal deployment has: what it does not have, nobody is told of there
 # (app/core/whats_new.py). test_a_personal_deployment_tells_what_these_tests_think asks the vault itself.
-ON_A_PERSONAL_ONE = {"photos", "chats", "push", "administration-on-demand"}
+# The people the tests make there may have more vaults and publish links (HOST_GRANTS in tests/conftest.py).
+ON_A_PERSONAL_ONE = {"photos", "chats", "push", "links", "vault-groups", "administration-on-demand"}
 
 
 def _theirs(version, administrators: bool):
@@ -71,7 +72,7 @@ def newcomer(admin):
 
 @pytest.fixture
 def upload_links_off(admin):
-    if personal():                              # they are off there, and nobody can turn them on
+    if personal():                              # they are on there, and nobody can turn them off
         yield
         return
     before = admin.get("/settings").json()["public_receivers_enabled"]
@@ -123,8 +124,12 @@ def _told_all(page: Page, administrators: bool):
         if route.request.method != "GET":
             route.fallback()
             return
-        came = route.fetch()
-        route.fulfill(response=came, json={**came.json(), "whats_new": block})
+        try:
+            came = route.fetch()
+            route.fulfill(response=came, json={**came.json(), "whats_new": block})
+        except Error as e:      # the page asked again as its test ended: the next test is not to fail for it
+            if "disposed" not in str(e) and "closed" not in str(e):
+                raise
     page.route("**/users/me/preferences", answer)
     page.route("**/users/me/whats-new", lambda route: route.fulfill(json={"seen": NEWEST, "dismissed": None}))
     return items
@@ -432,15 +437,11 @@ def test_a_personal_deployment_tells_what_these_tests_think(person):
 
 @pytest.mark.usefixtures("upload_links_off")
 def test_no_show_me_where_the_place_is_not_there(page: Page, newcomer):
-    """Upload links are off on this vault, and no vault but the main one is theirs."""
+    """Upload links are off on this vault, unless it is a personal one, and no vault but the main one is theirs."""
     _told_all(page, False)
     _sign_in(page, newcomer)
     page.wait_for_load_state("networkidle")
-    told = {h["id"] for h in _theirs(VERSIONS[0], False)}
-    assert {"vault-groups", "session-cookie"} <= told
-    for h in ("vault-groups", "links-terminal", "session-cookie"):
-        if h not in told:
-            continue
+    for h in ("vault-groups", "session-cookie") + (() if personal() else ("links-terminal",)):
         page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [NEWEST, h])
         expect(page.locator(TITLE)).to_be_visible()
         expect(page.locator(SHOW_ME)).to_have_count(0)
