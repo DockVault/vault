@@ -256,13 +256,13 @@ def test_public_links_of_both_kinds_share_the_most_one_may_have(sessions, engine
 
     async def note_link(db):
         await _bare(api.create_note_link)(api.NoteLinkCreate(note_id=note, tag_id=tag, ttl_hours=24), _request(),
-                                          db.get(m.User, person), db)
+                                          current_user=db.get(m.User, person), db=db)
         return "made"
 
     async def file_link(db):
         await _bare(api.create_public_link)(api.PublicLinkCreate(
             vault_id=vault, target_type="file", target_file_id=file, tag_id=tag, ttl_hours=24), _request(),
-            db.get(m.User, person), db)
+            current_user=db.get(m.User, person), db=db)
         return "made"
     said = _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'",
                     note_link, file_link, note_link, file_link)

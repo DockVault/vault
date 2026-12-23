@@ -64,7 +64,7 @@ class _Slots:
     """The anonymous finishes' transfer slots, always free: their admission is tested on its own, and here it would
     only make one finish wait for another."""
 
-    async def acquire(self):
+    async def acquire(self, *_whose, **_what):
         return object()
 
     def release(self, slot):
