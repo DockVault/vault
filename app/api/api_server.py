@@ -31068,15 +31068,16 @@ async def preview_file(
                              as_preview=True, view_only_ok=True)
 
 
-def _unless_deleted(db, user):
-    """``user``, or None once the account was deleted: asked at the end of a response that may have run for long, where
-    a record that named a deleted account would be refused by the database, and lost."""
+def _whose_download(db, user, username: str) -> dict:
+    """Whom the record of a download names, for log_action: ``user``, or once the account was deleted, ``username``,
+    which it had at the start. Asked at the end of a response that may have run for long: a record that named a deleted
+    account by its id would be refused by the database, and lost."""
     db.rollback()       # what was read of the account when the response began is not its state now
     try:
         user.id
-        return user
+        return {"user": user}
     except ObjectDeletedError:
-        return None
+        return {"username": username, "names_account": True}
 
 
 async def _serve_file(vault_id, file_id, request, file_password, current_user, db, x_vault_password,
@@ -31372,12 +31373,12 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                     ),
                 }
                 try:
-                    by = _unless_deleted(db, current_user)
+                    by = _whose_download(db, current_user, username)
                     if is_preview:
                         audit_logger.log_action(
                             action='file_preview_completed',
                             status='success' if terminal_success else 'failed',
-                            user=by,
+                            **by,
                             resource_type='file',
                             resource_id=str(file_id),
                             details=finished,
@@ -31387,7 +31388,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                         audit_logger.log_action(
                             action='file_download_completed',
                             status='success' if terminal_success else 'failed',
-                            user=by,
+                            **by,
                             resource_type='file',
                             resource_id=str(file_id),
                             details=finished,
@@ -31635,11 +31636,11 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                         **({"outcome": "session_ended"} if session_ended else {}),
                     }
                     try:
-                        by = _unless_deleted(db, current_user)
+                        by = _whose_download(db, current_user, username)
                         if is_preview:
                             # The text window reads the first part of a large file for its preview.
                             audit_logger.log_action(
-                                user=by,
+                                **by,
                                 action="file_previewed",
                                 status="success",
                                 resource_type="file",
@@ -31649,7 +31650,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                             )
                         else:
                             audit_logger.log_action(
-                                user=by,
+                                **by,
                                 action="file_download_range",
                                 status="success",
                                 resource_type="file",

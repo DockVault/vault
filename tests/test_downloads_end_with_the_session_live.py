@@ -80,6 +80,10 @@ def _read_slowly(client, path, headers, then, renewals=0, every=17):
     return got, promised, time.monotonic() - ended_at
 
 
+def _entries(answer) -> list:
+    return answer if isinstance(answer, list) else answer.get("logs") or answer.get("items") or []
+
+
 def _stay_signed_in(client):
     renewed = client.post("/auth/session/extend", json={})
     assert renewed.status_code == 200, renewed.text
@@ -91,14 +95,17 @@ def _stay_signed_in(client):
 
 # The range starts at the second byte: one that asks for the whole file is served as the whole file.
 @pytest.mark.parametrize("headers", [{}, {"Range": "bytes=1-"}], ids=["whole", "a byte range"])
-@pytest.mark.parametrize("end", ["switched off", "signed out"])
+@pytest.mark.parametrize("end", ["switched off", "signed out", "deleted"])
 def test_a_download_ends_soon_after_its_session_did(admin, reader, headers, end):
-    """Mutation: the session never asked again: the whole file arrives, a minute later, caught."""
+    """Mutations: the session never asked again: the whole file arrives, a minute later; the record of a deleted
+    account's download given the account: refused by the database and lost; given nobody: caught."""
     client, person, path = reader
 
     def then():
         if end == "switched off":
             r = admin.patch(f"/users/{person['id']}", json={"is_active": False})
+        elif end == "deleted":
+            r = admin.post(f"/users/{person['id']}/delete")
         else:
             r = client.post("/api/logout")
         assert r.status_code == 200, r.text
@@ -107,8 +114,10 @@ def test_a_download_ends_soon_after_its_session_did(admin, reader, headers, end)
     assert seconds < 40, f"it ran on for {seconds:.0f} s"
     # What of the activity log is this download's: the file's id stands in the address.
     action = "file_download_range" if headers else "file_download_completed"
-    rows = admin.get("/audit/log", params={"action": action, "limit": 20}).text
-    assert "session_ended" in rows and path.split("/files/")[1].split("/")[0] in rows, rows[:500]
+    rows = admin.get("/audit/log", params={"action": action, "limit": 20}).json()
+    mine = [r for r in _entries(rows) if r["resource_id"] == path.split("/files/")[1].split("/")[0]]
+    assert len(mine) == 1 and "session_ended" in str(mine[0]["details"]), str(rows)[:500]
+    assert mine[0]["username"] == person["username"], "whose it was"
 
 
 def test_a_download_of_a_session_that_stands_goes_on_to_its_end(reader):

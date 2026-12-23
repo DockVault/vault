@@ -121,6 +121,7 @@ class AuditLogger:
         details: Optional[Dict[str, Any]] = None,
         error_message: Optional[str] = None,
         channel: Optional[str] = None,
+        names_account: bool = False,
     ) -> AuditLog:
         """
         Log an action to the audit log.
@@ -139,6 +140,7 @@ class AuditLogger:
             endpoint: API endpoint
             details: Additional details dictionary
             error_message: Error message if applicable
+            names_account: ``username`` is an account's, given without a user (see build_row)
             
         Returns:
             Created AuditLog object
@@ -147,7 +149,7 @@ class AuditLogger:
             action=action, status=status, user=user, user_id=user_id, username=username,
             resource_type=resource_type, resource_id=resource_id, ip_address=ip_address,
             user_agent=user_agent, method=method, endpoint=endpoint, details=details,
-            error_message=error_message, channel=channel,
+            error_message=error_message, channel=channel, names_account=names_account,
         )
         self.db.add(audit_log)
         self.db.commit()
