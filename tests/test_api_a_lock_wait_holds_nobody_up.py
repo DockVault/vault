@@ -14,7 +14,7 @@ import pytest
 import requests
 
 from _account_change_helpers import DB, psql, signed_in
-from conftest import BASE_URL, ZK_ENC_NAME_STUB, create_zk_vault, unique
+from conftest import BASE_URL, ZK_ENC_NAME_STUB, create_zk_vault, personal, unique
 
 LONGEST = 1.0
 HOLDER = "lock-wait-holder"
@@ -139,18 +139,19 @@ def test_equal_requests_that_wait_make_one_thing_and_count_each_other(admin, two
     me = psql("SELECT id FROM users WHERE username = 'admin'")
     vault = client.create_vault()["id"]
     request.addfinalizer(lambda: client.delete_vault(vault))
-    name = unique("equal")
-    with _held(f"users WHERE id = '{me}'"):
-        invited = _at_once(admin, [("POST", "/invites", {"username": name, "email": f"{name}@example.com",
-                                                         "role": "user"})] * 8)
-    assert sorted(a[1] for a in invited) == [200] + [400] * 7, invited
-    assert psql(f"SELECT count(*) FROM account_invitations WHERE username = '{name}'") == "1"
-    other = unique("equal")
-    with _held(f"users WHERE id = '{me}'"):
-        made = _at_once(admin, [("POST", "/users", {"username": other, "email": f"{other}@example.com",
-                                                    "password": "Str0ng-Pass-word-1!", "role": "user"})] * 8)
-    request.addfinalizer(lambda: admin.delete_user(psql(f"SELECT id FROM users WHERE username = '{other}'")))
-    assert sorted(a[1] for a in made) == [200] + [400] * 7, made
+    if not personal():                                  # there its host makes the accounts and the invitations
+        name = unique("equal")
+        with _held(f"users WHERE id = '{me}'"):
+            invited = _at_once(admin, [("POST", "/invites", {"username": name, "email": f"{name}@example.com",
+                                                             "role": "user"})] * 8)
+        assert sorted(a[1] for a in invited) == [200] + [400] * 7, invited
+        assert psql(f"SELECT count(*) FROM account_invitations WHERE username = '{name}'") == "1"
+        other = unique("equal")
+        with _held(f"users WHERE id = '{me}'"):
+            made = _at_once(admin, [("POST", "/users", {"username": other, "email": f"{other}@example.com",
+                                                        "password": "Str0ng-Pass-word-1!", "role": "user"})] * 8)
+        request.addfinalizer(lambda: admin.delete_user(psql(f"SELECT id FROM users WHERE username = '{other}'")))
+        assert sorted(a[1] for a in made) == [200] + [400] * 7, made
 
     def start(n):
         return "POST", f"/vaults/{vault}/uploads", {"file_name": f"f{n}.bin", "total_size": 50, "total_chunks": 1,
