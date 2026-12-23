@@ -270,6 +270,7 @@ def _asked(got) -> list:
 @pytest.mark.parametrize("name, asked, gave_up, rows", [
     ("a kit with the key", ["newPassphrase"], False, ["1 active"]),
     ("while the envelope is held back", ["newPassphrase"], False, ["1 active"]),
+    ("no envelope is stored", ["newPassphrase"], False, ["1 active"]),
     ("a waiting key the kit lacks", ["newPassphrase"], False, ["1 active", "2 retired"]),
     ("a kit with a waiting key and a seed nobody registered", ["newPassphrase"], False, ["1 active", "2 retired"]),
     ("an earlier kit", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),

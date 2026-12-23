@@ -29,7 +29,7 @@ require.cache[registryFile].exports = { ...suites, registry: { ...suites.registr
 const ECCCryptoLibrary = require(path.join(js, 'ecc_crypto.js'));
 const ZkHybridKeys = require(path.join(js, 'zk-hybrid-keys.js'));
 
-const sha = text => createHash('sha256').update(text).digest('hex');
+const sha = text => (text === null ? null : createHash('sha256').update(text).digest('hex'));
 const b64 = bytes => Buffer.from(bytes).toString('base64');
 const bytes = text => Uint8Array.from(Buffer.from(text, 'base64'));
 const USER = '0d9c8b7a-1111-4222-8333-444455556666';
@@ -47,7 +47,7 @@ class Server {
             limited: [], reads: 0, onRead: null, wide: null }, given);
     }
 
-    get isNew() { return JSON.parse(this.text).v === 2; }
+    get isNew() { return this.text !== null && JSON.parse(this.text).v === 2; }
 
     live() { return this.rows.filter(r => r.status === 'active' || r.status === 'pending-pop'); }
 
@@ -148,8 +148,11 @@ class Server {
             return { ok: true, message: 'Private key updated' };
         }
         const format = JSON.parse(given.encrypted_private_key).v;
-        if (!given.replaces) throw refusal(400, 'replaces-required');
-        if (given.replaces && given.replaces !== sha(this.text)) throw refusal(409, 'envelope-changed');
+        // An account whose stored envelope is gone has nothing to name: the write says nothing of it.
+        if ('replaces' in given === (this.text === null)) {
+            throw this.text === null ? refusal(422, undefined, 'body.replaces') : refusal(400, 'replaces-required');
+        }
+        if (this.text !== null && given.replaces !== sha(this.text)) throw refusal(409, 'envelope-changed');
         if (this.isNew && format !== 2) throw refusal(409, 'envelope-form-older');
         if (format === 2 && !this.isNew && this.last === 0 && !retires.length && this.state !== 'ready') {
             throw refusal(409, `pq-key-${this.state === 'off' ? 'writes-off' : 'waiting'}`);
@@ -1020,6 +1023,7 @@ const toy = {
         const early = toyEnvelope(null, 'recovery');
         await from('a kit with the key', whole, {});
         await from('while the envelope is held back', whole, { heldBack: true });
+        await from('no envelope is stored', whole, { text: null });
         await from('an earlier kit', early, { loss: LOSS });
         await from('an earlier kit, a newer one is there', early, { loss: LOSS, row: { kit: '2026-12-01T00:00:00Z' } },
             { newerKit: false });

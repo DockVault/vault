@@ -17,6 +17,7 @@ Each of these turns a test here red (mutations of static/js/ecc_crypto.js):
 """
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -100,6 +101,10 @@ def _items() -> list:
          "password": minimal["password"], "recoveryPassword": RECOVERY, "account": ACCOUNT},
         {"name": "a restore from a kit of more work", "sourceOf": "kit with more work", "password": RECOVERY,
          "change": {"newPassword": NEW, "fromKit": True}},
+        {"name": "a restore from an earlier kit", **_earlier(reader._v1()), "sourceOf": "kit of version 1",
+         "password": RECOVERY, "change": {"newPassword": NEW, "fromKit": True}},
+        {"name": "from a text in another spelling", **full, "change": {"newPassword": NEW},
+         "source": json.dumps(dict(reversed(json.loads(full["source"]).items())), indent=1)},
         {"name": "overwritten meanwhile", **full, "overwrite": True, "change": {}},
         {"name": "kit overwritten meanwhile", "make": "kit", **full, "overwrite": True, "recoveryPassword": RECOVERY,
          "account": ACCOUNT},
@@ -163,6 +168,17 @@ def _read(written: dict, name: str, passphrase: str, point: bytes | None = None)
         assert got["sha256"] == hashlib.sha256(text.encode()).hexdigest()
         assert text == ref.serialize(ref._canonical_b64(json.loads(text)["env"])), "not the one text of its bytes"
     return v2._open(text, passphrase, point=point)
+
+
+def test_every_envelope_is_written_in_the_one_spelling_the_server_takes(written):
+    """The version first, then the bytes, no space and no name twice, whatever the text it was made from looked like.
+    (mutations: the bytes first, a space -> red.)"""
+    texts = {name: got["text"] for name, got in written.items()
+             if isinstance(got, dict) and "text" in got and not name.startswith("kit")}
+    assert {"rewrite", "first hybrid key", "restore", "version 1", "legacy", "a restore from an earlier kit",
+            "from a text in another spelling", "a restore from a kit of more work"} <= set(texts)
+    for name, text in texts.items():
+        assert re.fullmatch(r'\{"v":2,"env":"[A-Za-z0-9+/]+={0,2}"\}', text), name
 
 
 def _encoded(items) -> list:

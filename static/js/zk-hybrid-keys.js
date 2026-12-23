@@ -439,7 +439,7 @@ const ZkHybridKeys = (() => {
 
         // --- Writes -------------------------------------------------------------------------------------------------
 
-        /** The proof-bound replacement of the envelope whose name is `replaces`. */
+        /** The proof-bound replacement of the envelope whose name is `replaces`: null, and not sent, where none is. */
         async function put(account, identity, text, { replaces, keeps, retires, lostVaults, givesUp, restores }) {
             if (retires.length) {
                 // The server refuses to remove a key in use that `gives_up` does not name.
@@ -462,7 +462,7 @@ const ZkHybridKeys = (() => {
                     pop: { challenge_id: challenge.challenge_id, mac: await lib.computeKeyUpdatePoP(
                         challenge.server_ephemeral_public_key, challenge.nonce, challenge.challenge_id,
                         account.userId, account.pem, text, identity) },
-                    replaces, keeps,
+                    replaces: replaces || undefined, keeps,
                 }) },
             }));
         }
