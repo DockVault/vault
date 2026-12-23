@@ -44,7 +44,7 @@
         listTimer: null,
         listAsked: 0,        // how often the list was asked for, and the ask whose answer it shows
         listShown: 0,
-        listLost: false,     // the first ask for the list had no answer: the page says so, with Try again
+        listState: null,     // until the first answer: 'asked', or 'lost' when it did not come
         search: '',
         searchSeq: 0,
         people: [],
@@ -106,6 +106,24 @@
 
     // What the people search says when the lookup's limits left people out of its answer.
     const PEOPLE_LIMITED = 'Too many searches for people just now: try again in a minute.';
+
+    // In the place of what could not be read, and never as if there were nothing: a line that says so, and a way to ask
+    // again. ``ask`` draws the place anew, whatever its answer.
+    function lostNote(text, ask) {
+        const note = el('div', 'chat-lost');
+        note.setAttribute('role', 'alert');
+        note.appendChild(el('p', null, text));
+        const again = button('btn btn-outline btn-sm chat-again', 'Try again');
+        again.title = text;                              // on a list folded to its pictures the line has no room
+        again.addEventListener('click', () => {
+            if (again.getAttribute('aria-busy')) return;
+            again.setAttribute('aria-busy', 'true');
+            again.querySelector('span').textContent = 'Trying again…';
+            ask();
+        });
+        note.appendChild(again);
+        return note;
+    }
 
     // Whether a refused people search was refused by the lookup's limits: the search says so and waits for the
     // person's next keystroke; nothing is sent again by itself.
@@ -208,13 +226,14 @@
     function setConversations(list) {
         const before = S.answered ? new Map(S.conversations.map((c) => [c.id, c])) : null;
         S.answered = true;
+        S.listState = null;
         S.conversations = list || [];
         S.conversations.forEach((c) => {
             const was = before && before.get(c.id);
             // Up to which message it is read: to its end when nothing in it is new.
             c.read_to = Math.max((c.unread ? c.last_read_seq : c.last_seq) || 0, (was && was.last_read_seq) || 0);
             // The conversation in view shows nothing new, nor one read here since this answer was asked for.
-            if (visibleIn(c.id)) c.unread = 0;
+            if (readIn(c.id)) c.unread = 0;
             else if (was && (was.last_read_seq || 0) > (c.last_read_seq || 0)) {
                 c.unread = was.unread;
                 c.last_read_seq = was.last_read_seq;
@@ -248,6 +267,7 @@
         const which = [];
         S.conversations.forEach((c) => {
             if (c.muted) { window.Live.seen(`chat:${c.id}`); return; }
+            if (c.unread && visibleIn(c.id)) return;                 // being opened: it is there in a moment
             if (!c.unread) { window.Live.seen(`chat:${c.id}`, c.read_to); return; }      // here or elsewhere
             const more = c.unread - ((before.get(c.id) || {}).unread || 0);
             if (more > 0) { grown += more; which.push(c); }
@@ -334,19 +354,19 @@
 
     async function loadConversations() {
         const asked = ++S.listAsked;
+        if (!S.answered && S.listState !== 'lost') S.listState = 'asked';      // a lost one says so until it is there
         try {
             const out = await api('/chat/conversations');
             if (asked < S.listShown) return;             // a later answer came first
             S.listShown = asked;
-            S.listLost = false;
             S.invitations = out.invitations || [];
             setConversations(out.conversations || []);
         } catch (e) {
-            if (e && e.status === 403) return;
+            if (e && e.status === 403) { S.listState = null; renderList(); return; }
             console.warn('Chats could not be read:', errorKind(e));
-            // A list that is there stays as it is; one that never came says so (renderList).
-            if (S.answered || asked < S.listAsked) return;
-            S.listLost = true;
+            // An empty list would say that there are none. A later ask still under way has its own answer to come.
+            if (S.answered || asked !== S.listAsked) return;
+            S.listState = 'lost';
             renderList();
         }
     }
@@ -377,6 +397,8 @@
         let path = `/chat/conversations/${encodeURIComponent(id)}/messages?limit=50`;
         if (o.before) path += `&before=${o.before}`;
         if (o.after != null) path += `&after=${o.after}`;
+        const first = !t.loaded && o.after == null && !o.before;
+        if (first) t.lost = false;
         let mine = null;
         mine = (async () => {
             try {
@@ -392,7 +414,10 @@
                 }
             } catch (e) {
                 if (e && e.status === 404) forget(id);
-                else throw e;
+                else {
+                    if (first && !t.loaded) t.lost = true;
+                    throw e;
+                }
             } finally {
                 // Only this load's own mark: a load it handed over to (more pages of what is newer) keeps its own.
                 if (t.loading === mine) t.loading = null;
@@ -530,10 +555,12 @@
         return `"${text.length > 60 ? text.slice(0, 60).trimEnd() + '…' : text}"`;
     }
 
-    // Read, as it is in front of the person (visibleIn).
+    // Read, as it is in front of the person (visibleIn): once its messages are there. Until they came, and when they
+    // did not, nobody has seen them.
     async function markRead(id) {
         const c = conv(id);
-        if (!c) return;
+        const t = S.threads.get(String(id));
+        if (!c || !t || !t.loaded) return;
         const seq = lastSeq(id);
         if (window.Live) window.Live.seen(`chat:${id}`, seq, true);
         if (S.channels.has(String(id)) && window.Rooms && window.Rooms.channelRead) window.Rooms.channelRead(id);
@@ -637,6 +664,13 @@
         if (S.floatView && S.floatView.id === id && !S.float.minimized) return true;
         const page = document.getElementById('chats-section');
         return !!(page && page.classList.contains('active') && S.activeId === id);
+    }
+
+    // In front of the person with what was said in it: nothing in it is new. Not while its messages are on their way,
+    // nor when they could not be read.
+    function readIn(id) {
+        const t = S.threads.get(String(id));
+        return !!(t && t.loaded) && visibleIn(id);
     }
 
     function showTyping(id, userId) {
@@ -1349,10 +1383,33 @@
             const t = thread(this.id);
             if (t.loaded) this.render();
             else this.skeleton();
-            loadThread(this.id).then(() => { this.render(); this.scrollToEnd(); }).catch((e) => {
-                showToast((e && e.message) || 'The conversation could not be opened', 'error');
-            });
+            this.read();
             this.renderTyping();
+        }
+
+        // The conversation's messages, read and drawn. When the first answer does not come, the place where they would
+        // stand says so (render), and offers to ask again: a page left with nothing on it looks like a chat with
+        // nothing in it.
+        read() {
+            const { id } = this;
+            const here = () => !!id && this.id === id;
+            return loadThread(id).then(() => {
+                if (here()) { this.render(); this.scrollToEnd(); }
+            }).catch((e) => {
+                if (!here()) return;
+                this.why = e && e.status >= 400 && e.status < 500 ? e.message : '';
+                if (thread(id).lost) this.render();
+                else showToast((e && e.message) || 'The conversation could not be opened', 'error');
+            });
+        }
+
+        // Pressed under the line saying that the messages could not be read.
+        readAgain() {
+            this.skeleton();
+            this.read().then(() => {
+                if (document.activeElement !== document.body) return;
+                (this.list.querySelector('.chat-again') || this.list).focus({ preventScroll: true });
+            });
         }
 
         changed(kind, id) {
@@ -1552,6 +1609,10 @@
             let newest = 0;
             const frag = document.createDocumentFragment();
             const fresh = new Map();
+            if (t.lost) {
+                frag.appendChild(lostNote(['The messages could not be loaded.', this.why].filter(Boolean).join(' '),
+                    () => this.readAgain()));
+            }
             let prev = null;
             let lastDay = '';
             t.messages.forEach((m) => {
@@ -2981,17 +3042,13 @@
         // A conversation that had the focus keeps it through the redraw.
         const active = document.activeElement;
         const focusedId = active && list.contains(active) && active.dataset ? active.dataset.conversationId : null;
-        const tryingAgain = !!active && list.contains(active) && active.classList.contains('chat-list-again');
+        const triedAgain = !!active && list.contains(active) && active.matches('.chat-again');
         Array.from(list.children).forEach((n) => { if (n !== invitationsBox) n.remove(); });
         if (inviting && convs.length) list.appendChild(el('div', 'chat-list-label', 'Conversations'));
         if (convs.length) list.appendChild(listBox('Conversations', convs.map(listItem)));
         if (focusedId) {
             const again = Array.from(list.querySelectorAll('.chat-item')).find((n) => n.dataset.conversationId === focusedId);
             if (again) again.focus({ preventScroll: true });
-        }
-        if (tryingAgain && !S.listLost) {
-            (list.querySelector('.chat-item') || document.querySelector('#chats-section .chat-search'))
-                .focus({ preventScroll: true });
         }
         const known = new Set();
         convs.forEach((c) => { if (c.kind === 'direct') (c.members || []).forEach((p) => known.add(p.id)); });
@@ -3006,19 +3063,19 @@
             note.appendChild(el('p', null, PEOPLE_LIMITED));
             list.appendChild(note);
         }
-        if (!inviting && !list.querySelector(':scope > :not(.chat-invitations)')) {
+        const bare = () => !inviting && !list.querySelector(':scope > :not(.chat-invitations)');
+        if (S.listState === 'lost') {
+            list.appendChild(lostNote('Your chats could not be loaded.', openPage));
+        } else if (S.listState === 'asked' && bare()) {
+            list.appendChild(el('div', 'chat-list-empty', 'Loading…'));
+        }
+        if (triedAgain) {
+            const to = list.querySelector('.chat-again, .chat-item')
+                || document.querySelector('#chats-section .chat-search');
+            if (to) to.focus({ preventScroll: true });
+        }
+        if (bare()) {
             const none = el('div', 'chat-list-empty');
-            if (S.listLost) {
-                none.setAttribute('role', 'alert');
-                none.appendChild(el('p', null, 'Your chats could not be loaded.'));
-                const again = button('btn btn-outline btn-sm chat-list-again', 'Try again');
-                again.addEventListener('click', () => { openPage(); });
-                none.appendChild(again);
-                list.appendChild(none);
-                if (tryingAgain) again.focus({ preventScroll: true });
-                renderHead();
-                return;
-            }
             if (S.search.trim()) {
                 none.appendChild(el('p', null, 'Nobody found.'));
                 none.appendChild(el('p', 'text-secondary text-sm', searchHint()));
@@ -4063,7 +4120,7 @@
         const before = opened;
         await loadConversations();
         // The list never came, and says so: what was asked for is opened by its Try again.
-        if (S.listLost) return;
+        if (S.listState === 'lost') return;
         // One was opened while the list was on its way: opening it again would take the cursor from where it is now.
         if (opened !== before && !S.wanted) return;
         let wanted = S.activeId;
@@ -4102,7 +4159,7 @@
         S.conversations = [];
         S.invitations = [];
         S.answered = false;
-        S.listLost = false;
+        S.listState = null;
         S.away = false;
         S.byId = new Map();
         S.drafts = new Map();
@@ -4145,8 +4202,15 @@
     function catchUpThreads() {
         if (!S.ready) return;
         // Someone with only their rooms' channels has no list of conversations to ask for (the server refuses it).
-        if (!S.roomsOnly) { S.away = S.answered; loadConversations(); }
+        if (!S.roomsOnly) {
+            S.away = S.answered;
+            const page = document.getElementById('chats-section');
+            // The list never came: with it comes what the page was opened for.
+            if (S.listState === 'lost' && page && page.classList.contains('active')) openPage();
+            else loadConversations();
+        }
         S.threads.forEach((t, id) => { if (t.loaded) loadThread(id, { after: lastSeq(id) }).catch(() => {}); });
+        S.views.forEach((v) => { if (v.id && thread(v.id).lost) v.read(); });
     }
     window.addEventListener('dockvault:catch-up', catchUpThreads);
     // A message posted between the conversation's first load and the socket's subscription is told to no one: once
@@ -4220,8 +4284,8 @@
             || Array.from(S.threads.values()).some((t) => t.messages.some((m) => m._local));
     }
 
-    window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel, visibleIn,
-        unsent, lost, _state: S };
+    window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
+        visibleIn, readIn, unsent, lost, _state: S };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

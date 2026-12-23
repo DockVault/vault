@@ -95,6 +95,8 @@
 }
 .chat-list-empty { padding: 24px 16px; text-align: center; color: var(--text-secondary); }
 .chat-list-empty p { margin: 0 0 4px; }
+.chat-lost { padding: 24px 16px; text-align: center; color: var(--text-secondary); }
+.chat-lost p { margin: 0 0 8px; }
 
 .chat-item {
     display: flex; align-items: center; gap: 12px;
@@ -176,7 +178,10 @@
 .chat-shell.rail-collapsed .chat-search, .chat-shell.rail-collapsed .chat-item-text,
 .chat-shell.rail-collapsed .chat-invitation, .chat-shell.rail-collapsed .chat-list-label,
 .chat-shell.rail-collapsed .chat-list-empty,
+.chat-shell.rail-collapsed .chat-lost p,
 .chat-shell.rail-collapsed .chat-person { display: none; }
+.chat-shell.rail-collapsed .chat-lost { padding: 12px 4px; }
+.chat-shell.rail-collapsed .chat-lost .btn { white-space: normal; }
 .chat-shell.rail-collapsed .chat-rail-head { justify-content: center; padding: 12px 0 8px; }
 .chat-shell.rail-collapsed .chat-item { justify-content: center; padding: 8px 0; }
 .chat-shell.rail-collapsed .chat-item.is-unread .chat-item-avatar::after {

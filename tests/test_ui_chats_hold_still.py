@@ -151,7 +151,7 @@ def test_a_list_of_chats_that_never_came_says_so(page: Page, people, errors):  #
     lose = [True]
     _answers(page, r"/chat/conversations(\?.*)?$", lambda route: route.abort() if lose[0] else route.continue_())
     page.goto(f"/?loaded#chat={first}")         # loaded on the link: an open page would have taken it already
-    said = page.locator("#chat-list .chat-list-empty")
+    said = page.locator("#chat-list .chat-lost")
     expect(said).to_contain_text("Your chats could not be loaded.", timeout=15000)
     expect(said).not_to_contain_text("No conversations yet")
     expect(page.locator("#toast-container .toast", has_text="not one of yours")).to_have_count(0)

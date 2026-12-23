@@ -366,7 +366,7 @@
             const read = R.readAt.get(String(c.id));
             const late = read !== undefined && R.countedAt < read + READ_SETTLES_MS;
             if (late && c.unread) R.countAgain = true;       // counted before that reading arrived
-            const unread = inView(c.id) || late ? 0 : c.unread;
+            const unread = readHere(c.id) || late ? 0 : c.unread;
             now.set(String(c.id), { room: String(room.id), unread, muted: !!c.muted });
         }));
         R.counts = now;
@@ -926,6 +926,11 @@
 
     function inView(channelId) {
         return !!(window.Chat && window.Chat.visibleIn && window.Chat.visibleIn(String(channelId)));
+    }
+
+    // In view with its messages: until they came, nobody has seen what is new in it.
+    function readHere(channelId) {
+        return !!(window.Chat && window.Chat.readIn && window.Chat.readIn(String(channelId)));
     }
 
     // The numbers in the side menu, on the rooms' cards and on the open room's channels, each changed where it
