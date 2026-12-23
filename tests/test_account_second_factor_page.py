@@ -31,7 +31,8 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 # the page does, not on a missing name).
 _SHIPPED = ("_el", "authHeaders", "_sfError", "_sfQrLargerPutAway", "_sfQrLarger", "renderAccount2FA",
             "account2FASetup", "_account2FAPasskeys", "_accountFactorsChanged", "account2FADisable", "account2FAChange",
-            "_account2FASend", "account2FAFinish", "account2FARegenerate", "renderEnrollmentWizard", "_signInFetch")
+            "_account2FASend", "_account2FAIsNow", "account2FAFinish", "account2FARegenerate", "renderEnrollmentWizard",
+            "_signInFetch")
 
 
 def _function(js, name):
@@ -91,6 +92,9 @@ global.fetch = async (url, init) => {
                 body: init.body ? JSON.parse(init.body) : null });
     const next = replies.shift();
     if (!next) throw new Error('Not arranged: ' + url);
+    if (next === 'lost') throw new TypeError('Failed to fetch');
+    // A proxy's page, in place of the answer it did not get.
+    if (next === 'proxy') return Object.assign(reply(502, {}), { json: async () => JSON.parse('<h1>502</h1>') });
     return reply(next[0], next[1]);
 };
 // The step-up dialog: what it was asked for, and the receipts the person's answers give (null: declined).
@@ -366,9 +370,11 @@ const saysOn = said()[0];
 answers['DELETE /users/me/second-factor'] = {};
 confirmAnswer = true;
 await account2FADisable(document.createElement('div'), STATE({ enrolled: true, passkeys: 1 }));
+await settle();
 const removed = drawn;
 answers['DELETE /users/me/second-factor'] = new Error('refused');
 await account2FADisable(document.createElement('div'), STATE({ enrolled: true, passkeys: 1 }));
+await settle();
 out({ before, added, removed, refused: drawn, saysOn });
 """)
     assert (out["before"], out["added"], out["removed"], out["refused"]) == (0, 1, 2, 2), out
@@ -444,6 +450,100 @@ out({ seen, stepUps: stepUps.length, text: body.textContent });
     assert ack["said"] == ["This needs your second factor first."] and ack["disabled"] is False, ack
     assert got["stepUps"] == 2
     assert "[object Object]" not in got["text"]
+
+
+@pytest.mark.parametrize("how", ["lost", "proxy"])
+def test_a_set_up_goes_on_where_the_answer_to_a_step_was_lost(how):
+    """The code never reached the vault and goes there once more. Finish is not sent twice, for the vault takes it
+    once: the page asks whether two-factor authentication is on."""
+    got = page_node(r"""
+replies = [[200, ENROLL], HOW, [200, { recovery_codes: ['aaaa-bbbb'] }], HOW];
+answers['GET /users/me/second-factor'] = STATE({ enrolled: true, method: 'totp', status: 'active' });
+let completed = 0;
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', onComplete: () => { completed++; } });
+await settle();
+box.querySelector('#sf-enroll-code').value = '123456';
+box.querySelectorAll('button').find((b) => b.textContent === 'Continue').click();
+await settle();
+const codes = box.textContent.includes('aaaa-bbbb');
+box.querySelector('#sf-ack-cb').checked = true;
+box.querySelectorAll('button').find((b) => b.textContent === 'Finish').click();
+await settle();
+out({ sent: sent.map((s) => [s.url, s.body]), codes, completed,
+      said: box.querySelectorAll('.alert').filter((a) => a.style.display !== 'none').map((a) => a.textContent) });
+""".replace("HOW", json.dumps(how)))
+    code = [CONFIRM_URL, {"code": "123456"}]
+    assert got == {"sent": [[ENROLL_URL, {"current_password": "pw"}], code, code, [ACK_URL, None]], "codes": True,
+                   "completed": 1, "said": []}, got
+
+
+def test_a_code_the_vault_took_though_its_answer_was_lost_asks_for_the_next_one():
+    """A code gives the recovery codes once. The person reads what the vault says of it, and the next code goes on."""
+    used = "That code was used already. Enter the next one your app shows."
+    got = page_node(r"""
+replies = [[200, ENROLL], 'lost', [400, { detail: USED }], [200, { recovery_codes: ['aaaa-bbbb'] }]];
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', onComplete: () => {} });
+await settle();
+const enter = async (code) => {
+    const input = box.querySelector('#sf-enroll-code');
+    input.value = code;
+    box.querySelectorAll('button').find((b) => b.textContent === 'Continue').click();
+    await settle();
+    return { off: !!input.disabled, codes: box.textContent.includes('aaaa-bbbb'),
+             said: box.querySelectorAll('.alert').filter((a) => a.style.display !== 'none').map((a) => a.textContent) };
+};
+out([await enter('123456'), await enter('654321'), sent.map((s) => (s.body || {}).code || '')]);
+""".replace("USED", json.dumps(used)))
+    assert got == [{"off": False, "codes": False, "said": [used]}, {"off": False, "codes": True, "said": []},
+                   ["", "123456", "123456", "654321"]], got
+
+
+@pytest.mark.parametrize("changing", [True, False])
+def test_a_code_nobody_can_say_was_taken_is_not_told_as_refused(changing):
+    got = page_node(r"""
+const real = global.setTimeout;
+global.setTimeout = (run, ms) => real(run, ms > 100 ? 0 : ms);       // the page's own waits
+replies = [[200, Object.assign({ change: 'sealed-1' }, ENROLL)], 'lost', 'lost', 'lost'];
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', change: CHANGING, onComplete: () => {} });
+await settle();
+box.querySelector('#sf-enroll-code').value = '123456';
+box.querySelectorAll('button').find((b) => b.textContent === 'Continue').click();
+await settle(); await settle();
+out({ sent: sent.length, off: !!box.querySelector('#sf-enroll-code').disabled,
+      said: box.querySelectorAll('.alert').filter((a) => a.style.display !== 'none').map((a) => a.textContent) });
+""".replace("CHANGING", json.dumps(changing)))
+    said = ("Your authenticator app may have been changed. Enter the code the new app shows now and continue."
+            if changing else "Two-factor authentication is not on yet. Enter the code your app shows now and continue.")
+    assert got == {"sent": 4, "off": False, "said": ["The vault's answer did not arrive. " + said]}, got
+
+
+def test_a_lost_answer_at_a_sign_in_held_for_the_set_up_says_what_to_do_now():
+    got = page_node(r"""
+replies = [[200, ENROLL], 'proxy', [200, { recovery_codes: ['aaaa-bbbb'] }], 'lost'];
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { preAuthToken: 'held-1', password: 'pw' });
+await settle();
+const press = async (text) => {
+    const b = box.querySelectorAll('button').find((one) => one.textContent === text);
+    b.click(); await settle();
+    return { off: !!b.disabled,
+             said: box.querySelectorAll('.alert').filter((a) => a.style.display !== 'none').map((a) => a.textContent) };
+};
+box.querySelector('#sf-enroll-code').value = '123456';
+const code = await press('Continue');
+await press('Continue');
+box.querySelector('#sf-ack-cb').checked = true;
+const finish = await press('Finish and sign in');
+out({ code, finish, sent: sent.length });
+""")
+    lost = "The vault's answer did not arrive. "
+    assert got["code"] == {"off": False, "said": [lost + "Enter the code your app shows now and continue."]}, got
+    assert got["finish"] == {"off": False, "said": [
+        lost + "Two-factor authentication may be on now. Go back, sign in, and enter a code from your app."]}, got
+    assert got["sent"] == 4, got
 
 
 @pytest.mark.parametrize("where", ["start", "code", "codes"])

@@ -419,7 +419,7 @@ def test_the_sign_in_method_email_row_names_an_authenticator_app_turned_off_too(
     assert "an authenticator app is set up or turned off" in SPEC_BY_KEY["sign_in_method_changed"]["description"]
     rows = _text().split("\n## Email\n", 1)[1].split("\n## ", 1)[0].splitlines()
     (row,) = [line for line in rows if line.startswith("| Sign-in method changed ")]
-    assert "an authenticator app set up or turned off;" in row
+    assert "an authenticator app set up or turned off; new recovery codes made;" in row
 
 
 def test_the_rows_0_36_0_widened_say_so():

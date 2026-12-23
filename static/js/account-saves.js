@@ -6,6 +6,8 @@
  *     taken back.
  *   - Every answer is told. In its tab while that is in front of the person, else in a message that names it; and what
  *     was refused after the window closed is in its form again at the next opening.
+ *   - An answer that never came says nothing of what the vault did. The page looks at what is so now, and tells that;
+ *     where nobody can tell, it says that it may have been done.
  *   - An answer gives the focus a place only when nothing else has it.
  *   - An answer changes what was sent and nothing else, and an answer that was asked for before a save does not draw
  *     over what the save changed.
@@ -17,13 +19,19 @@
  *                 elements
  *       send      () => promise of the answer
  *       done      (answer, open) => draws it; open: whether the window is
- *       said      what to say when it is done: a text, or a function of the answer
+ *       said      what to say when it is done: a text, or a function of (answer, open)
  *       refused   (error, focus) => says it in the form; focus: whether a field may take it. Without it: a message.
+ *                 error.unanswered: no answer came, and error.sentence is what to say of it
+ *       look      when no answer came: () => promise of the answer if it was done all the same, of null if not
+ *       again     in place of look, true: the request may go once more, for that changes nothing it has done
+ *       perhaps   what to say when that cannot be told either. Without it, from failed: 'Your details may have been
+ *                 saved.' next: what to do then, said in the form alone
  *       put       () => what was typed goes back into the form, which was emptied as the window closed
  *       home      where the focus goes when it is done: an id, or a function that answers one
  *       later     (answer) => in place of done, at the next opening, when the window was closed meanwhile
  *   AccountSaves.has(form), tabs()  -> whether it is being saved; the tabs on which something is.
  *   AccountSaves.doing()            -> what is being saved, in sentences: '' when nothing is.
+ *   AccountSaves.looking()          -> whether the page looks at what became of something, whose answer never came.
  *   AccountSaves.all()              -> a promise that all of it has its answer.
  *   AccountSaves.now(), changedSince(field, then) -> whether a save changed the field, or is about to, since then.
  *   AccountSaves.giveBack(form)     -> as the window opens: what is owed to that form, or is still on its way.
@@ -31,6 +39,7 @@
  *   AccountSaves.place(...ids)      -> the focus, when it has none, goes to the first of them that can take it.
  *   AccountSaves.free()             -> whether the focus has no place, and the window is in front.
  *   AccountSaves.reason(error, or)  -> the sentence of a refusal.
+ *   AccountSaves.lost(perhaps)      -> the sentence of an answer that never came, with what may have been done.
  *   AccountSaves.forget()           -> at a sign-out.
  */
 (function () {
@@ -40,6 +49,12 @@
     const owed = new Map();         // form -> what its next opening does
     const changed = new Map();      // a field of the account -> when a save last changed it
     let clock = 0;
+
+    // A lost answer: the vault may still be at work on the request, so the page looks twice, so long after it (in
+    // milliseconds), and waits so long for what it asks.
+    const LOOKS = [0, 2000];
+    const LOOK_TAKES = 8000;
+    const NO_ANSWER = 'The vault\'s answer did not arrive.';
 
     const el = (id) => document.getElementById(id);
     const inWindow = (name, fallback, ...rest) => {
@@ -82,6 +97,15 @@
         job.rested.forEach((node) => { node.disabled = true; });
     }
 
+    // From the press, or from the next opening when nobody could tell what became of it, to the answer.
+    function begin(job) {
+        job.answered = new Promise((resolve) => { job.settle = resolve; });
+        running.set(job.form, job);
+        owed.delete(job.form);
+        rest(job, true);
+        inWindow('mark');
+    }
+
     function tell(job, text) {
         const toast = showToast(text, 'error', 12000);
         if (!toast || !job.refused) return;
@@ -93,18 +117,55 @@
         toast.querySelector('.toast-content').appendChild(show);
     }
 
+    async function ask(send) {
+        try { return { answer: await send() }; } catch (err) { return { error: err || {} }; }
+    }
+
+    const slept = (ms, then) => new Promise((resolve) => { setTimeout(() => resolve(then), ms); });
+
+    // No answer came to ``job``. What is so now: its answer when it was done all the same, a refusal, or an error that
+    // says what is known.
+    async function lookFor(job) {
+        job.looking = true;
+        inWindow('mark');
+        let read = false;
+        for (const wait of job.look || job.again ? LOOKS : []) {
+            if (wait) await slept(wait);
+            if (running.get(job.form) !== job) return {};   // signed out meanwhile
+            const got = await Promise.race([ask(job.again ? job.send : job.look),
+                slept(LOOK_TAKES, { error: { unanswered: true } })]);
+            if (job.again ? !got.error || !got.error.unanswered : got.answer) {
+                job.looking = false;
+                return got;
+            }
+            read = !got.error;
+        }
+        job.looking = false;
+        const open = inWindow('isOpen', true) && !job.left;
+        const perhaps = job.perhaps || job.failed.replace(/ (was|were) not /, ' may have been ') + '.';
+        const sentence = read ? job.failed + ' so far: the vault\'s answer did not arrive. Try again.'
+            : [NO_ANSWER, perhaps, open && job.next].filter(Boolean).join(' ');
+        return { error: Object.assign(new Error(sentence), { sentence, unanswered: true, read }) };
+    }
+
     async function run(job) {
         if (running.has(job.form)) return;
         const pressed = document.activeElement;
-        let answered;
-        job.answered = new Promise((resolve) => { answered = resolve; });
-        running.set(job.form, job);
-        owed.delete(job.form);
-        rest(job, true);
-        inWindow('mark');
-        let answer = null;
-        let error = null;
-        try { answer = await job.send(); } catch (err) { error = err || {}; }
+        begin(job);
+        let got = await ask(job.send);
+        if (got.error && got.error.unanswered) got = await lookFor(job);
+        told(job, got, pressed);
+    }
+
+    // The window was closed when nobody could tell what became of it: at its next opening the page looks again.
+    async function lookAgain(job) {
+        job.left = false;
+        job.put();
+        begin(job);
+        told(job, await lookFor(job), null);
+    }
+
+    function told(job, { answer, error }, pressed) {
         if (running.get(job.form) !== job) return;          // signed out meanwhile
         running.delete(job.form);
         rest(job, false);
@@ -114,8 +175,9 @@
             // Closed since, and nothing put its form back: where it would be said is gone, also when opened again.
             const here = open && job.refused && (job.put || !job.left);
             if (here) job.refused(error, seen);
+            else if (job.put && error.unanswered && !error.read && job.look) owed.set(job.form, () => lookAgain(job));
             else if (job.put) owed.set(job.form, () => { job.put(); job.refused(error, false); });
-            if (!seen || !here) tell(job, job.failed + ': ' + reason(error));
+            if (!seen || !here) tell(job, error.unanswered ? error.sentence : job.failed + ': ' + reason(error));
         } else {
             (job.fields || []).forEach((field) => { clock += 1; changed.set(field, clock); });
             if (job.later && (!open || job.left)) {
@@ -124,7 +186,7 @@
             } else {
                 job.done(answer, open);
             }
-            const said = typeof job.said === 'function' ? job.said(answer) : job.said;
+            const said = typeof job.said === 'function' ? job.said(answer, open) : job.said;
             if (said) showSuccess(said);
         }
         inWindow('mark');                                   // what may be pressed again, before the focus looks for it
@@ -132,7 +194,7 @@
             const home = typeof job.home === 'function' ? job.home() : job.home;
             place(...(error ? [pressed] : [home, pressed]), 'us-tab-' + job.tab);
         }
-        answered();
+        job.settle();
         inWindow('answered', undefined, !error);
     }
 
@@ -157,11 +219,19 @@
         changed.clear();
     }
 
+    // What is on its way, in sentences.
+    function doing() {
+        const said = [...running.values()].map((job) => (job.looking
+            ? NO_ANSWER + ' This page looks at what is so now.' : job.doing + '.'));
+        return [...new Set(said)].join(' ');
+    }
+
     window.AccountSaves = {
-        run, giveBack, left, place, free, reason, forget,
+        run, giveBack, left, place, free, reason, forget, doing,
+        lost: (perhaps) => NO_ANSWER + ' ' + perhaps,
         has: (form) => running.has(form),
         tabs: () => [...running.values()].map((job) => job.tab),
-        doing: () => [...running.values()].map((job) => job.doing + '.').join(' '),
+        looking: () => [...running.values()].some((job) => job.looking),
         all: () => Promise.all([...running.values()].map((job) => job.answered)),
         now: () => clock,
         changedSince: (field, then) => (changed.get(field) || 0) > then

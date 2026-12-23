@@ -14914,7 +14914,8 @@ async def regenerate_recovery_codes(
     db: Session = Depends(get_db),
 ):
     """Invalidate all recovery codes and issue ten new ones, shown once. Requires an active enrollment and
-    the account.second_factor step-up."""
+    the account.second_factor step-up. The owner is told, as of every change of a factor: also when this answer never
+    reaches the page, and the codes they keep on paper are dead without a word."""
     from app.core import second_factor as sf
     if getattr(current_user, "_is_temp_session", False):
         raise HTTPException(status_code=403, detail="Temporary credentials cannot manage the second factor.")
@@ -14937,6 +14938,9 @@ async def regenerate_recovery_codes(
     push_notices.forget_ended(db, current_user.id)
     db.commit()
     _audit_change(db, current_user, "second_factor_recovery_regenerated", "user", current_user.id)
+    _passkey_notice(db, current_user, "New recovery codes were made for your account",
+                    "You made new recovery codes for your account; the ones you had before no longer work.",
+                    removed=True)
     return {"recovery_codes": [sf.format_recovery_code(p) for p, _pr, _h in generated]}
 
 

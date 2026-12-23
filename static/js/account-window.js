@@ -210,6 +210,7 @@
         });
         el('us-sftp-save').disabled = temporary || !currentUser || AccountSaves.has('sftp') || switched().length === 0;
         if (window.Dialogs) Dialogs.unsaved(modal, kept.some(Boolean));
+        sayWhatIsSaved();
         if (asking) askAgain();
     }
 
@@ -225,10 +226,12 @@
 
     const front = () => isOpen() && (!window.Dialogs || Dialogs.top() === windowOf());
 
-    // In the footer: what is still being saved, to somebody who is waiting for it.
+    // In the footer: what is still being saved, to somebody who is waiting for it; and that the page looks at what
+    // became of something.
     function sayWhatIsSaved() {
-        const doing = leaving || reopened ? AccountSaves.doing() : '';
-        el('us-saving').textContent = doing && leaving ? doing + ' This window closes then.' : doing;
+        const doing = leaving || reopened || AccountSaves.looking() ? AccountSaves.doing() : '';
+        const text = doing && leaving ? doing + ' This window closes then.' : doing;
+        if (el('us-saving').textContent !== text) el('us-saving').textContent = text;       // read out once
     }
 
     // The person goes on in the window: it does not close under their hands.
@@ -357,6 +360,10 @@
             rest: [...PASSWORD_FIELDS, 'us-password-save', 'us-password-cancel', 'us-password-change'],
             send: () => apiRequest('/users/me', { method: 'PATCH',
                 body: JSON.stringify({ current_password: current, new_password: fresh }) }),
+            // A password that was changed ended this sign-in too: the vault refuses the question, and the page signs
+            // out with the reason. An answer says that it is not changed.
+            look: () => account().then(() => null),
+            perhaps: 'Your password may have been changed. If you are signed out, try the new one first.',
             // It ended every sign-in of the account, this one too: the way out is the one of a session ended elsewhere,
             // whether or not the live connection tells the page.
             done: (_, open) => {
@@ -369,6 +376,9 @@
             home: 'us-password-change',
         });
     }
+
+    // The account as it is now, for a save whose answer never came (static/js/account-saves.js, look).
+    const account = () => apiRequest('/users/me', { silent: true });
 
     function addressIs(user) {
         currentUser.email = user.email || null;
@@ -410,10 +420,20 @@
                     if (!email || !/verification/i.test(err.message || '')) throw err;
                 }
                 fallback = 'Could not send a verification code.';
-                return { asked: await apiRequest('/users/me/request-email-change', { method: 'POST',
-                    body: JSON.stringify({ new_email: email, current_password: current }) }) || {} };
+                try {
+                    return { asked: await apiRequest('/users/me/request-email-change', { method: 'POST',
+                        body: JSON.stringify({ new_email: email, current_password: current }) }) || {} };
+                } catch (err) {
+                    if (!err.unanswered) throw err;
+                    return { perhaps: `The vault's answer did not arrive. A code may have been sent to ${email}. `
+                        + 'If none comes, send a new one.' };
+                }
             },
-            done: ({ user }, open) => {
+            look: async () => {
+                const user = await account();
+                return (user.email || '').toLowerCase() === email.toLowerCase() ? { user } : null;
+            },
+            done: ({ user, perhaps }, open) => {
                 if (user) {
                     addressIs(user);
                     if (open) closeEmail();
@@ -421,12 +441,19 @@
                 }
                 awaited = email;
                 codeTries = 0;
-                if (!open) return;
+                if (!open) {
+                    if (perhaps) showInfo(perhaps);
+                    return;
+                }
                 empty(EMAIL_FIELDS);
                 drawEmail(true);
+                formSays('us-email-error', perhaps);
             },
-            said: ({ user, asked }) => (!user ? asked.message || 'Check the new address for a verification code.'
-                : email ? 'Email updated' : 'Email address removed'),
+            said: ({ user, asked, perhaps }) => {
+                if (perhaps) return '';
+                if (!user) return asked.message || 'Check the new address for a verification code.';
+                return email ? 'Email updated' : 'Email address removed';
+            },
             refused: (err, focus) => refused(err, fallback,
                 { password: 'us-email-cur-pw', field: 'us-new-email', form: 'us-email-error' }, focus),
             put: () => { drawEmail(true); el('us-new-email').value = email; },
@@ -436,12 +463,17 @@
 
     function confirmEmail() {
         const code = el('us-email-code').value.trim();
+        const email = awaited;
         if (allWrong([['us-email-code', !code && 'Enter the verification code.']])) return;
         AccountSaves.run({
             form: 'email', tab: 'profile', fields: ['email'], rest: EMAIL_RESTS,
             doing: 'Your new address is being confirmed', failed: 'Your new address was not confirmed',
             send: () => apiRequest('/users/me/confirm-email-change', { method: 'POST',
                 body: JSON.stringify({ code }) }),
+            look: async () => {
+                const user = await account();
+                return (user.email || '').toLowerCase() === email.toLowerCase() ? user : null;
+            },
             done: (user, open) => {
                 addressIs(user);
                 awaited = null;
@@ -507,6 +539,10 @@
             form: 'sftp', tab: 'sftp', fields: Object.keys(changes), rest: [...boxes, 'us-sftp-save'],
             doing: 'Your SFTP options are being saved', failed: 'Your SFTP options were not saved',
             send: () => apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) }),
+            look: async () => {
+                const user = await account();
+                return Object.keys(changes).every((field) => user[field] === changes[field]) ? user : null;
+            },
             done: (user, open) => {
                 Object.keys(changes).forEach((field) => { currentUser[field] = user[field]; });
                 if (!open) return;
@@ -528,11 +564,14 @@
         if (allWrong([['us-ssh-name', !name && 'Give the key a name, such as the device it is on.'],
             ['us-ssh-public', !key && 'Paste the public key here.']])) return;
         const id = currentUser.id;
+        const before = new Set(Array.from(pageOf('sftp').querySelectorAll('[data-key-id]'), (b) => b.dataset.keyId));
         AccountSaves.run({
             form: 'key', tab: 'sftp', rest: [...KEY_FIELDS, 'us-ssh-add'],
             doing: 'Your SSH key is being added', failed: 'Your SSH key was not added',
             send: () => apiRequest(`/users/${id}/ssh-keys`, { method: 'POST',
                 body: JSON.stringify({ name, public_key: key }) }),
+            look: async () => (await apiRequest(`/users/${id}/ssh-keys`, { silent: true }))
+                .find((one) => one.name === name && !before.has(String(one.id))) || null,
             done: (answer, open) => {
                 if (answer && answer.held) showHeldChange(answer); else showSuccess('SSH key added');
                 if (!open) return;
@@ -573,6 +612,7 @@
             form: 'photo', tab: 'profile', rest: ['us-photo-remove', 'us-photo-change'],
             doing: 'Your photo is being removed', failed: 'Your photo was not removed',
             send: () => ProfilePhoto.takeAway(),
+            look: () => ProfilePhoto.gone(),
             done: () => {},
             said: 'Your photo is removed.',
             home: 'us-photo-change',

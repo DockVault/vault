@@ -1255,6 +1255,9 @@ async function _apiRequestNow(endpoint, options = {}) {
         delete options.silent; // Remove from fetch options
     }
     
+    // Whether the vault's answer was read. An error without one carries `unanswered`: it says nothing of what the vault
+    // did with the request (static/js/account-saves.js looks at what is so then).
+    let answered = false;
     try {
         // A read of a vault with a password waits while the server is busy (_fetchWhenFree).
         const reads = headers['X-Vault-Password'] && (options.method || 'GET') === 'GET';
@@ -1281,6 +1284,9 @@ async function _apiRequestNow(endpoint, options = {}) {
             if (!silent) console.error(`Non-JSON response from ${endpoint}:`, text);
             data = { detail: `Server error: ${response.status} ${response.statusText}` };
         }
+        // The vault says in JSON what went wrong with a request: a page of 500 and above is a proxy's, in place of the
+        // answer it did not get, or of a vault that broke off in the middle.
+        answered = response.status < 500 || !!(contentType && contentType.includes('application/json'));
         
         // A refusal's detail is the sentence to show, or a structured {reason, message}: its sentence, and the reason a
         // caller may branch on. It is read as text here, once, before any branch below looks into it.
@@ -1484,6 +1490,7 @@ async function _apiRequestNow(endpoint, options = {}) {
         if (!silent) {
             console.error(`API Error: ${endpoint}`, errorKind(error));
         }
+        if (!answered && error && typeof error === 'object') error.unanswered = true;
         throw error;
     }
 }
@@ -3625,26 +3632,36 @@ function renderEnrollmentWizard(box, opts) {
     // One request that changes the account. Under Your account it goes the way of everything saved there
     // (static/js/account-saves.js): the window waits for it, and what comes back is told also after it closed. At a
     // sign-in the button rests. ``job``: button, rest (what rests with it), ask (sends it), good (its answer), or
-    // (the words of a refusal that has none), line (where a refusal is said), and doing, failed, home and later as
-    // there.
+    // (the words of a refusal that has none), line (where a refusal is said), told (what to say once it is done and the
+    // window is closed), and doing, failed, home and later as there; look, again, perhaps and next are what they are
+    // there too, for an answer that never came, and held is what to say of one at a sign-in.
     async function sent(job) {
         const request = async () => {
             let resp;
-            try { resp = await job.ask(); } catch (_) { throw new Error('Could not reach the server.'); }
-            if (!resp.ok) throw new Error(said(await resp.json().catch(() => ({})), job.or));
-            return resp.json();
+            try { resp = await job.ask(); } catch (_) { throw noAnswer(); }
+            const answer = await resp.json().catch(() => null);
+            if (!answer && (resp.ok || resp.status >= 500)) throw noAnswer();
+            if (!resp.ok) throw new Error(said(answer, job.or));
+            return answer;
         };
         if (!preAuthToken) {
             AccountSaves.run({ form: 'codes', tab: 'sign-in', doing: job.doing, failed: job.failed, home: job.home,
                 rest: [job.button, ...(job.rest || [])], send: request, later: job.later,
+                look: job.look, again: job.again, perhaps: job.perhaps, next: job.next,
                 done: (answer, open) => { if (open) job.good(answer); },
-                refused: (err) => _sfError(job.line, err.message) });
+                // Closed meanwhile, this block is gone, also when the window is open again: a message says it then.
+                said: (_, open) => (open && box.isConnected ? '' : job.told),
+                refused: (err) => _sfError(job.line, AccountSaves.reason(err)) });
             return;
         }
         job.button.disabled = true;
         try { await job.good(await request()); }
-        catch (err) { _sfError(job.line, err.message); job.button.disabled = false; }
+        catch (err) {
+            _sfError(job.line, err.unanswered ? `${err.message} ${job.held}` : err.message);
+            job.button.disabled = false;
+        }
     }
+    const noAnswer = () => Object.assign(new Error('The vault\'s answer did not arrive.'), { unanswered: true });
 
     async function start() {
         clear();
@@ -3751,10 +3768,16 @@ function renderEnrollmentWizard(box, opts) {
                 button: next, rest: [input], line: e2, or: 'That code is not valid.', home: 'sf-ack-cb',
                 doing: `Your ${changing ? 'new ' : ''}authenticator app is being confirmed`,
                 failed: changing ? 'Your authenticator app was not changed' : 'Your authenticator app was not set up',
+                // The same code once more: a change already made answers the same. A set-up whose code was taken says
+                // that it was used and asks for the next one, which gives the recovery codes.
+                again: true, perhaps: changing ? '' : 'Two-factor authentication is not on yet.',
+                next: `Enter the code ${changing ? 'the new app' : 'your app'} shows now and continue.`,
+                held: 'Enter the code your app shows now and continue.',
                 ask: () => fetch(`${API_BASE}/users/me/second-factor/totp/${changing ? 'change/confirm' : 'confirm'}`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json', ...auth },
                     body: JSON.stringify(changing ? { change, code } : { code })
                 }),
+                told: changing ? 'Your authenticator app is changed.' : '',
                 good: (answer) => { if (changing) renderChangedStep(); else issued(answer); },
                 // The window was closed meanwhile: the codes, shown this once, are in it when it opens again.
                 later: changing ? null : (answer) => {
@@ -3819,12 +3842,15 @@ function renderEnrollmentWizard(box, opts) {
                 button: done, rest: [cb], line: e3, or: 'Could not finish enrollment.', home: 'us-tab-sign-in',
                 doing: 'Two-factor authentication is being turned on',
                 failed: 'Two-factor authentication was not turned on',
+                look: _account2FAIsNow(true),
+                held: 'Two-factor authentication may be on now. Go back, sign in, and enter a code from your app.',
                 ask: () => {
                     delete list.dataset.unkept;             // said to be saved, and on its way
                     return send(`${API_BASE}/users/me/second-factor/recovery/acknowledge`, {
                         method: 'POST', headers: { ...auth }
                     });
                 },
+                told: 'Two-factor authentication is on.',
                 good: async (dd) => {
                     // Signed in, or one more step.
                     if (dd.session || dd.second_factor_required) await _signInStepAnswer(dd);
@@ -9803,6 +9829,8 @@ async function deleteSshKey(userId, keyId, keyName, root = document) {
         const row = root.querySelector(`.ssh-key-delete-btn[data-key-id="${keyId}"]`);
         AccountSaves.run({ form: 'key-' + keyId, tab: 'sftp', rest: [row], said: 'SSH key removed', home: 'us-tab-sftp',
             doing: `Your SSH key "${keyName}" is being removed`, failed: `Your SSH key "${keyName}" was not removed`,
+            look: async () => !(await apiRequest(`/users/${userId}/ssh-keys`, { silent: true }))
+                .some((key) => String(key.id) === String(keyId)),
             send, done: () => { loadUserSshKeys(userId, root).then(() => AccountWindow.settle('sftp')); } });
         return;
     }
@@ -10077,7 +10105,10 @@ async function renderAccountPasskeys() {
                 try {
                     await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id) + '/confirm', { method: 'POST' });
                     showSuccess('Passkey confirmed.');
-                } catch (e) { showError(e.message || 'The passkey was not confirmed.'); }
+                } catch (e) {
+                    showError((e.unanswered ? AccountSaves.lost('The passkey may have been confirmed.') : e.message)
+                        || 'The passkey was not confirmed.');
+                }
                 await renderAccountPasskeys();
                 if (window.AccountWindow) AccountWindow.settle('sign-in');
             });
@@ -10093,7 +10124,10 @@ async function renderAccountPasskeys() {
                 await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), {
                     method: 'PATCH', body: JSON.stringify({ label })
                 });
-            } catch (e) { showError(e.message || 'The passkey was not renamed.'); }
+            } catch (e) {
+                showError((e.unanswered ? AccountSaves.lost('The passkey may have its new name.') : e.message)
+                    || 'The passkey was not renamed.');
+            }
             await renderAccountPasskeys();
             if (window.AccountWindow) AccountWindow.settle('sign-in');
         });
@@ -10107,7 +10141,10 @@ async function renderAccountPasskeys() {
                 await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
                 showSuccess('Passkey removed.');
                 if (keys.length === 1) { try { storage.removeItem(PASSKEY_USED_HERE); } catch (_) {} }
-            } catch (e) { showError(e.message || 'The passkey was not removed.'); }
+            } catch (e) {
+                showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.') : e.message)
+                    || 'The passkey was not removed.');
+            }
             _accountFactorsChanged();    // the two-factor section counts the passkeys too
         });
         row.appendChild(rename);
@@ -10220,7 +10257,10 @@ async function _addPasskey({ confirmed = false } = {}) {
             showSuccess(!added.provisional ? 'Passkey added.'
                 : added.confirmable ? 'Passkey added. Confirm it with your authenticator app, a recovery code or an older passkey.'
                 : 'Passkey added. It is provisional ' + (until ? 'until ' + until : 'for now') + ', then becomes ordinary on its own.');
-        } catch (e) { showError(e.message || 'The passkey was not added.'); }
+        } catch (e) {
+            showError((e.unanswered ? AccountSaves.lost('The passkey may have been added: look for it in the list.')
+                : e.message) || 'The passkey was not added.');
+        }
         return;
     }
 }
@@ -10316,20 +10356,36 @@ async function _accountFactorsChanged() {
     if (window.AccountWindow) { AccountWindow.mark(); AccountWindow.settle('sign-in'); }
 }
 
-// Something of the two-factor block is sent: ``msg`` is where a refusal is said, ``rest`` the buttons that rest.
+// Something of the two-factor block is sent: ``msg`` is where a refusal is said, ``rest`` the buttons that rest. In a
+// block drawn again meanwhile ``msg`` stands at the end.
 function _account2FASend(msg, rest, job) {
     msg.replaceChildren();
-    AccountSaves.run({ form: 'codes', tab: 'sign-in', rest, home: 'us-tab-sign-in',
+    const back = () => {
+        const body = document.getElementById('us-2fa-body');
+        if (body && !msg.isConnected) body.appendChild(msg);
+    };
+    AccountSaves.run({ form: 'codes', tab: 'sign-in', rest, home: 'us-tab-sign-in', put: back,
         refused: (err) => {
             const line = _el('div', 'alert alert-error', AccountSaves.reason(err, job.failed + '.'));
             line.setAttribute('role', 'alert');
             msg.replaceChildren(line);
+            if (job.drawAgain && err && err.unanswered) renderAccount2FA().then(back);
         }, ...job });
+}
+
+// Whether the account has a second factor of its own now, for a change whose answer never came
+// (static/js/account-saves.js, look): the state when it is the one asked for, else null.
+function _account2FAIsNow(on) {
+    return async () => {
+        const st = await apiRequest('/users/me/second-factor', { silent: true });
+        return st && (st.enrolled === true) === on ? st : null;
+    };
 }
 
 function account2FAFinish(msg, rest) {
     _account2FASend(msg, rest, {
         doing: 'Two-factor authentication is being turned on', failed: 'Two-factor authentication was not turned on',
+        look: _account2FAIsNow(true),
         send: () => apiRequest('/users/me/second-factor/recovery/acknowledge', { method: 'POST' }),
         done: (_, open) => { if (open) _accountFactorsChanged(); },
         said: 'Two-factor authentication is on.',
@@ -10392,6 +10448,7 @@ async function account2FADisable(msg, st, rest) {
     if (!window.confirm(question)) return;
     _account2FASend(msg, rest, {
         doing: 'Your authenticator app is being turned off', failed: 'Your authenticator app was not turned off',
+        look: _account2FAIsNow(false),
         send: () => apiRequest('/users/me/second-factor', { method: 'DELETE' }),
         done: (_, open) => { if (open) _accountFactorsChanged(); },
         said: 'Your authenticator app is turned off.',
@@ -10420,6 +10477,8 @@ async function account2FARegenerate(msg, rest) {
     };
     _account2FASend(msg, rest, {
         doing: 'New recovery codes are being made', failed: 'No new recovery codes were made',
+        // Codes nobody has seen may be in force by now: the block counts them again, and says to make others.
+        perhaps: 'Your old codes may no longer work. Make new ones.', drawAgain: true,
         send: () => {
             const wait = _el('p', 'text-secondary text-sm', 'Making new codes...'); wait.setAttribute('role', 'status');
             msg.replaceChildren(wait);

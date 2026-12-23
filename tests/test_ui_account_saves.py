@@ -6,6 +6,8 @@ and the person closes the window, looks at another tab, or goes on typing meanwh
     after the window closed is in its form again at the next opening;
   * an answer takes the focus from nothing that has it;
   * an answer changes what was sent and nothing else, and an older answer does not draw over a newer save;
+  * an answer that never came is not told as a refusal: the page looks at what is so now, and says what may have been
+    done where it cannot see that;
   * Cancel rests while the save runs;
   * the question whether to close goes away when nothing is left to ask about.
 """
@@ -26,10 +28,14 @@ NEW_PASSWORD = "BrandNewPass1!"
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG1kZ0m1xk1o3y1v8m0F0uZr1C1a2b3c4d5e6f7g8h9i test"
 
 # hold(method, path, answer): the next requests for it wait for release(). ``answer``: null for the server's own, 'lost'
-# for a connection that broke, else [status, body].
+# for a connection that broke before the server had it, 'dropped' for one that broke once the server had done it,
+# 'proxy' for a proxy's page in place of the server's answer, else [status, body]. deaf(true): no question is answered
+# any more.
 HOLD = """(() => {
     const real = window.fetch;
     let rule = null;
+    let deaf = false;
+    window.deaf = (on) => { deaf = on; };
     window.asked = [];
     window.hold = (method, path, answer) => {
         let go;
@@ -42,10 +48,16 @@ HOLD = """(() => {
         const its = rule;
         const method = (init && init.method) || 'GET';
         const path = new URL(typeof url === 'string' ? url : url.url, location.href).pathname;
+        if (deaf && method === 'GET') throw new TypeError('Failed to fetch');
         if (!its || method !== its.method || !its.path.test(path)) return real(url, init);
         window.asked.push((init && init.body) || null);
         await its.gate;
         if (its.answer === 'lost') throw new TypeError('Failed to fetch');
+        if (its.answer === 'dropped' || its.answer === 'proxy') {
+            await real(url, init);
+            if (its.answer === 'dropped') throw new TypeError('Failed to fetch');
+            return new Response('<h1>502 Bad Gateway</h1>', { status: 502, headers: { 'Content-Type': 'text/html' } });
+        }
         if (!its.answer) return real(url, init);
         return new Response(JSON.stringify(its.answer[1]),
             { status: its.answer[0], headers: { 'Content-Type': 'application/json' } });
@@ -297,15 +309,168 @@ def test_the_form_of_a_save_that_a_sign_out_cut_short_is_free_for_the_next_perso
     expect(page.locator("#toast-container")).not_to_contain_text("Your new address")
 
 
+# --------------------------------------------------------------------------- an answer that never came
+
+LINE = ".us-page:visible .us-form-error:visible"
+# What each save is said to be when nobody can tell what became of it.
+PERHAPS = {"details": "Your details may have been saved.", "email": "Your new address may have been saved.",
+           "sftp": "Your SFTP options may have been saved.", "key": "Your SSH key may have been added.",
+           "password": "Your password may have been changed. If you are signed out, try the new one first."}
+
+
 def test_a_connection_that_broke_is_said_and_the_text_stays(page: Page, opened, save):
+    """The request never reached the server. The page looks, twice, and says that it is not so by now."""
     _send(page, opened, save, "lost")
     _release(page)
-    line = page.locator(".us-page:visible .us-form-error:visible, .us-page:visible .us-field-error:visible")
-    expect(line.first).not_to_be_empty(timeout=15000)
+    expect(page.locator("#us-saving")).to_have_text(
+        "The vault's answer did not arrive. This page looks at what is so now.")
+    expect(page.locator(LINE)).to_have_text(SAVES[save][5].rstrip(": ") + " so far: the vault's answer did not arrive. "
+                                            "Try again.", timeout=15000)
+    expect(page.locator("#us-saving")).to_be_hidden()
     if SAVES[save][6]:
         field, typed = SAVES[save][6]
         expect(page.locator(field)).to_have_value(typed)
         expect(page.locator(field)).to_be_enabled()
+
+
+@pytest.mark.parametrize("how", ["dropped", "proxy"])
+def test_what_was_done_though_its_answer_was_lost_is_told_as_done(page: Page, opened, save, how):
+    if personal() and save == "email":
+        pytest.skip("There the address asks for a code by mail first")
+    if save == "key":                                       # which asks for the password first, and for a real key
+        added = [{"id": "k1", "name": "laptop", "fingerprint": "SHA256:abc"}]
+        page.route("**/users/*/ssh-keys", lambda route: route.fulfill(
+            status=200, json=added if route.request.method == "GET" else {}))
+    _send(page, opened, save, how)
+    _release(page)
+    if save == "password":
+        expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
+        return
+    _toast(page, TAKEN[save])
+    expect(page.locator(".us-page:visible .us-form-error:visible")).to_have_count(0)
+    expect(page.locator("#toast-container")).not_to_contain_text(" not ")
+    assert _dots(page) == []
+    if save == "details":
+        expect(page.locator("#us-full-name")).to_have_value("Ada Lovelace")
+    if save == "email":
+        expect(page.locator("#us-email-display")).to_have_text("ada.new@example.com")
+
+
+def test_an_older_key_of_the_same_name_is_not_taken_for_the_one_that_was_lost(page: Page, opened):
+    if personal():
+        pytest.skip("A personal deployment runs no SFTP")
+    older = [{"id": "k0", "name": "laptop", "fingerprint": "SHA256:abc", "added_by": opened["_username"]}]
+    page.route("**/users/*/ssh-keys", lambda route: route.fulfill(
+        status=200, body=json.dumps(older), content_type="application/json"))
+    page.click("#us-close")
+    open_account(page, "sftp")
+    expect(page.locator("#us-page-sftp .ssh-key-delete-btn")).to_have_count(1)
+    _send(page, opened, "key", "lost")
+    _release(page)
+    expect(page.locator(LINE)).to_contain_text("Your SSH key was not added so far", timeout=15000)
+    expect(page.locator(".toast", has_text="SSH key added")).to_have_count(0)
+
+
+def test_what_nobody_can_tell_is_said_to_be_possible(page: Page, opened, save):
+    """Neither the save nor the page's own question is answered: no word that it was not done."""
+    _send(page, opened, save, "dropped" if save == "details" else "lost")
+    page.evaluate("() => deaf(true)")
+    _release(page)
+    expect(page.locator(LINE)).to_have_text("The vault's answer did not arrive. " + PERHAPS[save], timeout=15000)
+    expect(page.locator(SAVES[save][1])).to_be_enabled()
+    page.evaluate("() => deaf(false)")
+
+
+def test_closed_meanwhile_the_page_looks_again_at_the_next_opening(page: Page, opened):
+    _send(page, opened, "details", "dropped")
+    page.click("#us-close")
+    page.click("#us-close")
+    page.evaluate("() => deaf(true)")
+    _release(page)
+    _toast(page, "The vault's answer did not arrive. " + PERHAPS["details"])
+    page.evaluate("() => deaf(false)")
+    open_account(page, "profile")
+    _toast(page, "Details saved")
+    expect(page.locator("#us-full-name")).to_have_value("Ada Lovelace")
+    expect(page.locator(LINE)).to_have_count(0)
+    assert _dots(page) == []
+
+
+def test_a_photo_and_a_key_taken_away_are_told_as_gone_though_the_answer_was_lost(page: Page, opened):
+    keys = [{"id": 71, "name": "old laptop", "fingerprint": "SHA256:abc", "added_by": opened["_username"]}]
+    page.route("**/users/*/ssh-keys", lambda route: route.fulfill(status=200, json=keys))
+    page.route("**/users/*/ssh-keys/*", lambda route: (keys.clear(), route.abort("connectionreset")))
+    photo = {"enabled": True, "photo": 7, "size": 256, "max_bytes": 65536}
+
+    def answer(route):
+        if route.request.method == "GET":
+            route.fulfill(status=200, json=photo)
+            return
+        photo["photo"] = None
+        route.abort("connectionreset")
+    page.route("**/account/photo", answer)
+    page.route("**/people/*/photo/*", lambda route: route.fulfill(status=404, json={"detail": "none"}))
+    page.evaluate("() => { ProfilePhoto.sessionKnown({}); loadUserSshKeys(currentUser.id, "
+                  "document.getElementById('user-settings-modal')); }")
+    page.click("#us-photo-remove", timeout=10000)
+    _toast(page, "Your photo is removed.")
+    expect(page.locator("#us-photo-remove")).to_be_hidden()
+    if personal():
+        return
+    show_tab(page, "sftp")
+    page.click("#us-page-sftp .ssh-key-delete-btn")
+    page.click("#confirm-modal-confirm-btn")
+    _toast(page, "SSH key removed")
+    expect(page.locator("#us-page-sftp")).to_contain_text("No SSH keys registered.")
+
+
+def test_a_code_that_may_have_been_sent_to_a_new_address_can_be_entered(page: Page, opened):
+    page.route("**/users/me", lambda route: route.fallback() if route.request.method != "PATCH" else route.fulfill(
+        status=400, json={"detail": "Changing your email requires verification with a code."}))
+    page.route("**/users/me/request-email-change", lambda route: route.abort("connectionreset"))
+    _email(page, opened)
+    page.click("#us-email-save")
+    expect(page.locator("#us-email-code")).to_be_focused(timeout=10000)
+    expect(page.locator("#us-email-error")).to_have_text(
+        "The vault's answer did not arrive. A code may have been sent to ada.new@example.com. If none comes, "
+        "send a new one.")
+
+
+def test_new_recovery_codes_whose_answer_was_lost_are_said_to_have_replaced_the_old_ones(page: Page, opened, admin):
+    """The worst to be told wrongly: the codes on paper are dead, and nobody has seen the new ones."""
+    _set_up(page, opened)
+    _type_the_code(page)
+    page.press("#sf-enroll-code", "Enter")
+    page.check("#sf-ack-cb", timeout=10000)
+    page.get_by_role("button", name="Finish").click()
+    make = page.get_by_role("button", name="Regenerate recovery codes")
+    expect(make).to_be_visible(timeout=10000)
+    left = {"n": 9}
+    page.route("**/users/me/second-factor", lambda route: route.fulfill(status=200, json={
+        "enrolled": True, "method": "totp", "status": "active", "recovery_codes_remaining": left["n"]}))
+
+    def lost(route):
+        left["n"] = 10
+        route.abort("connectionreset")
+    page.route("**/second-factor/recovery/regenerate", lost)
+    page.evaluate("() => renderAccount2FA()")
+    expect(page.locator("#us-2fa-body")).to_contain_text("9 recovery codes remaining")
+    make.click()
+    said = "The vault's answer did not arrive. Your old codes may no longer work. Make new ones."
+    expect(page.locator("#us-2fa-body .alert-error")).to_have_text(said, timeout=10000)
+    expect(page.locator("#us-2fa-body")).to_contain_text("10 recovery codes remaining")
+    expect(make).to_be_enabled()
+    # The same with the window closed: the message, and the sentence in its place at the next opening.
+    page.evaluate("() => hold('POST', '/recovery/regenerate$', 'lost')")
+    make.click()
+    page.wait_for_function("() => window.asked.length === 1", timeout=10000)
+    page.click("#us-close")
+    page.click("#us-close")
+    expect(page.locator(WINDOW)).to_be_hidden()
+    _release(page)
+    _toast(page, said)
+    open_account(page, "sign-in")
+    expect(page.locator("#us-2fa-body .alert-error")).to_have_text(said, timeout=10000)
 
 
 def test_opened_again_while_it_is_saved_the_form_is_as_it_was_sent(page: Page, opened):

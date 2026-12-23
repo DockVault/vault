@@ -133,11 +133,18 @@
         says('');
         const changes = changed('us-');
         if (!Object.keys(changes).length) { showSuccess('No changes'); return; }
+        const was = Object.fromEntries(FIELDS.map((field) => [field, inputOf('us-', field).dataset.was]));
         IDS.forEach((id) => { if (window.AccountWindow) AccountWindow.wrong(id, ''); });
         AccountSaves.run({
             form: 'details', tab: 'profile', fields: Object.keys(changes), rest: [...IDS, 'us-details-save'],
             doing: 'Your details are being saved', failed: 'Your details were not saved',
             send: () => apiRequest('/users/me', { method: 'PATCH', body: JSON.stringify(changes) }),
+            // The vault keeps a value in its own spelling: what is there now and was not before is the one sent.
+            look: async () => {
+                const me = await apiRequest('/users/me', { silent: true });
+                return Object.keys(changes).every((field) => (me[field] || null) === changes[field]
+                    || (me[field] || '') !== was[field]) ? me : null;
+            },
             done: (me, open) => {
                 latest = me;
                 if (window.PersonCard) PersonCard.forget(me.id);

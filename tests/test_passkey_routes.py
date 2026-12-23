@@ -519,6 +519,30 @@ def test_turning_the_authenticator_app_off_is_told_to_the_owner_in_the_app_and_b
     assert email["key"] == "sign_in_method_changed" and email["context"]["change"] == notice["body"]
 
 
+def test_new_recovery_codes_are_told_to_the_owner_in_the_app_and_by_email(monkeypatch):
+    """The codes printed before no longer work from that moment, whether or not the answer with the new ones arrives:
+    the owner learns of it as of every change of a factor. A refused request tells nobody."""
+    from app.core.models import SecondFactorRecoveryCode
+    from app.core import second_factor as sf
+    h = Harness(monkeypatch, _user(), totp=True)
+    monkeypatch.setattr(h.S, "_account_in_its_turn", lambda db, user, request: user)
+    monkeypatch.setattr(sf, "generate_recovery_codes", lambda: [("abcdefghij", "abcd", "hash")])
+    old = types.SimpleNamespace(id=uuid.uuid4(), user_id=h.user.id, code_prefix="old", code_hash="h", consumed_at=None)
+    h.db.rows_of(SecondFactorRecoveryCode).append(old)
+    regenerate = "/users/me/second-factor/recovery/regenerate"
+    assert _call(h.S, "POST", regenerate, None, {})[0] == 403 and h.notices == [] and h.emails == []
+    status, out = _call(h.S, "POST", regenerate, None, {"X-Second-Factor": "ok"})
+    assert status == 200 and out["recovery_codes"] == [sf.format_recovery_code("abcdefghij")], out
+    assert old not in h.db.rows_of(SecondFactorRecoveryCode)
+    (notice,) = h.notices
+    assert notice["type"] == "account_changed" and notice["ids"] == [str(h.user.id)]
+    assert notice["title"] == "New recovery codes were made for your account"
+    assert notice["body"] == ("You made new recovery codes for your account; the ones you had before no longer work. "
+                              "If you did not do this, change your password and tell an administrator at once.")
+    (email,) = h.emails
+    assert email["key"] == "sign_in_method_changed" and email["context"]["change"] == notice["body"]
+
+
 def test_the_last_factor_of_a_required_or_sso_only_account_stays(monkeypatch):
     from app.core.models import SystemSetting
     h = Harness(monkeypatch, _user())

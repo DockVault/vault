@@ -342,12 +342,16 @@
                 renderAccount();
                 return;
             }
-            showError((e && e.message) || 'It was not unlinked.');
+            showError(notUnlinked(e));
             renderAccount();
             return;
         }
         afterUnlink(answer, name);
     }
+
+    // An answer that never came does not say that it was not done; the list is drawn anew after this, as it is now.
+    const notUnlinked = (e) => (e && e.unanswered ? AccountSaves.lost('It may be unlinked by now.')
+        : (e && e.message) || 'It was not unlinked.');
 
     // ---------------------------------------------------------------- Your account
 
@@ -441,7 +445,7 @@
                 try {
                     answer = await apiRequest('/users/me/identities/' + encodeURIComponent(identity.id), { method: 'DELETE' });
                 } catch (e) {
-                    showError((e && e.message) || 'It was not unlinked.');
+                    showError(notUnlinked(e));
                     renderAccount();
                     return;
                 }

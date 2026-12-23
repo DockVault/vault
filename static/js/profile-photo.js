@@ -494,6 +494,16 @@
         showMine(state);
     }
 
+    // For a removal whose answer never came: draws what is so now, and answers whether the photo is gone.
+    async function gone() {
+        const asked = turn;
+        const state = await request('/account/photo');
+        if (asked !== turn) return false;
+        if (window.PersonCard && me()) window.PersonCard.forget(me().id);
+        showMine(state);
+        return !state.photo;
+    }
+
     function start() {
         const item = document.getElementById('my-photo-btn');
         if (item) item.addEventListener('click', () => openMine());
@@ -502,7 +512,8 @@
     // The account menu's avatars were written anew (app.js updateProfileUI).
     function redraw() { showMine(mine); }
 
-    window.ProfilePhoto = { onto, sessionKnown, redraw, reset, openMine, takeAway, square, photoOf,
+    window.ProfilePhoto = { onto, sessionKnown, redraw, reset, openMine, takeAway, gone, square,
+                            photoOf,
                             mine: () => (own ? mine : null) };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
