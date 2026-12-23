@@ -433,6 +433,7 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
 .accent-swatch:hover, .bg-swatch:hover { transform: scale(1.1); }
 .accent-swatch:focus-visible, .bg-swatch:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .accent-swatch.selected, .bg-swatch.selected { box-shadow: 0 0 0 1px var(--surface-0), 0 0 0 3px var(--text-primary); }
+.accent-swatch.selected:focus-visible, .bg-swatch.selected:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 4px; }
 .color-custom { width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: none; cursor: pointer; overflow: hidden; }
 .color-custom::-webkit-color-swatch-wrapper { padding: 0; }
 .color-custom::-webkit-color-swatch { border: none; border-radius: var(--radius-sm); }

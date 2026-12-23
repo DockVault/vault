@@ -34,6 +34,7 @@ def _login(page: Page, user, skin: str):
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     # The items of the account's own come once the session is known.
     expect(page.locator("#contacts-btn")).to_have_js_property("hidden", False, timeout=15000)
+    expect(page.locator("#welcome-tour-btn")).to_have_js_property("hidden", False, timeout=15000)
     if personal():                                       # a person's own plan is one more row there
         expect(page.locator("#my-plan-btn")).to_have_js_property("hidden", False, timeout=15000)
 
@@ -191,3 +192,45 @@ def test_the_menu_opens_with_the_panel_folded_again(page: Page, fresh_user):
     open_account_menu(page)
     expect(page.locator(APPEARANCE_ROW)).to_have_attribute("aria-expanded", "false")
     expect(page.locator(APPEARANCE_PANEL)).to_be_hidden()
+
+
+@SKINS
+def test_the_colour_the_keyboard_is_on_can_be_seen_also_on_the_chosen_one(page: Page, fresh_user, skin):
+    """The mark of the chosen colour and background took the place of the keyboard's own."""
+    page.set_viewport_size({"width": 1280, "height": 800})
+    _login(page, fresh_user, skin)
+    open_appearance(page)
+    looks = """(s) => { const c = getComputedStyle(document.querySelector(s));
+        const line = c.outlineStyle === 'none' ? 'none' : [c.outlineWidth, c.outlineColor, c.outlineOffset].join();
+        return [c.boxShadow, line]; }"""
+    for what in (".accent-swatch.selected", ".bg-swatch.selected",
+                 ".accent-swatch:not(.selected)", ".bg-swatch:not(.selected)"):
+        page.locator(APPEARANCE_ROW).focus()
+        page.wait_for_timeout(250)                       # a change of look takes a moment
+        without = page.evaluate(looks, what)
+        for _ in range(20):                              # by the keyboard itself: a browser asks for that
+            page.keyboard.press("Tab")
+            if page.locator(what).first.evaluate("(e) => e === document.activeElement"):
+                break
+        page.wait_for_timeout(250)
+        assert page.locator(what).first.evaluate("(e) => e.matches(':focus-visible')"), what
+        assert page.evaluate(looks, what) != without, f"{what} looks the same with the keyboard on it"
+
+
+@SKINS
+def test_every_search_field_is_drawn_like_the_other_fields_of_its_look(page: Page, fresh_user, skin):
+    """In the classic look the search in the top bar had the browser's own look: a sunken grey line, square, Arial."""
+    page.set_viewport_size({"width": 1280, "height": 800})
+    _login(page, fresh_user, skin)
+    drawn = page.evaluate("""() => {
+        const look = (e) => { const c = getComputedStyle(e);
+            return [c.borderTopStyle, c.borderTopWidth, c.borderTopLeftRadius, c.fontFamily, c.color].join(' | '); };
+        const field = document.createElement('input');
+        field.type = 'text';
+        document.querySelector('main, body').append(field);
+        const want = look(field), got = {};
+        document.querySelectorAll('input[type=search]').forEach((e) => { got[e.id] = look(e); });
+        field.remove();
+        return { want, got }; }""")
+    assert "topsearch-input" in drawn["got"]
+    assert set(drawn["got"].values()) == {drawn["want"]}, drawn
