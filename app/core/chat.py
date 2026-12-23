@@ -1128,14 +1128,15 @@ def _unread_counts(db, me, ids) -> dict:
     the calls ``me`` missed (MISSED_CALL), after the last one read. A two-person call's line is its caller's, so it is
     new to the other person alone; a group call's is new to whoever never joined it, unless they take no part in the
     vault's calls (an account from outside it)."""
-    from sqlalchemy import String, and_, case, cast, exists, func, literal, or_
+    from sqlalchemy import String, and_, case, cast, func, literal, or_
     from app.core.models import ChatGroupCallParticipant, ChatMember, ChatMessage, ChatMessageHide
     if not ids:
         return {}
     call = and_(ChatMessage.kind == "system", ChatMessage.client_id.like(MISSED_CALL + "%"))
-    joined = exists().where(ChatGroupCallParticipant.user_id == me.id, ChatMessage.client_id == literal(MISSED_CALL)
-                            + func.replace(cast(ChatGroupCallParticipant.call_id, String), "-", ""))
-    missed = and_(call, ChatMessage.sender_id.isnot(None) if refusal(me) else ~joined)
+    # Asked for once, not for each line: a question for each would look at every call ``me`` ever joined each time.
+    joined = (db.query(literal(MISSED_CALL) + func.replace(cast(ChatGroupCallParticipant.call_id, String), "-", ""))
+              .filter(ChatGroupCallParticipant.user_id == me.id))
+    missed = and_(call, ChatMessage.sender_id.isnot(None) if refusal(me) else ChatMessage.client_id.notin_(joined))
     floor = _greater(ChatMember.cleared_seq, ChatMember.joined_seq)
     hidden = db.query(ChatMessageHide.message_id).filter(ChatMessageHide.user_id == me.id)
     rows = (db.query(ChatMessage.conversation_id, func.count(ChatMessage.seq),
