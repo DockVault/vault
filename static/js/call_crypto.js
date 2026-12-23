@@ -508,7 +508,12 @@
         }
 
         said(message) {
-            if (message.op !== 'opened' || !this.on.opened) return;
+            if (message.op !== 'opened') {
+                // About a line for the whole call: the media room's (media_room.js).
+                this.links.forEach((link) => { if (link.said) link.said(message); });
+                return;
+            }
+            if (!this.on.opened) return;
             for (const link of this.links) {
                 for (const kind of link.carried.keys()) {
                     if (message.stream === link.stream(kind, 'receive')) this.on.opened(link, kind, message.source);

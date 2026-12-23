@@ -1,5 +1,5 @@
 /*
- * An encrypted group call of up to six people, browser to browser (static/js/group_calls.js shows it): one encrypted
+ * An encrypted group call (static/js/group_calls.js shows it). Up to six people talk browser to browser: one encrypted
  * connection to each of the others on the call's list (static/js/call_list.js).
  *
  * - Whoever is not on the list gets no connection, no tile and no sound, and everybody who is on it has a tile.
@@ -12,6 +12,9 @@
  *   the list or this device's own encryption is wrong, this tab leaves the call and says why.
  * - Who left is learnt from the vault. So when it has not answered for VAULT_MS in a call of three or more, sending and
  *   playing stop: somebody who left could still be listening. Between two there is nobody else to keep out.
+ * - The vault may take the call through a media server (static/js/media_room.js), and back between the browsers when
+ *   that server is gone. On the way there the direct connections go on until the first frame has come through the
+ *   server. On the way back the room is left first, and every direct connection is a new one.
  *
  * What the page around it does (the microphone, the tiles, a try again after a lost network) stays in
  * static/js/group_calls.js, which hands its part in as ``page``.
@@ -40,6 +43,10 @@
     // An offer in the place of a connection that was up is made again when no answer came for this long: it may have
     // gone over the network that ended the one before.
     const UNANSWERED_MS = 3000;
+    // The direct connections stay for this long at most while the call moves to a media server.
+    const MOVE_MS = 5000;
+    // Without the newest secret for this long, somebody is offered to join again.
+    const STUCK_MS = 20000;
     const BEAT_MS = 1000;
 
     // ---------------------------------------------------------------- the connections
@@ -83,6 +90,7 @@
      *    offered(peer), answered(peer)     the page watches whether it comes up
      *    again(peer)        new network addresses, now
      *    asks()             a word to the vault now: it was not heard for a while
+     *    room()             what a media room needs of the page: { where, limits, sending, keys, silent }
      *    changed()          there is something new to show
      *    listed()           somebody came or went
      *    stop(why)          this tab leaves the call: 'list', 'vault', 'worker' or 'alarm'
@@ -103,7 +111,8 @@
         constructor(page) {
             Object.assign(this, {
                 page, seal: null, tab: null, list: null, all: [], over: false, ones: new Map(), devices: new Map(),
-                early: new Map(), heardAt: 0, beatAt: 0, wokeAt: -Infinity, timer: null,
+                early: new Map(), ahead: [], heardAt: 0, beatAt: 0,
+                wokeAt: -Infinity, timer: null, room: null, moving: null,
             });
         }
 
@@ -120,7 +129,8 @@
         async begin(info, list) {
             if (this.tab.call === null) this.tab.begins(String(info.id));
             this.list = new CallList.List({
-                me: { person: this.page.me, name: this.tab.name, key: this.tab.publicKey }, paths: ['mesh'],
+                me: { person: this.page.me, name: this.tab.name, key: this.tab.publicKey },
+                paths: ['mesh', 'server'],
                 read: () => this.page.readList(),
                 // The key has to be the one of the name on the list, for that name is what people check.
                 fits: async (key, name) => !!(await this.tab.meet('direct', key, name)),
@@ -156,27 +166,94 @@
         }
 
         /** One change of the list. It counts once this is done. */
-        async listed({ people, joined, left }) {
-            const { name: mine } = this.tab;
-            left.forEach((one) => this.gone(one.name));
-            this.all = people;
-            // Whoever came later speaks first.
-            const before = people.slice(0, people.findIndex((one) => one.name === mine));
-            for (const entry of joined) {
-                if (entry.name === mine) continue;
-                const pair = entry.key ? await this.tab.meet('direct', entry.key, entry.name) : null;
-                if (this.over) return;
-                const one = withThem(entry, pair, () => this.failed(one));
-                this.ones.set(one.name, one);
-                if (!pair) one.wrong = 'no-keys';
-                else if (before.some((other) => other.name === one.name)) this.inTurn(one, () => this.offers(one));
-                else this.later(one, 'offer', () => { one.late = true; this.page.changed(); }, NO_OFFER_MS);
-            }
+        async listed(change) {
+            change.left.forEach((one) => this.gone(one.name));
+            this.all = change.people;
+            await (change.path === 'server' ? this.through(change) : this.between(change));
+            if (this.over) return;
             await this.tab.checks.listed(this.shown());
             if (this.over) return;
             this.page.listed();
             this.page.changed();
             this.replay();
+        }
+
+        entry(entry) {
+            const one = withThem(entry, null, () => this.failed(one));
+            this.ones.set(one.name, one);
+            return one;
+        }
+
+        /** The call goes between the browsers: a connection to each of the others. */
+        async between({ people }) {
+            const { name: mine } = this.tab;
+            const { room } = this;
+            this.ahead = [];
+            if (room) {
+                clearTimeout(this.moving);
+                this.room = null;
+                await room.close();
+                // What they had before the media server is over on one side or the other, so all of it is made anew.
+                for (const one of this.ones.values()) {
+                    Object.values(one.timers).forEach(clearTimeout);
+                    Object.assign(one, {
+                        timers: {}, wrong: null, late: false, met: false, anew: 0, begunAt: -Infinity,
+                    });
+                    await this.closes(one);
+                }
+            }
+            // Whoever came later speaks first.
+            const before = people.slice(0, people.findIndex((one) => one.name === mine));
+            for (const entry of people) {
+                if (this.over) return;
+                if (entry.name === mine || (!room && this.ones.has(entry.name))) continue;
+                const one = this.ones.get(entry.name) || this.entry(entry);
+                one.key = entry.key;
+                // One key has one pair here for the whole call: its numbers only go up.
+                if (!one.pair && entry.key) one.pair = await this.tab.meet('direct', entry.key, entry.name);
+                if (this.over) return;
+                if (!one.pair) one.wrong = 'no-keys';
+                else if (before.some((other) => other.name === one.name)) this.inTurn(one, () => this.offers(one));
+                else this.later(one, 'offer', () => { one.late = true; this.page.changed(); }, NO_OFFER_MS);
+            }
+        }
+
+        /** The call goes through a media server. Whoever has a direct connection keeps it until sound or a picture has
+         *  come through the server, so that nobody is cut off in between. */
+        async through(change) {
+            const { name: mine } = this.tab;
+            change.people.forEach((entry) => {
+                if (entry.name !== mine && !this.ones.has(entry.name)) this.entry(entry);
+            });
+            if (this.room) { await this.room.listed(change); return; }
+            const room = this.room = new MediaRoom.Room({
+                ...this.page.room(), seal: this.seal, call: this.tab.call, outgoing: () => this.page.outgoing(),
+                read: () => this.list.readNow(), heard: (n) => this.list.heard(n), changed: () => this.page.changed(),
+                flows: () => this.arrived(room), stop: (why) => this.stop(why),
+            });
+            this.moving = setTimeout(() => this.arrived(room), MOVE_MS);
+            await room.listed({ ...change, joined: change.people, left: [] });
+            this.ahead.splice(0).forEach(({ what, data }) => this.about(what, data));
+        }
+
+        /** A message about the call's secret: 'pair', 'secret' or 'step'. One that comes before the list that says the
+         *  call goes through a media server waits for it. */
+        about(what, data) {
+            if (this.over || !data) return;
+            if (this.room) this.room.secret[what](data);
+            else if (this.ahead.length < HELD_AT_MOST) this.ahead.push({ what, data });
+        }
+
+        /** The call has moved to the media server: the direct connections end. */
+        arrived(room) {
+            if (this.room !== room || this.over) return;
+            clearTimeout(this.moving);
+            this.ones.forEach((one) => {
+                Object.values(one.timers).forEach(clearTimeout);
+                one.timers = {};
+                if (one.peer) this.closes(one);
+            });
+            this.page.changed();
         }
 
         /** Everybody in the call as this page shows them, this person with them. */
@@ -243,6 +320,7 @@
 
         /** The offers kept, looked at again: the list has changed. */
         replay() {
+            if (this.room) return;
             for (const [at, kept] of Array.from(this.early)) {
                 const one = this.with(String(kept.events[0].actor_id));
                 if (one && one.key === kept.key) {
@@ -313,6 +391,7 @@
 
         /** A new connection, offered: new certificate, new number, new half. */
         async offers(one) {
+            if (this.room) return;
             await this.closes(one);
             const made = await this.seal.certificate();
             const peer = this.has(one) && await this.connects(one, true, made);
@@ -413,7 +492,7 @@
         /** The person pressed Try again on a tile. */
         tryAgain(person) {
             const one = this.with(person);
-            if (!one || !one.pair) return null;
+            if (!one || !one.pair || this.room) return null;
             this.calms(one, 'anew');
             Object.assign(one, { wrong: null, late: false, anew: 0 });
             this.page.changed();
@@ -433,7 +512,8 @@
                 return null;
             }
             const one = this.with(person);
-            if (data.type === 'offer' && data.key && (!one || one.key !== data.key)) {
+            // Through a media server nobody offers: they have heard already that the call goes between the browsers.
+            if (data.type === 'offer' && data.key && (this.room || !one || one.key !== data.key)) {
                 this.keeps(person, ev.device, ev);
                 return null;
             }
@@ -579,7 +659,7 @@
         /** Refused by the keys module: as if it had never come, so that nobody takes a running connection down with a
          *  half they made up. But when nothing goes yet and nothing right comes either, it is said. */
         refused(one) {
-            if (one.timers.refused || (one.peer && one.peer.link.flows)) return;
+            if (this.room || one.timers.refused || (one.peer && one.peer.link.flows)) return;
             this.later(one, 'refused', () => {
                 if (!one.peer || !one.peer.link.flows) this.ends(one, 'changed');
             }, REFUSED_MS);
@@ -597,6 +677,7 @@
         /** What this page sends has changed. */
         sends() {
             this.ones.forEach((one) => { if (one.peer) this.puts(one.peer); });
+            if (this.room) this.room.sends();
         }
 
         puts(peer) {
@@ -609,6 +690,7 @@
         /** A line's first frame opened, or it shows something else now: by its seal, never by what a message says. Only
          *  now does its track go to the player. */
         opened(link, kind, source) {
+            if (link.opens) { link.opens(kind, source); return; }
             const one = Array.from(this.ones.values()).find((o) => o.peer && o.peer.link === link);
             if (!one || this.over) return;
             const { peer } = one;
@@ -642,7 +724,7 @@
                 this.early.delete(at);
                 // They offer with a key the list does not give them: nothing goes on it, and it is said.
                 const one = this.with(String(kept.events[0].actor_id));
-                if (one && !(one.peer && one.peer.link.flows)) this.ends(one, 'changed');
+                if (one && !this.room && !(one.peer && one.peer.link.flows)) this.ends(one, 'changed');
             }
             this.ones.forEach((one) => {
                 const { peer } = one;
@@ -659,7 +741,7 @@
             }
             this.beatAt = now;
             const silent = now - this.heardAt >= VAULT_MS && now - this.wokeAt >= WOKE_MS;
-            if (silent && this.all.length > 2) this.stop('vault');
+            if (silent && (this.all.length > 2 || this.room)) this.stop('vault');
         }
 
         // ---- the end
@@ -677,16 +759,58 @@
             this.over = true;
             clearInterval(this.timer);
             this.ones.forEach((one) => { Object.values(one.timers).forEach(clearTimeout); });
+            clearTimeout(this.moving);
             if (this.list) this.list.close();
+            if (this.room) this.room.close();
             if (this.seal) this.seal.end();
         }
 
         // ---- what the page shows
 
+        /** How the way through the media server stands: null (the call goes between the browsers), 'moves' (the direct
+         *  connections still carry it), 'enters', 'on', 'again' (being connected again) or 'over'. */
+        get way() {
+            if (!this.room) return null;
+            const direct = Array.from(this.ones.values()).some((one) => one.peer);
+            return direct && this.room.state !== 'over' ? 'moves' : this.room.state;
+        }
+
+        /** Whether nothing comes from the media server any more, so that the connection counts as lost. */
+        get lost() { return this.way !== 'moves' && !!this.room && this.room.lost; }
+
+        /** What is wrong with the way through the media server for the whole call: { is, again }, or null. ``again``:
+         *  joining again is offered. */
+        get whole() {
+            const { room } = this;
+            if (!room || this.way === 'moves') return null;
+            const mine = room.out.get(this.tab.name);
+            const stuck = room.secret.without >= STUCK_MS || mine === 'cause';
+            if (room.paused) return { is: 'paused', again: stuck };
+            if (mine) return { is: 'out-of-step', again: stuck };
+            if (stuck) return { is: 'no-secret', again: true };
+            return room.deafening ? { is: 'no-sound', again: true } : null;
+        }
+
+        /** What stands with one of the others through the media server, in the form of a direct connection. */
+        served(one) {
+            const { room } = this;
+            const { person, shown, name } = one;
+            const there = room.of(name);
+            const connected = !!there && room.state === 'on' && room.holds && room.has(name);
+            const out = room.out.has(name);
+            const deaf = !!there && there.late >= MediaRoom.DEAF_LOOKS;
+            const peer = there && {
+                ...there, userId: person, connected, quiet: false, unheard: false, unreachable: false, served: true,
+            };
+            return { person, shown, name, peer, wrong: out ? 'out-of-step' : deaf ? 'cannot-hear' : null, late: false,
+                flows: connected, connected };
+        }
+
         /** Each of the others with what stands with them: { person, shown, name, peer, wrong, late, flows,
          *  connected }. ``flows``: encrypted, over a connection that has been up. */
         get each() {
             return Array.from(this.ones.values(), (one) => {
+                if (this.room && !one.peer) return this.served(one);
                 const { person, shown, name } = one;
                 const flows = !!one.peer && !!one.peer.met && one.peer.link.flows && !one.peer.link.over;
                 return { person, shown, name, peer: one.peer || null, wrong: one.wrong || null, late: !!one.late, flows,

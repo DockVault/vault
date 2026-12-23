@@ -298,8 +298,9 @@ def test_every_script_and_stylesheet_of_every_listed_page_carries_the_listed_has
     for path in sorted((_STATIC / "js").rglob("*.js")):
         code = path.read_text(encoding="utf-8")
         assert not re.search(r"""createElement\(\s*["'`](?:script|link)["'`]""", code), path.name
-        # One place adds a script later: the one that waits in the page, with its integrity value (loadPqLibrary).
-        assert code.count("importNode(") == (path.name == "app.js"), path.name
+        # Two places add a script later, each the one that waits for it in the page, with its integrity value: the
+        # post-quantum library (app.js, loadPqLibrary) and the media server's client (media_room.js, load).
+        assert code.count("importNode(") == (path.name in ("app.js", "media_room.js")), path.name
 
 
 @pytest.mark.parametrize("change, why", [
@@ -444,12 +445,12 @@ def test_the_real_pages_name_their_scripts_and_stylesheets_in_order_without_the_
     # On every page the one that notices missing files stands first: it hears only of those after it.
     assert {entry["scripts"][0] for entry in pages.values()} == {"/static/js/page-files.js"}
     assert index["inline_scripts"] == 0
-    # The library that waits in a <template> is no script of the page as it loads: a checker that counts the page's
-    # script elements finds one fewer. It is named apart, as the one script the page may add later.
-    waiting = "/static/js/vendor/noble/noble-pq.js"
-    assert waiting not in index["scripts"] and doc["files"][waiting]["kind"] == "script"
+    # A library that waits in a <template> is no script of the page as it loads: a checker that counts the page's
+    # script elements does not find it. These are named apart, as the scripts the page may add later.
+    waiting = ["/static/js/vendor/noble/noble-pq.js", "/static/js/vendor/livekit/livekit-client.js"]
+    assert all(one not in index["scripts"] and doc["files"][one]["kind"] == "script" for one in waiting)
     assert {page: entry["later_scripts"] for page, entry in pages.items() if entry["later_scripts"]} == {
-        "/static/index.html": [waiting]}
+        "/static/index.html": waiting}
     for page, entry in pages.items():
         for ref in entry["scripts"] + entry["later_scripts"] + entry["styles"]:
             assert "?" not in ref and ref in doc["files"], (page, ref)

@@ -189,7 +189,9 @@
     padding: .5rem .75rem 0;
 }
 .group-call-seal .call-check-note { flex: none; max-width: 46rem; text-align: center; color: var(--call-text); }
-.group-call-seal .call-check-hint[hidden] { display: none; }
+.group-call-seal .call-check-hint[hidden], .group-call-seal .call-note[hidden],
+.group-call-seal .call-note [hidden] { display: none; }
+.group-call-seal .call-note .call-strip-btn { margin-left: .6rem; }
 /* The numbers of a check, at the top of each tile, over the picture. */
 .group-call-check {
     position: absolute; left: .5rem; right: .5rem; top: .5rem; z-index: 1; cursor: default;

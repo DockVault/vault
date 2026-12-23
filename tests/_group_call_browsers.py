@@ -54,8 +54,8 @@ STANDS = """() => {
     return call.mesh.each.map(({ shown, wrong, late, flows, connected, peer }) => ({
         shown, wrong, late, flows, connected, ...(peer ? {
             shows: peer.shows, gen: peer.gen, theirs: peer.theirs, offerer: !!peer.offerer,
-            connection: peer.pc.connectionState, signaling: peer.pc.signalingState,
-            ends: peer.pc.getSenders().map((s) => s.transport && s.transport.state) } : null),
+            ...(peer.pc ? { connection: peer.pc.connectionState, signaling: peer.pc.signalingState,
+                ends: peer.pc.getSenders().map((s) => s.transport && s.transport.state) } : null) } : null),
     }));
 }"""
 
@@ -202,7 +202,7 @@ def crew(playwright, admin, browser_type_launch_args):
 
     def make(*engines, has=None, tapped=True):
         """``has``: what one page gets besides, by its place (what open_page takes)."""
-        names = ("ada", "ben", "tom", "kim", "lea", "max")[:len(engines)]
+        names = ("ada", "ben", "tom", "kim", "lea", "max", "eva")[:len(engines)]
         users.extend(admin.create_user(username=unique(name)) for name in names)
         c = ApiClient(BASE_URL)
         c.login(users[0]["_username"], users[0]["_password"])

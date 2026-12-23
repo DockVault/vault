@@ -1,0 +1,694 @@
+/*
+ * The way of a group call through a media server, in one tab. Everybody sends one sound and one picture there, and it
+ * passes them on to the others. LiveKit's client (static/js/vendor/livekit) makes the connection; the frames are sealed
+ * and opened by static/js/call_frames.worker.js with the call's secret, which static/js/call_secret.js looks after. The
+ * media server and LiveKit's client get sealed frames only.
+ *
+ * - The worker is put on each sender in the moment it is made, before anything is negotiated, and on each receiver as
+ *   it appears. LiveKit's own encryption is not used: its place is taken by ``Slot``, which can be switched off by
+ *   nobody. In Chromium a line without the worker sends nothing at all.
+ * - Who is in the call is the vault's list, never what the media server says. A stream of somebody who is not on it is
+ *   not asked for and not shown; the name a stream comes under decides with whose keys the worker opens it, so a wrong
+ *   name opens nothing. A stream goes to the player once its first frame has opened.
+ * - Everybody's sound is received, and nine pictures at most: a screen first, then whoever spoke last.
+ * - When nothing arrives any more the vault is asked. It asks the media server itself and decides for the whole call
+ *   whether to go on between the browsers; no page decides that alone. A room lost for another reason is entered again.
+ *
+ *   const room = new MediaRoom.Room({
+ *       seal,                           the call's worker and keys (CallCrypto.Seal)
+ *       call,                           the call's id
+ *       where: () => ({ url, token }),  the vault's passage to the media server, and what goes into its address
+ *       outgoing: () => ({ audio, video, shows }),      what this page sends now, as for a direct connection
+ *       limits: () => ({ maxBitrate, maxFramerate }),   of the picture it sends
+ *       sending: (sender) => ...,       the picture's sender has another track
+ *       keys: async (data) => ...,      one message about the keys to the vault (CallSecret's ``send``)
+ *       silent: async () => ...,        asks the vault whether the media server is alive
+ *       read: () => ..., heard: (n) => ...,             the list is to be read again; its newest number
+ *       changed: () => ...,             there is something new to show
+ *       flows: () => ...,               the first frame from the media server has opened
+ *       stop: (why) => ...,             the call ends for this tab: 'list', 'worker' or 'alarm'
+ *   });
+ *   await room.listed(change)           each change of the list, as call_list.js gives it; the first one goes in
+ *   room.sends()                        what this page sends has changed
+ *   room.said(message)                  what the worker said by itself
+ *   room.opens(stream, source)          a stream's first frame opened
+ *   room.of(name)                       what there is of one of the others: { stream, shows, state, connected, late }
+ *   room.state                          'enters', 'on', 'again' (it is being connected again), 'over'
+ *   room.paused                         nobody hears this tab: no new secret came
+ *   await room.close()                  out of the room, and the secret forgotten: from here on nothing is sent there
+ *
+ * Towards CallCrypto.Seal it looks like one of its connections (``sent``, ``leaks``, ``quiet``...), so its beat watches
+ * over what is sent here as over the direct ones.
+ */
+const MediaRoom = (() => {
+    'use strict';
+
+    const LIBRARY_MS = 20000;
+    const PICTURES = 9;
+    // Nothing arrived for so long while somebody's sound is on: the vault is asked, and again so often.
+    const SILENT_MS = 1500;
+    const SILENT_AGAIN_MS = 5000;
+    // The connection counts as lost when nothing arrives for this long and the vault does not say that the media server
+    // is alive. When it does say so, that is said after this time.
+    const LOST_MS = 4000;
+    const NOTHING_MS = 10000;
+    const LOOK_MS = 250;
+    // A room lost is entered again after these pauses; the last one stays.
+    const AGAIN_MS = Object.freeze([1000, 2000, 4000, 5000]);
+    // The vault's passage closes for a page that sends too much at once (100 messages, then 20 a second).
+    const ASKS_AT_ONCE = 50;
+    const ASKS_PER_SECOND = 12;
+    // Sound came and none of it opened, this many looks of the call's beat in a row.
+    const DEAF_LOOKS = 2;
+    const BEHIND_AT_MOST = 4;
+
+    let library = null;
+
+    /** LiveKit's client, fetched when a call first needs it. Its tag waits in a <template>, integrity value too. */
+    function load() {
+        if (!library) {
+            library = new Promise((resolve, reject) => {
+                if (window.LivekitClient) { resolve(window.LivekitClient); return; }
+                const waiting = document.getElementById('media-library').content.querySelector('script');
+                const tag = document.importNode(waiting, true);
+                let late = null;
+                const failed = () => {
+                    clearTimeout(late);
+                    tag.remove();
+                    reject(new Error('the media library did not load'));
+                };
+                late = setTimeout(failed, LIBRARY_MS);
+                tag.onerror = failed;
+                tag.onload = () => {
+                    if (!window.LivekitClient) { failed(); return; }
+                    clearTimeout(late);
+                    resolve(window.LivekitClient);
+                };
+                document.head.append(tag);
+            });
+            library.catch(() => { library = null; });
+        }
+        return library;
+    }
+
+    /** What LiveKit takes for its encryption: ours, always on. It only hands over the lines as they are made. */
+    class Slot {
+        constructor(room) {
+            this.room = room;
+            this.heard = new Map();
+            this.isDataChannelEncryptionEnabled = false;
+        }
+
+        get isEnabled() { return true; }
+
+        setup(made) {
+            made.localParticipant.on('localSenderCreated', (sender, track) => this.room.sender(sender, track));
+        }
+
+        setupEngine(engine) {
+            engine.on('mediaTrackAdded', (track, stream, receiver) => this.room.receiver(track, receiver));
+        }
+
+        // Neither a message of the media server nor anything else turns it off.
+        setParticipantCryptorEnabled() {}
+
+        setLocalParticipantCryptorEnabled() {}
+
+        // Frames the media server makes itself are dropped like any that do not open.
+        setSifTrailer() {}
+
+        // There are no messages between pages this way.
+        async encryptData() { throw new Error('nothing but sound and pictures'); }
+
+        async handleEncryptedData() { throw new Error('nothing but sound and pictures'); }
+
+        on(event, take) {
+            this.heard.set(event, [...(this.heard.get(event) || []), take]);
+            return this;
+        }
+
+        off(event, take) {
+            this.heard.set(event, (this.heard.get(event) || []).filter((one) => one !== take));
+            return this;
+        }
+
+        emit(event, ...said) {
+            (this.heard.get(event) || []).forEach((take) => take(...said));
+            return true;
+        }
+    }
+
+    let rooms = 0;
+
+    class Room {
+        constructor(on) {
+            rooms += 1;
+            Object.assign(this, {
+                on, seal: on.seal, me: on.seal.tab.name, line: `room ${rooms}`, live: null, lib: null, state: 'enters',
+                paused: false, flowing: false, names: new Set(), order: [], people: new Map(), spoke: new Map(),
+                // Streams this tab receives, by the worker's name for them, and its senders.
+                carried: new Map(), outs: new Set(), sources: new WeakMap(), sending: { audio: null, video: null },
+                asks: [], asksLeft: ASKS_AT_ONCE, askedAt: performance.now(), count: 0, tries: 0, over: false, blind: 0,
+                arrivedAt: 0, bytes: -1, silentAt: -Infinity, aliveAt: -Infinity, looking: false,
+                turns: Promise.resolve(), again: null,
+            });
+            this.secret = new CallSecret.Secret({
+                tab: this.seal.tab,
+                send: on.keys,
+                take: (what) => this.takes(what),
+                left: (number) => this.tell({ op: 'left', line: this.line, number }),
+                read: on.read, heard: on.heard, changed: on.changed, stop: on.stop,
+            });
+            this.seal.links.add(this);
+            this.timer = setInterval(() => this.look(), LOOK_MS);
+        }
+
+        // ---- the worker
+
+        async tell(message, ms, move) {
+            const answer = await this.seal.frames.tell(message, ms, move);
+            return !!answer && answer.ok;
+        }
+
+        async takes({ secret, number, list, names }) {
+            const took = await this.tell({
+                op: 'secret', kind: 'server', line: this.line, secret, me: this.me, call: this.on.call, number, list,
+                names,
+            }, 8000, [secret.buffer]);
+            if (!took && !this.over) this.on.stop('worker');
+            return took;
+        }
+
+        said({ op, line, number }) {
+            if (line !== this.line || this.over) return;
+            if (op === 'newer') this.secret.newer(number);
+            if (op !== 'paused' && op !== 'resumed') return;
+            this.paused = op === 'paused';
+            this.on.changed();
+        }
+
+        /** Puts the worker on one end of a line. ``end`` is a sender or a receiver without one. */
+        wraps(end, name) {
+            const put = new window.RTCRtpScriptTransform(this.seal.frames.worker, { stream: name });
+            end.transform = put;
+            return put;
+        }
+
+        // ---- the list
+
+        listed(change) {
+            const { people, joined, left } = change;
+            this.order = people.map((one) => one.name);
+            this.names = new Set(this.order);
+            left.forEach(({ name }) => this.gone(name));
+            joined.forEach(({ name }) => { if (name !== this.me && !this.people.has(name)) this.comes(name); });
+            const done = this.secret.listed(change);
+            if (!this.lib && !this.over) this.enters();
+            this.chooses();
+            return done;
+        }
+
+        comes(name) {
+            // ``state``: what the media server says of their microphone and picture. It is shown and decides nothing.
+            this.people.set(name, {
+                name, stream: new MediaStream(), shows: { audio: null, video: null },
+                state: { mic: true, cam: false, screen: false }, connected: false, late: 0,
+                heard: { opened: 0, dropped: 0 },
+            });
+        }
+
+        gone(name) {
+            const one = this.people.get(name);
+            this.people.delete(name);
+            this.spoke.delete(name);
+            if (one) one.stream.getTracks().forEach((track) => one.stream.removeTrack(track));
+            for (const [id, it] of this.carried) if (it.name === name) this.loses(id, it);
+        }
+
+        of(name) { return this.people.get(name) || null; }
+
+        /** Whether the media server has them. */
+        has(name) { return !!this.live && this.live.remoteParticipants.has(name); }
+
+        get holds() { return this.secret.holds > 0; }
+
+        /** How long nothing has arrived although somebody's sound is on (ms). */
+        get silence() { return this.state === 'on' && this.bytes >= 0 ? performance.now() - this.arrivedAt : 0; }
+
+        get alive() { return performance.now() - this.aliveAt < 2 * SILENT_AGAIN_MS; }
+
+        get lost() { return this.state === 'again' || (this.silence >= LOST_MS && !this.alive); }
+
+        /** The media server answers the vault and passes nothing on. */
+        get deafening() { return this.silence >= NOTHING_MS && this.alive; }
+
+        /** Whose page holds another secret. */
+        get out() { return this.secret.out; }
+
+        // ---- in and out
+
+        async enters() {
+            clearTimeout(this.again);
+            this.again = null;
+            let live = null;
+            try {
+                this.lib = await load();
+                if (this.over) return;
+                live = this.makes();
+                const { url, token } = this.on.where();
+                // Marked as encrypted from here on: the vault passes no other track on.
+                await live.localParticipant.setE2EEEnabled(true);
+                await live.connect(url, token, { autoSubscribe: false, maxRetries: 0 });
+                if (this.over || this.live !== live) { live.disconnect(false).catch(() => {}); return; }
+                if (!live.isE2EEEnabled && !live.localParticipant.isE2EEEnabled) { this.on.stop('alarm'); return; }
+                this.isOn();
+                this.sends();
+            } catch (_) {
+                if (!this.over && this.live === live) this.lost(live);
+            }
+        }
+
+        makes() {
+            const { Room: LiveRoom } = this.lib;
+            const slot = new Slot(this);
+            const live = new LiveRoom({
+                encryption: { e2eeManager: slot }, singlePeerConnection: false, adaptiveStream: false, dynacast: false,
+                stopLocalTrackOnUnpublish: false, disconnectOnPageLeave: false,
+                publishDefaults: {
+                    dtx: false, red: false, simulcast: false, videoCodec: 'vp8', backupCodec: false,
+                    stopMicTrackOnMute: false, forceStereo: false,
+                },
+            });
+            this.live = live;
+            this.carried.clear();
+            this.outs.clear();
+            this.sending = { audio: null, video: null };
+            const mine = (take) => (...said) => { if (this.live === live && !this.over) take(...said); };
+            live.on('trackPublished', mine(() => this.chooses()));
+            live.on('trackUnpublished', mine((pub, { identity }) => { this.shown(identity); this.chooses(); }));
+            live.on('trackSubscribed', mine((track, pub, { identity }) => this.belongs(track, pub, identity)));
+            live.on('trackUnsubscribed', mine((track) => this.without(track)));
+            live.on('trackMuted', mine((pub, { identity }) => this.shown(identity)));
+            live.on('trackUnmuted', mine((pub, { identity }) => this.shown(identity)));
+            live.on('activeSpeakersChanged', mine((all) => this.speak(all)));
+            // Only the passage is gone, as when the vault starts anew: sound and pictures go on.
+            live.on('signalReconnecting', mine(() => this.asksServer()));
+            live.on('reconnecting', mine(() => this.isAgain()));
+            live.on('reconnected', mine(() => this.isOn()));
+            live.on('disconnected', mine(() => this.lost(live)));
+            return live;
+        }
+
+        isOn() {
+            Object.assign(this, { state: 'on', tries: 0, arrivedAt: performance.now(), bytes: -1 });
+            this.chooses();
+            this.on.changed();
+        }
+
+        isAgain() {
+            this.state = 'again';
+            this.asksServer();
+            this.on.changed();
+        }
+
+        /** Out of the room without having asked for it. */
+        lost(live) {
+            if (this.live !== live || this.again) return;
+            this.live = null;
+            if (live) { live.removeAllListeners(); live.disconnect(false).catch(() => {}); }
+            for (const [id, it] of this.carried) this.loses(id, it);
+            this.outs.clear();
+            this.isAgain();
+            const pause = AGAIN_MS[Math.min(this.tries, AGAIN_MS.length - 1)];
+            this.tries += 1;
+            // Fifty pages lose it in the same moment.
+            this.again = setTimeout(() => { if (!this.over) this.enters(); }, pause * (0.5 + Math.random()));
+        }
+
+        /** Nothing leaves here any more, whether or not the worker still answers. */
+        quiet() {
+            this.over = true;
+            this.state = 'over';
+            clearInterval(this.timer);
+            clearTimeout(this.again);
+            for (const { sender } of this.outs) {
+                try { sender.replaceTrack(null).catch(() => {}); } catch (_) { /* closed */ }
+            }
+        }
+
+        async close() {
+            if (this.closed) return this.closed;
+            const { live } = this;
+            this.quiet();
+            this.secret.close();
+            this.live = null;
+            this.seal.links.delete(this);
+            this.closed = (async () => {
+                if (live) {
+                    live.removeAllListeners();
+                    // LiveKit says goodbye to the server and may wait for that; the lines are off already.
+                    await Promise.race([live.disconnect(false).catch(() => {}),
+                        new Promise((go) => { setTimeout(go, 1000); })]);
+                }
+                const streams = [...this.carried.keys(), ...Array.from(this.outs, (out) => out.id)];
+                this.people.forEach(({ stream }) => {
+                    stream.getTracks().forEach((track) => stream.removeTrack(track));
+                });
+                this.carried.clear();
+                this.outs.clear();
+                await Promise.all([this.tell({ op: 'forget', line: this.line }),
+                    ...streams.map((stream) => this.tell({ op: 'forget', stream }))]);
+            })();
+            return this.closed;
+        }
+
+        // ---- what goes out
+
+        /** LiveKit made a sender: in this very moment, before it is negotiated, the worker is put on it. */
+        sender(sender, track) {
+            const source = this.sources.get(track.mediaStreamTrack);
+            this.count += 1;
+            const out = { id: `${this.line} out ${this.count}`, sender, media: track.kind, source, put: null };
+            out.put = this.wraps(sender, out.id);
+            for (const old of this.outs) if (old.sender === sender || !old.sender.track) this.outs.delete(old);
+            this.outs.add(out);
+            if (!source || this.over) { sender.replaceTrack(null).catch(() => {}); return; }
+            this.tell({
+                op: 'stream', stream: out.id, side: 'send', media: track.kind, line: this.line, source, even: false,
+            }).then((took) => { if (!took && !this.over && this.outs.has(out)) this.on.stop('worker'); });
+        }
+
+        /** Brings what this page sends to where the page wants it, one step after another. */
+        sends() {
+            this.turns = this.turns.then(async () => {
+                for (const kind of ['audio', 'video']) await this.settle(kind);
+            }).catch(() => { /* tried again with the next look */ });
+            return this.turns;
+        }
+
+        wants(kind) {
+            const { audio, video, shows } = this.on.outgoing();
+            const track = kind === 'audio' ? audio : video;
+            return track && track.readyState !== 'ended'
+                ? { track, source: kind === 'audio' ? 'microphone' : shows, muted: !track.enabled } : null;
+        }
+
+        stands(kind) {
+            const want = this.wants(kind);
+            const now = this.sending[kind];
+            if (!want || !now) return !want && !now;
+            return now.track === want.track && now.source === want.source && now.muted === want.muted;
+        }
+
+        async settle(kind) {
+            const { live } = this;
+            if (!live || this.state !== 'on' || this.over || this.stands(kind)) return;
+            const want = this.wants(kind);
+            const now = this.sending[kind];
+            const me = live.localParticipant;
+            if (now && (!want || now.source !== want.source)) {
+                // Another source has other keys, so it is another line.
+                this.sending[kind] = null;
+                await me.unpublishTrack(now.pub.track, false);
+            }
+            if (this.over || this.live !== live || !want) return;
+            this.sources.set(want.track, want.source);
+            const had = this.sending[kind];
+            if (!had) {
+                const pub = await me.publishTrack(want.track, {
+                    source: want.source === 'screen' ? 'screen_share' : want.source, simulcast: false,
+                    ...(kind === 'video' ? { videoEncoding: this.on.limits(), videoCodec: 'vp8', backupCodec: false }
+                        : { dtx: false, red: false }),
+                });
+                this.sending[kind] = { ...want, muted: false, pub };
+            } else if (had.track !== want.track) {
+                if (!this.through(had.pub.track.sender)) { this.on.stop('alarm'); return; }
+                await had.pub.track.replaceTrack(want.track, true);
+                had.track = want.track;
+            }
+            const sent = this.sending[kind];
+            if (sent.muted !== want.muted) {
+                await (want.muted ? sent.pub.mute() : sent.pub.unmute());
+                sent.muted = want.muted;
+            }
+            if (kind === 'video') this.on.sending(sent.pub.track.sender);
+        }
+
+        /** Whether the worker is still on this sender: asked before any other track goes on it. */
+        through(sender) {
+            return Array.from(this.outs).some((out) => out.sender === sender && sender.transform === out.put);
+        }
+
+        // ---- what comes in
+
+        /** A receiver appeared: the worker is put on it. It drops everything until it is told whose it is. */
+        receiver(track, receiver) {
+            const had = this.lineOf(receiver);
+            if (had) return had;
+            this.count += 1;
+            const id = `${this.line} in ${this.count}`;
+            const it = { id, receiver, media: track.kind, name: null, track, source: null, opened: false };
+            this.carried.set(id, it);
+            this.wraps(receiver, id);
+            this.hears(it);
+            return it;
+        }
+
+        lineOf(receiver) {
+            return Array.from(this.carried.values()).find((it) => it.receiver === receiver) || null;
+        }
+
+        hears(it) {
+            return this.tell({
+                op: 'stream', stream: it.id, side: 'receive', media: it.media, line: it.name ? this.line : null,
+                from: it.name,
+            });
+        }
+
+        /** The media server says whose stream it is. That may be the first word of the receiver, too. */
+        belongs(track, pub, name) {
+            const it = this.receiver(track.mediaStreamTrack, track.receiver);
+            if (!this.people.has(name)) { this.asksFor(pub, false); return; }
+            if (it.name !== name) Object.assign(it, { name, opened: false, source: null });
+            it.track = track.mediaStreamTrack;
+            this.hears(it);
+            this.shown(name);
+        }
+
+        without(track) {
+            for (const [id, it] of this.carried) if (it.receiver === track.receiver) this.loses(id, it);
+            this.on.changed();
+        }
+
+        /** Whatever comes on this line next is somebody else's. */
+        loses(id, it) {
+            const one = this.people.get(it.name);
+            if (one) {
+                one.stream.removeTrack(it.track);
+                if (it.opened) one.shows[it.media] = null;
+            }
+            Object.assign(it, { name: null, opened: false, source: null });
+            if (!this.over) this.hears(it);
+        }
+
+        /** What call_crypto.js names a stream by. */
+        stream(id) { return id; }
+
+        /** A stream's first frame opened, or it shows something else now: by its seal, whatever anybody says of it. */
+        opens(id, source) {
+            const it = this.carried.get(id);
+            const one = it && this.people.get(it.name);
+            if (!one || this.over) return;
+            Object.assign(it, { opened: true, source });
+            one.shows[it.media] = source;
+            for (const old of one.stream.getTracks()) {
+                if (old.kind === it.media && old !== it.track) one.stream.removeTrack(old);
+            }
+            if (!one.stream.getTracks().includes(it.track)) {
+                one.stream.addTrack(it.track);
+                it.track.onmute = it.track.onunmute = () => this.on.changed();
+            }
+            Object.assign(one, { connected: true, late: 0 });
+            if (!this.flowing) {
+                this.flowing = true;
+                this.on.flows();
+            }
+            this.on.changed();
+        }
+
+        // ---- which streams are received
+
+        speak(all) {
+            const now = performance.now();
+            all.forEach(({ identity }) => { if (this.people.has(identity)) this.spoke.set(identity, now); });
+            this.chooses();
+        }
+
+        pubsOf(name) {
+            const them = this.live && this.live.remoteParticipants.get(name);
+            return them ? Array.from(them.trackPublications.values()) : [];
+        }
+
+        /** The picture of one person that would be shown: a screen before a camera. */
+        pictureOf(name) {
+            const all = this.pubsOf(name).filter((pub) => pub.kind === 'video' && !pub.isMuted);
+            return all.find((pub) => pub.source === 'screen_share') || all.find((pub) => pub.source === 'camera')
+                || null;
+        }
+
+        /** Asks for everybody's sound and for the pictures that are shown, and for no others. */
+        chooses() {
+            if (!this.live || this.state !== 'on') return;
+            const showing = this.order.filter((name) => this.people.has(name))
+                .map((name, at) => ({ name, at, pub: this.pictureOf(name), spoke: this.spoke.get(name) || 0 }))
+                .filter(({ pub }) => pub);
+            const screen = ({ pub }) => (pub.source === 'screen_share' ? 1 : 0);
+            showing.sort((a, b) => screen(b) - screen(a) || b.spoke - a.spoke || a.at - b.at);
+            const pictures = new Set(showing.slice(0, PICTURES).map(({ pub }) => pub));
+            this.live.remoteParticipants.forEach((them, name) => {
+                const listed = this.people.has(name);
+                them.trackPublications.forEach((pub) => {
+                    this.asksFor(pub, listed && (pub.kind === 'audio' ? pub.source === 'microphone'
+                        : pictures.has(pub)));
+                });
+                if (listed) this.shown(name);
+            });
+        }
+
+        /** Each of these is a message on the vault's passage, which has a pace. */
+        asksFor(pub, wanted) {
+            if (pub.isDesired === wanted && !this.asks.some((ask) => ask.pub === pub)) return;
+            this.asks = this.asks.filter((ask) => ask.pub !== pub);
+            // The sounds before the pictures, and what is to end before either.
+            const first = !wanted ? 0 : pub.kind === 'audio' ? 1 : 2;
+            this.asks.push({ pub, wanted, first });
+            this.asks.sort((a, b) => a.first - b.first);
+            this.asking();
+        }
+
+        asking() {
+            const now = performance.now();
+            this.asksLeft = Math.min(ASKS_AT_ONCE, this.asksLeft + (now - this.askedAt) / 1000 * ASKS_PER_SECOND);
+            this.askedAt = now;
+            while (this.asks.length && this.asksLeft >= 1 && this.state === 'on') {
+                this.asksLeft -= 1;
+                const { pub, wanted } = this.asks.shift();
+                pub.setSubscribed(wanted);
+            }
+        }
+
+        /** What the media server says of somebody's microphone and picture, for their tile. */
+        shown(name) {
+            const one = this.people.get(name);
+            if (!one) return;
+            const pubs = this.pubsOf(name);
+            const on = (source) => pubs.some((pub) => pub.source === source && !pub.isMuted);
+            const state = { mic: on('microphone'), cam: on('camera'), screen: on('screen_share') };
+            if (Object.keys(state).every((what) => one.state[what] === state[what])) return;
+            one.state = state;
+            this.on.changed();
+        }
+
+        // ---- the time
+
+        look() {
+            if (this.over) return;
+            this.asking();
+            if (!this.stands('audio') || !this.stands('video')) this.sends();
+            this.arrives();
+        }
+
+        /** Whether anything still comes from the media server, by the browser's own count. */
+        async arrives() {
+            if (this.looking || this.state !== 'on') return;
+            const it = Array.from(this.carried.values()).find((one) => {
+                const them = one.media === 'audio' && this.people.get(one.name);
+                return !!them && them.state.mic;
+            });
+            const now = performance.now();
+            if (!it) { Object.assign(this, { arrivedAt: now, bytes: -1 }); return; }
+            this.looking = true;
+            try {
+                // One receiver's numbers hold those of the whole connection.
+                let bytes = 0;
+                (await it.receiver.getStats()).forEach((s) => {
+                    if (s.type === 'transport' || s.type === 'candidate-pair') bytes += s.bytesReceived || 0;
+                    else if (s.type === 'inbound-rtp') bytes += s.bytesReceived || 0;
+                });
+                if (bytes !== this.bytes) Object.assign(this, { bytes, arrivedAt: performance.now() });
+            } catch (_) { /* closed meanwhile */ } finally { this.looking = false; }
+            if (performance.now() - this.arrivedAt >= SILENT_MS) this.asksServer();
+        }
+
+        /** The vault asks the media server, and tells every page if the call goes on without it. */
+        asksServer() {
+            const now = performance.now();
+            if (this.over || now - this.silentAt < SILENT_AGAIN_MS) return;
+            this.silentAt = now;
+            Promise.resolve(this.on.silent()).then((answer) => {
+                if (answer && answer.alive) this.aliveAt = performance.now();
+                if (answer && answer.path && answer.path !== 'server' && !this.over) this.on.read();
+            }).catch(() => { /* the vault is away too: said by the call's own watch */ });
+        }
+
+        // ---- what CallCrypto.Seal's beat asks of every connection
+
+        /** What the browser says each sender sent; null when it says nothing in time. */
+        async sent() {
+            const counts = new Map();
+            const read = async (out) => {
+                const all = { bytes: 0, pictures: 0 };
+                (await out.sender.getStats()).forEach((s) => {
+                    if (s.type !== 'outbound-rtp') return;
+                    all.bytes += (s.bytesSent || 0) - (s.retransmittedBytesSent || 0);
+                    all.pictures += s.framesSent || 0;
+                });
+                counts.set(out, all);
+            };
+            let timer = null;
+            const late = new Promise((done) => { timer = setTimeout(() => done(null), 1500); });
+            const said = await Promise.race([Promise.all(Array.from(this.outs, read)).catch(() => null), late]);
+            clearTimeout(timer);
+            return said && counts;
+        }
+
+        behind(sent) {
+            // Closed and made again by LiveKit, a sender says nothing for a moment.
+            this.blind = sent || this.state !== 'on' ? 0 : this.blind + 1;
+            return this.blind >= BEHIND_AT_MOST;
+        }
+
+        /** Whether a sender sent more than the worker let out, or has lost the worker. */
+        leaks(sent, streams) {
+            return Array.from(sent).some(([out, { bytes, pictures }]) => {
+                if (!this.outs.has(out)) return false;
+                if (out.sender.transform !== out.put) return true;
+                const said = streams[out.id];
+                if (out.media === 'audio') return bytes > (said ? said.bytes : 0);
+                return pictures > (said ? Object.values(said.dropped).reduce((sum, n) => sum + n, said.sealed) : 0);
+            });
+        }
+
+        /** Looks at each person's sound: ``late`` counts how often some came and none of it opened. */
+        deaf(streams) {
+            const { holds } = this.secret;
+            for (const it of this.carried.values()) {
+                const one = it.media === 'audio' && this.people.get(it.name);
+                const said = streams[it.id];
+                if (!one || !said || !holds) continue;
+                const dropped = Object.entries(said.dropped)
+                    .reduce((sum, [why, n]) => (['empty', 'repeat', 'old'].includes(why) ? sum : sum + n), 0);
+                const bad = said.opened === one.heard.opened && dropped > one.heard.dropped;
+                const was = one.late;
+                one.heard = { opened: said.opened, dropped };
+                one.late = bad ? one.late + 1 : 0;
+                if ((was >= DEAF_LOOKS) !== (one.late >= DEAF_LOOKS)) this.on.changed();
+            }
+            return 0;
+        }
+    }
+
+    return Object.freeze({ Room, Slot, load, PICTURES, DEAF_LOOKS });
+})();
+
+if (typeof module === 'object' && module.exports) module.exports = MediaRoom;

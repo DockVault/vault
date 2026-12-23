@@ -48,6 +48,15 @@
         'cannot-hear': (name) => `Can't hear ${name} yet`,
         'no-keys': (name) => `${name}'s page sent no keys. Ask them to reload it, then try again.`,
         changed: (name) => `The connection to ${name} was changed on the way. Try again.`,
+        'out-of-step': (name) => `${name} is out of step`,
+    });
+
+    // What is wrong for the whole call, on its way through a media server.
+    const WHOLE = Object.freeze({
+        paused: 'Paused: waiting for new keys. Nobody hears you.',
+        'no-secret': 'New keys do not arrive. The others may not hear you.',
+        'out-of-step': 'Your page is out of step. The others may not hear you.',
+        'no-sound': 'No sound comes through the media server.',
     });
 
     function el(tag, cls, text) {
@@ -97,11 +106,13 @@
     const listed = (names) => (names.length < 2 ? names.join('')
         : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
 
-    /** The sign and the check of one call of up to six. ``post`` sends a step of the check to the vault. */
+    /** The sign and the check of one call. ``post`` sends a step of the check to the vault, ``again`` joins the call
+     *  again. */
     class People {
-        constructor(post) {
+        constructor(post, again) {
             Object.assign(this, {
-                post, tab: null, rounds: null, check: null, now: null, over: false, timers: new Set(),
+                post, rejoin: again || null, trouble: null,
+                tab: null, rounds: null, check: null, now: null, over: false, timers: new Set(),
                 // Everybody in the call, the others with what stands with them, and the box on each tile.
                 people: [], each: [], boxes: new Map(), own: null,
                 // Who was here with which key, and who came back with another one.
@@ -142,8 +153,8 @@
         }
 
         /** What stands with each of the others (Mesh.each). */
-        stands(each) {
-            this.each = each;
+        stands(each, trouble) {
+            Object.assign(this, { each, trouble: trouble || null });
             this.draw();
         }
 
@@ -164,8 +175,9 @@
         dress(t, one) {
             // Nothing comes from them by a message of theirs, only by what opened: until then it says what is wrong.
             const text = trouble(one.wrong, one.shown);
-            say(t.weak, one.wrong === 'cannot-hear' ? text : 'Connecting');
-            if (one.wrong) t.weak.hidden = one.wrong !== 'cannot-hear';
+            const weak = one.wrong === 'cannot-hear' || one.wrong === 'out-of-step';
+            say(t.weak, weak ? text : 'Connecting');
+            if (one.wrong) t.weak.hidden = !weak;
             const again = one.wrong === 'no-keys' || one.wrong === 'changed';
             say(t.note.firstChild, again ? text
                 : `Can't reach ${one.shown}. Try again, or leave the call and join again.`);
@@ -382,7 +394,11 @@
             this.notes = polite(el('div', 'call-notes'));
             this.earlier = withId(el('div', 'call-note is-bad', 'A number was different earlier in this call.'),
                 'group-call-was-wrong');
-            this.node.append(strip, this.notes, this.note, this.left);
+            this.stop = withId(polite(el('div', 'call-note is-bad')), 'group-call-trouble');
+            this.stopText = el('span');
+            this.join = withId(pushed('call-strip-btn', 'Join again', () => this.rejoin()), 'group-call-join-again');
+            this.stop.append(this.stopText, this.join);
+            this.node.append(strip, this.stop, this.notes, this.note, this.left);
             const own = el('div', 'group-call-check is-own');
             const number = withId(el('div', 'call-check-number'), 'group-call-check-own');
             own.append(el('div', 'call-check-whose', 'Read your number aloud'), number,
@@ -491,6 +507,9 @@
             say(this.note, told === 'waiting' ? 'Waiting for everyone\'s page.' : this.words(told, state));
             say(this.left, state.roundsLeft > FEW_LEFT ? '' : done ? 'This call cannot be checked any more.'
                 : `You can check this call ${state.roundsLeft} more ${state.roundsLeft === 1 ? 'time' : 'times'}.`);
+            this.stop.hidden = !this.trouble;
+            say(this.stopText, this.trouble ? WHOLE[this.trouble.is] : '');
+            this.join.hidden = !this.trouble || !this.trouble.again;
             this.drawNotes(state);
             this.drawTiles(state, view, shows);
         }

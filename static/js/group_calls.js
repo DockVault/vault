@@ -626,9 +626,31 @@
             // Not into a network that is gone: again as the app's socket opens.
             again: (peer) => { if (!call.lost || call.line.ready()) newAddresses(call, peer); },
             asks: () => { alive(call); },
+            // What a media room needs of this page (static/js/media_room.js).
+            room() {
+                const path = `/chat/group-calls/${encodeURIComponent(call.id)}`;
+                const ask = (to, body) => call.line.ask(path + to,
+                    { method: 'POST', body: JSON.stringify({ device: DEVICE, ...body }) });
+                return {
+                    // The passage names the session as the app's own socket does: by its id, never by its token.
+                    where: () => ({
+                        url: `${window.location.origin.replace(/^http/, 'ws')}${path}/media`,
+                        token: `${sessionIdOf(authToken)}.${DEVICE}`,
+                    }),
+                    limits() {
+                        const { maxBitrate, maxFramerate } = pictureLimits(call);
+                        return { maxBitrate, maxFramerate };
+                    },
+                    sending: (sender) => limitPicture(call, sender),
+                    keys: (data) => ask('/keys', { data }).catch((e) => {
+                        throw Object.assign(new Error('not taken'), { status: e && e.status, wait: e && e.retryAfterMs });
+                    }),
+                    silent: () => ask('/media/silent'),
+                };
+            },
             changed() {
                 if (G.call !== call) return;
-                call.sign.stands(call.mesh.each);
+                call.sign.stands(call.mesh.each, call.mesh.whole);
                 render(call);
             },
             listed: () => call.sign.listed(call.mesh.shown()),
@@ -645,13 +667,20 @@
             const keys = await call.mesh.speaks(known);
             if (!keys) throw new Error('no keys');
             call.sign = new GroupCallSign.People((data) => post(`/chat/group-calls/${encodeURIComponent(call.id)}/keys`,
-                { device: DEVICE, data }));
+                { device: DEVICE, data }), () => joinAgain(call));
             call.sign.ready(call.mesh.tab, () => call.mesh.settled());
             return keys;
         } catch (e) {
             if (G.call === call) toast(e instanceof CallCrypto.CannotCall ? e.message : CallCrypto.NO_FILE, 'error');
             return null;
         }
+    }
+
+    // Out of the call and in again, with new keys: this page's own are of no use any more.
+    async function joinAgain(call) {
+        if (G.call !== call) return;
+        await leave();
+        startCall(call.conversationId, call.kind);
     }
 
     function dropKeys(call) {
@@ -1201,7 +1230,7 @@
             }
             if (s === 'failed') retry(call, peer);
             if (s === 'connected') watchLink(call);
-            if (call.mesh && G.call === call) call.sign.stands(call.mesh.each);
+            if (call.mesh && G.call === call) call.sign.stands(call.mesh.each, call.mesh.whole);
             render(call);
         };
         // The side that offers adds the sound and picture lines; the side that answers puts its own sound and picture
@@ -1607,12 +1636,13 @@
         if (peer.offerer) offerAgain(call, peer);
     }
 
-    // A change to an encrypted call's list, or a step of its check.
+    // A change to an encrypted call's list, a step of its check, or a message about its secret.
     function onKeys(ev) {
         const call = G.call;
         if (!call || !call.mesh || ev.call_id !== call.id || (ev.to_device && ev.to_device !== DEVICE)) return;
         if (ev.call_event === 'change') call.mesh.change(ev.about_keys);
-        else call.sign.hear(ev.about_keys);
+        else if (ev.call_event === 'check') call.sign.hear(ev.about_keys);
+        else call.mesh.about(ev.call_event, ev.about_keys);
     }
 
     function onJoined(ev) {
@@ -1704,9 +1734,29 @@
         return peer.offerer ? peer.pc.signalingState === 'have-local-offer' : !!peer.asked;
     }
 
+    // Through a media server there is one connection, which LiveKit's client and media_room.js bring back; the vault
+    // decides whether the call goes on without that server.
+    function checkServer(call) {
+        const N = window.CallConnection;
+        const lost = !N.online() || call.mesh.lost;
+        if (lost && !call.lost) lose(call);
+        else if (!lost && call.lost && call.mesh.way === 'on') {
+            call.lost = false;
+            window.Sounds.cue('back');
+            alive(call);
+        } else if (call.lost && performance.now() - call.lostAt >= N.GIVE_UP_MS) {
+            toast('The call ended: the connection was lost.', 'error');
+            leave();
+            return;
+        }
+        call.sign.stands(call.mesh.each, call.mesh.whole);
+        showLost(call);
+    }
+
     async function checkLinks(call) {
         const N = window.CallConnection;
         if (G.call !== call || call.checking) return;
+        if (call.mesh && ![null, 'moves'].includes(call.mesh.way)) { checkServer(call); return; }
         call.checking = true;
         try {
             const met = [];
@@ -2096,7 +2146,8 @@
             t.weak.hidden = (peer.connected && !peer.quiet && !silent) || peer.unreachable;
             t.note.hidden = !peer.unreachable;
             if (t.signal) {
-                t.signal.hidden = !peer.connected || peer.quiet || silent || !!call.lost;
+                // Through a media server there is one connection for all, and nothing is known of theirs.
+                t.signal.hidden = !!peer.served || !peer.connected || peer.quiet || silent || !!call.lost;
                 window.CallQuality.setMark(t.signal, peer.quality ? peer.quality.shown : 'good', nameOf(call.conversationId, uid));
             }
             t.tile.classList.toggle('is-connected', peer.connected);
@@ -2315,12 +2366,15 @@
         dispatch(ev);
     });
 
+    // Of an encrypted call: its list, the check, and on the way through a media server the call's secret.
+    const KEY_EVENTS = new Set(['change', 'check', 'pair', 'secret', 'step']);
+
     function dispatch(ev) {
         if (ev.call_event === 'signal') onSignal(ev);
         else if (ev.call_event === 'joined' || ev.call_event === 'started') onJoined(ev);
         else if (ev.call_event === 'left') onLeft(ev);
         else if (ev.call_event === 'ended') onEnded(ev);
-        else if (ev.call_event === 'change' || ev.call_event === 'check') onKeys(ev);
+        else if (KEY_EVENTS.has(ev.call_event)) onKeys(ev);
     }
 
     function catchUp() {
@@ -2351,6 +2405,7 @@
         for (const peer of call.people.values()) {
             if (peer.pc && peer.pc.connectionState === 'connected') return true;
         }
+        if (call.mesh && call.mesh.way === 'on' && call.mesh.each.some((one) => one.connected)) return true;
         return !!call.lastLinked && Date.now() - call.lastLinked < LINK_GRACE_MS;
     }
 

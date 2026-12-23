@@ -44,7 +44,7 @@
     <link rel="stylesheet" href="/static/css/chat.css?v=20261228a" integrity="sha384-Wt+cZroqCVZ4iBaxrN5scz6q81L6aAAtunPLGla475ed4cMDsv1kHn8N1SI94WLr">
     <link rel="stylesheet" href="/static/css/rooms.css?v=20261228a" integrity="sha384-X0sdUe95MrXlrIX64GDM0+xPFr7ZTtvk/K/OOGtYkqGhnFmROB/MJ3pTUqyKm+D1">
     <link rel="stylesheet" href="/static/css/calls.css?v=20261228a" integrity="sha384-3KgleSQ7vbeT2lC08oFvDIdY3ZkUN8pu9CZF49coLeamSSiky/y745QySOdqrFIU">
-    <link rel="stylesheet" href="/static/css/group_calls.css?v=20261228a" integrity="sha384-3puI9h9fYkM345WdbWXJrK5DVMqFI4vmkEhJT8/j49TmYO74Bx44Zh10HNCkuUdF">
+    <link rel="stylesheet" href="/static/css/group_calls.css?v=20261228a" integrity="sha384-waG4CM6l0FBrUA/zivMzsqYkKQ/Bmi9PrAwmWFJ4VIDBOBm/+AFpgXarvneybGRa">
     <link rel="stylesheet" href="/static/css/search.css?v=20261228a" integrity="sha384-pnywbCfQDeAOrj6w3V4cW0jzDexHMrTMZSb9gEbYkUTlWsGvDLSulQQ76nbycRI7">
     <!-- "Your encryption key is not set up yet" (static/js/key-reminder.js). -->
     <link rel="stylesheet" href="/static/css/key-reminder.css?v=20261228a" integrity="sha384-5iJYG+7LJJMy8I/oGawvIGSWgIk4bYwHCPmn9nPY0EBLq+YPCG6VdWJGsHCsimkM">
@@ -5013,6 +5013,7 @@
     <script src="/static/js/crypto_providers.js?v=20261228a" integrity="sha384-4lRsWUDTE6ZuaMhPt7uiJT5vZl3yNDjTGuy7kUTafdbtnUfRQYNQcDBxvIV7Ths/"></script>
     <script src="/static/js/ecc_crypto.js?v=20261228a" integrity="sha384-zuJCgnJa0ojR8kOZJxoTS2M/HZQ1z043llGy6I/dBIjhDXwQ6eGF4ua+q5MoovsE"></script>
     <template id="pq-library"><script src="/static/js/vendor/noble/noble-pq.js?v=20261228a" integrity="sha384-RNGevq2ZfYLggnzFlGi5r7XG0WpH+2Lpd1b2SYhySG9z5zt9Mb2V4PMLBW92z9W5"></script></template>
+    <template id="media-library"><script src="/static/js/vendor/livekit/livekit-client.js?v=20261223a" integrity="sha384-uJ5K+pA1pl84EytNWQLvwyxnOacolzrB49omXZhP04TzyQYqVrzhXekB5rq0lyfN"></script></template>
     <script src="/static/js/zk-background.js?v=20261108a" integrity="sha384-Ictzj5/daPREz7/l0/QQuqjzqt8axlB9UWhdPOcvFUnMBtWVXv/q1dIZ5orjGO4D"></script>
     <script src="/static/js/zk-hybrid-keys.js?v=20261228a" integrity="sha384-nugz2B1vUdLFm/En4bNyQ9RW61CBul4qKAVfZj0sxLxYPGYokmID5qxSzFhgfRdV"></script>
     <script src="/static/js/zk-hybrid-page.js?v=20261228a" integrity="sha384-pIak4mVenZKkZEjHSabs5p34CzS24b5qX4LeFOHqICeVMujPZwfSwRSbFM06cyRK"></script>
@@ -5086,13 +5087,15 @@
     <script src="/static/js/call_dock.js?v=20261228a" integrity="sha384-gVX09yqSq0EeuJ/duH4XrTj1M5WxvmkyGgrs4wL4eojUXIaMVAXHBT4+1vqJBcN2"></script>
     <script src="/static/js/call_connection.js?v=20261228a" integrity="sha384-AT6kO1IKAHPZxcOqXk6BZbsKBKp0662KlRyf3CPwcf61NKvJogP5rjv7gzvoZtBd"></script>
     <script src="/static/js/call_keys.js?v=20261222a" integrity="sha384-25MDYHkP2fUubQYn+OZ13V/025E6QOGm70sSL8sq3G0hj3lnA7TM1mTNLvaaPEHp"></script>
-    <script src="/static/js/call_crypto.js?v=20261222a" integrity="sha384-IZlksqgleE0pW1aeDVtxisxR09ykDuUPTX39gudqZ6XXxda+GS/a0q5BS11FlpCg"></script>
+    <script src="/static/js/call_crypto.js?v=20261222a" integrity="sha384-6xJais0BFgMY4F6MIiyf/GUnTpQKsa+W8Wh59kt2pZ3ogmgYFF5hwHgn6G6/o5tb"></script>
     <script src="/static/js/call_sign.js?v=20261222a" integrity="sha384-Be/2zLUrBhHZKfeSEUT43kRl8HOZMljXYiBH4WkVVMQ3/HpSWktP9OGjPbQLCvGD"></script>
     <script src="/static/js/calls.js?v=20261228a" integrity="sha384-AvYPejAp9A5nLAY1ev2z2q/mWJl4YL2HbpqO9J1bcm9+mZLHLvhhIHY/N9w3Cmhc"></script>
     <script src="/static/js/call_list.js?v=20261222a" integrity="sha384-sCJ5/mLZmOyC0ScbgEHob/yUVxkEfTAsYe5SFkbxspmWKZg6XoUulVWCs3Fo/ZlC"></script>
-    <script src="/static/js/group_call_crypto.js?v=20261222a" integrity="sha384-xXHPF48N/rscAItcxjsonPwShPrJfVGBrNdKGD6+bYzLaWRnn4FYpc+H8lPXu/LF"></script>
-    <script src="/static/js/group_call_sign.js?v=20261222a" integrity="sha384-o8SCbFmKzpLebSGBtogs5Vmt0aC3tQlowWC6DNJVlo0KRDwNdm+bPAWVbb/ZzI2J"></script>
-    <script src="/static/js/group_calls.js?v=20261228a" integrity="sha384-1awRuCJrzxuKrsfUWN2R3QpIlQeMg5r47JnjSW7qC6n+3T7esjyo0ZpPHmxISMNz"></script>
+    <script src="/static/js/call_secret.js?v=20261223a" integrity="sha384-FPw7n0GWT1xTAMdQMaoo1SRLOwgDHVoKroMh1upmKHPE8X2jz49OCuKaT/DJSbqo"></script>
+    <script src="/static/js/media_room.js?v=20261223a" integrity="sha384-16GWhMQfY1VtAhHACPgA8tXO6d/UBO2rWcBjPCUN8Em+aRdHoIegkpPGksWg2k3W"></script>
+    <script src="/static/js/group_call_crypto.js?v=20261222a" integrity="sha384-9XF4GK5pqAhenEaTkYVSPmKm4EqvEAvi1uzJC1UZagXeK8gIPcQPSLygS0WdOQeq"></script>
+    <script src="/static/js/group_call_sign.js?v=20261222a" integrity="sha384-8xsikxOXhVlFmnP9liXClLcClci/Me9hoSDYY6c2eBzmcH3hwY2PgSYfg7a0t6OC"></script>
+    <script src="/static/js/group_calls.js?v=20261228a" integrity="sha384-IHC59VG+8YIbV0gTCOVXLMT3PZkKzxve7l3BZ9aWhYm+8An0XYnlzH8bcKOY/tQe"></script>
     <script src="/static/js/search.js?v=20261228a" integrity="sha384-xTCFsO5XcRj/gahGz1OZNi5ad8mCYPrsFh5N4OBTyoZqCE6Os13lqmCQs54GJAAm"></script>
     <script src="/static/js/push.js?v=20261228a" integrity="sha384-gOAkBIjpKJyeA1yOM1aQ8fqHxWF2vaJRkmXUcREgsYtoXe5CIYUWtpM4XDNtRbvg"></script>
     <script src="/static/js/whats-new.js?v=20261228a" integrity="sha384-YPmktKk5wiFZfEVQIy7R6MkK29l/ETgAQ/S/H3dAS2qkxn7y8iOKxmqOTi14YCsC"></script>
