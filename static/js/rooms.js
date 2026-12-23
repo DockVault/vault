@@ -53,7 +53,6 @@
         tries: 0,            // how often what changed could not be read, one after another
         laterTimer: null,
         view: null,          // the open channel's messages (static/js/chat.js), for its search
-        offers: 0,           // counts the askings whether Add files is offered: the answer to the last one counts
     };
 
     // ------------------------------------------------------------------ small helpers
@@ -575,7 +574,7 @@
             room = await api(`/rooms/${enc(id)}`);
             if (!here()) return;                             // nor is anything more asked for (signed out, perhaps)
             at = place(room, {});
-            data = await READ[at.tab](room);
+            data = await readTab(at.tab, room);
         } catch (e) {
             if (!here()) return;
             if (room || !notTheirs(e)) { followLater(id); return; }
@@ -630,7 +629,8 @@
     // The channels of the open room as read again and, where one is open, its name, people and buttons. ``ruled``: what
     // this person may do in the room changed.
     function followChannels(room, channels, ruled) {
-        const were = new Map(R.channels.map((c) => [c.id, !!c.internal_only]));
+        const buttons = (c) => JSON.stringify([!!c.internal_only, !!c.may_leave]);
+        const were = new Map(R.channels.map((c) => [c.id, buttons(c)]));
         const rows = () => JSON.stringify(R.channels.map((c) => [c.id, c.title, c.channel, !!c.internal_only]));
         const before = rows();
         // The same object for a channel that stays: the buttons over the conversation hold it.
@@ -643,12 +643,12 @@
         const may = manages(room) && room.state !== 'closed';
         if (make && !may) make.remove();
         if (!make && may) page().querySelector('.rooms-channels').before(newChannelButton(room));
-        if (shown && (ruled || were.get(shown.id) !== !!shown.internal_only)) {
+        if (shown && (ruled || were.get(shown.id) !== buttons(shown))) {
             swap(page().querySelector('.rooms-channel-bar'), channelBar(room, shown));
         } else if (shown) {
             page().querySelector('.rooms-channel-title').textContent = shown.title || 'Channel';
             page().querySelector('.rooms-channel-count').textContent = `${(shown.members || []).length} people`;
-            offerFiles(page().querySelector('.rooms-add-files'), room, shown);
+            offerFiles(page().querySelector('.rooms-add-files'), shown);
         }
         drawCounts();
     }
@@ -673,9 +673,10 @@
         const fresh = roomBody();
         SHOW[R.tab](fresh, room, data);
         drawnAs(fresh);
+        const held = hold(body);
         if (mine) carry(body, fresh);
         keepLink(link, fresh, room, data);
-        swap(body, fresh);
+        swap(body, fresh, held);
         upToDate(now);
     }
 
@@ -715,7 +716,12 @@
         edited(old).filter((f) => !f.dataset.acts).forEach((f) => {
             const to = word(f) && there.find((n) => word(n) === word(f));
             if (!to || to.disabled) return;
-            if (f.type === 'checkbox') to.checked = f.checked;
+            const line = f.closest('.rooms-field');
+            if (f.validity && f.validity.badInput && line && to.closest('.rooms-field')) {
+                // Half a date is told to no script: the field itself goes along, on its line with its own button.
+                R.drawn.set(f, valueOf(to));
+                to.closest('.rooms-field').replaceWith(line);
+            } else if (f.type === 'checkbox') to.checked = f.checked;
             else to.value = f.value;
         });
     }
@@ -774,9 +780,8 @@
         node.focus({ preventScroll: true });
     }
 
-    // ``fresh`` in the place of ``old``, with the focus where it was.
-    function swap(old, fresh) {
-        const held = hold(old);
+    // ``fresh`` in the place of ``old``, with the focus where it was (``held``, where that was asked before).
+    function swap(old, fresh, held = hold(old)) {
         old.replaceWith(fresh);
         give(held, fresh);
     }
@@ -1172,6 +1177,18 @@
         invitations: async (room) => (await api(`/rooms/${enc(room.id)}/invitations`)).invitations || [],
         settings: async () => null,          // the room's own answer has all of it
     };
+    // With a room's channels comes whether this account may add files to each (may_add), so that the bar over a
+    // conversation is drawn with Add files in its place or without it, and nothing in it moves a moment later.
+    async function readTab(tab, room) {
+        if (tab !== 'channels') return READ[tab](room);
+        const [channels, vaults] = await Promise.all([READ.channels(room),
+            api(`/rooms/${enc(room.id)}/vaults`).catch(() => null)]);
+        channels.forEach((c) => {
+            const was = R.channels.find((x) => x.id === c.id);
+            c.may_add = vaults ? mayAddFiles(room, c, vaults) : !!(was && was.may_add);
+        });
+        return channels;
+    }
     const UNREAD = { channels: 'The channels could not be read', people: 'The people could not be read',
                      files: 'The files could not be read', invitations: 'The invitations could not be read',
                      settings: 'The room could not be read' };
@@ -1210,7 +1227,7 @@
             room = await api(`/rooms/${enc(id)}`);
             if (turn !== R.turn) return true;                // nor is anything more asked for (signed out, perhaps)
             at = place(room, to);
-            data = await READ[at.tab](room);
+            data = await readTab(at.tab, room);
         } catch (e) {
             if (turn !== R.turn) return true;
             stay();
@@ -1396,11 +1413,10 @@
         acts.appendChild(mute);
         drawMute(mute, muted(channel));
         // Add files: the channel's vault, its upload picker open. Only for someone who may add files there (not
-        // someone from outside in a vault marked read-only, nor anyone in a closed room): shown once that is known.
+        // someone from outside in a vault marked read-only, nor anyone in a closed room).
         const add = btn('btn btn-ghost btn-sm rooms-add-files', 'Add files', () => channelFiles(room, channel, true));
-        add.hidden = true;
         acts.appendChild(add);
-        offerFiles(add, room, channel);
+        offerFiles(add, channel);
         if (channel.channel !== 'general') {
             if (manages(room) && room.state !== 'closed') {
                 acts.appendChild(btn('btn btn-ghost btn-sm', 'Add people', () => addToChannel(room, channel)));
@@ -1411,7 +1427,10 @@
                 acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Delete',
                     () => deleteChannel(room, channel)));
             }
-            acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Leave', () => leaveChannel(room, channel)));
+            // Not where the person's role in the room puts them in the channel: the server refuses it.
+            if (channel.may_leave) {
+                acts.appendChild(btn('btn btn-ghost btn-sm rooms-danger', 'Leave', () => leaveChannel(room, channel)));
+            }
         }
         bar.appendChild(acts);
         return bar;
@@ -1573,23 +1592,17 @@
         } catch (e) { fail(e, 'The people could not be added', room); }
     }
 
-    // Add files, offered as the last answer about it says (the vault may have been made read-only for guests since the
-    // button was drawn); an answer that does not come changes nothing. data-decided: the first one came (shown or
-    // not), so a check of the button is not made before it.
-    async function offerFiles(add, room, channel) {
-        const asked = ++R.offers;
-        const may = await mayAddFiles(room, channel);
-        if (asked !== R.offers || (may === null && add.dataset.decided)) return;
-        add.hidden = !may;
-        add.dataset.decided = may ? 'shown' : 'hidden';
+    // Add files, offered as the last reading of the room says (the vault may have been made read-only for guests since
+    // the button was drawn); one that could not be read changes nothing (readTab). data-decided: what it says.
+    function offerFiles(add, channel) {
+        add.hidden = !channel.may_add;
+        add.dataset.decided = channel.may_add ? 'shown' : 'hidden';
     }
 
     // Whether this account may add files to the channel's vault: as the room says for the vault (can_add), or, before
-    // the vault is made (at the first ask), while the room is open. Null when that could not be read.
-    async function mayAddFiles(room, channel) {
+    // the vault is made (at the first ask), while the room is open. ``answer``: the room's vaults.
+    function mayAddFiles(room, channel, answer) {
         if (room.state !== 'active') return false;
-        let answer;
-        try { answer = await api(`/rooms/${enc(room.id)}/vaults`); } catch (_) { return null; }
         const vault = (answer.vaults || []).find((v) => v.channel_id === channel.id);
         // No vault yet: Add files makes it, which someone required to make zero-knowledge vaults may not do.
         return vault ? !!vault.can_add : answer.may_make_channel_vault === true;

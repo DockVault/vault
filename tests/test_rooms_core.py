@@ -783,6 +783,32 @@ def test_a_private_channel_holds_its_people_and_the_rooms_admins_and_overseers(d
     assert _seat(w, cid, w.bob) == (False, _seat(w, cid, w.bob)[1])   # added by someone: stays
 
 
+def test_each_channel_says_whether_its_reader_may_leave_it(deal):
+    """As remove_from_channel then answers them: not General, nor a channel their role in the room puts them in, also
+    where they were added to it before they had the role. Mutation: may_leave for every channel but General: caught."""
+    w = deal
+    _add(w, w.rid, w.ada, w.olga)
+    plans = _channel(w, w.rid, w.eve, "Plans", people=[w.bob])
+    staff = _channel(w, w.rid, w.ada, "Staff", people=[w.bob], internal_only=True)
+    with w.factory() as db:
+        R.set_role(db, _me(db, w.ada), w.rid, w.bob, role=R.MANAGER, overseer=True)
+        R.set_role(db, _me(db, w.ada), w.rid, w.eve, role=R.MANAGER, overseer=True)
+    said = {}
+    for who in ("ada", "bob", "eve", "olga"):
+        uid = getattr(w, who)
+        with w.factory() as db:
+            said[who] = {c["title"] or "General": c["may_leave"] for c in R.channels(db, _me(db, uid), w.rid)}
+        for name, cid in (("Plans", plans), ("Staff", staff), ("General", w.general)):
+            if name in said[who] and not said[who][name]:
+                with w.factory() as db:
+                    assert _status(R.remove_from_channel, db, _me(db, uid), w.rid, cid, uid)[0] == 409, (who, name)
+    assert said == {"ada": {"General": False, "Plans": False, "Staff": False},
+                    "bob": {"General": False, "Plans": False, "Staff": True},     # an overseer, not of internal ones
+                    "eve": {"General": False, "Plans": False}, "olga": {"General": False}}
+    with w.factory() as db:
+        assert R.remove_from_channel(db, _me(db, w.bob), w.rid, staff, w.bob)
+
+
 def _last(w, conv_id):
     with w.factory() as db:
         return int(db.get(m.ChatConversation, conv_id).last_seq or 0)

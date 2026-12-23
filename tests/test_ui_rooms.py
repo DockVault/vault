@@ -889,12 +889,11 @@ def test_a_channel_is_a_chat_in_a_frame_of_its_own_with_search(page: Page, peopl
     find = page.locator("#rooms-section .chat-find")
     expect(find).to_be_visible()
     expect(find.locator("input")).to_be_focused()
-    # Delete and Leave look like what they do, unlike Files.
+    # Delete looks like what it does, unlike Files.
     files_colour = _channel_bar_button(page, "Files").evaluate("n => getComputedStyle(n).color")
-    for name in ("Delete", "Leave"):
-        danger = _channel_bar_button(page, name)
-        expect(danger).to_have_class(re.compile(r"\brooms-danger\b"))
-        assert danger.evaluate("n => getComputedStyle(n).color") != files_colour, name
+    danger = _channel_bar_button(page, "Delete")
+    expect(danger).to_have_class(re.compile(r"\brooms-danger\b"))
+    assert danger.evaluate("n => getComputedStyle(n).color") != files_colour
     assert errors == []
 
 

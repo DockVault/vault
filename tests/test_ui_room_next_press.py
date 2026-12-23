@@ -88,7 +88,7 @@ def _said(who, channel):
 def test_after_a_channel_is_picked_nothing_is_done_to_the_one_before(page: Page, people, errors, press):  # noqa: F811
     """Berths is picked; where Quay's button was, or its message box, is pressed before Berths is there. It went to
     Quay. Mutation: the part of the page being left not made inert (setOff): caught in each."""
-    ada, bob_u, room, quay, berths = _quay_and_berths(page, people)
+    ada, bob_u, room, quay, berths = _quay_and_berths(page, people, role="manager" if press == "Leave" else "admin")
     spot = _spot(page.locator(BOX) if press == "the message box" else _channel_bar_button(page, press))
     held = _held(page, rf"/rooms/{room['id']}$")
     sent = []
@@ -339,8 +339,7 @@ def test_every_question_names_its_room_or_channel(page: Page, people, errors):  
     page.locator(".rooms-new-channel").click()
     asks(['New channel in "Teal deal"'])
     for name, words in {"Add people": ['Add people to "Plans"', "Teal deal"], "Rename": ["Plans", "Teal deal"],
-                        "Make internal": ["Plans", "Teal deal"], "Delete": ["Plans", "Teal deal"],
-                        "Leave": ['Leave "Plans" in "Teal deal"?']}.items():
+                        "Make internal": ["Plans", "Teal deal"], "Delete": ["Plans", "Teal deal"]}.items():
         _channel_bar_button(page, name).click()
         asks(words)
     _tab(page, "People")

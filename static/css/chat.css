@@ -110,6 +110,8 @@
     border-radius: 0 3px 3px 0; background: var(--brand-secondary);
 }
 /* An invitation to a group chat: its name, who asks, and the two answers. */
+.chat-invitations[hidden] { display: none; }
+.chat-invitation:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .chat-invitation {
     padding: 10px; margin-bottom: 6px; border-radius: var(--chat-r-sm); background: var(--chat-panel);
 }

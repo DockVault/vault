@@ -44,6 +44,7 @@
         listTimer: null,
         listAsked: 0,        // how often the list was asked for, and the ask whose answer it shows
         listShown: 0,
+        listLost: false,     // the first ask for the list had no answer: the page says so, with Try again
         search: '',
         searchSeq: 0,
         people: [],
@@ -337,11 +338,16 @@
             const out = await api('/chat/conversations');
             if (asked < S.listShown) return;             // a later answer came first
             S.listShown = asked;
+            S.listLost = false;
             S.invitations = out.invitations || [];
             setConversations(out.conversations || []);
         } catch (e) {
             if (e && e.status === 403) return;
             console.warn('Chats could not be read:', errorKind(e));
+            // A list that is there stays as it is; one that never came says so (renderList).
+            if (S.answered || asked < S.listAsked) return;
+            S.listLost = true;
+            renderList();
         }
     }
 
@@ -1052,6 +1058,7 @@
             this.banner = el('div', 'chat-composer-banner');
             this.banner.hidden = true;
             this.chips = el('div', 'chat-chips');
+            this.chipOf = new Map();            // the chip of each file (renderChips)
             this.chips.hidden = true;
             const row = el('div', 'chat-composer-row');
             this.attach = button('chat-tool', null, 'paperclip', 'Attach files');
@@ -1887,22 +1894,45 @@
 
         renderChips() {
             const box = this.chips;
-            box.replaceChildren();
             const files = this.editing ? [] : this.files;       // a change is to the text alone
-            box.hidden = !files.length;
+            const at = Array.from(box.children).findIndex((n) => n.contains(document.activeElement));
+            // A file's chip, and its Remove with it, stays the same element for as long as the file is in the message:
+            // the keyboard on it, or a press under way, is not lost when an upload ends.
+            const chips = new Map(files.map((f) => [f, this.chipOf.get(f) || this.newChip(f)]));
+            this.chipOf = chips;
+            const kept = new Set(chips.values());
+            Array.from(box.children).forEach((n) => { if (!kept.has(n)) n.remove(); });
             files.forEach((f, i) => {
-                const chip = el('span', 'chat-chip' + (f.uploading ? ' is-uploading' : '') + (f.why ? ' is-refused' : ''));
-                chip.appendChild(icon(fileIcon(f), 'icon-sm'));
-                chip.appendChild(el('span', 'chat-chip-name', f.name));
-                chip.appendChild(el('span', 'chat-chip-size', f.uploading ? 'Uploading…' : bytes(f.size)));
+                const chip = chips.get(f);
+                const x = chip.querySelector('.chat-chip-x');
+                chip.className = 'chat-chip' + (f.uploading ? ' is-uploading' : '') + (f.why ? ' is-refused' : '');
+                chip.querySelectorAll(':scope > :not(.chat-chip-x)').forEach((n) => n.remove());
+                x.before(icon(fileIcon(f), 'icon-sm'), el('span', 'chat-chip-name', f.name),
+                    el('span', 'chat-chip-size', f.uploading ? 'Uploading…' : bytes(f.size)));
                 // Why the message's files were refused at Send (sendInChannel): nothing was sent or uploaded.
-                if (f.why) chip.appendChild(el('span', 'chat-chip-why', f.why));
-                const x = button('chat-chip-x', null, 'x', `Remove ${f.name}`);
-                x.addEventListener('click', () => { files.splice(i, 1); redrawFiles(this.id); });
-                chip.appendChild(x);
-                box.appendChild(chip);
+                if (f.why) x.before(el('span', 'chat-chip-why', f.why));
+                x.setAttribute('aria-label', `Remove ${f.name}`);
+                x.title = `Remove ${f.name}`;
+                if (box.children[i] !== chip) box.insertBefore(chip, box.children[i] || null);
             });
+            box.hidden = !files.length;
             this.updateSend();
+            // The file the keyboard was on is gone: it goes to the one in its place, else to the message.
+            if (at >= 0 && !box.contains(document.activeElement)) {
+                const next = box.children[Math.min(at, files.length - 1)];
+                (next ? next.querySelector('.chat-chip-x') : this.input).focus({ preventScroll: true });
+            }
+        }
+
+        newChip(f) {
+            const chip = el('span', 'chat-chip');
+            const x = button('chat-chip-x', null, 'x', `Remove ${f.name}`);
+            x.addEventListener('click', () => {
+                this.draft.files = this.files.filter((other) => other !== f);
+                redrawFiles(this.id);
+            });
+            chip.appendChild(x);
+            return chip;
         }
 
         async pickFiles() {
@@ -2840,8 +2870,6 @@
         search.spellcheck = false;
         search.addEventListener('input', () => { S.search = search.value; renderList(); findPeople(); });
         const list = el('div', 'chat-list');
-        list.setAttribute('role', 'listbox');
-        list.setAttribute('aria-label', 'Conversations');
         list.id = 'chat-list';
         rail.append(head, search, list);
         const vault = el('aside', 'chat-vault-panel');
@@ -2893,26 +2921,28 @@
         const list = document.getElementById('chat-list');
         if (!list) return;
         const convs = filteredConversations();
+        const inviting = drawInvitations(list, !S.search.trim());
         // A conversation that had the focus keeps it through the redraw.
         const active = document.activeElement;
         const focusedId = active && list.contains(active) && active.dataset ? active.dataset.conversationId : null;
-        list.replaceChildren();
-        if (S.invitations.length && !S.search.trim()) {
-            list.appendChild(el('div', 'chat-list-label', 'Invitations'));
-            S.invitations.forEach((i) => list.appendChild(invitationItem(i)));
-            if (convs.length) list.appendChild(el('div', 'chat-list-label', 'Conversations'));
-        }
-        convs.forEach((c) => list.appendChild(listItem(c)));
+        const tryingAgain = !!active && list.contains(active) && active.classList.contains('chat-list-again');
+        Array.from(list.children).forEach((n) => { if (n !== invitationsBox) n.remove(); });
+        if (inviting && convs.length) list.appendChild(el('div', 'chat-list-label', 'Conversations'));
+        if (convs.length) list.appendChild(listBox('Conversations', convs.map(listItem)));
         if (focusedId) {
             const again = Array.from(list.querySelectorAll('.chat-item')).find((n) => n.dataset.conversationId === focusedId);
             if (again) again.focus({ preventScroll: true });
+        }
+        if (tryingAgain && !S.listLost) {
+            (list.querySelector('.chat-item') || document.querySelector('#chats-section .chat-search'))
+                .focus({ preventScroll: true });
         }
         const known = new Set();
         convs.forEach((c) => { if (c.kind === 'direct') (c.members || []).forEach((p) => known.add(p.id)); });
         const people = S.people.filter((p) => !known.has(p.id));
         if (S.search.trim() && people.length) {
             list.appendChild(el('div', 'chat-list-label', 'People'));
-            people.forEach((p) => list.appendChild(personItem(p)));
+            list.appendChild(listBox('People', people.map(personItem)));
         }
         if (S.search.trim() && S.peopleLimited) {
             // The lookup's limits, not "nobody": people may well be there.
@@ -2920,8 +2950,19 @@
             note.appendChild(el('p', null, PEOPLE_LIMITED));
             list.appendChild(note);
         }
-        if (!list.children.length) {
+        if (!inviting && !list.querySelector(':scope > :not(.chat-invitations)')) {
             const none = el('div', 'chat-list-empty');
+            if (S.listLost) {
+                none.setAttribute('role', 'alert');
+                none.appendChild(el('p', null, 'Your chats could not be loaded.'));
+                const again = button('btn btn-outline btn-sm chat-list-again', 'Try again');
+                again.addEventListener('click', () => { openPage(); });
+                none.appendChild(again);
+                list.appendChild(none);
+                if (tryingAgain) again.focus({ preventScroll: true });
+                renderHead();
+                return;
+            }
             if (S.search.trim()) {
                 none.appendChild(el('p', null, 'Nobody found.'));
                 none.appendChild(el('p', 'text-secondary text-sm', searchHint()));
@@ -2932,6 +2973,62 @@
             list.appendChild(none);
         }
         renderHead();
+    }
+
+    // Things to choose from, as a screen reader is told of them: a list box with nothing in it but its choices.
+    function listBox(name, items) {
+        const box = el('div', 'chat-choices');
+        box.setAttribute('role', 'listbox');
+        box.setAttribute('aria-label', name);
+        box.append(...items);
+        return box;
+    }
+
+    // The invitations, over the conversations. The list is drawn again at every message, and a button that is taken
+    // out of the page, if only for a moment, loses the keyboard and the press that is under way on it: so one that did
+    // not change stays where it is, and only what changed comes or goes. Returns whether any shows.
+    let invitationsBox = null;
+    let answering = null;                // the one being answered from the keyboard, which its greyed button lost
+    const invitationSays = new WeakMap();
+    function drawInvitations(list, shown) {
+        if (!invitationsBox || invitationsBox.parentNode !== list) {
+            invitationsBox = el('div', 'chat-invitations');
+            invitationsBox.appendChild(el('div', 'chat-list-label', 'Invitations'));
+            list.prepend(invitationsBox);
+        }
+        const wanted = new Map(S.invitations.map(
+            (i) => [JSON.stringify([i.conversation_id, i.title, i.invited_by]), i]));
+        const there = new Map();
+        const items = Array.from(invitationsBox.querySelectorAll('.chat-invitation'));
+        const nowhere = document.activeElement === document.body;
+        const at = items.findIndex((n) => n.contains(document.activeElement) || (nowhere && n === answering));
+        const which = at < 0 ? -1 : Array.from(items[at].querySelectorAll('button')).indexOf(document.activeElement);
+        items.forEach((n) => {
+            const says = invitationSays.get(n);
+            if (wanted.has(says)) there.set(says, n); else n.remove();
+        });
+        let last = invitationsBox.firstChild;
+        wanted.forEach((i, says) => {
+            const item = there.get(says) || invitationItem(i);
+            invitationSays.set(item, says);
+            item.dataset.conversation = i.conversation_id;
+            if (last.nextSibling !== item) last.after(item);
+            last = item;
+        });
+        invitationsBox.hidden = !shown || !wanted.size;
+        // The one the keyboard was in is gone. One drawn as it is now has it on the same button; else it goes to the
+        // invitation in that place, itself and not a button of it (the next press was meant for the one before), and
+        // with none left to the search over the list.
+        if (at >= 0 && !items[at].isConnected) {
+            const left = Array.from(invitationsBox.querySelectorAll('.chat-invitation'));
+            const same = left.find((n) => n.dataset.conversation === items[at].dataset.conversation);
+            const next = left[Math.min(at, left.length - 1)];
+            if (next) next.tabIndex = -1;
+            const to = (same && same.querySelectorAll('button')[which]) || next
+                || document.querySelector('#chats-section .chat-search');
+            if (to) to.focus({ preventScroll: true });
+        }
+        return !invitationsBox.hidden;
     }
 
     function searchHint() {
@@ -2990,12 +3087,14 @@
         const yes = button('btn btn-primary btn-sm', 'Join');
         const no = button('btn btn-outline btn-sm', 'Decline');
         const answer = async (how) => {
+            const pressed = item.contains(document.activeElement) ? document.activeElement : null;
+            if (pressed) answering = item;
             yes.disabled = true;
             no.disabled = true;
             try {
                 const out = await api(`/chat/invitations/${encodeURIComponent(i.conversation_id)}/${how}`,
                     { method: 'POST' });
-                S.invitations = S.invitations.filter((x) => x !== i);
+                S.invitations = S.invitations.filter((x) => x.conversation_id !== i.conversation_id);
                 if (out.conversation) {
                     putConversation(out.conversation);
                     openConversation(out.conversation.id);
@@ -3005,7 +3104,11 @@
             } catch (e) {
                 showToast((e && e.message) || 'Not answered', 'error');
                 await loadConversations();       // it may be gone: the list says what there is now
+                yes.disabled = false;
+                no.disabled = false;
+                if (pressed && pressed.isConnected && document.activeElement === document.body) pressed.focus();
             }
+            if (answering === item) answering = null;
         };
         yes.addEventListener('click', () => answer('accept'));
         no.addEventListener('click', () => answer('decline'));
@@ -3902,6 +4005,8 @@
         buildPage();
         const before = opened;
         await loadConversations();
+        // The list never came, and says so: what was asked for is opened by its Try again.
+        if (S.listLost) return;
         // One was opened while the list was on its way: opening it again would take the cursor from where it is now.
         if (opened !== before && !S.wanted) return;
         let wanted = S.activeId;
@@ -3940,6 +4045,7 @@
         S.conversations = [];
         S.invitations = [];
         S.answered = false;
+        S.listLost = false;
         S.away = false;
         S.byId = new Map();
         S.drafts = new Map();

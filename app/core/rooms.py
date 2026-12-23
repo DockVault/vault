@@ -1236,10 +1236,17 @@ def find_channel(db, me, room_id, channel_id):
 
 
 def channels(db, me, room_id) -> list:
-    """The room's channels ``me`` is in, as the chat lists conversations, newest first."""
+    """The room's channels ``me`` is in, as the chat lists conversations, newest first, each with ``may_leave``: not
+    General, nor a channel their own role in the room puts them in (remove_from_channel refuses both)."""
     from app.core import chat
-    room, _mine = find(db, me, room_id)
-    return chat.list_for(db, me, room_id=room.id)
+    from app.core.models import ChatConversation
+    room, mine = find(db, me, room_id)
+    out = chat.list_for(db, me, room_id=room.id)
+    rows = {str(c.id): c for c in db.query(ChatConversation).filter(ChatConversation.room_id == room.id)}
+    for entry in out:
+        conv = rows[entry["id"]]
+        entry["may_leave"] = conv.channel != GENERAL and not _by_role(db, mine, me, conv)
+    return out
 
 
 def _clean_channel_name(name) -> str:
