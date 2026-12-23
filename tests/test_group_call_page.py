@@ -246,10 +246,9 @@ await ada.joins();
 await until(() => vault.complete);
 await rest(300);
 const made = ada.made.length;
-window.dockvaultSocketState = 'closed';
-window.dispatchEvent({ type: 'offline' });
-away = 'ben';
 const old = ada.to('ben').pc;
+[old.mute, away, window.dockvaultSocketState] = [true, 'ben', 'closed'];
+window.dispatchEvent({ type: 'offline' });
 old.transport = { state: 'failed' };
 await until(() => ada.made.length > made);
 await rest(1000);
@@ -260,6 +259,28 @@ window.dispatchEvent({ type: 'dockvault:socket', detail: { state: 'open' } });
 await rest(100);
 out([gone, offers(), await until(() => vault.complete && !ada.call.lost, 1500)]);""")
     assert got == [[1, True], 2, True]
+
+
+def test_as_the_socket_opens_a_pair_that_is_down_is_offered_again_at_once():
+    """The others are heard, so the call is not lost, and nobody waits out the three seconds."""
+    got = run(LOST + """await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+await rest(300);
+const { pc } = ada.to('ben');
+[pc.mute, away] = [true, 'ben'];
+pc.goes('disconnected');
+const offers = () => words('ben', 'offer').length;
+await until(() => offers() > 2);
+const before = offers();
+await until(() => offers() > before);           // one has only just gone: the next is due in three seconds
+await rest(20);
+const [gone, down] = [offers(), !ada.to('ben').connected];
+window.dispatchEvent({ type: 'dockvault:socket', detail: { state: 'open' } });
+const again = await until(() => offers() > gone, 120);
+out([down, again, !!ada.call.lost, words('tom', 'offer').length, ada.to('ben').pc === pc]);""")
+    assert got == [True, True, False, 1, True]
 
 
 def test_pictures_turned_off_during_the_call_come_off_through_the_encrypted_side():
