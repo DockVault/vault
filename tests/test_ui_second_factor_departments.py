@@ -118,6 +118,33 @@ def test_a_department_is_chosen_and_taken_out_again(page: Page, admin, people, s
     assert not _asked_to_set_one_up(member)
 
 
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+def test_the_arrow_keys_only_show_a_department_and_enter_adds_it(page: Page, admin, people, skin):
+    """On a closed list every press of an arrow key is a choice to the browser: each department on the way was added."""
+    boss, _member, group, _rule = people
+    _open(page, boss, skin, "light", 1280)
+    picker = page.locator(PICKER)
+    choice, chips = picker.get_by_label("Add a department"), picker.locator(".chip")
+    choice.focus()
+    page.keyboard.press("ArrowDown")
+    expect(picker.get_by_role("status")).to_have_text("Press Enter to add it.")
+    assert choice.input_value() != ""
+    expect(chips).to_have_count(0)
+    names = choice.evaluate("(el) => [...el.options].map((o) => o.textContent)")
+    for _ in range(names.index(group["name"]) - 1):
+        page.keyboard.press("ArrowDown")
+    expect(chips).to_have_count(0)
+    page.keyboard.press("Enter")
+    expect(chips).to_have_text([group["name"]])
+    expect(picker.get_by_role("status")).to_have_text("") if choice.count() else None
+    # Left without Enter, the list shows nothing that was not added.
+    if choice.count():
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Tab")
+        expect(choice).to_have_value("")
+        expect(chips).to_have_count(1)
+
+
 def test_without_the_list_of_departments_the_choice_is_shown_and_stays(page: Page, admin, people):
     boss, _member, group, rule = people
     rule([group["id"]])

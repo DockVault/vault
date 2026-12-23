@@ -14096,6 +14096,30 @@ function _whyNotSaved(changes, now) {
     return '';
 }
 
+// The cards that hold a change "Save All Changes" does not send, because a button of their own saves them (their
+// save asks for a second factor, or is a document of its own): [the card's name, its button], as the page calls them.
+function _cardsWithTheirOwnSave() {
+    const waiting = [];
+    const loaded = _mfaPolicyAsLoaded;
+    if (loaded) {
+        const now = _mfaPolicyOnThePage(), policy = changedFields(now, loaded);
+        _dropDepartmentsNotChosenHere(policy, ['mfa_required_group_ids'], now, loaded);
+        if (Object.keys(policy).length) waiting.push(['Two-factor authentication (MFA)', 'Save MFA policy']);
+    }
+    const changedIn = (selector, isChanged) => Array.from(document.querySelectorAll(selector)).some(isChanged);
+    if (changedIn('#mfa-actions-table input[data-mfa-key]', (box) => String(box.checked) !== box.dataset.mfaWas)) {
+        waiting.push(['Step-up: actions that require a second factor', 'Save requirements']);
+    }
+    if (changedIn('#rate-limit-settings .rl-row', (row) => row.dataset.was
+        !== (row.querySelector('.rl-override').checked ? row.querySelector('.rl-custom').value : '0'))) {
+        waiting.push(['Rate limits', 'Save rate limits']);
+    }
+    return waiting.concat(window.RecordingLevels ? window.RecordingLevels.waiting() : []);
+}
+
+const _ownSaveSaid = (cards) => cards.map(([card, button]) => `Your change under "${card}" is not saved yet: press `
+    + `"${button}" there.`).join(' ');
+
 // Save what was changed on the page, and nothing else: a setting another administrator changed since this page was
 // loaded keeps their value.
 async function saveAllSettings() {
@@ -14104,7 +14128,11 @@ async function saveAllSettings() {
         if (!loaded) { showError(SETTINGS_NOT_LOADED); return; }
         const now = _settingsOnThePage();
         const changes = _settingsToSave(now);
-        if (!Object.keys(changes).length) { showInfo(NOTHING_CHANGED); return; }
+        const waiting = _cardsWithTheirOwnSave();
+        if (!Object.keys(changes).length) {
+            showInfo(waiting.length ? _ownSaveSaid(waiting) : NOTHING_CHANGED);
+            return;
+        }
         const why = _whyNotSaved(changes, now);
         if (why) { showError(why); return; }
         // A single sign-on provider may make or link accounts only because of the sign-up allow-list: asked first.
@@ -14117,6 +14145,7 @@ async function saveAllSettings() {
         });
 
         showSuccess('Settings saved successfully');
+        if (waiting.length) showInfo(_ownSaveSaid(waiting));
         currentSettings = { ...currentSettings, ...changes };
         // Unless the page was loaded again meanwhile: then the form holds what that load read.
         if (settingsAsLoaded === loaded) settingsAsLoaded = { ...loaded, ...changes };
@@ -14798,10 +14827,27 @@ function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, add
         opt.textContent = g.name;
         select.appendChild(opt);
     });
+    const add = () => { if (select.value && !getArr().includes(select.value)) choose([...getArr(), select.value]); };
+    // An arrow key or a letter pressed on the closed list moves to a department and says "change" in the same moment:
+    // it only shows it then, and Enter adds it. One chosen in the open list is added at once.
+    const hint = document.createElement('span');
+    hint.className = 'text-secondary text-sm';
+    hint.setAttribute('role', 'status');
+    let moving = false;
+    const pressed = (e) => {
+        if (e.key === 'Enter') { if (select.value) { e.preventDefault(); add(); } return; }
+        moving = true;
+        setTimeout(() => { moving = false; }, 0);
+    };
+    select.addEventListener('keydown', pressed);
+    select.addEventListener('keypress', pressed);
     select.addEventListener('change', () => {
-        if (select.value && !getArr().includes(select.value)) choose([...getArr(), select.value]);
+        if (!moving) { add(); return; }
+        hint.textContent = select.value ? 'Press Enter to add it.' : '';
     });
-    row.appendChild(select);
+    // Left without Enter, the list shows no department that was not added.
+    select.addEventListener('blur', () => { select.value = ''; hint.textContent = ''; });
+    row.append(select, hint);
     host.appendChild(row);
 }
 

@@ -61,6 +61,7 @@ function showError(m) { toasts.push(['error', m]); }
 function showInfo(m) { toasts.push(['info', m]); }
 const BRAND_SETTING_FIELDS = {};
 const SETTINGS_NEVER_EMPTY = {}, NOTHING_CHANGED = 'Nothing was changed.', SETTINGS_NOT_LOADED = 'Not loaded.';
+function _cardsWithTheirOwnSave() { return []; }          // tests/test_settings_save_only_changes.py
 let settingsAsLoaded = null;
 let settingsGroupsLoaded = false;
 const settingsAllGroups = [], sftpRequireTempCredGroups = [], standardVaultAllowedGroups = [];

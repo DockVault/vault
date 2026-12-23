@@ -234,5 +234,15 @@
         if (e.target.closest && e.target.closest('#recording-notice-save')) saveNotice();
     });
 
-    window.RecordingLevels = { load, save };
+    // What waits here for a button of its own, for the save of the whole page to name: [the card's name, its button].
+    function waiting() {
+        const cards = [];
+        if (S.data && !S.data.locked && changed()) cards.push(['What is recorded', 'Save recording levels']);
+        if (S.notice && Object.keys(changedFields(noticeOnThePage(), S.notice)).length) {
+            cards.push(['The notice users see', 'Save the notice']);
+        }
+        return cards;
+    }
+
+    window.RecordingLevels = { load, save, waiting };
 })();

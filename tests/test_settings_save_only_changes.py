@@ -438,6 +438,100 @@ await saveRateLimits();
     assert got["low"].startswith("Enter a whole number between 1 and 100")
 
 
+def test_save_all_changes_names_the_cards_that_have_a_save_of_their_own():
+    """It said "Nothing was changed" beside a change it does not send, or saved the rest and said nothing of it."""
+    got = _node(_LEVELS + r"""
+const actions = document.createElement('div'); actions.id = 'mfa-actions-table'; document.body.appendChild(actions);
+const host = document.createElement('div'); host.id = 'rate-limit-settings'; document.body.appendChild(host);
+$('mfa-required-group-picker');
+Object.assign(server.settings, { mfa_mode: 'optional', mfa_sftp_policy: 'allow', mfa_email_code_ttl_minutes: 5,
+    mfa_required_group_ids: ['gone', 'g1'],                               // the first was deleted: no change made here
+    recording_notice_legal_basis: 'Law', recording_notice_contact: 'dpo@acme.example',
+    rate_limit_settings: [{ key: 'one', group: 'login', label: 'one', unit: 'n', description: '', when: '',
+                            deployment: 5, custom: 7, effective: 7, min: 1, max: 100 }] });
+await loadSettings(); await settle();
+renderMfaActions([{ key: 'a', name: 'A', require_otp: true, require_password: false }]);
+await RecordingLevels.load(); await settle();
+const alone = [];
+const each = async (change, back) => { change(); await saveAllSettings(); alone.push(said.splice(0)); back(); };
+const box = actions.querySelectorAll('input[data-mfa-key]')[0];
+const [limit, on] = ['.rl-custom', '.rl-override'].map((cls) => host.querySelector('.rl-row').querySelector(cls));
+const level = (value) => table.querySelectorAll('input').find((i) => i.name === 'recording-level-ip'
+    && i.value === value).dispatch('change');
+await saveAllSettings(); alone.push(said.splice(0));
+await each(() => { $('setting-mfa-mode').value = 'required'; }, () => { $('setting-mfa-mode').value = 'optional'; });
+await each(() => { box.checked = false; }, () => { box.checked = true; });
+await each(() => { limit.value = '9'; }, () => { limit.value = '7'; });
+await each(() => { on.checked = false; }, () => { on.checked = true; });
+await each(() => level('none'), () => level('full'));
+await each(() => { $('recording-notice-contact').value = 'x@acme.example'; },
+           () => { $('recording-notice-contact').value = 'dpo@acme.example'; });
+await saveAllSettings(); alone.push(said.splice(0));
+server['/settings/recording'].locked = true;                             // no button would save it: not named
+await RecordingLevels.load(); await settle();
+level('none'); await saveAllSettings(); alone.push(said.splice(0));
+limit.value = '9'; box.checked = false; $('setting-app-name').value = 'Acme Files';
+await saveAllSettings();
+""", "{ alone, sent, said }", scripts=["settings-records.js"])
+
+    def left(card, button):
+        return f'Your change under "{card}" is not saved yet: press "{button}" there.'
+
+    nothing = ["info: Nothing was changed, so nothing was saved."]
+    step_up = left("Step-up: actions that require a second factor", "Save requirements")
+    limits = left("Rate limits", "Save rate limits")
+    assert got["alone"] == [
+        nothing, ["info: " + left("Two-factor authentication (MFA)", "Save MFA policy")], ["info: " + step_up],
+        ["info: " + limits], ["info: " + limits], ["info: " + left("What is recorded", "Save recording levels")],
+        ["info: " + left("The notice users see", "Save the notice")], nothing, nothing]
+    assert got["sent"] == [["PUT /settings", {"app_name": "Acme Files"}]]
+    assert got["said"] == ["ok: Settings saved successfully", f"info: {step_up} {limits}"]
+
+
+def test_the_cards_and_buttons_named_are_those_on_the_page():
+    import re
+    page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    source = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    named = re.findall(r"waiting\.push\(\['([^']+)', '([^']+)'\]\)", source)
+    named += re.findall(r"cards\.push\(\['([^']+)', '([^']+)'\]\)",
+                        (ROOT / "static" / "js" / "settings-records.js").read_text(encoding="utf-8"))
+    assert len(named) == 5
+    for card, button in named:
+        assert page.count(f"<h3>{card}</h3>") == 1, card
+        assert re.search(rf"<button[^>]*>\s*{re.escape(button)}\s*</button>", page), button
+
+
+def test_an_arrow_key_shows_a_department_and_enter_adds_it():
+    """On a closed list each press of an arrow key says "change": every department on the way was added."""
+    got = _node(r"""
+$('mfa-required-group-picker');
+Object.assign(server.settings, { mfa_mode: 'optional', mfa_sftp_policy: 'allow', mfa_email_code_ttl_minutes: 5 });
+await loadSettings(); await settle();
+const timers = []; global.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+const picker = $('mfa-required-group-picker');
+const list = () => picker.querySelector('select');
+const hint = () => picker.querySelector('.add-group-row [role="status"]').textContent;
+const press = (key, value) => {                      // as a browser does: the key, then the change it makes
+    const e = list().dispatch('keydown', { key, preventDefault() { this.stopped = true; } });
+    if (value !== undefined) { list().value = value; list().dispatch('change'); }
+    timers.splice(0).forEach((fn) => fn());
+    return !!e.stopped;
+};
+const steps = [];
+const now = () => steps.push([mfaRequiredGroups.slice(), list().value, hint()]);
+press('ArrowDown', 'g1'); now();
+press('ArrowDown', 'g3'); now();
+steps.push(press('Enter')); now();
+press('o', 'g1'); now();
+list().dispatch('blur'); now();
+steps.push(press('Enter')); now();
+list().value = 'g1'; list().dispatch('change'); now();       // chosen in the open list
+""", "steps")
+    ask = "Press Enter to add it."
+    assert got == [[[], "g1", ask], [[], "g3", ask], True, [["g3"], "", ""], [["g3"], "g1", ask], [["g3"], "", ""],
+                   False, [["g3"], "", ""], [["g3", "g1"], "", ""]]
+
+
 def test_a_log_switch_sends_that_component_alone():
     got = _node(r"""
 window._logSettings = { flags: { api: false, sftp: false } };              // as this page read them
