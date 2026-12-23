@@ -357,6 +357,7 @@ def vault_is_gone(db, vault_id) -> bool:
 
 # PostgreSQL's code for an insert that names a row which does not exist.
 _FOREIGN_KEY_VIOLATION = "23503"
+_LOCK_WAIT_RAN_OUT = "55P03"         # lock_not_available
 
 
 def _names_a_row_that_went(error) -> bool:
@@ -1880,21 +1881,29 @@ class VaultService:
 
     def remove_unrecorded(self, file_info: dict) -> None:
         """Remove the stored file of an upload that failed, unless a row names it. An error says little about that: a
-        connection that breaks as the commit is answered leaves the row, and the caller with an error. So the database
-        is asked, in a new transaction, and a file it cannot be asked about stays: bytes nobody needs can be found
-        later, a person's file removed cannot be brought back."""
+        connection that breaks at the commit leaves the caller with an error, and the row there, or not there yet: the
+        database may still have that commit before it. So the vault's row is waited for first, which the transaction of
+        the upload holds to its end (_claim_room); then the database is asked, in the same new transaction, and that
+        row let go before the bytes go. A file it cannot be asked about, or whose vault's row is held for longer than
+        a request waits, stays: bytes nobody needs can be found later, a person's file removed cannot be brought
+        back."""
         path = file_info['storage_path']
         try:
             for once_more in (True, False):
                 self.db.rollback()
                 try:
+                    self.db.query(Vault.id).filter(Vault.id == file_info['vault_id']).with_for_update(
+                        key_share=True).first()
                     recorded = self.db.query(File.id).filter(File.id == file_info['id'],
                                                              File.storage_path == path).first()
+                    self.db.rollback()
                     break
-                except Exception:  # noqa: BLE001 -- the connection that broke: the next one is new
-                    if not once_more:
+                except Exception as e:  # noqa: BLE001 -- the connection that broke: the next one is new
+                    if not once_more or getattr(getattr(e, 'orig', None), 'pgcode', None) == _LOCK_WAIT_RAN_OUT:
                         raise
         except Exception as e:  # noqa: BLE001
+            with contextlib.suppress(Exception):          # the caller has an error of its own to answer with
+                self.db.rollback()
             safe_event('upload.leftover.kept', e)
             return
         if recorded is None:

@@ -318,7 +318,7 @@ def test_an_uploads_file_goes_only_when_no_row_names_it(world, monkeypatch, stor
     if stored:
         world.db.add(m.File(id=fid, vault_id=world.vault.id, size_bytes=6, storage_path=rel))
         world.db.commit()
-    world.service().remove_unrecorded({"id": fid, "storage_path": rel})
+    world.service().remove_unrecorded({"id": fid, "vault_id": world.vault.id, "storage_path": rel})
     assert (world.root / rel).exists() is stored
 
 
@@ -328,7 +328,7 @@ def test_an_uploads_file_stays_when_nobody_can_say_whether_a_row_names_it(world,
     def broken(*_a):
         raise RuntimeError("the database went away")
     monkeypatch.setattr(world.db, "query", broken)
-    world.service().remove_unrecorded({"id": uuid.uuid4(), "storage_path": rel})
+    world.service().remove_unrecorded({"id": uuid.uuid4(), "vault_id": world.vault.id, "storage_path": rel})
     assert (world.root / rel).exists()
 
 
