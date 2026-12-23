@@ -31199,11 +31199,21 @@ async def preview_file(
                              as_preview=True, view_only_ok=True)
 
 
+def _begin_anew(db) -> None:
+    """End the session's transaction, so that what follows starts a new one, on another connection when the database has
+    ended this one: it ends a connection that waited ten minutes in a transaction, as a slow download's does. The first
+    rollback then only finds that out, and the record of the finished download was lost with it."""
+    try:
+        db.rollback()
+    except Exception:       # noqa: BLE001 - the connection is gone; the second one takes no part in what it held
+        db.rollback()
+
+
 def _whose_download(db, user, username: str) -> dict:
     """Whom the record of a download names, for log_action: ``user``, or once the account was deleted, ``username``,
     which it had at the start. Asked at the end of a response that may have run for long: a record that named a deleted
     account by its id would be refused by the database, and lost."""
-    db.rollback()       # what was read of the account when the response began is not its state now
+    _begin_anew(db)     # what was read of the account when the response began is not its state now
     try:
         user.id
         return {"user": user}
