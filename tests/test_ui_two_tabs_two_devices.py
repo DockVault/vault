@@ -446,3 +446,34 @@ def test_a_message_half_written_when_the_session_ends_is_named_and_kept_nowhere(
             Array.from(document.querySelectorAll('input, textarea'), (f) => f.value),
             history.state, (await indexedDB.databases()).map((d) => d.name)])""")
         assert WORDS not in kept and "7041" not in kept, "the half-written message is still in the browser"
+
+
+def test_a_tab_that_opens_again_by_itself_says_that_a_half_written_message_was_not_sent(devices, person,  # noqa: F811
+                                                                                        ada):
+    """Signed in again in the other tab, the first one leaves its sign-in screen, perhaps before anybody read it."""
+    browser = devices()
+    page = browser.new_page()
+    _sign_in(page, person)
+    cid = _conversation(ada, person)
+    ada.post(f"/chat/conversations/{cid}/messages", json={"text": "hello"})
+    page.wait_for_timeout(1000)
+    _open_conversation(page, cid)
+    other = browser.new_page()
+    other.goto("/")
+    _listens(other)
+    page.locator(".chat-main .chat-input").fill(WORDS)
+    other.click("#profile-btn")
+    other.click("#dropdown-logout-btn")
+    for tab in (page, other):
+        expect(tab.locator("#login-screen")).to_be_visible(timeout=12000)
+        tab.wait_for_function("() => typeof _pageEnded !== 'undefined' && !_pageEnded && !authToken "
+                              "&& document.readyState === 'complete'", timeout=15000)
+    other.fill("#username", person["_username"])
+    other.fill("#password", person["_password"])
+    other.click("#login-form button[type=submit]")
+    for tab in (page, other):
+        expect(tab.locator("#dashboard-screen")).to_be_visible(timeout=20000)
+    lost = page.locator(".toast", has_text="The message you were writing was not sent.")
+    expect(lost).to_be_visible(timeout=10000)
+    expect(other.locator(".toast", has_text="was not sent")).to_have_count(0)
+    assert WORDS not in page.evaluate("() => JSON.stringify([{...localStorage}, {...sessionStorage}, window.name])")
