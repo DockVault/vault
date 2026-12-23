@@ -348,8 +348,9 @@ stays until someone deletes it, or until its expiry when the vault or upload lin
 upload link are kept for the link's retention.
 
 **New in 0.41.0:** a deletion first writes down which stored files it is about to remove, in the folder `.removals` of
-the same volume: their ids and paths (the vault's id and random ids), no names and no person. The note goes with the bytes. One
-that a stop of the server left is worked off after the next start; while a legal hold stands on the vault, it waits.
+the same volume: their ids and paths (the vault's id and random ids), no names and no person. The note goes with the
+bytes. One that a stop of the server left is worked off after the next start; while a legal hold stands on the vault,
+it waits.
 
 What is in the files is up to the people who store them; DockVault does not read Standard vault
 files except to serve them, and cannot read zero-knowledge ones.
