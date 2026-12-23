@@ -12,10 +12,10 @@ export type ReadBytes = ArrayBuffer | Uint8Array;
 
 /** Why an operation failed. Branch on these, never on a message. */
 export type CryptoErrorCode =
-    | 'CRYPTO_UNAVAILABLE' | 'CRYPTO_NOT_LOADED' | 'ENVELOPE_INVALID' 
-    | 'ENVELOPE_UNSUPPORTED' | 'WORK_FACTOR_REJECTED' | 'AUTH_FAILED' | 'CONTENT_AUTH_FAILED' | 'CONTENT_UNSUPPORTED' | 'CONTENT_INVALID' | 'WRAP_UNSUPPORTED' | 'WRAP_INVALID'
-    | 'KEY_UNUSABLE' | 'KEY_MISMATCH' | 'WRAP_FAILED' | 'RECOVERY_KIT_INVALID' | 'RECOVERY_KIT_UNSUPPORTED'
-    | 'INVALID_INPUT' | 'CRYPTO_OPERATION_FAILED';
+    | 'CRYPTO_UNAVAILABLE' | 'CRYPTO_NOT_LOADED' | 'ENVELOPE_INVALID' | 'ENVELOPE_UNSUPPORTED'
+    | 'WORK_FACTOR_REJECTED' | 'AUTH_FAILED' | 'CONTENT_AUTH_FAILED' | 'CONTENT_UNSUPPORTED' | 'CONTENT_INVALID'
+    | 'WRAP_UNSUPPORTED' | 'WRAP_INVALID' | 'KEY_UNUSABLE' | 'KEY_MISMATCH' | 'WRAP_FAILED'
+    | 'RECOVERY_KIT_INVALID' | 'RECOVERY_KIT_UNSUPPORTED' | 'INVALID_INPUT' | 'CRYPTO_OPERATION_FAILED';
 export const CODES: { readonly [Code in CryptoErrorCode]: Code };
 
 export class CryptoError extends Error {
@@ -185,6 +185,7 @@ export class ECCCryptoLibrary {
         Promise<{ classicalPrivateKey: CryptoKey; hybridPrivateKey: HybridPrivateKey }>;
     /** A copy of a hybrid public key that has the form of one. Rejects with KEY_UNUSABLE otherwise. */
     checkHybridPublicKey(publicKey: Uint8Array): Promise<Uint8Array>;
+    // The three writers below are here to be tried: no vault stores a wrap of version 3 yet.
     /** Writes a wrap for somebody else. It cannot be opened here; for one's own key use sealAndOpenWrapV3. */
     sealWrapV3(kind: 'direct' | 'team' | 'index', payload: CryptoKey, options: SealWrapV3Options):
         Promise<SealedWrapV3>;
@@ -243,7 +244,10 @@ export class ECCCryptoLibrary {
         text: string; sha256: string; hybridGenerations: number[]; droppedUnlocks: boolean;
         newKey: null | { generation: number; publicKey: Uint8Array; privateKey: HybridPrivateKey };
     }>;
-    /** Writes a recovery kit of version 2, with every key of the envelope, and reads it back before it answers. */
+    /**
+     * Writes a recovery kit of version 2, with every key of the envelope, and reads it back before it answers. The
+     * recovery passphrase is another than the envelope's. Like the envelope, it keeps a higher number of iterations.
+     */
     writeRecoveryKit(source: object | string, password: string, registeredPublicKeyPEM: Pem, recoveryPassword: string,
         account: { userId: string; fingerprint: string }, iterations?: number,
     ): Promise<{ text: string; hybridGenerations: number[] }>;

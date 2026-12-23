@@ -337,6 +337,27 @@ def test_what_the_web_app_only_reads_is_offered_to_no_writer_until_a_build_write
     assert [rule() for rule in rules] == [True] * 6
 
 
+def test_a_post_quantum_level_is_usable_only_with_every_suite_of_it(env, monkeypatch):
+    """A vault would otherwise get direct wraps of the level and find no way to write a link's."""
+    monkeypatch.setattr(cp, "WRAP_V3_WRITER", True)
+    data = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))
+    [level] = [entry for entry in data["wrap_order"] if entry.get("post_quantum")]
+    assert len(level["suites"]) > 1
+    for name in level["suites"]:
+        changed = copy.deepcopy(data)
+        [suite] = [s for s in changed["suites"] if s["name"] == name]
+        suite["status"] = "legacy-read-only"
+        monkeypatch.setattr(cp, "REGISTRY", crypto_suites.parse_registry(changed))
+        assert not cp.pq_level_usable(), name
+
+
+def test_the_panel_says_of_the_allowed_suites_what_this_release_may_write():
+    """Not more: a list that promised the post-quantum suites would be read as if they were in use."""
+    said = reg.spec_for(cp.ALLOWED_SUITES).help
+    assert said == ("default: every suite of the registry this release may write. Recorded and reported only in this "
+                    "release: it takes effect with the post-quantum writer.")
+
+
 def test_the_post_quantum_switch_waits_for_both_the_envelope_writer_and_signed_key_bundles(env, monkeypatch):
     for writer, bundles in ((True, False), (False, True)):
         monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", writer)
