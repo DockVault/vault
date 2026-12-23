@@ -180,6 +180,6 @@
    whole vault then stood a little too large, from the sign-in on. !important, because the skins and single forms set
    their own sizes, and a field added later needs no thought of it. */
 @media (max-width: 860px), (hover: none) and (pointer: coarse) {
-    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea,
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea,
     [contenteditable="true"] { font-size: 16px !important; }
 }

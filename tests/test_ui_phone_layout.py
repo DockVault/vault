@@ -74,6 +74,8 @@ def test_a_finger_in_a_field_does_not_make_an_iphone_zoom_in():
         css = (ROOT / "static" / "css" / sheet).read_text(encoding="utf-8")
         rule = css[css.rindex("@media (max-width: 860px), (hover: none) and (pointer: coarse) {"):]
         assert "select, textarea," in rule and "{ font-size: 16px !important; }" in rule, sheet
+    # Nobody types in a file's field, and with the larger text the one for the logo is wider than a small phone.
+    assert ':not([type="file"])' in (ROOT / "static" / "css" / "mobile.css").read_text(encoding="utf-8")
     for html in sorted((ROOT / "static").glob("*.html")):
         head = re.search(r'<meta name="viewport" content="([^"]*)">', html.read_text(encoding="utf-8"))
         assert head and "width=device-width" in head.group(1), html.name
