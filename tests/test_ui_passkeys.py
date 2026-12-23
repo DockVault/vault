@@ -18,18 +18,24 @@ from _ui_hand_over import expect_reason, mark_old, replaced, still_old, wait_new
 pytestmark = pytest.mark.ui
 
 
-@pytest.fixture(autouse=True)
-def _a_stack_where_a_passkey_can_be_made(base_url):
-    """Every test here makes or uses a passkey. A vault with no configured address refuses them all (and has its own
-    tests for that), so on such a stack these are skipped, with the reason, instead of failing one by one."""
+def _skipped_where_no_passkey_can_be_made(base_url):
     methods = requests.get(f"{base_url}/auth/policy", timeout=15).json().get("methods") or {}
     if not methods.get("passkeys"):
         pytest.skip("this stack offers no passkey sign-in: no address a passkey can be made at (ALLOWED_HOSTS)")
 
 
+@pytest.fixture(autouse=True)
+def _a_stack_where_a_passkey_can_be_made(base_url):
+    """Every test here makes or uses a passkey. A vault with no configured address refuses them all (and has its own
+    tests for that), so on such a stack these are skipped, with the reason, instead of failing one by one."""
+    _skipped_where_no_passkey_can_be_made(base_url)
+
+
 @pytest.fixture
-def authenticator(page: Page):
-    """A platform authenticator that holds discoverable keys, verifies the person and answers at once."""
+def authenticator(page: Page, base_url):
+    """A platform authenticator that holds discoverable keys, verifies the person and answers at once. A test of
+    another file that asks for it is skipped, as every test here is, where the vault offers no passkeys."""
+    _skipped_where_no_passkey_can_be_made(base_url)
     cdp = page.context.new_cdp_session(page)
     cdp.send("WebAuthn.enable")
     made = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {

@@ -259,6 +259,10 @@ def test_a_sign_out_in_another_tab_signs_out_the_tabs_of_that_session_only(page:
 
 
 SAVED_SINCE = "() => zkUploadStore.get('saved-since').then((r) => !!r)"
+# An upload saved for later, as the page keeps one it encrypts while sending: its state, and no Blob. WebKit stores no
+# Blob in a private window, which is what every page of these tests is there; the page then says it cannot be resumed.
+SAVE_AN_UPLOAD = ("() => zkUploadStore.put({ sessionId: 'saved-since', vaultId: 'v', createdAt: Date.now(), "
+                  "schema: zkUploadStore.schemaVersion(), pipelined: true, resume: { frameMacs: [] } })")
 
 
 def test_a_tab_told_late_opens_the_session_its_person_stored_since_in_another_tab(page: Page, ana):
@@ -288,8 +292,7 @@ def test_a_tab_told_late_opens_the_session_its_person_stored_since_in_another_ta
     assert newer != token.marker and _refused(since) == 200
     page.evaluate("([t, u]) => { localStorage.setItem('authToken', t); localStorage.setItem('currentUser', u); }",
                   [newer, json.dumps(me)])
-    saved = page.evaluate("() => zkUploadStore.put({ sessionId: 'saved-since', vaultId: 'v', createdAt: Date.now(), "
-                          "schema: zkUploadStore.schemaVersion(), blob: zkUploadStore.neutralBlob(new Blob(['x'])) })")
+    saved = page.evaluate(SAVE_AN_UPLOAD)
     assert saved == {"ok": True}, saved
     assert page.evaluate(SAVED_SINCE) is True
     # The message of the tab that ended this tab's session, delivered late: sent a moment after this call has its
@@ -352,8 +355,7 @@ def test_a_tab_never_told_leaves_the_session_signed_in_since_its_uploads_and_the
     newer = since.marker
     assert newer != token.marker
     page.evaluate("() => { localStorage.setItem('theme', 'dark'); localStorage.setItem('accent', 'teal'); }")
-    saved = page.evaluate("() => zkUploadStore.put({ sessionId: 'saved-since', vaultId: 'v', createdAt: Date.now(), "
-                          "schema: zkUploadStore.schemaVersion(), blob: zkUploadStore.neutralBlob(new Blob(['x'])) })")
+    saved = page.evaluate(SAVE_AN_UPLOAD)
     assert saved == {"ok": True}, saved
     mark_old(page)
 
@@ -385,22 +387,21 @@ def _is_policy(request):
 
 def test_the_tab_that_signs_out_asks_for_the_sign_in_policy_at_once(page: Page, ana):
     """The tab the person signs out in is replaced by a new page whose sign-in screen is labelled by the policy of
-    that moment: the new page asks for the policy as it loads, with no event of being shown or focused (only a page
-    replacing a tab told of the sign-out waits for one), and the page it replaces asks for none (one request per
+    that moment: the new page asks for the policy as it loads, and not because it was shown or focused (only a page
+    replacing a tab told of the sign-out waits for that), and the page it replaces asks for none (one request per
     sign-out, as before)."""
-    # In every page of the tab, from its first script on (the new page included): the events of being shown or
-    # focused are counted, and each request for the policy is noted in the tab's sessionStorage (which outlives the
-    # page) with the page that sent it and how many such events that page had seen.
+    # In every page of the tab, from its first script on (the new page included): each request for the policy is noted
+    # in the tab's sessionStorage (which outlives the page) with the page that sent it, whether that page was still
+    # being read, and the event it was sent in, if any. Events are not counted: Firefox tells every page that loads in
+    # the tab in front that it has the focus, before the page's own scripts run.
     page.add_init_script("""
-        window.__shownOrFocused = 0;
-        document.addEventListener('visibilitychange', () => { window.__shownOrFocused += 1; });
-        window.addEventListener('focus', () => { window.__shownOrFocused += 1; });
         (() => {
             const send = window.fetch;
             window.fetch = function (url) {
                 if (String(url).includes('/auth/policy')) {
                     const asked = JSON.parse(sessionStorage.getItem('probe_policy') || '[]');
-                    asked.push({ page: performance.timeOrigin, shown: window.__shownOrFocused });
+                    asked.push({ page: performance.timeOrigin, state: document.readyState,
+                                 event: window.event ? window.event.type : null });
                     sessionStorage.setItem('probe_policy', JSON.stringify(asked));
                 }
                 return send.apply(this, arguments);
@@ -417,8 +418,8 @@ def test_the_tab_that_signs_out_asks_for_the_sign_in_policy_at_once(page: Page, 
     assert new != old
     page.wait_for_timeout(1000)                   # a moment in which a second request would come
     noted = page.evaluate("() => JSON.parse(sessionStorage.getItem('probe_policy') || '[]')")
-    assert noted == [{"page": new, "shown": 0}], f"not asked once, by the new page as it loads: {noted} (old {old})"
-    assert page.evaluate("() => window.__shownOrFocused") == 0, "the tab was shown or focused: no proof it asked at once"
+    assert noted == [{"page": new, "state": "loading", "event": None}], (
+        f"not asked once, by the new page as it loads: {noted} (old {old})")
 
 
 def test_a_tab_told_of_a_sign_out_asks_for_the_sign_in_policy_when_it_is_next_shown_once(page: Page, ana):
