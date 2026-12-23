@@ -22,10 +22,12 @@ from typing import Optional
 # in two bodies, so one order serves them all.
 SIGNED_KEY_ORDER = ("statement", "component_ids", "encrypted_private_key", "replaces", "keeps", "retires",
                     "lost_vaults", "gives_up", "vault_id", "grant", "reporter_id", "components", "rows", "link_id",
-                    "link_kind", "generation", "row_id", "kind", "epoch", "recipient_id", "epochs", "component",
-                    "public_key", "blob", "wrap_sha256")
+                    "link_kind", "generation", "row_id", "kind", "epoch", "recipient_id", "epochs", "generations",
+                    "component", "public_key", "blob", "wrap_sha256")
 _UUID_KEYS = ("vault_id", "reporter_id", "row_id", "recipient_id", "link_id")
-_UUID_LIST_KEYS = ("component_ids", "keeps", "retires", "lost_vaults")
+_UUID_LIST_KEYS = ("component_ids", "keeps", "retires")
+# What a vault lost names beside its id: the epochs of a direct vault, the team generations of a hierarchical one.
+LOST_NUMBER_KEYS = ("epochs", "generations")
 _HEX_KEYS = ("wrap_sha256", "replaces")
 _B64_KEYS = ("blob", "public_key")
 _STRING_KEYS = ("statement", "link_kind", "kind", "encrypted_private_key")
@@ -56,11 +58,38 @@ def _canonical_b64(value) -> bool:
     return base64.b64encode(raw).decode("ascii") == value
 
 
+def _ascending(values: list) -> bool:
+    return all(a < b for a, b in zip(values, values[1:]))
+
+
+def lost_vaults_form(value) -> bool:
+    """The one form of ``lost_vaults`` (key proof, 14.5): a list of objects, each with exactly two keys, ``vault_id``
+    first, then ``epochs`` (a direct vault) or ``generations`` (a hierarchical one), never both and never neither;
+    the numbers whole, ascending, none twice, never none; the vaults ascending by id, none twice. An empty list is
+    the form of no vault lost; a list of bare vault ids is not this form."""
+    if not isinstance(value, list):
+        return False
+    for entry in value:
+        keys = list(entry) if isinstance(entry, dict) else []
+        if len(keys) != 2 or keys[0] != "vault_id" or keys[1] not in LOST_NUMBER_KEYS or not is_uuid(entry[keys[0]]):
+            return False
+        numbers = entry[keys[1]]
+        if not isinstance(numbers, list) or not numbers or not all(whole_number(n) for n in numbers) \
+                or not _ascending(numbers):
+            return False
+    return _ascending([entry["vault_id"] for entry in value])
+
+
 def _field_form(key: str, value) -> bool:
     if key in _UUID_KEYS:
         return is_uuid(value)
     if key in _UUID_LIST_KEYS:
         return isinstance(value, list) and all(is_uuid(v) for v in value)
+    if key == "lost_vaults":
+        return lost_vaults_form(value)
+    if key == "replaces" and value is None:
+        # Null, written out, names no stored envelope (key proof, 14.5).
+        return True
     if key in _HEX_KEYS:
         return isinstance(value, str) and _HEX_64.fullmatch(value) is not None
     if key in _B64_KEYS:

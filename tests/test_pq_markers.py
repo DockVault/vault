@@ -228,11 +228,62 @@ def test_an_older_release_shows_what_to_do_first_and_the_reason_and_the_way_back
 @pytest.mark.parametrize("value, newer", [
     (V2, True), ('{ "env": "AAAA", "v" : 2 }', True), ('{"v":3,"env":"AAAA"}', True),
     (V1, False), ('{ "v": 1, "kdf": "PBKDF2-SHA256" }', False), (LEGACY, False), (None, False), ("", False),
-    ('{"v":true}', False), ('{"v":"2"}', False), ('{"v":2.0}', False), ('[{"v":2}]', False), ('{"v":2', False),
+    ('{"v":true}', False), ('{"v":"2"}', False), ('{"v":2.5}', False), ('[{"v":2}]', False), ('{"v":2', False),
     ('{"recovery":{"v":2,"env":"A"}}', False),
+    # Read as the browser reads it, which opens each of these as version 2 (or later).
+    ('{"v":2.0}', True), ('{"v":2e0,"env":"A"}', True), ('{"v":20e-1}', True), ('{"\\u0076":2,"env":"A"}', True),
+    ('{"v":1,"v":2,"env":"A"}', True), ('{"v":3.0}', True),
+    ('{"n":' + "9" * 5000 + ',"v":2}', True), ('{"a":' + "[" * 6500 + "]" * 6500 + ',"v":2}', True),
 ])
 def test_a_newer_envelope_is_one_whose_own_v_is_2_or_later(value, newer):
+    """The version as the browser's JSON reads it: one kind of number, escapes undone, the last of a name given
+    twice. {"v":2.0} was taken for no known form before, which the page opens as version 2."""
     assert pq_wrap_marker.is_newer_envelope(value) is newer
+
+
+@pytest.mark.parametrize("value, refused", [
+    ('{"v":2,"env":"A"}', False), ('{"v":12,"env":"A"}', False), ('{"v":1,"env":"A"}', True),
+    ('{"env":"A","v":2}', True), ('{"v":2.0,"env":"A"}', True), ('{ "v":2,"env":"A"}', True), ('{"v":02,', True),
+])
+def test_text_too_deep_to_read_here_is_taken_only_as_the_writer_begins_it(monkeypatch, value, refused):
+    """Where the server cannot read an object (the reader of another build, deeper text), it takes it only as a writer
+    of version 2 or later begins it, and counts it newer, as the browser may read it."""
+    monkeypatch.setattr(pq_wrap_marker, "_read", lambda text: (pq_wrap_marker._UNREADABLE, False))
+    assert pq_wrap_marker.refused_spelling(value) is refused
+    assert pq_wrap_marker.is_newer_envelope(value) is True
+
+
+@pytest.mark.parametrize("value, refused", [
+    ('{"v":2,"env":"A"}', False), ('{"v":3,"x":1}', False), ('{"v":1,"kdf":"x"}', False), ('"text"', False),
+    ("[1,2]", False), ("an envelope of no known form", False), ('{"v":2.5,"x":1}', False), ('{"v":"2"}', False),
+    ('{"v":2.0,"x":1}', True), ('{"v":2e0,"x":1}', True), ('{"\\u0076":2,"x":1}', True), ('{"v":2,"x":1,"x":2}', True),
+    ('{"v":1,"v":2}', True), (' {"v":2,"x":1}', True), ('{"x":1,"v":2}', True), ('{"v":2}', True),
+])
+def test_a_newer_envelope_is_taken_only_in_its_writers_spelling(value, refused):
+    assert pq_wrap_marker.refused_spelling(value) is refused
+
+
+# Every spelling a stored envelope may have, a writer of this release's (the first two) or an earlier release's, and
+# whether it is newer.
+SPELLINGS = [
+    ('{"v":2,"env":"A"}', True), ('{"v":3,"env":"A"}', True), ('{"v":2.0,"env":"A"}', True), ('{"v":2e0}', True),
+    ('{"\\u0076":2,"env":"A"}', True), ('{"v":1,"v":2,"env":"A"}', True), ('{"v":1,"\\u0076":2}', True),
+    ('{ "v" : 2 }', True), ('{"n":' + "9" * 5000 + ',"v":2}', True),
+    ('{"v":2,"a":' + "[" * 6500 + "]" * 6500 + '}', True),
+    (V1, False), (LEGACY, False), ('{"v":2.5,"env":"A"}', False), ('{"v":"2"}', False), ('[{"v":2}]', False),
+    ('{"recovery":{"v":2}}', False), ("an envelope of no known form", False), ('{"v":1,"note":"\\n"}', False),
+]
+
+
+@pytest.mark.parametrize("value, newer", SPELLINGS, ids=[str(i) for i in range(len(SPELLINGS))])
+def test_the_question_counts_every_spelling_the_reader_counts(make, value, newer):
+    """The database's first look lets no newer spelling past: a version-1 text with a second "v", an escaped name,
+    and every other spelling are read; only the version-1 writer's own text is left out."""
+    db = make()
+    _keypair(db, _person(db), value)
+    db.commit()
+    assert pq_wrap_marker.is_newer_envelope(value) is newer
+    assert pq_wrap_marker.newer_envelope_exists(db) is newer
 
 
 # --------------------------------------------------------------------------- the first write

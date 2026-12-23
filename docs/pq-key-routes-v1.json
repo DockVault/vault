@@ -3026,7 +3026,7 @@
                 "required": false,
                 "chars": 64,
                 "bytes": 32,
-                "notes": "SHA-256 of the stored bytes the page read, lowercase hex. Required when X-DV-Crypto lists 0x0503, on every write of the new format, and whenever retires is not empty; without 0x0503 an older-format body over an older-format stored envelope is taken without it. Compared under the account lock, first: a mismatch is envelope-changed."
+                "notes": "SHA-256 of the stored bytes the page read, lowercase hex. Required when X-DV-Crypto lists 0x0503, on every write of the new format, and whenever retires is not empty; without 0x0503 an older-format body over an older-format stored envelope is taken without it. Compared under the account lock, first: a mismatch is envelope-changed. Left out where nothing is stored; a hash given while nothing is stored is envelope-changed, and so is a write that left it out because nothing was stored when an envelope was stored meanwhile."
               },
               {
                 "name": "keeps",
@@ -3049,9 +3049,10 @@
                 "type": "string",
                 "encoding": "hex-lower",
                 "required": true,
+                "nullable": true,
                 "chars": 64,
                 "bytes": 32,
-                "notes": "SHA-256 of the stored bytes the page read. Compared first, under the locks."
+                "notes": "SHA-256 of the stored bytes the page read, or null, written out, when and only when nothing is stored: an account with a key in use and no envelope restores from an older kit with this body. Compared first, under the locks: null while an envelope is stored, or a hash while none is, is envelope-changed."
               },
               {
                 "name": "keeps",
@@ -3726,12 +3727,6 @@
                 "type": "boolean",
                 "required": true,
                 "notes": "Whether its last fetch listed 0x0503."
-              },
-              {
-                "name": "signed_out",
-                "type": "boolean",
-                "required": true,
-                "notes": "A signed-out client still counts until 30 days after its last fetch."
               }
             ]
           },
@@ -3757,7 +3752,8 @@
         "converted: the stored envelope is the new format, whatever the server's setting. off: the server offers no first conversion right now; it never hides a conversion that happened. ready: the first post-quantum key and new-format envelope may be made now, because the person made the web-only statement or 30 days have passed since the first recorded fetch. waiting: none of these. converted is judged first, then off.",
         "A new account with no recorded fetch is waiting, with first_fetch_at null, wait_ends_at null and web_only_offered true. Right after its web-only statement it is ready, with web_only_chosen_at set and web_only_offered false.",
         "web_only_offered is true when no fetch is recorded or every recorded fetch listed 0x0503, unless the state is off, converted or ready.",
-        "waiting and off are the word for \"this server makes no new keys now\" (conventions.no_new_keys)."
+        "waiting and off are the word for \"this server makes no new keys now\" (conventions.no_new_keys).",
+        "A client's record goes at the person's next fetch once its last fetch is over 30 days old: such a client holds nothing back, and the first fetch is kept apart."
       ]
     },
     {
@@ -5798,7 +5794,7 @@
         "when": "after-fetch",
         "what": "Read the envelope again. If it opens with what this page holds, rebuild the change from it and send it with the new hash (and a new challenge where the request carries a proof). If it does not open, because the other tab changed the passphrase, ask the person for their present passphrase, open the envelope with it, then go on."
       },
-      "notes": "The replaces hash of an envelope write is not the SHA-256 of the stored bytes. Checked first, so a write that was taken and is sent again gets this and retires nothing."
+      "notes": "The replaces hash of an envelope write is not the SHA-256 of the stored bytes. Checked first, so a write that was taken and is sent again gets this and retires nothing. It is also the answer where the write names an envelope and none is stored, where a 0x0A body's replaces is null while one is stored, and where a write that left replaces out because none was stored finds, under the lock, one stored since: each names what is not there."
     },
     {
       "code": "replaces-required",
@@ -5812,7 +5808,7 @@
         "when": "after-reload",
         "what": "Reload the page. The page asks before it reloads and keeps what the person typed. It offers the reload once for this cause; if the same refusal comes again after it, the page stops and shows the detail."
       },
-      "notes": "The write names no replaces hash where one is required: X-DV-Crypto lists 0x0503, or the write stores the new format, or the stored envelope is the new format, or retires is not empty. An older page's restore from a kit gets this."
+      "notes": "The write names no replaces hash where one is required: X-DV-Crypto lists 0x0503, or the write stores the new format, or the stored envelope is the new format, or retires is not empty. An older page's restore from a kit gets this. It is asked only where an envelope is stored: an account with a key and no stored envelope writes one without replaces, a restore from a kit included."
     },
     {
       "code": "envelope-form-older",

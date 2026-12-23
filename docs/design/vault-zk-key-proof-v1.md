@@ -1233,7 +1233,7 @@ Roles: identity only; both other places of the header hold `-`. The body is comp
 as 14.3 says, with exactly these six keys, in this order, each always present:
 
 ```
-{"encrypted_private_key":<the new envelope, as the string stored>,"replaces":<64 lowercase hex>,
+{"encrypted_private_key":<the new envelope, as the string stored>,"replaces":<64 lowercase hex or null>,
  "keeps":[<uuid>, ...],"retires":[<uuid>, ...],"lost_vaults":[<a vault lost>, ...],"gives_up":<uuid or null>}
 ```
 
@@ -1250,6 +1250,9 @@ generations (hierarchical) of it that are lost, as the loss read named them (an 
 written out, when the write gives up none and retires only waiting keys. A body with five keys or seven, a
 key twice, `gives_up` left out, the string `"null"`, or a uuid in capitals or without its hyphens is
 malformed, and so is a `gives_up` that is not `null` and is not in `retires`.
+`replaces` is `null`, written out, only while nothing is stored (a restore from an older kit by an account
+with a key in use and no envelope); `null` while an envelope is stored, or a hash while none is, is
+`envelope-changed`.
 
 `lost_vaults` is written in one order only, so that one loss has exactly one body. Each vault lost is an
 object with exactly two keys: `vault_id` first, then `epochs` for a direct vault or `generations` for a

@@ -4051,7 +4051,7 @@ class ZkEnvelopeFetch(Base):
     CRYPTO_REWRAP setting; a person's envelope moves to version 2 only once their first recorded fetch
     (zk_web_only_choices) is 30 days old and none of these shows a fetch without the header in the last 30 days.
     The person's first fetch is kept in that row of its own, not here, so dropping a record never starts the wait
-    again."""
+    again: a record whose last fetch is over 30 days old is deleted at the person's next fetch."""
     __tablename__ = 'zk_envelope_fetches'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -4062,7 +4062,6 @@ class ZkEnvelopeFetch(Base):
     last_fetch_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     last_listed_v2 = Column(Boolean, nullable=False, default=False)
     last_without_header_at = Column(DateTime, nullable=True)
-    signed_out_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         UniqueConstraint('user_id', 'client_kind', 'client_ref', name='uq_zk_envelope_fetch_client'),

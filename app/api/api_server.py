@@ -35870,6 +35870,8 @@ END $$;""",
     ALTER TABLE zk_web_only_choices ALTER COLUMN first_fetch_at SET NOT NULL;
   END IF;
 END $$;""",
+    # A client's sign-out, which nothing recorded, is not kept: the column goes from tables an earlier build made.
+    "ALTER TABLE zk_envelope_fetches DROP COLUMN IF EXISTS signed_out_at",
     # A member row's label says whether it holds a version-2 wrap (app/core/key_wrap_algorithms.py); every row an
     # earlier release wrote holds one under a version-2 label, so the checks hold on them.
     """DO $$ BEGIN

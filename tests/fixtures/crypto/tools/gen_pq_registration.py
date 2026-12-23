@@ -3243,6 +3243,8 @@ def foundation_steps() -> list:
 
 ENVELOPE_RETIRE_CASE = "an envelope replacement that gives up the key in use"
 ENVELOPE_RETIRE_WAITING_CASE = "an envelope replacement that retires a waiting key and gives up none"
+ENVELOPE_RETIRE_NOTHING_STORED_CASE = ("a restore from an older kit that gives up the key in use, with no envelope "
+                                       "stored")
 NEW_ENVELOPE = '{"v":2,"name":"the new envelope, with the kept seeds"}'
 RETIRED_COMPONENT = named_uuid("a component the new envelope leaves out")
 SPENT_COMPONENT = named_uuid("a component retired before")
@@ -3279,22 +3281,24 @@ def envelope_retire_check(challenge: dict, account: dict, header: str, body: byt
                                     stored_envelope_sha256=stored, loss=list(loss))
 
 
-def envelope_retire_case(name: str = ENVELOPE_RETIRE_CASE, values: dict = None, account: dict = None) -> dict:
+def envelope_retire_case(name: str = ENVELOPE_RETIRE_CASE, values: dict = None, account: dict = None,
+                         stored: bytes = b"") -> dict:
     """Operation 0x0A: 14.3's transcript under the operation byte 0x0A, over the body that names the envelope it
     replaces, the new one, the components kept and retired, the vaults lost and the key given up; the identity MAC
-    alone. ``loss`` is what the server finds that giving up the key in use would lose."""
+    alone. ``loss`` is what the server finds that giving up the key in use would lose; ``stored`` the SHA-256 of
+    the stored envelope (None: none is stored)."""
     challenge = proof_challenge_entry(name, pr.OP_ENVELOPE_RETIRE, PERSON, vault=False)
     account = account or envelope_retire_account()
     body = pr.envelope_retire_body(**(values or envelope_retire_values()))
     fields, transcript, mac = statement_proof(challenge, account, body, pr.OP_ENVELOPE_RETIRE)
     header = kp.proof_header(challenge["challenge_id"], mac, None, None)
-    stored = envelope_sha256()
+    stored = envelope_sha256() if stored == b"" else stored
     loss = [lost_entry()]
     answer = envelope_retire_check(challenge, account, header, body, PROOF_NOW, stored, loss)
     assert answer == pr.PROOF_ACCEPTED, answer
     return {"name": name, "kind": "envelope-retire", "op": "0x0a", "route": "0x0a",
             "now": PROOF_NOW, "challenge": challenge, "account": account, "body": io.hexval(body),
-            "stored_envelope_sha256": io.hexval(stored), "loss": loss,
+            "stored_envelope_sha256": None if stored is None else io.hexval(stored), "loss": loss,
             "transcript_fields": [{"field": n, "hex": io.hexval(v)}
                                   for (n, _), v in zip(pr.ACCOUNT_STATEMENT_TRANSCRIPT_FIELDS, fields)],
             "transcript_sha256": io.hexval(transcript), "mac_identity_b64url": kp.b64url(mac),
@@ -3302,10 +3306,13 @@ def envelope_retire_case(name: str = ENVELOPE_RETIRE_CASE, values: dict = None, 
 
 
 def envelope_retire_cases() -> list:
-    """The base, and a replacement that gives up no key: it retires the waiting key while the key in use stays,
-    and confirms no vault, since nothing is sealed to a waiting key, whatever giving up the key in use would lose."""
+    """The base; a replacement that gives up no key: it retires the waiting key while the key in use stays, and
+    confirms no vault, since nothing is sealed to a waiting key, whatever giving up the key in use would lose; and
+    the base's restore by an account with no envelope stored, whose body names that with replaces null."""
     waiting = envelope_retire_values(keeps=[RETIRED_COMPONENT], retires=[COMPONENT], lost_vaults=[], gives_up=None)
-    return [envelope_retire_case(), envelope_retire_case(ENVELOPE_RETIRE_WAITING_CASE, waiting)]
+    return [envelope_retire_case(), envelope_retire_case(ENVELOPE_RETIRE_WAITING_CASE, waiting),
+            envelope_retire_case(ENVELOPE_RETIRE_NOTHING_STORED_CASE, envelope_retire_values(replaces=None),
+                                 stored=None)]
 
 
 def _by_id(entries: list) -> list:

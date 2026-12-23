@@ -544,12 +544,12 @@ def test_two_first_fetches_at_once_make_one_row_each(pg, monkeypatch):
         hybrid_keys.lock_account(first, who)
         done = []
         def later():
-            return hybrid_keys.record_fetch(second, who, "token", "r", "an app", True, True, NOW + timedelta(seconds=1))
+            return hybrid_keys.record_fetch(second, who, "token", "r", "an app", True, NOW + timedelta(seconds=1))
         thread = threading.Thread(target=lambda: done.append(deadlock_retry.run(second, later)), daemon=True)
         thread.start()
         time.sleep(0.5)
         assert done == [], "the second waits for the account row"
-        hybrid_keys.record_fetch(first, who, "token", "r", "an app", False, True, NOW)
+        hybrid_keys.record_fetch(first, who, "token", "r", "an app", False, NOW)
         thread.join(timeout=20)
         assert len(done) == 1
     finally:
@@ -604,3 +604,22 @@ def test_a_registration_with_a_first_new_format_envelope_sees_what_another_tab_c
     armed.append(1)
     assert register(who)[0] == 201 and crossed == [1]
     assert stored(who) == ENVELOPE_V2
+
+
+def test_the_marker_question_counts_every_spelling_the_reader_counts_on_postgresql(pg):
+    """PostgreSQL's LIKE and replace() read an escape as text: no newer spelling passes the first look, and the
+    version-1 writer's own text is the only one left out."""
+    from test_pq_markers import SPELLINGS
+    for value, newer in SPELLINGS:
+        with pg.factory() as db:
+            user = m.User(id=uuid.uuid4(), username="p" + uuid.uuid4().hex[:8], password_hash="x",
+                          role=m.RoleEnum.USER, is_active=True)
+            db.add(user)
+            db.flush()
+            db.add(m.UserKeyPair(user_id=user.id, public_key="pk", fingerprint="f" * 64,
+                                 encrypted_private_key=value))
+            db.commit()
+            assert pq_wrap_marker.newer_envelope_exists(db) is newer, value[:40]
+            db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == user.id).delete()
+            db.query(m.User).filter(m.User.id == user.id).delete()
+            db.commit()

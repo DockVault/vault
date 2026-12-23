@@ -555,15 +555,26 @@ def lists_new_envelope(headers) -> bool:
     return headers is not None and NEW_ENVELOPE in crypto_listed(headers.get(CRYPTO_HEADER))
 
 
-def record_fetch(db, user_id, kind: str, ref: str, name: Optional[str], listed_new: bool, counts: bool,
-                 at: datetime) -> None:
+def record_fetch(db, user_id, kind: str, ref: str, name: Optional[str], listed_new: bool,
+                 at: datetime) -> Optional[str]:
     """One fetch of the person's envelope by a client (a web session or a token, ``ref`` its id), in a transaction
-    under the account row lock: the client's row, made at its first fetch, takes the name, the time and whether this
-    fetch listed the new format; a fetch without it that counts moves the time the wait starts again from. The
-    person's first fetch is written once, in a row of its own, which later fetches never move. A fetch that does not
-    count (one refused because the stored envelope is newer than the client) is recorded all the same."""
-    from app.core.models import ZkEnvelopeFetch, ZkWebOnlyChoice
+    under the account row lock; gives the stored envelope as read under that lock, the one the fetch is answered
+    with, so a fetch that crosses a write is answered and counted as the envelope stands. The client's row, made at
+    its first fetch, takes the name, the time and whether this fetch listed the new format; a fetch without it that
+    counts moves the time the wait starts again from. A fetch that does not count (one refused because the stored
+    envelope is newer than the client) is recorded all the same. The person's first fetch is written once, in a row
+    of its own, which later fetches never move, but for a time ahead of this one: a clock that was ahead does not
+    hold the wait for good. The person's rows whose last fetch is over 30 days old are deleted: such a row holds
+    nothing back, and the first fetch is kept apart."""
+    from app.core import pq_wrap_marker
+    from app.core.models import UserKeyPair, ZkEnvelopeFetch, ZkWebOnlyChoice
     lock_account(db, user_id)
+    pair = db.query(UserKeyPair).populate_existing().filter(UserKeyPair.user_id == user_id).first()
+    stored = pair.encrypted_private_key if pair is not None else None
+    counts = listed_new or not pq_wrap_marker.is_newer_envelope(stored)
+    (db.query(ZkEnvelopeFetch)
+     .filter(ZkEnvelopeFetch.user_id == user_id, ZkEnvelopeFetch.last_fetch_at < at - WAIT)
+     .delete(synchronize_session=False))
     row = (db.query(ZkEnvelopeFetch)
            .filter(ZkEnvelopeFetch.user_id == user_id, ZkEnvelopeFetch.client_kind == kind,
                    ZkEnvelopeFetch.client_ref == ref)
@@ -574,9 +585,15 @@ def record_fetch(db, user_id, kind: str, ref: str, name: Optional[str], listed_n
     row.client_name, row.last_fetch_at, row.last_listed_v2 = name, at, listed_new
     if counts and not listed_new:
         row.last_without_header_at = at
-    if db.query(ZkWebOnlyChoice).filter(ZkWebOnlyChoice.user_id == user_id).with_for_update().first() is None:
+    elif row.last_without_header_at is not None and row.last_without_header_at > at:
+        row.last_without_header_at = at
+    choice = db.query(ZkWebOnlyChoice).filter(ZkWebOnlyChoice.user_id == user_id).with_for_update().first()
+    if choice is None:
         db.add(ZkWebOnlyChoice(user_id=user_id, first_fetch_at=at))
+    elif choice.first_fetch_at is not None and choice.first_fetch_at > at:
+        choice.first_fetch_at = at
     db.commit()
+    return stored
 
 
 def wait_state(db, user_id, stored: Optional[str], at: datetime) -> str:
@@ -620,8 +637,8 @@ def envelope_wait(db, user_id, at: datetime) -> dict:
         "web_only_offered": state == WAITING and every_fetch_listed_new(db, user_id),
         "web_only_chosen_at": _iso(choice.web_only_chosen_at if choice is not None else None),
         "clients": [{"client_id": str(f.id), "kind": f.client_kind, "name": f.client_name or "",
-                     "last_fetch_at": _iso(f.last_fetch_at), "reads_new_format": bool(f.last_listed_v2),
-                     "signed_out": f.signed_out_at is not None} for f in fetches],
+                     "last_fetch_at": _iso(f.last_fetch_at), "reads_new_format": bool(f.last_listed_v2)}
+                    for f in fetches],
     }
 
 
@@ -704,11 +721,13 @@ def issue_account_challenge(db, user_id, op: int, at: datetime) -> dict:
 
 
 def consume_account_challenge(db, user_id, challenge_id: str, op: int, at: datetime) -> dict:
-    """Under the challenge row's lock: a live challenge of the caller's, issued for ``op``; then it is deleted, and
-    the deletion committed, before the proof is checked. No challenge, another person's, an expired one and one of
-    another operation are one refusal."""
+    """Under the account row's lock, then the challenge row's (the house order): a live challenge of the caller's,
+    issued for ``op``; then it is deleted, and the deletion committed, before the proof is checked. No challenge,
+    another person's, an expired one and one of another operation are one refusal; an account that went meanwhile is
+    account-gone."""
     from app.core.models import ZkAccountChallenge
     from app.core.security import SecretPurpose, decrypt_secret_strict
+    lock_account(db, user_id)
     row = (db.query(ZkAccountChallenge).filter(ZkAccountChallenge.id == uuid.UUID(challenge_id))
            .with_for_update().first())
     if row is None or row.user_id != user_id or at >= row.expires_at:
@@ -806,10 +825,13 @@ def take_statement(db, user_id, username, form: str, value: dict, captured: dict
 
 # ---------------------------------------------------------------------------------- the envelope's replacement
 
-def replace_envelope(db, user_id, envelope: str, replaces: Optional[str], keeps: list, at: datetime) -> dict:
+def replace_envelope(db, user_id, envelope: str, replaces: Optional[str], keeps: list, at: datetime,
+                     named_nothing: bool = False) -> dict:
     """The replacement's transaction (PUT /ecc/keys/private, the replace form), once its proof passed: under the
     account row lock, then the person's keys', the checks in the contract's order, every one on rows read under
-    those locks. ``replaces`` names the stored bytes the page read; an older form over an envelope of the new format
+    those locks. ``replaces`` names the stored bytes the page read, and ``named_nothing`` says the write named none
+    because none was stored when it was read, which an envelope stored since makes envelope-changed; an older form
+    over an envelope of the new format
     says the page is older than the data; every key in use or waiting is in ``keeps``; and an account's first
     envelope of the new format (conventions.first_envelope: never given a key number, the stored envelope older,
     nothing retired) waits for the person's 30 days and for the setting that makes first keys."""
@@ -822,6 +844,10 @@ def replace_envelope(db, user_id, envelope: str, replaces: Optional[str], keeps:
         raise HTTPException(status_code=404, detail="No encryption key is set up for this account.")
     stored = pair.encrypted_private_key
     if replaces is not None and envelope_sha256(stored) != replaces:
+        raise HybridKeyRefusal("envelope-changed")
+    if named_nothing and stored is not None:
+        # The write named nothing because nothing was stored when it was read; one stored since is not what it
+        # replaces.
         raise HybridKeyRefusal("envelope-changed")
     newer_stored, newer_written = pq_wrap_marker.is_newer_envelope(stored), pq_wrap_marker.is_newer_envelope(envelope)
     if newer_stored and not newer_written:

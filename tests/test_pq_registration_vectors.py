@@ -164,6 +164,7 @@ def test_the_reference_imports_no_application_code_and_nothing_imports_it():
 
 
 def test_the_cases_and_refusals_are_the_ones_made():
+    # The third envelope retirement is the restore with nothing stored, whose body names it with replaces null.
     assert [c["kind"] for c in _load(VECTORS)["cases"]] == ["pop", "key-proof", "direct", "lineage", "lineage",
                                                             "lineage-rotation", *["account-statement"] * 4,
                                                             *["wrap-write"] * 2, "account-statement",
@@ -171,7 +172,7 @@ def test_the_cases_and_refusals_are_the_ones_made():
                                                             "wrap-write", *["account-statement"] * 3,
                                                             "account-statement", "wrap-write", "wrap-write",
                                                             "wrap-write", "wrap-write", "envelope-retire",
-                                                            "envelope-retire"]
+                                                            "envelope-retire", "envelope-retire"]
     names = [r["name"] for r in _load(REFUSALS)["cases"]]
     assert len(names) == len(set(names)) == 344
     kinds = ("pop-check", "pop-open", "store-path", "wrap-epoch", "lineage", "lineage-rotation", "count",
@@ -928,12 +929,17 @@ ENVELOPE_RETIRE = ENVELOPE_CASES[0]
 ENVELOPE_REFUSALS = _refusals("envelope-retire")
 
 
+def _stored(value) -> bytes:
+    """The SHA-256 of the stored envelope as a vector gives it; null where none is stored."""
+    return None if value is None else _bytes(value)
+
+
 def _envelope_check(entry: dict, base: dict) -> str:
     challenge = _proof_challenge(entry.get("challenge", base["challenge"]))
     return pr.check_envelope_retire(
         challenges={challenge.challenge_id: challenge}, account=_proof_account(entry.get("account", base["account"])),
         header=".".join(entry["header"]), body=_bytes(entry.get("body", base["body"])), now=base["now"],
-        stored_envelope_sha256=_bytes(entry.get("stored_envelope_sha256", base["stored_envelope_sha256"])),
+        stored_envelope_sha256=_stored(entry.get("stored_envelope_sha256", base["stored_envelope_sha256"])),
         loss=entry.get("loss", base["loss"]))
 
 
@@ -970,9 +976,11 @@ def test_the_envelope_retirement_is_reproduced_byte_for_byte(case):
     value = json.loads(body)
     assert list(value) == list(pr.ENVELOPE_RETIRE_BODY_KEYS)
     assert body == json.dumps(value, separators=(",", ":")).encode("ascii")
-    assert value["replaces"] == _bytes(case["stored_envelope_sha256"]).hex() and value["retires"]
+    stored = case["stored_envelope_sha256"]
+    assert value["replaces"] == (None if stored is None else _bytes(stored).hex()) and value["retires"]
     assert value["gives_up"] is None or value["gives_up"] in value["retires"]
-    assert body == pr.envelope_retire_body(**{**value, "replaces": bytes.fromhex(value["replaces"])})
+    named = None if value["replaces"] is None else bytes.fromhex(value["replaces"])
+    assert body == pr.envelope_retire_body(**{**value, "replaces": named})
     fields = _statement_fields(challenge, account, body, op=0x0A)
     assert [_bytes(f["hex"]) for f in case["transcript_fields"]] == fields
     # 14.3's transcript under another operation byte: the same fields but the operation.
@@ -1036,8 +1044,9 @@ def test_the_two_envelope_retirements_give_up_the_key_in_use_or_none():
     statuses = {c["component_id"]: c["status"] for c in ENVELOPE_RETIRE["account"]["components"]}
     in_use = [c for c, s in statuses.items() if s == "active"]
     waiting = [c for c, s in statuses.items() if s == "pending-pop"]
-    base, other = (json.loads(_bytes(c["body"])) for c in ENVELOPE_CASES)
-    assert len(ENVELOPE_CASES) == 2 and ENVELOPE_CASES[1]["account"] == ENVELOPE_RETIRE["account"]
+    base, other = (json.loads(_bytes(c["body"])) for c in ENVELOPE_CASES[:2])
+    # The third is the base's restore with nothing stored (its own test below).
+    assert len(ENVELOPE_CASES) == 3 and ENVELOPE_CASES[1]["account"] == ENVELOPE_RETIRE["account"]
     assert base["gives_up"] == in_use[0] and base["retires"] == in_use and base["keeps"] == waiting
     assert base["lost_vaults"] == ENVELOPE_RETIRE["loss"] != []
     assert other["gives_up"] is None and other["retires"] == waiting and other["keeps"] == in_use
@@ -1169,6 +1178,21 @@ def test_each_envelope_lock_rule_has_its_refusal_and_its_order():
     # Confirming none where the key in use loses a vault asks for the confirmation, not the list.
     refusal = by_name["an envelope replacement giving up the key in use with no vault confirmed"]
     assert _envelope_variant(refusal)["lost_vaults"] == [] and refusal["answer"] == "loss-confirmation-required"
+
+
+def test_a_restore_with_nothing_stored_names_it_with_null():
+    """14.5: an account with a key in use and no envelope restores from an older kit with replaces null, written out;
+    the body is otherwise the base's. Null is taken only while nothing is stored: null while an envelope is stored,
+    and the base's hash while none is, are envelope-changed."""
+    case = ENVELOPE_CASES[2]
+    value, base = json.loads(_bytes(case["body"])), json.loads(_bytes(ENVELOPE_RETIRE["body"]))
+    assert case["stored_envelope_sha256"] is None and b'"replaces":null,' in _bytes(case["body"])
+    assert {k: v for k, v in value.items() if k != "replaces"} == {k: v for k, v in base.items() if k != "replaces"}
+    assert value["replaces"] is None and _envelope_check(case, case) == "accepted"
+    assert _envelope_check({**case, "stored_envelope_sha256": ENVELOPE_RETIRE["stored_envelope_sha256"]},
+                           case) == "envelope-changed"
+    assert _envelope_check({**ENVELOPE_RETIRE, "stored_envelope_sha256": None}, ENVELOPE_RETIRE) == "envelope-changed"
+    assert pr.signed_body_value(_bytes(case["body"])) == value
 
 
 def test_the_vaults_lost_are_compared_with_their_epochs_or_generations():

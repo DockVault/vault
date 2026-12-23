@@ -144,4 +144,8 @@ Settling an open question that changes the file is a minor or a major change by 
   write with the identity key proof (`0x0A`, `gives_up` null), by the 30-day clean-up, which retires it, or
   with the account; a proof of possession answered `active-exists` retires the key it was sent for, since the
   proof carries the identity key. A new refusal code: minor.
+  `replaces` is asked only where an envelope is stored. The wait's clients no longer carry `signed_out`, which
+  nothing wrote; a client's record goes once its last fetch is over 30 days old.
+  In the body of `0x0A`, `replaces` is the stored envelope's hash or null, written out, and null only while
+  nothing is stored; null while an envelope is stored, or a hash while none is, is `envelope-changed`.
   Before the first release, so the changes are made in place.

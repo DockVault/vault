@@ -732,5 +732,5 @@ def test_what_a_person_is_told_of_the_wait(toy):
     assert said["waiting"] == [
         "Your post-quantum key can be made on 2027-01-10 at the earliest.",
         "Desktop 0.2 cannot open it yet. It last used your key on 2026-12-11.",
-        "An app without a name cannot open it yet. It last used your key on 2026-12-12 and is signed out."]
+        "An app without a name cannot open it yet. It last used your key on 2026-12-12."]
     assert said["none"] == said["ready"] == said["fresh"] == []

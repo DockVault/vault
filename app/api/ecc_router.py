@@ -6,7 +6,7 @@ from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 from pydantic import BaseModel, Field, StrictBool
 from typing import Any, Dict, Optional, List
@@ -631,6 +631,11 @@ async def register_public_key(
                 raise HTTPException(status_code=400, detail="encrypted_private_key is malformed")
             if _reg_bytes > _MAX_ENVELOPE_BYTES:
                 raise HTTPException(status_code=400, detail="encrypted_private_key is too large")
+            # An envelope of version 2 or later is taken only in its writer's own spelling, so that every reader,
+            # here and in the browser, reads its form alike from its first bytes (app/core/pq_wrap_marker.py).
+            from app.core import pq_wrap_marker
+            if pq_wrap_marker.refused_spelling(request.encrypted_private_key):
+                raise HTTPException(status_code=400, detail="encrypted_private_key is malformed")
 
         # Proof-of-possession: the caller must prove they hold the PRIVATE key matching this
         # public key (ECDH key-confirmation, via POST /keys/register/challenge), so a
@@ -686,8 +691,9 @@ async def register_public_key(
             key_id=f"key_{current_user.id}"
         )
 
-    except (HTTPException, HybridKeyRefusal):
-        # Don't let the 409 conflict, or a first envelope's refusal, get rewrapped below.
+    except (HTTPException, HybridKeyRefusal, OperationalError):
+        # Don't let the 409 conflict, a first envelope's refusal, or a wait for the account row that ran out (answered
+        # busy, as on every route: _lock_wait_ran_out_handler) get rewrapped below.
         db.rollback()
         raise
     except IntegrityError:
@@ -786,32 +792,35 @@ async def get_private_key(
     # Every fetch is recorded for the 30-day wait before a first post-quantum key, whatever the server's setting:
     # by the client (a web session or a token), whether its X-DV-Crypto listed the new envelope format, and when.
     # A client that does not list it gets no envelope of that format: that fetch is recorded and does not count.
+    # The fetch is answered with the envelope as it stands under the record's lock, so a fetch that crosses a write
+    # is answered and counted as the envelope it gets.
     from app.core import pq_wrap_marker
     from app.services import hybrid_keys
-    stored = keypair.encrypted_private_key
     listed_new = hybrid_keys.lists_new_envelope(http_request.headers if http_request is not None else None)
-    too_old = pq_wrap_marker.is_newer_envelope(stored) and not listed_new
-    await _record_envelope_fetch(db, current_user, http_request, listed_new, counts=not too_old)
-    if too_old:
+    stored = await _record_envelope_fetch(db, current_user, http_request, listed_new, keypair.encrypted_private_key)
+    if not stored:
+        return {"has_keypair": False, "encrypted_private_key": None}
+    if pq_wrap_marker.is_newer_envelope(stored) and not listed_new:
         raise hybrid_keys.HybridKeyRefusal("zk-envelope-client-too-old")
     return {"has_keypair": True, "encrypted_private_key": stored,
             "envelope_sha256": hybrid_keys.envelope_sha256(stored)}
 
 
 async def _record_envelope_fetch(db: Session, user: User, http_request: Optional[Request], listed_new: bool,
-                                 counts: bool) -> None:
-    """The fetch, in its own transaction off the event loop (it takes the account row lock). Only a request the app
-    serves has a session; a call from inside the app (no request) records nothing."""
+                                 read: Optional[str]) -> Optional[str]:
+    """The fetch, in its own transaction off the event loop (it takes the account row lock); gives the envelope as
+    read under that lock. Only a request the app serves has a session; a call from inside the app (no request)
+    records nothing and gives ``read``, the envelope as read before."""
     from app.api.hybrid_key_routes import _write
     from app.core import session_cookie
     from app.services import hybrid_keys
     ref = session_cookie.session_id(getattr(user, "_session_token", None))
     if http_request is None or ref is None:
-        return
+        return read
     kind = hybrid_keys.WEB_SESSION if session_cookie.token_of(http_request)[1] else hybrid_keys.TOKEN
     name = (http_request.headers.get(hybrid_keys.CLIENT_HEADER) or "").strip()[:hybrid_keys.CLIENT_NAME_CHARS] or None
     user_id, at = user.id, hybrid_keys.now()
-    await _write(db, lambda: hybrid_keys.record_fetch(db, user_id, kind, ref, name, listed_new, counts, at))
+    return await _write(db, lambda: hybrid_keys.record_fetch(db, user_id, kind, ref, name, listed_new, at))
 
 
 class EnvelopeReleaseRequest(BaseModel):
@@ -1012,6 +1021,11 @@ async def update_private_key(
         raise HTTPException(status_code=400, detail="encrypted_private_key is malformed")
     if envelope_bytes > _MAX_ENVELOPE_BYTES:
         raise HTTPException(status_code=400, detail="encrypted_private_key is too large")
+    # The one place the server reads the envelope's form: one of version 2 or later only in its writer's own spelling
+    # (app/core/pq_wrap_marker.py), refused before anything is consumed, whatever the wait and the setting.
+    from app.core import pq_wrap_marker
+    if pq_wrap_marker.refused_spelling(request.encrypted_private_key):
+        raise HTTPException(status_code=400, detail="encrypted_private_key is malformed")
     # An account with no keypair has nothing to replace and nothing to prove against, and it
     # learns that from GET /ecc/keys/public anyway, so answering honestly reveals nothing. This
     # check precedes the proof check so the "no keypair" case keeps its own distinct status.
@@ -1033,12 +1047,17 @@ async def update_private_key(
         raise HTTPException(status_code=400, detail="pop.challenge_id is not a valid challenge id")
     # An envelope of version 2 is written only over the bytes its writer read, and so is any envelope a client writes
     # that lists that format in X-DV-Crypto: such a write without `replaces` is refused before anything is consumed.
-    # Without the header, an older-format body over an older-format envelope is taken without it, as before.
-    from app.core import pq_wrap_marker
+    # Without the header, an older-format body over an older-format envelope is taken without it, as before. Where
+    # no envelope is stored there is nothing to name, and none is asked for.
     from app.services import hybrid_keys
     listed_new = hybrid_keys.lists_new_envelope(http_request.headers if http_request is not None else None)
-    if request.replaces is None and (listed_new or pq_wrap_marker.is_newer_envelope(request.encrypted_private_key)):
+    asks_replaces = listed_new or pq_wrap_marker.is_newer_envelope(request.encrypted_private_key)
+    if request.replaces is None and keypair.encrypted_private_key is not None and asks_replaces:
         raise hybrid_keys.HybridKeyRefusal("replaces-required")
+    named_nothing = request.replaces is None and keypair.encrypted_private_key is None and asks_replaces
+    # Read before the commit that spends the challenge: the account may go meanwhile, which the write then answers
+    # (account-gone), instead of a read of rows that are no longer there.
+    public_key, user_id = keypair.public_key, current_user.id
 
     # STEP 2 - claim and CONSUME the challenge before verifying. Consumption must not depend on
     # the result: if a failed proof left the challenge alive an attacker could brute-force MACs
@@ -1049,7 +1068,7 @@ async def update_private_key(
     ).with_for_update().first()
     if ch is None:
         _audit_zk(db, current_user, "zk_key_update_pop_failed",
-                  resource_id=current_user.id, resource_type="user",
+                  resource_id=user_id, resource_type="user",
                   details={"reason": "no_live_challenge"}, status="failure")
         raise HTTPException(status_code=400, detail=_UPDATE_POP_FAILED)
     created_at, sealed, nonce, challenge_row = ch.created_at, ch.server_private_key, ch.nonce, str(ch.id)
@@ -1060,7 +1079,7 @@ async def update_private_key(
         # Not a key this server sealed (an older release's challenge, or a row someone wrote): refused like
         # a challenge that does not exist, and the client asks for a new one.
         _audit_zk(db, current_user, "zk_key_update_pop_failed",
-                  resource_id=current_user.id, resource_type="user",
+                  resource_id=user_id, resource_type="user",
                   details={"reason": "no_live_challenge"}, status="failure")
         raise HTTPException(status_code=400, detail=_UPDATE_POP_FAILED)
 
@@ -1072,12 +1091,12 @@ async def update_private_key(
         datetime.utcnow() - created_at
     ) > timedelta(seconds=ecc_update_pop.CHALLENGE_TTL_SECONDS)
     ok = (not expired) and ecc_update_pop.verify_pop(
-        server_priv, keypair.public_key, str(cid), nonce,
-        str(current_user.id), request.encrypted_private_key, pop.mac,
+        server_priv, public_key, str(cid), nonce,
+        str(user_id), request.encrypted_private_key, pop.mac,
     )
     if not ok:
         _audit_zk(db, current_user, "zk_key_update_pop_failed",
-                  resource_id=current_user.id, resource_type="user",
+                  resource_id=user_id, resource_type="user",
                   details={"reason": "expired" if expired else "bad_proof"}, status="failure")
         raise HTTPException(status_code=400, detail=_UPDATE_POP_FAILED)
 
@@ -1085,11 +1104,11 @@ async def update_private_key(
     # the write replaces and keeps, and whether the server takes a first envelope of the new format now
     # (hybrid_keys.replace_envelope). It runs off the event loop and again after a deadlock.
     from app.api.hybrid_key_routes import _write
-    user_id, at = current_user.id, hybrid_keys.now()
+    at = hybrid_keys.now()
     answer = await _write(db, lambda: hybrid_keys.replace_envelope(
-        db, user_id, request.encrypted_private_key, request.replaces, list(request.keeps or ()), at))
+        db, user_id, request.encrypted_private_key, request.replaces, list(request.keeps or ()), at, named_nothing))
     _audit_zk(db, current_user, "zk_passphrase_changed",
-              resource_id=current_user.id, resource_type="user")
+              resource_id=user_id, resource_type="user")
     return answer
 
 

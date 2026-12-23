@@ -1398,7 +1398,7 @@ const toy = {
         const wait = { state: 'waiting', first_fetch_at: '2026-12-01T00:00:00Z', wait_ends_at: '2027-01-10T00:00:00Z',
             clients: [{ name: 'Desktop 0.2', last_fetch_at: '2026-12-11T00:00:00Z', reads_new_format: false },
                 { name: 'Firefox', last_fetch_at: '2026-12-20T00:00:00Z', reads_new_format: true },
-                { name: '', last_fetch_at: '2026-12-12T00:00:00Z', reads_new_format: false, signed_out: true }] };
+                { name: '', last_fetch_at: '2026-12-12T00:00:00Z', reads_new_format: false }] };
         return { waiting: ZkHybridKeys.aboutTheWait(wait, day), none: ZkHybridKeys.aboutTheWait(null, day),
             ready: ZkHybridKeys.aboutTheWait({ ...wait, state: 'ready' }, day),
             fresh: ZkHybridKeys.aboutTheWait({ state: 'waiting', first_fetch_at: null, wait_ends_at: null }, day) };

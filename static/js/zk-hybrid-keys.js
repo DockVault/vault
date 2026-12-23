@@ -135,7 +135,7 @@ const ZkHybridKeys = (() => {
         for (const client of wait.clients || []) {
             if (client.reads_new_format) continue;
             said.push(`${client.name || 'An app without a name'} cannot open it yet. It last used your key on `
-                + `${day(client.last_fetch_at)}${client.signed_out ? ' and is signed out' : ''}.`);
+                + `${day(client.last_fetch_at)}.`);
         }
         return said;
     }

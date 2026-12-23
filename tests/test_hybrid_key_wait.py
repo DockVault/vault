@@ -181,8 +181,9 @@ def test_the_wait_names_its_clients_and_ends_thirty_days_after_the_last_fetch_wi
     [client] = answer["clients"]
     with world.factory() as db:
         row = db.query(m.ZkEnvelopeFetch).filter(m.ZkEnvelopeFetch.user_id == who).one()
+    # No word of signing out: nothing records it, and the record goes 30 days after its last fetch.
     assert client == {"client_id": str(row.id), "kind": "token", "name": "page", "last_fetch_at": _iso(NOW),
-                      "reads_new_format": True, "signed_out": False}
+                      "reads_new_format": True}
     assert (answer["state"], answer["first_fetch_at"], answer["wait_ends_at"], answer["web_only_offered"]) == (
         "waiting", _iso(NOW), _iso(NOW + timedelta(days=30)), True)
     still[0] = NOW + timedelta(days=10)
@@ -660,7 +661,7 @@ def test_a_first_new_format_envelope_with_the_key_is_taken_once_ready(world, sti
 
 
 @pytest.mark.parametrize("setting", ["off", "on-unlock"])
-@pytest.mark.parametrize("envelope", [ENVELOPE, '{"v":"2","x":1}', "an envelope of no known form", '{"v":2.0}',
+@pytest.mark.parametrize("envelope", [ENVELOPE, '{"v":"2","x":1}', "an envelope of no known form", '{"v":2.5}',
                                       "[" * 4000 + "]" * 4000, None],
                          ids=["older", "v as text", "no form", "v not whole", "deep", "none"])
 def test_an_envelope_of_another_form_with_the_key_is_taken_as_before(world, still, registering, setting, envelope):
@@ -697,3 +698,232 @@ def test_a_restore_while_the_envelope_is_held_back_names_it_by_the_hash_the_hold
                                  replaces=held["envelope_sha256"])
     assert (status, answer["envelope_sha256"]) == (200, _sha(ENVELOPE_V2_NEXT))
     assert stored_envelope(world, who) == ENVELOPE_V2_NEXT
+
+
+# ------------------------------------------------------------------- the envelope's form, read at the door
+
+# Each opens as version 2 (or later) in the browser, and none is its writer's own spelling.
+NOT_THE_WRITERS = {
+    "a fraction": '{"v":2.0,"envelope":"x"}',
+    "an exponent": '{"v":2e0,"envelope":"x"}',
+    "an escaped name": '{"\\u0076":2,"envelope":"x"}',
+    "a name twice": '{"v":2,"envelope":"x","envelope":"y"}',
+    "an over-long number first": '{"n":' + "9" * 5000 + ',"v":2,"envelope":"x"}',
+    "deep nesting before the version": '{"a":' + "[" * 6000 + "]" * 6000 + ',"v":2}',
+    "version 1 then 2": '{"v":1,"v":2,"envelope":"x"}',
+    "spaces": '{ "v": 2, "envelope": "x" }',
+    "a later version": '{"v":3.0,"envelope":"x"}',
+}
+
+
+@pytest.mark.parametrize("setting", ["off", "on-unlock"])
+@pytest.mark.parametrize("waited", [True, False], ids=["waited", "waiting"])
+@pytest.mark.parametrize("spelling", list(NOT_THE_WRITERS))
+def test_a_newer_envelope_in_another_spelling_is_malformed_on_every_writer(world, owner, still, registering,
+                                                                           setting, waited, spelling):
+    """Every route that stores an envelope takes one of version 2 or later only as its writer spells it, so that
+    the server, the browser and the marker read its form alike. Refused before anything is spent or written,
+    whatever the wait and the setting."""
+    world.setting = setting
+    envelope = NOT_THE_WRITERS[spelling]
+    malformed = (400, {"detail": "encrypted_private_key is malformed"})
+    who = person(world, pair=False, waited=waited)
+    status, _h, answer = registering(who, envelope)
+    assert (status, answer) == malformed and stored_or_none(world, who) is None
+    who, public = owner(ENVELOPE, waited=waited)
+    status, _h, answer = replace(world, who, public, envelope, headers=(READS,), replaces=_sha(ENVELOPE))
+    assert (status, answer) == malformed
+    assert stored_envelope(world, who) == ENVELOPE and challenges(world, who) == 1, "nothing is spent"
+
+
+def test_an_envelope_that_is_not_an_object_is_taken_as_before(world, owner, still):
+    world.setting = "off"
+    who, public = owner(ENVELOPE)
+    deep = "[" * 6500 + '"v"' + "]" * 6500
+    status, _h, answer = replace(world, who, public, deep, headers=(READS,), replaces=_sha(ENVELOPE))
+    assert (status, answer["envelope_sha256"]) == (200, _sha(deep))
+
+
+def test_a_restore_where_no_envelope_is_stored_names_nothing(world, owner, still):
+    """An account with a key and no stored envelope: there is nothing to name, so a page that reads the new format
+    restores without replaces."""
+    who, public = owner(None)
+    status, _h, answer = replace(world, who, public, ENVELOPE_V1_NEXT, headers=(READS,))
+    assert (status, answer["envelope_sha256"]) == (200, _sha(ENVELOPE_V1_NEXT))
+    assert stored_envelope(world, who) == ENVELOPE_V1_NEXT
+
+
+def test_a_hash_named_where_no_envelope_is_stored_is_envelope_changed(world, owner, still):
+    """It names something that is not there."""
+    who, public = owner(None)
+    status, _h, answer = replace(world, who, public, ENVELOPE_V1_NEXT, headers=(READS,), replaces=_sha(ENVELOPE))
+    assert (status, answer) == refusal("envelope-changed") and stored_envelope(world, who) is None
+
+
+def test_a_write_that_names_nothing_over_a_stored_envelope_is_asked_for_its_hash(world, owner, still):
+    who, public = owner(ENVELOPE)
+    status, _h, answer = replace(world, who, public, ENVELOPE_V1_NEXT, headers=(READS,))
+    assert (status, answer) == refusal("replaces-required") and stored_envelope(world, who) == ENVELOPE
+
+
+def test_an_envelope_stored_after_a_write_that_named_nothing_was_read_is_envelope_changed(world, owner, still,
+                                                                                         monkeypatch):
+    """Another tab stores the account's envelope after this write read that none was stored: under the lock the
+    write finds it, and leaves it."""
+    who, public = owner(None)
+    real = hybrid_keys.replace_envelope
+
+    def crossing(db, user_id, *args):
+        stored(world, who, ENVELOPE)
+        return real(db, user_id, *args)
+    monkeypatch.setattr(hybrid_keys, "replace_envelope", crossing)
+    status, _h, answer = replace(world, who, public, ENVELOPE_V1_NEXT, headers=(READS,))
+    assert (status, answer) == refusal("envelope-changed") and stored_envelope(world, who) == ENVELOPE
+
+
+# ------------------------------------------------------------------- whose rows each step reads
+
+def test_a_second_account_with_its_own_fetches_and_waiting_key_changes_nothing_of_the_first(world, owner, still):
+    """Two accounts whose clients give the same session id: each has its own record, wait and offer, and a newer
+    write names only the writer's own keys."""
+    first, public = owner(ENVELOPE_V2)
+    other = person(world, waited=False)
+    component(world, other, KEY_A, status="pending-pop", generation=1)
+    world.session = "one session id"
+    assert call(world, first, "GET", path=PRIVATE, headers=(READS,))[0] == 200
+    assert call(world, other, "GET", path=PRIVATE)[0] == 200
+    ref = session_cookie.session_id("one session id")
+    assert [f[:2] + f[4:] for f in fetches(world, first)] == [("token", ref, True, None)]
+    assert [f[:2] + f[4:] for f in fetches(world, other)] == [("token", ref, False, NOW)]
+    with world.factory() as db:
+        db.query(m.ZkWebOnlyChoice).filter(m.ZkWebOnlyChoice.user_id == first).delete()
+        db.add(m.ZkWebOnlyChoice(user_id=first, first_fetch_at=NOW))
+        db.commit()
+    world.setting = "on-unlock"
+    stored(world, first, ENVELOPE)
+    seen = wait(world, first)
+    assert [c["reads_new_format"] for c in seen["clients"]] == [True]
+    assert seen["web_only_offered"] is True
+    stored(world, first, ENVELOPE_V2)
+    status, _h, answer = replace(world, first, public, ENVELOPE_V2_NEXT, headers=(READS,),
+                                 replaces=_sha(ENVELOPE_V2))
+    assert (status, answer["envelope_sha256"]) == (200, _sha(ENVELOPE_V2_NEXT))
+
+
+def test_two_kinds_of_client_with_one_id_are_two_clients(world, still):
+    who = person(world, waited=False)
+    scope = {"type": "http", "scheme": "https", "server": ("testserver", 80), "headers": [(b"host", b"testserver")],
+             "path": "/", "query_string": b"", "client": ("192.0.2.10", 1)}
+    name = session_cookie.cookie_name(Request(scope))
+    assert call(world, who, "GET", path=PRIVATE, headers=(("Cookie", f"{name}=the-cookie"), PAGE, READS))[0] == 200
+    assert call(world, who, "GET", path=PRIVATE)[0] == 200
+    ref = session_cookie.session_id(f"the session of {who}")
+    assert sorted(f[:2] + f[4:] for f in fetches(world, who)) == [("token", ref, False, NOW),
+                                                                   ("web-session", ref, True, None)]
+
+
+@pytest.mark.parametrize("listed, without", [(True, NOW - timedelta(days=1)), (False, None)],
+                         ids=["only an earlier fetch without the header", "only the last fetch without it"])
+def test_either_half_of_a_fetch_without_the_header_withdraws_the_offer(world, still, listed, without):
+    """The offer needs every recorded client to have read the new format: one whose last fetch listed it but an
+    earlier one did not, and one whose last fetch did not though it was not counted, each withdraw it."""
+    who = person(world, waited=False)
+    with world.factory() as db:
+        db.add(m.ZkWebOnlyChoice(user_id=who, first_fetch_at=NOW - timedelta(days=2)))
+        db.add(m.ZkEnvelopeFetch(id=uuid.uuid4(), user_id=who, client_kind="token", client_ref="r", client_name="x",
+                                 last_fetch_at=NOW, last_listed_v2=listed, last_without_header_at=without))
+        db.commit()
+    assert wait(world, who)["web_only_offered"] is False
+
+
+# ------------------------------------------------------------------- the record of a fetch, as time goes
+
+def test_a_record_over_thirty_days_old_goes_at_the_next_fetch_and_the_first_fetch_stays(world, still):
+    """Only the fetching person's records go: another's old record waits for their own next fetch."""
+    who, other = person(world, waited=False), person(world, waited=False)
+    world.session = "an old app"
+    assert call(world, who, "GET", path=PRIVATE)[0] == 200
+    assert call(world, other, "GET", path=PRIVATE)[0] == 200
+    still[0] = NOW + timedelta(days=30)
+    world.session = "the page"
+    assert call(world, who, "GET", path=PRIVATE, headers=(READS,))[0] == 200
+    assert len(fetches(world, who)) == 2, "thirty days to the second: kept"
+    still[0] = NOW + timedelta(days=31)
+    assert call(world, who, "GET", path=PRIVATE, headers=(READS,))[0] == 200
+    assert [f[1] for f in fetches(world, who)] == [session_cookie.session_id("the page")]
+    assert first_fetch(world, who) == (NOW, None)
+    assert [f[1] for f in fetches(world, other)] == [session_cookie.session_id("an old app")]
+
+
+def test_a_clock_that_was_ahead_does_not_hold_the_wait(world, still):
+    """A first fetch and a fetch without the header recorded while the clock was 400 days ahead are brought back to
+    the next fetch's time, so the wait ends 30 days after the clock is right."""
+    who = person(world, waited=False)
+    still[0] = NOW + timedelta(days=400)
+    assert call(world, who, "GET", path=PRIVATE)[0] == 200
+    still[0] = NOW
+    assert call(world, who, "GET", path=PRIVATE, headers=(READS,))[0] == 200
+    assert first_fetch(world, who) == (NOW, None)
+    assert fetches(world, who)[0][3:] == (NOW, True, NOW)
+    still[0] = NOW + timedelta(days=31)
+    assert wait(world, who)["state"] == "ready"
+
+
+def test_a_fetch_that_crosses_a_write_is_answered_and_counted_as_the_envelope_it_gets(world, still, monkeypatch):
+    """Another tab stores the first envelope of the new format between the route's first read and the record: the
+    fetch is answered as the envelope then stands, refused to a client that cannot read it, and not counted."""
+    who = person(world, waited=False)
+    real = hybrid_keys.record_fetch
+
+    def crossing(db, user_id, *args):
+        stored(world, who, ENVELOPE_V2)
+        return real(db, user_id, *args)
+    monkeypatch.setattr(hybrid_keys, "record_fetch", crossing)
+    status, _h, answer = call(world, who, "GET", path=PRIVATE)
+    assert (status, answer) == refusal("zk-envelope-client-too-old")
+    assert fetches(world, who)[0][4:] == (False, None)
+
+
+# ------------------------------------------------------------------- beside an account deleted meanwhile
+
+def test_a_statement_for_an_account_deleted_meanwhile_is_account_gone(world, owner, still):
+    who, _public = owner(ENVELOPE)
+    issued, _server = _challenge(world, who)
+    with world.factory() as db:
+        db.query(m.User).filter(m.User.id == who).delete()
+        db.commit()
+    with world.factory() as db:
+        with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+            hybrid_keys.consume_account_challenge(db, who, issued["challenge_id"], 0x08, NOW)
+    assert refused.value.reason == hybrid_keys.WIRE_REASONS["account-gone"]
+
+
+def test_a_write_for_an_account_deleted_after_its_challenge_is_spent_is_account_gone(world, owner, still,
+                                                                                     monkeypatch):
+    from app.api import ecc_router
+    who, public = owner(ENVELOPE)
+    real = ecc_router._unseal_pop_challenge_key
+
+    def gone(*args):
+        with world.factory() as db:
+            db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == who).delete()
+            db.query(m.User).filter(m.User.id == who).delete()
+            db.commit()
+        return real(*args)
+    monkeypatch.setattr(ecc_router, "_unseal_pop_challenge_key", gone)
+    status, _h, answer = replace(world, who, public, ENVELOPE_V1_NEXT, headers=(READS,), replaces=_sha(ENVELOPE))
+    assert (status, answer) == refusal("account-gone")
+
+
+def test_a_registration_whose_wait_for_the_account_row_ran_out_is_busy(world, still, registering, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    class Held(Exception):
+        pgcode = "55P03"
+
+    def held(*args):
+        raise OperationalError("SELECT ... FOR NO KEY UPDATE", {}, Held())
+    monkeypatch.setattr(hybrid_keys, "register_first_envelope", held)
+    who = person(world, pair=False, waited=False)
+    status, headers, answer = registering(who, ENVELOPE)
+    assert status == 503 and answer["reason"] == api.BUSY_REASON and "retry-after" in headers

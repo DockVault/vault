@@ -1197,6 +1197,9 @@ def _field_form(key: str, value) -> bool:
         return isinstance(value, list) and all(_is_uuid(v) for v in value)
     if key == "lost_vaults":
         return lost_vaults_form(value)
+    if key == "replaces" and value is None:
+        # Null, written out, names no stored envelope (14.5).
+        return True
     if key in _HEX_KEYS:
         return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
     if key in _B64_KEYS:
@@ -1316,20 +1319,22 @@ ENVELOPE_RETIRE_ANSWERS = (PROOF_ACCEPTED, PROOF_MALFORMED, NO_CHALLENGE, OTHER_
                            *ENVELOPE_RETIRE_LOCKED_ORDER)
 
 
-def envelope_retire_body(encrypted_private_key: str, replaces: bytes, keeps: list, retires: list,
+def envelope_retire_body(encrypted_private_key: str, replaces: Optional[bytes], keeps: list, retires: list,
                          lost_vaults: list, gives_up: Optional[str]) -> bytes:
     """The body of operation 0x0A (key proof, 14.5): an envelope replacement that retires components by name, as the
     browser serializes it once, in the order of ``ENVELOPE_RETIRE_BODY_KEYS``: the new envelope as the string it
-    stores, the SHA-256 of the stored envelope it replaces in lowercase hex, the ids of the components whose seeds
-    the new envelope keeps, of those it retires (never none), the vaults the person confirmed losing with the
+    stores, the SHA-256 of the stored envelope it replaces in lowercase hex (null, written out, when none is stored:
+    a restore from an older kit by an account with a key in use and no envelope), the ids of the components whose
+    seeds the new envelope keeps, of those it retires (never none), the vaults the person confirmed losing with the
     epochs or generations of each, in the one form of ``lost_vaults_form`` (as the loss read names them), and the id
     of the key in use that the person agreed to give up, one of those it retires, or null, written out, when it
     gives up none. All six keys are always there."""
-    if len(replaces) != 32 or not retires or (gives_up is not None and gives_up not in retires) or \
-            not lost_vaults_form(list(lost_vaults)):
+    if (replaces is not None and len(replaces) != 32) or not retires or \
+            (gives_up is not None and gives_up not in retires) or not lost_vaults_form(list(lost_vaults)):
         raise ValueError("an envelope hash is 32 bytes, a retirement names a component, the key given up is one it "
                          "retires, and the vaults lost are in their one form")
-    return _compact({"encrypted_private_key": encrypted_private_key, "replaces": replaces.hex(), "keeps": list(keeps),
+    return _compact({"encrypted_private_key": encrypted_private_key,
+                     "replaces": None if replaces is None else replaces.hex(), "keeps": list(keeps),
                      "retires": list(retires), "lost_vaults": list(lost_vaults), "gives_up": gives_up})
 
 
@@ -1341,7 +1346,7 @@ def envelope_retire_transcript(**values) -> bytes:
 
 
 def check_envelope_retire(*, challenges: dict, account: ProofAccount, header: str, body: bytes, now: int,
-                          stored_envelope_sha256: bytes, loss: list) -> str:
+                          stored_envelope_sha256: Optional[bytes], loss: list) -> str:
     """The server's check of operation 0x0A (14.5), in its order: the header, with the identity MAC alone; the signed
     body, written again, with exactly the six keys, a component to retire, and ``gives_up`` null or one of those it
     retires; a live challenge of the caller's from the account table, issued for 0x0A; the identity MAC. It is the
@@ -1373,13 +1378,15 @@ def check_envelope_retire(*, challenges: dict, account: ProofAccount, header: st
     return envelope_retire_decision(value, stored_envelope_sha256, account.components, loss)
 
 
-def envelope_retire_decision(value: dict, stored_envelope_sha256: bytes, components: dict, loss: list) -> str:
+def envelope_retire_decision(value: dict, stored_envelope_sha256: Optional[bytes], components: dict,
+                             loss: list) -> str:
     """What an envelope replacement that retires components may do (key proof, 14.5; envelope design, sections 9
     and 10), decided under the account row lock once its identity MAC has passed, the first that fails giving the
     answer and nothing changing:
 
-    * ``replaces`` is the SHA-256 of the envelope stored now (``envelope-changed``): a request taken once is
-      refused the same way when sent again, since its envelope is then the stored one;
+    * ``replaces`` is the SHA-256 of the envelope stored now, or null while none is (``envelope-changed``): a
+      request taken once is refused the same way when sent again, since its envelope is then the stored one, and
+      null while one is stored, or a hash while none is, names what is not there;
     * ``gives_up``, when not null, is the caller's key in use now (``gives-up-not-in-use``): not a retired key, a
       waiting one or another person's;
     * every other component it retires is the caller's waiting key now (``key-in-use``): the key in use is retired
@@ -1392,7 +1399,9 @@ def envelope_retire_decision(value: dict, stored_envelope_sha256: bytes, compone
       (``loss-list-differs``): a vault, an epoch or a generation more or less than confirmed, or a vault whose kind
       changed, is a difference. Whether a vault is lost in whole, its files and the saved link addresses lost are
       named by the loss read, not bound."""
-    if not hmac.compare_digest(bytes.fromhex(value["replaces"]), stored_envelope_sha256):
+    replaces = value["replaces"]
+    if (replaces is None) != (stored_envelope_sha256 is None) or (
+            replaces is not None and not hmac.compare_digest(bytes.fromhex(replaces), stored_envelope_sha256)):
         return ENVELOPE_CHANGED
     gives_up = value["gives_up"]
     if gives_up is not None and components.get(gives_up) != "active":

@@ -6,7 +6,7 @@
   "vectors": [
     {
       "path": "pq-registration-v1.json",
-      "sha256": "0c686872ac7851a8cc940a2f4061deecb521d0d15309d315c699789f011ffdd6"
+      "sha256": "bd466bdaa503fc7a77f45cd70d498de9a74ab135b4ee7b028b32e605ab0583b1"
     },
     {
       "path": "pq-registration-v1-refusals.json",
