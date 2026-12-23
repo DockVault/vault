@@ -64,7 +64,12 @@ def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
 
 
-def _body(key=KEY_A, generation=1, envelope=ENVELOPE_SHA256, **more):
+# The envelope of the newer form a registration names: only such an envelope holds a key's seed.
+SEEDS = '{"v":2,"envelope":"the bytes that hold the seeds"}'
+SEEDS_SHA256 = hashlib.sha256(SEEDS.encode()).hexdigest()
+
+
+def _body(key=KEY_A, generation=1, envelope=SEEDS_SHA256, **more):
     return {"public_key": _b64(key), "generation": generation, "envelope_sha256": envelope, **more}
 
 
@@ -101,20 +106,25 @@ def world(tmp_path, monkeypatch):
     engine.dispose()
 
 
-def person(w, *, pair=True, waited=True, name=None):
+def person(w, *, pair=True, waited=True, name=None, envelope=ENVELOPE):
     with w.factory() as db:
         user = m.User(id=uuid.uuid4(), username=name or "p" + uuid.uuid4().hex[:8], password_hash="x",
                       role=m.RoleEnum.USER, is_active=True)
         db.add(user)
         db.flush()
         if pair:
-            db.add(m.UserKeyPair(user_id=user.id, public_key="classical", encrypted_private_key=ENVELOPE,
+            db.add(m.UserKeyPair(user_id=user.id, public_key="classical", encrypted_private_key=envelope,
                                  fingerprint="f" * 64))
         if waited:
             db.add(m.ZkWebOnlyChoice(user_id=user.id, first_fetch_at=datetime.utcnow() - timedelta(days=40),
                                      web_only_chosen_at=datetime.utcnow()))
         db.commit()
         return user.id
+
+
+def holder(w, **made):
+    """A person whose stored envelope is of the newer form."""
+    return person(w, envelope=SEEDS, **made)
 
 
 def component(w, who, key, *, status="active", generation=1):
@@ -213,7 +223,7 @@ def answered(got, reason):
 # ----------------------------------------------------------------------------------------------- registration
 
 def test_a_first_key_is_registered_waiting_with_every_field(world):
-    who = person(world)
+    who = holder(world)
     status, _headers, body = call(world, who, body=_body())
     assert status == 201, body
     assert set(body) == {"component_id", "key_suite", "generation", "status", "key_sha384", "created"}
@@ -230,7 +240,7 @@ def test_a_first_key_is_registered_waiting_with_every_field(world):
 
 @pytest.mark.parametrize("name", ["pq person", "pq other", "pq team", "pq team generation 3", "pq pending person"])
 def test_each_reference_key_is_taken_with_its_hash_and_fingerprint(world, name):
-    who = person(world)
+    who = holder(world)
     status, _headers, body = call(world, who, body=_body(KEYS[name]))
     assert status == 201, body
     assert body["key_sha384"] == KEY_SHA384[name]
@@ -242,11 +252,11 @@ def test_each_reference_key_is_taken_with_its_hash_and_fingerprint(world, name):
 
 
 def test_the_same_key_again_answers_its_row_and_writes_nothing(world):
-    who = person(world)
+    who = holder(world)
     first = call(world, who, body=_body())[2]
     status, _headers, again = call(world, who, body=_body())
     assert status == 201 and again == {**first, "created": False}
-    owner = person(world)
+    owner = holder(world)
     made = component(world, owner, KEY_C)
     status, _headers, body = call(world, owner, body=_body(KEY_C, generation=2))
     assert (status, body["component_id"], body["status"], body["created"]) == (201, str(made), "active", False)
@@ -254,7 +264,7 @@ def test_the_same_key_again_answers_its_row_and_writes_nothing(world):
 
 
 def test_a_temporary_sign_in_is_refused_before_the_rate_budget(world):
-    who = person(world)
+    who = holder(world)
     world.temp = True
     answered(call(world, who, body=_body()), "zk-temporary-credential")
     answered(call(world, who, body={"generation": "not even a body"}), "zk-temporary-credential")
@@ -275,14 +285,14 @@ def test_a_temporary_sign_in_is_refused_before_the_rate_budget(world):
     b"{not json",
 ])
 def test_a_body_the_route_cannot_read_is_request_invalid_before_the_budget(world, bad):
-    who = person(world)
+    who = holder(world)
     status, _headers, body = call(world, who, body=bad)
     assert status == 422 and isinstance(body["detail"], list) and "reason" not in body, body
     assert world.limits == [] and rows(world, who) == []
 
 
 def test_too_many_registrations_are_rate_limited(world):
-    who = person(world)
+    who = holder(world)
     world.limited = True
     status, headers, body = call(world, who, body=_body())
     assert (status, body) == (429, {"detail": "Too many key-management requests; please slow down."})
@@ -291,7 +301,7 @@ def test_too_many_registrations_are_rate_limited(world):
 
 
 def test_a_library_that_cannot_run_is_crypto_unavailable_never_busy(world):
-    who = person(world)
+    who = holder(world)
     hybrid_kem.reset(hybrid_kem.Unavailable("no ML-KEM here"))
     status, headers, body = call(world, who, body=_body())
     assert status == 503 and "retry-after" not in headers, (headers, body)
@@ -301,7 +311,7 @@ def test_a_library_that_cannot_run_is_crypto_unavailable_never_busy(world):
 
 
 def test_a_provider_failure_inside_the_key_check_is_crypto_unavailable(world, monkeypatch):
-    who = person(world)
+    who = holder(world)
 
     def fails(public):
         raise SelfTestFailed("the provider failed")
@@ -318,7 +328,7 @@ def test_crypto_unavailable_words_never_sign_a_page_out():
 
 
 def test_a_held_envelope_refuses_the_registration(world, monkeypatch):
-    who = person(world)
+    who = holder(world)
     monkeypatch.setattr(envelope_hold, "held_until", lambda db, user, now=None: datetime.utcnow())
     status, _headers, body = call(world, who, body=_body())
     assert status == 403 and body["reason"] == "zk-envelope-hold", body
@@ -326,7 +336,7 @@ def test_a_held_envelope_refuses_the_registration(world, monkeypatch):
 
 
 def test_a_hold_placed_after_the_routes_first_look_is_seen_under_the_lock(world, monkeypatch):
-    who = person(world)
+    who = holder(world)
     looks = []
 
     def held_from_the_second_look(db, user, now=None):
@@ -352,18 +362,18 @@ def _compressed_marker(key):
 
 @pytest.mark.parametrize("spoil", [_over_the_modulus, _point_off_the_curve, _compressed_marker])
 def test_a_key_that_is_not_one_is_key_malformed(world, spoil):
-    who = person(world)
+    who = holder(world)
     answered(call(world, who, body=_body(spoil(KEY_A))), "key-malformed")
     assert rows(world, who) == []
 
 
 def test_an_account_without_its_classical_key_is_refused(world):
-    who = person(world, pair=False)
+    who = holder(world, pair=False)
     answered(call(world, who, body=_body()), "no-encryption-key")
 
 
 def test_an_account_deleted_while_the_request_ran_is_account_gone(world):
-    who = person(world)
+    who = holder(world)
     world.gone = True
     status, _headers, body = call(world, who, body=_body())
     assert (status, body) == (401, {"detail": "Session has been terminated. Please login again.",
@@ -371,21 +381,21 @@ def test_an_account_deleted_while_the_request_ran_is_account_gone(world):
 
 
 def test_the_first_key_waits_thirty_days(world):
-    no_record = person(world, waited=False)
+    no_record = holder(world, waited=False)
     answered(call(world, no_record, body=_body()), "pq-key-waiting")
-    recent = person(world, waited=False)
+    recent = holder(world, waited=False)
     with world.factory() as db:
         db.add(m.ZkWebOnlyChoice(user_id=recent, first_fetch_at=datetime.utcnow() - timedelta(days=29)))
         db.commit()
     answered(call(world, recent, body=_body()), "pq-key-waiting")
-    old_app = person(world, waited=False)
+    old_app = holder(world, waited=False)
     with world.factory() as db:
         db.add(m.ZkWebOnlyChoice(user_id=old_app, first_fetch_at=datetime.utcnow() - timedelta(days=60)))
         db.add(m.ZkEnvelopeFetch(user_id=old_app, client_kind="token", client_ref="r", client_name="an old app",
                                  last_fetch_at=datetime.utcnow(), last_without_header_at=datetime.utcnow()))
         db.commit()
     answered(call(world, old_app, body=_body()), "pq-key-waiting")
-    passed = person(world, waited=False)
+    passed = holder(world, waited=False)
     with world.factory() as db:
         db.add(m.ZkWebOnlyChoice(user_id=passed, first_fetch_at=datetime.utcnow() - timedelta(days=31)))
         db.add(m.ZkEnvelopeFetch(user_id=passed, client_kind="token", client_ref="r", client_name="an old app",
@@ -398,42 +408,50 @@ def test_the_first_key_waits_thirty_days(world):
 @pytest.mark.parametrize("setting", ["off", "admin-run"])
 def test_no_first_key_while_the_server_writes_none(world, setting):
     world.setting = setting
-    who = person(world)
+    who = holder(world)
     answered(call(world, who, body=_body()), "pq-key-writes-off")
-    replacing = person(world)
+    replacing = holder(world)
     component(world, replacing, KEY_B, status="retired")
     status, _headers, body = call(world, replacing, body=_body(generation=2))
     assert (status, body["generation"], body["status"]) == (201, 2, "pending-pop"), body
 
 
 def test_an_envelope_changed_in_another_tab_is_refused_before_any_write(world):
-    who = person(world)
+    who = holder(world)
     answered(call(world, who, body=_body(envelope="0" * 64)), "envelope-differs")
     assert rows(world, who) == [] and last_generation(world, who) is None
 
 
 def test_a_retired_key_is_never_taken_again(world):
-    who = person(world)
+    who = holder(world)
     component(world, who, KEY_A, status="retired")
     answered(call(world, who, body=_body(KEY_A, generation=2)), "key-retired")
     assert rows(world, who) == [(1, "retired", _b64(KEY_A))]
 
 
 def test_a_number_is_never_given_twice(world):
-    who = person(world)
+    who = holder(world)
     answered(call(world, who, body=_body(generation=2)), "generation-not-next")
     assert call(world, who, body=_body(KEY_A, generation=1))[0] == 201
+    # While it waits, another key is refused and nothing is written: the waiting key stays as it was.
+    for generation in (1, 2):
+        answered(call(world, who, body=_body(KEY_B, generation=generation)), "waiting-exists")
+    assert rows(world, who) == [(1, "pending-pop", _b64(KEY_A))] and last_generation(world, who) == 1
+    # Once it is gone (retired, as by the envelope write that gives it up), its number is spent.
+    with world.factory() as db:
+        db.query(m.UserKeyComponent).filter(m.UserKeyComponent.user_id == who).update(
+            {"status": "retired", "retired_at": datetime.utcnow()})
+        db.commit()
     answered(call(world, who, body=_body(KEY_B, generation=1)), "generation-not-next")
     status, _headers, body = call(world, who, body=_body(KEY_B, generation=2))
     assert (status, body["generation"], body["created"]) == (201, 2, True)
-    # The waiting key it replaced is retired, its row kept, so its number is spent and the key is not taken again.
     assert rows(world, who) == [(1, "retired", _b64(KEY_A)), (2, "pending-pop", _b64(KEY_B))]
     answered(call(world, who, body=_body(KEY_A, generation=3)), "key-retired")
     assert call(world, who, method="GET")[2]["next_generation"] == 3
 
 
 def test_a_second_active_key_is_refused(world):
-    who = person(world)
+    who = holder(world)
     component(world, who, KEY_A)
     answered(call(world, who, body=_body(KEY_B, generation=2)), "active-exists")
     assert rows(world, who) == [(1, "active", _b64(KEY_A))]
@@ -444,7 +462,7 @@ def test_where_two_refusals_hold_the_earlier_one_answers(world, monkeypatch):
     hold = {"on": False}
     monkeypatch.setattr(envelope_hold, "held_until",
                         lambda db, user, now=None: datetime.utcnow() if hold["on"] else None)
-    who = person(world)
+    who = holder(world)
     world.temp = True
     answered(call(world, who, body=b"{"), "zk-temporary-credential")
     world.temp, world.limited = False, True
@@ -456,14 +474,16 @@ def test_where_two_refusals_hold_the_earlier_one_answers(world, monkeypatch):
     hybrid_kem.reset()
     assert call(world, who, body=_body(_over_the_modulus(KEY_A)))[2]["reason"] == "zk-envelope-hold"
     hold["on"] = False
-    bare = person(world, pair=False, waited=False)
+    bare = holder(world, pair=False, waited=False)
     answered(call(world, bare, body=_body(_over_the_modulus(KEY_A))), "key-malformed")
     answered(call(world, bare, body=_body()), "no-encryption-key")
     world.setting = "off"
-    answered(call(world, person(world, waited=False), body=_body()), "pq-key-waiting")
-    answered(call(world, person(world), body=_body(envelope="0" * 64)), "pq-key-writes-off")
+    # The setting before the wait, the order of the first envelope's write too.
+    answered(call(world, holder(world, waited=False), body=_body()), "pq-key-writes-off")
+    answered(call(world, holder(world), body=_body(envelope="0" * 64)), "pq-key-writes-off")
     world.setting = "on-unlock"
-    retired = person(world)
+    answered(call(world, holder(world, waited=False), body=_body(envelope="0" * 64)), "pq-key-waiting")
+    retired = holder(world)
     component(world, retired, KEY_A, status="retired")
     answered(call(world, retired, body=_body(KEY_A, generation=2, envelope="0" * 64)), "envelope-differs")
     component(world, retired, KEY_B, generation=2)
@@ -472,7 +492,7 @@ def test_where_two_refusals_hold_the_earlier_one_answers(world, monkeypatch):
 
 
 def test_a_deadlock_reruns_the_transaction_and_its_audit_is_sent_once(world, monkeypatch):
-    who = person(world)
+    who = holder(world)
     real, tries = hybrid_keys.register, []
 
     def deadlocks_once(db, *args, **kwargs):
@@ -495,7 +515,7 @@ def _deadlock():
 
 
 def test_deadlocks_past_the_reruns_answer_busy_with_its_reason(world, monkeypatch):
-    who = person(world)
+    who = holder(world)
     tries = []
 
     def always(db, *args, **kwargs):
@@ -520,7 +540,7 @@ def test_the_shared_busy_answers_carry_their_reason():
 # ---------------------------------------------------------------------------------------------------- the list
 
 def test_ones_own_keys_are_listed_newest_first_with_every_field(world):
-    who = person(world)
+    who = holder(world)
     status, _headers, body = call(world, who, method="GET")
     assert (status, body) == (200, {"components": [], "next_generation": 1})
     made = call(world, who, body=_body())[2]
@@ -538,9 +558,9 @@ def test_ones_own_keys_are_listed_newest_first_with_every_field(world):
 
 def test_the_next_number_never_goes_back_to_one_once_a_number_was_given(world):
     """Whether the only key was retired (so not listed), or a waiting key was removed and left no row at all."""
-    retired = person(world)
+    retired = holder(world)
     component(world, retired, KEY_A, status="retired", generation=1)
-    removed = person(world)
+    removed = holder(world)
     with world.factory() as db:
         db.add(m.UserKeyGeneration(user_id=removed, key_suite_id=0x0102, last_generation=1))
         db.commit()
@@ -549,12 +569,12 @@ def test_the_next_number_never_goes_back_to_one_once_a_number_was_given(world):
         answered(call(world, who, body=_body(KEY_B, generation=1)), "generation-not-next")
         assert call(world, who, body=_body(KEY_B, generation=2))[0] == 201
         assert call(world, who, method="GET")[2]["next_generation"] == 3
-    never = person(world)
+    never = holder(world)
     assert call(world, never, method="GET")[2] == {"components": [], "next_generation": 1}
 
 
 def test_a_retired_key_is_never_listed(world):
-    who = person(world)
+    who = holder(world)
     component(world, who, KEY_A, status="retired", generation=1)
     component(world, who, KEY_B, status="active", generation=2)
     component(world, who, KEY_C, status="pending-pop", generation=3)
@@ -562,7 +582,7 @@ def test_a_retired_key_is_never_listed(world):
     assert [(c["generation"], c["status"]) for c in body["components"]] == [(3, "pending-pop"), (2, "active")]
     assert body["components"][1]["activated_at"].endswith("Z")
     assert body["next_generation"] == 4
-    other = person(world)
+    other = holder(world)
     component(world, other, KEY_A, status="retired", generation=1)
     assert call(world, other, method="GET")[2] == {"components": [], "next_generation": 2}
     status, _headers, made = call(world, other, body=_body(KEY_B, generation=2))
@@ -705,3 +725,70 @@ def test_a_replacement_the_route_cannot_read_is_request_invalid(world, owner, ba
     status, _h, answer = replace(world, who, public, ENVELOPE_V2_NEXT, **bad)
     assert status == 422 and isinstance(answer["detail"], list)
     assert stored_envelope(world, who) == ENVELOPE_V2
+
+
+# ------------------------------------------------------------------------------- the registration's later rules
+
+def test_no_key_is_registered_under_an_envelope_of_the_older_form(world):
+    """An envelope of the older form cannot hold a key's seed: a key registered under it, once active, would be
+    stored nowhere. The registration names the stored bytes rightly and is still refused, and writes nothing."""
+    who = person(world)
+    answered(call(world, who, body=_body(envelope=ENVELOPE_SHA256)), "envelope-differs")
+    assert rows(world, who) == [] and last_generation(world, who) is None and world.audits == []
+
+
+def test_the_same_waiting_key_again_gets_its_answer_whatever_the_setting(world):
+    who = holder(world)
+    first = call(world, who, body=_body())[2]
+    world.setting = "off"
+    status, _headers, again = call(world, who, body=_body())
+    assert (status, again) == (201, {**first, "created": False})
+
+
+@pytest.mark.parametrize("setting", ["off", "on-unlock"])
+def test_an_account_once_given_a_number_is_not_asked_the_wait_or_the_setting(world, setting):
+    """The first key is the key of an account never given a number (its number row): the number alone says it."""
+    world.setting = setting
+    who = holder(world, waited=False)
+    with world.factory() as db:
+        db.add(m.UserKeyGeneration(user_id=who, key_suite_id=0x0102, last_generation=1))
+        db.commit()
+    status, _headers, body = call(world, who, body=_body(generation=2))
+    assert (status, body["generation"], body["created"]) == (201, 2, True)
+
+
+def test_a_second_key_while_one_waits_is_refused_in_its_place_among_the_refusals(world):
+    assert hybrid_keys.REFUSALS["waiting-exists"] == (
+        409, "Your post-quantum key is being set up in another tab or on another device. Try again in a moment.")
+    who = holder(world)
+    waiting = component(world, who, KEY_A, status="pending-pop")
+    before = rows(world, who)
+    # Earlier answers win: the envelope named wrongly, the same key again.
+    answered(call(world, who, body=_body(KEY_B, generation=2, envelope="0" * 64)), "envelope-differs")
+    status, _headers, again = call(world, who, body=_body(KEY_A, generation=5))
+    assert (status, again["component_id"], again["created"]) == (201, str(waiting), False)
+    # Then waiting-exists, before the number's check.
+    answered(call(world, who, body=_body(KEY_B, generation=5)), "waiting-exists")
+    # active-exists answers before it.
+    component(world, who, KEY_C, generation=2)
+    answered(call(world, who, body=_body(KEY_B, generation=3)), "active-exists")
+    assert rows(world, who) == before + [(2, "active", _b64(KEY_C))] and len(world.audits) == 0
+
+
+def test_an_older_envelope_that_says_it_keeps_a_key_is_refused(world, owner):
+    """Only an envelope of the newer form holds a key's seed: an older one naming a key in keeps is refused."""
+    who, public = owner(ENVELOPE)
+    active = component(world, who, KEY_A)
+    for keeps in ([str(active)], [str(uuid.uuid4())]):
+        status, _h, answer = replace(world, who, public, ENVELOPE_V1_NEXT, keeps=keeps)
+        assert (status, answer) == refusal("components-not-kept")
+        assert stored_envelope(world, who) == ENVELOPE
+
+
+def test_another_persons_waiting_key_is_not_one_to_keep(world, owner):
+    who, public = owner(ENVELOPE)
+    other = person(world)
+    component(world, other, KEY_B, status="pending-pop")
+    component(world, other, KEY_C, status="active", generation=2)
+    status, _h, answer = replace(world, who, public, ENVELOPE_V1_NEXT)
+    assert (status, answer["envelope_sha256"]) == (200, _sha(ENVELOPE_V1_NEXT))

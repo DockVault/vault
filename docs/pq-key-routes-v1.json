@@ -77,7 +77,7 @@
       "notes": "These answer with a warning, never a refusal: the change is made, and the success answer carries vaults_nobody_else_opens. The routes are not in this file yet; each carries this optional field when it is, and none of them refuses for this cause."
     },
     "lost_vaults": "The vaults lost, as the loss routes name them and the body of 0x0A carries them: each vault an object of exactly two keys, vault_id first, then epochs (a direct vault) or generations (a hierarchical vault), never both and never neither; the numbers whole, ascending, none twice, never none; the vaults ascending by id, none twice. One loss has one body. The page sends back the vaults and numbers the loss route gave, as it gave them, and works nothing out itself. The server computes the loss again under its locks and compares the two as sets of vault, kind and number: an epoch or generation more or fewer, a vault more or fewer, or a vault whose kind changed is loss-list-differs; the same epochs or generations lost are the same loss whatever else of the vault changed. whole, files and links_lost are named on the loss routes and never bound (key-proof design, section 14.5).",
-    "lost_vaults_size": "envelope-replace reads at most 1 MiB. Everything of the retire form but lost_vaults takes at most 49,425 bytes (an envelope of 16,384 bytes at most three bytes each, and 273 bytes more with the two keys a person can have at once), which leaves 999,151 bytes: a vault lost takes 68 bytes besides its numbers with generations (63 with epochs) and one for the comma before it, a number at most eleven. Nothing bounds how many vaults a person holds a key of or how many epochs or generations a vault has, so a loss may not fit. The page works out the body's length before it asks for a challenge; when it would pass 1 MiB it sends nothing and shows: \"This restore would lose more vaults than one confirmation can name. Nothing was saved. Leave or delete the vaults you will not need again, or ask the people who manage them to open them, so that fewer are lost, and try again.\" A body sent anyway is body-too-large; there is no other code for it (key-proof design, section 14.5)."
+    "lost_vaults_size": "envelope-replace reads at most 1 MiB. Everything of the retire form but lost_vaults takes at most 49,425 bytes (an envelope of 16,384 bytes at most three bytes each, and 273 bytes more with the two keys a person can have at once), which leaves 999,151 bytes: a vault lost takes 68 bytes besides its numbers with generations (63 with epochs) and one for the comma before it, a number at most eleven. Nothing bounds how many vaults a person holds a key of or how many epochs or generations a vault has, so a loss may not fit. The page works out the body's length before it asks for a challenge; when it would pass 1 MiB it sends nothing and shows: \"This restore would lose more vaults than one confirmation can name. Nothing was saved. Leave or delete the vaults you will not need again, or ask the people who manage them to open them, so that fewer are lost, and try again.\" For a passphrase change, which gives up a key too, it shows the same with its own first sentence: \"This change would lose more vaults than one confirmation can name. Nothing was saved. Leave or delete the vaults you will not need again, or ask the people who manage them to open them, so that fewer are lost, and try again.\" A body sent anyway is body-too-large; there is no other code for it (key-proof design, section 14.5)."
   },
   "headers": [
     {
@@ -422,12 +422,15 @@
       ],
       "notes": [
         "The checks, in this order; the first that fails is the answer: whether the server writes new keys now (pq-key-writes-off, then pq-key-waiting); the envelope hash against the stored bytes (envelope-differs); the caller's row of the same key type and public key, a waiting or active row returned as it is (201, created false) and a retired row refused (key-retired); an active key of this type (active-exists); another waiting key of this type (waiting-exists); then the generation (generation-not-next).",
+        "pq-key-writes-off and pq-key-waiting are asked of a first key only, the key of an account never given a number of this type: an account once given one, and a key sent again, are not asked them. For a first key every CRYPTO_REWRAP value but on-unlock counts as off, admin-run included.",
+        "A waiting key that was retired, given up by name in an envelope write, by the 30-day clean-up or by a proof of possession that found another key active, and is sent again, answers key-retired, as any retired key does.",
         "A person who has another waiting key of this type gets waiting-exists, and nothing is written: a registration never retires or removes anything. Otherwise the new row is made waiting under the generation the request names, in one transaction under the account row lock. A person has at most one waiting key of a type.",
         "A waiting key goes in three ways only: by name in an envelope write with the identity key proof (operation 0x0A, gives_up null); by the clean-up 30 days after its row was created, which retires it and never deletes it; or with the account.",
         "The envelope hash is compared with the stored bytes in the writing transaction, under the account row lock, before anything is written.",
         "A session whose sign-in details an administrator changed recently is held (zk-envelope-hold) and cannot register.",
         "A replacement key for a person who has had one is outside the 30-day wait.",
-        "Set-up order, one flow: classical registration (key-register); the web-only statement where it is offered and chosen; an envelope write of the new format that holds the seed under next_generation (envelope-replace); this registration; the possession check; then the recovery kit, offered once, after the last write. A break at any point leaves a person who can unlock and open everything: the page resumes from hybrid-keys-own, envelope-read and envelope-wait. A seed the envelope holds that was never registered is never registered later: the page leaves it out and draws a new one under next_generation in the same envelope-replace. The kit is not offered while the server writes nothing new."
+        "Set-up order, one flow: classical registration (key-register); the web-only statement where it is offered and chosen; an envelope write of the new format that holds the seed under next_generation (envelope-replace); this registration; the possession check; then the recovery kit, offered once, after the last write. A break at any point leaves a person who can unlock and open everything: the page resumes from hybrid-keys-own, envelope-read and envelope-wait. A seed the envelope holds that was never registered is never registered later: the page leaves it out and draws a new one under next_generation in the same envelope-replace. The kit is not offered while the server writes nothing new.",
+        "A registration is audited under the action zk_keypair_registered, after its commit."
       ]
     },
     {
@@ -657,9 +660,9 @@
         "route-absent"
       ],
       "notes": [
-        "A person has at most one waiting key of a type, since a registration is refused while one exists (waiting-exists), so activation leaves no other waiting key behind.",
         "If another key of the type is already active, the answer is active-exists and this waiting key is retired, never deleted: the proof carries the identity key, so this is the person's own act; its number is not used again. A registration refuses a key while another is active or waiting, so this is reached only when two tabs set up keys at once.",
-        "The envelope hash is compared with the stored bytes in the activating transaction, under the account row lock, before anything is written (envelope-differs)."
+        "The envelope hash is compared with the stored bytes in the activating transaction, under the account row lock, before anything is written (envelope-differs).",
+        "A proof of possession under CRYPTO_REWRAP off stays allowed: the setting decides whether a first key is registered, and a key already waiting may still be finished."
       ]
     },
     {
@@ -867,7 +870,8 @@
         "route-absent"
       ],
       "notes": [
-        "Same gate as the classical public-key lookup: the caller manages a vault and may reach the person."
+        "Same gate as the classical public-key lookup: the caller manages a vault and may reach the person.",
+        "A user_id that is not a uuid answers 200 with an empty list of components, as for a person the caller may not reach."
       ]
     },
     {
@@ -5764,7 +5768,7 @@
         "when": "after-fetch",
         "what": "List your own keys and go on with the active one. A waiting key the list still names goes into retires of the next envelope write, with the retirement proof and gives_up null."
       },
-      "notes": "On registration: the person already has an active key of this type. On the possession check: a key of the type is already active; nothing is written and the waiting key of this request stays until it is retired by name or by the 30-day clean-up."
+      "notes": "On registration: the person already has an active key of this type. On the possession check: a key of the type is already active; the waiting key of this request is retired, never deleted, and its number is not used again (the proof carries the identity key, so this is the person's own act)."
     },
     {
       "code": "waiting-exists",
@@ -6623,7 +6627,7 @@
         "when": "after-fetch",
         "what": "List your own keys, take next_generation, draw a new key under that number, store its seed in the envelope, then register it."
       },
-      "notes": "The public key is that of one of the caller's retired keys. A retired key is never returned or made usable again.",
+      "notes": "The public key is that of one of the caller's retired keys. A retired key is never returned or made usable again. A waiting key given up by name, retired by the 30-day clean-up or by a proof of possession that found another key active, and sent again, is one of them.",
       "extra_fields": null
     },
     {
@@ -7201,6 +7205,32 @@
       "name": "a retired key sent again",
       "route": "hybrid-key-register",
       "given": "The key of generation 1 is retired.",
+      "request": {
+        "method": "POST",
+        "path": "/ecc/keys/hybrid",
+        "headers": {
+          "X-DV-Client": "page",
+          "X-DV-Session": "0123456789abcdef0123456789abcdef",
+          "X-DV-Crypto": "0x0204 0x0213 0x0223 0x0232 0x0242 0x0503"
+        },
+        "body": "{\"public_key\":\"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\",\"generation\":2,\"envelope_sha256\":\"c85f1f73154c7535d0ffaf527b6002c22afd766deff412184c00d233144e1684\"}"
+      },
+      "response": {
+        "status": 409,
+        "code": "key-retired",
+        "body": {
+          "detail": "This key was removed from your account. Try again with a new key.",
+          "reason": "key-retired"
+        }
+      },
+      "make": [
+        "request.body.envelope_sha256"
+      ]
+    },
+    {
+      "name": "a waiting key given up and sent again",
+      "route": "hybrid-key-register",
+      "given": "The person's waiting key of generation 1 was given up by name in an envelope write in another tab (0x0A, gives_up null); the same public key is sent again.",
       "request": {
         "method": "POST",
         "path": "/ecc/keys/hybrid",

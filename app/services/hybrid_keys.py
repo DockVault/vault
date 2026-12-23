@@ -29,7 +29,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from app.core import after_commit
+from app.core import after_commit, pq_wrap_marker
 from app.core.crypto_providers import hybrid_kem
 
 SUITE_ID = hybrid_kem.SUITE_ID
@@ -61,6 +61,8 @@ REFUSALS = {
     "key-retired": (409, "This key was removed from your account. Try again with a new key."),
     "generation-not-next": (409, "Your key set-up was overtaken by another tab. Try again."),
     "active-exists": (409, "You already have an active post-quantum key."),
+    "waiting-exists": (409, "Your post-quantum key is being set up in another tab or on another device. "
+                            "Try again in a moment."),
     # The envelope's replacement (PUT /ecc/keys/private), envelope design section 9.
     "replaces-required": (
         400, "This page cannot save your encryption key safely. Reload the page. In DockVault Desktop, use the "
@@ -221,17 +223,6 @@ def register(db, user_id, username, public_key: bytes, public_key_b64: str, gene
     pair = db.query(UserKeyPair).filter(UserKeyPair.user_id == user_id).first()
     if pair is None:
         raise HybridKeyRefusal("no-encryption-key")
-    first = (db.query(UserKeyComponent.id)
-             .filter(UserKeyComponent.user_id == user_id, UserKeyComponent.key_suite_id == SUITE_ID,
-                     UserKeyComponent.status.in_((ACTIVE, RETIRED)))
-             .first()) is None
-    if first:
-        if not wait_has_passed(db, user_id, now):
-            raise HybridKeyRefusal("pq-key-waiting")
-        if rewrap_setting() != FIRST_KEYS_SETTING:
-            raise HybridKeyRefusal("pq-key-writes-off")
-    if envelope_sha256(pair.encrypted_private_key) != envelope_hash:
-        raise HybridKeyRefusal("envelope-differs")
     mine = (db.query(UserKeyComponent)
             .filter(UserKeyComponent.user_id == user_id, UserKeyComponent.key_suite_id == SUITE_ID)
             .order_by(UserKeyComponent.id)
@@ -239,6 +230,19 @@ def register(db, user_id, username, public_key: bytes, public_key_b64: str, gene
             .all())
     key_print = fingerprint(public_key)
     same = next((row for row in mine if row.fingerprint == key_print), None)
+    # A first key is one of an account never given a key number (conventions.first_envelope), and the same key
+    # sent again is not a new one: it gets its answer again, whatever the setting and the wait say now.
+    # In the contract's order, as for the first envelope of the newer form: the setting, then the wait.
+    if same is None and never_given_a_number(db, user_id):
+        if rewrap_setting() != FIRST_KEYS_SETTING:
+            raise HybridKeyRefusal("pq-key-writes-off")
+        if not wait_has_passed(db, user_id, now):
+            raise HybridKeyRefusal("pq-key-waiting")
+    # A key's seed is kept only in an envelope of the newer form: under an older one, a key that became active
+    # would be stored nowhere. Its sentence (the saved key changed, try again) is what the page does about it.
+    if envelope_sha256(pair.encrypted_private_key) != envelope_hash \
+            or not pq_wrap_marker.is_newer_envelope(pair.encrypted_private_key):
+        raise HybridKeyRefusal("envelope-differs")
     if same is not None:
         if same.status == RETIRED:
             raise HybridKeyRefusal("key-retired")
@@ -248,6 +252,12 @@ def register(db, user_id, username, public_key: bytes, public_key_b64: str, gene
         return answer
     if any(row.status == ACTIVE for row in mine):
         raise HybridKeyRefusal("active-exists")
+    # A registration never retires anything: a session without the identity key could otherwise retire the
+    # person's waiting key again and again. A waiting key goes only by name in an envelope write that carries the
+    # identity proof, by the clean-up of keys left waiting, or with the account. This holds because registering
+    # and giving a key up are joined: the envelope write that names a key is the one that can let it go.
+    if any(row.status == PENDING for row in mine):
+        raise HybridKeyRefusal("waiting-exists")
     numbers = (db.query(UserKeyGeneration)
                .filter(UserKeyGeneration.user_id == user_id, UserKeyGeneration.key_suite_id == SUITE_ID)
                .with_for_update()
@@ -255,12 +265,6 @@ def register(db, user_id, username, public_key: bytes, public_key_b64: str, gene
     following = (numbers.last_generation + 1) if numbers is not None else 1
     if generation != following:
         raise HybridKeyRefusal("generation-not-next")
-    # The waiting key it replaces is retired, never deleted: a key's row stays, so its number and its fingerprint
-    # are never given again. Nothing is sealed to a waiting key (the wraps name an active one), so none is touched.
-    for row in mine:
-        if row.status == PENDING:
-            row.status, row.retired_at = RETIRED, now
-    db.flush()
     if numbers is None:
         db.add(UserKeyGeneration(user_id=user_id, key_suite_id=SUITE_ID, last_generation=following))
     else:
@@ -380,6 +384,7 @@ def issue_challenge(db, user_id, component_id, at: datetime) -> dict:
            .with_for_update(read=True).first())
     if row is None or row.user_id != user_id or row.key_suite_id != SUITE_ID or row.status != PENDING:
         raise HybridKeyRefusal("pop-challenge-unavailable")
+    _drop_expired_challenges(db, user_id, at)
     public = base64.b64decode(row.public_key)
     challenge_id, expiry, challenge = uuid.uuid4(), _unix(at) + CHALLENGE_LIFETIME, os.urandom(CHALLENGE_BYTES)
     server_private_pem, server_public_pem, nonce_b64 = _crypto(zk_key_proof.generate_challenge)
@@ -393,6 +398,15 @@ def issue_challenge(db, user_id, component_id, at: datetime) -> dict:
     return {"challenge_id": str(challenge_id), "expires_at": expiry, "expires_in": CHALLENGE_LIFETIME,
             "server_ephemeral_public_key": server_public_pem, "nonce": nonce_b64,
             "sealed_challenge": base64.b64encode(sealed).decode("ascii")}
+
+
+def _drop_expired_challenges(db, user_id, at: datetime) -> None:
+    """The caller's account challenges past their expiry, each with its sealed one-time key, deleted when the
+    caller asks for a new one (the pruner deletes the rest)."""
+    from app.core.models import ZkAccountChallenge
+    (db.query(ZkAccountChallenge)
+     .filter(ZkAccountChallenge.user_id == user_id, ZkAccountChallenge.expires_at <= at)
+     .delete(synchronize_session=False))
 
 
 def _lower_uuid(value) -> bool:
@@ -430,11 +444,13 @@ def read_possession_body(raw: bytes) -> dict:
 
 
 def consume_challenge(db, user_id, challenge_id, component_id, at: datetime) -> dict:
-    """The consumption's transaction (v3 design 5.4, step 4): under the challenge row's lock, the row is the
+    """The consumption's transaction (v3 design 5.4, step 4): under the account row's lock, then the challenge row's
+    (the house order), the row is the
     caller's, names this key, and the key still waits; then the stored expiry; then the row is deleted, and the
     deletion committed, before anything else is checked. Gives what the check needs, read from the row."""
     from app.core.models import UserKeyComponent, ZkAccountChallenge
     from app.core.security import SecretPurpose, decrypt_secret_strict
+    lock_account(db, user_id)
     row = (db.query(ZkAccountChallenge).filter(ZkAccountChallenge.id == uuid.UUID(challenge_id))
            .with_for_update().first())
     if row is None or row.user_id != user_id or row.op != OP_HYBRID_KEY or str(row.component_id) != component_id:
@@ -495,7 +511,8 @@ def prove_possession(db, user_id, username, captured: dict, body: dict, raw: byt
                           captured["expiry"])
     if not hmac.compare_digest(pop_answer(captured["challenge"], context), body["answer"]):
         raise HybridKeyRefusal("key-check-failed")
-    if envelope_sha256(pair.encrypted_private_key) != body["envelope_sha256"]:
+    if envelope_sha256(pair.encrypted_private_key) != body["envelope_sha256"] \
+            or not pq_wrap_marker.is_newer_envelope(pair.encrypted_private_key):
         raise HybridKeyRefusal("envelope-differs")
     if any(row.status == ACTIVE for row in mine):
         # Another tab made a key active first: this waiting key is retired, its row kept and its number spent.
@@ -505,9 +522,12 @@ def prove_possession(db, user_id, username, captured: dict, body: dict, raw: byt
     # One key of a type waits at a time (the table's own rule), so no other waiting key is left to remove.
     key.status, key.pop_verified_at = ACTIVE, at
     db.flush()
+    # The answer is read before the commit: after it the rows are expired, and reading them again could find them
+    # gone (the account deleted meanwhile) or fail on its own.
+    answer = {"component_id": str(key.id), "status": ACTIVE, "activated_at": _iso(at)}
     _audit_later(db, user_id, username, key, ACTIVE)
     db.commit()
-    return {"component_id": str(key.id), "status": ACTIVE, "activated_at": _iso(at)}
+    return answer
 
 
 def of_person(db, caller, user_id: str) -> dict:
@@ -710,6 +730,7 @@ def issue_account_challenge(db, user_id, op: int, at: datetime) -> dict:
     lock_account(db, user_id)
     if db.query(UserKeyPair).filter(UserKeyPair.user_id == user_id).first() is None:
         raise HybridKeyRefusal("no-encryption-key")
+    _drop_expired_challenges(db, user_id, at)
     server_private_pem, server_public_pem, nonce_b64 = _crypto(zk_key_proof.generate_challenge)
     challenge_id = uuid.uuid4()
     db.add(ZkAccountChallenge(id=challenge_id, user_id=user_id, op=op,
@@ -857,6 +878,9 @@ def replace_envelope(db, user_id, envelope: str, replaces: Optional[str], keeps:
             .order_by(UserKeyComponent.id).with_for_update().all())
     kept = set(keeps)
     if any(row.id not in kept for row in held):
+        raise HybridKeyRefusal("components-not-kept")
+    # Only an envelope of the newer form holds a key's seed: an older one that says it keeps a key does not.
+    if kept and not newer_written:
         raise HybridKeyRefusal("components-not-kept")
     if newer_written and not newer_stored:
         refuse_a_first_envelope(db, user_id, at, ("pq-key-waiting", "pq-key-writes-off"))

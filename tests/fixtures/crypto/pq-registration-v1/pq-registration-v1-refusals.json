@@ -657,8 +657,8 @@
       },
       "now": 1798761599,
       "component_status": "pending-pop",
-      "answer": "mac-mismatch",
-      "used_after": true
+      "answer": "malformed",
+      "used_after": false
     },
     {
       "name": "the sealed challenge opened with another key",
@@ -1073,8 +1073,8 @@
       },
       "now": 1798761599,
       "component_status": "pending-pop",
-      "answer": "mac-mismatch",
-      "used_after": true
+      "answer": "malformed",
+      "used_after": false
     },
     {
       "name": "a back-filled team private-key wrap at generation 2 to a member who holds it",

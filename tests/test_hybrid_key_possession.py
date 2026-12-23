@@ -26,6 +26,7 @@ from app.core import models as m  # noqa: E402
 from app.core.crypto_providers import hybrid_kem  # noqa: E402
 from app.core.crypto_providers.interfaces import SelfTestFailed  # noqa: E402
 from app.core.security import encrypt_secret  # noqa: E402
+from app.core import pq_wrap_marker  # noqa: E402
 from app.services import hybrid_keys, zk_key_proof  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -73,6 +74,10 @@ def seed(w, monkeypatch, *, status="pending-pop", challenge_row=True, now=EXPIRY
     real = hybrid_keys.envelope_sha256
     monkeypatch.setattr(hybrid_keys, "envelope_sha256",
                         lambda stored: ENVELOPE_SHA256 if stored == STORED_ENVELOPE else real(stored))
+    # It is the envelope that holds the seed: it stands for one of the newer form.
+    newer = pq_wrap_marker.is_newer_envelope
+    monkeypatch.setattr(pq_wrap_marker, "is_newer_envelope",
+                        lambda stored: stored == STORED_ENVELOPE or newer(stored))
     with w.factory() as db:
         for who in (PERSON, OTHER_PERSON):
             db.add(m.User(id=uuid.UUID(who), username="p" + who[:8], password_hash="x", role=m.RoleEnum.USER,
@@ -173,9 +178,6 @@ def test_the_server_computes_the_answer_and_context_of_the_reference():
 # What the route answers for each answer of the reference's check. An answer of another length than 48 bytes is
 # judged by the body's shape before the challenge is consumed (the contract), where the pure check calls it a
 # mismatch: refused either way and never activated.
-LENGTH_CASES = {"an answer one byte short", "an answer one byte longer, its first 48 bytes the right answer"}
-
-
 @pytest.mark.parametrize("case", POP_CHECKS, ids=[c["name"] for c in POP_CHECKS])
 def test_every_check_of_the_possession_reference(world, monkeypatch, case):
     row = case["row"]
@@ -195,7 +197,8 @@ def test_every_check_of_the_possession_reference(world, monkeypatch, case):
         assert (there, statuses[COMPONENT]) == (False, "active")
         return
     assert COMPONENT not in statuses or statuses[COMPONENT] == case["component_status"]
-    if case["name"] in LENGTH_CASES:
+    if expected == "malformed":
+        # Not 48 bytes: refused before the challenge is used, which stays for a right answer.
         assert (status, answer) == (400, {"detail": "the answer is not 48 bytes", "reason": MALFORMED[1]})
         assert there
         return
@@ -550,3 +553,88 @@ def test_the_routes_are_registered_with_their_methods():
                     ("/keys/envelope-wait", ("GET",)), ("/account/challenge", ("POST",)),
                     ("/account/statements", ("POST",))}
     assert not mine & paths
+
+
+# ------------------------------------------------------------------------------------- the check's later rules
+
+def test_a_key_is_not_made_active_under_an_envelope_of_the_older_form(world, monkeypatch):
+    seed(world, monkeypatch)
+    monkeypatch.setattr(pq_wrap_marker, "is_newer_envelope", lambda stored: False)
+    assert answer_pop(world, GOOD, PROOF["header"])[:3:2] == refusal("envelope-differs")
+    there, keys = state(world)     # the challenge is spent; the key still waits
+    assert not there and keys[COMPONENT] == "pending-pop"
+    assert world.audits == []
+
+
+def test_the_answer_of_a_proof_is_made_before_its_commit(world, monkeypatch):
+    """What happens to the rows once the commit is done (here the key's row goes) does not change the answer."""
+    seed(world, monkeypatch)
+    real = hybrid_keys.prove_possession
+
+    def and_then_the_row_goes(db, *args):
+        commit = db.commit
+
+        def commit_then_remove():
+            commit()
+            with world.factory() as other:
+                other.query(m.UserKeyComponent).filter(m.UserKeyComponent.id == uuid.UUID(COMPONENT)).delete()
+                other.commit()
+        db.commit = commit_then_remove
+        return real(db, *args)
+    monkeypatch.setattr(hybrid_keys, "prove_possession", and_then_the_row_goes)
+    status, _h, answer = answer_pop(world, GOOD, PROOF["header"])
+    assert (status, answer["component_id"], answer["status"]) == (200, COMPONENT, "active")
+
+
+def _challenge_rows(w, who, *, op, component=None, expires):
+    with w.factory() as db:
+        row = m.ZkAccountChallenge(id=uuid.uuid4(), user_id=uuid.UUID(who), op=op, component_id=component,
+                                   server_private_key_sealed="sealed", nonce="n", expires_at=expires,
+                                   created_at=expires - timedelta(minutes=5))
+        db.add(row)
+        db.commit()
+        return row.id
+
+
+def _left(w):
+    with w.factory() as db:
+        return {r.id for r in db.query(m.ZkAccountChallenge)}
+
+
+@pytest.mark.parametrize("op", ["possession", "statement"])
+def test_a_new_challenge_removes_the_callers_expired_ones(world, monkeypatch, op):
+    seed(world, monkeypatch, challenge_row=False, now=1_798_700_000)
+    now = at(1_798_700_000)
+    gone = _challenge_rows(world, PERSON, op=8, expires=now - timedelta(seconds=1))
+    also_gone = _challenge_rows(world, PERSON, op=8, expires=now)
+    live = _challenge_rows(world, PERSON, op=8, expires=now + timedelta(seconds=1))
+    others = _challenge_rows(world, OTHER_PERSON, op=8, expires=now - timedelta(days=30))
+    if op == "possession":
+        status, _h, issued = call(world, uuid.UUID(PERSON), "POST", {"component_id": COMPONENT}, path=CHALLENGE_PATH)
+    else:
+        status, _h, issued = call(world, uuid.UUID(PERSON), "POST", {"op": "account_statement"},
+                                  path="/ecc/account/challenge")
+    assert status == 200, issued
+    assert _left(world) == {live, others, uuid.UUID(issued["challenge_id"])}
+    assert gone not in _left(world) and also_gone not in _left(world)
+
+
+def test_the_pruner_removes_expired_account_challenges_and_keeps_live_ones(world, monkeypatch):
+    from sqlalchemy.orm import sessionmaker
+    from app.core import retention
+    seed(world, monkeypatch, challenge_row=False)
+    m.AuditLog.__table__.create(world.engine, checkfirst=True)     # the pruner's records
+    now = datetime.utcnow()
+    gone = _challenge_rows(world, PERSON, op=8, expires=now - timedelta(seconds=1))
+    live = _challenge_rows(world, OTHER_PERSON, op=8, expires=now + timedelta(minutes=1))
+    made = []
+
+    def factory():
+        made.append(sessionmaker(bind=world.engine, autocommit=False, autoflush=False)())
+        return made[-1]
+    try:
+        done = retention.prune_possession_challenges(retention.Pass(factory, now=now, batch_rows=10))
+    finally:
+        for other in made:
+            other.close()
+    assert done.deleted == 1 and _left(world) == {live} and gone not in _left(world)

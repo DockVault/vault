@@ -419,7 +419,7 @@ def test_each_refused_context_differs_from_the_row_in_one_value():
 def test_the_expiry_is_read_from_the_row_and_the_answer_must_be_48_bytes():
     """The row's expiry has passed while the answer claims a later one: expired, and the row is not marked used,
     because the check reads the row and refuses before it marks the row. An answer of 49 bytes whose first 48 are
-    the right answer does not match."""
+    the right answer is malformed, judged before the challenge is used, so the row stays unused."""
     (late,) = [r for r in _refusals("pop-check") if r["name"] == "expired, while the answer claims a later expiry"]
     claimed = late["request"]["answered_over"]["expiry"]
     assert late["row"]["expiry"] <= late["now"] < claimed
@@ -429,7 +429,14 @@ def test_the_expiry_is_read_from_the_row_and_the_answer_must_be_48_bytes():
     answer = _bytes(longer["request"]["answer"])
     assert len(answer) == pr.ANSWER_BYTES + 1
     assert answer[:pr.ANSWER_BYTES] == _bytes(_case("proof of possession")["answer"])
-    assert (longer["answer"], longer["used_after"]) == ("mac-mismatch", True)
+    assert (longer["answer"], longer["used_after"]) == ("malformed", False)
+    (shorter,) = [r for r in _refusals("pop-check") if r["name"] == "an answer one byte short"]
+    assert len(_bytes(shorter["request"]["answer"])) == pr.ANSWER_BYTES - 1
+    assert (shorter["answer"], shorter["used_after"]) == ("malformed", False)
+    # Judged before the challenge is looked up: a wrong length is malformed even where no challenge is found.
+    nowhere = pr.PopRequest(caller="someone", component_id="a key", challenge_id="no challenge",
+                            answer=bytes(pr.ANSWER_BYTES - 1), claimed=None)
+    assert pr.check_pop({}, {}, nowhere, 0) == (pr.ANSWER_MALFORMED, None)
 
 
 @pytest.mark.parametrize("refusal", _refusals("pop-open"), ids=_ids("pop-open"))
@@ -3952,6 +3959,10 @@ PINS = {
         "The route reads at most 1 MiB (1,048,576 bytes) of body,",
         "So a loss may be too long to confirm in one body.",
         "\"This restore would lose more vaults than one confirmation can name. Nothing was saved. Leave or delete "
+        "the vaults you will not need again, or ask the people who manage them to open them, so that fewer are "
+        "lost, and try again.\"",
+        "A passphrase change gives up a key too; for one, the page says the same with its own first sentence: "
+        "\"This change would lose more vaults than one confirmation can name. Nothing was saved. Leave or delete "
         "the vaults you will not need again, or ask the people who manage them to open them, so that fewer are "
         "lost, and try again.\"",
     ],

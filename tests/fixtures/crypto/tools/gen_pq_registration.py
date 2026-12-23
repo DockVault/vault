@@ -494,7 +494,7 @@ def pop_checks() -> list:
         pop_check("an answer over the context with the expiry changed", pr.MAC_MISMATCH,
                   over={"expiry": EXPIRY + pr.CHALLENGE_LIFETIME}),
         pop_check("an answer of the right length with its last byte changed", pr.MAC_MISMATCH, changed=flip_last),
-        pop_check("an answer one byte short", pr.MAC_MISMATCH, changed=lambda a: a[:-1]),
+        pop_check("an answer one byte short", pr.ANSWER_MALFORMED, changed=lambda a: a[:-1]),
     ]
 
 
@@ -505,8 +505,9 @@ def later_pop_checks() -> list:
         # reads the expiry from the row, so this is expired; one that read the request's would go on to the MAC.
         pop_check("expired, while the answer claims a later expiry", pr.EXPIRED, now=EXPIRY + 1,
                   over={"expiry": EXPIRY + pr.CHALLENGE_LIFETIME}),
-        # 49 bytes whose first 48 are the right answer: an answer that is not 48 bytes does not match.
-        pop_check("an answer one byte longer, its first 48 bytes the right answer", pr.MAC_MISMATCH,
+        # 49 bytes whose first 48 are the right answer: an answer that is not 48 bytes is malformed, and the
+        # challenge is not used.
+        pop_check("an answer one byte longer, its first 48 bytes the right answer", pr.ANSWER_MALFORMED,
                   changed=lambda a: a + b"\x00"),
     ]
 

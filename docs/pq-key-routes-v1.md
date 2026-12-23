@@ -143,7 +143,13 @@ Settling an open question that changes the file is a minor or a major change by 
   false); the route's notes give the whole order of its checks. A waiting key goes only by name in an envelope
   write with the identity key proof (`0x0A`, `gives_up` null), by the 30-day clean-up, which retires it, or
   with the account; a proof of possession answered `active-exists` retires the key it was sent for, since the
-  proof carries the identity key. A new refusal code: minor.
+  proof carries the identity key. A new refusal code: minor. The notes now also say: that the setting and
+  the wait are asked of a first key only, with every `CRYPTO_REWRAP` value but `on-unlock` counting as off
+  (`admin-run` included); that a waiting key retired and sent again answers `key-retired` (with an example);
+  the audit action of a registration (`zk_keypair_registered`); that a proof of possession under
+  `CRYPTO_REWRAP` off stays allowed; and that a `user_id` that is not a uuid gets an empty list from
+  `hybrid-keys-of-person`. The possession check's note that an activation leaves no other waiting key
+  is gone (a person has one at most), and `active-exists` says the possession check retires its own key.
   `replaces` is asked only where an envelope is stored. The wait's clients no longer carry `signed_out`, which
   nothing wrote; a client's record goes once its last fetch is over 30 days old.
   In the body of `0x0A`, `replaces` is the stored envelope's hash or null, written out, and null only while

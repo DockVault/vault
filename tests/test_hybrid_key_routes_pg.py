@@ -51,6 +51,9 @@ _TEMPLATE = "hybridkeys_template"
 NOW = datetime(2026, 12, 20, 12, 0, 0)
 ENVELOPE = '{"v":1,"kdf":"x","sealed":"y"}'
 ENVELOPE_SHA256 = hashlib.sha256(ENVELOPE.encode()).hexdigest()
+# An envelope of the newer form: the only one a key is registered under.
+SEEDS = '{"v":2,"envelope":"the bytes that hold the seeds"}'
+SEEDS_SHA256 = hashlib.sha256(SEEDS.encode()).hexdigest()
 KEY_OLD = bytes([1]) * 1665
 KEY_NEW = bytes([2]) * 1665
 
@@ -124,13 +127,13 @@ def pg(server, monkeypatch):
             c.execute(text(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
 
 
-def _person(pg, *, retired_key=None):
+def _person(pg, *, retired_key=None, envelope=SEEDS):
     with pg.factory() as db:
         user = m.User(id=uuid.uuid4(), username="p" + uuid.uuid4().hex[:8], password_hash="x",
                       role=m.RoleEnum.USER, is_active=True)
         db.add(user)
         db.flush()
-        db.add(m.UserKeyPair(user_id=user.id, public_key="classical", encrypted_private_key=ENVELOPE,
+        db.add(m.UserKeyPair(user_id=user.id, public_key="classical", encrypted_private_key=envelope,
                              fingerprint="f" * 64))
         db.add(m.ZkWebOnlyChoice(user_id=user.id, first_fetch_at=NOW - timedelta(days=40), web_only_chosen_at=NOW))
         if retired_key is not None:
@@ -142,7 +145,7 @@ def _person(pg, *, retired_key=None):
         return user.id, user.username
 
 
-def _register(db, who, name, key, generation, envelope=ENVELOPE_SHA256):
+def _register(db, who, name, key, generation, envelope=SEEDS_SHA256):
     return lambda: hybrid_keys.register(db, who, name, key, "k", generation, envelope, NOW)
 
 
@@ -152,15 +155,28 @@ def _marker(pg) -> int:
                          {"k": pq_wrap_marker.KEY}).scalar()
 
 
-def test_the_first_key_writes_the_marker_and_a_refused_one_does_not(pg):
+def test_the_marker_stands_before_any_key_and_a_refused_one_writes_nothing(pg):
+    """A key is registered only under an envelope of the newer form, whose own write made the marker stand: so no
+    key can be made without it. Under an older envelope the registration is refused and the marker stays away."""
+    older, older_name = _person(pg, envelope=ENVELOPE)
+    assert _marker(pg) == 0
+    db = pg.factory()
+    try:
+        with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+            deadlock_retry.run(db, _register(db, older, older_name, KEY_NEW, 1, envelope=ENVELOPE_SHA256))
+        assert refused.value.reason == "envelope-differs"
+        db.rollback()
+        assert _marker(pg) == 0
+    finally:
+        db.close()
     who, name = _person(pg)
+    assert _marker(pg) == 1
     db = pg.factory()
     try:
         with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
             deadlock_retry.run(db, _register(db, who, name, KEY_NEW, 1, envelope="0" * 64))
         assert refused.value.reason == "envelope-differs"
         db.rollback()
-        assert _marker(pg) == 0
         answer = deadlock_retry.run(db, _register(db, who, name, KEY_NEW, 1))
     finally:
         db.close()
@@ -219,7 +235,7 @@ def test_a_deadlocked_registration_runs_again_and_hands_on_its_audit_once(pg, mo
         return real(*args)
     db = pg.factory()
     try:
-        answer = deadlock_retry.run(db, lambda: counted(db, who, name, KEY_NEW, "k", 2, ENVELOPE_SHA256, NOW))
+        answer = deadlock_retry.run(db, lambda: counted(db, who, name, KEY_NEW, "k", 2, SEEDS_SHA256, NOW))
     finally:
         db.close()
     for thread in threads:
@@ -274,28 +290,20 @@ def _rows_by_id(rows) -> dict:
     return {row["id"]: row for row in (json.loads(raw) for raw in rows)}
 
 
-def test_a_newer_registration_retires_the_waiting_key_and_deletes_nothing(pg):
-    """The waiting key it replaces keeps its row: only its status and retired_at change. Beside it, the new row is
-    added and the highest number moves on; no other row of any table changes, and none is deleted."""
+def test_a_registration_while_a_key_waits_writes_nothing(pg):
+    """A registration never retires: while the person's key waits, another is refused, and no row of any table
+    changes."""
     who, name = _person(pg)
     db = pg.factory()
     try:
-        first = deadlock_retry.run(db, _register(db, who, name, KEY_OLD, 1))
+        deadlock_retry.run(db, _register(db, who, name, KEY_OLD, 1))
         before = _every_table(pg)
-        second = deadlock_retry.run(db, _register(db, who, name, KEY_NEW, 2))
+        with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+            deadlock_retry.run(db, _register(db, who, name, KEY_NEW, 2))
     finally:
         db.close()
-    changes = _changes(before, _every_table(pg))
-    assert set(changes) == {"user_key_components", "user_key_generations"}
-    gone, made = changes["user_key_components"]
-    gone, made = _rows_by_id(gone), _rows_by_id(made)
-    assert set(gone) == {first["component_id"]} and set(made) == {first["component_id"], second["component_id"]}
-    old, now = gone[first["component_id"]], made[first["component_id"]]
-    assert {k for k in old if old[k] != now[k]} == {"status", "retired_at"}
-    assert (old["status"], now["status"], old["retired_at"]) == ("pending-pop", "retired", None)
-    assert made[second["component_id"]]["status"] == "pending-pop"
-    (old_number,), (new_number,) = ([json.loads(row) for row in rows] for rows in changes["user_key_generations"])
-    assert (old_number["last_generation"], new_number["last_generation"]) == (1, 2)
+    assert refused.value.reason == "waiting-exists"
+    assert _changes(before, _every_table(pg)) == {}
 
 
 # ------------------------------------------------------------- what was looked at before the lock, looked at again
@@ -318,15 +326,24 @@ def _a_key_of_another_tab(other, who):
     other.add(m.UserKeyGeneration(user_id=who, key_suite_id=0x0102, last_generation=1))
 
 
+def _a_number_of_another_tab(other, who):
+    other.add(m.UserKeyComponent(user_id=who, key_suite_id=0x0102, generation=1, public_key="k",
+                                 fingerprint=hybrid_keys.fingerprint(KEY_OLD), status="retired", created_at=NOW,
+                                 retired_at=NOW))
+    other.add(m.UserKeyGeneration(user_id=who, key_suite_id=0x0102, last_generation=1))
+
+
 def _a_hold(other, who):
     other.add(m.CredentialChange(target_user_id=who, kind="password", status="made", requested_by_name="admin",
                                  requested_at=datetime.utcnow(), applied_at=datetime.utcnow()))
 
 
 @pytest.mark.parametrize("change, reason", [(_new_envelope, "envelope-differs"),
-                                            (_a_key_of_another_tab, "generation-not-next"),
+                                            (_a_key_of_another_tab, "waiting-exists"),
+                                            (_a_number_of_another_tab, "generation-not-next"),
                                             (_a_hold, "zk-envelope-hold")],
-                         ids=["the envelope", "a key of another tab", "a hold on the envelope"])
+                         ids=["the envelope", "a key of another tab", "a number of another tab",
+                              "a hold on the envelope"])
 def test_a_registration_sees_what_another_tab_committed_after_its_first_look(pg, change, reason):
     """The route looks (its hold check, and here every row the registration reads) before the account row's lock;
     another tab commits a change; the registration, under the lock, sees it."""
@@ -337,12 +354,12 @@ def test_a_registration_sees_what_another_tab_committed_after_its_first_look(pg,
     try:
         user = db.get(m.User, who)
         assert envelope_hold.held_until(db, user) is None
-        assert db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == who).one().encrypted_private_key == ENVELOPE
+        assert db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == who).one().encrypted_private_key == SEEDS
         assert hybrid_keys.list_own(db, who) == {"components": [], "next_generation": 1}
         _another_tab(pg, lambda other: change(other, who))
         with pytest.raises((hybrid_keys.HybridKeyRefusal, KeyProofRefusal)) as refused:
             deadlock_retry.run(db, lambda: hybrid_keys.register(
-                db, who, name, KEY_NEW, "k", 1, ENVELOPE_SHA256, NOW,
+                db, who, name, KEY_NEW, "k", 1, SEEDS_SHA256, NOW,
                 still_held=lambda: envelope_hold.held_until(db, user)))
     finally:
         db.close()
@@ -372,7 +389,7 @@ def test_an_envelope_write_sees_what_another_tab_committed_after_its_first_look(
     from app.api import api_server, ecc_router
     monkeypatch.setattr(api_server, "_enforce_step_up", lambda *a, **k: None)
     monkeypatch.setattr(ecc_router._rate_limiter, "check_rate_limit", lambda *a, **k: (True, 0, 0))
-    who, _name = _person(pg)
+    who, _name = _person(pg, envelope=ENVELOPE)
     public = ec.generate_private_key(ec.SECP384R1()).public_key().public_bytes(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
     _another_tab(pg, lambda other: other.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == who).update(
@@ -425,7 +442,7 @@ def test_a_waiting_key_beaten_to_active_is_retired_and_nothing_else_changes(pg, 
     captured = {"component_id": uuid.UUID(waiting["component_id"]), "challenge_id": str(uuid.uuid4()),
                 "nonce": "bm9uY2U=", "generation": 2, "public_key": KEY_NEW, "server_private_pem": "pem",
                 "challenge": b"c" * 32, "expiry": 1_800_000_000}
-    body = {"answer": b"a" * 48, "envelope_sha256": ENVELOPE_SHA256}
+    body = {"answer": b"a" * 48, "envelope_sha256": SEEDS_SHA256}
     before = _every_table(pg)
     db = pg.factory()
     try:
@@ -623,3 +640,73 @@ def test_the_marker_question_counts_every_spelling_the_reader_counts_on_postgres
             db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == user.id).delete()
             db.query(m.User).filter(m.User.id == user.id).delete()
             db.commit()
+
+
+# ------------------------------------------------------------------------- the possession check, two at once
+
+def _pending_key_with_challenges(pg, count):
+    from app.core.security import encrypt_secret
+    who, name = _person(pg)
+    key = uuid.uuid4()
+    ids = [uuid.uuid4() for _ in range(count)]
+    with pg.factory() as db:
+        db.add(m.UserKeyComponent(id=key, user_id=who, key_suite_id=0x0102, generation=1, public_key="k",
+                                  fingerprint=hybrid_keys.fingerprint(KEY_NEW), status="pending-pop", created_at=NOW))
+        db.add(m.UserKeyGeneration(user_id=who, key_suite_id=0x0102, last_generation=1))
+        db.flush()
+        for challenge in ids:
+            db.add(m.ZkAccountChallenge(id=challenge, user_id=who, op=hybrid_keys.OP_HYBRID_KEY, component_id=key,
+                                        challenge_sealed=encrypt_secret("Y2hhbGxlbmdl"),
+                                        server_private_key_sealed=encrypt_secret("pem"), nonce="bm9uY2U=",
+                                        expires_at=NOW + timedelta(minutes=5), created_at=NOW))
+        db.commit()
+    return who, name, key, ids
+
+
+def _stand_in_checks(monkeypatch):
+    from app.services import zk_key_proof
+    monkeypatch.setattr(hybrid_keys, "key_proof_transcript", lambda **_fields: b"transcript")
+    monkeypatch.setattr(zk_key_proof, "expected_mac", lambda *_args: b"m" * 48)
+    monkeypatch.setattr(hybrid_keys, "pop_answer", lambda *_args: b"a" * 48)
+
+
+def test_two_proofs_of_one_key_at_once_make_it_active_once_and_retire_nothing(pg, monkeypatch):
+    """Both challenges are spent while the key still waits; the first proof makes it active; the second finds it
+    no longer waiting and is refused, and the person's only active key stays active."""
+    _stand_in_checks(monkeypatch)
+    who, name, key, _ids = _pending_key_with_challenges(pg, 0)
+    body = {"answer": b"a" * 48, "envelope_sha256": SEEDS_SHA256}
+    # What the two consumptions gave, both taken while the key still waited.
+    taken = [{"component_id": key, "challenge_id": str(uuid.uuid4()), "nonce": "bm9uY2U=", "generation": 1,
+              "public_key": KEY_NEW, "server_private_pem": "pem", "challenge": b"c" * 32, "expiry": 1_800_000_000}
+             for _ in range(2)]
+    db = pg.factory()
+    try:
+        answer = deadlock_retry.run(db, lambda: hybrid_keys.prove_possession(db, who, name, taken[0], body, b"{}",
+                                                                             b"m" * 48, NOW))
+        assert answer["status"] == "active"
+        before = _every_table(pg)
+        with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+            deadlock_retry.run(db, lambda: hybrid_keys.prove_possession(db, who, name, taken[1], body, b"{}",
+                                                                        b"m" * 48, NOW))
+    finally:
+        db.close()
+    assert refused.value.reason == "pop-challenge-unavailable"
+    assert _changes(before, _every_table(pg)) == {}
+    with pg.engine.connect() as c:
+        assert c.execute(text("SELECT status FROM user_key_components WHERE id = :k"), {"k": str(key)}).scalar() \
+            == "active"
+
+
+def test_a_challenge_answered_for_an_account_going_away_is_account_gone(pg, monkeypatch):
+    """The consumption takes the account row first, then the challenge (the house order): when the account went
+    while the request ran, the answer is account-gone, not a challenge said to be unavailable."""
+    who, _name, key, (challenge,) = _pending_key_with_challenges(pg, 1)
+    _another_tab(pg, lambda other: other.query(m.User).filter(m.User.id == who).delete())
+    db = pg.factory()
+    try:
+        with pytest.raises(hybrid_keys.HybridKeyRefusal) as refused:
+            deadlock_retry.run(db, lambda: hybrid_keys.consume_challenge(db, who, str(challenge), str(key), NOW))
+    finally:
+        db.close()
+    assert refused.value.reason == hybrid_keys.WIRE_REASONS["account-gone"]

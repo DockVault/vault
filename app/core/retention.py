@@ -437,13 +437,13 @@ def prune_key_proof_challenges(p: Pass, *, model=None) -> JobResult:
 
 
 def prune_possession_challenges(p: Pass, *, models=None) -> JobResult:
-    """Key registration and envelope-replacement challenges past their lifetime, each holding a sealed one-time
-    key (app/core/session_retention.py). The models are a parameter so the real condition can run against a
-    throwaway schema."""
+    """Key registration, envelope-replacement and account challenges past their lifetime, each holding a sealed
+    one-time key (app/core/session_retention.py). The models are a parameter so the real condition can run against
+    a throwaway schema."""
     from app.core import session_retention as sr
-    from app.core.models import ECCKeyUpdateChallenge, ECCRegistrationChallenge
+    from app.core.models import ECCKeyUpdateChallenge, ECCRegistrationChallenge, ZkAccountChallenge
     result = JobResult()
-    for model in models or (ECCRegistrationChallenge, ECCKeyUpdateChallenge):
+    for model in models or (ECCRegistrationChallenge, ECCKeyUpdateChallenge, ZkAccountChallenge):
         done = p.delete_in_batches(
             model, deletable(model, p.now, *sr.expired_possession_challenge_conditions(model, p.now)),
             model.created_at)

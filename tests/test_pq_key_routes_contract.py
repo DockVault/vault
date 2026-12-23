@@ -316,6 +316,10 @@ def test_the_size_the_retirement_body_may_reach_is_worked_out(contract):
         assert format(value, ",") in design, value
     assert "1,000 vaults of %d epochs each" % thousand in design
     assert "body-too-large" in size and "there is no other code for it" in size
+    # A restore and a passphrase change both give up a key; each has its sentence, the page shows either.
+    for opening in ("This restore would lose", "This change would lose"):
+        sentence = opening + " more vaults than one confirmation can name. Nothing was saved."
+        assert sentence in size and sentence in design, opening
 
 
 def _reference_answers() -> set:

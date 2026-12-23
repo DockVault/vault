@@ -358,7 +358,9 @@ NOT_PENDING = "not-pending"
 USED = "used"
 EXPIRED = "expired"
 MAC_MISMATCH = "mac-mismatch"
-CHECK_ANSWERS = (ACCEPTED, NOT_FOUND, NOT_YOURS, OTHER_COMPONENT, NOT_PENDING, USED, EXPIRED, MAC_MISMATCH)
+ANSWER_MALFORMED = "malformed"
+CHECK_ANSWERS = (ACCEPTED, NOT_FOUND, NOT_YOURS, OTHER_COMPONENT, NOT_PENDING, USED, EXPIRED, MAC_MISMATCH,
+                 ANSWER_MALFORMED)
 
 
 @dataclass(frozen=True)
@@ -404,9 +406,14 @@ def check_pop(rows: dict, components: dict, request: PopRequest, now: int) -> tu
     expected answer is computed from the stored row's values, never the request's, and compared in constant time.
     The identity proof the same request carries is checked before the answer; it is the key proof's, not here.
 
+    An answer that is not ``ANSWER_BYTES`` long is malformed, judged before anything else, so the row is left as
+    it was and the challenge can still be answered.
+
     ``rows`` holds the challenge rows by id and ``components`` the component rows by id. Gives (the answer, the
     row as it is after the check, or None when there is none)."""
     row = rows.get(request.challenge_id)
+    if len(request.answer) != ANSWER_BYTES:
+        return ANSWER_MALFORMED, row
     if row is None:
         return NOT_FOUND, None
     if row.person_id != request.caller:

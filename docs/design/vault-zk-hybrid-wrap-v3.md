@@ -209,7 +209,9 @@ Try again in a moment."), and nothing is written; then the generation, which mus
 than the highest the person was ever given for the type, retired components included
 (`generation-not-next`). A generation is never used twice. The own-keys route gives the next generation, so
 that the envelope record of a seed carries its number before the registration is sent; it lists
-`pending-pop` and `active` components only, never a retired one.
+`pending-pop` and `active` components only, never a retired one. A first key, of an account never given a
+number of the type (its row of numbers), is the one the setting and the wait decide on; an account once given a
+number, and the same key sent again, are not asked again.
 A `pending-pop` component goes in three ways only: by name in the person's envelope write with the identity
 key proof (operation `0x0A` with `gives_up` null, key-proof design, section 14.5), by the clean-up 30 days
 after its `created_at`, which retires it and never deletes it, or with the account. The clean-up is one
@@ -220,7 +222,12 @@ and ran later would retire a key just made `active`.
 
 A component is registered only with the SHA-256 of the stored private-key envelope that holds its seed,
 compared with the stored bytes in the same transaction (`docs/design/vault-private-key-envelope-v2.md`,
-section 9). The proof of possession carries that hash again, and the server compares it once more when it
+section 9), and only while the stored envelope is of the newer form (`envelope-differs` otherwise): an envelope
+of the older form cannot hold a seed, so a key registered under it would, once active, be stored nowhere. The
+proof of possession checks the form again, and an envelope write whose body is of the older form names no
+component in `keeps` (`components-not-kept`). A proof of possession under `CRYPTO_REWRAP` `off` stays allowed:
+the setting stops first keys and first envelopes of the newer form, not the activation of a key already
+registered. The proof of possession carries that hash again, and the server compares it once more when it
 activates the component. What the server compares is hashes and ids: that the envelope really holds the
 seed is the browser's statement, which the read-back rule of that section makes true for an honest page.
 A temporary credential is refused on the challenge, the registration, the proof of possession and the
@@ -236,13 +243,15 @@ version-2 form stands in for, which is kept, whoever else holds a row of it (3.3
 given up"). Both come before the component's status changes: the table refuses to retire a component while a
 row that is not kept is sealed to it (3.3, "Foreign keys").
 
-A `pending-pop` component, to which nothing is ever sealed, is never removed by a registration of another
-public key of the same type (`waiting-exists`, which writes nothing). A proof of possession refused because
-another component of the type is already `active` (`active-exists`) retires the component it was sent for: the
-proof carries the person's identity key, so this is the person's own act, as when two tabs set up keys at once.
-With one `pending-pop` component at most, an activation leaves no other behind. Its generation stays spent
-once it is retired. The next envelope write may leave out the record of a component that is neither
-`pending-pop` nor `active`; ids of retired components in `keeps` are ignored.
+A `pending-pop` component, to which nothing is ever sealed, is never removed by a registration of another public
+key of the same type (`waiting-exists`, which writes nothing). A proof of possession refused because another
+component of the type is already `active` (`active-exists`) retires the component it was sent for: the proof
+carries the person's identity key, so this is the person's own act, as when two tabs set up keys at once. Its
+generation stays spent once it is retired. A registration never retires one, so a session without the identity
+key cannot take a person's waiting key away; the rule holds because registering a key and giving one up are
+joined: the envelope write that names a key is the only one that lets it go. The next envelope write may leave
+out the record of a component that is neither `pending-pop` nor `active`; ids of retired components in `keeps`
+are ignored.
 
 The kit acknowledgement is reported with the identity key proof, as an account statement (operation
 `0x08` of `docs/design/vault-zk-key-proof-v1.md`, section 14.3). A session without the identity key
@@ -810,10 +819,11 @@ proof is account-scoped: it binds the person and the component, never a vault.
    - then, in one transaction under the account row lock: the identity key proof of the same request
      (`docs/design/vault-zk-key-proof-v1.md`, section 14.1); the answer, which the server computes from
      the values it captured from its own row (never from the request's) after opening `c`, and compares in
-     constant time; an answer of any length but 48 bytes is a mismatch, a longer one whose first 48 bytes
-     are right included; and the envelope hash, which must equal the SHA-256 of the stored envelope. At the
-     route an answer whose decoded length is not 48 bytes never gets this far: it is malformed, refused with
-     the body's other shape checks before the challenge row is consumed.
+     constant time; and the envelope hash, which must equal the SHA-256 of the stored envelope. An answer
+     whose decoded length is not 48 bytes, a longer one whose first 48 bytes are right included, never gets
+     this far: it is malformed (`zk-key-proof-malformed`), refused with the body's other shape checks before
+     the challenge row is consumed, so the challenge can still be answered. The vectors call it `malformed`,
+     with the row left unused.
 
    Only then is the component set `active`, with `pop_verified_at`, which the partial unique index of
    3.1 refuses while another component of the person and key type is `active`. Any failure leaves it

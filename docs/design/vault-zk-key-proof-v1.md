@@ -1297,7 +1297,10 @@ generations a vault has either: each rotation adds one. So a loss may be too lon
 The page works out the body's length before it asks for a challenge, and when it would pass 1 MiB it sends
 nothing and tells the person: "This restore would lose more vaults than one confirmation can name. Nothing
 was saved. Leave or delete the vaults you will not need again, or ask the people who manage them to open
-them, so that fewer are lost, and try again." The reason it gives is that the confirmation must name every
+them, so that fewer are lost, and try again." A passphrase change gives up a key too; for one, the page says
+the same with its own first sentence: "This change would lose more vaults than one confirmation can name.
+Nothing was saved. Leave or delete the vaults you will not need again, or ask the people who manage them to
+open them, so that fewer are lost, and try again." The reason it gives is that the confirmation must name every
 vault and every epoch or generation lost, and one request carries at most 1 MiB. Either way out makes the
 loss shorter: a vault the person no longer holds a key of is not lost to them (a member's own leaving is
 never refused for what it leaves unopened, v3 design, section 16.1), and an epoch or generation that

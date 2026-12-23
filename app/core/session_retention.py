@@ -69,11 +69,14 @@ def expired_key_proof_challenge_conditions(model, now: datetime):
 
 
 def expired_possession_challenge_conditions(model, now: datetime):
-    """Filter conditions for the key registration and envelope-replacement challenges the pruner deletes:
-    those past their lifetime.
+    """Filter conditions for the key registration, envelope-replacement and account challenges the pruner
+    deletes: those past their lifetime.
 
     Issuing one of these deletes the account's previous one, so a challenge nobody came back for stayed in the
     database until the account's next issuance, with its one-time key. Like a key-proof challenge, a row past
     its lifetime can no longer be answered, so deleting it changes no outcome."""
     from app.services.ecc_update_pop import CHALLENGE_TTL_SECONDS
+    if hasattr(model, "expires_at"):
+        # An account challenge stores its own expiry: past it, it can no longer be answered.
+        return (model.expires_at <= now,)
     return (model.created_at < now - timedelta(seconds=CHALLENGE_TTL_SECONDS),)
