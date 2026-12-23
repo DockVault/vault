@@ -87,8 +87,10 @@
         return !!(el && el.classList && el.classList.contains('modal'));
     }
 
+    // Open is what can be seen: one inside a part of the page that is not shown holds neither the keys nor the page.
     function isOpen(el) {
-        return isDialog(el) && el.classList.contains('active') && !el.hidden;
+        return isDialog(el) && el.classList.contains('active') && !el.hidden
+            && (typeof el.checkVisibility !== 'function' || el.checkVisibility());
     }
 
     function fields(dialog) {

@@ -960,21 +960,6 @@
                             </div>
                         </aside>
 
-                        <!-- Mixed Paste/Move confirmation (a selection with both copies and cuts) -->
-                        <div id="ci-mixed-modal" class="modal">
-                            <div class="modal-content" style="max-width: 520px;">
-                                <div class="modal-header">
-                                    <h3>Paste and Move</h3>
-                                    <button class="close-modal-btn modal-close" aria-label="Close">&times;</button>
-                                </div>
-                                <div class="modal-body" id="ci-mixed-body"></div>
-                                <div class="modal-footer">
-                                    <button class="close-modal-btn btn btn-secondary" type="button">Cancel</button>
-                                    <button class="btn btn-primary" type="button" id="ci-mixed-confirm">Paste &amp; Move</button>
-                                </div>
-                            </div>
-                        </div>
-
                         <!-- File Table view -->
                         <div id="vault-files-table-wrap" class="card">
                             <div class="card-body" style="padding: 0;">
@@ -2518,65 +2503,6 @@
                             </div>
                         </div>
 
-                        <!-- Create / edit a sending profile -->
-                        <div id="email-profile-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="email-profile-modal-title">
-                            <div class="modal-content">
-                                <div class="modal-header">
-                                    <h3 id="email-profile-modal-title">New sending profile</h3>
-                                </div>
-                                <div class="modal-body">
-                                    <div class="form-group">
-                                        <label for="ep-name">Title</label>
-                                        <input type="text" id="ep-name" class="form-control" maxlength="120" placeholder="e.g. Support mailbox">
-                                    </div>
-                                    <div class="form-group">
-                                        <label for="ep-description">Description</label>
-                                        <input type="text" id="ep-description" class="form-control" maxlength="255" placeholder="Optional">
-                                    </div>
-                                    <div class="us-profile-grid">
-                                        <div class="form-group">
-                                            <label for="ep-server">SMTP Server</label>
-                                            <input type="text" id="ep-server" class="form-control" placeholder="smtp.example.com">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="ep-port">Port</label>
-                                            <input type="number" id="ep-port" class="form-control" min="1" max="65535" placeholder="587">
-                                        </div>
-                                    </div>
-                                    <div class="us-profile-grid">
-                                        <div class="form-group">
-                                            <label for="ep-username">Username</label>
-                                            <input type="text" id="ep-username" class="form-control" placeholder="Optional" autocomplete="off">
-                                        </div>
-                                        <div class="form-group">
-                                            <label for="ep-password">Password</label>
-                                            <input type="password" id="ep-password" class="form-control" placeholder="••••••••" autocomplete="new-password" aria-describedby="ep-password-hint ep-password-error">
-                                            <small class="text-secondary" id="ep-password-hint">Leave blank to keep the stored password</small>
-                                            <!-- Filled by app.js when the server asks for the SMTP password again: a new server, port or
-                                                 username, or the certificate check turned off, over a stored password. -->
-                                            <small class="text-error" id="ep-password-error" role="alert" hidden></small>
-                                        </div>
-                                    </div>
-                                    <div class="form-group">
-                                        <label for="ep-from-email">From email address</label>
-                                        <input type="email" id="ep-from-email" class="form-control" placeholder="noreply@example.com">
-                                    </div>
-                                    <div class="form-group">
-                                        <label for="ep-from-name">From name</label>
-                                        <input type="text" id="ep-from-name" class="form-control" placeholder="e.g. Secure Vault">
-                                    </div>
-                                    <label class="checkbox-label"><input type="checkbox" id="ep-default"> Default profile (used by the vault's own system mail)</label>
-                                    <label class="checkbox-label"><input type="checkbox" id="ep-insecure-tls"> Allow insecure TLS (accept a self-signed certificate — only for a trusted internal relay)</label>
-                                    <div id="email-profile-result" class="text-sm mt-sm" role="status" aria-live="polite"></div>
-                                </div>
-                                <div class="modal-footer">
-                                    <button type="button" class="btn btn-secondary close-modal-btn" id="ep-cancel">Cancel</button>
-                                    <button type="button" class="btn btn-secondary" id="ep-send-test">📧 Send test</button>
-                                    <button type="button" class="btn btn-primary" id="ep-save">Save</button>
-                                </div>
-                            </div>
-                        </div>
-
                         <!-- ============ Email templates ============ -->
                         <div data-setting="email_templates" class="card mt-lg">
                             <div class="card-header"><h3>Email templates</h3></div>
@@ -2644,90 +2570,6 @@
                             </div>
                         </div>
 
-                        <!-- Add-image resource picker -->
-                        <div id="email-image-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="email-image-modal-title">
-                            <div class="modal-content">
-                                <div class="modal-header"><h3 id="email-image-modal-title">Insert an image</h3></div>
-                                <div class="modal-body">
-                                    <div class="form-group">
-                                        <label for="et-image-upload" class="btn btn-secondary">Upload an image…</label>
-                                        <input type="file" id="et-image-upload" accept="image/png,image/jpeg,image/gif,image/webp" style="display:none">
-                                        <span id="et-image-upload-msg" class="text-sm ml-md" role="status" aria-live="polite"></span>
-                                    </div>
-                                    <div class="et-image-size-row">
-                                        <label for="et-image-size">Insert at size</label>
-                                        <select id="et-image-size" class="form-control">
-                                            <option value="150">Small (150px)</option>
-                                            <option value="320" selected>Medium (320px)</option>
-                                            <option value="480">Large (480px)</option>
-                                            <option value="640">X-Large (640px)</option>
-                                            <option value="0">Original</option>
-                                            <option value="custom">Custom…</option>
-                                        </select>
-                                        <input type="number" id="et-image-custom-width" class="form-control" min="1" max="2000" placeholder="width px" hidden>
-                                        <span class="text-xs text-secondary">Pick a thumbnail to insert it at this width.</span>
-                                    </div>
-                                    <div id="et-image-grid" class="et-image-grid" role="list"></div>
-                                </div>
-                                <div class="modal-footer"><button type="button" class="btn btn-secondary close-modal-btn">Close</button></div>
-                            </div>
-                        </div>
-
-                        <!-- Send template -->
-                        <div id="email-send-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="email-send-modal-title">
-                            <div class="modal-content">
-                                <div class="modal-header"><h3 id="email-send-modal-title">Send template</h3></div>
-                                <div class="modal-body">
-                                    <div class="form-group">
-                                        <label for="et-send-users">Vault users</label>
-                                        <input type="search" id="et-send-users-search" autocomplete="off"
-                                               maxlength="128" class="form-control mb-sm"
-                                               placeholder="Search by name or email"
-                                               aria-label="Search vault users" aria-controls="et-send-users"
-                                               aria-describedby="et-send-users-help">
-                                        <select id="et-send-users" class="form-control" multiple size="6"
-                                                aria-describedby="et-send-users-help"></select>
-                                        <small id="et-send-users-help" class="text-tertiary text-sm">Type to find
-                                            people with an address. The ones you choose stay chosen when you search
-                                            again.</small>
-                                    </div>
-                                    <div class="form-group">
-                                        <label for="et-send-addresses">Additional addresses (comma or newline separated)</label>
-                                        <textarea id="et-send-addresses" class="form-control" rows="2" placeholder="someone@example.com"></textarea>
-                                    </div>
-                                    <div id="et-send-results" class="text-sm" role="status" aria-live="polite"></div>
-                                </div>
-                                <div class="modal-footer">
-                                    <button type="button" class="btn btn-secondary close-modal-btn">Cancel</button>
-                                    <button type="button" class="btn btn-primary" id="et-send-go">Send</button>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Send a test of an automated email -->
-                        <div id="email-test-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="email-test-modal-title">
-                            <div class="modal-content">
-                                <div class="modal-header"><h3 id="email-test-modal-title">Send a test email</h3></div>
-                                <div class="modal-body">
-                                    <p class="text-sm text-secondary">This sends the email with sample data, clearly marked as a test.</p>
-                                    <div class="form-group">
-                                        <label for="et-test-search">Send to a user</label>
-                                        <input type="text" id="et-test-search" class="form-control" placeholder="Search by username or email…" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="et-test-results" autocomplete="off">
-                                        <div id="et-test-results" class="et-test-results" role="listbox" aria-label="Matching users"></div>
-                                        <div id="et-test-selected" class="et-test-selected" role="status" aria-live="polite" hidden></div>
-                                    </div>
-                                    <div class="form-group">
-                                        <label for="et-test-addr">Or send to a specific address</label>
-                                        <input type="email" id="et-test-addr" class="form-control" placeholder="you@example.com">
-                                    </div>
-                                    <div id="et-test-msg" class="text-sm" role="status" aria-live="polite"></div>
-                                </div>
-                                <div class="modal-footer">
-                                    <button type="button" class="btn btn-secondary close-modal-btn">Cancel</button>
-                                    <button type="button" class="btn btn-primary" id="et-test-send">Send test</button>
-                                </div>
-                            </div>
-                        </div>
                     </div>
 
                     <!-- SFTP & Encryption Settings Tab -->
@@ -4795,6 +4637,165 @@
                 </div>
             </div>
 
+            <!-- Mixed Paste/Move confirmation (a selection with both copies and cuts) -->
+            <div id="ci-mixed-modal" class="modal">
+                <div class="modal-content" style="max-width: 520px;">
+                    <div class="modal-header">
+                        <h3>Paste and Move</h3>
+                        <button class="close-modal-btn modal-close" aria-label="Close">&times;</button>
+                    </div>
+                    <div class="modal-body" id="ci-mixed-body"></div>
+                    <div class="modal-footer">
+                        <button class="close-modal-btn btn btn-secondary" type="button">Cancel</button>
+                        <button class="btn btn-primary" type="button" id="ci-mixed-confirm">Paste &amp; Move</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Create / edit a sending profile -->
+            <div id="email-profile-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="email-profile-modal-title">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h3 id="email-profile-modal-title">New sending profile</h3>
+                    </div>
+                    <div class="modal-body">
+                        <div class="form-group">
+                            <label for="ep-name">Title</label>
+                            <input type="text" id="ep-name" class="form-control" maxlength="120" placeholder="e.g. Support mailbox">
+                        </div>
+                        <div class="form-group">
+                            <label for="ep-description">Description</label>
+                            <input type="text" id="ep-description" class="form-control" maxlength="255" placeholder="Optional">
+                        </div>
+                        <div class="us-profile-grid">
+                            <div class="form-group">
+                                <label for="ep-server">SMTP Server</label>
+                                <input type="text" id="ep-server" class="form-control" placeholder="smtp.example.com">
+                            </div>
+                            <div class="form-group">
+                                <label for="ep-port">Port</label>
+                                <input type="number" id="ep-port" class="form-control" min="1" max="65535" placeholder="587">
+                            </div>
+                        </div>
+                        <div class="us-profile-grid">
+                            <div class="form-group">
+                                <label for="ep-username">Username</label>
+                                <input type="text" id="ep-username" class="form-control" placeholder="Optional" autocomplete="off">
+                            </div>
+                            <div class="form-group">
+                                <label for="ep-password">Password</label>
+                                <input type="password" id="ep-password" class="form-control" placeholder="••••••••" autocomplete="new-password" aria-describedby="ep-password-hint ep-password-error">
+                                <small class="text-secondary" id="ep-password-hint">Leave blank to keep the stored password</small>
+                                <!-- Filled by app.js when the server asks for the SMTP password again: a new server, port or
+                                     username, or the certificate check turned off, over a stored password. -->
+                                <small class="text-error" id="ep-password-error" role="alert" hidden></small>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="ep-from-email">From email address</label>
+                            <input type="email" id="ep-from-email" class="form-control" placeholder="noreply@example.com">
+                        </div>
+                        <div class="form-group">
+                            <label for="ep-from-name">From name</label>
+                            <input type="text" id="ep-from-name" class="form-control" placeholder="e.g. Secure Vault">
+                        </div>
+                        <label class="checkbox-label"><input type="checkbox" id="ep-default"> Default profile (used by the vault's own system mail)</label>
+                        <label class="checkbox-label"><input type="checkbox" id="ep-insecure-tls"> Allow insecure TLS (accept a self-signed certificate — only for a trusted internal relay)</label>
+                        <div id="email-profile-result" class="text-sm mt-sm" role="status" aria-live="polite"></div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary close-modal-btn" id="ep-cancel">Cancel</button>
+                        <button type="button" class="btn btn-secondary" id="ep-send-test">📧 Send test</button>
+                        <button type="button" class="btn btn-primary" id="ep-save">Save</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Add-image resource picker -->
+            <div id="email-image-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="email-image-modal-title">
+                <div class="modal-content">
+                    <div class="modal-header"><h3 id="email-image-modal-title">Insert an image</h3></div>
+                    <div class="modal-body">
+                        <div class="form-group">
+                            <label for="et-image-upload" class="btn btn-secondary">Upload an image…</label>
+                            <input type="file" id="et-image-upload" accept="image/png,image/jpeg,image/gif,image/webp" style="display:none">
+                            <span id="et-image-upload-msg" class="text-sm ml-md" role="status" aria-live="polite"></span>
+                        </div>
+                        <div class="et-image-size-row">
+                            <label for="et-image-size">Insert at size</label>
+                            <select id="et-image-size" class="form-control">
+                                <option value="150">Small (150px)</option>
+                                <option value="320" selected>Medium (320px)</option>
+                                <option value="480">Large (480px)</option>
+                                <option value="640">X-Large (640px)</option>
+                                <option value="0">Original</option>
+                                <option value="custom">Custom…</option>
+                            </select>
+                            <input type="number" id="et-image-custom-width" class="form-control" min="1" max="2000" placeholder="width px" hidden>
+                            <span class="text-xs text-secondary">Pick a thumbnail to insert it at this width.</span>
+                        </div>
+                        <div id="et-image-grid" class="et-image-grid" role="list"></div>
+                    </div>
+                    <div class="modal-footer"><button type="button" class="btn btn-secondary close-modal-btn">Close</button></div>
+                </div>
+            </div>
+
+            <!-- Send template -->
+            <div id="email-send-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="email-send-modal-title">
+                <div class="modal-content">
+                    <div class="modal-header"><h3 id="email-send-modal-title">Send template</h3></div>
+                    <div class="modal-body">
+                        <div class="form-group">
+                            <label for="et-send-users">Vault users</label>
+                            <input type="search" id="et-send-users-search" autocomplete="off"
+                                   maxlength="128" class="form-control mb-sm"
+                                   placeholder="Search by name or email"
+                                   aria-label="Search vault users" aria-controls="et-send-users"
+                                   aria-describedby="et-send-users-help">
+                            <select id="et-send-users" class="form-control" multiple size="6"
+                                    aria-describedby="et-send-users-help"></select>
+                            <small id="et-send-users-help" class="text-tertiary text-sm">Type to find
+                                people with an address. The ones you choose stay chosen when you search
+                                again.</small>
+                        </div>
+                        <div class="form-group">
+                            <label for="et-send-addresses">Additional addresses (comma or newline separated)</label>
+                            <textarea id="et-send-addresses" class="form-control" rows="2" placeholder="someone@example.com"></textarea>
+                        </div>
+                        <div id="et-send-results" class="text-sm" role="status" aria-live="polite"></div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary close-modal-btn">Cancel</button>
+                        <button type="button" class="btn btn-primary" id="et-send-go">Send</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Send a test of an automated email -->
+            <div id="email-test-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="email-test-modal-title">
+                <div class="modal-content">
+                    <div class="modal-header"><h3 id="email-test-modal-title">Send a test email</h3></div>
+                    <div class="modal-body">
+                        <p class="text-sm text-secondary">This sends the email with sample data, clearly marked as a test.</p>
+                        <div class="form-group">
+                            <label for="et-test-search">Send to a user</label>
+                            <input type="text" id="et-test-search" class="form-control" placeholder="Search by username or email…" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="et-test-results" autocomplete="off">
+                            <div id="et-test-results" class="et-test-results" role="listbox" aria-label="Matching users"></div>
+                            <div id="et-test-selected" class="et-test-selected" role="status" aria-live="polite" hidden></div>
+                        </div>
+                        <div class="form-group">
+                            <label for="et-test-addr">Or send to a specific address</label>
+                            <input type="email" id="et-test-addr" class="form-control" placeholder="you@example.com">
+                        </div>
+                        <div id="et-test-msg" class="text-sm" role="status" aria-live="polite"></div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary close-modal-btn">Cancel</button>
+                        <button type="button" class="btn btn-primary" id="et-test-send">Send test</button>
+                    </div>
+                </div>
+            </div>
+
             <!-- Upload Filename Conflict Modal -->
             <div id="upload-conflict-modal" class="modal">
                 <div class="modal-content" style="max-width: 480px;">
@@ -4918,7 +4919,7 @@
     <script src="/static/js/zk_key_checks.js?v=20261108a" integrity="sha384-7unShueE7/kI+70uCNjJQu9b2TJ3MsI69w3gFVDzvnV7CHqKihptI0F9n9umDdTG"></script>
     <script src="/static/js/zk_passphrase.js?v=20261108a" integrity="sha384-KLJMS/DE24aA2kuCMVrH0586PIc5BQEQPU/xIw6dY7+ApXPod7erb355JlyhejUx"></script>
     <script src="/static/js/password-policy.js?v=20261113a" integrity="sha384-2NdcmK0movt1+cW7Ka0FcxAUQHv1fuU2e7w6ZtjXIOvLEvO2PaSm/OXHBKSHlvma"></script>
-    <script src="/static/js/dialogs.js?v=20261222a" integrity="sha384-D7uKBJ5XBKHbrs64B6LynmJ2QcmbNc4/C+nSPILdfHn0ShNn/p5Badl+5VixVwAH"></script>
+    <script src="/static/js/dialogs.js?v=20261222a" integrity="sha384-tPh4AKSPqDvFq1lFsyxFWQU/u/+UaHBizLzXx6QF2qY9ph/eS1n2H2bfLtj5e5Cv"></script>
     <script src="/static/js/people.js?v=20261222a" integrity="sha384-XB9/BBTd4JRTaOe10QfwoZ6/KUgsQ4LDVm/EILbsueCGX3TrmKKbuwOdP8qnZhqf"></script>
     <script src="/static/js/person-details.js?v=20261222a" integrity="sha384-I36j1VWf7jMsbXbnlFshGnjLtMUuzDRgq7hmDNpQlbizsgsV8IXtjsNKYS4yJiNs"></script>
     <script src="/static/js/profile-photo.js?v=20261222a" integrity="sha384-Ar5ZgBE5dktAPMrqgayZSKoUC1vs2+YGkIwccsK6UxysWZyHrXCwR6YKAlJqIJ2u"></script>
