@@ -17788,6 +17788,10 @@ async def delete_user(
     # below once it is written, or is not made. Read without the turn, it was missed, and the delete of the account
     # that owned it answered 500.
     account_limits.take_vault_turn(db, user_id)
+    # Read again in that turn, which every deletion of an account takes: one that ended while this waited for it
+    # leaves nothing to delete here, and nothing to record a second time.
+    if db.query(User.id).filter(User.id == user_id).first() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
     # A compliance case keeps the account, as it does for the host's delete-person, in the same sentences: the person
     # is a case's auditor, closed or not (the database would refuse the delete, compliance_cases.auditor_id ON DELETE

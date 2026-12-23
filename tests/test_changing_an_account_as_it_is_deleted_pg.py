@@ -7,6 +7,8 @@ request waits for the first and is then answered: the change made and the accoun
 deleted and the change answered 404. Taken in two orders, each would hold what the other waits for, and the database
 would end one of the two (40P01, deadlock detected).
 
+A second deletion of the account meets the first in the same way, and finds no account either.
+
 Each side runs in a thread with a connection of its own, held where it has its first turns until the other waits.
 """
 import time
@@ -100,3 +102,19 @@ def test_a_change_of_no_extra_that_waited_for_the_deletion_finds_no_account(two,
     assert deleting.outcome[0] == "ok", (deleting.outcome, changing.outcome)
     assert changing.outcome == (404, "User not found"), (changing.outcome, deleting.outcome)
     assert _left(two) == NOTHING
+
+
+@pytest.mark.parametrize("first", ["administrator", "host"])
+def test_a_second_deletion_that_waited_for_the_first_finds_no_account(two, monkeypatch, first):
+    """Mutation: the account not looked for again in the turn: both answer that they deleted it, and the audit log
+    holds two rows of one deletion."""
+    gate, rotations = _Gate(), ecc_router.record_rotations_owed_by
+    monkeypatch.setattr(ecc_router, "record_rotations_owed_by", lambda db, uid: (gate(), rotations(db, uid))[1])
+    deleting, again = _deletion(two, first), _deletion(two, "administrator")
+    _run(two, deleting, gate, again)
+    assert deleting.outcome[0] == "ok", (deleting.outcome, again.outcome)
+    assert again.outcome == (404, "User not found"), (again.outcome, deleting.outcome)
+    assert _left(two) == NOTHING
+    with two.engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM audit_logs WHERE action = 'user_deleted' AND resource_id = :i"),
+                         {"i": str(two.cy)}).scalar() == 1
