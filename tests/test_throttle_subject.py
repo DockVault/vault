@@ -99,40 +99,50 @@ class _Scanner:
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     self.functions.setdefault(node.name, []).append(node)
 
-    def raw(self, expr, env, seen=frozenset()):
-        """The raw-address sources ``expr`` is built from, outside any source_of(...) call."""
+    def raw(self, expr, env, seen=None, within=frozenset()):
+        """The raw-address sources ``expr`` is built from, outside any source_of(...) call.
+
+        ``seen`` is as in ``subject``: every helper and every name followed for this one question, so each is followed
+        once and a source is told by the first way it is reached. ``within`` holds the helpers on the way here: one
+        that calls itself is judged by what it is given.
+        """
+        seen = set() if seen is None else seen
         if isinstance(expr, ast.Call):
             name = _call_name(expr)
             if name == SUBJECT:
                 return []
             if name in RAW_CALLS:
                 return [f"{name}(...)"]
-            if name in self.functions and name not in SINKS and name not in seen:
+            if name in self.functions and name not in SINKS and name not in within:
+                if name in seen:
+                    return []
+                seen.add(name)
                 found = []
                 for helper in self.functions[name]:
                     helper_env = _Env(helper)
                     for node in _own_nodes(helper):
                         if isinstance(node, ast.Return) and node.value is not None:
-                            found += [f"{name} -> {r}" for r in self.raw(node.value, helper_env, seen | {name})]
+                            found += [f"{name} -> {r}" for r in self.raw(node.value, helper_env, seen,
+                                                                               within | {name})]
                 return found
             parts = list(expr.args) + [k.value for k in expr.keywords]
             if isinstance(expr.func, ast.Attribute):
                 parts.append(expr.func.value)
-            return [r for p in parts for r in self.raw(p, env, seen)]
+            return [r for p in parts for r in self.raw(p, env, seen, within)]
         if isinstance(expr, ast.Attribute):
             if expr.attr == "host" and isinstance(expr.value, ast.Attribute) and expr.value.attr == "client":
                 return ["request.client.host"]
-            return self.raw(expr.value, env, seen)
+            return self.raw(expr.value, env, seen, within)
         if isinstance(expr, ast.Name):
-            key = ("name", id(env), expr.id)
-            if key in seen:
+            if (env, expr.id) in seen:
                 return []
             if expr.id in env.values:
-                return [r for v in env.values[expr.id] for r in self.raw(v, env, seen | {key})]
+                seen.add((env, expr.id))
+                return [r for v in env.values[expr.id] for r in self.raw(v, env, seen, within)]
             if expr.id in env.params and expr.id in RAW_NAMES:
                 return [expr.id]
             return []
-        return [r for child in ast.iter_child_nodes(expr) for r in self.raw(child, env, seen)]
+        return [r for child in ast.iter_child_nodes(expr) for r in self.raw(child, env, seen, within)]
 
     def keys(self):
         """[(label, function, sink, raw sources, keyed on the subject)] for every budget counted."""
