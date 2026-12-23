@@ -63,7 +63,7 @@ _PSQL_TIMEOUT = 15            # one poll of pg_stat_activity
 _CONTROL_READY_TIMEOUT = 30   # the container's python printing "open" (an import, a connect)
 _CONTROL_HOLD_SECONDS = 4     # how long the control holds its transaction open
 _CONTROL_EXIT_TIMEOUT = 20    # the control's process ending after that
-_PUT_TIMEOUT = 60             # the slow upload itself (about four seconds of body)
+_PUT_TIMEOUT = 60             # the slow upload itself (about eight seconds of body)
 
 
 def _psql(sql: str) -> subprocess.CompletedProcess:
@@ -171,11 +171,25 @@ def instrument_sees_an_open_transaction():
     yield
 
 
-def _slow_body(total: int, pieces: int = 8, pause: float = 0.5):
-    piece = total // pieces
-    for i in range(pieces):
-        time.sleep(pause)
-        yield b"x" * (piece if i < pieces - 1 else total - piece * (pieces - 1))
+class _SlowBody:
+    """A body of ``total`` bytes, read in ``pieces`` with a pause before each. It has a length, so requests names it: a
+    generator's body goes out chunked, and a request with both a length and chunks is refused (400)."""
+
+    def __init__(self, total: int, pieces: int = 16, pause: float = 0.5):
+        self.total, self.left, self.piece, self.pause = total, total, -(-total // pieces), pause
+
+    def __len__(self):
+        return self.total
+
+    def __iter__(self):
+        return iter(lambda: self.read(self.piece), b"")
+
+    def read(self, _size=-1):
+        size = min(self.piece, self.left)
+        if size:
+            time.sleep(self.pause)
+        self.left -= size
+        return b"x" * size
 
 
 def test_a_slow_anonymous_chunk_upload_leaves_no_transaction_idle_while_it_streams(
@@ -191,17 +205,17 @@ def test_a_slow_anonymous_chunk_upload_leaves_no_transaction_idle_while_it_strea
     sampler = threading.Thread(target=_sample_while, args=(stop, samples), daemon=True)
     sampler.start()
     try:
-        # The body is sent as it is generated: eight pieces, half a second apart -- four seconds of
+        # The body is sent as it is read: sixteen pieces, half a second apart -- eight seconds of
         # a client dawdling, with the request open the whole time.
         put = anon.session.put(f"{anon.base_url}/receivers/{rec['token']}/upload-session/{sid}/chunks/0",
-                               data=_slow_body(size), headers={"Content-Length": str(size)}, timeout=_PUT_TIMEOUT)
+                               data=_SlowBody(size), timeout=_PUT_TIMEOUT)
     finally:
         stop.set()
         sampler.join(timeout=_PSQL_TIMEOUT + 5)
     assert not sampler.is_alive(), "the sampler is still blocked in a poll"
     assert put.status_code == 200, put.text
     assert put.json()["received"] == 1
-    # Sampled more than a dozen times across the four seconds, and never once was a connection of
+    # Sampled more than a dozen times across the eight seconds, and never once was a connection of
     # the app's user sitting idle in a transaction. On the code before this change every sample
     # during the body reads 1 (the request's own transaction, open across the stream).
     assert len(samples) >= 10, samples
