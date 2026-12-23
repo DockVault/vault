@@ -18,6 +18,7 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
+import sqlalchemy as sa
 from sqlalchemy import select
 
 from _bare_api_env import set_bare_api_env
@@ -212,6 +213,31 @@ def test_each_rule_of_a_standing_report(make, kind, change, how, expected):
     assert kwr.stands(w.db, w.report) is True
     how(w)
     assert kwr.stands(w.db, w.report) is (expected if isinstance(expected, bool) else expected[kind])
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("unnamed", [("reporter_key_row_id",), ("reporter_component_id",),
+                                     ("reporter_key_row_id", "reporter_component_id")],
+                         ids=["no key row named", "no component named", "neither named"])
+def test_a_report_that_names_no_holding_does_not_stand_and_asks_nothing_more(make, kind, unnamed):
+    """A report that names no key row, or no component, does not stand, and is answered from its own row: not one
+    statement reads the row it reports, the vault, a membership, a key row or a component. The answer alone would not
+    tell: looked up, a key row or a component of id NULL is not found and the report does not stand either.
+    Mutation: either condition gone from stands(): caught, the row it reports and the rest are read."""
+    w = World(make(), kind)
+    w.set(w.report, **{column: None for column in unnamed})
+    read = []
+
+    def seen(_conn, _cursor, statement, *_rest):
+        read.append(statement)
+
+    engine = w.db.get_bind()
+    sa.event.listen(engine, "before_cursor_execute", seen)
+    try:
+        assert kwr.stands(w.db, w.report) is False
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", seen)
+    assert len(read) == 1 and "FROM key_wrap_reports" in read[0], read
 
 
 # --------------------------------------------------------------------------- under the vault row lock
