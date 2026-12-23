@@ -65,6 +65,7 @@ window.check = async () => {
   };
   const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
   const b64 = raw => btoa(String.fromCharCode(...raw));
+  const hex = text => Uint8Array.from(text.match(/../g), pair => parseInt(pair, 16));
   const changed = (raw, at) => { const o = raw.slice(); o[at] ^= 1; return o; };
   out.owner_opens_the_members = await refusal(() => open(forMember, owner));
   // A recipient's key, then a wrap's one-time point, that is no point of the curve.
@@ -98,9 +99,22 @@ window.check = async () => {
   out.mixed_account_key = await lib.privateKeyMatchesRegisteredPublicKey(
     '-----BEGIN PRIVATE KEY-----\n' + b64(await mixed(owner.pem)) + '\n-----END PRIVATE KEY-----', owner.pem);
 
+  // A stranger's team key whose bytes are written oddly, beside the team's public point. Some engines take a scalar of
+  // 47 or 49 bytes, others one that is not below the group's order, so the page reads the scalar itself: none is used.
+  const { odd } = VECTORS.scalars;
+  const teamPoint = bytes(teamPem.replace(/-----[^-]+-----|\s/g, '')).subarray(-97);
+  out.odd_team_keys = {};
+  for (const [name, [before, scalar, between]] of Object.entries(odd)) {
+    const form = Uint8Array.from([...hex(before + scalar + between), ...teamPoint]);
+    const wrap = await lib._v2SealBytes('wrap.teampriv', form, await lib.importPublicKeyPEM(member.pem),
+      lib._v2TeamPrivTranscript(vaultId, member.id));
+    out.odd_team_keys[name] = [await lib.compareTeamPrivateKeyToPublic(form, teamPem), await refusal(
+      () => lib.unwrapTeamPrivateKeyWithCheck(b64(wrap.bytes), wrap.ephemeralPublicKey, member.key,
+        { vaultId, recipientUserId: member.id }, teamPem))];
+  }
+
   // The public point of a private scalar, which no engine gives. Each key goes in with another key's point beside
   // it, or with none, and comes out with its own.
-  const hex = text => Uint8Array.from(text.match(/../g), pair => parseInt(pair, 16));
   const toHex = raw => Array.from(new Uint8Array(raw), byte => byte.toString(16).padStart(2, '0')).join('');
   const { points, bare, with_point: whole, generator, off_curve: offCurve } = VECTORS.scalars;
   out.points = {};

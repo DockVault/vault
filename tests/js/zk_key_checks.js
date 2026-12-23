@@ -118,6 +118,71 @@ async function main() {
         note((await lib.teamPrivateKeyMatchesPublic(teamPkcs8, pem)) === false,
              `team: ${what} still fails the yes-or-no comparison closed`);
     }
+    // A team private key whose bytes are written oddly. Whoever gave it to the member wrote them, and some engines take
+    // what others refuse, so a key that cannot be read must stop a write, and no engine is given such bytes.
+    const subtle = lib._subtle();
+    const text = bytes => Buffer.from(bytes).toString('hex');
+    const order = BigInt('0xffffffffffffffffffffffffffffffffffffffffffffffff'
+        + 'c7634d81f4372ddf581a0db248b0a77aecec196accc52973');
+    const tlv = (tag, ...parts) => {
+        const body = Buffer.concat(parts);
+        return Buffer.concat([Buffer.from(body.length < 128 ? [tag, body.length] : [tag, 0x81, body.length]), body]);
+    };
+    const pointB = Buffer.from(await subtle.exportKey('raw', teamB.publicKey));
+    const pkcs8 = (scalar, point = pointB) => tlv(0x30,
+        Buffer.from('020100301006072a8648ce3d020106052b81040022', 'hex'),
+        tlv(0x04, tlv(0x30, Buffer.from('020101', 'hex'), tlv(0x04, scalar),
+                      tlv(0xa1, tlv(0x03, Buffer.from([0]), point)))));
+    const scalarOf = async key => Buffer.from((await subtle.exportKey('jwk', key)).d, 'base64url');
+    const strangers = await scalarOf(teamA.privateKey);
+    const teams = await scalarOf(teamB.privateKey);
+    const number = value => Buffer.from(value.toString(16).padStart(96, '0'), 'hex');
+    const sealed = async (der) => {
+        const t = lib._v2TeamPrivTranscript(VAULT, MEMBER);
+        const { bytes, ephemeralPublicKey } = await lib._v2SealBytes('wrap.teampriv', der, member.publicKey, t);
+        return [Buffer.from(bytes).toString('base64'), ephemeralPublicKey, member.privateKey];
+    };
+    const given = [];
+    const importKey = subtle.importKey;
+    subtle.importKey = function watched(format, data, ...rest) {
+        if (format === 'pkcs8') given.push(text(data));
+        return importKey.call(subtle, format, data, ...rest);
+    };
+    for (const [what, der] of [
+        ['49 bytes of scalar', pkcs8(Buffer.concat([Buffer.from([0]), strangers]))],
+        ['47 bytes of scalar', pkcs8(strangers.subarray(1))],
+        ["a small scalar and the group's order", pkcs8(number(order + 5n))],
+        ["the group's order itself", pkcs8(number(order))],
+        ['a scalar of zero', pkcs8(Buffer.alloc(48))],
+        ['no private key at all', Buffer.from('nope')],
+    ]) {
+        note((await lib.compareTeamPrivateKeyToPublic(der, pemB)) === false,
+             `team: ${what} is a mismatch, not a check that could not run`);
+        for (const [how, open] of [
+            ['checked', async () => lib.unwrapTeamPrivateKeyWithCheck(...await sealed(der), ctx, pemB)],
+            ['unchecked', async () => lib.unwrapPrivateKeyFromWrapped(...await sealed(der), false, ctx)],
+        ]) {
+            const code = await open().then(() => 'opened', e => e.code);
+            note(code === 'WRAP_FAILED', `team: a wrap that holds ${what} gives no key (${how})`);
+        }
+        note(!given.includes(text(der)), `team: no engine is given ${what}`);
+    }
+    const beside = await lib.unwrapTeamPrivateKeyWithCheck(...await sealed(pkcs8(strangers)), ctx, pemB);
+    note(beside.matchesPublic === false, "team: a stranger's scalar beside the vault's public point is a mismatch");
+    // The engine given no point of the stranger's choosing still gets the key: the scalar is the vault's own.
+    const pointA = Buffer.from(await subtle.exportKey('raw', teamA.publicKey));
+    const own = await lib.unwrapTeamPrivateKeyWithCheck(...await sealed(pkcs8(teams, pointA)), ctx, pemB);
+    note(own.matchesPublic === true, "team: the vault's own scalar beside another point is the vault's key");
+    subtle.importKey = importKey;
+    // An engine that fails says nothing about the key: the check could not run, and the write goes on as before.
+    const { deriveBits } = subtle;
+    subtle.deriveBits = async () => { throw new TypeError('not now'); };
+    note((await lib.compareTeamPrivateKeyToPublic(teamPkcs8, pemB)) === null,
+         'team: a step of the engine that fails is a check that could not run');
+    note((await lib.compareTeamPrivateKeyToPublic(Buffer.from('nope'), unreadable[0][1])) === null,
+         'team: with a stored team public key that does not parse, nothing about the private one is said');
+    subtle.deriveBits = deriveBits;
+
     note(recorded(true) === true && recorded(false) === false && recorded(undefined) === null,
          'team: the recorded answer keeps a mismatch a mismatch');
     note([null, undefined, 0, 1, '', 'false', 'true', {}, []].every(v => recorded(v) === null),

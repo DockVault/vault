@@ -1348,10 +1348,26 @@ class ECCCryptoLibrary {
             // done with a key that will not leave the browser. That copy is a local in one
             // function and is never cached. Any new caller passing true needs the same
             // justification, in writing, at its own call site.
-            const key = await this._crypto().kem('key').privateFromPkcs8(pkcs8, extractable, ['deriveBits']);
-            return this._withTeamKeyCheck(key, pkcs8, checkPublicKeyPem);
+            return await this._teamKeyOf(pkcs8, extractable, checkPublicKeyPem);
         } catch (error) {
             throw _coerceCryptoError(error, CRYPTO_ERROR_CODES.WRAP_FAILED, 'unwrapTeamPriv.v2');
+        }
+    }
+
+    /**
+     * The team key inside an opened wrap. Whoever sealed the wrap chose how its bytes are written, and engines
+     * differ on what they take; so the engine gets the one form of the scalar this page read and checked, and the
+     * key a member uses is the key that was compared. What holds no P-384 scalar is refused.
+     * @private
+     */
+    async _teamKeyOf(pkcs8, extractable, checkPublicKeyPem) {
+        const kem = this._crypto().kem('key');
+        const form = await kem.oneFormOfPkcs8(pkcs8);
+        try {
+            const key = await kem.privateFromPkcs8(form, extractable, ['deriveBits']);
+            return await this._withTeamKeyCheck(key, form, checkPublicKeyPem);
+        } finally {
+            form.fill(0);
         }
     }
 
@@ -3353,9 +3369,7 @@ class ECCCryptoLibrary {
      * @private
      */
     async _rawPointFromPkcs8(pkcs8) {
-        const kem = this._crypto().kem('key');
-        const priv = await kem.privateFromPkcs8(pkcs8, true, ['deriveBits']);
-        return new Uint8Array(await kem.publicToRaw(await kem.publicOfPrivate(priv)));
+        return this._crypto().kem('key').pointOfPkcs8(pkcs8);
     }
 
     /**
@@ -3581,21 +3595,20 @@ class ECCCryptoLibrary {
 
     /**
      * The same comparison with three answers: true when the private key is the pair of the public one, false
-     * when both keys were read and they differ, and null when either cannot be read -- a stored team public
-     * key that does not parse or is not a P-384 key. A member's write path takes null as a check that could
-     * not run, which writes as before: only a positive mismatch blocks. Anything that needs the pair proved
-     * reads teamPrivateKeyMatchesPublic, which counts null as false.
+     * when it is not, and null when the comparison could not run -- the stored team public key does not parse or
+     * is not a P-384 key, or this browser's crypto fails. A member's write path takes null as a check that could
+     * not run, which writes as before: only a positive mismatch blocks. So a private key that holds no P-384
+     * scalar is false and never null: whoever gave it to the member chose its bytes. Anything that needs the
+     * pair proved reads teamPrivateKeyMatchesPublic, which counts null as false.
      * @returns {Promise<boolean|null>}
      */
     async compareTeamPrivateKeyToPublic(teamPrivatePkcs8, teamPublicKeyPem) {
-        let derived, stored;
         try {
-            derived = await this._rawPointFromPkcs8(new Uint8Array(teamPrivatePkcs8));
-            stored = await this._rawPointFromPublicPEM(teamPublicKeyPem);
+            const stored = await this._rawPointFromPublicPEM(teamPublicKeyPem);
+            return this._bytesEqual(await this._rawPointFromPkcs8(teamPrivatePkcs8), stored);
         } catch (error) {
-            return null;
+            return error && error.notAKey === true ? false : null;
         }
-        return this._bytesEqual(derived, stored);
     }
 
     /**
@@ -3848,8 +3861,7 @@ class ECCCryptoLibrary {
         // Least privilege: the team private key is only ever used to ECDH-unwrap the vault DEK
         // (deriveBits), never deriveKey — so import it with deriveBits only, not the identity
         // keypair's broader KEY_USAGES_PRIVATE.
-        const key = await this._crypto().kem('key').privateFromPkcs8(pkcs8, extractable, ['deriveBits']);
-        return this._withTeamKeyCheck(key, pkcs8, checkPublicKeyPem);
+        return this._teamKeyOf(pkcs8, extractable, checkPublicKeyPem);
     }
 
     // =========================================================================

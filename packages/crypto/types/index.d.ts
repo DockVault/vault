@@ -271,7 +271,8 @@ export class ECCCryptoLibrary {
         memberPrivateKey: CryptoKey, context: TeamKeyContext, teamPublicKeyPem: Pem):
         Promise<{ privateKey: CryptoKey; matchesPublic: boolean | null }>;
     teamPrivateKeyMatchesPublic(teamPrivatePkcs8: ReadBytes, teamPublicKeyPem: Pem): Promise<boolean>;
-    /** Null when the comparison could not be made. */
+    /** Null when the comparison could not be made: the public key does not parse, or the platform failed. A private key
+     *  that cannot be read is false. */
     compareTeamPrivateKeyToPublic(teamPrivatePkcs8: ReadBytes, teamPublicKeyPem: Pem): Promise<boolean | null>;
 
     // A link's token, kept for its owner.

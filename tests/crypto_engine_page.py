@@ -49,6 +49,27 @@ def _scalars() -> dict:
     return out
 
 
+def _odd_keys() -> dict:
+    """P-384 private keys no writer makes, as three parts of their PKCS#8 text: before the scalar, the scalar, and what
+    stands between it and the public point."""
+    def tlv(tag: int, length: int) -> bytes:
+        return bytes([tag, length] if length < 128 else [tag, 0x81, length])
+
+    scalar = int(next(iter(_scalars().values())), 16)
+    out = {}
+    for name, body in (("49 bytes", scalar.to_bytes(49, "big")), ("47 bytes", (scalar >> 8).to_bytes(47, "big")),
+                       ("above the order", (ORDER + 5).to_bytes(48, "big"))):
+        key = bytes.fromhex("020101") + tlv(0x04, len(body))
+        after = bytes.fromhex("a164036200")
+        inner = len(key) + len(body) + len(after) + 97
+        fixed = bytes.fromhex("020100301006072a8648ce3d020106052b81040022")
+        octets = tlv(0x30, inner)
+        wrapped = tlv(0x04, len(octets) + inner) + octets
+        before = tlv(0x30, len(fixed) + len(wrapped) + inner) + fixed + wrapped + key
+        out[name] = [before.hex(), body.hex(), after.hex()]
+    return out
+
+
 # The answer every engine gives.
 EXPECTED = {
     "library_waits": True,
@@ -64,6 +85,7 @@ EXPECTED = {
     "member_opens_by_team": True,
     "mixed_team_key": False,
     "mixed_account_key": False,
+    "odd_team_keys": {name: [False, "WRAP_FAILED"] for name in _odd_keys()},
     "points": {name: _point(int(scalar, 16)) for name, scalar in _scalars().items()},
     "hybrid": {"lengths": [1665, 1665, 32], "opened": True, "by_another": False, "key_from_its_seed": True},
     "version_3": answers(),
@@ -88,8 +110,8 @@ def _vectors() -> str:
     generator = _point(1)
     off_curve = generator[:-2] + f"{int(generator[-2:], 16) ^ 1:02x}"
     data = {"wraps": read(WRAPS), "refusals": read(REFUSALS), "fingerprints": read(FINGERPRINTS),
-            "scalars": {"points": _scalars(), "bare": PKCS8_BARE, "with_point": PKCS8_WHOLE, "generator": generator,
-                        "off_curve": off_curve}}
+            "scalars": {"points": _scalars(), "odd": _odd_keys(), "bare": PKCS8_BARE, "with_point": PKCS8_WHOLE,
+                        "generator": generator, "off_curve": off_curve}}
     return "const VECTORS = " + json.dumps(data) + ";\n"
 
 

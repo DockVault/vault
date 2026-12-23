@@ -757,7 +757,9 @@ of an old name -- takes its key through one checked path, which asks, once per k
 - **direct:** does the member's DEK reproduce the epoch's key check?
 - **hierarchical:** at the vault's current epoch, is the team private key the member unwrapped the pair of the
   vault's team public key? It is compared while it is unwrapped (`unwrapTeamPrivateKeyWithCheck` in
-  `static/js/ecc_crypto.js`), since it is non-extractable afterwards.
+  `static/js/ecc_crypto.js`), since it is non-extractable afterwards. The browser reads the scalar out of the
+  unwrapped bytes itself and imports a form it made of that scalar: engines differ on oddly written keys, and
+  whoever gave the member the key chose how it is written. Bytes that hold no P-384 scalar give no key.
 
 A key that does not match is refused: nothing is written with it, the person is told "The key you were given for
 this vault does not match it", and the vault's owner is told (§11.3). **Only a positive mismatch blocks.** An epoch

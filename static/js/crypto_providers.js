@@ -42,7 +42,7 @@ const CryptoProviders = (() => {
         kem: Object.freeze([
             'suites', 'generate', 'encapsulate', 'decapsulate', 'kemOutputLength', 'publicFromRaw',
             'publicToRaw', 'publicFromSpki', 'publicToSpki', 'privateFromPkcs8', 'privateToPkcs8',
-            'publicOfPrivate',
+            'publicOfPrivate', 'pointOfPkcs8', 'oneFormOfPkcs8',
         ]),
         // The hybrid key type. A public key is its 1,665 bytes, checked wherever it comes in. A private key is a
         // handle made from its 32-byte seed; `keyFromSeed` answers null for a seed that gives no key.
@@ -412,18 +412,21 @@ const CryptoProviders = (() => {
             // The point of the scalar, whatever point the platform keeps beside it: the private key must be
             // extractable.
             async publicOfPrivate(suite, privateKey) {
-                const curve = curveOf(suite);
                 const der = new Uint8Array(await subtle().exportKey('pkcs8', privateKey));
-                let scalar = null;
                 try {
-                    scalar = scalarOfPkcs8(curve, der);
-                    if (!scalarInRange(scalar, hex(curve.order))) throw new TypeError('not a P-384 private key');
-                    return await kem.publicFromRaw(suite, await pointOf(curve, scalar));
+                    return await kem.publicFromRaw(suite, await kem.pointOfPkcs8(suite, der));
                 } finally {
                     der.fill(0);
-                    if (scalar) scalar.fill(0);
                 }
             },
+            // The same of a private key as bytes, which no engine is given: whoever wrote them chose their form, and
+            // engines differ on what they take.
+            pointOfPkcs8: (suite, der) => withScalar(curveOf(suite), octets(der),
+                scalar => pointOf(curveOf(suite), scalar)),
+            // The one form of such a key: the scalar that was checked, with its own point. The engine is then given
+            // the key that was looked at, and no other reading of the same bytes.
+            oneFormOfPkcs8: (suite, der) => withScalar(curveOf(suite), octets(der),
+                async scalar => pkcs8Of(curveOf(suite), scalar, await pointOf(curveOf(suite), scalar))),
             async selfTest() {
                 const k = KNOWN_ANSWERS.p384;
                 const suite = kem.suites()[0];
@@ -764,6 +767,9 @@ const CryptoProviders = (() => {
         return { pointOf, pairOf };
     }
 
+    // What was given is no P-384 private key. A caller tells it from an engine that fails by `notAKey`.
+    const notAKey = why => Object.assign(new TypeError(why), { notAKey: true });
+
     // The private scalar inside a P-384 private key the platform wrote out as PKCS#8 (RFC 5958, RFC 5915). What
     // comes after the scalar differs from engine to engine, and is not read.
     function scalarOfPkcs8(curve, der) {
@@ -778,7 +784,7 @@ const CryptoProviders = (() => {
                 for (let i = 0; i < bytes; i++) length = length * 256 + der[at + i];
                 at += bytes;
             }
-            if (found !== tag || !(at + length <= der.length)) throw new TypeError('not a PKCS#8 private key');
+            if (found !== tag || !(at + length <= der.length)) throw notAKey('not a PKCS#8 private key');
             return length;
         };
         const pass = tag => {
@@ -792,8 +798,19 @@ const CryptoProviders = (() => {
         enter(0x30);
         pass(0x02);
         const length = enter(0x04);
-        if (length !== curve.coordinate) throw new TypeError('not a P-384 private key');
+        if (length !== curve.coordinate) throw notAKey('not a P-384 private key');
         return der.slice(at, at + length);
+    }
+
+    // What `use` makes of the scalar inside a private key written as PKCS#8, once it is one of this curve.
+    async function withScalar(curve, der, use) {
+        const scalar = scalarOfPkcs8(curve, der);
+        try {
+            if (!scalarInRange(scalar, hex(curve.order))) throw notAKey('not a P-384 private key');
+            return await use(scalar);
+        } finally {
+            scalar.fill(0);
+        }
     }
 
     // A hybrid private key as the page holds it: a handle with nothing on it. Its seed is in the provider that
@@ -1006,13 +1023,8 @@ const CryptoProviders = (() => {
             },
             async classicalToPkcs8(suite, given) {
                 const curve = curveOf(kemOf(suite));
-                const scalar = scalarOfPkcs8(curve, octets(given));
-                try {
-                    if (!scalarInRange(scalar, hex(curve.order))) throw new TypeError('not a P-384 private key');
-                    return pkcs8Of(curve, scalar, (await pairOf(curve, scalar)).point);
-                } finally {
-                    scalar.fill(0);
-                }
+                return withScalar(curve, octets(given),
+                    async scalar => pkcs8Of(curve, scalar, (await pairOf(curve, scalar)).point));
             },
             async selfTest() {
                 const a = KNOWN_ANSWERS.mlkem1024P384;

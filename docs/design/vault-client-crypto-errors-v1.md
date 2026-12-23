@@ -288,7 +288,7 @@ more operation and no new code:
 
 | Operation | Raises | Default |
 |---|---|---|
-| `unwrapTeamPrivateKeyWithCheck` | as `unwrapPrivateKeyFromWrapped`, and `INVALID_INPUT` without the team public key to check against. A key that is not that public key's pair is not an error: it answers `matchesPublic: false` | `WRAP_FAILED` |
+| `unwrapTeamPrivateKeyWithCheck` | as `unwrapPrivateKeyFromWrapped`, and `INVALID_INPUT` without the team public key to check against. A key that is not that public key's pair is not an error: it answers `matchesPublic: false`. Bytes that hold no P-384 private key are one, `WRAP_FAILED` in every browser | `WRAP_FAILED` |
 
 A failed open is never `AUTH_FAILED`: the user supplied no secret to reach it, so it must not read as a
 passphrase problem (§3).
