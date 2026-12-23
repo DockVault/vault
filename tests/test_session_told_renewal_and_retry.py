@@ -418,9 +418,9 @@ out({ watch: Object.keys(watch).sort(), back, strange,
 
 
 def test_the_next_page_says_what_was_lost_with_the_session_by_either_way():
-    """A message being written, a download under way: by the tab's storage, and by the tab's name when a refusal has
-    emptied that. The name can add these two sentences and nothing else. Mutation: the download left out of either
-    way: caught."""
+    """A message being written, a download under way, something still being saved under Your account: by the tab's
+    storage, and by the tab's name when a refusal has emptied that. The name can add these three sentences and nothing
+    else. Mutation: the download left out of either way: caught."""
     keys = _slice("let _endedReason = '';", "// How long a sign-out waits for the notices")
     out = _node(r"""
 globalThis._nameNote = null;
@@ -429,22 +429,24 @@ globalThis.SIGNED_OUT_REASON_KEY = 'reason'; globalThis.SIGNED_OUT_TOLD_KEY = 't
 const kept = new Map();
 globalThis.sessionStorage = { setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
 vm.runInThisContext(""" + json.dumps(REASONS + keys + """
-globalThis.__end = (reason, unsent, stopped) => {
-    _endedReason = reason; _endedUnsent = unsent; _endedDownload = stopped;
+globalThis.__end = (reason, unsent, stopped, unsaved) => {
+    _endedReason = reason; _endedUnsent = unsent; _endedDownload = stopped; _endedUnsaved = unsaved;
     _writeSignedOutKeys();
     const said = JSON.parse(window.name);
-    globalThis._nameNote = { code: said.c, told: false, unsent: said.u === true, stopped: said.d === true };
+    globalThis._nameNote = { code: said.c, told: false, unsent: said.u === true, stopped: said.d === true,
+        unsaved: said.s === true };
     return [_nameNoteReason(), window.name];
 };
 """) + r""", { filename: 'app-reasons.js' });
 const got = {};
-for (const [name, reason, unsent, stopped] of [['ended', SessionWatch.REASONS.ran_out, true, false],
+for (const [name, reason, unsent, stopped, unsaved] of [['ended', SessionWatch.REASONS.ran_out, true, false],
                                                ['nothing', SessionWatch.REASONS.ran_out, false, false],
                                                ['no_code', 'Something the server alone knows.', true, false],
                                                ['no_reason', '', true, false],
                                                ['download', SessionWatch.REASONS.ran_out, false, true],
+                                               ['save', 'Your password was changed. Sign in again.', false, false, true],
                                                ['both', '', true, true]]) {
-    const [named, note] = globalThis.__end(reason, unsent, stopped);
+    const [named, note] = globalThis.__end(reason, unsent, stopped, unsaved);
     got[name] = { kept: kept.get('reason'), named, note: JSON.parse(note) };
 }
 out(got);
@@ -452,7 +454,9 @@ out(got);
     ran_out = "Your session ended because nobody chose to stay signed in. Sign in again."
     lost = "The message you were writing was not sent."
     cut = "Your download was stopped."
+    changed = "Your password was changed. Sign in again. What you were saving under Your account may not be saved."
     assert out == {
+        "save": {"kept": changed, "named": changed, "note": {"c": "password_changed", "t": False, "s": True}},
         "ended": {"kept": f"{ran_out} {lost}", "named": f"{ran_out} {lost}",
                   "note": {"c": "ran_out", "t": False, "u": True}},
         "nothing": {"kept": ran_out, "named": ran_out, "note": {"c": "ran_out", "t": False}},
@@ -464,14 +468,17 @@ out(got);
         "both": {"kept": f"{lost} {cut}", "named": f"{lost} {cut}",
                  "note": {"c": "", "t": False, "u": True, "d": True}},
     }
-    # The name is read back as four plain facts, and a sign-out the person asked for never looks for a message, nor
-    # says that it stopped a download.
-    assert "note = { code, told: said.t === true, unsent: said.u === true, stopped: said.d === true };" in APP
+    # The name is read back as five plain facts, and a sign-out the person asked for never looks for a message, nor
+    # says that it stopped a download or a save.
+    assert ("note = { code, told: said.t === true, unsent: said.u === true, stopped: said.d === true,\n"
+            "                    unsaved: said.s === true };") in APP
     ending = APP[APP.index("\nfunction logout("):]
     assert ending.index("const stopped = !asked && _downloadsOfThisSession.size > 0;") < \
         ending.index("_downloadsOfThisSession.clear();"), "counted before they are put away"
     assert ("if (!asked && window.Chat && typeof window.Chat.unsent === 'function') {\n"
             "        try { unsent = window.Chat.unsent(); } catch (_) {}\n") in APP
+    assert "const unsaved = !asked && !!window.AccountSaves\n" in ending
+    assert ending.index("AccountSaves.pending(") < ending.index("PersonDetails.reset()"), "asked before it is put away"
 
 
 def test_without_the_warnings_module_a_refusal_signs_out_with_the_same_sentences():

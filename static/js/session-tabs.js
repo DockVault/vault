@@ -29,8 +29,8 @@
     const UNDER_WAY_MS = 15000;               // a sign-in said to be on its way is waited for this long at most
     const STORING_MS = 1000;                  // and this long once it is answered, for its tab to store the marker
 
-    // Of the session that ended in this tab: { who, sid, place, unsent, passed }. `passed` is the sign-in that was
-    // stored when the person pressed Sign out here: not one to open by itself.
+    // Of the session that ended in this tab: { who, sid, place, unsent, unsaved, passed }. `passed` is the sign-in
+    // that was stored when the person pressed Sign out here: not one to open by itself.
     let ended = null;
     let onSignInScreen = false;               // this page is, or was left by its session on, the sign-in screen
     let unknown = false;                      // a session ended in this tab and whose is not known any more
@@ -81,10 +81,11 @@
     }
 
     // For the page that replaces this one (_writeSignedOutKeys: a refusal may clear the tab's storage in between).
-    // Also whether a message half written was lost with it (app.js): the sign-in screen says so, and a tab that opens
-    // by itself may leave that screen before anybody has read it.
+    // Also whether a message half written was lost with it, or something that was being saved (app.js): the sign-in
+    // screen says so, and a tab that opens by itself may leave that screen before anybody has read it.
     function write() {
         if (ended && _endedUnsent) ended.unsent = true;
+        if (ended && _endedUnsaved) ended.unsaved = true;
         try { if (ended) sessionStorage.setItem(ENDED_KEY, JSON.stringify(ended)); } catch (_) {}
     }
 
@@ -138,7 +139,8 @@
     function open(stored) {
         const to = ended ? ended.place : place();
         if (_hashForSignIn) to.hash = _hashForSignIn;
-        ended = { who: claimsOf(stored).sub, sid: null, place: to, unsent: !!(ended && ended.unsent) };
+        ended = { who: claimsOf(stored).sub, sid: null, place: to, unsent: !!(ended && ended.unsent),
+            unsaved: !!(ended && ended.unsaved) };
         write();
         _signingIn = true;                    // a replacement put off by the sign-out does not come between
         _replaceAfterSignIn();
@@ -167,7 +169,8 @@
         const claims = claimsOf(authToken);
         const theirs = !!ended && !!claims && !claims.is_temporary && ended.who === claims.sub;
         const to = theirs ? ended.place : null;
-        if (theirs && ended.unsent) whenSeen(() => showToast(MESSAGE_NOT_SENT, 'warning', 15000));
+        const lost = theirs ? _withWhatWasLost('', ended.unsent, false, ended.unsaved) : '';
+        if (lost) whenSeen(() => showToast(lost, 'warning', 15000));
         ended = null;
         if (to && !cameBack) {
             try {

@@ -555,7 +555,7 @@ def test_a_new_password_waits_for_what_is_being_saved_and_says_so(page: Page, op
     expect(page.locator("#us-saving")).to_have_text(WAITS + " This window closes then.")
     assert sent == []
     _release(page)
-    expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
+    expect(page.locator("#login-error")).to_have_text("Your password was changed. Sign in again.", timeout=15000)
     assert sent == [NEW_PASSWORD]
 
 
@@ -582,6 +582,24 @@ def test_a_password_taken_back_while_it_waits_is_not_changed_and_the_next_one_is
     page.click("#us-password-save")
     expect(page.get_by_text("Your password was changed. Sign in again.")).to_be_visible(timeout=15000)
     assert sent == [NEW_PASSWORD + "3"]
+
+
+def test_details_still_on_their_way_when_the_new_password_signs_out_are_named(page: Page, opened):
+    _send(page, opened, "password")
+    _details(page, opened)                                    # begun once the password was sent: it waits for nothing
+    page.route("**/users/me", lambda route: None if "full_name" in (route.request.post_data or "")
+               else route.fallback())
+    page.click("#us-details-save")
+    _release(page)
+    expect(page.locator("#login-error")).to_have_text(
+        "Your password was changed. Sign in again. What you were saving under Your account may not be saved.",
+        timeout=15000)
+
+
+def test_a_new_password_that_ended_the_session_before_its_own_answer_is_not_called_unsaved(page: Page, opened):
+    _send(page, opened, "password")
+    page.evaluate("() => { logout(undefined, SIGNED_OUT_REASONS.password_changed); }")
+    expect(page.locator("#login-error")).to_have_text("Your password was changed. Sign in again.")
 
 
 def test_the_window_closed_over_a_password_that_waits_does_not_send_it_and_says_so(page: Page, opened):

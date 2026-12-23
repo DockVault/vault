@@ -43,6 +43,7 @@
  *   AccountSaves.now(), changedSince(field, then) -> whether a save changed the field, or is about to, since then.
  *   AccountSaves.giveBack(form)     -> as the window opens: what is owed to that form, or is still on its way.
  *   AccountSaves.unseen()           -> whether such an answer waits for the next opening.
+ *   AccountSaves.pending(but)       -> whether anything is without its answer, except the form named.
  *   AccountSaves.left()             -> as the window closes.
  *   AccountSaves.place(...ids)      -> the focus, when it has none, goes to the first of them that can take it.
  *   AccountSaves.free()             -> whether the focus has no place, and the window is in front.
@@ -296,6 +297,7 @@
     }
 
     window.AccountSaves = {
+        pending: (but) => others(but).length > 0,
         run, cancel, giveBack, left, place, free, reason, forget, doing, waits, all,
         lost: (perhaps) => NO_ANSWER + ' ' + perhaps,
         has: (form) => running.has(form),

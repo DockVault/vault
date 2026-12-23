@@ -22,7 +22,9 @@ const mark = (who, sign, more) => 'session.' + Buffer.from(JSON.stringify(Object
     exp: later(600), sid: 's-' + sign, sign_in_id: sign }, more))).toString('base64url') + '.s-' + sign;
 Object.assign(globalThis, {
     window: globalThis, localStorage: store(), sessionStorage: store(), authToken: null, _signingIn: false,
-    _signInsSending: 0, _endedUnsent: false, MESSAGE_NOT_SENT: 'not sent', said: [],
+    _signInsSending: 0, _endedUnsent: false, _endedUnsaved: false, said: [],
+    _withWhatWasLost: (reason, unsent, stopped, unsaved) => [reason, unsent && 'not sent', stopped && 'stopped',
+        unsaved && 'maybe not saved'].filter(Boolean).join(', '),
     _hashForSignIn: '', opened: 0, took: [], nav: null,
     location: { hash: '', pathname: '/', search: '' },
     history: { replaceState: (s, t, url) => { location.hash = (/#.*/.exec(url) || [''])[0]; } },
@@ -195,11 +197,13 @@ def test_a_tab_says_when_it_signs_in():
 
 
 UNSENT = ENDED + "_endedUnsent = true; SessionTabs.write(); _endedUnsent = false;\n"
+BOTH = ENDED + ("_endedUnsent = _endedUnsaved = true; SessionTabs.write(); _endedUnsent = _endedUnsaved = false;\n")
 
 
 @pytest.mark.parametrize("before, who, seen, said", [
     pytest.param(UNSENT, "ana", "visible", ["not sent"], id="the tab looked at"),
     pytest.param(UNSENT, "ana", "hidden", [], id="a tab at the back waits"),
+    pytest.param(BOTH, "ana", "visible", ["not sent, maybe not saved"], id="and what was being saved"),
     pytest.param(UNSENT, "ben", "visible", [], id="another account is told nothing"),
     pytest.param(ENDED + "SessionTabs.write();", "ana", "visible", [], id="nothing was being written"),
 ])
@@ -213,4 +217,4 @@ def test_a_tab_that_opens_by_itself_says_that_a_half_written_message_was_not_sen
                  % ("false" if screen else "true")
                + "heard.visibilitychange(); out([first, said]);")
     assert got[0] == said
-    assert got[1] == (["not sent"] if before == UNSENT and who == "ana" else [])
+    assert got[1] == (said or (["not sent"] if before == UNSENT and who == "ana" else []))
