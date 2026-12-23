@@ -235,7 +235,9 @@ def _routes_that_read_a_query():
                 yield prefix + r.path, r
     out = []
     for path, route in walk(app.router.routes, ""):
-        names = list(dict.fromkeys(_query_parameters(route.dependant)))
+        # and those a route reads itself, which its description names
+        own = [p["name"] for p in (route.openapi_extra or {}).get("parameters", []) if p["in"] == "query"]
+        names = list(dict.fromkeys(_query_parameters(route.dependant) + own))
         if names:
             out += [(method, path, names) for method in sorted(route.methods)]
     return out
@@ -252,6 +254,7 @@ def test_every_route_that_reads_a_query_reaches_each_line_as_names_only():
     assert by_route[("GET", "/compliance/vault-picker")] == ["owner"]
     assert {"vault_id", "folder_id"} <= set(by_route[("GET", "/compliance/cases/{case_id}/tree")])
     assert "case" in by_route[("GET", "/activity/events")]
+    assert by_route[("GET", "/ecc/keys/loss")] == ["for"] and by_route[("GET", "/ecc/keys/kept-rows")] == ["vault_id"]
     # The walk sees every route the API description lists with a query parameter (the instrument's check).
     from app.api.api_server import app
     described = {(method.upper(), path) for path, ops in app.openapi()["paths"].items() for method, op in ops.items()

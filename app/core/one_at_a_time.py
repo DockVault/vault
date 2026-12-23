@@ -45,6 +45,7 @@ from sqlalchemy import text
 #   0x6978  app/core/background_maintenance.py  the database maintenance
 #   0x6b64  app/core/account_limits.py        a person's turn at the devices they registered
 #   0x6b63  app/core/kept_chats.py            who is in which conversation, and what a case covers of them
+#   0x6b6c  app/services/key_loss.py          the places for a look at what giving up a key would lose
 #   0x6c68  app/core/legal_holds.py           a hold or a case, and the deletions they hold back
 #   0x6d76  app/core/upload_link_move.py      an upload link's turn at moving its files into the main vault
 #   0x6f62  app/core/owner_notices.py         the notice sender's pass

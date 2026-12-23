@@ -6,6 +6,7 @@ container (docker): what only PostgreSQL shows.
   reads, ends with the answer, and leaves the connection as it was;
 - a count of files that does not end in time is None, the others are counted, and the time limit goes with it;
 - lost_vaults, asked inside a write that holds its locks, takes no lock of its own;
+- the places for a look at a loss are the deployment's, not a process's;
 - the kept rows are found by their index.
 
 tests/test_key_loss.py holds the rule and the routes offline.
@@ -19,7 +20,7 @@ from test_hybrid_key_routes_pg import pg, server  # noqa: F401  (the container, 
 import _key_loss_worlds as kw
 import pq_registration_reference as pr
 
-from app.core import deployment_profile
+from app.core import deployment_profile, hash_slots
 from app.services import key_loss
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -122,6 +123,26 @@ def test_another_failure_of_a_count_is_not_taken_for_time_running_out(pg, db):  
     with pytest.raises(OperationalError) as failed:
         key_loss.loss_answer(db, me)
     assert failed.value.orig.pgcode == "53100" and not db.in_transaction()
+
+
+def test_the_places_are_counted_over_every_process(pg, db):  # noqa: F811
+    me, vaults = _a_loss(db)
+    held = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = :c")
+    take, give = (text(f"SELECT pg_advisory_{verb}(:c, :k)") for verb in ("lock", "unlock"))
+    with pg.engine.connect() as another:        # as another process of the deployment holds both
+        for place in (1, 2):
+            another.execute(take, {"c": key_loss.PLACES_LOCK, "k": place})
+        with pytest.raises(hash_slots.Busy):
+            key_loss.look_ahead(db, me)
+        assert [vault["vault_id"] for vault in key_loss.lost_vaults(db, me)] == vaults
+        another.execute(give, {"c": key_loss.PLACES_LOCK, "k": 2})
+        with key_loss.a_place(db):
+            assert db.execute(held, {"c": key_loss.PLACES_LOCK}).scalar() == 2
+            with pytest.raises(hash_slots.Busy):
+                key_loss.look_ahead(db, me)
+        key_loss.look_ahead(db, me)
+        assert db.execute(held, {"c": key_loss.PLACES_LOCK}).scalar() == 1
+        another.execute(give, {"c": key_loss.PLACES_LOCK, "k": 1})
 
 
 def test_inside_a_write_it_sees_the_writes_own_changes_and_takes_no_lock(db):

@@ -6,6 +6,8 @@ account switched off, a secure room's vault, a temporary administrator, a member
 of its own, and so has each line of the two routes. tests/test_key_loss_pg.py has what only PostgreSQL shows.
 """
 import asyncio
+import contextlib
+import json
 import threading
 import uuid
 from datetime import timedelta
@@ -13,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 import sqlalchemy as sa
+from starlette.datastructures import QueryParams
 
 import test_hybrid_key_routes as hybrid_routes
 from test_hybrid_key_routes import answered, call, world  # noqa: F401  (a fixture and what drives a request)
@@ -23,7 +26,7 @@ from _async_run import run_coroutine
 from _key_loss_worlds import NOW
 
 from app.api import key_loss_routes  # noqa: E402
-from app.core import deployment_profile, key_wrap_reports  # noqa: E402
+from app.core import deployment_profile, hash_slots, key_wrap_reports  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.crypto_providers import hybrid_kem  # noqa: E402
 from app.core.crypto_providers.interfaces import SelfTestFailed  # noqa: E402
@@ -107,6 +110,44 @@ def test_a_loss_of_more_vaults_than_one_question_names(db, monkeypatch):
     ids = [v["vault_id"] for v in answer]
     assert ids == sorted(ids) and key_loss.lost_vaults(db, who) == [
         {k: v for k, v in entry.items() if k not in ("whole", "files")} for entry in answer]
+
+
+def _of_five_vaults(db):
+    """A person with five vaults lost, of both kinds, and the loss as a page sends it back."""
+    me, _c = kw.person(db)
+    for n in range(5):
+        vid = kw.vault(db, me, team=bool(n % 2), team_key={})
+        for number in (1, 20 * n + 2):
+            kw.key_row(db, vid, me, number, kind="teampriv" if n % 2 else "direct")
+    db.commit()
+    lost = key_loss.lost_vaults(db, me)
+    assert len(lost) == 5
+    return me, lost, len(json.dumps(lost, separators=(",", ":")).encode())
+
+
+def test_a_loss_is_named_up_to_what_the_write_takes_and_past_it_is_too_long(world, db, monkeypatch):  # noqa: F811
+    assert key_loss.LONGEST_LOSS_BYTES == 1024 * 1024
+    me, lost, size = _of_five_vaults(db)
+    monkeypatch.setattr(key_loss, "LONGEST_LOSS_BYTES", size)
+    answer = call(world, me, "GET", path=LOSS)[2]
+    assert [{k: v for k, v in vault.items() if k not in ("whole", "files")} for vault in answer["vaults"]] == lost
+    assert "too_long" not in answer
+    monkeypatch.setattr(key_loss, "LONGEST_LOSS_BYTES", size - 1)
+    status, _headers, answer = call(world, me, "GET", path=LOSS)
+    assert status == 200 and answer == {"component_id": str(key_loss.key_in_use(db, me)), "too_long": True,
+                                        "links_lost": 0}
+    assert key_loss.lost_vaults(db, me) == lost         # the write's own question has no such bound
+
+
+def test_past_the_bound_no_more_vaults_are_read(db, monkeypatch):
+    me, lost, _size = _of_five_vaults(db)
+    monkeypatch.setattr(key_loss, "BATCH", 1)
+    read, real = [], key_loss._read_opened
+    monkeypatch.setattr(key_loss, "_read_opened", lambda *a: (read.append(1), real(*a))[1])
+    monkeypatch.setattr(key_loss, "_files", lambda *a: pytest.fail("no file is counted for it"))
+    monkeypatch.setattr(key_loss, "LONGEST_LOSS_BYTES", 100)
+    assert key_loss.loss_answer(db, me)["too_long"] is True
+    assert len(read) == 2 < len(lost)
 
 
 def test_only_another_holder_who_may_manage_the_vault_now_counts(db):
@@ -445,6 +486,76 @@ def test_an_account_has_one_loss_answer_at_a_time_and_a_second_request_gets_it()
         with pytest.raises(ValueError):
             await key_loss_routes._one_at_a_time(one, broken)
         assert not key_loss_routes._loss_answers
+    run_coroutine(drive(), timeout=60)
+
+
+def _free_places(db):
+    with contextlib.ExitStack() as held:
+        for n in range(key_loss.READS_AT_ONCE + 1):
+            try:
+                held.enter_context(key_loss.a_place(db))
+            except hash_slots.Busy:
+                return n
+    pytest.fail("there is no end to the places")
+
+
+def test_with_every_place_taken_a_reader_is_told_to_come_again_and_a_write_is_not(world, db):  # noqa: F811
+    me, lost, _size = _of_five_vaults(db)
+    assert _free_places(db) == key_loss.READS_AT_ONCE == 2
+    with key_loss.a_place(db):
+        assert call(world, me, "GET", path=LOSS)[0] == 200
+        with key_loss.a_place(db):
+            status, headers, answer = call(world, me, "GET", path=LOSS)
+            assert (status, answer) == (503, {"detail": hash_slots.BUSY_WORDS, "reason": "busy"})
+            assert int(headers["retry-after"]) > 0
+            with pytest.raises(hash_slots.Busy):
+                key_loss.look_ahead(db, me)
+            assert key_loss.lost_vaults(db, me) == lost             # with its locks held it is never turned away
+            assert call(world, me, "GET", path=KEPT)[0] == 200      # nor are the kept rows
+    assert call(world, me, "GET", path=LOSS)[0] == 200 and _free_places(db) == 2
+
+
+def test_the_look_before_the_locks_asks_what_the_write_will_ask(db, monkeypatch):
+    me, _lost, _size = _of_five_vaults(db)
+    monkeypatch.setattr(key_loss, "LONGEST_LOSS_BYTES", 1)          # its look has no bound either
+    asked = []
+    sa.event.listen(db.get_bind(), "before_cursor_execute", lambda _c, _cu, sql, given, *_: asked.append((sql, given)))
+    db.rollback()
+    assert key_loss.look_ahead(db, me) is None
+    ahead = [one for one in asked if "advisory" not in one[0]]
+    asked.clear()
+    key_loss.lost_vaults(db, me)
+    assert ahead == asked and len(asked) > 5 and _free_places(db) == 2
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["ends", "fails"])
+def test_who_goes_leaves_a_place_taken_until_the_look_is_over(db, monkeypatch, fails):
+    me, _c = kw.person(db)
+    db.commit()
+    begun, go = threading.Event(), threading.Event()
+
+    def look(*_):
+        begun.set()
+        assert go.wait(20)
+        if fails:
+            raise ValueError("this one failed")
+        return {}
+    monkeypatch.setattr(key_loss, "loss_answer", look)
+    monkeypatch.setattr(key_loss_routes, "_refuse_temporary", lambda user: None)
+    monkeypatch.setattr(key_loss_routes, "_provider_ready", lambda: None)
+    request, person = SimpleNamespace(query_params=QueryParams("for=restore")), SimpleNamespace(id=me)
+
+    async def drive():
+        asked = asyncio.ensure_future(key_loss_routes.loss_of_the_key_in_use(request, person, db))
+        await asyncio.to_thread(begun.wait, 20)
+        asked.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asked
+        assert _free_places(db) == 1
+        work = key_loss_routes._loss_answers[me]
+        go.set()
+        await asyncio.wait([work], timeout=20)
+        assert _free_places(db) == 2
     run_coroutine(drive(), timeout=60)
 
 

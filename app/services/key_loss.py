@@ -18,21 +18,29 @@ Which rows are KEPT when a key is given up is another, wider question: every dir
 number has no version-2 form, whoever else holds one. The write decides that; kept_rows here only reads what it kept.
 
 lost_vaults takes no lock, and neither writes, flushes nor commits: the write calls it with its locks held, and
-loss_answer in one snapshot of the database. The vaults are asked about BATCH at a time, so that each question finds
-its rows by the vaults' indexes however many other vaults there are.
+loss_answer reads in one snapshot of the database. The vaults are asked about BATCH at a time, so that each question
+finds its rows by the vaults' indexes however many other vaults there are.
+
+A loss is as long as what the person holds, and the first look at it, with nothing of it in the database's memory, may
+take seconds. So the read stops at a loss longer than the write takes (LONGEST_LOSS_BYTES) and says too_long, and at
+most READS_AT_ONCE are at it in the whole deployment (a_place): the read, and the write's look before its locks
+(look_ahead). What the write asks with its locks held is neither bounded nor turned away.
 """
 from __future__ import annotations
 
 import json
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Iterator, Optional
 
 from sqlalchemy import String, and_, case, cast, exists, func, or_, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import aliased
 
+from app.core import hash_slots, one_at_a_time
 from app.core import models as m
 from app.core.key_wrap_algorithms import DIRECT_DEK_ALGOS, TEAMPRIV_ALGOS
 from app.core.models import User
@@ -41,6 +49,9 @@ from app.services.hybrid_keys import ACTIVE, SUITE_ID, _iso
 BATCH = 200                     # vaults a question names
 VAULT_COUNT_SECONDS = 3.0       # one vault's files are counted for so long at most,
 ANSWER_COUNT_SECONDS = 10.0     # and those of one answer
+LONGEST_LOSS_BYTES = 1024 * 1024    # what envelope-replace reads: a loss longer than that cannot be sent back
+READS_AT_ONCE = 2
+PLACES_LOCK = 0x6b6c            # advisory locks (app/core/one_at_a_time.py lists every class): a key for each place
 KEPT_ROWS_AT_ONCE = 200         # kept rows, up to 11 KB each, read and sent at a time
 QUERY_CANCELED = "57014"        # PostgreSQL's code for a statement its timeout ended
 
@@ -92,7 +103,33 @@ def lost_vaults(db, user_id) -> list:
     or in part, by id ascending, ``{"vault_id", "epochs"}`` (direct) or ``{"vault_id", "generations"}`` (hierarchical),
     the numbers ascending. Always complete. Without a key in use nothing is given up, and nothing lost: nothing is
     sealed to a waiting key."""
-    return [_named(vault) for vault in _losses(db, _uuid(user_id))]
+    return [_named(vault) for vault in sorted(_losses(db, _uuid(user_id)), key=_by_id)]
+
+
+@contextmanager
+def a_place(db):
+    """One of the READS_AT_ONCE places for a look at a loss, for the ``with`` block; hash_slots.Busy, the vault's busy
+    answer, when all are taken. For the whole deployment, whichever of its processes asks. It uses a database
+    connection of its own while it is held."""
+    for place in range(1, READS_AT_ONCE + 1):
+        with one_at_a_time.turn((PLACES_LOCK, place), engine=db.get_bind().engine) as mine:
+            if mine:
+                yield
+                return
+    raise hash_slots.Busy(f"no place to look at what giving up a key would lose; {READS_AT_ONCE} at once")
+
+
+def look_ahead(db, user_id) -> None:
+    """For a write that will ask lost_vaults with its locks held: the same questions before it takes them, so that
+    what they read is in the database's memory by then. Takes a place, so it may be busy: ask it before anything is
+    written."""
+    with a_place(db):
+        for _vault in _losses(db, _uuid(user_id)):
+            pass
+
+
+def _by_id(vault: _Vault) -> str:
+    return str(vault.id)
 
 
 def _named(vault: _Vault) -> dict:
@@ -103,21 +140,22 @@ def _uuid(value) -> uuid.UUID:
     return value if isinstance(value, uuid.UUID) else uuid.UUID(str(value))
 
 
-def _losses(db, user_id) -> list:
+def _losses(db, user_id) -> Iterator[_Vault]:
+    """The vaults lost in whole or in part, each as soon as it is known and in no order."""
     if key_in_use(db, user_id) is None:
-        return []
+        return
     held = _held(db, user_id)
     for team in (False, True):      # one kind a question: the rows of the other are then no question's to tell apart
-        asked = [vault for vault in held if vault.team is team and vault.left()]
-        for at in range(0, len(asked), BATCH):
-            batch = {vault.id: vault for vault in asked[at:at + BATCH]}
+        asked = (vault for vault in _vaults(held, team) if vault.left())
+        while batch := {vault.id: vault for vault in islice(asked, BATCH)}:
             _read_opened(db, user_id, batch, team)
             _read_kept(db, {vid: vault for vid, vault in batch.items() if vault.left() - vault.kept}, team)
             if team:
                 _read_epochs(db, {vid: vault for vid, vault in batch.items() if vault.left() & vault.kept})
-    for vault in held:
-        vault.lost = sorted(n for n in vault.left() if not vault.keeps_version_2(n))
-    return [vault for vault in held if vault.lost]
+            for vault in batch.values():
+                vault.lost = sorted(n for n in vault.left() if not vault.keeps_version_2(n))
+                if vault.lost:
+                    yield vault
 
 
 def _is_team(vault):
@@ -145,16 +183,22 @@ def _read(numbers: Optional[str]) -> set:
 
 
 def _held(db, user_id) -> list:
-    """The vaults the person holds a number of, by id ascending."""
+    """Each vault the person holds a number of: its id, whether it is hierarchical, and the numbers, and those with a
+    version-2 form in the person's own row, as the database wrote them: read out (_vaults) they take many times the
+    memory."""
     row, vault = aliased(m.VaultMemberKey), aliased(m.Vault)
-    found = db.execute(
+    return db.execute(
         select(vault.id, _is_team(vault), _numbers(row.key_version),
                _numbers(case((row.encrypted_dek.isnot(None), row.key_version))))
         .join(vault, vault.id == row.vault_id)
         .where(row.user_id == user_id, row.is_active.is_(True), _of_its_kind(row, vault))
         .group_by(vault.id, vault.key_wrapping_mode)).all()
-    return sorted((_Vault(vid, bool(team), _read(held), _read(kept)) for vid, team, held, kept in found),
-                  key=lambda vault: str(vault.id))
+
+
+def _vaults(held, team: bool) -> Iterator[_Vault]:
+    for vid, its_team, numbers, kept in held:
+        if bool(its_team) is team:
+            yield _Vault(vid, team, _read(numbers), _read(kept))
 
 
 def _read_kept(db, vaults: dict, team: bool) -> None:
@@ -270,8 +314,9 @@ def _entries(team_key: Optional[str]) -> Iterator[tuple]:
 def loss_answer(db, user_id) -> dict:
     """The answer of GET /ecc/keys/loss?for=restore: the key in use, what lost_vaults names, and for each vault whether
     it is lost in whole and how many files are sealed under what is lost (None where they were not counted in time),
-    and how many saved link addresses go. ``db`` is a session of this read's own: the answer is one snapshot, of a
-    transaction that begins and ends here."""
+    and how many saved link addresses go. A loss longer than LONGEST_LOSS_BYTES, as the write would be sent it, is
+    ``too_long`` and has no ``vaults`` at all: never an empty list, which would read as nothing lost. ``db`` is a
+    session of this read's own: the answer is one snapshot, of a transaction that begins and ends here."""
     db.rollback()
     if db.get_bind().dialect.name == "postgresql":
         db.connection(execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True})
@@ -282,7 +327,14 @@ def loss_answer(db, user_id) -> dict:
 
 
 def _answer(db, user_id) -> dict:
-    component, losses = key_in_use(db, user_id), _losses(db, user_id)
+    component, losses, size = key_in_use(db, user_id), [], len("[]")
+    named = {"component_id": None if component is None else str(component)}
+    for vault in _losses(db, user_id):
+        size += len(json.dumps(_named(vault), separators=(",", ":"))) + (1 if losses else 0)
+        if size > LONGEST_LOSS_BYTES:
+            return {**named, "too_long": True, "links_lost": _links_lost(db, component)}
+        losses.append(vault)
+    losses.sort(key=_by_id)
     unread = [vault for vault in losses if vault.team and not vault.epochs]
     for at in range(0, len(unread), BATCH):
         _read_epochs(db, {vault.id: vault for vault in unread[at:at + BATCH]})
@@ -290,7 +342,7 @@ def _answer(db, user_id) -> dict:
     ends, vaults = time.monotonic() + ANSWER_COUNT_SECONDS, []
     for vault in losses:
         vaults.append({**_named(vault), "whole": vault.whole(), "files": _files(db, vault, ends - time.monotonic())})
-    return {"component_id": None if component is None else str(component), "vaults": vaults, "links_lost": links}
+    return {**named, "vaults": vaults, "links_lost": links}
 
 
 def _files(db, vault: _Vault, seconds: float) -> Optional[int]:

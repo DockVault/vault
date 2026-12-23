@@ -2,7 +2,9 @@
 app/services/key_loss.py.
 
 Both are for a session of one's own, never a temporary sign-in; neither has a rate budget. Each runs off the event
-loop on a database session of its own, once the request's has given its connection back.
+loop on a database session of its own, once the request's has given its connection back. A loss is worked out once at a
+time for an account and in one of the few places of the deployment, held until it is done, also when who asked has gone;
+with none free the answer is the vault's busy one.
 """
 
 from __future__ import annotations
@@ -54,7 +56,8 @@ async def _one_at_a_time(user_id: uuid.UUID, work) -> dict:
 async def loss_of_the_key_in_use(request: Request, current_user: User = Depends(get_current_user),
                                  db: Session = Depends(get_db)):
     """What a restore from a recovery kit without the key in use would lose: the vaults, in whole or in part, with
-    their epochs or generations, how many files that is, and how many saved link addresses."""
+    their epochs or generations, how many files that is, and how many saved link addresses. ``too_long`` in place of
+    the vaults when the loss is longer than a restore can name."""
     _refuse_temporary(current_user)
     if request.query_params.getlist("for") != ["restore"]:
         raise _not_valid("for", "Input should be 'restore'")
@@ -64,7 +67,8 @@ async def loss_of_the_key_in_use(request: Request, current_user: User = Depends(
 
     def work() -> dict:
         with Session(bind=bind, autoflush=False) as own:
-            return key_loss.loss_answer(own, user_id)
+            with key_loss.a_place(own):
+                return key_loss.loss_answer(own, user_id)
     return await _one_at_a_time(user_id, work)
 
 
