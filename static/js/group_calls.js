@@ -652,6 +652,8 @@
             },
             changed() {
                 if (G.call !== call) return;
+                // A call that goes through the media server from the start never has a direct connection come up.
+                if (call.mesh.way === 'on') watchLink(call);
                 call.sign.stands(call.mesh.each, call.mesh.whole);
                 render(call);
             },

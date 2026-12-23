@@ -627,13 +627,13 @@ const MediaRoom = (() => {
             if (!it) { Object.assign(this, { arrivedAt: now, bytes: -1 }); return; }
             this.looking = true;
             try {
-                // One receiver's numbers hold those of the whole connection.
+                // One receiver's numbers hold those of the whole connection. Of a way that leads nowhere the browser
+                // says now 0 and now what it had counted: only more than ever is an arrival.
                 let bytes = 0;
                 (await it.receiver.getStats()).forEach((s) => {
                     if (s.type === 'transport' || s.type === 'candidate-pair') bytes += s.bytesReceived || 0;
-                    else if (s.type === 'inbound-rtp') bytes += s.bytesReceived || 0;
                 });
-                if (bytes !== this.bytes) Object.assign(this, { bytes, arrivedAt: performance.now() });
+                if (bytes > this.bytes) Object.assign(this, { bytes, arrivedAt: performance.now() });
             } catch (_) { /* closed meanwhile */ } finally { this.looking = false; }
             if (performance.now() - this.arrivedAt >= SILENT_MS) this.asksServer();
         }

@@ -326,7 +326,12 @@ line.bytes = 100;
 await goes(3500);
 const soon = room.lost;
 await goes(1500);
-out([soon, room.lost, room.deafening]);""") == [False, True, False]
+const late = room.lost;
+const dead = [];                                                // as Chromium counts a way that leads nowhere
+for (const bytes of [0, 100, 40, 100]) { line.bytes = bytes; await goes(500); dead.push(room.lost); }
+line.bytes = 101;
+await goes(500);
+out([soon, late, dead, room.lost, room.deafening]);""") == [False, True, [True] * 4, False, False]
 
 
 def test_what_the_worker_says_counts_for_its_own_line_only():

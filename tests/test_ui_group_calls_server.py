@@ -281,6 +281,30 @@ def test_without_the_media_server_the_call_goes_on_between_the_browsers(crew, me
     assert [m for m in call.own_errors() if not closed.search(m)] == [], call.errors
 
 
+def test_more_than_six_wait_for_the_media_server(crew, media_server):  # noqa: F811
+    """Too many for direct connections: nobody is put out, and it goes on by itself when the server is back."""
+    call = crew(*(["chromium"] * 7), tapped=False)
+    seven = range(7)
+    for n in seven:
+        call.joins(n) if n else call.starts(n)
+    call.everyone(*seven)
+    which = "() => window.GroupCalls._state.call && window.GroupCalls._state.call.id"
+    before = [page.evaluate(which) for page in call.pages]
+    media_server("stop")
+    for page in call.pages:
+        expect(page.locator(".group-call-stage[data-lost]")).to_be_visible(timeout=20000)
+    call.pages[0].wait_for_timeout(5000)
+    media_server("start")
+    for page in call.pages:
+        expect(page.locator(".group-call-stage:not([data-lost])")).to_be_visible(timeout=30000)
+    _sound_goes_on(call, *seven, within=30)
+    assert [page.evaluate(which) for page in call.pages] == before
+    # Whoever comes back now finds the call as the others have it.
+    call.leaves(3)
+    call.joins(3)
+    call.everyone(*seven)
+
+
 def test_a_restart_of_the_vault_is_not_heard(crew):  # noqa: F811
     """The sound goes between the pages and the media server. The vault carries only the words about the call: they
     wait until it is back, and the call is the same one then."""
