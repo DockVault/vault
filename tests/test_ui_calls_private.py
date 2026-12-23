@@ -781,9 +781,10 @@ def test_a_page_with_keys_and_one_without_make_no_call(people, without):
         a.page.locator("#call-cannot").wait_for(state="visible", timeout=5000)
     else:
         b.page.locator(".call-incoming [data-key=accept]").click()
-        words = cw.until(b.page, lambda: _words(b.page), 10, "bob pressed and is told nothing")
-        print(without, "bob is told:", words, "ada is told:", _words(a.page))
-        assert "before the update" in words or "before the vault was updated" in words
+        # Why comes with the answer to the press, a moment after the word that the call is over.
+        told = ("before the update", "before the vault was updated")
+        cw.until(b.page, lambda: any(one in _words(b.page) for one in told), 10, "bob pressed and is not told why")
+        print(without, "bob is told:", _words(b.page), "ada is told:", _words(a.page))
     b.page.wait_for_timeout(5000)
     for one in (a, b):
         packets, _ = people.packets(one, a, b)
