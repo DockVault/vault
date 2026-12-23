@@ -18273,9 +18273,12 @@ async function _zkUnlockOnce() {
     // recovered key with the registered public key as canonical raw points, and FAIL CLOSED when
     // the comparison cannot be made — treating "cannot check" as "passed" would make this
     // optional in exactly the circumstances an attacker controls. Nothing is cached until it does.
-    const consistent = await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(
-        pem, pub && pub.public_key
-    ));
+    let consistent;
+    try {
+        consistent = await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pub && pub.public_key));
+    } catch (e) {
+        throw new Error(safeMessageForCode(e && e.code, 'unlock'));   // the browser's fault, not the key's
+    }
     if (!consistent) {
         throw new Error(
             'The stored encryption key does not match this account’s registered public key. ' +
@@ -18392,9 +18395,13 @@ async function zkChangePassphrase() {
     // Re-wrapping replaces the account's only copy, so confirm this really is the account's key
     // before writing over it. Fails closed.
     const pubForChange = await step(() => apiRequest('/ecc/keys/public', { silent: true }));
-    if (!await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pubForChange && pubForChange.public_key))) {
-        throw new Error(safeMessageForCode('KEY_MISMATCH', 'change'));
+    let isAccounts;
+    try {
+        isAccounts = await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pubForChange && pubForChange.public_key));
+    } catch (e) {
+        throw new Error(safeMessageForCode(e && e.code, 'change'));   // the browser's fault, not the key's
     }
+    if (!isAccounts) throw new Error(safeMessageForCode('KEY_MISMATCH', 'change'));
     const next = await step(() => showPrompt('Enter a NEW passphrase. It protects your key and CANNOT be recovered if lost.', 'New passphrase', { password: true }));
     if (next === null) throw new Error('Cancelled.');
     const nextProblem = zkPassphraseProblem(next);
@@ -18444,9 +18451,13 @@ async function zkExportRecoveryKey() {
     // account is useless, and catching it here turns an unrecoverable surprise at restore into a
     // recoverable error at export.
     const pubForExport = await step(() => apiRequest('/ecc/keys/public', { silent: true }));
-    if (!await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pubForExport && pubForExport.public_key))) {
-        throw new Error(safeMessageForCode('KEY_MISMATCH', 'export'));
+    let isAccounts;
+    try {
+        isAccounts = await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pubForExport && pubForExport.public_key));
+    } catch (e) {
+        throw new Error(safeMessageForCode(e && e.code, 'export'));   // the browser's fault, not the key's
     }
+    if (!isAccounts) throw new Error(safeMessageForCode('KEY_MISMATCH', 'export'));
     const rec = await step(() => showPrompt('Choose a RECOVERY passphrase. Store it somewhere safe and SEPARATE from your normal passphrase — it protects the recovery key you are about to download.', 'Recovery passphrase', { password: true }));
     if (rec === null) throw new Error('Cancelled.');
     const recProblem = zkPassphraseProblem(rec);
@@ -18523,14 +18534,24 @@ async function zkRestoreFromRecoveryKey(kitText) {
     // kit could carry a different private key), so derive the public key FROM the private key and
     // compare — adopting a mismatched key would silently orphan every wrapped DEK (permanent lockout).
     // Corruptness first, so a structurally invalid key reports as corrupt rather than as a
-    // mismatch — they send the user to different remedies.
+    // mismatch — they send the user to different remedies. A browser that cannot do either step is
+    // neither: whoever read "corrupt" here might throw away a good file.
     try { await step(() => eccLib().derivePublicKeyPEMFromPrivatePEM(pem)); }
-    catch (_) { throw new Error('The recovery key is corrupt or not a valid key.'); }
+    catch (e) {
+        if (e && e.code === 'CRYPTO_UNAVAILABLE') throw new Error(safeMessageForCode(e.code, 'restore'));
+        throw new Error('The recovery key is corrupt or not a valid key.');
+    }
     // Compare as canonical raw points, not as PEM text. A string comparison reports a mismatch
     // between two encodings of the SAME key — line endings, wrap width, a trailing newline — and
     // this is the one path reached only after the main passphrase is already lost, so a false
     // mismatch here has no way back.
-    if (!await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pub.public_key))) {
+    let isAccounts;
+    try {
+        isAccounts = await step(() => eccLib().privateKeyMatchesRegisteredPublicKey(pem, pub.public_key));
+    } catch (e) {
+        throw new Error(safeMessageForCode(e && e.code, 'restore'));
+    }
+    if (!isAccounts) {
         throw new Error("This recovery key does not match your account's encryption key and cannot be restored.");
     }
     const next = await step(() => showPrompt('Set a NEW encryption passphrase. It replaces your forgotten one and CANNOT be recovered if lost.', 'New passphrase', { password: true }));

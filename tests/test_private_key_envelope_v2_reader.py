@@ -528,13 +528,14 @@ const document = {
 """
 
 
-def _page(op: str, *, envelope=None, kit=None, public=None, passphrase=None) -> dict:
+def _page(op: str, *, envelope=None, kit=None, public=None, passphrase=None, before="") -> dict:
+    """``before`` is JavaScript that runs before the page's key library is made."""
     node = shutil.which("node")
     assert node, "Node is required"
     app = APP_JS.read_text(encoding="utf-8")
     run = {"unlock": "_zkUnlockOnce()", "change": "zkChangePassphrase()", "export": "zkExportRecoveryKey()",
            "restore": "zkRestoreFromRecoveryKey(INPUT.kit)"}[op]
-    script = PAGE_HARNESS + "".join(_function(app, n) for n in PAGE_FUNCTIONS) + f"""
+    script = before + PAGE_HARNESS + "".join(_function(app, n) for n in PAGE_FUNCTIONS) + f"""
 (async () => {{
   let got;
   try {{ await {run}; got = 'done'; }} catch (e) {{ got = 'failed: ' + e.message; }}
@@ -610,6 +611,36 @@ def test_a_browser_without_bigint_is_told_so_before_anything_is_asked_of_the_per
         return
     assert questions == [], (got, asked)
     assert got == ("CRYPTO_UNAVAILABLE @ bigint" if op == "set up" else f"CRYPTO_UNAVAILABLE @ {op}"), got
+
+
+# A platform whose signatures with a P-384 key fail, as an engine without one of the forms the page needs does: the
+# family of the account's key fails its check, and everything a passphrase opens still opens.
+NO_P384 = """
+require('crypto').webcrypto.subtle.sign = async () => { throw new TypeError('not here'); };
+"""
+
+
+@pytest.mark.parametrize("op", ["unlock", "change", "export", "restore"])
+@pytest.mark.parametrize("broken", [True, False])
+def test_a_browser_that_cannot_compare_the_keys_is_told_so_and_never_that_the_key_or_the_file_is_bad(op, broken):
+    """The passphrase was right and the key opened; what fails is this browser. "Another account's key", or "The
+    recovery key is corrupt", would have somebody throw a good recovery file away.
+
+    (mutations: answer false for an unavailable check in privateKeyMatchesRegisteredPublicKey; call every failure of
+    the first step of a restore corrupt -> red.)"""
+    fixture = _v1()
+    envelope = json.dumps(fixture["expected"]["envelope"])
+    public = {"has_keypair": True, "user_id": "u", "fingerprint": "f",
+              "public_key": _scalar_key(fixture).public_key().public_bytes(
+                  serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()}
+    kit = json.dumps({"type": "dockvault-zk-recovery-key", "version": 1, "user_id": "u", "fingerprint": "f",
+                      "public_key": public["public_key"], "recovery": json.loads(envelope)})
+    out = _page(op, envelope=envelope, kit=kit, public=public, passphrase=fixture["inputs"]["password"],
+                before=NO_P384 if broken else "")
+    assert out["got"] == (f"failed: CRYPTO_UNAVAILABLE @ {op}" if broken else "done"), out
+    assert "derive" in out["asked"], out
+    if broken:
+        assert (out["key"], out["armed"], out["downloads"]) == (None, 0, 0) and "put" not in out["asked"], out
 
 
 def test_the_page_refuses_to_unlock_with_another_accounts_registered_key():

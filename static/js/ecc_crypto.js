@@ -3086,7 +3086,8 @@ class ECCCryptoLibrary {
      *
      * FAILS CLOSED: if the registered key is absent or unusable the check cannot be performed and
      * this returns false. Treating "cannot check" as "check passed" would make the whole thing
-     * optional in exactly the circumstances an attacker controls.
+     * optional in exactly the circumstances an attacker controls. A browser that cannot do the check
+     * at all is told apart: CRYPTO_UNAVAILABLE, never "another account's key".
      *
      * The limit, honestly: this proves consistency with the public key the SERVER RETURNED. It
      * does not defend against a server substituting both halves at once.
@@ -3102,6 +3103,7 @@ class ECCCryptoLibrary {
             derived = await this._rawPointFromPrivatePEM(privateKeyPEM);
             registered = await this._rawPointFromPublicPEM(registeredPublicKeyPEM);
         } catch (e) {
+            if (_isUnavailable(e)) throw e;
             return false;
         }
         if (derived.length !== registered.length || derived.length === 0) return false;

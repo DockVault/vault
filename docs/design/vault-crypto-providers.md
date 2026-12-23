@@ -414,10 +414,11 @@ file holds changes for this, and the test that compares the outputs names it wit
 a direct version-2 wrap on a page without crypto used to report `WRAP_INVALID` at the point check and
 now reports `CRYPTO_UNAVAILABLE @ subtle`. Likewise, a platform whose AES-GCM decryption fails from
 the start now loses that family at its self-test, so opening an envelope there reports
-`CRYPTO_UNAVAILABLE @ provider.selfTest` where it used to report a failed operation. Three functions
+`CRYPTO_UNAVAILABLE @ provider.selfTest` where it used to report a failed operation. Two functions
 that answer a question rather than read an input keep their answers when crypto is missing:
-`privateKeyMatchesRegisteredPublicKey` and `verifyKeyLineageTag` answer false and
-`compareTeamPrivateKeyToPublic` answers null, as they did before.
+`verifyKeyLineageTag` answers false and `compareTeamPrivateKeyToPublic` answers null, as they did before.
+`privateKeyMatchesRegisteredPublicKey` raises `CRYPTO_UNAVAILABLE` there: its false tells a person that the
+stored key, or a recovery file, is another account's, and somebody would throw a good file away.
 
 **The wraps of version 3.** `openWrapV3` is their one reader, and takes each kind's suite, use and label from one
 table, `V3_WRAPS`. HPKE's key schedule runs on the `mac` and `kdf` of the wrap's use. The page is handed a wrap's

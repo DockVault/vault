@@ -323,7 +323,9 @@ every user cancel into an error toast.
 
 **A swallow-all catch must still surface `CRYPTO_UNAVAILABLE`.** Listing-name decryption currently
 absorbs every per-row failure into a placeholder label, which would hide a browser with no
-WebCrypto behind an entire directory of "encrypted name" rows.
+WebCrypto behind an entire directory of "encrypted name" rows. The comparison of an opened key with
+the account's registered one is held to the same: a browser that cannot make it says so, and never
+that the key is another account's or that a recovery file is corrupt.
 
 ## 6. Diagnostics
 
