@@ -223,7 +223,9 @@ one; the page never opens a microphone by itself.
 
 **A muted microphone and a camera that is off** stay so on every connection made anew, from its first packet: a muted
 microphone is a track that gives silence, and no picture is put on the line. The page shows what it last knew of the
-others, so somebody muted is not shown as speaking while their page has not said so again.
+others, so somebody muted is not shown as speaking while their page has not said so again. In a group call it also holds
+for whoever leaves and joins the same call again in that window, by whichever button: they come back muted if they were.
+Whether the camera is on is then what the button pressed says.
 
 **The relay's credential in a long call.** With the relay servers comes how long the credential lasts (`ice_seconds`).
 The page asks for another one at half of that, and before a connection it makes when the time is over; the open

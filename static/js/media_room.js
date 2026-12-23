@@ -155,7 +155,7 @@ const MediaRoom = (() => {
                 carried: new Map(), outs: new Set(), sources: new WeakMap(), sending: { audio: null, video: null },
                 asks: [], asksLeft: ASKS_AT_ONCE, askedAt: performance.now(), count: 0, tries: 0, over: false, blind: 0,
                 arrivedAt: 0, bytes: -1, silentAt: -Infinity, aliveAt: -Infinity, goneAt: -Infinity,
-                looking: false, begun: false, refusals: 0, sendAt: 0,
+                looking: false, begun: false, refusals: 0, sendAt: 0, busy: 0, ended: new WeakSet(),
                 turns: Promise.resolve(), again: null,
             });
             this.secret = new CallSecret.Secret({
@@ -289,7 +289,7 @@ const MediaRoom = (() => {
                     stopMicTrackOnMute: false, forceStereo: false,
                 },
             });
-            Object.assign(this, { live, asks: [], sendAt: 0 });
+            Object.assign(this, { live, asks: [], sendAt: 0, refusals: 0 });
             this.carried.clear();
             this.outs.clear();
             this.sending = { audio: null, video: null };
@@ -422,6 +422,7 @@ const MediaRoom = (() => {
 
         /** Brings what this page sends to where the page wants it, one step after another. */
         sends() {
+            this.busy += 1;
             this.turns = this.turns.then(async () => {
                 const { live } = this;
                 let refused = false;
@@ -435,7 +436,7 @@ const MediaRoom = (() => {
                 this.sendAt = refused
                     ? performance.now() + AGAIN_MS[Math.min(this.refusals, AGAIN_MS.length) - 1] : 0;
                 if (this.unsent !== was) this.on.changed();
-            }).catch(() => { /* the page's own drawing: the next look goes on */ });
+            }).catch(() => { /* the page's own drawing: the next look goes on */ }).then(() => { this.busy -= 1; });
             return this.turns;
         }
 
@@ -452,6 +453,17 @@ const MediaRoom = (() => {
                 get() { return get.call(track); }, set() { set.call(track, on.isOn(track)); },
             });
             track.enabled = on.isOn(track);
+        }
+
+        /** LiveKit stops a track that it could not publish in time, and a stopped track does not say so. The page hears
+         *  of it as of a device that has gone, and opens another. */
+        stopped() {
+            const { audio, video } = this.on.outgoing();
+            for (const track of [audio, video]) {
+                if (!track || track.readyState !== 'ended' || this.ended.has(track)) continue;
+                this.ended.add(track);
+                track.dispatchEvent(new Event('ended'));
+            }
         }
 
         wants(kind) {
@@ -673,8 +685,10 @@ const MediaRoom = (() => {
             if (this.over) return;
             this.asking();
             if (this.state === 'again') this.asksServer();
+            this.stopped();
             const stands = this.stands('audio') && this.stands('video');
-            if (!stands && performance.now() >= this.sendAt) this.sends();
+            // One try at a time: the pause after a refusal begins when it has come.
+            if (!stands && !this.busy && performance.now() >= this.sendAt) this.sends();
             this.arrives();
         }
 

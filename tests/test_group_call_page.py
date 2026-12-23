@@ -510,6 +510,96 @@ out([open, await again()]);""".replace("PRESS", press))
         [True, False, [["audio", False], ["video", False]], "Unmute", "Turn the camera on", False]]
 
 
+@pytest.mark.parametrize("way", ["""
+const was = window.apiRequest;
+let no = true;
+window.apiRequest = async (path, o) => {
+    if (no && path.endsWith('/group-call') && o && o.body) { no = false; throw new Error('network'); }
+    return was(path, o);
+};
+ada.mesh.stop('worker');
+id('group-call-ended-again').click();                           // the vault is not reached
+await until(() => !no && !ada.call);
+await rest(20);
+ada.toasts.length = 0;
+await ada.joins('audio');""", """
+ada.mesh.stop('worker');
+const media = navigator.mediaDevices.getUserMedia;
+let gives;
+let asks = false;
+navigator.mediaDevices.getUserMedia = async (what) => {
+    asks = true;
+    await new Promise((go) => { gives = go; });
+    return media(what);
+};
+id('group-call-ended-again').click();
+await until(() => asks);
+window.GroupCalls._state.call.mesh.stop('worker');              // before the browser has given the microphone
+gives();
+await rest(20);
+navigator.mediaDevices.getUserMedia = media;
+id('group-call-ended-again').click();""", """
+window.GroupCalls.end();
+await until(() => !ada.call);
+await rest(20);
+await ada.joins('audio');"""], ids=["after a try that failed", "stopped twice", "from the card"])
+def test_whoever_was_muted_is_muted_in_that_call_whichever_way_they_come_back(way):
+    got = run("""
+await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+await ada.joins('video');
+await until(() => vault.complete);
+const { call } = ada;
+call.micBtn.click();
+call.camBtn.click();
+await rest(20);""" + way + """
+await until(() => ada.call && ada.call !== call && ada.call.id && ada.call.stage && vault.complete);
+out([ada.call.muted, ada.call.camOn, ada.call.local.getTracks().filter((t) => t.enabled).length,
+     ada.call.micBtn.getAttribute('aria-label')]);""")
+    assert got == [True, False, 0, "Unmute"]
+
+
+def test_a_video_call_that_stops_before_the_camera_is_there_is_joined_again_with_it():
+    got = run("""
+await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+const media = navigator.mediaDevices.getUserMedia;
+let gives = null;
+navigator.mediaDevices.getUserMedia = async (what) => {
+    await new Promise((go) => { gives = go; });
+    return media(what);
+};
+ada.joins('video');
+await until(() => gives);
+window.GroupCalls._state.call.mesh.stop('worker');
+gives();
+await rest(20);
+navigator.mediaDevices.getUserMedia = media;
+id('group-call-ended-again').click();
+await until(() => ada.call && ada.call.id && ada.call.stage && vault.complete);
+out([ada.call.muted, ada.call.camOn]);""")
+    assert got == [False, True]
+
+
+def test_the_list_is_read_again_once_the_socket_is_back():
+    """Who is out of step is told on the socket alone. Mutation: a word lost with it is missed until the next change."""
+    got = run("""
+await join('ben', 'tom');
+const ada = await page(vault, 'ada');
+await ada.joins();
+await until(() => vault.complete);
+let reads = 0;
+const { list } = ada.mesh;
+const read = list.on.read;
+list.on.read = () => { reads += 1; return read(); };
+await rest(20);
+const before = reads;
+window.dispatchEvent({ type: 'dockvault:catch-up' });
+await rest(50);
+out([before, reads, vault.complete]);""")
+    assert got == [0, 1, True]
+
+
 # A call through a media server, as far as the page looks at it. ``more``: how its room stands.
 SERVED = """
 const ada = await page(vault, 'ada');

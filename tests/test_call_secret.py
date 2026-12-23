@@ -186,6 +186,7 @@ def test_twelve_come_at_once_and_do_not_all_ask_in_the_same_moment():
 def test_a_busy_vault_is_asked_less_often_not_more():
     got = run("""
         const [ada, ben, cyd] = await joins('ada', 'ben', 'cyd');
+        Math.random = () => 0;                // the shortest pauses: together less than makes a keeper silent
         const at = [];
         vault.answers = (tab, data) => {
             if (data.type !== 'secrets') return null;
@@ -338,6 +339,33 @@ def test_a_vault_slow_to_take_the_secrets_does_not_hold_up_the_keepers_next_chan
         out({ soon, tries, stopped: keeper.stopped, behind: vault.n - keeper.list.n });
     """)
     assert got["soon"] == 3 and got["tries"] and got["stopped"] is None and got["behind"] == 0
+
+
+def test_an_answer_that_never_comes_holds_up_nobody_who_joins_after():
+    """The vault never answers the first message with secrets of a number. Mutation: whoever is paired after it, under
+    the same number, waits for that answer, and the keeper is taken for silent."""
+    got = run("""
+        await joins('ada', 'ben', 'cyd', 'dan', 'eve');
+        const { keeper } = vault;
+        const { on } = keeper.secret;
+        const send = on.send;
+        const taken = [];
+        on.send = (data) => {
+            if (data.type !== 'secrets') return send(data);
+            taken.push(data.n);
+            return taken.length === 1 ? new Promise(() => {}) : send(data);
+        };
+        keeper.secret.giving.set('nobody', { number: keeper.secret.made, sealed: 'x' });
+        keeper.secret.gives();
+        const { ben } = Object.fromEntries(vault.places.map((one) => [one.who, one]));
+        await rest(5);
+        keeper.secret.giving.set(ben.name, { number: keeper.secret.made, sealed: 'y' });
+        const from = performance.now();
+        keeper.secret.gives();
+        while (taken.length < 2 && performance.now() - from < 20000) await rest(2);
+        out({ taken: taken.length, took: performance.now() - from, same: taken[0] === taken[1] });
+    """)
+    assert got["taken"] == 2 and got["same"] and got["took"] < 4000
 
 
 def test_a_list_that_does_not_add_up_stops_this_tab_and_no_other():

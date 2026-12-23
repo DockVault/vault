@@ -76,6 +76,8 @@ const CallSecret = (() => {
     const PAUSE_MS = 250;
     const PAUSES_AT_MOST = 8;
     const BUSY_MS = 1000;
+    // Whoever comes meanwhile waits no longer than this for the vault to take the secrets of those before them.
+    const HANDED_MS = 2000;
 
     const isNumber = (value) => Number.isSafeInteger(value) && value >= 1;
     const between = (low, high) => low + Math.random() * (high - low);
@@ -298,7 +300,8 @@ const CallSecret = (() => {
                     this.giving.clear();
                     const sealed = all.filter(([, one]) => one.number === n).map(([name, one]) => [name, one.sealed]);
                     if (!sealed.length) break;
-                    await this.says({ type: 'secrets', n, sealed }, () => this.isKeeper && this.made === n);
+                    const said = this.says({ type: 'secrets', n, sealed }, () => this.isKeeper && this.made === n);
+                    await Promise.race([said, rest(HANDED_MS)]);
                 }
                 if (this.handing === handing) this.handing = { n: 0, done: null };
             })();

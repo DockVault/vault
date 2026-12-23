@@ -39,7 +39,9 @@ async function goes(ms) {
 // ---- the browser
 
 globalThis.MediaStreamTrack = class {
-    constructor(kind) { Object.assign(this, { kind, readyState: 'live', is: true, turned: [] }); }
+    constructor(kind) { Object.assign(this, { kind, readyState: 'live', is: true, turned: [], said: [] }); }
+
+    dispatchEvent(e) { this.said.push(e.type); }
 
     get enabled() { return this.is; }
 

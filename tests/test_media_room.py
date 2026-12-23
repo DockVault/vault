@@ -251,6 +251,45 @@ out([seen, room.unsent, room.stands('audio')]);""")
     assert after is False and sent
 
 
+@pytest.mark.parametrize("after", [300, 10000])
+def test_a_refusal_that_takes_its_time_is_followed_by_the_same_pause(after):
+    """Mutation: each look meanwhile adds a try of its own, and those follow one another without a pause."""
+    got = run("""
+const { room, page, lists } = makes();
+page.audio = new MediaStreamTrack('audio');
+LiveRoom.takesNone = true;
+Object.defineProperty(LiveRoom, 'publishing', { get: () => new Promise((go) => { setTimeout(go, AFTER); }) });
+await lists('me');
+const [live] = lives;
+await goes(120000);
+const tries = live.log.filter((l) => l.startsWith('publish')).length;
+const said = room.unsent;
+live.says('disconnected');
+await goes(3000);
+out([tries, room.busy, said, lives.length, lives[1].log.some((l) => l.startsWith('publish')), room.refusals]);"""
+              .replace("AFTER", str(after)))
+    tries, waiting, said, rooms, again, refusals = got
+    assert (20 <= tries <= 26 if after == 300 else 7 <= tries <= 10) and waiting <= 1 and said
+    assert rooms == 2 and again and refusals <= 3, "the next room counts its own refusals only"
+
+
+def test_a_track_that_the_library_stopped_is_told_to_the_page_once():
+    """It says nothing by itself. Mutation: nothing is sent any more, and the page shows an open microphone."""
+    got = run("""
+const { room, page, lists } = makes();
+const track = new MediaStreamTrack('audio');
+page.audio = track;
+await lists('me');
+await goes(1000);
+const before = [track.said.length, room.stands('audio')];
+track.readyState = 'ended';
+await goes(3000);
+page.audio = new MediaStreamTrack('audio');
+await goes(1000);
+out([before, track.said, page.audio.said.length, room.stands('audio')]);""")
+    assert got == [[0, True], ["ended"], 0, True]
+
+
 def test_what_was_published_late_in_a_room_that_ended_does_not_count_in_the_next():
     got = run("""
 const { room, page, told, lists } = makes();

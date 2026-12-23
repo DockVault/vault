@@ -691,8 +691,9 @@
         startCall(call.conversationId, call.kind, as);
     }
 
-    // How somebody was in the call. Joining it again never turns on a microphone or a camera they had turned off.
-    const asWas = (call) => ({ muted: call.muted, camOn: call.camOn });
+    // How somebody was in the call. Joining it again never turns on a microphone or a camera they had turned off. Ended
+    // before the browser had given either, it is as they came into it.
+    const asWas = (call) => (call.local ? { muted: call.muted, camOn: call.camOn } : call.as);
 
     function dropKeys(call) {
         if (call.mesh) call.mesh.close();
@@ -728,8 +729,11 @@
         const before = document.getElementById('group-call-ended');
         if (before) before.remove();
         const wantVideo = kind === 'video' && cfg.video !== false;
+        // The same call joined from its card: muted as they were in it. The camera is what the button pressed says.
+        if (!as && known && G.was && G.was.id === String(known)) as = { muted: G.was.muted, camOn: true };
         const call = {
-            id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, muted: false,
+            id: null, conversationId: String(conversationId), kind, people: new Map(), local: null, as: as || null,
+            muted: !!as && as.muted,
             camOn: false, ice: cfg.ice_servers || [], timers: [], startedAt: Date.now(), view: 'full', root: null,
             tiles: new Map(), selfTile: null, gen: Math.random(), released: new Map(), early: new Map(),
             queue: [], queueFull: false, warned: false, moves: [], sharing: false, screen: null, screenBusy: false,
@@ -777,7 +781,6 @@
         // Left (or another call begun) while the browser asked for the microphone: this attempt goes no further.
         if (G.call !== call) { dropKeys(call); stopStream(call.local); return; }
         call.camOn = call.local.getVideoTracks().length > 0 && (!as || as.camOn);
-        call.muted = !!as && as.muted;
         call.local.getAudioTracks().forEach((t) => { t.enabled = !call.muted; });
         call.local.getVideoTracks().forEach((t) => { t.enabled = call.camOn; });
         call.local.getTracks().forEach((t) => watchDevice(call, t));
@@ -908,6 +911,7 @@
         if (G.call !== call) return;
         dropKeys(call);
         G.call = null;
+        if (call.id) G.was = { id: String(call.id), muted: call.muted };
         call.timers.forEach((t) => { clearInterval(t); clearTimeout(t); });
         if (call.unwatch) call.unwatch();
         if (call.lostPanel) call.lostPanel.remove();
@@ -2407,7 +2411,10 @@
         loadConfig().catch(() => {});
         const seen = new Set(G.bars.values());
         seen.forEach((cid) => refreshCard(cid));
-        if (G.call) alive(G.call);
+        if (!G.call) return;
+        alive(G.call);
+        // Who fell out of step while the socket was down was told on it only, and the number says nothing of it.
+        if (G.call.id && G.call.mesh) G.call.mesh.list.readNow();
     }
 
     window.addEventListener('dockvault:catch-up', catchUp);
@@ -2446,6 +2453,7 @@
         G.told.clear();
         G.dismissed.clear();
         G.config = null;
+        G.was = null;
         return leaving;
     }
 

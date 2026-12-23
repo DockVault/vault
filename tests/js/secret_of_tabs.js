@@ -141,7 +141,7 @@ class Vault {
     constructor() {
         Object.assign(this, {
             n: 0, places: [], everybody: 0, keeper: null, next: null, passed: new Map(), sentAt: 0, owedAt: null,
-            asked: new Map(), loneAt: -Infinity, tags: new Map(), log: [], tookOver: 0, sent: [],
+            asked: new Map(), loneAt: -Infinity, tags: new Map(), log: [], tookOver: 0, since: 0, sent: [],
             change: (tab, event, told) => told, answers: () => null,
         });
     }
@@ -247,6 +247,7 @@ class Vault {
     }
 
     asks(tab, { n }) {
+        if (n < this.since) return;             // of the keeper before this one, as in app/core/call_list.py
         this.asked.set(tab, n);
         const now = performance.now();
         const silent = this.owedAt !== null && now - this.owedAt >= 2000;
@@ -266,6 +267,7 @@ class Vault {
         this.next = null;
         this.owedAt = null;                     // the new one's first change is this one
         this.moves([], []);
+        this.since = this.n;
     }
 
     // One after another to each tab, and every message as a copy, as over a socket.
