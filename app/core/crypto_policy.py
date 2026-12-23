@@ -43,6 +43,7 @@ from typing import Optional, Tuple
 
 from app.core import crypto_suites
 from app.core import settings_registry as registry
+from app.core.crypto_providers import uses
 
 # The registry the rules read. A test may give this module another one.
 REGISTRY = crypto_suites.REGISTRY
@@ -53,6 +54,8 @@ ENVELOPE_V2_WRITER = False
 # The wraps of a post-quantum level: the web app reads them, and nothing in this release makes a vault use them.
 WRAP_V3_WRITER = False
 SIGNED_KEY_BUNDLES = False
+# The suites no writer uses yet, by name.
+NO_WRITER = frozenset(suite.name for suite in uses.NOT_WRITTEN)
 
 # Whether anything reads these settings to choose what to write. Not in this release.
 IN_EFFECT = False
@@ -93,8 +96,9 @@ KDF_COST_MAX = 10_000_000
 
 # The statuses a writer may choose.
 WRITABLE = ("preferred", "allowed")
-# The kinds the rules name: the key types, and the key derivation of a private-key envelope.
+# The kinds the rules name: the key types, the private-key envelope, and its key derivation.
 KEY_KIND = "key"
+ENVELOPE_KIND = "envelope"
 ENVELOPE_KDF_KIND = "envelope-kdf"
 
 
@@ -114,6 +118,9 @@ def _not_written(suite) -> Optional[str]:
         return f"is {suite.status}, and only a preferred or allowed suite may be written"
     if suite.kind == KEY_KIND and suite.status != "preferred" and not ENVELOPE_V2_WRITER:
         return "is a key type this release does not make"
+    if suite.name in NO_WRITER or (suite.kind == ENVELOPE_KIND and suite.status != "preferred"
+                                   and not ENVELOPE_V2_WRITER):
+        return "is a format this release does not write"
     if not WRAP_V3_WRITER and any(suite.name in level.suites for level in _registry().wrap_order
                                   if level.post_quantum):
         return "is a wrap this release reads and does not write"

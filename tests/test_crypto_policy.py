@@ -69,7 +69,8 @@ def _crypto_problems():
 
 
 # What the registry lists as allowed because the web app reads it, and nothing in this release writes.
-READ_AND_NOT_WRITTEN = {"dv-key-mlkem1024-p384-cg",
+READ_AND_NOT_WRITTEN = {"dv-key-mlkem1024-p384-cg", "dv-envelope-v1", "dv-envelope-v2",
+                        "dv-sealed-secret-aes256gcm-v1", "dv-fingerprint-sha384",
                         *crypto_suites.REGISTRY.wrap_level("mlkem1024-p384-v3").suites}
 
 
@@ -150,6 +151,23 @@ def test_the_defaults_are_the_suites_the_vault_writes_today(env):
     assert (policy.pq_vault_opt_in, policy.profile) == ("owners-and-admins", "default")
     assert policy.in_effect is False and cp.IN_EFFECT is False
     assert (cp.ENVELOPE_V2_WRITER, cp.SIGNED_KEY_BUNDLES) == (False, False)
+
+
+def test_the_default_offers_no_suite_that_no_code_writes(monkeypatch):
+    """The registry allows a suite some build may write; the report and the panel say what this one may. Each suite
+    left out by name is one the registry has, and a version-2 envelope is offered once its writer is on."""
+    from app.core import security
+    shipped = {s.name: s for s in crypto_suites.REGISTRY.suites}
+    assert cp.NO_WRITER <= {name for name, s in shipped.items() if s.status == "allowed"}
+    for name in READ_AND_NOT_WRITTEN:
+        assert cp._not_written(shipped[name]), name
+        assert f"{name} is a " in (cp.allowed_mismatch(ALL_ALLOWED.split(",") + [name]) or ""), name
+    # What the two constants stand for, in the code itself.
+    assert not security.is_sealed_secret(security.encrypt_secret("a secret"))
+    page = (ROOT / "static" / "js" / "ecc_crypto.js").read_text(encoding="utf-8")
+    assert "this.PRIV_ENVELOPE_WRITE_V1 = false;" in page
+    monkeypatch.setattr(cp, "ENVELOPE_V2_WRITER", True)
+    assert "dv-envelope-v2" in cp.default_allowed() and not cp.NO_WRITER & set(cp.default_allowed())
 
 
 def test_the_report_names_each_setting_its_value_and_where_it_came_from(env, monkeypatch):

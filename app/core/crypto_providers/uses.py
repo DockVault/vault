@@ -16,3 +16,7 @@ KEY_UPDATE_PROOF = REGISTRY.by_name("dv-proof-key-update-v1")
 KEY_CHANGE_PROOF = REGISTRY.by_name("dv-proof-key-change-v1")
 # A short reversible secret the server seals at rest under AES-256-GCM (security.decrypt_secret reads it).
 SEALED_SECRET = REGISTRY.by_name("dv-sealed-secret-aes256gcm-v1")
+
+# Suites the registry allows, because this build reads them or can work them out, and no writer of it uses yet, in the
+# browser or here. The change that ships a writer takes its suite out of here (crypto_policy offers none of them).
+NOT_WRITTEN = (REGISTRY.by_name("dv-envelope-v1"), SEALED_SECRET, REGISTRY.by_name("dv-fingerprint-sha384"))
