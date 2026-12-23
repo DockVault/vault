@@ -383,7 +383,9 @@ passphrase other than the one that opened the envelope never rewrites: it makes 
 envelope that the server lists no public key for. So does whoever knew an earlier passphrase and put one there,
 and a passphrase change keeps it (step 4 above). Nothing tells the two apart, so a client makes no key from
 such a record: it leaves the record out and draws a new seed, in one write. A set-up that broke off costs a new
-seed and nothing else, since nothing was sealed to a key the server never listed.
+seed and nothing else, since nothing was sealed to a key the server never listed. A change of the passphrase and
+a restore leave such records out as well. They also leave out the seed of a key that is registered and still
+waits for its possession check, and retire that key: a session is enough to register one, so it proves no more.
 
 Every write draws its salt and nonces from a cryptographic random source, never carries a salt or nonce
 forward from an earlier envelope, and uses each nonce once. A writer derives with a PBKDF2 suite only, at a

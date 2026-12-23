@@ -209,8 +209,8 @@ def test_what_the_key_window_says(page):
     assert said["waiting"] == said["older server"] == said["no answer"] == []
 
 
-@pytest.mark.parametrize("name, least, uses", [("setUp", 34, 31), ("unlock", 4, 6), ("change", 14, 14),
-                                               ("exported", 14, 12), ("restore", 40, 39)])
+@pytest.mark.parametrize("name, least, uses", [("setUp", 34, 30), ("unlock", 4, 6), ("change", 14, 14),
+                                               ("exported", 14, 12), ("restore", 40, 38)])
 def test_a_sign_out_at_any_moment_ends_it_there(name, least, uses):
     """No later question, request, key, file or sentence: the next person on the tab sees nothing of it. At each
     dialog and request, and while the library is at work between them."""

@@ -257,8 +257,8 @@ function toyLibrary() {
         async hybridKeyOfEnvelope(held, stored) {
             const seed = seeds.get(held);
             seeds.delete(held);
-            if (seed === undefined) throw coded('INVALID_INPUT', 'held');
-            if (seed === 'none' || (stored !== null && b64(stored) !== toyPublic(seed))) {
+            if (seed === undefined || !(stored instanceof Uint8Array)) throw coded('INVALID_INPUT', 'held');
+            if (seed === 'none' || b64(stored) !== toyPublic(seed)) {
                 throw coded('KEY_MISMATCH', 'held');
             }
             return lib.key(seed);
@@ -364,6 +364,7 @@ function sound(server) {
 const summary = (server, lib) => ({
     rows: server.rows.map(r => `${r.generation} ${r.status}`), sound: sound(server),
     records: (JSON.parse(server.text).records || []).map(r => r.generation),
+    seeds: (JSON.parse(server.text).records || []).map(r => r.seed),
     left: lib ? lib.made.filter(k => !lib.forgotten.has(k)).length : undefined,
     log: server.log,
 });
@@ -460,6 +461,8 @@ const toy = {
         await from('waiting key under the right number is another', { last: 1,
             text: toyEnvelope([{ generation: 1, seed: 'b' }]), rows: [toyRow(1, 'a', 'pending-pop')] });
         await from('seed stored and never registered', { text: toyEnvelope([{ generation: 1, seed: 'a' }]) });
+        await from('several seeds nobody registered', { last: 1, rows: [toyRow(1, 'z', 'retired')], text: toyEnvelope([
+            { generation: 1, seed: 'z' }, { generation: 2, seed: 'a' }, { generation: 7, seed: 'b' }]) });
         await from('stored seed gives no key', { text: toyEnvelope([{ generation: 1, seed: 'none' }]) });
         await from('stored seed has a number already used', { last: 2,
             text: toyEnvelope([{ generation: 1, seed: 'a' }]),
@@ -523,6 +526,11 @@ const toy = {
         await from('key in use missing', { text: toyEnvelope([]) });
         await from('a waiting key lost', { last: 3,
             rows: [toyRow(2, 'a', 'active'), toyRow(3, 'c', 'pending-pop')] });
+        await from('a waiting key held', { last: 3, rows: [toyRow(2, 'a', 'active'), toyRow(3, 'c', 'pending-pop')],
+            text: toyEnvelope([{ generation: 2, seed: 'a' }, { generation: 3, seed: 'c' }]) });
+        await from('a seed nobody registered', {
+            text: toyEnvelope([{ generation: 1, seed: 'z' }, { generation: 2, seed: 'a' }, { generation: 3, seed: 'c' },
+                { generation: 9, seed: 'd' }]) });
         await from('answer lost, stored', { fault: (n, m) => (m === 'PUT' ? 'after' : null) });
         await from('request lost', { fault: (n, m) => (m === 'PUT' ? 'before' : null) });
         const proxy = refusal(502, undefined, 'Bad Gateway');
@@ -606,6 +614,9 @@ const toy = {
             ? refusal(409, 'loss-list-differs') : null) });
         await from('a waiting key the kit lacks', whole, { last: 2,
             rows: [toyRow(1, 'a', 'active'), toyRow(2, 'b', 'pending-pop')] });
+        await from('a kit with a waiting key and a seed nobody registered',
+            toyEnvelope([{ generation: 1, seed: 'a' }, { generation: 2, seed: 'b' }, { generation: 3, seed: 'c' }],
+                'recovery'), { last: 2, rows: [toyRow(1, 'a', 'active'), toyRow(2, 'b', 'pending-pop')] });
         await from('a kit with another key under the number', toyEnvelope([{ generation: 1, seed: 'q' }], 'recovery'),
             { loss: LOSS });
         await from('wrong recovery passphrase', toyEnvelope(null, 'another'), {});

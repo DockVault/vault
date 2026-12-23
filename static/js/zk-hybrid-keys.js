@@ -303,6 +303,12 @@ const ZkHybridKeys = (() => {
 
         const ids = components => components.map(c => c.component_id);
 
+        /**
+         * The numbers of the seeds that never belonged to a key the server listed. Whoever knew an earlier passphrase
+         * may have put them there, so no key is made from one, and a new envelope leaves them out.
+         */
+        const strays = (account, opened) => opened.rest.map(one => one.generation).filter(n => n >= account.next);
+
         // --- Writes -------------------------------------------------------------------------------------------------
 
         /** The proof-bound replacement of the envelope whose name is `replaces`. */
@@ -431,7 +437,9 @@ const ZkHybridKeys = (() => {
 
         /**
          * Make the person's post-quantum key, or finish what an earlier try left. Every step reads what is stored
-         * first, so a set-up that broke off anywhere goes on from there, and two tabs end with one key.
+         * first, so a set-up that broke off anywhere is finished by the next one, and two tabs end with one key: the
+         * server takes a key only by the name of the envelope it stores, so the one whose text was replaced is
+         * refused and looks again.
          *
          * @returns {Promise<{state: string, wait?: object, made?: boolean}>} `state` is 'none' on an older server,
          *   'waiting' or 'off' where the server makes none now, and 'active' once there is one; `made` tells that
@@ -455,20 +463,17 @@ const ZkHybridKeys = (() => {
                         key = { generation: component.generation, publicKey: bytesOf(component.public_key),
                             privateKey: opened.held.get(component.component_id) };
                     } else {
-                        key = await unregistered(account, opened, mine);
-                        if (key === null) {
-                            const spoiled = opened.rest.some(one => one.generation === account.next);
-                            const written = await lib.writePrivateEnvelope(
-                                account.envelope.text, passphrase, account.pem, {
-                                    newHybridKey: account.next, withoutHybridKeys: spoiled ? [account.next] : [],
-                                    iterations: iterations(account.wait) });
-                            key = written.newKey;
-                            hold(key.privateKey, mine);
-                            ({ sha256 } = written);
-                            // A key still waiting whose seed is nowhere opens nothing: it goes, by name.
-                            await replace(account, opened.pem, written, {
-                                keeps: [], retires: ids(opened.missing) });
-                        }
+                        const written = await lib.writePrivateEnvelope(
+                            account.envelope.text, passphrase, account.pem, {
+                                newHybridKey: account.next, withoutHybridKeys: strays(account, opened),
+                                iterations: iterations(account.wait) });
+                        key = written.newKey;
+                        hold(key.privateKey, mine);
+                        ({ sha256 } = written);
+                        // A key still waiting whose seed is nowhere opens nothing: it goes, by name.
+                        // Another tab may set up at the same moment and write over this one: then its key is looked at.
+                        await replace(account, opened.pem, written, { keeps: [], retires: ids(opened.missing) })
+                            .catch(e => { throw e.problem === 'elsewhere' ? Object.assign(e, { again: true }) : e; });
                         component = await register(key, sha256).catch(e => { throw unanswered(e); });
                     }
                     if (component.status !== 'active') {
@@ -480,19 +485,6 @@ const ZkHybridKeys = (() => {
                     lib.forgetEnvelopeKeys(opened.rest);
                 }
             });
-        }
-
-        /** The key an earlier set-up stored under the next number and never registered, or null. */
-        async function unregistered(account, opened, mine) {
-            const one = opened.rest.find(r => r.generation === account.next);
-            if (!one) return null;
-            try {
-                const privateKey = hold(await lib.hybridKeyOfEnvelope(one, null), mine);
-                return { generation: one.generation, privateKey, publicKey: await lib.hybridPublicKey(privateKey) };
-            } catch (e) {
-                if (!e || e.code !== 'KEY_MISMATCH') throw e;
-                return null;   // a seed that gives no key
-            }
         }
 
         // --- The passphrase, the recovery kit and the restore -------------------------------------------------------
@@ -517,10 +509,19 @@ const ZkHybridKeys = (() => {
             };
         }
 
-        /** The envelope's keys go on in the new one; without the key in use there is nothing right to write. */
-        function whatGoesOn(opened) {
-            if (opened.missing.some(c => c.status === 'active')) throw problem('missing');
-            return { keeps: [...opened.held.keys()], retires: ids(opened.missing) };
+        /**
+         * What goes on in an envelope under another passphrase: the key in use, and the seeds of keys given up. A key
+         * that still waits does not, nor does a stray seed: whoever knew the passphrase before may have made it, and
+         * the next set-up draws a new one. `leaves` is for the writer; `keeps` and `retires` are for the server.
+         */
+        function whatGoesOn(account, opened) {
+            const waiting = account.components.filter(c => c.status !== 'active' && opened.held.has(c.component_id));
+            const gone = [...opened.missing, ...waiting];
+            return {
+                leaves: [...strays(account, opened), ...waiting.map(c => c.generation)],
+                keeps: [...opened.held.keys()].filter(id => !gone.some(c => c.component_id === id)),
+                retires: ids(gone),
+            };
         }
 
         /**
@@ -534,10 +535,12 @@ const ZkHybridKeys = (() => {
                 if (!account.known) throw tooNew();
                 const opened = await open(account, account.envelope.text, current, mine);
                 lib.forgetEnvelopeKeys(opened.rest);
-                const goesOn = whatGoesOn(opened);
+                // Without the key in use there is nothing right to write.
+                if (opened.missing.some(c => c.status === 'active')) throw problem('missing');
+                const { leaves, ...goesOn } = whatGoesOn(account, opened);
                 if (next === null) next = await askNext();
                 const written = await lib.writePrivateEnvelope(account.envelope.text, current, account.pem, {
-                    newPassword: next, iterations: iterations(account.wait) });
+                    newPassword: next, withoutHybridKeys: leaves, iterations: iterations(account.wait) });
                 await replace(account, opened.pem, written, goesOn);
                 return { pem: opened.pem, unlocksDropped: written.droppedUnlocks };
             });
@@ -599,10 +602,11 @@ const ZkHybridKeys = (() => {
                     }
                 }
                 if (next === null) next = await ask.newPassphrase();
+                const { leaves, ...goesOn } = whatGoesOn(account, opened);
                 const written = await lib.writePrivateEnvelope(envelope, recovery, account.pem, {
-                    newPassword: next, fromKit: true, iterations: iterations(account.wait) });
-                await replace(account, opened.pem, written, {
-                    keeps: [...opened.held.keys()], retires: ids(opened.missing), lostVaults });
+                    newPassword: next, fromKit: true, withoutHybridKeys: leaves,
+                    iterations: iterations(account.wait) });
+                await replace(account, opened.pem, written, { ...goesOn, lostVaults });
                 return { pem: opened.pem, passphrase: next, gaveUp: !!inUse };
             });
         }

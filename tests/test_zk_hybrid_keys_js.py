@@ -95,6 +95,7 @@ def test_a_set_up_that_broke_off_anywhere_is_finished_by_the_next(toy):
     ("waiting key lost", "active", ["1 retired", "2 active"], [2]),
     ("waiting key under the right number is another", "active", ["1 retired", "2 active"], [1, 2]),
     ("seed stored and never registered", "active", ["1 active"], [1]),
+    ("several seeds nobody registered", "active", ["1 retired", "2 active"], [1, 2]),
     ("stored seed gives no key", "active", ["1 active"], [1]),
     ("stored seed has a number already used", "active", ["1 retired", "2 retired", "3 active"], [1, 3]),
     ("busy twice", "active", ["1 active"], [1]),
@@ -109,9 +110,21 @@ def test_a_set_up_goes_on_from_what_is_stored(toy, name, state, rows, records):
 
 
 def test_what_is_stored_already_is_used_and_not_written_again(toy):
-    for name in ("waiting key in the envelope", "seed stored and never registered", "active already", "waiting",
-                 "off", "older server"):
+    for name in ("waiting key in the envelope", "active already", "waiting", "off", "older server"):
         assert not [line for line in toy["startingPoints"][name]["log"] if line.startswith("PUT")], name
+
+
+def test_a_seed_nobody_registered_never_becomes_the_persons_key(toy):
+    """Whoever knew an earlier passphrase may have put it in the envelope, and a new passphrase keeps every record."""
+    for name, planted in (("seed stored and never registered", ["a"]), ("several seeds nobody registered", ["a", "b"])):
+        got = toy["startingPoints"][name]
+        assert not set(planted) & set(got["seeds"]) and got["seeds"][-1].startswith("seed "), name
+
+
+def test_a_new_passphrase_leaves_behind_what_an_earlier_one_may_have_planted(toy):
+    assert toy["passphrase"]["a waiting key held"]["seeds"] == ["a"]
+    assert toy["passphrase"]["a seed nobody registered"]["seeds"] == ["z", "a"]
+    assert toy["restore"]["a kit with a waiting key and a seed nobody registered"]["seeds"] == ["a"]
 
 
 @pytest.mark.parametrize("name, failed, said", [
@@ -156,6 +169,8 @@ def test_the_work_factor_is_the_servers_from_the_floor_to_the_ceiling_and_never_
 @pytest.mark.parametrize("name, failed, opens_with, records, rows", [
     ("changed", None, "new", [1, 2], ["1 retired", "2 active"]),
     ("a waiting key lost", None, "new", [1, 2], ["2 active", "3 retired"]),
+    ("a waiting key held", None, "new", [2], ["2 active", "3 retired"]),
+    ("a seed nobody registered", None, "new", [1, 2], ["1 retired", "2 active"]),
     ("answer lost, stored", None, "new", [1, 2], ["1 retired", "2 active"]),
     ("held back at the read", None, "new", [1, 2], ["1 retired", "2 active"]),
     ("held back at the read-back", None, "new", [1, 2], ["1 retired", "2 active"]),
@@ -201,6 +216,7 @@ def _asked(got) -> list:
     ("a kit with the key", ["newPassphrase"], False, ["1 active"]),
     ("while the envelope is held back", ["newPassphrase"], False, ["1 active"]),
     ("a waiting key the kit lacks", ["newPassphrase"], False, ["1 active", "2 retired"]),
+    ("a kit with a waiting key and a seed nobody registered", ["newPassphrase"], False, ["1 active", "2 retired"]),
     ("an earlier kit", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
     ("a kit with another key under the number", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
     ("an earlier kit, the newer one is gone", ["newerKit", "knowsPassphrase", "loss", "newPassphrase"], True,

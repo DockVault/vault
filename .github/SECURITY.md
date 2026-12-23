@@ -305,8 +305,7 @@ What this means, and its limits:
 ### Formats read before they are written
 
 A new stored format is read by a release before any release writes it, so a release that starts writing
-it can still be rolled back to one that reads it. 0.41.0 reads three such formats and gives a vault none of
-them:
+it can still be rolled back to one that reads it. 0.41.0 reads three such formats:
 
 - **The server's sealed secrets.** The server keeps a few secrets it must read back: a mail relay's
   password, authenticator seeds, a sign-in provider's client secret and the ID token it keeps to end a
