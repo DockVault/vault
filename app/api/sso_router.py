@@ -668,9 +668,9 @@ async def sign_in_callback(
         user = found.user
         # The provider's groups into departments and roles, for this token (a held request for the administrator
         # role, never the role itself).
-        applied = sso_groups.apply(db, row, user, answer)
-        taken = sso.renew_details(db, row, user, answer)    # the full name and the phone number, by its switches
         try:
+            applied = sso_groups.apply(db, row, user, answer)
+            taken = sso.renew_details(db, row, user, answer)    # the full name and the phone number, by its switches
             sso.take_its_place(db, found)   # an account made here: last, under the places' turn held to the commit
         except sso.Refusal as exc:
             return kept_out(exc)

@@ -299,8 +299,10 @@ def _act(db, args) -> None:
         db.commit()
         return _answer({"ok": True, "revoked": rights.grant_dict(db, grant)})
 
-    # The case steps.
-    case = db.get(ComplianceCase, _id(args.case, "a case")) if args.case else None
+    # The case steps. The row is held as the routes hold it (compliance_router._case_or_404): a case withdrawn in the
+    # same moment is decided no more.
+    case = (db.query(ComplianceCase).filter(ComplianceCase.id == _id(args.case, "a case"))
+            .populate_existing().with_for_update(key_share=True).first()) if args.case else None
     if case is None:
         return _refuse("There is no such case." if args.case else "Name the case with --case (see: list).")
     problem = case_confirmation_problem(case.id, args.confirm_case)

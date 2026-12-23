@@ -848,13 +848,20 @@ def left_without_admin(db, user) -> list:
     """The names of the open rooms ``user`` is the only active admin of among the vault's own: made an account from
     outside (which is never a room's admin), it would leave them with nobody to run them. A closed room changes
     nothing more: it is read only, read further only through a compliance case that names it, and erased when its
-    keeping time ends; an erased one holds nothing."""
+    keeping time ends; an erased one holds nothing.
+
+    In the rooms' turns, held until the caller's transaction ends: another admin who leaves at the same moment, or is
+    made an account from outside too, has gone or waits, and then finds this one gone (app/services/sign_in.py, "The
+    order of the locks", 5a)."""
     from app.core.models import Room, RoomMember
-    rows = (db.query(RoomMember.room_id)
-            .filter(RoomMember.user_id == user.id, RoomMember.room_role == ADMIN).all())
+
+    def theirs():
+        return sorted((room_id for (room_id,) in db.query(RoomMember.room_id).filter(
+            RoomMember.user_id == user.id, RoomMember.room_role == ADMIN)), key=str)
+    _turn(db, *theirs())
     out = []
-    for (room_id,) in rows:
-        room = db.get(Room, room_id)
+    for room_id in theirs():
+        room = db.get(Room, room_id, populate_existing=True)
         if room is None or room.state != ACTIVE:
             continue
         if [a for a in _active_internal_admins(db, room_id) if a != user.id]:

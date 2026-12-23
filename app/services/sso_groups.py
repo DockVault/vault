@@ -92,7 +92,9 @@ class Applied:
 # --------------------------------------------------------------------------- at the sign-in
 
 def apply(db, row, user, answer) -> Applied:
-    """Apply the provider's mappings to ``user`` for this token, in the caller's transaction."""
+    """Apply the provider's mappings to ``user`` for this token, in the caller's transaction. Decided on the account's
+    role as it is in the account's turn: one an administrator gives it in the same moment is not taken back by a
+    sign-in that read it before (sso_sign_in.Refusal when that turn stays taken)."""
     from app.core.models import RoleEnum, SsoGroupMapping
     applied = Applied()
     mappings = db.query(SsoGroupMapping).filter(SsoGroupMapping.provider_id == row.id).all()
@@ -103,6 +105,8 @@ def apply(db, row, user, answer) -> Applied:
         log.warning("sso provider %s sent no group information for a sign-in; the mappings were not applied%s",
                     row.id, " (overage marker)" if answer.groups_overage else "")
         return applied
+    from app.services import sso_sign_in
+    sso_sign_in.decide_in_the_accounts_turn(db, user)
     present = {str(g) for g in answer.groups}
     policy = sso_policy.effective(getattr(row, "policy", None))
     # A department is wanted when any of the groups mapped to it is in the token.

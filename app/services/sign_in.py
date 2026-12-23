@@ -121,11 +121,15 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #       made at a first sign-in is written before the deletion reads it, or is not made;
 #   3. the account's turn at its sessions (take_sessions_turn there; api_server._sessions_turn);
 #   3a. the turn at the administrators' addresses (app/core/one_at_a_time.py ADMIN_ADDRESSES), taken where one is
-#       cleared while people sign in by address only, and where an administrator is taken out (app/core/last_admin.py
-#       removes_last_admin, which goes on to lock every administrator's row);
+#       cleared, or somebody's held request to clear one is decided, and where an administrator is taken out
+#       (app/core/last_admin.py removes_last_admin, which goes on to lock every administrator's row), and by a save of
+#       the general settings (before_a_settings_save: after the departments' turn, before the row of the settings);
 #   4. the account's row (users), read under a lock or written;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
 #      its standing has its open requests and its auditor right locked: after its turn, on every route);
+#   5a. the turns of the secure rooms the account is an admin of, in the order of their ids (app/core/rooms.py
+#      left_without_admin), taken where it is made an account from outside. Nothing that holds a room's turn takes an
+#      account's turn or locks its row;
 #   6. the deployment's turn at its places (app/core/host_accounts.py take_the_places_turn), taken by whatever
 #      makes an account, brings one back or makes an invitation: the last lock its transaction takes before its
 #      commit, held to the commit, with nothing locked after it but the turns of item 7. The deployment's turn

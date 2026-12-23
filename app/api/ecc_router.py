@@ -2522,6 +2522,16 @@ async def revoke_member_key(
     vault = db.query(Vault).filter(Vault.id == vault_id).first()
     if not vault:
         raise HTTPException(status_code=404, detail="Vault not found")
+    # Take the vault row lock a rotation holds from its key-holder check to its commit. The rows
+    # below are then read after any rotation in flight has committed, so a key it just wrote for
+    # this member at the new epoch is deactivated with the rest (and the vault reports the rotation
+    # it now owes) instead of being left active; and a rotation that starts after this one sees the
+    # member's keys already gone. What the caller may do, and whether the member is a manager, is
+    # asked under it: either may have changed while this waited.
+    if _can_manage_vault(db, vault, current_user):
+        vault = db.query(Vault).populate_existing().filter(Vault.id == vault_id).with_for_update().first()
+        if not vault:
+            raise HTTPException(status_code=404, detail="Vault not found")
     if not _can_manage_vault(db, vault, current_user):
         raise HTTPException(status_code=403, detail="Only the vault owner or a manager can revoke a member's key")
     # user_id is a uuid.UUID (FastAPI-coerced from the path), so this compares canonical
@@ -2535,12 +2545,6 @@ async def revoke_member_key(
         peer = _member_row(db, vault.id, user_id)
         if peer and peer.manage_permission:
             raise HTTPException(status_code=403, detail="Only the vault owner or an admin can revoke a manager")
-    # Take the vault row lock a rotation holds from its key-holder check to its commit. The rows
-    # below are then read after any rotation in flight has committed, so a key it just wrote for
-    # this member at the new epoch is deactivated with the rest (and the vault reports the rotation
-    # it now owes) instead of being left active; and a rotation that starts after this one sees the
-    # member's keys already gone.
-    db.query(Vault).populate_existing().filter(Vault.id == vault_id).with_for_update().first()
     rows = db.query(VaultMemberKey).filter(
         VaultMemberKey.vault_id == vault_id,
         VaultMemberKey.user_id == user_id,

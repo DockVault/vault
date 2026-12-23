@@ -63,8 +63,8 @@ BOOT = (LOCK_CLASS, 1)               # the start's database work
 SESSION_CLEANUP = (LOCK_CLASS, 2)    # the session cleanup loop (app/api/api_server.py)
 FILE_EXPIRY = (LOCK_CLASS, 3)        # app/core/file_expiry.py
 EXPIRY_REMINDERS = (LOCK_CLASS, 4)   # app/core/expiry_reminders.py
-DEPARTMENTS = (LOCK_CLASS, 5)        # what lies under what among the departments (app/api/api_server.py)
-ADMIN_ADDRESSES = (LOCK_CLASS, 6)    # the administrators' addresses, one taken away (app/api/api_server.py)
+DEPARTMENTS = (LOCK_CLASS, 5)        # what lies under what among the departments, and which are there (the same)
+ADMIN_ADDRESSES = (LOCK_CLASS, 6)    # the administrators' addresses, and whether people sign in by them (the same)
 
 MARK_KEY = "schema_ready"            # the row of system_settings that holds the mark
 
@@ -78,6 +78,14 @@ def take_until_the_end(db, lock) -> None:
         db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), {"c": lock[0], "k": lock[1]})
         from app.core import settings_store
         settings_store.forget(db)
+
+
+def before_a_settings_save(db) -> None:
+    """The turns of a save of the general settings, before it is checked and before the row is held: it may name
+    departments, one of which is being removed, or let people sign in by address only, while the last administrator
+    who has one gives it up. Always both, in this order."""
+    take_until_the_end(db, DEPARTMENTS)
+    take_until_the_end(db, ADMIN_ADDRESSES)
 
 
 _local_locks: dict = {}

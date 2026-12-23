@@ -95,7 +95,7 @@ def set_from(db, api, text) -> dict:
     is in force already is left as it is saved, so that what ``show`` answered can be sent back with one value changed.
     Answers what ``show`` answers, with ``changed``: the names of what is not as it was."""
     from fastapi import HTTPException
-    from app.core import settings_store
+    from app.core import one_at_a_time, settings_store
     from app.services.audit_logger import AuditLogger
     given = json_object(text, NO_INPUT)
     unknown = sorted(set(given) - set(KEYS) - {STEP_UP})
@@ -107,6 +107,7 @@ def set_from(db, api, text) -> dict:
     if not is_text(said) or "\\u0000" in said:
         raise Refused(NOT_TEXT)         # no database takes it: said here, not as a failure of the command
     rules = _rules(given.pop(STEP_UP)) if STEP_UP in given else []
+    one_at_a_time.before_a_settings_save(db)
     # The settings this merges into, locked until it commits: nothing it is checked against changes meanwhile.
     existing = settings_store.fresh_global_settings(db, lock=True)
     before = in_force(db, api)

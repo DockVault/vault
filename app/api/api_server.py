@@ -3193,14 +3193,12 @@ def set_update_settings_endpoint(payload: dict, request: Request,
     range (a mis-set value snaps into range). Stored in SystemSetting('update_check'); takes effect
     without a restart. Does NOT enable the check — that stays the UPDATE_CHECK_ENABLED env flag."""
     from app.services import update_check
-    from app.core.models import SystemSetting
     raw = payload.get("interval_minutes") if isinstance(payload, dict) else None
     if raw is None:
         raise HTTPException(status_code=400, detail="interval_minutes is required")
     minutes = update_check.clamp_interval_minutes(raw)
-    row = db.query(SystemSetting).filter(SystemSetting.key == _UPDATE_SETTINGS_KEY).first()
-    settings_store.write(db, _UPDATE_SETTINGS_KEY,
-                         {**(dict(row.value) if (row and row.value) else {}), "interval_minutes": minutes})
+    settings_store.write(db, _UPDATE_SETTINGS_KEY, {
+        **settings_store.held_for_a_change(db, _UPDATE_SETTINGS_KEY), "interval_minutes": minutes})
     db.commit()
     try:
         AuditLogger(db).log_action(action="update_settings_updated", status="success", user=current_user,
@@ -5047,13 +5045,17 @@ def _clearing_email_locks_out_all_admins(db: Session, target_user) -> bool:
     cleared AFTER the switch. Only meaningful under login_identifier='email' (under 'username'/'either'
     a username still resolves). Computed as-if-applied: an admin can email-login afterward only if it
     isn't the target (whose email is going away) and it currently resolves by email."""
-    if _login_identifier(db) != "email":
+    if _login_identifier(db) != "email" and not holds_admin_role(target_user):
         return False
     tid = getattr(target_user, "id", None)
-    # Two administrators' addresses cleared at once would each count on the other's. The account's turn at its
-    # sessions first, as the caller takes it afterwards (app/services/sign_in.py, "The order of the locks").
+    # Two administrators' addresses cleared at once would each count on the other's; and while one is cleared, a save
+    # of the settings may make the address what people sign in by, counting on this one. So the turn first, whatever
+    # the method is now, and then the method. Before it the account's turn at its sessions, as the caller takes that
+    # one afterwards (app/services/sign_in.py, "The order of the locks").
     _sessions_turn(db, tid)
     one_at_a_time.take_until_the_end(db, one_at_a_time.ADMIN_ADDRESSES)
+    if _login_identifier(db) != "email":
+        return False
     others = [a for a in _active_admins(db) if a.id != tid]
     for other in others:
         db.refresh(other)
@@ -6132,6 +6134,7 @@ async def update_settings(
         _mail_relay_step_up(db, current_user, request)
     else:
         _enforce_step_up(db, current_user, request, "admin.settings.write")
+    one_at_a_time.before_a_settings_save(db)
     _validate_settings_payload(payload, db)
     # The settings this save merges into, locked until it commits, and the mail relay rule again on them: a
     # password saved while this save's step-up was being answered is never paired with this save's server. A
@@ -6205,14 +6208,12 @@ async def update_get_started(
 ):
     """Record what the checklist cannot see for itself: a backup taken, the second-factor policy kept optional
     on purpose, the list dismissed; or start it over (reset). Recorded as an administration action."""
-    from app.core.models import SystemSetting
     allowed = {"backup_recorded": "backup_recorded_at", "second_factor_decided": "second_factor_decided_at",
                "dismissed": "dismissed_at"}
     keys = [k for k in (payload or {}) if k in allowed or k == "reset"]
     if not keys:
         raise HTTPException(status_code=400, detail="Nothing to record.")
-    row = db.query(SystemSetting).filter(SystemSetting.key == _GET_STARTED_KEY).first()
-    acks = dict(row.value) if (row and row.value) else {}
+    acks = settings_store.held_for_a_change(db, _GET_STARTED_KEY)
     now = datetime.utcnow().isoformat()
     if payload.get("reset") is True:
         acks = {k: v for k, v in acks.items() if k == "test_email_sent_at"}
@@ -6417,10 +6418,7 @@ def _load_logs_settings(db) -> dict:
 def _set_logs_settings(db, updates: dict) -> None:
     """Merge per-component flags into SystemSetting('logs'). Reassigns row.value so SQLAlchemy
     flags the JSON column dirty. Caller commits."""
-    from app.core.models import SystemSetting
-    row = db.query(SystemSetting).filter(SystemSetting.key == LOGS_SETTINGS_KEY).first()
-    existing = dict(row.value) if (row and row.value) else {}
-    merged = {**existing, **(updates or {})}
+    merged = {**settings_store.held_for_a_change(db, LOGS_SETTINGS_KEY), **(updates or {})}
     settings_store.write(db, LOGS_SETTINGS_KEY, merged)
 
 
@@ -27159,6 +27157,18 @@ def _can_manage_vault(db, vault, current_user) -> bool:
     return _vault_member_manages(db, vault.id, current_user.id)
 
 
+def _hold_for_its_members(db, vault) -> None:
+    """Hold ``vault``'s row until the transaction ends, before a change of who its members are is judged: what is
+    judged is what is written then, however long the change waited, for a removal or another change of the same person
+    too. A zero-knowledge vault's is held as a rotation of its key holds it (FOR UPDATE), and at once, as a hold made
+    stronger later is one two requests can wait for in a circle; else its key is left free, for the rows that name the
+    vault. Raises 404 when the vault is gone meanwhile."""
+    stronger = getattr(vault, "type", "standard") == "zero_knowledge"
+    if (db.query(Vault).populate_existing().filter(Vault.id == vault.id)
+            .with_for_update(key_share=not stronger).first()) is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Vault not found")
+
+
 # ----------------------------------------------------------------------------
 # Nobody gives themselves access. Whoever may administer a vault's access (its owner, a Manager or
 # a global admin) may grant it to OTHER people, but a change that would widen the caller's OWN
@@ -27441,8 +27451,13 @@ async def grant_vault_permission(
                 detail="Vault not found"
             )
         
-        # Owner, global admin, or a Manager (member with manage_permission) can grant.
-        if not _can_manage_vault(db, vault, current_user):
+        # Owner, global admin, or a Manager (member with manage_permission) can grant. Asked again once the vault is
+        # held: they may have been removed meanwhile.
+        may = _can_manage_vault(db, vault, current_user)
+        if may:
+            _hold_for_its_members(db, vault)
+            may = _can_manage_vault(db, vault, current_user)
+        if not may:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only the vault owner or a manager can grant permissions"
@@ -27615,8 +27630,17 @@ async def revoke_vault_permission(
                 detail="Vault not found"
             )
         
-        # Owner, global admin, or a Manager (member with manage_permission) can revoke.
-        if not _can_manage_vault(db, vault, current_user):
+        # Owner, global admin, or a Manager (member with manage_permission) can revoke. Asked again once the vault is
+        # held: they may have been removed meanwhile. On a zero-knowledge vault that is the lock a key rotation holds
+        # from its key-holder check to its commit: the member's keys below are read after any rotation in flight has
+        # committed, so a key it just wrote for them at the new epoch is deactivated with the rest (and the vault
+        # reports the rotation it now owes) instead of being left active; and a rotation that starts after this sees
+        # them already removed.
+        may = _can_manage_vault(db, vault, current_user)
+        if may:
+            _hold_for_its_members(db, vault)
+            may = _can_manage_vault(db, vault, current_user)
+        if not may:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only the vault owner or a manager can revoke permissions"
@@ -27652,13 +27676,6 @@ async def revoke_vault_permission(
                        "department has to this vault; ask its owner or another administrator.")
 
         is_zk = getattr(vault, 'type', 'standard') == 'zero_knowledge'
-        if is_zk:
-            # Take the vault row lock a key rotation holds from its key-holder check to its commit,
-            # before touching membership or keys. The member's keys below are then read after any
-            # rotation in flight has committed, so a key it just wrote for them at the new epoch is
-            # deactivated with the rest (and the vault reports the rotation it now owes) instead of
-            # being left active; and a rotation that starts after this sees them already removed.
-            db.query(Vault).populate_existing().filter(Vault.id == vault_id).with_for_update().first()
 
         # The owner is told, in this transaction, when removing this row lets the person's departments give
         # them more than it did (app/core/access_notices.py).

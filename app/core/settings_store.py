@@ -204,6 +204,18 @@ def fresh_global_settings(db, *, lock: bool = False) -> dict:
     return copy.deepcopy(value)
 
 
+def held_for_a_change(db, key: str) -> dict:
+    """The row ``key``'s value as it stands now ({} when there is none), the row held until the transaction ends: for a
+    save that changes some of what it holds and writes all of it back. Two such saves at once would each write back
+    what the other changed."""
+    model = _model()
+    query = db.query(model).filter(model.key == key)
+    if isinstance(db, Session):
+        query = query.populate_existing().with_for_update()
+    row = query.first()
+    return dict(row.value) if row is not None and row.value else {}
+
+
 # --------------------------------------------------------------------------- writes
 
 def write(db, key: str, value) -> None:

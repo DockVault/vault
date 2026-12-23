@@ -507,7 +507,8 @@ def _case_or_404(db, case_id, *, lock: bool = False):
     conversation, which an approval or an undo takes after the case's row (app/core/kept_chats.py)."""
     from app.core.models import ComplianceCase
     q = db.query(ComplianceCase).filter(ComplianceCase.id == case_id)
-    case = (q.with_for_update(key_share=True) if lock else q).first()
+    # Read again with the lock: the step before this one may have changed the case this session holds already.
+    case = (q.populate_existing().with_for_update(key_share=True) if lock else q).first()
     if case is None:
         raise HTTPException(status_code=404, detail="No such case.")
     return case
