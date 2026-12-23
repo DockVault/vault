@@ -30,6 +30,8 @@ const ZkHybridKeys = (() => {
     // PBKDF2 iterations of a new envelope: never below the first, and an answer above the second is not followed.
     const COST_FLOOR = 600000;
     const COST_CEILING = 10000000;
+    // The server reads no longer request about keys. Nothing bounds how many vaults a write may have to name as lost.
+    const LONGEST_BODY = 1048576;
 
     // Refusals that say the page's picture is out of date: read it again and go on from there.
     const LOOK_AGAIN = new Set(['zk-key-proof-failed', 'envelope-differs', 'pop-challenge-unavailable', 'expired',
@@ -58,6 +60,12 @@ const ZkHybridKeys = (() => {
             + 'before. Keep your recovery key files.',
         lossUnknown: 'DockVault could not find out what you would lose without your post-quantum key, so nothing was '
             + 'changed. Try again later.',
+        restoreLosesTooMany: 'This restore would lose more vaults than one confirmation can name. Nothing was saved. '
+            + 'Leave or delete the vaults you will not need again, or ask the people who manage them to open them, so '
+            + 'that fewer are lost, and try again.',
+        changeLosesTooMany: 'This change would lose more vaults than one confirmation can name. Nothing was saved. '
+            + 'Leave or delete the vaults you will not need again, or ask the people who manage them to open them, so '
+            + 'that fewer are lost, and try again.',
         keysUnknown: 'DockVault could not find out about your post-quantum key, so nothing was changed. Check your '
             + 'connection and try again.',
         notUnderstood: 'This page could not read the server\'s answer about your post-quantum key. Reload the page and '
@@ -432,11 +440,14 @@ const ZkHybridKeys = (() => {
         // --- Writes -------------------------------------------------------------------------------------------------
 
         /** The proof-bound replacement of the envelope whose name is `replaces`. */
-        async function put(account, identity, text, { replaces, keeps, retires, lostVaults, givesUp }) {
+        async function put(account, identity, text, { replaces, keeps, retires, lostVaults, givesUp, restores }) {
             if (retires.length) {
                 // The server refuses to remove a key in use that `gives_up` does not name.
                 const body = JSON.stringify({ encrypted_private_key: text, replaces, keeps, retires,
                     lost_vaults: lostVaults, gives_up: givesUp });
+                if (new TextEncoder().encode(body).length > LONGEST_BODY) {
+                    throw problem(restores ? 'restoreLosesTooMany' : 'changeLosesTooMany');
+                }
                 return proved(() => post('/ecc/account/challenge', { op: 'envelope_retire' }), async challenge => ({
                     path: '/ecc/keys/private',
                     options: { method: 'PUT', body, headers: { 'X-ZK-Key-Proof': await lib.computeAccountProof({
@@ -466,13 +477,13 @@ const ZkHybridKeys = (() => {
          * `givesUp` is the id of the key in use that the person agreed to lose, or null.
          */
         async function replace(account, identityPem, written,
-            { keeps, retires = [], lostVaults = [], givesUp = null }) {
+            { keeps, retires = [], lostVaults = [], givesUp = null, restores = false }) {
             const identity = await lib.importPrivateKeyPEM(identityPem, false);
             let answer = null;
             let failed = null;
             try {
                 answer = await put(account, identity, written.text, {
-                    replaces: account.envelope.sha256, keeps, retires, lostVaults, givesUp }) || {};
+                    replaces: account.envelope.sha256, keeps, retires, lostVaults, givesUp, restores }) || {};
             } catch (e) {
                 if (!e || !e.mayStand) throw e;
                 failed = e;
@@ -687,10 +698,12 @@ const ZkHybridKeys = (() => {
                     answered = true;
                 }
                 const loss = await lossOfGivingUp(asked);
-                const lostVaults = loss.vaults.map(v => v.vault_id).sort();
+                // The write names as lost what the server listed for this question. Nothing is worked out here.
+                const lostVaults = loss.vaults.map(({ vault_id: id, lost }) => ({ vault_id: id, ...lost }))
+                    .sort((a, b) => (a.vault_id < b.vault_id ? -1 : 1));
                 // Files come and go while the person reads. That some are now lost for everybody, or that nobody can
                 // tell any more, is asked again.
-                const what = JSON.stringify([asked, loss.vaults.map(v => [
+                const what = JSON.stringify([asked, lostVaults, loss.vaults.map(v => [
                     v.vault_id, v.whole, v.files === null ? null : v.files > 0]).sort(), loss.links_lost]);
                 if ((lostVaults.length || loss.links_lost) && what !== confirmed) {
                     if (!await ask.loss({ ...about, ...loss, identityPem, fromFile })) throw cancelled();
@@ -783,10 +796,22 @@ const ZkHybridKeys = (() => {
             }
         }
 
+        /** The versions of a vault's key that go, as the server lists them, or null where it does not say. */
+        function versionsLost(vault) {
+            const lists = ['epochs', 'generations'].filter(name => vault && vault[name] !== undefined);
+            const list = lists.length === 1 && vault[lists[0]];
+            const whole = n => Number.isInteger(n) && n >= 1;
+            if (!Array.isArray(list) || !list.length || !list.every((n, i) => whole(n) && (!i || n > list[i - 1]))) {
+                return null;
+            }
+            return { [lists[0]]: list };
+        }
+
         /**
-         * What giving up the key in use loses: vaults: [{ vault_id, whole, files }] and links_lost. `files`
-         * counts what nobody at all could open then, and is null where the server did not count. Without an answer
-         * the key is not given up: nobody is asked to give up something this page cannot name.
+         * What giving up the key in use loses: vaults: [{ vault_id, whole, files, lost }] and links_lost. `files`
+         * counts what nobody at all could open then, and is null where the server did not count. `lost` names the
+         * versions of the vault's key that go: { epochs } or, in a vault with a team key, { generations }, never both.
+         * Without an answer the key is not given up: nobody is asked to give up something this page cannot name.
          */
         async function lossOfGivingUp(component) {
             const inTime = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
@@ -798,11 +823,13 @@ const ZkHybridKeys = (() => {
                 throw ended || LOOK_AGAIN.has(e && e.reason) ? e : problem('lossUnknown', { cause: e });
             }
             if (!loss || !Array.isArray(loss.vaults) || !Number.isInteger(loss.links_lost) || loss.links_lost < 0
-                || !loss.vaults.every(v => v && typeof v.vault_id === 'string' && typeof v.whole === 'boolean')
+                || !loss.vaults.every(v => v && typeof v.vault_id === 'string' && typeof v.whole === 'boolean'
+                    && versionsLost(v))
+                || new Set(loss.vaults.map(v => v.vault_id)).size !== loss.vaults.length
                 || ![undefined, component].includes(loss.component_id)) throw problem('lossUnknown');
             const counted = n => (Number.isInteger(n) && n >= 0 ? n : null);
             return { links_lost: loss.links_lost, vaults: loss.vaults.map(v => (
-                { vault_id: v.vault_id, whole: v.whole, files: counted(v.files) })) };
+                { vault_id: v.vault_id, whole: v.whole, files: counted(v.files), lost: versionsLost(v) })) };
         }
 
         /**
@@ -860,6 +887,7 @@ const ZkHybridKeys = (() => {
                 sent.set(written.sha256, result);
                 await replace(account, opened.pem, written, {
                     ...goesOn, lostVaults: given.lostVaults, givesUp: inUse ? inUse.component_id : null,
+                    restores: true,
                 }).catch((e) => {
                     // Changed since the look. Only a person without any key is told this, so nothing is given up.
                     if (older || account.components.length || !NONE_NOW.has(e && e.reason)) throw e;

@@ -2,9 +2,9 @@
 
 ``computeAccountProof`` in ``static/js/ecc_crypto.js`` makes the identity proof of a hybrid key's registration, of an
 account statement and of an envelope write that retires a key (sections 14.1 and 14.3 of
-``docs/design/vault-zk-key-proof-v1.md``). The first two are held to the frozen vectors in
-``tests/fixtures/crypto/pq-registration-v1``; the third has the transcript of an account statement with its own
-operation byte, and is held to the Python reference. Runs in Node, without a server.
+``docs/design/vault-zk-key-proof-v1.md``). They are held to the frozen vectors in
+``tests/fixtures/crypto/pq-registration-v1``. The third has the transcript of an account statement with its own
+operation byte, and is held to the Python reference as well. Runs in Node, without a server.
 """
 
 import json
@@ -33,8 +33,12 @@ def _statements() -> list:
     return [c for c in VECTORS["cases"] if c["kind"] == "account-statement"]
 
 
+def _retirements() -> list:
+    return [c for c in VECTORS["cases"] if c["kind"] == "envelope-retire"]
+
+
 def _frozen() -> dict:
-    """Name -> (item, header) for the registration and every account statement."""
+    """Name -> (item, header) for the registration, every account statement and every envelope write that retires."""
     out = {}
     case = next(c for c in VECTORS["cases"] if c["kind"] == "key-proof")
     identity = kp.private_from_scalar(case["identity_scalar_hex"])
@@ -48,13 +52,14 @@ def _frozen() -> dict:
                                  "server_ephemeral_public_key": kp.public_pem(server)},
                    "component": {"id": case["component_id"], "generation": case["generation"]}},
     }, case["header"])
-    for case in _statements():
+    for case in [*_statements(), *_retirements()]:
         challenge = case["challenge"]
         identity = kp.private_from_scalar(_hex(case["account"]["identity_scalar"]))
         server = kp.private_from_scalar(_hex(challenge["server_scalar"]))
         out[case["name"]] = ({
             "privateKey": kp.private_pem(identity),
-            "params": {"op": "account_statement", "userId": challenge["person_id"],
+            "params": {"op": {"account-statement": "account_statement"}.get(case["kind"], "envelope_retire"),
+                       "userId": challenge["person_id"],
                        "identityPem": kp.public_pem(identity),
                        "bodyString": bytes.fromhex(_hex(case["body"])).decode("ascii"),
                        "challenge": {"challenge_id": challenge["challenge_id"], "nonce": challenge["nonce_b64"],
@@ -92,7 +97,9 @@ def _item(name: str, base: str, **change) -> dict:
 STATEMENT = _statements()[0]["name"]
 RETIRE_BODY = json.dumps({
     "encrypted_private_key": "the new envelope \u00e9", "replaces": "5a" * 32, "keeps": [],
-    "retires": ["c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8"], "lost_vaults": []}, separators=(",", ":"),
+    "retires": ["c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8"], "lost_vaults": [
+        {"vault_id": "8e07df83-4f54-406b-8dab-4470bc0ef216", "epochs": [1, 2]}],
+    "gives_up": "c0a1b2c3-d4e5-4f60-8172-8394a5b6c7d8"}, separators=(",", ":"),
     ensure_ascii=False)
 REFUSED = {
     "no such operation": (dict(base=STATEMENT, op="share"), "op"),
@@ -129,6 +136,7 @@ def test_every_frozen_proof_is_made_byte_for_byte(seen):
     """(mutations: another operation byte, a field left out or in another place, SHA-256 for the new key's hash,
     the body hashed as anything but its UTF-8 bytes, another role -> red.)"""
     assert len(FROZEN) > 8
+    assert len(_retirements()) >= 2 or not (ROOT / "docs/pq-key-routes-v1.json").exists()
     assert {name: seen[name]["answer"] for name in FROZEN} == {name: header for name, (_, header) in FROZEN.items()}
     assert seen["an id in capitals"]["answer"] == FROZEN[STATEMENT][1]
 

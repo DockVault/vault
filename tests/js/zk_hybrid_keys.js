@@ -132,6 +132,7 @@ class Server {
 
     async put(given, body, proof) {
         const retires = given.retires || [];
+        this.body = body;
         if (retires.length && !this.older) {
             await this.signed('envelope_retire', body, given,
                 ['encrypted_private_key', 'replaces', 'keeps', 'retires', 'lost_vaults', 'gives_up'], proof);
@@ -164,8 +165,10 @@ class Server {
             throw refusal(409, 'components-not-kept');
         }
         const loses = this.live().some(r => r.status === 'active' && retires.includes(r.id))
-            ? this.loss.vaults.map(v => v.vault_id).sort() : [];
-        const named = (given.lost_vaults || []).slice().sort();
+            ? this.loss.vaults.map(({ vault_id: id, epochs, generations }) => ({ vault_id: id, epochs, generations }))
+                .sort((a, b) => (a.vault_id < b.vault_id ? -1 : 1)) : [];
+        const named = given.lost_vaults || [];
+        this.lostNamed = named;
         if (loses.length && !named.length) throw refusal(409, 'loss-confirmation-required');
         if (JSON.stringify(loses) !== JSON.stringify(named)) throw refusal(409, 'loss-list-differs');
         for (const r of this.live()) if (retires.includes(r.id)) r.status = 'retired';
@@ -214,10 +217,10 @@ class Server {
         if (given.envelope_sha256 !== sha(this.text)) throw refusal(409, 'envelope-differs');
         const active = this.live().find(r => r.status === 'active');
         if (active && active !== row) {
-            row.status = 'removed';
+            row.status = 'retired';
             throw refusal(409, 'active-exists');
         }
-        for (const r of this.live()) if (r !== row) r.status = 'removed';
+        for (const r of this.live()) if (r !== row) r.status = 'retired';
         row.status = 'active';
         return { component_id: row.id, status: 'active', activated_at: '2026-12-22T00:00:00Z' };
     }
@@ -730,10 +733,47 @@ const toy = {
         return out;
     },
 
+    /** A write that names what is lost, as long as the server reads and one byte longer. */
+    async tooLong() {
+        const out = {};
+        const work = { restore: p => p.restore(toyEnvelope(null, 'recovery'), 'recovery'),
+            change: p => p.changePassphrase('old', async () => 'new') };
+        for (const [name, go] of Object.entries(work)) {
+            const run = async (more) => {
+                drawn = 1000;       // the numbers in the toy envelopes: as long each time
+                const server = toyServer({ last: 1, text: toyEnvelope(), rows: [toyRow(1, 'a', 'active')],
+                    loss: { vaults: [{ vault_id: `\u00e9${'v'.repeat(more)}`, whole: true, files: 1, epochs: [1] }],
+                        links_lost: 0 } });
+                const before = server.text;
+                const p = page(server, { ask: YES });
+                const got = await settle(() => go(p));
+                return { gaveUp: got.gaveUp, failed: got.failed, said: got.said, same: server.text === before,
+                    bytes: server.body ? Buffer.byteLength(server.body) : null, rows: summary(server).rows,
+                    left: summary(server, p.lib).left, asked: server.log.filter(l => l.startsWith('POST')).length };
+            };
+            const room = 1048576 - (await run(0)).bytes;
+            out[name] = { fits: await run(room), over: await run(room + 1) };
+        }
+        return out;
+    },
+
+    /** The frozen losses of tests/fixtures/crypto/pq-registration-v1, answered by the server: what the write names. */
+    async frozenLosses() {
+        const file = path.resolve(__dirname, '../fixtures/crypto/pq-registration-v1/pq-registration-v1.json');
+        const out = {};
+        for (const one of JSON.parse(fs.readFileSync(file, 'utf8')).cases.filter(c => c.kind === 'envelope-retire')) {
+            const server = toyServer({ last: 1, text: toyEnvelope(), rows: [toyRow(1, 'a', 'active')],
+                loss: { links_lost: 0, vaults: one.loss.map(v => ({ ...v, whole: false, files: 0 })) } });
+            await page(server, { ask: YES }).restore(toyEnvelope(null, 'recovery'), 'recovery');
+            out[one.name] = server.body;
+        }
+        return out;
+    },
+
     /** The stored envelope lacks the key in use, and the person goes on without it. */
     async without() {
         const out = {};
-        const vaults = [{ vault_id: 'v1', whole: false, files: 1 }];
+        const vaults = [{ vault_id: 'v1', whole: false, files: 1, epochs: [1] }];
         const from = async (name, given = {}, says = {}) => {
             const server = toyServer({ last: 2, text: toyEnvelope([{ generation: 1, seed: 'z' }]),
                 rows: [toyRow(1, 'z', 'retired'), toyRow(2, 'a', 'active', { kit: '2026-12-02T00:00:00Z' })],
@@ -955,7 +995,8 @@ const toy = {
     async restore() {
         const out = {};
         const LOSS = { links_lost: 3,
-            vaults: [{ vault_id: 'v2', whole: true, files: 2 }, { vault_id: 'v1', whole: false, files: 0 }] };
+            vaults: [{ vault_id: 'v2', whole: true, files: 2, epochs: [1, 2, 10] },
+                { vault_id: 'v1', whole: false, files: 0, generations: [3] }] };
         const from = async (name, kit, given, answers = {}) => {
             const server = toyServer({ last: 1, text: toyEnvelope([{ generation: 1, seed: 'a' }], 'forgotten'),
                 rows: [toyRow(1, 'a', 'active', given.row)], ...given });
@@ -971,7 +1012,7 @@ const toy = {
             p.lib.spoils = !!given.spoils;
             const got = await settle(() => p.restore(kit, 'recovery'));
             out[name] = { got, asked, ...summary(server, p.lib), opensWith: JSON.parse(server.text).pass,
-                limited: server.limited, same: before === server.text,
+                limited: server.limited, lostNamed: JSON.stringify(server.lostNamed), same: before === server.text,
                 format: JSON.parse(server.text).v, puts: server.log.filter(l => l.startsWith('PUT')).length,
                 fromKit: p.lib.changes.every(c => c.fromKit) };
         };
@@ -988,7 +1029,8 @@ const toy = {
         await from('an earlier kit, not confirmed', early, { loss: LOSS }, { loss: false });
         await from('an earlier kit, nothing is lost', early, {});
         await from('the list changes after it was confirmed', early, { loss: LOSS }, { newPassphrase: (server) => {
-            server.loss = { vaults: [...LOSS.vaults, { vault_id: 'v3', whole: true, files: 0 }], links_lost: 3 };
+            server.loss = { vaults: [...LOSS.vaults, { vault_id: 'v3', whole: true, files: 0, epochs: [1] }],
+                links_lost: 3 };
             return 'new';
         } });
         // The first write meets another list, and when the page looks again only the numbers are new.
@@ -1014,7 +1056,13 @@ const toy = {
                 bent = false;
                 return JSON.stringify({ ...JSON.parse(text), spoiled: true });
             } });
-        const uncounted = { ...LOSS, vaults: [{ ...LOSS.vaults[0], files: null }, { vault_id: 'v1', whole: false }] };
+        // The same vaults, and one version of a key more.
+        await from('another version is lost', early, { loss: LOSS }, { newPassphrase: (server) => {
+            server.loss = { ...LOSS, vaults: [LOSS.vaults[0], { ...LOSS.vaults[1], generations: [2, 3] }] };
+            return 'new';
+        } });
+        const uncounted = { ...LOSS, vaults: [{ ...LOSS.vaults[0], files: null },
+            { vault_id: 'v1', whole: false, epochs: [1] }] };
         await from('not counted', early, { loss: uncounted });
         const noAnswer = (name, how) => from(name, early, { loss: LOSS, fault: (n, m, r) => (r.includes('/loss?')
             ? how : null) });
@@ -1236,14 +1284,24 @@ const toy = {
                 lists[name][what] = await one(KEY(), { [OWN]: lie }, work);
             }
         }
-        const vaults = [{ vault_id: 'one', whole: true, files: 1 }];
+        const vaults = [{ vault_id: 'one', whole: true, files: 1, epochs: [1, 2] }];
+        const vault = change => got => ({ ...got, vaults: [{ ...vaults[0], ...change }] });
         const LOSSES = {
             'nothing': () => null,
             'the links under another name': ({ links_lost: _, ...got }) => ({ ...got, links: 7 }),
             'the links as a text': got => ({ ...got, links_lost: '7' }),
             'fewer than no links': got => ({ ...got, links_lost: -1 }),
-            'a vault without an id': got => ({ ...got, vaults: [{ whole: true, files: 1 }] }),
-            'whole left open': got => ({ ...got, vaults: [{ vault_id: 'one', files: 1 }] }),
+            'a vault without an id': got => ({ ...got, vaults: [{ whole: true, files: 1, epochs: [1, 2] }] }),
+            'whole left open': vault({ whole: undefined }),
+            'no versions': vault({ epochs: undefined }),
+            'epochs and generations': vault({ generations: [1] }),
+            'no version in the list': vault({ epochs: [] }),
+            'a vault twice': got => ({ ...got, vaults: [vaults[0], { ...vaults[0], epochs: [3] }] }),
+            'versions as a number': vault({ epochs: 2 }),
+            'a version as a text': vault({ epochs: ['1'] }),
+            'version 0': vault({ epochs: [0, 1] }),
+            'versions out of order': vault({ epochs: [2, 1] }),
+            'a version twice': vault({ epochs: [1, 1] }),
             'no vault': got => ({ ...got, vaults: [null] }),
             'another key': got => ({ ...got, component_id: randomUUID() }),
         };
@@ -1410,7 +1468,7 @@ const real = {
         const p = page(server, { lib, ask: { newPassphrase: async () => 'new', knowsPassphrase: async () => false,
             loss: async () => true } });
         await p.setUp('old');
-        server.loss = { vaults: [{ vault_id: randomUUID(), whole: true, files: 1 }], links_lost: 0 };
+        server.loss = { vaults: [{ vault_id: randomUUID(), whole: true, files: 1, epochs: [1] }], links_lost: 0 };
         const got = await settle(() => p.restore(kit, 'recovery'));
         const again = await settle(() => p.setUp('new'));
         return { gaveUp: got.gaveUp, failed: got.failed, again,

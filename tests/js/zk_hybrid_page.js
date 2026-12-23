@@ -455,7 +455,7 @@ const scenarios = {
         let busy = 0;
         const bare = { text: (await originals()).plain.text };
         const GO_ON = { 'Do you have a recovery key file?': true, 'Go on and lose access?': true, ...SAVE_KIT };
-        const loss = { vaults: [{ vault_id: 'one', whole: true, files: 0 }], links_lost: 0 };
+        const loss = { vaults: [{ vault_id: 'one', whole: true, files: 0, epochs: [1] }], links_lost: 0 };
         await Promise.all([
             from('changed', {}),
             from('the same passphrase', {}, { 'New passphrase': 'old' }),
@@ -503,8 +503,9 @@ const scenarios = {
         const KNOWN = 'Do you know your current passphrase?';
         const NEWER = 'You have a newer recovery key';
         const LOSS = 'Restore and lose access?';
-        const vaults = [{ vault_id: 'one', whole: true, files: 12 }, { vault_id: 'two', whole: false, files: 0 },
-            { vault_id: 'x', whole: true, files: 3 }];
+        const vaults = [{ vault_id: 'one', whole: true, files: 12, epochs: [1] },
+            { vault_id: 'two', whole: false, files: 0, epochs: [1] },
+            { vault_id: 'x', whole: true, files: 3, epochs: [1] }];
         const from = async (name, file, given, says = {}, first = null) => {
             const { server, files } = await account(given);
             const before = server.text;
@@ -578,7 +579,7 @@ const scenarios = {
             from('not counted anywhere', 'early', { loss: { vaults: [{ ...vaults[0], files: null }], links_lost: 0 } },
                 { ...giveUp, [LOSS]: false }),
             from('counted in part', 'early', { loss: { links_lost: 0, vaults: [vaults[0], { ...vaults[1], files: null },
-                { ...vaults[2], files: null }, { vault_id: 'y', whole: true, files: 2 }] } },
+                { ...vaults[2], files: null }, { vault_id: 'y', whole: true, files: 2, epochs: [1] }] } },
             { ...giveUp, [LOSS]: false }),
             from('one link alone', 'early', { loss: { vaults: [], links_lost: 1 } }, { ...giveUp, [LOSS]: false }),
         ]);
@@ -639,7 +640,7 @@ const scenarios = {
             await seal('Secret', 2, null, { name: 'Box 7' }), await seal('Secret', 2, null)];
         server.vaults.push({ id: 'plain', name: 'Shared', type: 'standard' });
         server.loss = { links_lost: 0, vaults: [...ids, 'plain', 'nowhere'].map(
-            (id, i) => ({ vault_id: id, whole: i % 2 === 0, files: [4, 0, 2, null, 0, 0][i] })) };
+            (id, i) => ({ vault_id: id, whole: i % 2 === 0, files: [4, 0, 2, null, 0, 0][i], epochs: [1] })) };
         const p = tab(server, { ...RESTORE, 'You have a newer recovery key': true,
             'Do you know your current passphrase?': true, 'Restore and lose access?': false });
         const got = await run(p, 'restore', () => p.zkRestoreFromRecoveryKey(files.early));
@@ -811,11 +812,12 @@ const scenarios = {
                 async (p) => { await p.zkEnsureUnlocked(); await p.looked(); }],
             change: [account, CHANGE, p => p.zkChangePassphrase()],
             goOn: [async () => account({ text: (await originals()).plain.text,
-                loss: { vaults: [{ vault_id: 'one', whole: true, files: 1 }], links_lost: 0 } }),
+                loss: { vaults: [{ vault_id: 'one', whole: true, files: 1, epochs: [1] }], links_lost: 0 } }),
             { ...CHANGE, 'Do you have a recovery key file?': true, 'Go on and lose access?': true, ...SAVE_KIT },
             p => p.zkChangePassphrase()],
             exported: [account, EXPORT, p => p.zkExportRecoveryKey()],
-            restore: [() => account({ loss: { vaults: [{ vault_id: 'one', whole: true, files: 1 }], links_lost: 0 } }),
+            restore: [() => account({ loss: { links_lost: 0,
+                vaults: [{ vault_id: 'one', whole: true, files: 1, epochs: [1] }] } }),
                 { ...RESTORE, ...LOSS, ...SAVE_KIT }, (p, files) => p.zkRestoreFromRecoveryKey(files.early)],
         };
         const [start, says, work] = operations[name];

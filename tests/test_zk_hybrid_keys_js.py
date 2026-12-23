@@ -38,7 +38,7 @@ def _run(*names) -> dict:
 def toy() -> dict:
     return _run("setUp", "broken", "startingPoints", "cost", "passphrase", "restore", "kit", "early", "unlock",
                 "concerns", "status", "sentences", "answers", "late", "meanwhile", "between", "without", "reasons",
-                "overtaken", "seedsAtTheEnd", "almost")
+                "overtaken", "tooLong", "seedsAtTheEnd", "almost")
 
 
 @pytest.fixture(scope="module")
@@ -284,6 +284,7 @@ def _asked(got) -> list:
     ("no longer counted", ["knowsPassphrase", "loss", "newPassphrase", "loss"], True, ["1 retired"]),
     ("not counted", ["knowsPassphrase", "loss", "newPassphrase"], True, ["1 retired"]),
     ("a part becomes all", ["knowsPassphrase", "loss", "newPassphrase", "loss"], True, ["1 retired"]),
+    ("another version is lost", ["knowsPassphrase", "loss", "newPassphrase", "loss"], True, ["1 retired"]),
 ])
 def test_a_restore_asks_what_it_must_and_nothing_else(toy, name, asked, gave_up, rows):
     got = toy["restore"][name]
@@ -359,10 +360,42 @@ def test_a_list_of_keys_this_page_does_not_understand_decides_nothing(toy):
 
 def test_no_key_is_given_up_on_an_answer_that_is_not_the_promised_one(toy):
     losses = toy["almost"]["losses"]
-    assert len(losses) == 8
+    assert len(losses) == 17
     for name, got in losses.items():
         assert got["got"]["failed"] == "lossUnknown", name
         assert got["same"] and got["rows"] == ["1 active"] and got["left"] == 0, name
+
+
+def test_a_write_that_gives_up_a_key_names_what_the_server_listed(toy):
+    """The signed body is one text: the id first, then the versions, and the vaults in the order of their ids."""
+    named = '[{"vault_id":"v1","generations":[3]},{"vault_id":"v2","epochs":[1,2,10]}]'
+    assert toy["restore"]["an earlier kit"]["lostNamed"] == named
+    assert toy["restore"]["another version is lost"]["lostNamed"] == named.replace("[3]", "[2,3]")
+    assert toy["restore"]["an earlier kit, nothing is lost"]["lostNamed"] == "[]"
+
+
+def test_the_frozen_losses_are_named_as_their_vectors_name_them():
+    vectors = json.loads((ROOT / "tests/fixtures/crypto/pq-registration-v1/pq-registration-v1.json").read_text("utf-8"))
+    cases = [c for c in vectors["cases"] if c["kind"] == "envelope-retire"]
+    # The frozen write of this kind comes with the routes' contract.
+    assert len(cases) >= 2 or not (ROOT / "docs/pq-key-routes-v1.json").exists()
+    got = _run("frozenLosses")["frozenLosses"]
+    assert set(got) == {c["name"] for c in cases}
+    for case in cases:
+        frozen = bytes.fromhex("".join(case["body"])).decode("utf-8")
+        assert list(json.loads(got[case["name"]])) == list(json.loads(frozen))
+        if json.loads(frozen)["gives_up"]:
+            lost = frozen[frozen.index('"lost_vaults"'):frozen.index(',"gives_up"')]
+            assert lost in got[case["name"]] and case["loss"], case["name"]
+
+
+@pytest.mark.parametrize("what", ["restore", "change"])
+def test_a_loss_too_long_for_one_request_is_not_sent(toy, what):
+    fits, over = toy["tooLong"][what]["fits"], toy["tooLong"][what]["over"]
+    assert (fits["bytes"], fits["gaveUp"], fits["rows"]) == (1024 * 1024, True, ["1 retired"])
+    assert (over["bytes"], over["same"], over["rows"], over["left"]) == (None, True, ["1 active"], 0)
+    assert over["asked"] == 0, "a challenge was asked for"
+    assert over["said"].startswith(f"This {what} would lose more vaults than one confirmation can name. Nothing was")
 
 
 def test_what_another_tab_stored_since_is_not_written_over(toy):
