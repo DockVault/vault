@@ -22,6 +22,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
+from _page_wait import wait_until_true
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
 from test_api_profile_photo import picture, send_photo
@@ -118,7 +119,7 @@ def _mesh(pages, timeout=30000):
 
 def _sound_flows(page: Page, timeout=15000):
     """Sound arrives from every other person, more than a moment's worth."""
-    page.wait_for_function("""async () => {
+    wait_until_true(page, """async () => {
         const c = window.GroupCalls._state.call;
         if (!c || !c.people.size) return false;
         for (const peer of c.people.values()) {

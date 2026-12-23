@@ -19,6 +19,7 @@ import subprocess
 
 import pytest
 from playwright.sync_api import Page, expect
+from _page_wait import wait_until_true
 from _settings_ui import show_advanced
 
 # a real 1x1 PNG (valid signature) for the A4 logo-upload e2e; base64 keeps the source ASCII.
@@ -284,8 +285,8 @@ def test_admin_branding_editor_saves_live(page: Page, admin_creds, admin):
             "color picker did not mirror the text input"
         page.click("#save-all-settings-btn")
         # poll /branding until the save lands (avoids racing the async PUT + toast)
-        page.wait_for_function(
-            "async () => { const b = await (await fetch('/branding')).json();"
+        wait_until_true(
+            page, "async () => { const b = await (await fetch('/branding')).json();"
             " return b.app_tagline === 'Editor Wired Tagline'"
             " && b.colors['--primary-color'] === '#abcdef'; }",
             timeout=10000,

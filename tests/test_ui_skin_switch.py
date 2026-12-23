@@ -16,6 +16,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_menu import open_appearance
+from _page_wait import wait_until_true
 
 pytestmark = pytest.mark.ui
 
@@ -60,8 +61,8 @@ def logged_in(page: Page, fresh_user):
 def _wait_server_prefs(page: Page, timeout: int = 8000, **expected):
     """Wait until the server has persisted the expected preferences. Preference PUTs
     are fire-and-forget from the client, so a fresh-device reload must not race them."""
-    page.wait_for_function(
-        """async (exp) => {
+    wait_until_true(
+        page, """async (exp) => {
             const t = localStorage.getItem('authToken'); if (!t) return false;
             const r = await fetch('/users/me/preferences', { headers: authHeaders(t) });
             if (!r.ok) return false;

@@ -28,6 +28,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from conftest import ApiClient, BASE_URL, unique
 from _chat_settings_live import put_chat_setting
+from _page_wait import wait_until_true
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import _wait_call_setting
 from test_api_profile_photo import picture, send_photo
@@ -172,7 +173,7 @@ def _received(page: Page, kind: str) -> dict:
 
 
 def _wait_flowing(page: Page, kind: str, timeout=15000):
-    page.wait_for_function("""async (kind) => {
+    wait_until_true(page, """async (kind) => {
         const c = window.Calls._state.call;
         if (!c || !c.pc) return false;
         let got = 0;
