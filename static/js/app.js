@@ -23924,6 +23924,7 @@ const uploadManager = {
 
     async _run(id) {
         let taken = null;                                  // its name has another file after all: asked once it is over
+        let unanswered = false;                            // the finish went out, and what became of it is not known
         const it = this.items.get(id);
         if (!it || !(it.file || it.zkPlain)) return;
         // Never drive two uploaders against the same server session at once (a duplicate
@@ -24144,7 +24145,7 @@ const uploadManager = {
             let takenBack = false;                         // cancelled or paused while the server was busy
             const wanted = () => !(takenBack = !!(it.cancelled || it.paused));
             const before = !!it.finishUnanswered;          // one was sent whose answer never came
-            it.finishUnanswered = true;
+            it.finishUnanswered = unanswered = true;
             const c = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}/complete`, {
                 method: 'POST',
                 headers: { ...this._vaultHeaders(it.vaultId), 'Content-Type': 'application/json' },
@@ -24157,13 +24158,17 @@ const uploadManager = {
                         : { file_name: it.fileName } } : {}),
                 }),
             }, undefined, wanted);
-            it.finishUnanswered = before && (takenBack || c.status === 404 || c.status === 410);
+            const e = c.ok ? {} : ((await c.json().catch(() => null)) || {});
+            // A proxy in front answers 502 or 504 when it lost the server, of a file that may be stored, and a 500 can
+            // come after the storing too. The vault's own 503 (busy) and 507 (no room), which bring a sentence, say
+            // that nothing was done. A 409 is said of an upload that is still open.
+            unanswered = c.status >= 500 && !((c.status === 503 || c.status === 507) && e.detail);
+            it.finishUnanswered = unanswered || (before && !c.ok && c.status !== 409);
             if (takenBack) {                               // not committed, by the rule above
                 if (it.cancelled || it.status === 'error') return;
                 it.status = 'paused'; this.render(); return;
             }
             if (!c.ok) {
-                const e = await c.json().catch(() => ({}));
                 // 409 incomplete: re-sync received list from the detail and retry.
                 if (c.status === 409 && e.detail && e.detail.missing_chunks) {
                     for (const m of e.detail.missing_chunks) it.received.delete(m);
@@ -24235,7 +24240,9 @@ const uploadManager = {
             if (it.cancelled) return;
             if (err.reason === 'name_taken') { taken = err; return; }
             it.status = 'error';
-            it.error = err.message || String(err);
+            it.error = !unanswered ? err.message || String(err)
+                : "The server's answer did not arrive, so it is not known whether the file was stored. Look for it "
+                    + 'in the folder. Resume asks again, and nothing is stored twice.';
             if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
             // Refused for the vault's password, which changed while this ran: it goes on once the new one is given.
             it.needsPassword = VAULT_PASSWORD_REFUSED.test(it.error);
@@ -24245,6 +24252,9 @@ const uploadManager = {
             }
             this.render();
             if (it.watch) { const w = it.watch; it.watch = null; try { w.failed(it.error); } catch (_) { /* ignored */ } }
+            if (unanswered && state.currentVault && state.currentVault.id === it.vaultId) {
+                try { await loadVaultFiles(); } catch (_) { /* the list shows it the next time it is read */ }
+            }
         } finally {
             this._aborts.delete(it._abort);
             it._running = false;
