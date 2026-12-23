@@ -9091,10 +9091,12 @@ def _report_keys_added_by(db, user, *, actor, because) -> Optional[dict]:
 
 class _LostStanding:
     """What _account_lost_standing did that is told after the commit (_announce_lost_standing): the
-    requests withdrawn (_withdraw_requests_of), the SSH keys reported (_report_keys_added_by), and the
-    account's places in group calls ([(call_id, tab)], ended after the commit) with who acted."""
+    requests withdrawn (_withdraw_requests_of), the SSH keys reported (_report_keys_added_by), the
+    account's places in group calls ([(call_id, tab)], ended after the commit) with who acted, and the notices
+    in other people's bells of what a deleted account had asked them (_notices_of_what_they_asked)."""
 
-    def __init__(self, withdrawn=(), keys=None, group_calls=(), user_id=None, actor=None):
+    def __init__(self, withdrawn=(), keys=None, group_calls=(), user_id=None, actor=None, notices=()):
+        self.notices = list(notices)
         self.withdrawn = list(withdrawn)
         self.keys = keys
         self.group_calls = list(group_calls)
@@ -9112,7 +9114,8 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
     keys an administrator added to other people's accounts are reported (_report_keys_added_by), and an
     auditor right they hold is suspended (ended, when the account is deleted) and the auditor rights they
     proposed are withdrawn (app/core/auditor_rights.py, after_lost_standing; told after the commit), and, when the
-    account is deleted, the detections marked expected for it are deleted with their audit rows.
+    account is deleted, the detections marked expected for it are deleted with their audit rows, and the notices of
+    its open invitations and contact requests are taken back after the commit.
     Returns what _announce_lost_standing tells after the commit.
 
     Refused first, before any row is locked, when ``actor`` is a temporary administrator and ``user`` an account
@@ -9143,7 +9146,8 @@ def _account_lost_standing(db, user, *, actor, because) -> _LostStanding:
     if because in ("demoted", "deactivated", "locked", "deleted") and getattr(user, "id", None) is not None:
         from app.core import group_calls
         in_calls = group_calls.places_of(db, user.id)
-    return _LostStanding(withdrawn, keys, in_calls, getattr(user, "id", None), actor)
+    notices = _notices_of_what_they_asked(db, user.id) if because == "deleted" else ()
+    return _LostStanding(withdrawn, keys, in_calls, getattr(user, "id", None), actor, notices)
 
 
 def _announce_lost_standing(db, told, request=None) -> None:
@@ -9157,6 +9161,8 @@ def _announce_lost_standing(db, told, request=None) -> None:
     if told.group_calls:
         from app.api import chat_router
         chat_router.group_calls_lost_standing(db, told.user_id, told.group_calls, request=request)
+    if told.notices:
+        _forget_notices(told.notices)
 
 
 def _announce_keys_reported(db, report, request=None) -> None:
@@ -24677,14 +24683,38 @@ def _privacy_refusal(current_user) -> None:
 def _forget_notice(user_id, dedup_key: str) -> None:
     """Delete ``user_id``'s notification with ``dedup_key`` (a request answered or withdrawn leaves none in their
     bell), in a session of its own. Best-effort."""
+    _forget_notices([(user_id, dedup_key)])
+
+
+def _forget_notices(notices) -> None:
+    """The notifications ``notices`` names ([(whose, dedup_key)]) deleted, as _forget_notice deletes one."""
     from app.core.database import get_db_context
     from app.core.models import Notification
     try:
         with get_db_context() as s:
-            s.query(Notification).filter(Notification.user_id == user_id, Notification.dedup_key == dedup_key) \
-                .delete(synchronize_session=False)
+            for start in range(0, len(notices), 500):
+                some = notices[start:start + 500]
+                # Each key ends with the id of the person it is for, so the two lists together name these and no other.
+                s.query(Notification).filter(Notification.user_id.in_([uid for uid, _key in some]),
+                                             Notification.dedup_key.in_([key for _uid, key in some])) \
+                    .delete(synchronize_session=False)
     except Exception as exc:  # noqa: BLE001 -- the answer stands; the notice stays until dismissed
         print(f"⚠ a contact notice was not removed: {type(exc).__name__}")
+
+
+def _notices_of_what_they_asked(db, user_id) -> list:
+    """[(whose, dedup_key)]: the notices in other people's bells of the group invitations and the contact requests of
+    ``user_id`` that still wait for an answer. Read before the account is deleted: the database deletes both with it,
+    and a notice left behind asks for an answer to nothing. An account that is only switched off keeps them, as it
+    keeps what it asked: both are open again when it is switched on."""
+    from app.core import group_invites
+    from app.core.models import ChatGroupInvite, ContactRequest
+    invited = db.query(ChatGroupInvite.conversation_id, ChatGroupInvite.user_id).filter(
+        ChatGroupInvite.invited_by == user_id).all()
+    asked = db.query(ContactRequest.id, ContactRequest.to_user_id).filter(
+        ContactRequest.from_user_id == user_id, ContactRequest.state == "pending").all()
+    return ([(uid, f"{group_invites.NOTICE}:{group}:{uid}") for group, uid in invited]
+            + [(uid, f"contact_request:{request}:{uid}") for request, uid in asked])
 
 
 @app.get("/discovery-policy")
