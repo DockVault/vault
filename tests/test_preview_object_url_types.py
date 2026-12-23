@@ -131,6 +131,8 @@ LIFTED = "\n".join([
     _block("function _previewNeverText(type) {", "\n}\n"),
     _block("function _previewKinds(type, ext) {", "\n}\n"),
     _block("function _previewTextAlone(k) {", "\n}\n"),
+    _block("function _previewRoom(type, ext) {", "\n}\n"),
+    _block("function zkPlainSize(stored) {", "\n}\n"),
     _block("function _renderNoInlinePreview(bodyEl) {", "\n}\n"),
     # The headers the preview sends its request with.
     _block("function authHeaders(token) {", "\n}\n"),
@@ -165,6 +167,9 @@ global.navigator = { pdfViewerEnabled: true };
 const API_BASE = 'https://vault', authToken = 't';
 const state = { currentVault: { id: 'v1', has_password: false, type: 'standard' }, currentFiles: [] };
 const isZkVault = (v) => v && v.type === 'zero_knowledge';
+// What ecc_crypto.js adds around a file: 28 bytes at the front, and 28 to each piece of a megabyte.
+const SEALED = { V2_CONTENT_HEADER_BYTES: 28, V2_CONTENT_CHUNK_OVERHEAD: 28, V2_CONTENT_CHUNK_DEFAULT: 1048576 };
+const eccLib = () => SEALED;
 const zkFileKeyVersion = () => 1;
 async function zkMaybeDecryptResponse(resp) { return resp.blob(); }
 function _renderPreviewTooLarge() { branch = 'too-large'; }
@@ -174,6 +179,7 @@ function _buildRenderablePreview() { branch = 'renderable'; return new El('div')
 const buildZoomControls = () => ({ el: new El('div') }), setupImageZoom = () => {}, iconSvg = () => '';
 const _svgIcon = () => new El('svg');
 const isCodedCryptoError = () => false, safeMessageForCode = () => '', downloadFile = () => {};
+let answers = {}, read = [];                            // the preview route's headers, and what became of its body
 const failures = [];
 console.error = (...a) => failures.push(a.map(String).join(' '));
 async function run(name, mime, size, zk, bytes, download = true) {
@@ -181,8 +187,11 @@ async function run(name, mime, size, zk, bytes, download = true) {
   canDownload = download; downloadEl.style.display = 'unset';
   state.currentVault.type = zk ? 'zero_knowledge' : 'standard';
   state.currentFiles = [{ id: 'f', size }];
-  global.fetch = async (u) => { fetched.push(u); return { ok: true,
-    blob: async () => new Blob([bytes], { type: String(mime).replace(/[^\x20-\x7e]/g, '') }) }; };
+  read = [];
+  global.fetch = async (u) => { fetched.push(u); return { ok: true, headers: new Headers(answers),
+    body: { cancel: async () => { read.push('let go'); } },
+    blob: async () => { read.push('read');
+      return new Blob([bytes], { type: String(mime).replace(/[^\x20-\x7e]/g, '') }); } }; };
   await openFilePreview('f', name, mime);
   return { name, mime, size, zk, download, branch, minted: [...minted], srcs: srcs.map((s) => s.join(' ')),
            fetched: fetched.length, urls: [...fetched], button: downloadEl.style.display, failures: [...failures] };
@@ -300,6 +309,55 @@ def test_text_over_the_cap_in_a_zero_knowledge_vault_is_called_too_large_before_
                    "page": [None, 1]}
 
 
+def test_the_size_of_a_file_of_a_zero_knowledge_vault_is_its_own_not_its_sealed_one():
+    """It is stored with a header and a few bytes around each megabyte: a text of just under 2 MB was called too large
+    there, by its sealed size, and a film at the edge of its own limit too."""
+    out = _walk("""
+        const MB = 1048576, sealed = (n) => n + 28 + 28 * Math.ceil(n / MB), o = {};
+        o.own = [0, 1, 9, MB - 1, MB, MB + 1, 2 * MB - 1, 2 * MB, 2 * MB + 1, 150 * MB, 150 * MB + 1]
+            .every((n) => zkPlainSize(sealed(n)) === n) && zkPlainSize(0) === 0 && zkPlainSize(12) === 0;
+        const show = async (name, mime, stored, zk, n) =>
+            (await run(name, mime, stored, zk, Buffer.alloc(n || 1, 'a'))).branch;
+        o.stored = sealed(2 * MB);
+        o.text = [];
+        for (const n of [2 * MB, 2 * MB + 1]) o.text.push(await show('a.txt', 'text/plain', sealed(n), true, n));
+        o.film = [];
+        for (const n of [150 * MB, 150 * MB + 1]) o.film.push(await show('a.mp4', 'video/mp4', sealed(n), true));
+        o.drawing = [];
+        for (const n of [20 * MB, 20 * MB + 1]) o.drawing.push(await show('a.svg', 'image/svg+xml', sealed(n), true));
+        o.drawing.push(await show('a.svg', 'image/svg+xml', 20 * MB + 1, false));
+        o.standard = await show('a.mp4', 'video/mp4', sealed(150 * MB), false);
+        process.stdout.write(JSON.stringify(o));""")
+    assert out == {"own": True, "stored": 2097236, "text": [None, "too-large"], "film": [None, "too-large"],
+                   "drawing": [None, "too-large", "too-large"], "standard": "too-large"}
+    crypto = (ROOT / "static" / "js" / "ecc_crypto.js").read_text(encoding="utf-8")
+    for name, value in (("HEADER_BYTES", 28), ("CHUNK_OVERHEAD", 28), ("CHUNK_DEFAULT", 1048576)):
+        assert re.search(rf"this\.V2_CONTENT_{name} = {value};", crypto), name
+
+
+def test_a_file_of_unknown_size_is_not_read_when_the_answer_says_it_is_too_large():
+    """A file that is not in the open list (a note's, a search's) has no size before the request: all of it was read,
+    and unlocked, only to be called too large."""
+    out = _walk("""
+        const o = {}, MB = 1048576;
+        const ask = async (name, mime, length, type, size, zk) => {
+            answers = length === null ? {} : { 'content-length': String(length), 'content-type': type || mime };
+            const r = await run(name, mime, size || 0, !!zk, Buffer.from('x')); return [r.branch, r.fetched, read];
+        };
+        o.text = [await ask('a.txt', 'text/plain', 2 * MB), await ask('a.txt', 'text/plain', 2 * MB + 1)];
+        o.sealed = [await ask('a.txt', 'text/plain', 2 * MB + 84, null, 0, true),
+                    await ask('a.txt', 'text/plain', 2 * MB + 113, null, 0, true)];
+        o.film = [await ask('a.mp4', 'video/mp4', 150 * MB), await ask('a.mp4', 'video/mp4', 150 * MB + 1)];
+        o.drawing = await ask('a.svg', 'image/svg+xml', 20 * MB + 1);
+        o.byTheAnswersType = await ask('file', '', 2 * MB + 1, 'image/png');
+        o.byTheAnswersTypeText = await ask('file', '', 2 * MB + 1, 'text/plain; charset=utf-8');
+        o.silent = await ask('a.txt', 'text/plain', null);
+        process.stdout.write(JSON.stringify(o));""")
+    shown, not_read = [None, 1, ["read"]], ["too-large", 1, ["let go"]]
+    assert out == {"text": [shown, not_read], "sealed": [shown, not_read], "film": [shown, not_read],
+                   "drawing": not_read, "byTheAnswersType": shown, "byTheAnswersTypeText": not_read, "silent": shown}
+
+
 def test_each_kind_still_shows_and_is_minted_under_its_own_type():
     out = _walk(
         "const b = Buffer.from('x'); const o = {};\n"
@@ -332,7 +390,8 @@ def test_a_large_svg_is_offered_as_a_download_and_never_copied_into_an_address()
         "o.listed = await run('a.svg', 'image/svg+xml', big, false, Buffer.from('x'));\n"
         "state.currentFiles = [];\n"
         "o.unlisted = await (async () => { minted.length = 0; srcs.length = 0; fetched.length = 0; branch = null;\n"
-        "  global.fetch = async () => ({ ok: true, blob: async () => new Blob([Buffer.alloc(big)], { type: 'image/svg+xml' }) });\n"
+        "  global.fetch = async () => ({ ok: true, headers: new Headers(),\n"
+        "      blob: async () => new Blob([Buffer.alloc(big)], { type: 'image/svg+xml' }) });\n"
         "  await openFilePreview('f', 'a.svg', 'image/svg+xml');\n"
         "  return { branch, srcs: [...srcs], fetched: 1 }; })();\n"
         "o.pngNamedSvg = await run('a.svg', 'image/png', big, false, Buffer.from('x'));\n"

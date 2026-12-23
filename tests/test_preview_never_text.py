@@ -73,7 +73,7 @@ def test_a_preview_answered_late_draws_nothing_over_the_next_one():
         state.currentFiles = [{ id: 'f', size: 8 }, { id: 'g', size: 8 }];
         const waiting = [];
         global.fetch = (u) => new Promise((res) => waiting.push((s) => res({ ok: true, status: 200,
-            blob: async () => new Blob([s], { type: 'text/plain' }) })));
+            headers: new Headers(), blob: async () => new Blob([s], { type: 'text/plain' }) })));
         const first = openFilePreview('f', name, 'text/plain');
         const then = act(); bodyEl.mark = bodyEl.children.slice();
         waiting[0]('FIRST'); await first;

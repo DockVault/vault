@@ -21321,6 +21321,24 @@ function _previewTextAlone(k) {
     return k.isText && !(k.isImg || k.isPdf || k.isVideo || k.isAudio);
 }
 
+// How much of a file a preview may load whole, by what it would show of it.
+function _previewRoom(type, ext) {
+    if (_previewAsSvg(type, ext)) return SVG_PREVIEW_MAX_BYTES;
+    return _previewTextAlone(_previewKinds(type, ext)) ? TEXT_PREVIEW_WINDOW_BYTES : MEDIA_PREVIEW_MAX_BYTES;
+}
+
+// How many bytes a zero-knowledge file has, from the size it is stored with: sealed, it carries a header and a few
+// bytes around each piece (static/js/ecc_crypto.js), which are not the file's. Exact for a file sealed in pieces of the
+// usual size; one an earlier release sealed whole has a few bytes more than this says, and its preview's own size
+// decides once it is open.
+function zkPlainSize(stored) {
+    const lib = eccLib();
+    const pieces = stored - lib.V2_CONTENT_HEADER_BYTES;
+    if (!(pieces > 0)) return 0;
+    const around = lib.V2_CONTENT_CHUNK_OVERHEAD;
+    return Math.max(0, pieces - Math.ceil(pieces / (lib.V2_CONTENT_CHUNK_DEFAULT + around)) * around);
+}
+
 // A file of a type the preview shows nothing of.
 function _renderNoInlinePreview(bodyEl) {
     const wrap = document.createElement('div');
@@ -21535,7 +21553,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // end-to-end in the browser, so a windowed range can't apply there: a big text file of a ZK
         // vault is refused as big media is, before anything is fetched.
         const _meta = src ? { size: src.size } : (state.currentFiles || []).find(i => i.id === fileId);
-        const _fsize = _meta ? (_meta.size || 0) : 0;
+        const _sizeOf = (stored) => (stored && isZkVault(pv) ? zkPlainSize(stored) : stored || 0);
+        const _fsize = _sizeOf(_meta && _meta.size);
         const _ext0 = (fileName.split('.').pop() || '').toLowerCase();
         const _mt0 = (mime || '').toLowerCase();
         const _isMedia = _mt0.startsWith('video/') || _mt0.startsWith('audio/') || _mt0.startsWith('image/')
@@ -21576,6 +21595,14 @@ async function openFilePreview(fileId, fileName, mime, src) {
         const resp = await _fetchWhenFree(`${API_BASE}/vaults/${pv.id}/files/${fileId}/preview`, { headers }, shown);
         if (!shown()) return;
         if (!resp.ok) throw await _previewRefusal(resp);
+        // A file whose size was not known before the request (it is not in the loaded listing): the answer says how
+        // long it is before any of it is read, and one too large to show is not read.
+        const _answered = _sizeOf(Number(resp.headers.get('Content-Length')));
+        if (_answered > _previewRoom(_mt0 || (resp.headers.get('Content-Type') || '').toLowerCase(), _ext0)) {
+            if (resp.body) resp.body.cancel().catch(() => {});
+            _renderPreviewTooLarge(bodyEl, _answered);
+            return;
+        }
         // Zero-knowledge vault: decrypt the ciphertext in-browser before rendering, reading from
         // the body rather than a materialised copy. Preview needs the whole plaintext in the end
         // -- it becomes an object URL for an image or a video element -- but it does not need the
@@ -21663,7 +21690,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
             else { el.controls = true; el.style.width = '100%'; }
             bodyEl.replaceChildren(el);
         } else if (_previewTextAlone(kinds)) {
-            _renderPreviewTooLarge(bodyEl, blob.size);      // its size was not known before the fetch
+            _renderPreviewTooLarge(bodyEl, blob.size);      // the answer did not say its size
         } else {
             _renderNoInlinePreview(bodyEl);
         }

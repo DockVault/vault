@@ -127,3 +127,63 @@ def test_big_text_is_previewed_from_its_first_window(page: Page, admin, admin_cr
         assert length > 100 * 1024, f"windowed preview rendered too little: {length}"
     finally:
         admin.delete_vault(vid)
+
+
+@pytest.mark.ui
+def test_a_text_of_a_zero_knowledge_vault_just_under_the_limit_is_shown(page: Page, admin):
+    """Its sealed size, the one the list has, is a few bytes over the limit; the text is not."""
+    from conftest import ApiClient
+    from test_ui_e2e import _create_zk_vault_via_ui
+
+    admin.put("/settings", json={"zero_knowledge_enabled": True}).raise_for_status()
+    person = admin.create_user(role="user")
+    owner = ApiClient()
+    owner.login(person["_username"], person["_password"])
+    vid = None
+    limit = 2 * 1024 * 1024
+    try:
+        _login(page, person["_username"], person["_password"])
+        vid = _create_zk_vault_via_ui(page, owner, "just-under-the-limit-1")
+        _open_vault(page, vid)
+        page.set_input_files("#file-upload-input", files=[
+            {"name": "long.log", "mimeType": "text/plain", "buffer": b"first words\n" + b"x" * (limit - 12)}])
+        name = page.locator(".file-name[data-file-id]", has_text="long.log")
+        expect(name).to_be_visible(timeout=60000)
+        listed = owner.get(f"/vaults/{vid}/files").json()["items"][0]
+        assert listed["size"] > limit, "the sealed size is what the list says"
+        page.evaluate("(fid) => { openFilePreview(fid, 'long.log', 'text/plain'); }", listed["id"])
+        expect(page.locator("#file-preview-body .preview-text")).to_contain_text("first words", timeout=30000)
+    finally:
+        if vid:
+            owner.delete_vault(vid)
+        admin.delete_user(person["id"])
+
+
+@pytest.mark.ui
+def test_a_file_whose_size_the_page_does_not_know_is_not_read_when_it_is_too_large(page: Page, admin, admin_creds):
+    """The answer says how long the file is; the page used to read all of it and only then say that it is too large."""
+    vid = admin.create_vault(name=unique("punk"))["id"]
+    body = b"line of a long log\n" * 150_000
+    admin.post(f"/vaults/{vid}/files", files=[("files", ("big.log", body, "text/plain"))]).raise_for_status()
+    fid = admin.get(f"/vaults/{vid}/files").json()["items"][0]["id"]
+    try:
+        _login(page, admin_creds["username"], admin_creds["password"])
+        _open_vault(page, vid)
+        expect(page.locator(".file-name[data-file-id]").first).to_be_visible(timeout=10000)
+        page.evaluate("""(fid) => {
+            window.bodies = [];
+            for (const how of ['blob', 'arrayBuffer', 'text']) {
+                const read = Response.prototype[how];
+                Response.prototype[how] = function () {
+                    if (this.url.includes('/preview')) window.bodies.push(how);
+                    return read.apply(this, arguments);
+                };
+            }
+            state.currentFiles = [];
+            openFilePreview(fid, 'big.log', 'text/plain');
+        }""", fid)
+        told = page.locator("#file-preview-body")
+        expect(told).to_contain_text("2.72 MB, too large to preview inline", timeout=15000)
+        assert page.evaluate("() => window.bodies") == []
+    finally:
+        admin.delete_vault(vid)
