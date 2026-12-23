@@ -50,7 +50,7 @@ const ctx = {
         return {};
     },
     Live: { inFront: () => shown.front, seen: (...what) => { log.push(['seen', ...what]); }, news() {}, chime() {},
-        away() {}, setCount() {} },
+        away() {}, setCount() {}, oneNew: () => '' },
     Push: { listed: (all) => { log.push(['listed', all.map((c) => [c.id, c.unread, c.read_to])]); } },
     // As calls.js: the first word of an unanswered call that rang here makes the desk an empty one.
     Calls: { unanswered: (id) => { log.push(['unanswered', id]); shown.front = false; } },
