@@ -375,7 +375,8 @@ def _what_another_did_meanwhile(exc) -> Optional[str]:
     """What another request did between what this one read and what it wrote (app/core/lock_wait.py), where ``exc`` is
     how the database said so: a row it had read is gone, or one that may be there once was made. None for any other
     error. Nothing is wrong with the server, the statement wrote nothing, and the next try finds what is there now and
-    says so. Not a deletion the database refuses because a row still names what is deleted."""
+    says so. Not a deletion the database refuses because a row still names what is deleted. A row can also go after the
+    write, as the answer about it is made."""
     if isinstance(exc, _IntegrityError):
         refused = getattr(exc.orig, "pgcode", None)
         if refused == UNIQUE_VIOLATION:
@@ -385,7 +386,10 @@ def _what_another_did_meanwhile(exc) -> Optional[str]:
         return GONE_MEANWHILE
     # A row read again (Session.refresh) that is gone is named only by the words of the library's general error.
     gone = (isinstance(exc, (_StaleDataError, ObjectDeletedError))
-            or type(exc) is _InvalidRequestError and str(exc).startswith("Could not refresh instance"))
+            or type(exc) is _InvalidRequestError and str(exc).startswith("Could not refresh instance")
+            or isinstance(exc, ValidationError) and any(        # it says what an answer's model met only in words
+                error["type"] == "get_attribute_error" and str(error["ctx"]["error"]).startswith("ObjectDeletedError:")
+                for error in exc.errors(include_input=False, include_url=False)))
     return GONE_MEANWHILE if gone else None
 
 
@@ -509,7 +513,7 @@ async def _another_request_meanwhile_handler(request: StarletteRequest, exc: Exc
     return _busy_answer(request, done)
 
 
-for _meanwhile in (_StaleDataError, ObjectDeletedError, _IntegrityError, _InvalidRequestError):
+for _meanwhile in (_StaleDataError, ObjectDeletedError, _IntegrityError, _InvalidRequestError, ValidationError):
     app.add_exception_handler(_meanwhile, _another_request_meanwhile_handler)
 
 # The routes that answer busy in the sign-in's own words (app/services/sign_in.py BUSY), as their own refusals do.
