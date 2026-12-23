@@ -601,9 +601,8 @@ def change_channel(room_id: str, channel_id: str, body: ChannelChange, request: 
     _ready(current_user)
     _charge(current_user, rooms.CHANGE_LIMIT)
     try:
-        before = rooms.find_channel(db, current_user, room_id, channel_id)[2].internal_only
-        conv = rooms.change_channel(db, current_user, room_id, channel_id, name=body.name,
-                                    internal_only=body.internal_only)
+        conv, before = rooms.change_channel(db, current_user, room_id, channel_id, name=body.name,
+                                            internal_only=body.internal_only)
     except rooms.RoomError as exc:
         _raise(exc)
     _audit(db, request, current_user, "room_channel_changed", resource_id=room_id,

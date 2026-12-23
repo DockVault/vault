@@ -14,10 +14,12 @@ from sqlalchemy.exc import IntegrityError
 
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine, person, sessions  # noqa: F401
 from app.api import (
-    api_server as api, ecc_router, email_studio_router, push_router, sso_providers_router, user_management_api,
+    api_server as api, chat_router, ecc_router, email_studio_router, push_router, rooms_router, sso_providers_router,
+    user_management_api,
 )
 from app.core import (
-    chat, kept_chats, kept_tables, models as m, one_at_a_time, push_notices, second_factor, vault_access,
+    chat, kept_chats, kept_tables, models as m, one_at_a_time, push_notices, rooms, second_factor, tripwire_expected,
+    vault_access,
 )
 from app.core.config import settings
 
@@ -416,6 +418,15 @@ def test_the_choice_about_notices_is_kept_by_both(sessions, engine, person, monk
     assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask(True), ask(False)) == [True] * 2
 
 
+def test_whether_others_see_one_online_is_changed_once(sessions, engine, person, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(chat_router, "_ready", lambda user: None)
+    monkeypatch.setattr(chat_router, "_charge", lambda user, limit: None)
+    before = _recorded(sessions, "privacy_changed")
+    ask = _asked(chat_router.update_my_chat, person, body=chat_router.MyChat(show_online=False))
+    assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{person}'", ask, ask) == ["done", "done"]
+    assert _recorded(sessions, "privacy_changed") - before == 1
+
+
 def _passkey(sessions, whose, **more):                                                       # noqa: F811
     with sessions() as db:
         db.add(m.WebAuthnCredential(id=(key := uuid.uuid4()), user_id=whose, credential_id=key.bytes,
@@ -460,6 +471,21 @@ def test_of_two_reset_links_made_at_once_one_is_left(sessions, engine, person, m
         assert db.query(m.PasswordResetToken).filter_by(user_id=person, consumed_at=None).count() == 1
 
 
+def test_an_expected_detection_is_removed_once(sessions, engine):                            # noqa: F811
+    me, before = _person(sessions, m.RoleEnum.ADMIN), _recorded(sessions, tripwire_expected.REMOVED)
+    with sessions() as db:
+        db.add(m.TripwireExpected(id=(entry := uuid.uuid4()), detector="d", match={}, reason="r", created_by=me,
+                                  expires_at=SOON))
+        db.commit()
+
+    async def ask(db):
+        done = tripwire_expected.remove(db, entry, actor=db.get(m.User, me))
+        db.commit()
+        return done
+    said = _at_once(sessions, engine, f"SELECT 1 FROM tripwire_expected WHERE id = '{entry}'", ask, ask)
+    assert sorted(said) == [False, True] and _recorded(sessions, tripwire_expected.REMOVED) - before == 1
+
+
 @pytest.mark.parametrize("was, asked", [("enabled", "disabled"), ("disabled", "enabled")])
 def test_a_sign_in_provider_is_turned_on_or_off_once(sessions, engine, monkeypatch, was, asked):  # noqa: F811
     told = []
@@ -478,6 +504,26 @@ def test_a_sign_in_provider_is_turned_on_or_off_once(sessions, engine, monkeypat
     said = _at_once(sessions, engine, f"SELECT 1 FROM sso_providers WHERE id = '{one}'", ask, ask)
     assert sorted(said) == [False, True] and len(told) == 1
     assert _recorded(sessions, "sso_provider_updated") - before == 1
+
+
+def test_a_channel_is_marked_internal_once(sessions, engine, person, monkeypatch):           # noqa: F811
+    """Both say so, and the record says of the second that the channel was that already."""
+    monkeypatch.setattr(rooms, "refusal", lambda user, **k: None)
+    monkeypatch.setattr(rooms, "creation_refusal", lambda db, me: None)
+    monkeypatch.setattr(rooms_router, "_charge", lambda user, limit: None)
+    monkeypatch.setattr(rooms_router, "_nudge_channel", lambda *a: None)
+    with sessions() as db:
+        kept_chats.install(db)
+        me = db.get(m.User, person)
+        room = rooms.create(db, me, "A room").id
+        channel = rooms.create_channel(db, me, room, "A channel").id
+    ask = _asked(rooms_router.change_channel, person, room_id=str(room), channel_id=str(channel),
+                 body=rooms_router.ChannelChange(internal_only=True))
+    held = f"SELECT 1 FROM chat_conversations WHERE id = '{channel}'"
+    assert _at_once(sessions, engine, held, ask, ask) == ["done", "done"]
+    with sessions() as db:
+        rows = db.query(m.AuditLog).filter_by(action="room_channel_changed", resource_id=str(room)).all()
+        assert sorted(row.details["was_internal_only"] for row in rows) == [False, True]
 
 
 def test_as_it_stands_reads_the_row_again_and_locks_it(sessions, engine, person):            # noqa: F811

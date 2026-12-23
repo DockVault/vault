@@ -267,8 +267,9 @@ def remove(db, entry_id, *, actor, address: Optional[str] = None, now: Optional[
     """Delete an entry and add its audit row to ``db``'s transaction (the caller commits); False when there is none.
     ``actor`` None: the server itself, whose row names no one."""
     from app.core.models import TripwireExpected
+    from app.core import one_at_a_time
     entry = db.get(TripwireExpected, entry_id)
-    if entry is None:
+    if entry is None or one_at_a_time.as_it_stands(db, entry, to_delete=True) is None:      # removed while this waited
         return False
     now = now or utcnow()
     _audit(db, REMOVED, actor, address, entry,

@@ -1326,10 +1326,12 @@ def _need_seat(db, conv, me) -> None:
 def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None):
     """Rename a channel (its admins and managers who are in it; General by the room's admins only), or mark it
     internal-only (the vault's own admins and managers; never General, and never while someone from outside is in
-    it). Internal-only is never lifted: what was said and kept in it was for the vault's own people only."""
+    it). Internal-only is never lifted: what was said and kept in it was for the vault's own people only. The channel,
+    and whether it was internal-only before, as it stood in the room's turn."""
     from app.core import chat
     from app.core.models import ChatMember, User
     room, mine, conv = _hold_channel(db, me, room_id, channel_id)
+    was_internal_only = bool(conv.internal_only)
     _need_manager(mine)
     _writable(room)
     _need_seat(db, conv, me)
@@ -1364,7 +1366,7 @@ def change_channel(db, me, room_id, channel_id, *, name=None, internal_only=None
         db.flush()
         _sync_channel(db, room.id, conv)
     db.commit()
-    return conv
+    return conv, was_internal_only
 
 
 OUTSIDE_IN_CHANNEL = "People from outside this vault are in this channel; remove them first."

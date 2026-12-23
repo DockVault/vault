@@ -188,7 +188,9 @@ def update_my_chat(body: MyChat, request: Request, current_user: User = Depends(
     user = db.query(User).filter(User.id == current_user.id).first()
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
-    if body.show_online is not None and chat_presence.shows(user) != body.show_online:
+    from app.core import one_at_a_time
+    if (body.show_online is not None and chat_presence.shows(user) != body.show_online
+            and one_at_a_time.as_it_stands(db, user) is not None and chat_presence.shows(user) != body.show_online):
         old = chat_presence.shows(user)
         user.chat_show_online = None if body.show_online else False
         db.commit()
