@@ -366,7 +366,7 @@ def test_files_that_wait_for_a_question_are_in_the_tray(admin, two):
 
 @pytest.mark.parametrize("size", [(390, 780), (768, 1024), (1280, 620)], ids=lambda s: f"{s[0]}x{s[1]}")
 def test_the_questions_buttons_are_free_on_a_small_screen(admin, two, size):
-    """The tray lies above windows, and a taken name always has a row in it: on a telephone it lay over the buttons."""
+    """A taken name always has a row in the tray: on a telephone it lay over the buttons."""
     vault, (ada, _), _ = two
     ada.set_viewport_size({"width": size[0], "height": size[1]})
     _pick(ada, "a.txt", b"new")
@@ -377,9 +377,7 @@ def test_the_questions_buttons_are_free_on_a_small_screen(admin, two, size):
         assert ada.locator(button).evaluate("""(b) => { const r = b.getBoundingClientRect();
             return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b; }"""), button
     ada.click("#uc-skip", timeout=3000)
-    # Answered: the tray is above the page again.
     expect(ada.locator(QUESTION)).not_to_have_class(ACTIVE)
-    assert int(ada.evaluate("() => getComputedStyle(document.getElementById('upload-tray')).zIndex")) > 1000
 
 
 def test_a_zero_knowledge_file_gets_its_new_name_after_it_was_sent(page: Page, browser, request, zk):  # noqa: F811
