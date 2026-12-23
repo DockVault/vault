@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
+from _page_wait import wait_until_true
 from conftest import ApiClient, BASE_URL
 from test_api_calls import TAB_A, _call, calls_on  # noqa: F401 -- calls_on is a fixture
 from test_ui_calls import (_connected, _conversation, _open_conversation, _page, media_browser,
@@ -175,7 +176,7 @@ def test_a_call_answered_while_the_page_still_opens_is_not_hung_up_by_a_changed_
     page.wait_for_timeout(500)
     _let_go(later)
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    page.wait_for_function("async () => (await apiRequest('/chat/calls/live')).calls.some((c) => c.state === 'active')",
-                           timeout=10000)
+    wait_until_true(page, "async () => (await apiRequest('/chat/calls/live')).calls.some((c) => c.state === 'active')",
+                    timeout=10000)
     assert page.evaluate("() => localStorage.getItem('ui')") == "v1", "the look is there for the next page"
     assert errors == []
