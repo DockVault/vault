@@ -1955,7 +1955,7 @@ def tell_files_changed(cid) -> None:
 
 
 def _fail(db, aid, reason: str):
-    from app.core.models import ChatAttachment, ChatMessage
+    from app.core.models import ChatMessage
     row = _waiting_row(db, aid)
     if row is None:
         return None
@@ -2069,7 +2069,8 @@ def _deliver_one(db, aid):
     except _Withdrawn:
         return _fail(db, aid, "withdrawn")
     except Exception:
-        _put_away(db, service, file_info)
+        # Its bytes go, unless a row names them after all, or nobody can say yet (the commit may still come).
+        service.remove_unrecorded(file_info)
         raise
     return conversation_id
 
@@ -2097,19 +2098,6 @@ def _still_wanted(db, aid, conversation_id, sender_id, recipient_id):
     msg = db.query(ChatMessage).filter(ChatMessage.id == row.message_id).first() if row is not None else None
     wanted = msg is not None and msg.deleted_at is None and _still_sending(db, msg, sender, recipient_id)
     return row if wanted else None
-
-
-def _put_away(db, service, file_info) -> None:
-    """After a try that failed while the copy's row was written: its bytes go with it, unless the row is there after all
-    (a commit whose answer was lost). Never raises: bytes left are only room on the disk."""
-    from app.core.models import File
-    try:
-        db.rollback()
-        if db.query(File.id).filter(File.id == file_info["id"]).first() is None:
-            service._remove_blobs([file_info["storage_path"]])
-    except Exception as exc:  # noqa: BLE001 -- said in the log
-        from app.core.safe_log import log_failure
-        log_failure("an unfinished chat copy was not removed", exc)
 
 
 def _record_of(db, sender, facts: dict):

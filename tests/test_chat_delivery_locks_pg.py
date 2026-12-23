@@ -6,23 +6,27 @@ to where each holds what the other needs, in both orders.
     before it and goes with the vault, or wholly after it and is not made; neither side is ended by the database;
   * the sender's account deleted: the recipient has the one copy, with its record, or none;
   * an upload into a folder of a vault being deleted, the same ring without a chat;
-  * a transaction the database did end is repeated, and the file arrives once.
+  * a transaction the database did end is repeated, and the file arrives once;
+  * a copy whose COMMIT is carried out after its connection broke keeps its file, however late that is.
 
 Every one of the first three was a deadlock: the deletion took the files and then the vault, the delivery the vault and
 then the file; the delivery took the conversation and then the sender, the account's deletion the other way round. The
 tries and what the two sides are told: tests/test_chat_delivery_tries.py, offline.
 """
+import contextlib
 import threading
 import time
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.orm import sessionmaker
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from test_an_uploads_commit_that_comes_late_pg import _behind_a_relay, _once_it_is_waited_for  # noqa: E402
 from test_chat_references import _stored  # noqa: E402
 from test_chat_references_pg import _one, server, world  # noqa: E402,F401
 from test_host_accounts import _person  # noqa: E402
@@ -30,9 +34,10 @@ from test_host_accounts import _person  # noqa: E402
 from app.api import api_server as api  # noqa: E402
 from app.core import chat  # noqa: E402
 from app.core import chat_settings as cs  # noqa: E402
-from app.core import contacts, default_vault, endpoint_permissions, host_accounts  # noqa: E402
+from app.core import contacts, database, default_vault, endpoint_permissions, host_accounts  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core.authorization import PermissionService  # noqa: E402
+from app.services import vault_service as vs  # noqa: E402
 from app.services.vault_service import DestinationGoneError, VaultService  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -340,3 +345,41 @@ def test_two_workers_with_one_copy_in_hand_make_one(office):
     assert _copies(w) == 1 and _one(w, "SELECT count(*) FROM shared_items") == 1
     assert _one(w, "SELECT state FROM chat_attachments WHERE id = :a", a=w.copy) == "delivered"
     assert len(_blobs(w, w.bob_main)) == 1
+
+
+@pytest.mark.parametrize("comes", ["while it is waited for", "after everybody gave up"])
+def test_a_copy_whose_commit_comes_late_keeps_its_file(office, monkeypatch, comes):
+    """The connection breaks at the COMMIT of the copy's row, which the database carries out all the same. Asked at once
+    whether a row names the file, it said no: the file was removed, and the recipient had a file nobody can open.
+    Mutation: the file removed on that first answer."""
+    w = office
+    straight, w.url, given_up = w.engine, w.engine.url, threading.Event()
+    monkeypatch.setattr(vs, "STORAGE_TURN_WAIT_SECONDS", 1 if comes == "after everybody gave up" else 20)
+    monkeypatch.setattr(chat, "DELIVERY_TRIES", 1)
+    between = _behind_a_relay(w, monkeypatch, _once_it_is_waited_for(w) if comes == "while it is waited for"
+                              else lambda: given_up.wait(30))
+    broken = create_engine(w.engine.url, connect_args={"options": "-c lock_timeout=1000"})
+    w.engine = straight
+
+    @contextlib.contextmanager
+    def context():
+        with sessionmaker(bind=broken, autocommit=False, autoflush=False)() as db:
+            yield db
+            db.commit()
+    monkeypatch.setattr(database, "get_db_context", context)
+    try:
+        told = chat.deliver_pending([w.copy])
+        given_up.set()
+        assert between.done.wait(20), "the COMMIT never reached the database"
+        assert told == ([w.cid] if comes == "while it is waited for" else [])
+        for _ in range(100):
+            if _one(w, "SELECT state FROM chat_attachments WHERE id = :a", a=w.copy) == "delivered":
+                break
+            time.sleep(0.05)
+        path = _one(w, "SELECT storage_path FROM files WHERE vault_id = :v", v=w.bob_main)
+        assert path and (w.storage / path).exists(), "the row names a file that is gone"
+        assert _copies(w) == 1 and len(_blobs(w, w.bob_main)) == 1
+    finally:
+        given_up.set()
+        between.listening.close()
+        broken.dispose()

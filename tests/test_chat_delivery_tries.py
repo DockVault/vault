@@ -114,10 +114,11 @@ def _finish_breaks(w, monkeypatch, how, *, for_whom=None, times=1):
 
 @pytest.mark.parametrize("how", ["before", "at the commit", "answer lost"])
 def test_a_copy_whose_first_try_breaks_is_tried_again_and_is_there_once(sent, monkeypatch, how):
+    """One whose answer alone was lost is there: the vault finds its row, and no second try is needed."""
     w = sent
     _finish_breaks(w, monkeypatch, how)
     assert chat.deliver_pending([w.of[w.bob]]) == [w.gid]
-    assert w.tries == [w.of[w.bob]] * 2 and w.failed == []
+    assert w.tries == [w.of[w.bob]] * (1 if how == "answer lost" else 2) and w.failed == []
     assert _state(w, w.bob) == ("delivered", None) and _there(w, w.bob) == ONCE
     shown = _file(w, w.bob)
     assert shown["available"] and shown["in_shared"] and _file(w, w.ada)["undelivered"] == []
