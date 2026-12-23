@@ -3254,7 +3254,10 @@ class _Transport(paramiko.Transport):
         # The key exchange agreed with the peer (app/sftp/kex_policy.py), kept for the connection's log line:
         # paramiko holds it only while the exchange runs.
         self.agreed_kex = None
-        super().__init__(sock, *args, **kwargs)
+        # A packet and the first line have bounds (app/sftp/packet_guard.py).
+        from app.sftp.packet_guard import PacketGuard
+        super().__init__(sock, *args, packetizer_class=PacketGuard, **kwargs)
+        self.packetizer.signed_in = self.is_authenticated
         self._peer = peer
         # The first line the peer sent that was not an SSH identification line. Read only to say what
         # kind of probe it was; never logged, since it is whatever a stranger chose to send.
