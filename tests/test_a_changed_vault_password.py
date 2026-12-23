@@ -368,7 +368,8 @@ def test_an_upload_stopped_by_the_change_goes_on_once_the_new_password_is_given(
 
 def test_a_message_refused_for_a_vaults_password_asks_for_it_before_it_is_sent_again():
     """A message sent again as it was would send the refused password with every press of Retry."""
-    chat = "".join(_function(n, CHAT) for n in ("retry", "notSent", "passwordRefused", "askPasswordsAgain"))
+    chat = _between(CHAT, "const NO_LONGER_THERE =", ";\n") + "".join(
+        _function(n, CHAT) for n in ("retry", "notSent", "passwordRefused", "askPasswordsAgain"))
     got = _node("""
     const asked = []; let typed = null;
     globalThis.showPrompt = async (m) => { asked.push(m); return typed; };

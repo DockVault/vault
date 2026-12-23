@@ -20,6 +20,7 @@ pytestmark = pytest.mark.ui
 
 BOX = "#rooms-section .chat-input"
 CHIP = "#rooms-section .chat-chip"
+SENT = ".chat-row[data-message-id]"         # a message the server has: one on its way has another menu
 TITLE = ".rooms-channel-title"
 TOAST = "#toast-container .toast"
 CHATS_BOX = "#chats-section .chat-main .chat-input"
@@ -136,7 +137,7 @@ def test_an_edit_thought_better_of_gives_the_half_written_message_back(page: Pag
     box.press("Enter")
     _wait_for(page, lambda: _said(ada, room["general_id"]) == [("the price is 12", [])])
     box.fill("half a sentence")
-    row = page.locator("#rooms-section .chat-row", has_text="the price is 12")
+    row = page.locator(f"#rooms-section {SENT}", has_text="the price is 12")
     row.click(button="right")
     page.locator(".chat-menu .chat-menu-item", has_text="Edit").click()
     expect(box).to_have_value("the price is 12")
@@ -304,7 +305,7 @@ def test_an_edit_saved_late_leaves_the_answer_begun_since(page: Page, people, er
     box.press("Enter")
     _wait_for(page, lambda: ("the price is 12", []) in _said(ada, first))
     held = _held(page, r"/chat/messages/[0-9a-f-]+$", "PATCH")
-    page.locator(".chat-main .chat-row", has_text="the price is 12").click(button="right")
+    page.locator(f".chat-main {SENT}", has_text="the price is 12").click(button="right")
     page.locator(".chat-menu .chat-menu-item", has_text="Edit").click()
     box.fill("the price is 14")
     box.press("Enter")
@@ -475,7 +476,7 @@ def _own_message(page, box, text, said):
 
 
 def _edit(page, root, was, now):
-    page.locator(f"{root} .chat-row", has_text=was).click(button="right")
+    page.locator(f"{root} {SENT}", has_text=was).click(button="right")
     page.locator(".chat-menu .chat-menu-item", has_text="Edit").click()
     expect(page.locator(f"{root} .chat-input")).to_have_value(was)
     if now is not None:
@@ -483,7 +484,7 @@ def _edit(page, root, was, now):
 
 
 def _reply(page, root, to):
-    row = page.locator(f"{root} .chat-row", has_text=to)
+    row = page.locator(f"{root} {SENT}", has_text=to)
     row.hover()
     row.locator('[title="Reply"], [aria-label="Reply"]').first.click()
 
@@ -937,10 +938,11 @@ def test_a_message_of_the_session_before_is_not_sent(page: Page, people, errors)
 AGAIN = ".chat-failed"
 
 
-def test_a_file_deleted_before_trying_again_goes_up_once_more(page: Page, people, errors):  # noqa: F811
+@pytest.mark.parametrize("deleted", ["after the message failed", "as the message goes"])
+def test_a_file_deleted_before_trying_again_goes_up_once_more(page: Page, people, errors, deleted):  # noqa: F811
     """It was in the channel's files already as the message failed, and somebody deleted it there: the page still has
-    the file. Mutation: a file that went up once is not looked at again (uploadIntoChannel): caught, "Try again" never
-    works."""
+    the file. Mutations: a file that went up once is not looked at again (uploadIntoChannel): "Try again" never works;
+    or one from this computer taken for one that is gone for good (pickedGone): each caught."""
     ada, bob_u, room = _admin_of(people, "Wren deal")
     _signed_in_and_listening(page, bob_u)
     _open(page, "Wren deal")
@@ -948,13 +950,17 @@ def test_a_file_deleted_before_trying_again_goes_up_once_more(page: Page, people
     held = _held(page, r"/messages$", "POST")
     page.locator(BOX).press("Enter")
     _wait_for(page, lambda: held, 20)
-    held.pop().fulfill(status=503, json={"detail": "This is not available for the moment. Try again shortly."})
-    page.unroute_all(behavior="ignoreErrors")
-    failed = page.locator(f"#rooms-section {AGAIN}")
-    expect(failed).to_contain_text("Try again")
     vault = _ok(ada.get(f"/rooms/{room['id']}/vaults"))["vaults"][0]["id"]
     item = _ok(ada.get(f"/vaults/{vault}/files"))["items"][0]
+    failed = page.locator(f"#rooms-section {AGAIN}")
+    if deleted == "after the message failed":
+        held.pop().fulfill(status=503, json={"detail": "This is not available for the moment. Try again shortly."})
+        expect(failed).to_contain_text("not available")
     assert ada.post(f"/vaults/{vault}/files/{item['id']}/delete").status_code == 200
+    if held:
+        held.pop().continue_()
+        expect(failed).to_contain_text("No such file")
+    page.unroute_all(behavior="ignoreErrors")
     failed.get_by_role("button", name="Try again").click()
     _wait_for(page, lambda: _said(ada, room["general_id"]) == [("the terms as agreed", ["terms.txt"])], 15)
     expect(failed).to_have_count(0)
@@ -978,27 +984,116 @@ def test_a_file_still_there_is_not_sent_again(page: Page, people, errors):  # no
     assert [i["name"] for i in _ok(ada.get(f"/vaults/{vault}/files"))["items"]] == ["terms.txt"]
 
 
+def _picked_from_the_rooms_files(page, vault, *names):
+    """The files called ``names``, added from the room's files beside the channel: from ``vault`` (its name there)."""
+    page.locator('#rooms-section .chat-tool[title="Attach files"]').click()
+    page.locator(".chat-menu .chat-menu-item", has_text="From the room’s files").click()
+    panel = page.locator("#rooms-section .chat-vault-panel")
+    panel.locator(".chat-picker-vault", has_text=vault).click()
+    for name in names:
+        panel.locator(".chat-vault-file", has_text=name).locator(".chat-vault-add").click()
+
+
+def _picked_from_a_vault(page, vault, *names):
+    """The files called ``names``, picked from ``vault`` (its name) for the message being written on the page shown."""
+    page.locator('.chat-tool[title="Attach files"]:visible').click()
+    page.locator(".chat-menu .chat-menu-item", has_text="From your vaults").click()
+    picker = page.locator("#chat-picker-modal")
+    picker.locator(".chat-picker-vault", has_text=vault).click()
+    for name in names:
+        picker.locator(".chat-picker-file", has_text=name).locator("input").check()
+    picker.locator(".btn-primary", has_text="Attach").click()
+    expect(picker).to_be_hidden()
+
+
+def _wren(page, people, files):  # noqa: F811
+    """Bob in a channel, with "terms.txt" of its files picked for a message, and what ``files`` says besides. Returns
+    (ada, the channel, a call that has ada delete that file)."""
+    ada, bob_u, room = _admin_of(people, "Wren deal")
+    vault = _ok(ada.post(f"/rooms/{room['id']}/channels/{room['general_id']}/vault", json={}))
+    for name in ("terms.txt", "plan.txt"):
+        _ok(ada.post(f"/vaults/{vault['id']}/files", files=[("files", (name, b"words", "text/plain"))]))
+    ids = {item["name"]: item["id"] for item in _ok(ada.get(f"/vaults/{vault['id']}/files"))["items"]}
+    _signed_in_and_listening(page, bob_u)
+    _open(page, "Wren deal")
+    _picked_from_the_rooms_files(page, "Channel files",
+                                 *(["terms.txt", "plan.txt"] if files == "one of two" else ["terms.txt"]))
+    if files == "with one from the computer":
+        page.locator("#rooms-section .chat-composer input[type=file]").set_input_files(
+            {"name": "notes.txt", "mimeType": "text/plain", "buffer": b"notes"})
+    expect(page.locator(CHIP)).to_have_count(1 if files == "one" else 2)
+    page.locator(BOX).fill("a long letter that goes with the terms")
+
+    def deleted():
+        assert ada.post(f"/vaults/{vault['id']}/files/{ids['terms.txt']}/delete").status_code == 200
+    return ada, room["general_id"], deleted
+
+
+@pytest.mark.parametrize("files, left", [("one", []), ("one of two", ["plan.txt"]),
+                                         ("with one from the computer", ["notes.txt"])])
+def test_a_channels_file_deleted_before_it_is_sent_is_named(page: Page, people, errors, files, left):  # noqa: F811
+    """Every file of the message said "No such file.", those that were there too. Now the one that is gone says so and
+    what to do, and the message goes without it. Mutation: each of them marked (sendInChannel): caught."""
+    ada, channel, deleted = _wren(page, people, files)
+    deleted()
+    page.locator(BOX).press("Enter")
+    chips = page.locator(CHIP)
+    expect(chips.filter(has_text="terms.txt")).to_contain_text(
+        "This file is no longer there. Take it out to send your message.", timeout=15000)
+    expect(chips.filter(has_text="no longer there")).to_have_count(1)
+    expect(page.locator(f"#rooms-section {AGAIN}")).to_have_count(0)
+    expect(page.locator(BOX)).to_have_value("a long letter that goes with the terms")
+    page.locator("#rooms-section").get_by_role("button", name="Remove terms.txt").click()
+    page.locator(BOX).press("Enter")
+    _wait_for(page, lambda: _said(ada, channel) == [("a long letter that goes with the terms", left)], 20)
+
+
+@pytest.mark.parametrize("files", ["one", "one of two", "with one from the computer"])
+def test_a_channels_file_deleted_meanwhile_is_not_tried_again(page: Page, people, errors, files):  # noqa: F811
+    """It was picked from the channel's files, and somebody deleted it: "Try again" was offered, and every try was
+    refused. Now the message says that the file is gone, and which, and offers to copy the text and to discard it.
+    Mutations: the files not looked at (pickedGone), or "Try again" offered all the same: caught."""
+    ada, channel, deleted = _wren(page, people, files)
+    failed = page.locator(f"#rooms-section {AGAIN}")
+    held = _held(page, r"/messages$", "POST")
+    page.locator(BOX).press("Enter")
+    _wait_for(page, lambda: held, 20)
+    held.pop().fulfill(status=503, json={"detail": "This is not available for the moment. Try again shortly."})
+    page.unroute_all(behavior="ignoreErrors")
+    expect(failed).to_contain_text("Try again")
+    deleted()
+    failed.get_by_role("button", name="Try again").click()
+    what, without = (("The file of this message", "it") if files == "one" else ("A file of this message", "that file"))
+    expect(failed).to_contain_text(f"{what} is no longer there. Trying again will not help: copy the text, discard "
+                                   f"this message and write it again without {without}.", timeout=15000)
+    assert [b.inner_text() for b in failed.get_by_role("button").all()] == ["Copy text", "Discard"]
+    cards = page.locator("#rooms-section .chat-file")
+    expect(cards.filter(has_text="terms.txt")).to_contain_text("No longer there")
+    expect(cards.filter(has_text="No longer there")).to_have_count(1)
+    expect(cards.filter(has_text="Sending")).to_have_count(0)
+    assert _said(ada, channel) == []
+    failed.get_by_role("button", name="Discard").click()
+    expect(failed).to_have_count(0)
+
+
 def test_a_message_whose_vault_is_gone_says_what_to_do(page: Page, people, errors):  # noqa: F811
-    """No number of tries sends it: it says so, and gives the text to copy. Mutation: only "Try again" and "Discard"
-    (notSent): caught."""
+    """No number of tries sends it: it says so, offers none, and gives the text to copy. Mutation: only "Try again"
+    and "Discard" (notSent): caught."""
     ada, _cy, bob, first, _second = _two_chats(page, people)
     page.evaluate("""() => { window.__copied = []; Object.defineProperty(navigator, 'clipboard',
         { configurable: true, value: { writeText: async (t) => { window.__copied.push(t); } } }); }""")
     vault = _ok(bob.post("/vaults", json={"name": "Contracts"}))["id"]
     _ok(bob.post(f"/vaults/{vault}/files", files=[("files", ("terms.txt", b"terms", "text/plain"))]))
-    page.locator('.chat-main .chat-tool[title="Attach files"]').click()
-    page.locator(".chat-menu .chat-menu-item", has_text="From your vaults").click()
-    picker = page.locator("#chat-picker-modal")
-    picker.locator(".chat-picker-vault", has_text="Contracts").click()
-    picker.locator(".chat-picker-file", has_text="terms.txt").locator("input").check()
-    picker.locator(".btn-primary", has_text="Attach").click()
+    _picked_from_a_vault(page, "Contracts", "terms.txt")
     box = page.locator(CHATS_BOX)
     box.fill("a long letter that goes with the terms")
     assert bob.post(f"/vaults/{vault}/delete").status_code == 200
     box.press("Enter")
     failed = page.locator(f".chat-main {AGAIN}")
-    expect(failed).to_contain_text("If trying again does not help, copy the text, discard this message and write it "
-                                   "again without that file.", timeout=8000)
+    expect(failed).to_contain_text("The vault this message’s files are in is no longer there. Trying again will not "
+                                   "help: copy the text, discard this message and write it again without them.",
+                                   timeout=8000)
+    expect(failed.get_by_role("button", name="Try again")).to_have_count(0)
     failed.get_by_role("button", name="Copy text").press("Enter")
     _wait_for(page, lambda: page.evaluate("() => window.__copied") == ["a long letter that goes with the terms"])
     failed.get_by_role("button", name="Discard").click()

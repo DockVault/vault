@@ -678,6 +678,8 @@
                 state: 'sending' })),
             reply_to: e.replyTo ? { id: e.replyTo.id, text: e.replyTo.text, sender_name: e.replyTo.sender_name } : null,
             _state: 'sending',
+            _picked: (e.files || []).filter((f) => f.file_id)
+                .map((f) => ({ vault_id: f.vault_id, file_id: f.file_id })),
         };
         const t = thread(id);
         t.messages.push(local);
@@ -700,9 +702,9 @@
             refreshListSoon();
             return true;
         } catch (err) {
-            notSent(local, err);
             local._body = body;
             local._prepare = e.prepare || null;
+            await notSent(id, local, err);
             emit('messages', id);
             if (S.drafts === drafts) refusedElsewhere(id, e.files, local._error);
             return false;
@@ -710,7 +712,7 @@
     }
 
     async function retry(id, local) {
-        if (!local || !local._body) return;
+        if (!local || !local._body || local._gone) return;
         const { drafts } = S;
         if (local._passwordRefused && !(await askPasswordsAgain(local._body))) return;
         local._passwordRefused = false;
@@ -724,7 +726,7 @@
             mergeMessages(id, [out.message], 'merge');
             refreshListSoon();
         } catch (err) {
-            notSent(local, err);
+            await notSent(id, local, err);
             emit('messages', id);
             if (S.drafts === drafts) refusedElsewhere(id, local.files, local._error);
         }
@@ -732,11 +734,42 @@
 
     // Why a message was not sent, kept with its bubble. ``_gone``: a file it names is not there any more, or the whole
     // vault it was picked from, and no number of tries sends it as it is.
-    function notSent(local, err) {
+    const NO_LONGER_THERE =
+        /^(No such file|A file you picked is no longer there|A vault you picked files from is not there)\.$/;
+    async function notSent(id, local, err) {
+        const why = (err && err.message) || 'Not sent';
+        const gone = NO_LONGER_THERE.test(why) && await pickedGone(id, local);
         local._state = 'failed';
-        local._error = (err && err.message) || 'Not sent';
+        local._error = why;
         local._passwordRefused = passwordRefused(err);
-        local._gone = /^(No such file|A vault you picked files from is not there)\.$/.test(local._error);
+        local._gone = gone;
+    }
+
+    // Whether it is a file picked from a vault that is not there, in a message refused for one. A file from this
+    // computer goes up again at the next try (uploadIntoChannel), so a message with one may still be sent. A channel
+    // says of each file whether it is there: the one that is not says so on its card.
+    async function pickedGone(id, local) {
+        const c = conv(id);
+        const picked = local._picked;
+        const there = c && c.room_id ? await Promise.all(picked.map((f) => stillUp(id, f))) : picked.map(() => true);
+        picked.forEach((f, i) => {
+            const card = local.files.find((x) => x.id === `local-${f.file_id}`);
+            if (card && (!there[i] || (picked.length === 1 && !local._prepare))) {
+                Object.assign(card, { state: 'failed', note: 'No longer there' });
+            }
+        });
+        return !local._prepare || there.includes(false);
+    }
+
+    // Said on a message that names a file which is gone, in the place of "Try again".
+    function goneText(m) {
+        const vault = /^A vault /.test(m._error);
+        const what = vault ? 'The vault this message’s files are in is no longer there.'
+            : (m.files.length === 1 ? 'The file of this message is no longer there.'
+                : 'A file of this message is no longer there.');
+        const without = vault ? 'them' : (m.files.length === 1 ? 'it' : 'that file');
+        return `${what} Trying again will not help: ${m.text ? 'copy the text, ' : ''}discard this message and `
+            + `write it again without ${without}.`;
     }
 
     // The message was refused for the password of a vault its files are in (app/core/chat.py _open_vault). Sent again
@@ -1640,7 +1673,9 @@
             }
             if (!m.deleted && m.files && m.files.length) {
                 const files = el('div', 'chat-files');
-                m.files.forEach((f) => files.appendChild(this.fileCard(f, mine)));
+                // In a message that was not sent, nothing is on its way.
+                const kept = (f) => (m._state === 'failed' && f.state === 'sending' ? { ...f, state: 'kept' } : f);
+                m.files.forEach((f) => files.appendChild(this.fileCard(kept(f), mine)));
                 bub.appendChild(files);
             }
             const meta = el('div', 'chat-meta');
@@ -1657,19 +1692,14 @@
                 const fail = el('div', 'chat-failed');
                 fail.setAttribute('role', 'alert');
                 fail.appendChild(icon('alert-triangle'));
-                fail.appendChild(el('span', null, m._error || 'Not sent'));
-                if (m._gone) {
-                    const copyIt = m.text ? 'copy the text, ' : '';
-                    fail.appendChild(el('span', null, `If trying again does not help, ${copyIt}discard this message `
-                        + 'and write it again without that file.'));
-                }
-                const again = button('chat-link', 'Try again');
-                again.addEventListener('click', () => retry(this.id, m));
+                fail.appendChild(el('span', null, m._gone ? goneText(m) : (m._error || 'Not sent')));
+                const again = m._gone ? null : button('chat-link', 'Try again');
+                if (again) again.addEventListener('click', () => retry(this.id, m));
                 const copy = m.text ? button('chat-link', 'Copy text') : null;
                 if (copy) copy.addEventListener('click', () => copyText(m.text));
                 const drop = button('chat-link', 'Discard');
                 drop.addEventListener('click', () => discard(this.id, m));
-                fail.append(again, ...(copy ? [copy] : []), drop);
+                fail.append(...[again, copy, drop].filter(Boolean));
                 col.appendChild(fail);
             }
             row.appendChild(col);
@@ -2606,8 +2636,19 @@
                 }),
             });
         } catch (e) {
-            const why = (e && e.message) || 'These files cannot be sent here.';
-            chips.forEach((f) => { f.why = why; });
+            let why = (e && e.message) || 'These files cannot be sent here.';
+            let refused = chips;
+            if (NO_LONGER_THERE.test(why)) {
+                // Which of those picked from the channel's files is gone: the others go once that one is taken out.
+                const picked = chips.filter((f) => !f.local);
+                const there = await Promise.all(picked.map(
+                    (f) => stillUp(id, { vault_id: f.vault_id, file_id: f.file_id })));
+                if (there.includes(false)) {
+                    refused = picked.filter((f, i) => !there[i]);
+                    why = 'This file is no longer there. Take it out to send your message.';
+                }
+            }
+            refused.forEach((f) => { f.why = why; });
             if (S.drafts !== drafts) return;                            // signed out meanwhile
             redrawFiles(id);
             const shown = S.channelView;
@@ -2615,7 +2656,7 @@
                 shown.addedLine.textContent = '';
                 setTimeout(() => { shown.addedLine.textContent = why; }, 30);
             }
-            refusedElsewhere(id, chips, why);
+            refusedElsewhere(id, refused, why);
             return;
         } finally {
             checking.delete(id);
