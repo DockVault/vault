@@ -10,7 +10,7 @@ The gate says which, and derives from it what the publication may move: the vers
 always, `:vX.Y` only for the newest release of its line, and `:latest` (and GitHub's "latest
 release") only for the highest version there is. Nothing is moved backwards.
 
-It also refuses without a dependency audit of the release's own lock file and bundled web library from the last
+It also refuses without a dependency audit of the release's own lock file and bundled web libraries from the last
 24 hours (dependency_audit.py makes one). An advisory published between a candidate's audit and the tag fails the
 release run at that audit, with the tag already pushed and the version number spent.
 """
@@ -407,12 +407,19 @@ def line_support_warning(data: dict, version: str, today: datetime.date) -> str 
 
 def check_dependency_audit(repository: Path, record: Path, now: datetime.datetime | None = None) -> None:
     """Refuse unless `record` says that the lock file of the commit checked out, and the versions the web app's bundled
-    library was built from, passed an audit in the last 24 hours. Both are read from the commit, not from the working
+    libraries were made from, passed an audit in the last 24 hours. All are read from the commit, not from the working
     tree: the commit is what is released."""
     audit = _sibling("dependency_audit")
-    lock, vendored = (audit.lock_hash(_git(repository, ["show", f"HEAD:{name}"]).stdout.encode("utf-8"))
-                      for name in (audit.LOCK, audit.VENDORED))
-    problem = audit.problem(record, lock, vendored, now or audit.utc_now())
+
+    def digest(name: str) -> str:
+        return audit.lock_hash(_git(repository, ["show", f"HEAD:{name}"]).stdout.encode("utf-8"))
+
+    names = _git(repository, ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--", audit.THIRD_PARTY]).stdout.split("\0")
+    files, wrong = audit.vendored_files(names)
+    if wrong:
+        raise ReleaseGateError(f"nothing can say which bundled libraries this release has: {'; '.join(wrong)}")
+    problem = audit.problem(record, digest(audit.LOCK), {name: digest(name) for name in files},
+                            now or audit.utc_now())
     if problem is not None:
         raise ReleaseGateError(
             f"no dependency audit of this release's packages from the last 24 hours: {problem}. Make one in "

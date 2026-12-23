@@ -4,20 +4,22 @@
     python .github/scripts/dependency_audit.py
 
 runs pip-audit over requirements.lock as the Preflight job does (.github/workflows/preflight.yml), and asks the OSV
-database (osv.dev), which pip-audit does not ask about JavaScript, for the packages of the web app's bundled library
-(docs/third-party/noble/vendor.json). When neither reports anything, what was asked, when, of which two files and with
-which result goes into `.dependency-audit.json`, in the root of the checkout. The release gate (release_gate.py)
-refuses a release without such a record for its own two files from the last 24 hours: the database changes by the hour,
-a candidate that was clean in the evening has had an advisory by night, and a tag that is already pushed cannot be
-moved to a commit with the pin replaced.
+database (osv.dev), which pip-audit does not ask about JavaScript, for the packages of the web app's bundled libraries.
+Those are named by every vendor.json below docs/third-party, whichever there are: a library added later is asked about
+too. When nothing is reported, what was asked, when, of which files and with which result goes into
+`.dependency-audit.json`, in the root of the checkout. The release gate (release_gate.py) refuses a release without such
+a record for its own files from the last 24 hours: the database changes by the hour, a candidate that was clean in the
+evening has had an advisory by night, and a tag that is already pushed cannot be moved to a commit with the pin
+replaced.
 
 pip-audit's exit status alone is not taken for a pass. It also ends with 0 when it looked at nothing: an empty lock
 file, a package the database does not know, one that a marker leaves out on this system, a database that answers
 without its advisories. So its answer has to name every package the lock file pins, each with no advisory, and the same
 command has to find the published advisories of a release known to have some (KNOWN). The OSV database says the same of
-a package it knows nothing against and of one that does not exist, so for the bundled library the npm registry has to
+a package it knows nothing against and of one that does not exist, so for the bundled libraries the npm registry has to
 have each version, as the very file vendor.json names, and here too a release has to be found that is known to have an
-advisory (KNOWN_NPM).
+advisory (KNOWN_NPM). The same is asked for each bundled package itself (KNOWN_BUNDLED), except those no release of
+which ever had one (NEVER_ONE): these are named each time the audit runs, and one that is in neither list fails it.
 
 It needs pip-audit, which tests/requirements-test.lock pins. The record is a reminder that cannot be forgotten, not a
 proof: whoever can write the file can write what they like into it. It is not committed.
@@ -39,10 +41,10 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
-FORMAT = "dockvault-dependency-audit/3"
+FORMAT = "dockvault-dependency-audit/4"
 LOCK = "requirements.lock"
 #: pip-audit's arguments, the lock file last. --strict: a package that could not be looked up fails the audit.
 ASK = ("--strict", "--require-hashes", "--disable-pip", "--format", "json", "-r")
@@ -51,12 +53,24 @@ ASKED = " ".join(("python -m pip_audit", *ASK, LOCK))
 #: A release with published advisories. Nothing is installed: pip-audit only looks up the name and the version, so the
 #: hash, which it wants to see, is not that of a file.
 KNOWN = "jinja2==2.10"
-#: What the web app's bundled library was built from (scripts/vendor_noble.py writes it).
-VENDORED = "docs/third-party/noble/vendor.json"
+#: Where each of the web app's bundled libraries has a folder, and the file in it that says what the library was made
+#: from (scripts/vendor_noble.py and scripts/vendor_livekit.py write them).
+THIRD_PARTY = "docs/third-party/"
+VENDORED = "vendor.json"
 OSV = "https://api.osv.dev/v1/query"
 NPM = "https://registry.npmjs.org"
-#: An npm release with a published advisory. Its name has a scope, as the bundled library's packages have.
+#: An npm release with a published advisory. Its name has a scope, as many of the bundled packages' have.
 KNOWN_NPM = ("@babel/traverse", "7.23.0")
+#: Of the bundled packages, by name: a release with a published advisory, which shows that the database answers for that
+#: very package.
+KNOWN_BUNDLED = {"jose": "4.15.4"}
+#: The bundled packages of which that cannot be shown: asked about all their releases on 23 December 2026, the database
+#: named no advisory of any. A name it does not know gets the same answer, so for these a clean one rests on KNOWN_NPM
+#: and on the npm registry having the package under this name. One that gets an advisory moves up to KNOWN_BUNDLED.
+NEVER_ONE = frozenset((
+    "@bufbuild/protobuf", "@livekit/mutex", "@livekit/protocol", "@noble/curves", "@noble/hashes",
+    "@noble/post-quantum", "events", "livekit-client", "loglevel", "machina", "sdp", "sdp-transform",
+    "webrtc-adapter"))
 RECORD = ".dependency-audit.json"
 COMMAND = "python .github/scripts/dependency_audit.py"
 MAX_AGE = datetime.timedelta(hours=24)
@@ -140,15 +154,36 @@ def _advisories(answer: dict) -> list[str]:
     return [one["id"] for one in answer.get("vulns", []) if not one.get("withdrawn")]
 
 
-def vendored_problems(raw: bytes, ask: Callable[[str, str], dict], published: Callable[[str, str], dict]) -> list[str]:
-    """What stands against the packages `raw`, a vendor.json, names: an advisory of one of their versions, or no proof
-    that one was looked up. A list that cannot be had is no clean list."""
+def vendored_files(names: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Of the paths `names`, relative to the repository and a folder's with a slash at its end: each vendor.json below
+    `THIRD_PARTY`, and what is wrong there. A library's folder without one would otherwise be passed over in silence."""
+    below = [name for name in names if name.startswith(THIRD_PARTY) and name != THIRD_PARTY]
+    files = sorted(name for name in below if name.rsplit("/", 1)[1] == VENDORED)
+    folders = sorted({name[:name.index("/", len(THIRD_PARTY)) + 1] for name in below if "/" in name[len(THIRD_PARTY):]})
+    wrong = [f"{folder} has no {VENDORED}" for folder in folders if folder + VENDORED not in files]
+    return files, wrong or ([] if files else [f"there is no {VENDORED} below {THIRD_PARTY}"])
+
+
+def _bundled(where: str, raw: bytes) -> list[tuple[str, str, str]]:
+    """The packages `raw`, the vendor.json at `where`, names, as (name, version, integrity). ValueError when it does not
+    name any, or cannot be read."""
     try:
         packages = [(p["name"], p["version"], p["integrity"]) for p in json.loads(raw)["packages"]]
     except (ValueError, LookupError, TypeError) as exc:
-        return [f"{VENDORED} cannot be read ({type(exc).__name__})"]
+        raise ValueError(f"{where} cannot be read ({type(exc).__name__})") from None
     if not packages:
-        return [f"{VENDORED} names no package"]
+        raise ValueError(f"{where} names no package")
+    return packages
+
+
+def vendored_problems(where: str, raw: bytes, ask: Callable[[str, str], dict],
+                      published: Callable[[str, str], dict]) -> list[str]:
+    """What stands against the packages `raw`, the vendor.json at `where`, names: an advisory of one of their versions,
+    or no proof that one was looked up. A list that cannot be had is no clean list."""
+    try:
+        packages = _bundled(where, raw)
+    except ValueError as exc:
+        return [str(exc)]
     said = []
     for name, version, integrity in packages:
         try:
@@ -160,23 +195,31 @@ def vendored_problems(raw: bytes, ask: Callable[[str, str], dict], published: Ca
             said.append(f"{name} {version}: no answer that can be read ({type(exc).__name__})")
             continue
         if not same:
-            said.append(f"{name} {version}: the npm registry has another file than {VENDORED} names")
+            said.append(f"{name} {version}: the npm registry has another file than {where} names")
         if known:
             said.append(f"{name} {version}: {', '.join(known)}")
+        if name in KNOWN_BUNDLED:
+            said.extend(_not_named(name, KNOWN_BUNDLED[name], ask))
+        elif name not in NEVER_ONE:
+            said.append(f"{name}: nothing shows that the OSV database answers for it. Name a release of it with an "
+                        "advisory in KNOWN_BUNDLED (dependency_audit.py), or put it in NEVER_ONE when it never had one")
+    return said
+
+
+def _not_named(name: str, version: str, ask: Callable[[str, str], dict]) -> list[str]:
+    """Nothing when the OSV database names an advisory of this release, which is known to have one."""
     try:
-        found = _advisories(ask(*KNOWN_NPM))
+        found = _advisories(ask(name, version))
     except _NO_ANSWER:
         found = []
-    if not found:
-        said.append(f"the OSV database did not name the published advisory of {' '.join(KNOWN_NPM)}, so that it names "
-                    "none says nothing; run this again")
-    return said
+    return [] if found else [f"the OSV database did not name the published advisory of {name} {version}, so that it "
+                             "names none says nothing; run this again"]
 
 
 def audit(repository: Path, record: Path, *, runner: Callable = subprocess.run,
           now: Callable[[], datetime.datetime] = utc_now, ask: Callable[[str, str], dict] = ask_osv,
           published: Callable[[str, str], dict] = ask_npm) -> int:
-    """Run pip-audit over the lock file in `repository`, then ask about the bundled library's packages; write `record`
+    """Run pip-audit over the lock file in `repository`, then ask about the bundled libraries' packages; write `record`
     when both pass. 0 then and only then; otherwise pip-audit's own exit status, or 1 where that was 0."""
     record.unlink(missing_ok=True)      # an earlier pass says nothing about what this run finds
 
@@ -190,7 +233,11 @@ def audit(repository: Path, record: Path, *, runner: Callable = subprocess.run,
 
     # The time before the run: what the database learned while it ran may not be in the answer.
     began, before = now(), (repository / LOCK).read_bytes()
-    vendored = (repository / VENDORED).read_bytes()
+    third_party = sorted((repository / THIRD_PARTY).rglob("*"))
+    files, wrong = vendored_files(path.relative_to(repository).as_posix() + "/" * path.is_dir() for path in third_party)
+    if wrong:
+        return refuse("the web app's bundled libraries:\n  " + "\n  ".join(wrong))
+    vendored = {name: (repository / name).read_bytes() for name in files}
     try:
         pins = pinned(before)
     except ValueError as exc:
@@ -221,28 +268,34 @@ def audit(repository: Path, record: Path, *, runner: Callable = subprocess.run,
     if status != 1 or not named:
         return refuse(f"pip-audit did not find the published advisories of {KNOWN}, so that it found none in {LOCK} "
                       "says nothing; run this again", status)
-    print(f"Asking {OSV} about the packages in {VENDORED}.", file=sys.stderr, flush=True)
-    if against := vendored_problems(vendored, ask, published):
-        return refuse("the web app's bundled library:\n  " + "\n  ".join(against))
+    print(f"Asking {OSV} about the packages in {', '.join(vendored)}.", file=sys.stderr, flush=True)
+    against = [line for name, raw in vendored.items() for line in vendored_problems(name, raw, ask, published)]
+    if against := against + _not_named(*KNOWN_NPM, ask):
+        return refuse("the web app's bundled libraries:\n  " + "\n  ".join(against))
+    bundled = [package for name, raw in vendored.items() for package, _, _ in _bundled(name, raw)]
+    if unproven := sorted(NEVER_ONE.intersection(bundled)):
+        print(f"Of {', '.join(unproven)} no release is known to have had an advisory, so that the database answers for "
+              "them by name is not shown.", file=sys.stderr, flush=True)
     record.write_text(json.dumps({"format": FORMAT, "asked": ASKED, "lock": LOCK, "lock_sha256": lock_hash(before),
-                                  "vendored_asked": OSV, "vendored": VENDORED, "vendored_sha256": lock_hash(vendored),
+                                  "vendored_asked": OSV,
+                                  "vendored": {name: lock_hash(raw) for name, raw in vendored.items()},
                                   "audited_at": began.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                                  "result": {"packages": len(pins), "vendored": len(json.loads(vendored)["packages"]),
-                                             "advisories": 0}}, indent=2) + "\n",
+                                  "result": {"packages": len(pins), "vendored": len(bundled), "advisories": 0}},
+                                 indent=2) + "\n",
                       encoding="ascii", newline="\n")
     return 0
 
 
-def problem(record: Path, expected_hash: str, expected_vendored: str, now: datetime.datetime) -> str | None:
-    """Why `record` is no audit, from the last 24 hours, of the lock file and the vendor.json with these hashes; None
-    when it is one."""
+def problem(record: Path, expected_hash: str, expected_vendored: dict[str, str],
+            now: datetime.datetime) -> str | None:
+    """Why `record` is no audit, from the last 24 hours, of the lock file with this hash and of just these vendor.json
+    files, by name, with theirs; None when it is one."""
     try:
         doc = json.loads(record.read_text(encoding="utf-8"))
         audited = datetime.datetime.strptime(doc["audited_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
             tzinfo=datetime.timezone.utc)
-        known = (doc["format"], doc["lock"], doc["asked"], doc["vendored"], doc["vendored_asked"]) == (
-            FORMAT, LOCK, ASKED, VENDORED, OSV)
-        digest, vendored = doc["lock_sha256"], doc["vendored_sha256"]
+        known = (doc["format"], doc["lock"], doc["asked"], doc["vendored_asked"]) == (FORMAT, LOCK, ASKED, OSV)
+        digest, vendored = doc["lock_sha256"], dict(doc["vendored"] if known else {})
         packages, bundled, advisories = (doc["result"][part] for part in ("packages", "vendored", "advisories"))
     except FileNotFoundError:
         return f"there is no record of one ({record.name})"
@@ -251,12 +304,15 @@ def problem(record: Path, expected_hash: str, expected_vendored: str, now: datet
     if not known:
         return f"{record.name} is not the record of one in a form this gate knows"
     if any(type(n) is not int or n < 1 for n in (packages, bundled)) or type(advisories) is not int or advisories != 0:
-        return (f"the one in {record.name} did not pass: {packages!r} packages, {bundled!r} of the bundled library, "
+        return (f"the one in {record.name} did not pass: {packages!r} packages, {bundled!r} of the bundled libraries, "
                 f"{advisories!r} advisories")
     if digest != expected_hash:
         return f"the one in {record.name} was of another {LOCK}"
+    if missing := sorted(expected_vendored.keys() - vendored.keys()):
+        return f"the one in {record.name} did not ask about {', '.join(missing)}"
     if vendored != expected_vendored:
-        return f"the one in {record.name} was of another {VENDORED}"
+        other = sorted(name for name in vendored if vendored[name] != expected_vendored.get(name))
+        return f"the one in {record.name} was of another {', '.join(other)}"
     if audited > now + CLOCK_SKEW:
         return f"the one in {record.name} is dated {doc['audited_at']}, which is still to come"
     if now - audited > MAX_AGE:
@@ -274,11 +330,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if status == 0:
         result = json.loads(record.read_text(encoding="ascii"))["result"]
         print(f"The audit found nothing in {result['packages']} packages and the {result['vendored']} of the web app's "
-              f"bundled library. Written to {record}: the release gate accepts it for 24 hours.")
+              f"bundled libraries. Written to {record}: the release gate accepts it for 24 hours.")
     else:
         print(f"error: the audit did not pass, so {record} is not written. If it names an advisory, move that pin in "
-              f"{LOCK} and tests/requirements-test.lock, or build the bundled library from a fixed version "
-              "(scripts/vendor_noble.py); if pip-audit is missing, install tests/requirements-test.lock.",
+              f"{LOCK} and tests/requirements-test.lock, or make the bundled library from a fixed version "
+              "(scripts/vendor_noble.py, scripts/vendor_livekit.py); if pip-audit is missing, install "
+              "tests/requirements-test.lock.",
               file=sys.stderr)
     return status
 

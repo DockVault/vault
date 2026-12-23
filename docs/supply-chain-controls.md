@@ -30,14 +30,16 @@ proof of a hosted setting.
   `scripts/vendor_noble.py` and committed; nothing is fetched at build time or by the page from another host.
   `docs/third-party/noble/vendor.json` names each package's version and integrity value, the bundler's, and the hash of
   what was built. A copy of a library in the source is in no lock file, so nothing would say that a version of it has an
-  advisory: the same audit asks the OSV database about each version in that file, and the release gate wants the answer
-  with the lock's. That database says nothing of a package that does not exist either, so the npm registry has to have
-  each version with the integrity value named there, and a version known to have an advisory has to be reported in the
-  same run. The bill of materials names the packages from their `package.json` files beside it.
+  advisory: the same audit asks the OSV database about each version in every `docs/third-party/*/vendor.json`, whichever
+  there are, and the release gate wants an answer for each such file of the release, with the lock's. A library's folder
+  without that file fails the audit. That database says nothing of a package that does not exist either, so the npm
+  registry has to have each version with the integrity value named there, and a version known to have an advisory has to
+  be reported in the same run: one of the package itself where there is one. The audit names the packages of which no
+  release ever had an advisory, as that cannot be shown for them. The bill of materials names the packages from their `package.json` files beside it.
 - The browser's part of LiveKit, for group calls through a media server, is the file LiveKit released, with a comment of
   licences before it. `scripts/vendor_livekit.py` takes it from the pinned npm packages, and with `--check` it makes the
   file again and compares it with the committed one. `docs/third-party/livekit/vendor.json` names the packages the
-  release holds code of, their versions and integrity values.
+  release holds code of, their versions and integrity values, and the audit above asks about each.
 - A release builds the already-tested commit into a throwaway registry on the build machine, before
   any registry authentication. The images that build needs, the emulator for arm64, BuildKit and that
   registry, are named by digest in `release.yml`. It reads the digests of the index and of each platform's image once,
